@@ -1,0 +1,17 @@
+[package]
+name = "qdos-system"
+authors = ['Daniel Olano <met@olanod.com>']
+version = "0.1.0"
+edition = "2024"
+homepage = 'https://codeberg.org/olanod/qdos'
+license = "GPL-3.0-only"
+repository = 'https://codeberg.org/olanod/qdos'
+
+[dependencies]
+pid1 = "0.1.5"
+std = { package = "eyra", version = "0.22.0" }
+
+[profile.release]
+# opt-level = "z"
+# lto = true
+# codegen-units = 1
