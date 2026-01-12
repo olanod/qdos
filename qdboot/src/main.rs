@@ -1,4 +1,6 @@
-#![feature(variant_count)]
+#![feature(variant_count, file_buffered)]
+
+use std::path::PathBuf;
 
 use color_eyre::Result;
 
@@ -6,75 +8,129 @@ mod tui;
 
 fn main() -> Result<()> {
     color_eyre::install()?;
-    let mut fs = qdos::RootFs::new(target::qemu_test::ARCH, target::qemu_test::PKGS)?;
-    fs.build()
+
+    let init_path = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .expect("Init binary path");
+    qdos::FsBuilder::new(target::QEMU, init_path)?.build()?;
 
     // let mut app = tui::App::new(&mut fs);
     // ratatui::run(|terminal| app.run(terminal))
+
+    Ok(())
 }
 
 mod qdos {
     use color_eyre::Result;
-    use directories::ProjectDirs;
-    use std::{collections::HashMap, io, path::PathBuf};
+    use cpio_archive::{OdcBuilder, OdcHeader};
+    use std::{
+        env,
+        fs::File,
+        io::{self, BufWriter, Read},
+        path::{Path, PathBuf},
+    };
 
-    use crate::apk;
+    use crate::{
+        apk,
+        target::{Package, Target},
+    };
 
-    pub type Package<'a> = (&'a str, &'a str);
-    pub type Glob<'a> = &'a [&'a str];
-
-    pub struct RootFs<'a> {
+    pub struct FsBuilder<'a, P> {
         pub host: String,
         pub user: String,
-        arch: &'a str,
-        pkgs: HashMap<Package<'a>, Glob<'a>>,
+        target: Target<'a, P>,
+        init_binary: PathBuf,
     }
 
-    impl<'a> RootFs<'a> {
-        pub fn new(
-            arch: &'a str,
-            pkgs: impl IntoIterator<Item = (Package<'a>, Glob<'a>)>,
-        ) -> io::Result<Self> {
-            let pkgs = pkgs.into_iter().collect();
+    impl<'a, P> FsBuilder<'a, P>
+    where
+        P: IntoIterator<Item = &'a Package<'a>>,
+    {
+        pub fn new(target: Target<'a, P>, init_binary: PathBuf) -> io::Result<Self> {
             Ok(Self {
                 host: "qdos".to_owned(),
                 user: "user".to_owned(),
-                arch,
-                pkgs,
+                target,
+                init_binary,
             })
         }
 
-        pub fn build(&self) -> Result<()> {
-            let _repo = Self::repo_dir(&self.host);
-            for ((pkg, ver), _glob) in self.pkgs.iter() {
-                let mut package = apk::fetch_package(self.arch, pkg, ver)?;
-                println!("processing {pkg} files");
-                package.process_files(|path, _file| {
-                    println!("got file {}", path.to_str().unwrap());
-                    Ok(())
+        pub fn build(self) -> Result<()> {
+            let dest = File::create_buffered(env::current_dir()?.join("initrd.cpio"))?;
+            let mut out = OdcBuilder::new(dest);
+            let arch = self.target.arch;
+
+            // out.append_file_from_data("init", &init_data, 0o755)?;
+
+            // Process packages and add files to archive
+            for (pkg, ver) in self.target.packages() {
+                let mut package = apk::fetch_package(arch, pkg, ver)?;
+                println!("Processing package: {pkg}-{ver}");
+                package.process_files(|path, mut file| {
+                    let size = file.size();
+                    Self::save_package_file_to(
+                        &mut out,
+                        &path,
+                        file.header().mode()?,
+                        &mut file,
+                        size,
+                    )
                 })?;
             }
+            out.finish()?;
             Ok(())
         }
 
-        fn repo_dir(project: &str) -> PathBuf {
-            ProjectDirs::from("qdos", "qdboot", project)
-                .expect("data dir")
-                .data_local_dir()
-                .join("rootfs")
+        fn save_package_file_to(
+            out: &mut OdcBuilder<BufWriter<File>>,
+            path: &Path,
+            mode: u32,
+            file: &mut impl Read,
+            size: u64,
+        ) -> Result<(), io::Error> {
+            println!("saving {}", path.to_string_lossy());
+            let mut header = out.next_header();
+            header.name = path.to_string_lossy().into_owned();
+            header.mode = mode;
+            header.file_size = size;
+
+            out.append_header_with_reader(header, file)
+                .map_err(|e| match e {
+                    cpio_archive::Error::Io(e) => e,
+                    e => io::Error::other(e),
+                })?;
+            Ok(())
         }
     }
 }
 
-// Supported targets and the files we need to install
+// Supported targets and the files we need to install for each
 mod target {
-    use crate::qdos::{Glob, Package};
+    pub type Package<'a> = (&'a str, &'a str);
 
-    pub mod qemu_test {
-        pub const ARCH: &str = "aarch64";
-        pub const PKGS: [(super::Package, super::Glob); 1] =
-            [(("linux-lts", "6.18.2-r0"), &["*"]); _];
+    pub struct Target<'a, P> {
+        pub arch: &'a str,
+        pkgs: P,
     }
+    impl<'a, P> Target<'a, P>
+    where
+        P: IntoIterator<Item = &'a Package<'a>>,
+    {
+        pub const fn new(pkgs: P) -> Self {
+            Target {
+                arch: "aarch64",
+                pkgs,
+            }
+        }
+        pub fn packages(self) -> impl Iterator<Item = &'a Package<'a>> {
+            self.pkgs.into_iter()
+        }
+    }
+
+    type StaticTarget = Target<'static, &'static [Package<'static>]>;
+
+    pub const QEMU: StaticTarget = Target::new(&[("linux-lts", "6.18.4-r0")]);
 }
 
 mod apk {

@@ -21,15 +21,15 @@ pub enum Field {
     Hostname,
 }
 
-pub struct App<'fs> {
+pub struct App<'fs, P> {
     done: bool,
     selected: Field,
     fields: [TextState<'fs>; Field::len() as usize],
-    fs: &'fs mut crate::qdos::RootFs<'fs>,
+    fs: &'fs mut crate::qdos::FsBuilder<'fs, P>,
 }
 
-impl<'fs> App<'fs> {
-    pub fn new(fs: &'fs mut crate::qdos::RootFs<'fs>) -> Self {
+impl<'fs, P> App<'fs, P> {
+    pub fn new(fs: &'fs mut crate::qdos::FsBuilder<'fs, P>) -> Self {
         let fields = Default::default();
         Self {
             done: false,
@@ -95,7 +95,7 @@ impl<'fs> App<'fs> {
     }
 }
 
-impl<'fs> App<'fs> {
+impl<'fs, P> App<'fs, P> {
     fn get_nth_field(&mut self, n: usize) -> &mut TextState<'fs> {
         self.fields.get_mut(n).expect("Field exists")
     }
