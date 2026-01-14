@@ -23,11 +23,11 @@ fn main() -> Result<()> {
 
 mod qdos {
     use color_eyre::Result;
-    use cpio_archive::{OdcBuilder, OdcHeader};
+    use cpio_archive::OdcBuilder;
     use std::{
-        env,
-        fs::File,
+        fs::{self, File},
         io::{self, BufWriter, Read},
+        os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
     };
 
@@ -57,32 +57,45 @@ mod qdos {
         }
 
         pub fn build(self) -> Result<()> {
-            let dest = File::create_buffered(env::current_dir()?.join("initrd.cpio"))?;
+            let out_dir = Path::new("./qdboot");
+            if out_dir.exists() {
+                fs::remove_dir_all(out_dir)?;
+            }
+            fs::create_dir(out_dir)?;
+
+            let dest = File::create_buffered(out_dir.join("initrd.cpio"))?;
             let mut out = OdcBuilder::new(dest);
             let arch = self.target.arch;
 
-            // out.append_file_from_data("init", &init_data, 0o755)?;
+            let mut file = File::open(self.init_binary)?;
+            let size = file.metadata()?.size();
+            Self::save_file_to_archive(&mut out, Path::new("/sbin/init"), 0o755, &mut file, size)?;
 
             // Process packages and add files to archive
             for (pkg, ver) in self.target.packages() {
                 let mut package = apk::fetch_package(arch, pkg, ver)?;
-                println!("Processing package: {pkg}-{ver}");
                 package.process_files(|path, mut file| {
                     let size = file.size();
-                    Self::save_package_file_to(
-                        &mut out,
-                        &path,
-                        file.header().mode()?,
-                        &mut file,
-                        size,
-                    )
+                    if path.starts_with("/boot") {
+                        println!("boot file: {}", path.to_string_lossy());
+                        io::copy(&mut file, &mut File::create_buffered(path)?)?;
+                        Ok(())
+                    } else {
+                        Self::save_file_to_archive(
+                            &mut out,
+                            &path,
+                            file.header().mode()?,
+                            &mut file,
+                            size,
+                        )
+                    }
                 })?;
             }
             out.finish()?;
             Ok(())
         }
 
-        fn save_package_file_to(
+        fn save_file_to_archive(
             out: &mut OdcBuilder<BufWriter<File>>,
             path: &Path,
             mode: u32,
