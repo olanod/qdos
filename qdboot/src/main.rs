@@ -147,8 +147,13 @@ mod target {
 }
 
 mod apk {
+    use directories::ProjectDirs;
     use flate2::read::MultiGzDecoder;
-    use std::{io, path::PathBuf};
+    use std::{
+        fs,
+        io::{self, Read, Write},
+        path::PathBuf,
+    };
     use ureq::BodyReader;
 
     const MIRROR: &str = "http://ftp.halifax.rwth-aachen.de/alpine";
@@ -177,8 +182,61 @@ mod apk {
     }
 
     pub fn fetch_package(arch: &str, pkg: &str, ver: &str) -> Result<Package, ureq::Error> {
+        get_index(arch)?;
         let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/{pkg}-{ver}.apk");
         let (_head, body) = ureq::get(url).call()?.into_parts();
         Ok(Package(body))
+    }
+
+    fn get_index(arch: &str) -> Result<(), ureq::Error> {
+        let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
+        let cache_dir = dirs.cache_dir();
+        fs::create_dir_all(cache_dir)?;
+        let last_index_path = cache_dir.join("last_index");
+        let cached_archive_path = cache_dir.join("APKINDEX.tar.gz");
+
+        let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/APKINDEX.tar.gz");
+        let index = ureq::head(&url).call()?;
+        let modified = index.headers().get("last-modified").expect("header");
+
+        println!("mod {}", modified.to_str().unwrap());
+        let maybe_cached = last_index_path
+            .exists()
+            .then(|| fs::read_to_string(&last_index_path).expect("get last index"))
+            .and_then(|last| {
+                modified
+                    .to_str()
+                    .expect("last-modified header as str")
+                    .eq(&last)
+                    .then(|| fs::read(&cached_archive_path).ok())
+                    .flatten()
+            });
+        let apkindex = match maybe_cached {
+            Some(index) => index,
+            None => {
+                let archive = ureq::get(url).call()?.body_mut().read_to_vec()?;
+                fs::File::create_buffered(&cached_archive_path)?.write_all(&archive)?;
+                archive
+            }
+        };
+        let mut tar = tar::Archive::new(MultiGzDecoder::new(apkindex.as_slice()));
+        let Some(apkindex) = tar.entries()?.find_map(|e| {
+            let mut entry = e.ok()?;
+            let path = entry.path().ok()?;
+            path.to_str()?.eq("APKINDEX").then(|| {
+                println!("size {}", entry.size() as usize);
+                let mut apkindex = Vec::with_capacity(entry.size() as usize); // running on x86_64
+
+                let n = entry.read(&mut apkindex).expect("reading APKINDEX");
+                println!("read = {n}");
+                String::from_utf8(apkindex).expect("APKINDEX utf-8")
+            })
+        }) else {
+            println!("failed getting inner index");
+            return Err(ureq::Error::Io(io::Error::other("foo")));
+        };
+        println!("{}", apkindex);
+        fs::File::create(&last_index_path)?.write_all(modified.as_bytes())?;
+        Ok(())
     }
 }
