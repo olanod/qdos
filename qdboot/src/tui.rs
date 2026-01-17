@@ -1,3 +1,5 @@
+use std::sync::mpsc::{Receiver, SyncSender};
+
 use color_eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -5,6 +7,8 @@ use ratatui::{
     text::Text,
 };
 use tui_prompts::{Prompt, State, TextPrompt, TextState};
+
+use crate::installer::Update;
 
 const BANNER: &str = "
 ▄█████▄ ████▄  ▄▄▄▄   ▄▄▄   ▄▄▄ ▄▄▄▄▄▄ 
@@ -21,34 +25,54 @@ pub enum Field {
     Hostname,
 }
 
-pub struct App<'fs, P> {
-    done: bool,
+pub struct App {
+    configuring: bool,
+    cancelled: bool,
     selected: Field,
-    fields: [TextState<'fs>; Field::len() as usize],
-    fs: &'fs mut crate::qdos::Qboot<'fs, P>,
+    fields: [TextState<'static>; Field::len() as usize],
+    installer_updates: Receiver<Update>,
+    start: SyncSender<()>,
 }
 
-impl<'fs, P> App<'fs, P> {
-    pub fn new(fs: &'fs mut crate::qdos::Qboot<'fs, P>) -> Self {
+impl App {
+    pub fn new(installer_updates: Receiver<Update>) -> (Self, Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
         let fields = Default::default();
-        Self {
-            done: false,
-            selected: Field::default(),
-            fields,
-            fs,
-        }
+        (
+            Self {
+                configuring: true,
+                cancelled: false,
+                selected: Field::default(),
+                fields,
+                installer_updates,
+                start: tx,
+            },
+            rx,
+        )
     }
 
     pub fn run(&mut self, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-        while !self.done {
+        while self.configuring {
             // some updates to widgets based on app state
             self.selected_field().focus();
 
-            terminal.draw(|frame| self.render(frame))?;
+            terminal.draw(|frame| self.render(frame, false))?;
 
             if let Event::Key(event) = event::read()? {
                 self.handle_key_events(event)?;
             }
+        }
+        if self.cancelled {
+            return Ok(());
+        }
+        self.start.send(())?;
+        while let Ok(update) = self.installer_updates.recv() {
+            let (msg, path) = match update {
+                Update::BootFile(path) => ("Adding boot file", path),
+                Update::CpioFile(path) => ("Installing RamDisk file", path),
+                Update::Ignored(path) => ("Skipping", path),
+            };
+            terminal.draw(|frame| self.render(frame, true))?;
         }
         Ok(())
     }
@@ -61,7 +85,10 @@ impl<'fs, P> App<'fs, P> {
             (KeyCode::Down, _) | (KeyCode::Tab, KeyModifiers::NONE) => {
                 self.focus_next();
             }
-            (KeyCode::Esc, _) => self.done = true,
+            (KeyCode::Esc, _) => {
+                self.configuring = false;
+                self.cancelled = true;
+            }
             _ => {
                 self.selected_field().handle_key_event(event);
             }
@@ -69,7 +96,7 @@ impl<'fs, P> App<'fs, P> {
         Ok(())
     }
 
-    fn render(&mut self, frame: &mut ratatui::Frame) {
+    fn render(&mut self, frame: &mut ratatui::Frame, configured: bool) {
         // horizontal layout for centering
         let [_, main, _] = Layout::horizontal([
             Constraint::Fill(1),
@@ -95,12 +122,12 @@ impl<'fs, P> App<'fs, P> {
     }
 }
 
-impl<'fs, P> App<'fs, P> {
-    fn get_nth_field(&mut self, n: usize) -> &mut TextState<'fs> {
+impl App {
+    fn get_nth_field(&mut self, n: usize) -> &mut TextState<'static> {
         self.fields.get_mut(n).expect("Field exists")
     }
 
-    fn selected_field(&mut self) -> &mut TextState<'fs> {
+    fn selected_field(&mut self) -> &mut TextState<'static> {
         self.get_nth_field(self.selected as usize)
     }
 
