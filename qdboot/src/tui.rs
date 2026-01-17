@@ -25,11 +25,11 @@ pub struct App<'fs, P> {
     done: bool,
     selected: Field,
     fields: [TextState<'fs>; Field::len() as usize],
-    fs: &'fs mut crate::qdos::FsBuilder<'fs, P>,
+    fs: &'fs mut crate::qdos::Qboot<'fs, P>,
 }
 
 impl<'fs, P> App<'fs, P> {
-    pub fn new(fs: &'fs mut crate::qdos::FsBuilder<'fs, P>) -> Self {
+    pub fn new(fs: &'fs mut crate::qdos::Qboot<'fs, P>) -> Self {
         let fields = Default::default();
         Self {
             done: false,

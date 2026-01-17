@@ -1,6 +1,6 @@
 #![feature(variant_count, file_buffered)]
 
-use std::path::PathBuf;
+use std::{path::PathBuf, thread::spawn};
 
 use color_eyre::Result;
 
@@ -13,7 +13,18 @@ fn main() -> Result<()> {
         .nth(1)
         .map(PathBuf::from)
         .expect("Init binary path");
-    qdos::FsBuilder::new(target::QEMU, init_path)?.build()?;
+    let (qboot, updates) = qdos::Qboot::new(target::QEMU, init_path)?;
+
+    let _ = spawn(|| qboot.install().expect("ok"));
+
+    while let Ok(update) = updates.recv() {
+        match update {
+            qdos::Update::BootFile(path) => println!("Boot file {:?}", path),
+            qdos::Update::CpioFile(path) => println!("archive {:?}", path),
+            qdos::Update::Ignored(path) => println!("ignored {:?}", path),
+            qdos::Update::Done => println!("done"),
+        };
+    }
 
     // let mut app = tui::App::new(&mut fs);
     // ratatui::run(|terminal| app.run(terminal))
@@ -29,6 +40,7 @@ mod qdos {
         io::{self, BufWriter, Read},
         os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
+        sync::mpsc::{self, Receiver, Sender},
     };
 
     use crate::{
@@ -36,27 +48,32 @@ mod qdos {
         target::{Package, Target},
     };
 
-    pub struct FsBuilder<'a, P> {
-        pub host: String,
-        pub user: String,
+    pub struct Qboot<'a, P> {
         target: Target<'a, P>,
         init_binary: PathBuf,
+        updater: Sender<Update>,
     }
 
-    impl<'a, P> FsBuilder<'a, P>
+    impl<'a, P> Qboot<'a, P>
     where
         P: IntoIterator<Item = &'a Package<'a>>,
     {
-        pub fn new(target: Target<'a, P>, init_binary: PathBuf) -> io::Result<Self> {
-            Ok(Self {
-                host: "qdos".to_owned(),
-                user: "user".to_owned(),
-                target,
-                init_binary,
-            })
+        pub fn new(
+            target: Target<'a, P>,
+            init_binary: PathBuf,
+        ) -> io::Result<(Self, Receiver<Update>)> {
+            let (tx, rx) = mpsc::channel();
+            Ok((
+                Self {
+                    target,
+                    init_binary,
+                    updater: tx,
+                },
+                rx,
+            ))
         }
 
-        pub fn build(self) -> Result<()> {
+        pub fn install(self) -> Result<()> {
             let out_dir = Path::new("./qdboot");
             if out_dir.exists() {
                 fs::remove_dir_all(out_dir)?;
@@ -69,16 +86,28 @@ mod qdos {
 
             let mut file = File::open(self.init_binary)?;
             let size = file.metadata()?.size();
-            Self::save_file_to_archive(&mut out, Path::new("/sbin/init"), 0o755, &mut file, size)?;
+            let init_file = Path::new("/sbin/init");
+            Self::save_file_to_archive(&mut out, init_file, 0o755, &mut file, size)?;
+            let _ = self.updater.send(Update::CpioFile(init_file.into()));
 
             // Process packages and add files to archive
-            for (pkg, ver) in self.target.packages() {
-                let mut package = apk::fetch_package(arch, pkg, ver)?;
+            for pkg in self.target.packages() {
+                let mut package = apk::fetch_package(arch, pkg)?;
                 package.process_files(|path, mut file| {
+                    if let Some(file) = path.file_name()
+                        && file.to_str().unwrap().starts_with('.')
+                    {
+                        let _ = self.updater.send(Update::Ignored(path));
+                        return Ok(());
+                    }
                     let size = file.size();
-                    if path.starts_with("/boot") {
-                        println!("boot file: {}", path.to_string_lossy());
-                        io::copy(&mut file, &mut File::create_buffered(path)?)?;
+                    if let Ok(boot_file) = path.strip_prefix("boot/") {
+                        let path = out_dir.join(boot_file);
+                        if let Some(parent) = path.parent() {
+                            fs::create_dir_all(parent)?;
+                        }
+                        io::copy(&mut file, &mut File::create_buffered(&path)?)?;
+                        let _ = self.updater.send(Update::BootFile(boot_file.into()));
                         Ok(())
                     } else {
                         Self::save_file_to_archive(
@@ -87,11 +116,15 @@ mod qdos {
                             file.header().mode()?,
                             &mut file,
                             size,
-                        )
+                        )?;
+                        let _ = self.updater.send(Update::CpioFile(path));
+                        Ok(())
                     }
                 })?;
             }
             out.finish()?;
+            let _ = self.updater.send(Update::Done);
+
             Ok(())
         }
 
@@ -102,7 +135,6 @@ mod qdos {
             file: &mut impl Read,
             size: u64,
         ) -> Result<(), io::Error> {
-            println!("saving {}", path.to_string_lossy());
             let mut header = out.next_header();
             header.name = path.to_string_lossy().into_owned();
             header.mode = mode;
@@ -116,11 +148,18 @@ mod qdos {
             Ok(())
         }
     }
+
+    pub enum Update {
+        BootFile(PathBuf),
+        CpioFile(PathBuf),
+        Ignored(PathBuf),
+        Done,
+    }
 }
 
 // Supported targets and the files we need to install for each
 mod target {
-    pub type Package<'a> = (&'a str, &'a str);
+    pub type Package<'a> = &'a str;
 
     pub struct Target<'a, P> {
         pub arch: &'a str,
@@ -143,7 +182,7 @@ mod target {
 
     type StaticTarget = Target<'static, &'static [Package<'static>]>;
 
-    pub const QEMU: StaticTarget = Target::new(&[("linux-lts", "6.18.4-r0")]);
+    pub const QEMU: StaticTarget = Target::new(&["linux-lts"]);
 }
 
 mod apk {
@@ -181,14 +220,17 @@ mod apk {
         }
     }
 
-    pub fn fetch_package(arch: &str, pkg: &str, ver: &str) -> Result<Package, ureq::Error> {
-        get_index(arch)?;
-        let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/{pkg}-{ver}.apk");
+    pub fn fetch_package(arch: &str, pkg: &str) -> Result<Package, ureq::Error> {
+        let apkindex = get_index(arch)?;
+        let PackageInfo { version, .. } = apkindex
+            .find(pkg)
+            .ok_or_else(|| ureq::Error::StatusCode(404))?;
+        let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/{pkg}-{version}.apk");
         let (_head, body) = ureq::get(url).call()?.into_parts();
         Ok(Package(body))
     }
 
-    fn get_index(arch: &str) -> Result<(), ureq::Error> {
+    fn get_index(arch: &str) -> Result<Index, ureq::Error> {
         let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
         let cache_dir = dirs.cache_dir();
         fs::create_dir_all(cache_dir)?;
@@ -199,7 +241,6 @@ mod apk {
         let index = ureq::head(&url).call()?;
         let modified = index.headers().get("last-modified").expect("header");
 
-        println!("mod {}", modified.to_str().unwrap());
         let maybe_cached = last_index_path
             .exists()
             .then(|| fs::read_to_string(&last_index_path).expect("get last index"))
@@ -224,19 +265,44 @@ mod apk {
             let mut entry = e.ok()?;
             let path = entry.path().ok()?;
             path.to_str()?.eq("APKINDEX").then(|| {
-                println!("size {}", entry.size() as usize);
-                let mut apkindex = Vec::with_capacity(entry.size() as usize); // running on x86_64
-
-                let n = entry.read(&mut apkindex).expect("reading APKINDEX");
-                println!("read = {n}");
-                String::from_utf8(apkindex).expect("APKINDEX utf-8")
+                let mut index = String::with_capacity(entry.size() as usize); // running on x86_64
+                entry.read_to_string(&mut index).expect("APKINDEX is UTF8");
+                Index(index)
             })
         }) else {
-            println!("failed getting inner index");
-            return Err(ureq::Error::Io(io::Error::other("foo")));
+            return Err(ureq::Error::Io(io::Error::other("failed getting apkindex")));
         };
-        println!("{}", apkindex);
         fs::File::create(&last_index_path)?.write_all(modified.as_bytes())?;
-        Ok(())
+        Ok(apkindex)
+    }
+
+    #[derive(Debug)]
+    struct PackageInfo<'a> {
+        pub name: &'a str,
+        pub version: &'a str,
+    }
+    impl<'a> PackageInfo<'a> {
+        fn new(data: &'a str) -> Self {
+            let mut lines = data.lines();
+            let name = lines
+                .find_map(|l| l.strip_prefix("P:"))
+                .expect("package name");
+            let version = lines
+                .find_map(|l| l.strip_prefix("V:"))
+                .expect("package version");
+            PackageInfo { name, version }
+        }
+    }
+
+    // TODO use a real DB?
+    struct Index(String);
+    impl Index {
+        fn packages(&self) -> impl Iterator<Item = PackageInfo<'_>> {
+            self.0.split_terminator("\n\n").map(PackageInfo::new)
+        }
+
+        fn find(&self, name: &str) -> Option<PackageInfo<'_>> {
+            self.packages().find(|p| p.name == name)
+        }
     }
 }
