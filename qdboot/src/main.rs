@@ -1,11 +1,21 @@
-#![feature(variant_count, file_buffered)]
+// Playing with nightly features :)
+#![allow(incomplete_features)]
+#![feature(variant_count, file_buffered, generic_const_exprs, split_array)]
 
 use std::{path::PathBuf, thread::spawn};
 
 use color_eyre::Result;
 
+use crate::tui::Defaults;
+
 mod apk;
 mod tui;
+
+const DEFAULTS: Defaults = Defaults {
+    out_dir: "./qdboot",
+    username: "user",
+    hostname: "qdos",
+};
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -16,10 +26,10 @@ fn main() -> Result<()> {
         .expect("Init binary path");
     let (qboot, updates) = installer::Qboot::new(target::QEMU, init_path)?;
 
-    let (mut app, start) = tui::App::new(updates);
+    let (mut app, start) = tui::App::new(updates, DEFAULTS);
     let _ = spawn(move || {
-        start.recv().expect("UI start");
-        qboot.install().expect("ok")
+        let path = start.recv().expect("UI start");
+        qboot.install(&path).expect("ok")
     });
 
     ratatui::run(|terminal| app.run(terminal))
@@ -66,8 +76,7 @@ pub mod installer {
             ))
         }
 
-        pub fn install(self) -> Result<()> {
-            let out_dir = Path::new("./qdboot");
+        pub fn install(self, out_dir: &Path) -> Result<()> {
             if out_dir.exists() {
                 fs::remove_dir_all(out_dir)?;
             }
@@ -150,6 +159,9 @@ pub mod installer {
 
 // Supported targets and the files we need to install for each
 mod target {
+    pub const QEMU: StaticTarget = Target::new(&["linux-lts"]);
+
+    type StaticTarget = Target<'static, &'static [Package<'static>]>;
     pub type Package<'a> = &'a str;
 
     pub struct Target<'a, P> {
@@ -170,8 +182,4 @@ mod target {
             self.pkgs.into_iter()
         }
     }
-
-    type StaticTarget = Target<'static, &'static [Package<'static>]>;
-
-    pub const QEMU: StaticTarget = Target::new(&["linux-lts"]);
 }
