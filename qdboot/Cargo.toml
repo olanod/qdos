@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 directories = "6.0.0"
+cpio = "0.4.1"
 # apk
 ureq = { version = "3.1.4", default-features = false }
 tar = "0.4.44"
@@ -16,4 +17,3 @@ crossterm = "0.29.0"
 ratatui = "0.30.0"
 strum = "0.27.2"
 tui-prompts = "0.6.1"
-cpio-archive = "0.10.0"

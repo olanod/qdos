@@ -80,7 +80,7 @@ impl App {
         while let Ok(update) = self.chan_installer_updates.recv() {
             let (action, path) = match update {
                 Update::BootFile(path) => ("Adding to boot", path),
-                Update::CpioFile(path) => ("Installing", path),
+                Update::RdFile(path) => ("Installing", path),
                 Update::Ignored(path) => ("Skipping", path),
             };
             terminal.draw(|frame| self.render_install(frame, action, &path))?;

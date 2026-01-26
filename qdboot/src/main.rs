@@ -37,10 +37,10 @@ fn main() -> Result<()> {
 
 pub mod installer {
     use color_eyre::Result;
-    use cpio_archive::OdcBuilder;
+    use cpio::{NewcBuilder, newc::trailer};
     use std::{
         fs::{self, File},
-        io::{self, BufWriter, Read},
+        io::{self, Read, Write},
         os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
         sync::mpsc::{self, Receiver, Sender},
@@ -82,17 +82,17 @@ pub mod installer {
             }
             fs::create_dir(out_dir)?;
 
-            let dest = File::create_buffered(out_dir.join("initrd.cpio"))?;
-            let mut out = OdcBuilder::new(dest);
-            let arch = self.target.arch;
+            let mut out = File::create_buffered(out_dir.join("initrd.cpio"))?;
+            let mut ino = 0u32;
 
             let mut file = File::open(self.init_binary)?;
             let size = file.metadata()?.size();
             let init_file = Path::new("/sbin/init");
-            Self::save_file_to_archive(&mut out, init_file, 0o755, &mut file, size)?;
-            let _ = self.updater.send(Update::CpioFile(init_file.into()));
+            Self::save_file_to_archive(&mut out, init_file, &mut ino, 0o755, &mut file, size)?;
+            let _ = self.updater.send(Update::RdFile(init_file.into()));
 
             // Process packages and add files to archive
+            let arch = self.target.arch;
             for pkg in self.target.packages() {
                 let mut package = apk::fetch_package(arch, pkg)?;
                 package.process_files(|path, mut file| {
@@ -115,44 +115,46 @@ pub mod installer {
                         Self::save_file_to_archive(
                             &mut out,
                             &path,
+                            &mut ino,
                             file.header().mode()?,
                             &mut file,
                             size,
                         )?;
-                        let _ = self.updater.send(Update::CpioFile(path));
+                        let _ = self.updater.send(Update::RdFile(path));
                         Ok(())
                     }
                 })?;
             }
-            out.finish()?;
+            trailer(out)?;
 
             Ok(())
         }
 
         fn save_file_to_archive(
-            out: &mut OdcBuilder<BufWriter<File>>,
+            output: &mut impl Write,
             path: &Path,
+            ino: &mut u32,
             mode: u32,
             file: &mut impl Read,
             size: u64,
         ) -> Result<(), io::Error> {
-            let mut header = out.next_header();
-            header.name = path.to_string_lossy().into_owned();
-            header.mode = mode;
-            header.file_size = size;
+            let builder = NewcBuilder::new(&path.to_string_lossy())
+                .ino(*ino)
+                .mode(mode)
+                .uid(0)
+                .gid(0);
+            *ino += 1;
 
-            out.append_header_with_reader(header, file)
-                .map_err(|e| match e {
-                    cpio_archive::Error::Io(e) => e,
-                    e => io::Error::other(e),
-                })?;
+            let mut writer = builder.write(output, size as u32);
+            io::copy(file, &mut writer)?;
+            writer.finish()?;
             Ok(())
         }
     }
 
     pub enum Update {
         BootFile(PathBuf),
-        CpioFile(PathBuf),
+        RdFile(PathBuf),
         Ignored(PathBuf),
     }
 }
