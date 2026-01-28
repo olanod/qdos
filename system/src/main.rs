@@ -1,8 +1,13 @@
+use rustix::mount::{MountFlags, mount};
+use std::{thread::sleep, time::Duration};
+
 fn main() {
-    pid1::Pid1Settings::new()
-        .enable_log(true)
-        .timeout(std::time::Duration::from_secs(1))
-        .launch()
-        .expect("Launch failed");
-    println!("---------->>   Hello, world!");
+    let _ = std::fs::create_dir_all("/proc");
+    let _ = std::fs::create_dir_all("/sys");
+    let _ = mount("proc", "/proc", "proc", MountFlags::empty(), c"");
+    let _ = mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"");
+
+    loop {
+        sleep(Duration::from_secs(1));
+    }
 }

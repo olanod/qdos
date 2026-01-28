@@ -87,8 +87,8 @@ pub mod installer {
 
             let mut file = File::open(self.init_binary)?;
             let size = file.metadata()?.size();
-            let init_file = Path::new("/sbin/init");
-            Self::save_file_to_archive(&mut out, init_file, &mut ino, 0o755, &mut file, size)?;
+            let init_file = Path::new("init");
+            Self::save_file_to_archive(&mut out, init_file, &mut ino, 0o100755, &mut file, size)?;
             let _ = self.updater.send(Update::RdFile(init_file.into()));
 
             // Process packages and add files to archive
