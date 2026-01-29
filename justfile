@@ -1,9 +1,19 @@
 set shell := ["nu", "-c"]
 
-alpine_mirror := "https://ftp.halifax.rwth-aachen.de"
-# alpine_mirror := "https://mirror1.hs-esslingen.de/pub/Mirrors"
-alpine_kernel := "linux-lts-6.18.1-r0.apk"
-alpine_kernel_url := alpine_mirror / "alpine/latest-stable/main/aarch64" / alpine_kernel
+alias b := build
+alias i := installer
 
-test:
-    http get {{ alpine_kernel_url }} | save linux-lts.apk
+build:
+    cargo build -p qdos-system --release --target aarch64-unknown-linux-gnu
+
+installer: build
+    cargo run -p qdboot --release target/aarch64-unknown-linux-gnu/release/qdos-system
+
+run:
+    qemu-system-aarch64 -M virt \
+        -cpu cortex-a57 \
+        -m 1024 \
+        -kernel out/vmlinuz-lts \
+        -initrd out/initrd.cpio \
+        -nographic \
+        -append "quiet console=ttyAMA0"

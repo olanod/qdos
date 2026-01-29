@@ -12,7 +12,7 @@ mod apk;
 mod tui;
 
 const DEFAULTS: Defaults = Defaults {
-    out_dir: "./qdboot",
+    out_dir: "./out",
     username: "user",
     hostname: "qdos",
 };
@@ -112,15 +112,16 @@ pub mod installer {
                         let _ = self.updater.send(Update::BootFile(boot_file.into()));
                         Ok(())
                     } else {
-                        Self::save_file_to_archive(
-                            &mut out,
-                            &path,
-                            &mut ino,
-                            file.header().mode()?,
-                            &mut file,
-                            size,
-                        )?;
-                        let _ = self.updater.send(Update::RdFile(path));
+                        // Self::save_file_to_archive(
+                        //     &mut out,
+                        //     &path,
+                        //     &mut ino,
+                        //     file.header().mode()?,
+                        //     &mut file,
+                        //     size,
+                        // )?;
+                        // let _ = self.updater.send(Update::RdFile(path));
+                        let _ = self.updater.send(Update::Ignored(path));
                         Ok(())
                     }
                 })?;

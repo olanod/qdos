@@ -1,13 +1,9 @@
-use rustix::mount::{MountFlags, mount};
-use std::{thread::sleep, time::Duration};
+#[tokio::main(flavor = "multi_thread")]
+async fn main() {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).expect("set tracing subscriber");
 
-fn main() {
-    let _ = std::fs::create_dir_all("/proc");
-    let _ = std::fs::create_dir_all("/sys");
-    let _ = mount("proc", "/proc", "proc", MountFlags::empty(), c"");
-    let _ = mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"");
-
-    loop {
-        sleep(Duration::from_secs(1));
-    }
+    qdos_system::boot().await;
 }

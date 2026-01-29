@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = [
+  "system",
+  "qdboot",
+]
+
+[profile.release]
+strip = "symbols"
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
