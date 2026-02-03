@@ -112,16 +112,15 @@ pub mod installer {
                         let _ = self.updater.send(Update::BootFile(boot_file.into()));
                         Ok(())
                     } else {
-                        // Self::save_file_to_archive(
-                        //     &mut out,
-                        //     &path,
-                        //     &mut ino,
-                        //     file.header().mode()?,
-                        //     &mut file,
-                        //     size,
-                        // )?;
-                        // let _ = self.updater.send(Update::RdFile(path));
-                        let _ = self.updater.send(Update::Ignored(path));
+                        Self::save_file_to_archive(
+                            &mut out,
+                            &path,
+                            &mut ino,
+                            file.header().mode()?,
+                            &mut file,
+                            size,
+                        )?;
+                        let _ = self.updater.send(Update::RdFile(path));
                         Ok(())
                     }
                 })?;
@@ -162,7 +161,7 @@ pub mod installer {
 
 // Supported targets and the files we need to install for each
 mod target {
-    pub const QEMU: StaticTarget = Target::new(&["linux-lts"]);
+    pub const QEMU: StaticTarget = Target::new(&["linux-virt"]);
 
     type StaticTarget = Target<'static, &'static [Package<'static>]>;
     pub type Package<'a> = &'a str;

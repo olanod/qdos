@@ -13,7 +13,10 @@ run:
     qemu-system-aarch64 -M virt \
         -cpu cortex-a57 \
         -m 1024 \
-        -kernel out/vmlinuz-lts \
+        -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
+        -device virtio-gpu-pci \
         -nographic \
         -append "quiet console=ttyAMA0"
+
+# -display gtk,gl=on \

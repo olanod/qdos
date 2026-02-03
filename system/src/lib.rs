@@ -1,23 +1,29 @@
 use kameo::{
     Actor,
-    actor::Spawn,
+    actor::{ActorRef, Spawn},
     prelude::{Context, Message},
 };
 use rustix::{
     mount::{MountFlags, mount},
     system::reboot,
 };
-use tokio::{fs, io};
-use tracing::{debug, error, info, warn};
+use std::time::Duration;
+use tokio::{fs, io, time::sleep};
+use tracing::{debug, error};
+
+use crate::hw::Enumerate;
+
+mod hw;
 
 pub async fn boot() {
-    let sys = System::spawn_default();
+    let sys = System::spawn(System::new(hw::monitor()));
     sys.ask(()).await.expect("boot");
 }
 
-#[derive(Actor, Default)]
+#[derive(Actor)]
 pub struct System {
     pub target: Target,
+    hw: ActorRef<hw::HwManager>,
 }
 
 #[derive(Default)]
@@ -37,6 +43,9 @@ impl Message<()> for System {
         {
             error!("boot: {}", err);
         }
+        let _ = self.hw.stop_gracefully().await;
+        self.hw.wait_for_shutdown().await;
+        sleep(Duration::from_secs(2)).await;
         if let Err(err) = reboot(rustix::system::RebootCommand::PowerOff) {
             error!("{err}");
         }
@@ -44,9 +53,19 @@ impl Message<()> for System {
 }
 
 impl System {
+    fn new(hw: ActorRef<hw::HwManager>) -> Self {
+        System {
+            target: Target::Init,
+            hw,
+        }
+    }
+
     async fn boot(&mut self) -> io::Result<()> {
         self.target = Target::Configure;
         self.mount_essential().await?;
+        self.hw.wait_for_startup().await;
+        let devices = self.hw.ask(Enumerate).await.map_err(io::Error::other)?;
+        debug!("{devices:?}");
         self.target = Target::User;
         Ok(())
     }
@@ -54,9 +73,10 @@ impl System {
     async fn mount_essential(&self) -> io::Result<()> {
         fs::create_dir("/proc").await?;
         fs::create_dir("/sys").await?;
+        mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
         mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
         mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
-        debug!("mounted /proc and /sys");
+        debug!("mounted /dev /proc /sys");
         Ok(())
     }
 }
