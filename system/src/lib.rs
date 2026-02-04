@@ -16,7 +16,7 @@ use crate::hw::Enumerate;
 mod hw;
 
 pub async fn boot() {
-    let sys = System::spawn(System::new(hw::monitor()));
+    let sys = System::spawn(System::new(hw::manager().await));
     sys.ask(()).await.expect("boot");
 }
 
@@ -65,7 +65,19 @@ impl System {
         self.mount_essential().await?;
         self.hw.wait_for_startup().await;
         let devices = self.hw.ask(Enumerate).await.map_err(io::Error::other)?;
-        debug!("{devices:?}");
+
+        debug!(
+            "{:?} {:#?}",
+            devices.len(),
+            devices.iter().map(|d| d.path.to_str()).collect::<Vec<_>>()
+        );
+        debug!(
+            "{:#?}",
+            devices
+                .iter()
+                .filter_map(|d| d.modalias.as_ref().map(|m| (d.path.to_str(), m)))
+                .collect::<Vec<_>>()
+        );
         self.target = Target::User;
         Ok(())
     }
