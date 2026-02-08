@@ -143,9 +143,10 @@ pub mod installer {
         ) -> Result<(), io::Error> {
             let builder = NewcBuilder::new(&path.to_string_lossy())
                 .ino(*ino)
-                .mode(mode)
                 .uid(0)
-                .gid(0);
+                .gid(0)
+                .mode(mode)
+                .set_mode_file_type(ModeFileType::Regular);
             *ino += 1;
 
             let mut writer = builder.write(output, size as u32);
