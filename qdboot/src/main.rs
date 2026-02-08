@@ -37,10 +37,15 @@ fn main() -> Result<()> {
 
 pub mod installer {
     use color_eyre::Result;
-    use cpio::{NewcBuilder, newc::trailer};
+    use cpio::{
+        NewcBuilder,
+        newc::{ModeFileType, trailer},
+    };
     use std::{
+        collections::HashSet,
         fs::{self, File},
         io::{self, Read, Write},
+        iter::successors,
         os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
         sync::mpsc::{self, Receiver, Sender},
@@ -84,6 +89,7 @@ pub mod installer {
 
             let mut out = File::create_buffered(out_dir.join("initrd.cpio"))?;
             let mut ino = 0u32;
+            let mut parents = HashSet::new();
 
             let mut file = File::open(self.init_binary)?;
             let size = file.metadata()?.size();
@@ -112,13 +118,10 @@ pub mod installer {
                         let _ = self.updater.send(Update::BootFile(boot_file.into()));
                         Ok(())
                     } else {
+                        let mode = file.header().mode()?;
+                        Self::create_parent_dirs(&mut out, &path, &mut ino, mode, &mut parents)?;
                         Self::save_file_to_archive(
-                            &mut out,
-                            &path,
-                            &mut ino,
-                            file.header().mode()?,
-                            &mut file,
-                            size,
+                            &mut out, &path, &mut ino, mode, &mut file, size,
                         )?;
                         let _ = self.updater.send(Update::RdFile(path));
                         Ok(())
@@ -148,6 +151,32 @@ pub mod installer {
             let mut writer = builder.write(output, size as u32);
             io::copy(file, &mut writer)?;
             writer.finish()?;
+            Ok(())
+        }
+
+        fn create_parent_dirs(
+            output: &mut impl Write,
+            path: &Path,
+            ino: &mut u32,
+            mode: u32,
+            created_dirs: &mut HashSet<PathBuf>,
+        ) -> Result<(), io::Error> {
+            let dirs_to_create = successors(path.parent(), |p| p.parent())
+                .take_while(|p| !p.as_os_str().is_empty())
+                .take_while(|p| created_dirs.insert(p.to_path_buf()))
+                .collect::<Vec<_>>();
+
+            for dir in dirs_to_create.iter().rev() {
+                let writer = NewcBuilder::new(&dir.to_string_lossy())
+                    .ino(*ino)
+                    .uid(0)
+                    .gid(0)
+                    .mode(mode)
+                    .set_mode_file_type(ModeFileType::Directory)
+                    .write(&mut *output, 0);
+                *ino += 1;
+                writer.finish()?;
+            }
             Ok(())
         }
     }
