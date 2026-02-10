@@ -1,57 +1,108 @@
 use kameo::{message::StreamMessage, prelude::*};
-use rustix::net::{
-    AddressFamily, SocketFlags, SocketType, bind,
-    netlink::{KOBJECT_UEVENT, SocketAddrNetlink},
-    socket_with,
+use rustix::{
+    mount::{MountFlags, mount},
+    net::{
+        self, AddressFamily, SocketFlags, SocketType,
+        netlink::{KOBJECT_UEVENT, SocketAddrNetlink},
+    },
+    system,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{HashMap, HashSet},
     os::unix::net::UnixStream as StdUnixStream,
     path::{Path, PathBuf},
     str::{self, FromStr},
 };
 use tokio::{
-    fs,
+    fs::{self, File},
     io::{self, AsyncReadExt},
     net::UnixStream,
     sync::mpsc,
     task::AbortHandle,
 };
-use tokio_stream::{Stream, wrappers::ReceiverStream};
-use tracing::debug;
+use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
+use tracing::{debug, trace, warn};
 
-const ALPINE_KERNEL: &str = "virt";
+type DeviceDetected = StreamMessage<DeviceEvent, Vec<Device>, ()>;
 
-type DeviceDetected = StreamMessage<DeviceEvent, (), ()>;
-
-pub async fn manager() -> ActorRef<HwManager> {
-    let kernel_ver =
-        fs::read_to_string(format!("/usr/share/kernel/{ALPINE_KERNEL}/kernel.release"))
-            .await
-            .expect("alpine kernel release");
-    HwManager::spawn(HwManager::new(kernel_ver))
+pub async fn manager(kernel_ver: &'static str) -> ActorRef<HwManager> {
+    let mod_db = get_modalias_db(kernel_ver).await.expect("modalias db");
+    HwManager::spawn(HwManager::new(kernel_ver, mod_db))
 }
 
 pub struct HwManager {
-    devices: BTreeMap<u16, Device>,
-    kernel_ver: String,
-    socket: StdUnixStream,
+    devices: HashMap<String, Device>,
+    modules: HashSet<String>,
+    mod_db: HashMap<String, String>,
+    kernel_ver: &'static str,
+    mon_socket: StdUnixStream,
     mon_abort: Option<AbortHandle>,
 }
 
 #[messages]
 impl HwManager {
     #[message]
-    pub fn enumerate(&self) -> Vec<Device> {
+    pub fn enumerate_devices(&self) -> Vec<Device> {
         self.devices.values().cloned().collect()
     }
 
-    async fn load_modules(&self) {}
+    #[message]
+    pub fn list_modules(&self) -> Vec<String> {
+        self.list_loaded_modules().map(String::from).collect()
+    }
+
+    #[message]
+    pub async fn load_modules(&mut self, modules: Vec<String>) -> io::Result<()> {
+        for module in modules {
+            // TODO
+            trace!("Loading module {module}");
+            let mod_path = Path::new("/lib/modules")
+                .join(self.kernel_ver)
+                .join(&module);
+            let mod_file = File::open(mod_path).await?;
+            system::finit_module(mod_file, c"", 0)?;
+            self.modules.insert(module);
+        }
+        Ok(())
+    }
+}
+
+impl Message<DeviceDetected> for HwManager {
+    type Reply = io::Result<()>;
+
+    async fn handle(
+        &mut self,
+        msg: DeviceDetected,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        debug!("------> detected");
+        match msg {
+            StreamMessage::Started(initial) => {
+                let modules = initial.into_iter().filter_map(|dev| dev.modalias).collect();
+                trace!("gonna load {modules:?}");
+                ctx.actor_ref()
+                    .tell(LoadModules { modules })
+                    .await
+                    .map_err(io::Error::other)?;
+                // self.load_modules(mods).await.ins;
+            }
+            StreamMessage::Next(DeviceEvent { action, device }) => {
+                debug!("Device action {action:?} {:?}", &device.path);
+                match action {
+                    Action::Add | Action::Change => todo!(),
+                    Action::Remove => todo!(),
+                    _ => { /* TODO ignore? */ }
+                }
+            }
+            StreamMessage::Finished(_) => debug!("Device stream finished"),
+        }
+        Ok(())
+    }
 }
 
 impl HwManager {
-    pub fn new(kernel_ver: String) -> Self {
-        let socket = socket_with(
+    pub fn new(kernel_ver: &'static str, mod_db: HashMap<String, String>) -> Self {
+        let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
             SocketFlags::NONBLOCK,
@@ -59,35 +110,38 @@ impl HwManager {
         )
         .expect("create uevent socket");
         HwManager {
-            devices: BTreeMap::new(),
+            devices: HashMap::new(),
+            mod_db,
             kernel_ver,
-            socket: StdUnixStream::from(socket),
+            modules: HashSet::new(),
+            mon_socket: StdUnixStream::from(socket),
             mon_abort: None,
         }
     }
 
-    fn scan_devices(&self) -> impl Stream<Item = Device> {
-        let (tx, rx) = mpsc::channel(10);
-        tokio::spawn(async move {
-            let mut bus_entries = fs::read_dir(&Path::new("/sys/bus")).await?;
+    fn list_loaded_modules(&self) -> impl Iterator<Item = &str> {
+        self.modules.iter().map(String::as_str)
+    }
 
-            while let Ok(Some(bus_entry)) = bus_entries.next_entry().await {
-                // let bus_name = bus_entry.file_name().to_string_lossy().to_string();
-                let devices_path = bus_entry.path().join("devices");
+    async fn scan_devices(&self) -> io::Result<Vec<Device>> {
+        let mut devices = Vec::new();
+        let mut bus_entries = fs::read_dir(&Path::new("/sys/bus")).await?;
 
-                let mut device_entries = fs::read_dir(&devices_path).await?;
-                while let Ok(Some(device_entry)) = device_entries.next_entry().await {
-                    let mut device = Device::new(device_entry.path());
+        while let Ok(Some(bus_entry)) = bus_entries.next_entry().await {
+            // let bus_name = bus_entry.file_name().to_string_lossy().to_string();
+            let devices_path = bus_entry.path().join("devices");
 
-                    let modalias_path = device_entry.path().join("modalias");
-                    device.modalias = fs::read_to_string(&modalias_path).await.ok();
-                    // TODO get other properties
-                    tx.send(device).await;
-                }
+            let mut device_entries = fs::read_dir(&devices_path).await?;
+            while let Ok(Some(device_entry)) = device_entries.next_entry().await {
+                let mut device = Device::new(device_entry.path());
+
+                let modalias_path = device_entry.path().join("modalias");
+                device.modalias = fs::read_to_string(&modalias_path).await.ok();
+                // TODO get other properties
+                devices.push(device);
             }
-            Ok::<_, io::Error>(())
-        });
-        ReceiverStream::new(rx)
+        }
+        Ok(devices)
     }
 
     fn device_monitor(
@@ -113,16 +167,30 @@ impl HwManager {
 
         Ok((ReceiverStream::new(rx), handle.abort_handle()))
     }
+
+    async fn mount_essential() -> io::Result<()> {
+        trace!("mounting essential");
+        fs::create_dir("/proc").await?;
+        fs::create_dir("/sys").await?;
+        mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
+        mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
+        mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
+        debug!("mounted /dev /proc /sys");
+        Ok(())
+    }
 }
 
 impl Actor for HwManager {
     type Args = Self;
     type Error = io::Error;
     async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        bind(&hw.socket, &SocketAddrNetlink::new(0, 1))?;
-        hw.load_modules().await;
-        let (stream, mon_handle) = Self::device_monitor(hw.socket.try_clone()?)?;
-        actor_ref.attach_stream(stream, (), ());
+        trace!("Starting HwManager");
+        Self::mount_essential().await?;
+        net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;
+        // hw.scan_loadable_modules().await;
+        let initial = hw.scan_devices().await?;
+        let (stream, mon_handle) = Self::device_monitor(hw.mon_socket.try_clone()?)?;
+        actor_ref.attach_stream(stream, initial, ());
         hw.mon_abort = Some(mon_handle);
         Ok(hw)
     }
@@ -132,34 +200,11 @@ impl Actor for HwManager {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
-        debug!("stopping monitor service");
         if let Some(task) = self.mon_abort.as_ref() {
+            trace!("Stopping monitor stream");
             task.abort()
         };
         Ok(())
-    }
-}
-
-impl Message<DeviceDetected> for HwManager {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        msg: DeviceDetected,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        match msg {
-            StreamMessage::Next(DeviceEvent { action, device }) => {
-                debug!("{action:?} {:?}", &device.path);
-                match action {
-                    Action::Add | Action::Change => todo!(),
-                    Action::Remove => todo!(),
-                    _ => { /* TODO ignore? */ }
-                }
-            }
-            StreamMessage::Started(_) => debug!("Device stream started"),
-            StreamMessage::Finished(_) => debug!("Device stream finished"),
-        }
     }
 }
 
@@ -208,6 +253,21 @@ impl FromStr for Action {
             _ => return Err(()),
         })
     }
+}
+
+async fn get_modalias_db(ver: &str) -> Option<HashMap<String, String>> {
+    let modalias = fs::read_to_string(&Path::new("/lib/modules/").join(ver).join("modules.alias"))
+        .await
+        .inspect_err(|e| warn!("{e}"))
+        .ok()?;
+    modalias.lines().try_fold(HashMap::new(), |mut m, a| {
+        if a.starts_with("alias")
+            && let Some((pattern, name)) = a.strip_prefix("alias")?.split_once(' ')
+        {
+            m.insert(pattern.into(), name.into());
+        }
+        Some(m)
+    })
 }
 
 fn parse_uevent(data: &[u8]) -> Option<DeviceEvent> {

@@ -9,14 +9,38 @@ use rustix::{
 };
 use std::time::Duration;
 use tokio::{fs, io, time::sleep};
-use tracing::{debug, error};
+use tracing::{debug, error, trace};
 
-use crate::hw::Enumerate;
+use crate::hw::LoadModules;
 
 mod hw;
 
+mod linux {
+    use tokio::{fs, sync::OnceCell};
+
+    static RELEASE: OnceCell<String> = OnceCell::const_new();
+    pub async fn kernel_release() -> &'static str {
+        RELEASE
+            .get_or_init(async || read_release().await.expect("release file exists"))
+            .await
+            .as_str()
+    }
+
+    async fn read_release() -> std::io::Result<String> {
+        let release = fs::read_dir("/usr/share/kernel")
+            .await?
+            .next_entry()
+            .await?
+            .expect("dir not empty");
+        fs::read_to_string(release.path().join("kernel.release"))
+            .await
+            .map(|s| s.trim().into())
+    }
+}
+
 pub async fn boot() {
-    let sys = System::spawn(System::new(hw::manager().await));
+    let kernel_ver = linux::kernel_release().await;
+    let sys = System::spawn(System::new(hw::manager(kernel_ver).await));
     sys.ask(()).await.expect("boot");
 }
 
@@ -41,11 +65,10 @@ impl Message<()> for System {
         if matches!(self.target, Target::Init)
             && let Err(err) = self.boot().await
         {
-            error!("boot: {}", err);
+            error!("Couldn't boot: {err}");
         }
         let _ = self.hw.stop_gracefully().await;
         self.hw.wait_for_shutdown().await;
-        sleep(Duration::from_secs(2)).await;
         if let Err(err) = reboot(rustix::system::RebootCommand::PowerOff) {
             error!("{err}");
         }
@@ -62,33 +85,11 @@ impl System {
 
     async fn boot(&mut self) -> io::Result<()> {
         self.target = Target::Configure;
-        self.mount_essential().await?;
         self.hw.wait_for_startup().await;
-        let devices = self.hw.ask(Enumerate).await.map_err(io::Error::other)?;
+        // self.hw.ask(LoadModules).await.map_err(io::Error::other)?;
 
-        debug!(
-            "{:?} {:#?}",
-            devices.len(),
-            devices.iter().map(|d| d.path.to_str()).collect::<Vec<_>>()
-        );
-        debug!(
-            "{:#?}",
-            devices
-                .iter()
-                .filter_map(|d| d.modalias.as_ref().map(|m| (d.path.to_str(), m)))
-                .collect::<Vec<_>>()
-        );
+        sleep(Duration::from_secs(2)).await;
         self.target = Target::User;
-        Ok(())
-    }
-
-    async fn mount_essential(&self) -> io::Result<()> {
-        fs::create_dir("/proc").await?;
-        fs::create_dir("/sys").await?;
-        mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
-        mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
-        mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
-        debug!("mounted /dev /proc /sys");
         Ok(())
     }
 }
