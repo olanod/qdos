@@ -1,4 +1,5 @@
 use kameo::{message::StreamMessage, prelude::*};
+use modules_db::ModulesDb;
 use rustix::{
     mount::{MountFlags, mount},
     net::{
@@ -20,8 +21,10 @@ use tokio::{
     sync::mpsc,
     task::AbortHandle,
 };
-use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
+use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, trace, warn};
+
+mod modules_db;
 
 type DeviceDetected = StreamMessage<DeviceEvent, Vec<Device>, ()>;
 
@@ -33,7 +36,7 @@ pub async fn manager(kernel_ver: &'static str) -> ActorRef<HwManager> {
 pub struct HwManager {
     devices: HashMap<String, Device>,
     modules: HashSet<String>,
-    mod_db: HashMap<String, String>,
+    mod_db: ModulesDb,
     kernel_ver: &'static str,
     mon_socket: StdUnixStream,
     mon_abort: Option<AbortHandle>,
@@ -52,7 +55,7 @@ impl HwManager {
     }
 
     #[message]
-    pub async fn load_modules(&mut self, modules: Vec<String>) -> io::Result<()> {
+    pub async fn load_modules(&mut self, modules: HashSet<String>) -> io::Result<()> {
         for module in modules {
             // TODO
             trace!("Loading module {module}");
@@ -75,16 +78,14 @@ impl Message<DeviceDetected> for HwManager {
         msg: DeviceDetected,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        debug!("------> detected");
         match msg {
             StreamMessage::Started(initial) => {
-                let modules = initial.into_iter().filter_map(|dev| dev.modalias).collect();
-                trace!("gonna load {modules:?}");
+                let modalias_list = initial.iter().filter_map(|dev| dev.modalias.as_deref());
+                let modules = self.mod_db.find_all_modules(modalias_list);
                 ctx.actor_ref()
                     .tell(LoadModules { modules })
                     .await
                     .map_err(io::Error::other)?;
-                // self.load_modules(mods).await.ins;
             }
             StreamMessage::Next(DeviceEvent { action, device }) => {
                 debug!("Device action {action:?} {:?}", &device.path);
@@ -101,7 +102,7 @@ impl Message<DeviceDetected> for HwManager {
 }
 
 impl HwManager {
-    pub fn new(kernel_ver: &'static str, mod_db: HashMap<String, String>) -> Self {
+    pub fn new(kernel_ver: &'static str, mod_db: ModulesDb) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
@@ -136,7 +137,10 @@ impl HwManager {
                 let mut device = Device::new(device_entry.path());
 
                 let modalias_path = device_entry.path().join("modalias");
-                device.modalias = fs::read_to_string(&modalias_path).await.ok();
+                device.modalias = fs::read_to_string(&modalias_path)
+                    .await
+                    .ok()
+                    .map(|s| s.trim().to_string());
                 // TODO get other properties
                 devices.push(device);
             }
@@ -255,49 +259,29 @@ impl FromStr for Action {
     }
 }
 
-async fn get_modalias_db(ver: &str) -> Option<HashMap<String, String>> {
-    let modalias = fs::read_to_string(&Path::new("/lib/modules/").join(ver).join("modules.alias"))
+async fn get_modalias_db(ver: &str) -> Option<ModulesDb> {
+    let content = fs::read_to_string(Path::new("/lib/modules/").join(ver).join("modules.alias"))
         .await
         .inspect_err(|e| warn!("{e}"))
         .ok()?;
-    modalias.lines().try_fold(HashMap::new(), |mut m, a| {
-        if a.starts_with("alias")
-            && let Some((pattern, name)) = a.strip_prefix("alias")?.split_once(' ')
-        {
-            m.insert(pattern.into(), name.into());
-        }
-        Some(m)
-    })
+    Some(ModulesDb::from_aliases(&content))
 }
 
 fn parse_uevent(data: &[u8]) -> Option<DeviceEvent> {
-    let s = str::from_utf8(data).ok()?;
-    let mut action = None;
-    let mut devpath = None;
-    let mut subsystem = None;
-    let mut modalias = None;
-    let mut devname = None;
-
-    for line in s.split('\0').filter(|l| !l.is_empty()) {
-        if let Some((key, value)) = line.split_once('=') {
-            match key {
-                "ACTION" => action = value.parse().ok(),
-                "DEVPATH" => devpath = Some(value.to_string()),
-                "SUBSYSTEM" => subsystem = Some(value.to_string()),
-                "MODALIAS" => modalias = Some(value.to_string()),
-                "DEVNAME" => devname = Some(value.to_string()),
-                _ => {} // Ignore other fields for now
-            }
-        }
-    }
+    let fields: HashMap<&str, String> = str::from_utf8(data)
+        .ok()?
+        .split('\0')
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k, v.to_string()))
+        .collect();
 
     Some(DeviceEvent {
-        action: action?,
+        action: fields.get("ACTION").and_then(|s| s.parse().ok())?,
         device: Device {
-            path: PathBuf::from("/sys").join(devpath?.trim_start_matches('/')),
-            subsystem,
-            modalias,
-            devname,
+            path: PathBuf::from("/sys").join(fields.get("DEVPATH")?.trim_start_matches('/')),
+            subsystem: fields.get("SUBSYSTEM").cloned(),
+            modalias: fields.get("MODALIAS").cloned(),
+            devname: fields.get("DEVNAME").cloned(),
         },
     })
 }
