@@ -1,7 +1,10 @@
+use core::iter;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
+    path::PathBuf,
 };
+use tokio::fs;
 
 const PREFIXES: &[&str] = &[
     "pci:",
@@ -21,31 +24,47 @@ const PREFIXES: &[&str] = &[
     "rpmsg:",
 ];
 
+type Patterns = [Vec<(String, String)>; 16];
+
 pub struct ModulesDb {
+    base_path: PathBuf,
     // Index corresponds to PREFIXES array, last element is "other"
-    patterns: [Vec<(String, String)>; 16],
+    modalias: Patterns,
+    moddep: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl ModulesDb {
-    pub fn from_aliases(content: &str) -> Self {
-        let mut patterns: [Vec<(String, String)>; 16] = Default::default();
+    pub async fn new(base_path: PathBuf) -> Self {
+        let modalias = fs::read_to_string(base_path.join("modules.alias"))
+            .await
+            .expect("modules.alias db");
+        let mut moddep: HashMap<PathBuf, Vec<PathBuf>> =
+            fs::read_to_string(base_path.join("modules.dep"))
+                .await
+                .expect("modules.dep db")
+                .lines()
+                .fold(HashMap::new(), |mut map, l| {
+                    let (m, deps) = l.split_once(':').expect("':' in every line");
+                    map.insert(
+                        PathBuf::from(m),
+                        deps.split_whitespace().map(PathBuf::from).collect(),
+                    );
+                    map
+                });
 
-        content
-            .lines()
-            .filter_map(|line| line.strip_prefix("alias "))
-            .filter_map(|rest| rest.split_once(' '))
-            .map(|(pattern, module)| (pattern.trim().to_string(), module.trim().to_string()))
-            .for_each(|entry| {
-                let idx = PREFIXES
-                    .iter()
-                    .enumerate()
-                    .find(|(_, prefix)| entry.0.starts_with(*prefix))
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(15); // 15 is "other"
-                patterns[idx].push(entry);
-            });
+        for key in moddep.keys().cloned().collect::<Vec<_>>() {
+            let mut ordered = Vec::new();
+            let mut visited = HashSet::new();
+            Self::collect_deps(&moddep, &key, &mut ordered, &mut visited);
+            *moddep.get_mut(&key).expect("key exists") = ordered;
+        }
 
-        ModulesDb { patterns }
+        let modalias = Self::parse_modalias(&modalias);
+        ModulesDb {
+            base_path,
+            modalias,
+            moddep,
+        }
     }
 
     pub fn find_modules(&self, modalias: &str) -> HashSet<String> {
@@ -56,7 +75,7 @@ impl ModulesDb {
             .map(|(idx, _)| idx)
             .unwrap_or(15);
 
-        self.patterns[idx]
+        self.modalias[idx]
             .iter()
             .filter(|&(pattern, _)| modalias_matches(modalias, pattern))
             .map(|(_, module)| module.clone())
@@ -79,13 +98,61 @@ impl ModulesDb {
             .collect()
     }
 
+    pub fn resolve(&self, module: &str) -> Option<impl Iterator<Item = PathBuf> + '_> {
+        let module_b = module.replace("_", "-");
+        let (m, deps) = self.moddep.iter().find(|(m, _)| {
+            let m = m.to_str().expect("unicode");
+            m.contains(module) || m.contains(module_b.as_str())
+        })?;
+        Some(
+            deps.iter()
+                .chain(iter::once(m))
+                .map(|m| self.base_path.join(m)),
+        )
+    }
+
+    fn collect_deps(
+        moddep: &HashMap<PathBuf, Vec<PathBuf>>,
+        module: &PathBuf,
+        ordered: &mut Vec<PathBuf>,
+        visited: &mut HashSet<PathBuf>,
+    ) {
+        if let Some(deps) = moddep.get(module) {
+            for dep in deps {
+                if visited.insert(dep.clone()) {
+                    Self::collect_deps(moddep, dep, ordered, visited);
+                    ordered.push(dep.clone());
+                }
+            }
+        }
+    }
+
     pub fn stats(&self) -> HashMap<&'static str, usize> {
         PREFIXES
             .iter()
             .enumerate()
-            .map(|(idx, name)| (name.trim_end_matches(':'), self.patterns[idx].len()))
-            .chain(std::iter::once(("other", self.patterns[15].len())))
+            .map(|(idx, name)| (name.trim_end_matches(':'), self.modalias[idx].len()))
+            .chain(std::iter::once(("other", self.modalias[15].len())))
             .collect()
+    }
+
+    fn parse_modalias(content: &str) -> Patterns {
+        let mut patterns: Patterns = Default::default();
+        content
+            .lines()
+            .filter_map(|line| line.strip_prefix("alias "))
+            .filter_map(|rest| rest.split_once(' '))
+            .map(|(pattern, module)| (pattern.trim().to_string(), module.trim().to_string()))
+            .for_each(|entry| {
+                let idx = PREFIXES
+                    .iter()
+                    .enumerate()
+                    .find(|(_, prefix)| entry.0.starts_with(*prefix))
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(15); // 15 is "other"
+                patterns[idx].push(entry);
+            });
+        patterns
     }
 }
 

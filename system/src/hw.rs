@@ -1,3 +1,4 @@
+use flate2::bufread::GzDecoder;
 use kameo::{message::StreamMessage, prelude::*};
 use modules_db::ModulesDb;
 use rustix::{
@@ -10,16 +11,18 @@ use rustix::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    io::Read,
     os::unix::net::UnixStream as StdUnixStream,
     path::{Path, PathBuf},
     str::{self, FromStr},
+    sync::Arc,
 };
 use tokio::{
-    fs::{self, File},
+    fs,
     io::{self, AsyncReadExt},
     net::UnixStream,
-    sync::mpsc,
-    task::AbortHandle,
+    sync::{Semaphore, mpsc},
+    task::{AbortHandle, JoinSet},
 };
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, trace, warn};
@@ -29,15 +32,14 @@ mod modules_db;
 type DeviceDetected = StreamMessage<DeviceEvent, Vec<Device>, ()>;
 
 pub async fn manager(kernel_ver: &'static str) -> ActorRef<HwManager> {
-    let mod_db = get_modalias_db(kernel_ver).await.expect("modalias db");
-    HwManager::spawn(HwManager::new(kernel_ver, mod_db))
+    let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
+    HwManager::spawn(HwManager::new(mod_db))
 }
 
 pub struct HwManager {
     devices: HashMap<String, Device>,
-    modules: HashSet<String>,
+    modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
-    kernel_ver: &'static str,
     mon_socket: StdUnixStream,
     mon_abort: Option<AbortHandle>,
 }
@@ -50,21 +52,41 @@ impl HwManager {
     }
 
     #[message]
-    pub fn list_modules(&self) -> Vec<String> {
-        self.list_loaded_modules().map(String::from).collect()
+    pub fn list_modules(&self) -> Vec<PathBuf> {
+        self.list_loaded_modules().map(PathBuf::from).collect()
     }
 
     #[message]
     pub async fn load_modules(&mut self, modules: HashSet<String>) -> io::Result<()> {
-        for module in modules {
-            // TODO
-            trace!("Loading module {module}");
-            let mod_path = Path::new("/lib/modules")
-                .join(self.kernel_ver)
-                .join(&module);
-            let mod_file = File::open(mod_path).await?;
-            system::finit_module(mod_file, c"", 0)?;
-            self.modules.insert(module);
+        for module in modules.into_iter() {
+            let Some(mod_paths) = self.mod_db.resolve(&module) else {
+                return Err(io::ErrorKind::NotFound.into());
+            };
+            let mut set = JoinSet::<io::Result<_>>::new();
+            // TODO: could load modules concurrently but we might face race conditions with a dependency loading after
+            let semaphore = Arc::new(Semaphore::new(1));
+            for path in mod_paths {
+                let permit = semaphore.clone().acquire_owned().await.expect("opened");
+                set.spawn_blocking(move || {
+                    use std::{fs::File, io::BufReader};
+                    let _p = permit;
+                    let mut file = GzDecoder::new(BufReader::new(File::open(&path)?));
+                    let mut buf = Vec::new();
+                    file.read_to_end(&mut buf)?;
+                    trace!("Loading module {:?}", path.file_stem());
+                    system::init_module(&buf, c"")?;
+                    Ok(path)
+                });
+            }
+            while let Some(Ok(res)) = set.join_next().await {
+                match res {
+                    Ok(mod_path) => {
+                        trace!("Loaded {:?}", mod_path.file_stem());
+                        self.modules.insert(mod_path);
+                    }
+                    Err(e) => warn!("Failed loading {e}"),
+                }
+            }
         }
         Ok(())
     }
@@ -88,7 +110,7 @@ impl Message<DeviceDetected> for HwManager {
                     .map_err(io::Error::other)?;
             }
             StreamMessage::Next(DeviceEvent { action, device }) => {
-                debug!("Device action {action:?} {:?}", &device.path);
+                debug!("Device {action:?} {:?}", &device.path);
                 match action {
                     Action::Add | Action::Change => todo!(),
                     Action::Remove => todo!(),
@@ -102,7 +124,7 @@ impl Message<DeviceDetected> for HwManager {
 }
 
 impl HwManager {
-    pub fn new(kernel_ver: &'static str, mod_db: ModulesDb) -> Self {
+    pub fn new(mod_db: ModulesDb) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
@@ -113,15 +135,14 @@ impl HwManager {
         HwManager {
             devices: HashMap::new(),
             mod_db,
-            kernel_ver,
             modules: HashSet::new(),
             mon_socket: StdUnixStream::from(socket),
             mon_abort: None,
         }
     }
 
-    fn list_loaded_modules(&self) -> impl Iterator<Item = &str> {
-        self.modules.iter().map(String::as_str)
+    fn list_loaded_modules(&self) -> impl Iterator<Item = &Path> {
+        self.modules.iter().map(PathBuf::as_path)
     }
 
     async fn scan_devices(&self) -> io::Result<Vec<Device>> {
@@ -159,7 +180,7 @@ impl HwManager {
                 loop {
                     let n = sock_stream.read(&mut buf).await?;
                     let Some(event) = parse_uevent(&buf[..n]) else {
-                        debug!("failed to parse uevent");
+                        warn!("failed to parse uevent");
                         break;
                     };
                     tx.send(event).await.map_err(io::Error::other)?;
@@ -215,17 +236,17 @@ impl Actor for HwManager {
 #[derive(Debug, Clone)]
 pub struct Device {
     pub path: PathBuf,
-    pub subsystem: Option<String>,
     pub modalias: Option<String>,
-    pub devname: Option<String>,
+    pub _subsystem: Option<String>,
+    pub _devname: Option<String>,
 }
 impl Device {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            subsystem: None,
             modalias: None,
-            devname: None,
+            _subsystem: None,
+            _devname: None,
         }
     }
 }
@@ -259,15 +280,8 @@ impl FromStr for Action {
     }
 }
 
-async fn get_modalias_db(ver: &str) -> Option<ModulesDb> {
-    let content = fs::read_to_string(Path::new("/lib/modules/").join(ver).join("modules.alias"))
-        .await
-        .inspect_err(|e| warn!("{e}"))
-        .ok()?;
-    Some(ModulesDb::from_aliases(&content))
-}
-
 fn parse_uevent(data: &[u8]) -> Option<DeviceEvent> {
+    trace!("parsing uevent {:?}", str::from_utf8(data));
     let fields: HashMap<&str, String> = str::from_utf8(data)
         .ok()?
         .split('\0')
@@ -279,9 +293,9 @@ fn parse_uevent(data: &[u8]) -> Option<DeviceEvent> {
         action: fields.get("ACTION").and_then(|s| s.parse().ok())?,
         device: Device {
             path: PathBuf::from("/sys").join(fields.get("DEVPATH")?.trim_start_matches('/')),
-            subsystem: fields.get("SUBSYSTEM").cloned(),
             modalias: fields.get("MODALIAS").cloned(),
-            devname: fields.get("DEVNAME").cloned(),
+            _subsystem: fields.get("SUBSYSTEM").cloned(),
+            _devname: fields.get("DEVNAME").cloned(),
         },
     })
 }

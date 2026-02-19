@@ -1278,6 +1278,7 @@ name = "qdos-system"
 version = "0.1.0"
 dependencies = [
  "eyra",
+ "flate2",
  "kameo",
  "rustix",
  "tokio",

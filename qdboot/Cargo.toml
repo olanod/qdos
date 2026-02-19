@@ -9,7 +9,7 @@ cpio = "0.4.1"
 # apk
 ureq = { version = "3.1.4", default-features = false }
 tar = "0.4.44"
-flate2 = "1.1.5"
+flate2 = { workspace = true }
 
 # TUI
 color-eyre = "0.6.5"

@@ -5,6 +5,9 @@ members = [
   "qdboot",
 ]
 
+[workspace.dependencies]
+flate2 = "1.1.5"
+
 [profile.release]
 strip = "symbols"
 panic = "abort"
