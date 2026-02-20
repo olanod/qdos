@@ -1,74 +1,95 @@
-use std::time::Duration;
+use std::{thread, time::Duration};
 
-use kameo::{
-    Actor,
-    actor::{ActorRef, Spawn},
-    prelude::{Context, Message},
-};
+use kameo::actor::Spawn;
 use kameo_actors::{DeliveryStrategy, message_bus::MessageBus};
-use tokio::{io, time::sleep};
+use rustix::{
+    process::{Signal, WaitOptions, kill_process, wait},
+    system::{RebootCommand, reboot},
+    thread::Pid,
+};
+use signal_hook::{
+    consts::{SIGCHLD, SIGINT, SIGTERM},
+    iterator::Signals,
+};
+use tokio::runtime::Builder;
+use tracing::{trace, warn};
 
-use crate::hw::HwManager;
+use crate::system::{Cmd, System};
 
 mod hw;
+mod system;
 
-pub async fn boot() -> ActorRef<System> {
-    let kernel_ver = linux::kernel_release().await;
-    let bus = MessageBus::spawn(MessageBus::new(DeliveryStrategy::Guaranteed));
-    let hw = hw::manager(kernel_ver, bus.clone()).await;
-
-    let sys = System::spawn(System::new(bus, hw));
-    sys.tell(Cmd::Init).await.expect("boot");
-    sys
+unsafe extern "C" {
+    fn fork() -> i32;
 }
 
-#[derive(Actor)]
-pub struct System {
-    hw: ActorRef<HwManager>,
-    bus: ActorRef<MessageBus>,
-}
+/// Entry point to do PID1 stuff and run system until it stops for some reason.
+pub fn boot() {
+    std::panic::set_hook(Box::new(|info| {
+        let location = info.location().map(|l| l.to_string()).unwrap_or_default();
+        let payload = info
+            .payload()
+            .downcast_ref::<&dyn std::fmt::Display>()
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "🙈".into());
+        tracing::error!("PANIC!!\n{payload}\n└─ at {location}");
+    }));
 
-pub enum Cmd {
-    Init,
-    Ui,
-    Stop,
-}
+    let mut signals = Signals::new([SIGINT, SIGTERM, SIGCHLD]).expect("install signal handle");
+    // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
+    let Some(sys_pid) = Pid::from_raw(unsafe { fork() }) else {
+        return run_system();
+    };
 
-impl Message<Cmd> for System {
-    type Reply = io::Result<()>;
-    async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match msg {
-            Cmd::Init => self.boot(cx).await?,
-            Cmd::Ui => self.run_ui(cx).await?,
-            Cmd::Stop => {
-                let _ = self.hw.stop_gracefully().await;
-                self.hw.wait_for_shutdown().await;
-                let _ = self.bus.stop_gracefully().await;
-                self.bus.wait_for_shutdown().await;
-                cx.stop();
+    for signal in signals.forever() {
+        match Signal::from_named_raw(signal) {
+            Some(Signal::CHILD) => {
+                let Ok(Some((pid, status))) = wait(WaitOptions::empty()) else {
+                    warn!("Failed to wait child process");
+                    break;
+                };
+                if pid == sys_pid
+                    && let Some(code) = status.exit_status()
+                {
+                    trace!("System stopped with code {code}");
+                    let _ = reboot(RebootCommand::PowerOff);
+                    return;
+                }
             }
-        };
-        Ok(())
+            Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
+                trace!("got {sig:?}");
+                thread::spawn(move || {
+                    const WAIT_TIMEOUT: u64 = 1;
+                    if sig == Signal::INT {
+                        let _ = kill_process(sys_pid, Signal::INT);
+                        std::thread::sleep(Duration::from_secs(WAIT_TIMEOUT));
+                    }
+                    let _ = kill_process(sys_pid, Signal::TERM);
+                    std::thread::sleep(Duration::from_secs(WAIT_TIMEOUT));
+                    // DIE!
+                    let _ = kill_process(sys_pid, Signal::KILL);
+                });
+            }
+            _ => {}
+        }
     }
+    let _ = reboot(RebootCommand::Halt);
 }
 
-impl System {
-    fn new(bus: ActorRef<MessageBus>, hw: ActorRef<HwManager>) -> Self {
-        System { hw, bus }
-    }
+fn run_system() {
+    let rt = Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
+        let kernel_ver = linux::kernel_release().await;
+        let bus = MessageBus::spawn(MessageBus::new(DeliveryStrategy::Guaranteed));
+        let hw = hw::manager(kernel_ver, bus.clone()).await;
 
-    async fn boot(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
-        self.hw.wait_for_startup().await;
-        let _ = cx.actor_ref().tell(Cmd::Ui).await;
-
-        Ok(())
-    }
-
-    async fn run_ui(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
-        sleep(Duration::from_secs(2)).await;
-        let _ = cx.actor_ref().tell(Cmd::Stop).await;
-        Ok(())
-    }
+        let sys = System::spawn(System::new(bus, hw));
+        let _ = sys.tell(Cmd::Init).await;
+        sys.wait_for_shutdown().await;
+    })
 }
 
 mod linux {
