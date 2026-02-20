@@ -12,11 +12,15 @@ async fn main() {
             .downcast_ref::<&dyn std::fmt::Display>()
             .map(|p| p.to_string())
             .unwrap_or_else(|| "🫠".into());
-        tracing::error!("PANIC!!\n{payload}\n└─ at {location}");
+        tracing::error!("\x1b[1mPANIC!!\x1b[0m\n{payload}\n└─ at {location}");
         if let Err(err) = rustix::system::reboot(rustix::system::RebootCommand::Halt) {
             tracing::error!("{err}");
         }
     }));
 
-    qdos_system::boot().await;
+    let sys = qdos_system::boot().await;
+    sys.wait_for_shutdown().await;
+    if let Err(err) = rustix::system::reboot(rustix::system::RebootCommand::PowerOff) {
+        tracing::error!("{err}");
+    }
 }

@@ -1,19 +1,75 @@
+use std::time::Duration;
+
 use kameo::{
     Actor,
     actor::{ActorRef, Spawn},
     prelude::{Context, Message},
 };
-use rustix::{
-    mount::{MountFlags, mount},
-    system::reboot,
-};
-use std::time::Duration;
-use tokio::{fs, io, time::sleep};
-use tracing::{debug, error, trace};
+use kameo_actors::{DeliveryStrategy, message_bus::MessageBus};
+use tokio::{io, time::sleep};
 
-use crate::hw::LoadModules;
+use crate::hw::HwManager;
 
 mod hw;
+
+pub async fn boot() -> ActorRef<System> {
+    let kernel_ver = linux::kernel_release().await;
+    let bus = MessageBus::spawn(MessageBus::new(DeliveryStrategy::Guaranteed));
+    let hw = hw::manager(kernel_ver, bus.clone()).await;
+
+    let sys = System::spawn(System::new(bus, hw));
+    sys.tell(Cmd::Init).await.expect("boot");
+    sys
+}
+
+#[derive(Actor)]
+pub struct System {
+    hw: ActorRef<HwManager>,
+    bus: ActorRef<MessageBus>,
+}
+
+pub enum Cmd {
+    Init,
+    Ui,
+    Stop,
+}
+
+impl Message<Cmd> for System {
+    type Reply = io::Result<()>;
+    async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        match msg {
+            Cmd::Init => self.boot(cx).await?,
+            Cmd::Ui => self.run_ui(cx).await?,
+            Cmd::Stop => {
+                let _ = self.hw.stop_gracefully().await;
+                self.hw.wait_for_shutdown().await;
+                let _ = self.bus.stop_gracefully().await;
+                self.bus.wait_for_shutdown().await;
+                cx.stop();
+            }
+        };
+        Ok(())
+    }
+}
+
+impl System {
+    fn new(bus: ActorRef<MessageBus>, hw: ActorRef<HwManager>) -> Self {
+        System { hw, bus }
+    }
+
+    async fn boot(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
+        self.hw.wait_for_startup().await;
+        let _ = cx.actor_ref().tell(Cmd::Ui).await;
+
+        Ok(())
+    }
+
+    async fn run_ui(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
+        sleep(Duration::from_secs(2)).await;
+        let _ = cx.actor_ref().tell(Cmd::Stop).await;
+        Ok(())
+    }
+}
 
 mod linux {
     use tokio::{fs, sync::OnceCell};
@@ -35,61 +91,5 @@ mod linux {
         fs::read_to_string(release.path().join("kernel.release"))
             .await
             .map(|s| s.trim().into())
-    }
-}
-
-pub async fn boot() {
-    let kernel_ver = linux::kernel_release().await;
-    let sys = System::spawn(System::new(hw::manager(kernel_ver).await));
-    sys.ask(()).await.expect("boot");
-}
-
-#[derive(Actor)]
-pub struct System {
-    pub target: Target,
-    hw: ActorRef<hw::HwManager>,
-}
-
-#[derive(Default)]
-pub enum Target {
-    #[default]
-    Init,
-    Configure,
-    User,
-    Halt,
-}
-
-impl Message<()> for System {
-    type Reply = ();
-    async fn handle(&mut self, _msg: (), _ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        if matches!(self.target, Target::Init)
-            && let Err(err) = self.boot().await
-        {
-            error!("Couldn't boot: {err}");
-        }
-        let _ = self.hw.stop_gracefully().await;
-        self.hw.wait_for_shutdown().await;
-        if let Err(err) = reboot(rustix::system::RebootCommand::PowerOff) {
-            error!("{err}");
-        }
-    }
-}
-
-impl System {
-    fn new(hw: ActorRef<hw::HwManager>) -> Self {
-        System {
-            target: Target::Init,
-            hw,
-        }
-    }
-
-    async fn boot(&mut self) -> io::Result<()> {
-        self.target = Target::Configure;
-        self.hw.wait_for_startup().await;
-        // self.hw.ask(LoadModules).await.map_err(io::Error::other)?;
-
-        sleep(Duration::from_secs(2)).await;
-        self.target = Target::User;
-        Ok(())
     }
 }

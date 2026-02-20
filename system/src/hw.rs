@@ -1,5 +1,6 @@
 use flate2::bufread::GzDecoder;
 use kameo::{message::StreamMessage, prelude::*};
+use kameo_actors::message_bus::{MessageBus, Publish};
 use modules_db::ModulesDb;
 use rustix::{
     mount::{MountFlags, mount},
@@ -31,12 +32,13 @@ mod modules_db;
 
 type DeviceDetected = StreamMessage<DeviceEvent, Vec<Device>, ()>;
 
-pub async fn manager(kernel_ver: &'static str) -> ActorRef<HwManager> {
+pub async fn manager(kernel_ver: &'static str, bus: ActorRef<MessageBus>) -> ActorRef<HwManager> {
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
-    HwManager::spawn(HwManager::new(mod_db))
+    HwManager::spawn(HwManager::new(mod_db, bus))
 }
 
 pub struct HwManager {
+    bus: ActorRef<MessageBus>,
     devices: HashMap<String, Device>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
@@ -109,13 +111,12 @@ impl Message<DeviceDetected> for HwManager {
                     .await
                     .map_err(io::Error::other)?;
             }
-            StreamMessage::Next(DeviceEvent { action, device }) => {
-                debug!("Device {action:?} {:?}", &device.path);
-                match action {
-                    Action::Add | Action::Change => todo!(),
-                    Action::Remove => todo!(),
-                    _ => { /* TODO ignore? */ }
-                }
+            StreamMessage::Next(event) => {
+                let _ = self
+                    .bus
+                    .tell(Publish(event))
+                    .await
+                    .inspect_err(|e| warn!("{e}"));
             }
             StreamMessage::Finished(_) => debug!("Device stream finished"),
         }
@@ -124,7 +125,7 @@ impl Message<DeviceDetected> for HwManager {
 }
 
 impl HwManager {
-    pub fn new(mod_db: ModulesDb) -> Self {
+    pub fn new(mod_db: ModulesDb, bus: ActorRef<MessageBus>) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
@@ -133,6 +134,7 @@ impl HwManager {
         )
         .expect("create uevent socket");
         HwManager {
+            bus,
             devices: HashMap::new(),
             mod_db,
             modules: HashSet::new(),
@@ -178,10 +180,17 @@ impl HwManager {
             {
                 let mut buf = vec![0u8; 8192];
                 loop {
-                    let n = sock_stream.read(&mut buf).await?;
+                    let Ok(n) = sock_stream
+                        .read(&mut buf)
+                        .await
+                        .inspect_err(|e| warn!("{e}"))
+                    else {
+                        break;
+                    };
+
                     let Some(event) = parse_uevent(&buf[..n]) else {
                         warn!("failed to parse uevent");
-                        break;
+                        continue;
                     };
                     tx.send(event).await.map_err(io::Error::other)?;
                 }
