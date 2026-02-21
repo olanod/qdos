@@ -2,7 +2,7 @@ use directories::ProjectDirs;
 use flate2::read::MultiGzDecoder;
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::PathBuf,
 };
 use ureq::BodyReader;
@@ -68,7 +68,7 @@ fn get_index(arch: &str) -> Result<Index, ureq::Error> {
         Some(index) => index,
         None => {
             let archive = ureq::get(url).call()?.body_mut().read_to_vec()?;
-            fs::File::create_buffered(&cached_archive_path)?.write_all(&archive)?;
+            BufWriter::new(fs::File::create(&cached_archive_path)?).write_all(&archive)?;
             archive
         }
     };

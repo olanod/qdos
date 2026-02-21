@@ -12,7 +12,7 @@ use signal_hook::{
     iterator::Signals,
 };
 use tokio::runtime::Builder;
-use tracing::{trace, warn};
+use tracing::{debug, trace, warn};
 
 use crate::system::{Cmd, System};
 
@@ -25,6 +25,7 @@ unsafe extern "C" {
 
 /// Entry point to do PID1 stuff and run system until it stops for some reason.
 pub fn boot() {
+    debug!("Booting qdos");
     std::panic::set_hook(Box::new(|info| {
         let location = info.location().map(|l| l.to_string()).unwrap_or_default();
         let payload = info

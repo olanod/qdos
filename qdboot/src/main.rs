@@ -1,35 +1,34 @@
-// Playing with nightly features :)
-#![allow(incomplete_features)]
-#![feature(variant_count, file_buffered, generic_const_exprs, split_array)]
-
-use std::{path::PathBuf, thread::spawn};
-
 use color_eyre::Result;
-
-use crate::tui::Defaults;
+use std::{collections::HashMap, path::PathBuf, thread::spawn};
 
 mod apk;
 mod tui;
 
-const DEFAULTS: Defaults = Defaults {
-    out_dir: "./out",
-    username: "user",
-    hostname: "qdos",
-};
+const OUT_DIR: &str = "Out dir";
+const TARGET: &str = "Target";
 
 fn main() -> Result<()> {
     color_eyre::install()?;
 
-    let init_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .expect("Init binary path");
-    let (qboot, updates) = installer::Qboot::new(target::QEMU, init_path)?;
+    let mut args = std::env::args().skip(1);
+    let init_path = args.next().map(PathBuf::from).expect("Init binary path");
+    let rootfs_only = args.next().map(|f| f == "--rootfs-only").unwrap_or(false);
 
-    let (mut app, start) = tui::App::new(updates, DEFAULTS);
+    let (qboot, updates) = installer::Qboot::new(init_path, rootfs_only)?;
+
+    let defaults = {
+        let mut map = HashMap::new();
+        map.insert(TARGET, "qemu".into());
+        map.insert(OUT_DIR, "./out".into());
+        map.insert("User", "user".into());
+        // map.insert("Hostname", "qdos".into());
+        map
+    };
+
+    let (mut app, start) = tui::App::new(updates, defaults);
     let _ = spawn(move || {
-        let path = start.recv().expect("UI start");
-        qboot.install(&path).expect("ok")
+        let config = start.recv().expect("UI start");
+        qboot.install(&config).expect("ok")
     });
 
     ratatui::run(|terminal| app.run(terminal))
@@ -43,63 +42,83 @@ pub mod installer {
     };
     use std::{
         collections::HashSet,
+        fmt,
         fs::{self, File},
-        io::{self, Read, Write},
+        io::{self, BufWriter, Read, Write},
         iter::successors,
         os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
         sync::mpsc::{self, Receiver, Sender},
     };
 
-    use crate::{
-        apk,
-        target::{Package, Target},
-    };
+    use crate::{OUT_DIR, apk, tui::Fields};
 
-    pub struct Qboot<'a, P> {
-        target: Target<'a, P>,
+    pub struct Qboot {
         init_binary: PathBuf,
+        rootfs_only: bool,
         updater: Sender<Update>,
     }
 
-    impl<'a, P> Qboot<'a, P>
-    where
-        P: IntoIterator<Item = &'a Package<'a>>,
-    {
+    #[derive(Debug)]
+    enum Error {
+        InvalidTarget,
+    }
+    impl fmt::Display for Error {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "Invalid target")
+        }
+    }
+    impl std::error::Error for Error {}
+
+    impl Qboot {
         pub fn new(
-            target: Target<'a, P>,
             init_binary: PathBuf,
+            rootfs_only: bool,
         ) -> io::Result<(Self, Receiver<Update>)> {
             let (tx, rx) = mpsc::channel();
             Ok((
                 Self {
-                    target,
                     init_binary,
+                    rootfs_only,
                     updater: tx,
                 },
                 rx,
             ))
         }
 
-        pub fn install(self, out_dir: &Path) -> Result<()> {
+        pub fn install(self, config: &Fields) -> Result<()> {
+            let out_dir = config.get(OUT_DIR).map(PathBuf::from).expect("outdir");
             if out_dir.exists() {
-                fs::remove_dir_all(out_dir)?;
+                fs::remove_dir_all(&out_dir)?;
             }
-            fs::create_dir(out_dir)?;
+            fs::create_dir(&out_dir)?;
 
-            let mut out = File::create_buffered(out_dir.join("initrd.cpio"))?;
+            let target = config.get(crate::TARGET).expect("target");
+            let rootfs_only = self.rootfs_only || target == "container";
+            if rootfs_only {
+                let init = out_dir.join("init");
+                fs::copy(self.init_binary, &init)?;
+                let _ = self.updater.send(Update::File(init));
+                return Ok(());
+            }
+
+            let mut out = BufWriter::new(File::create(out_dir.join("initrd.cpio"))?);
             let mut ino = 0u32;
             let mut parents = HashSet::new();
-
-            let mut file = File::open(self.init_binary)?;
-            let size = file.metadata()?.size();
-            let init_file = Path::new("init");
-            Self::save_file_to_archive(&mut out, init_file, &mut ino, 0o100755, &mut file, size)?;
-            let _ = self.updater.send(Update::RdFile(init_file.into()));
+            {
+                let mut file = File::open(self.init_binary)?;
+                let init_file = Path::new("init");
+                let size = file.metadata()?.size();
+                Self::save_file_to_archive(
+                    &mut out, init_file, &mut ino, 0o100755, &mut file, size,
+                )?;
+                let _ = self.updater.send(Update::File(init_file.into()));
+            }
 
             // Process packages and add files to archive
-            let arch = self.target.arch;
-            for pkg in self.target.packages() {
+            let target = crate::target::get(target).ok_or(Error::InvalidTarget)?;
+            let arch = target.arch;
+            for pkg in target.packages() {
                 let mut package = apk::fetch_package(arch, pkg)?;
                 package.process_files(|path, mut file| {
                     if let Some(file) = path.file_name()
@@ -114,7 +133,8 @@ pub mod installer {
                         if let Some(parent) = path.parent() {
                             fs::create_dir_all(parent)?;
                         }
-                        io::copy(&mut file, &mut File::create_buffered(&path)?)?;
+                        let mut out_file = BufWriter::new(File::create(&path)?);
+                        io::copy(&mut file, &mut out_file)?;
                         let _ = self.updater.send(Update::BootFile(boot_file.into()));
                         Ok(())
                     } else {
@@ -123,7 +143,7 @@ pub mod installer {
                         Self::save_file_to_archive(
                             &mut out, &path, &mut ino, mode, &mut file, size,
                         )?;
-                        let _ = self.updater.send(Update::RdFile(path));
+                        let _ = self.updater.send(Update::File(path));
                         Ok(())
                     }
                 })?;
@@ -184,16 +204,25 @@ pub mod installer {
 
     pub enum Update {
         BootFile(PathBuf),
-        RdFile(PathBuf),
+        File(PathBuf),
         Ignored(PathBuf),
     }
 }
 
 // Supported targets and the files we need to install for each
 mod target {
-    pub const QEMU: StaticTarget = Target::new(&["linux-virt"]);
+    pub const QEMU: StaticTarget = Target::new("aarch64", &["linux-virt"]);
+    pub const CONTAINER: StaticTarget = Target::new("x86_64", &[]);
 
-    type StaticTarget = Target<'static, &'static [Package<'static>]>;
+    pub fn get(target: &str) -> Option<StaticTarget> {
+        match target {
+            "qemu" => Some(QEMU),
+            "container" => Some(CONTAINER),
+            _ => None,
+        }
+    }
+
+    pub type StaticTarget = Target<'static, &'static [Package<'static>]>;
     pub type Package<'a> = &'a str;
 
     pub struct Target<'a, P> {
@@ -204,11 +233,8 @@ mod target {
     where
         P: IntoIterator<Item = &'a Package<'a>>,
     {
-        pub const fn new(pkgs: P) -> Self {
-            Target {
-                arch: "aarch64",
-                pkgs,
-            }
+        pub const fn new(arch: &'a str, pkgs: P) -> Self {
+            Target { arch, pkgs }
         }
         pub fn packages(self) -> impl Iterator<Item = &'a Package<'a>> {
             self.pkgs.into_iter()
