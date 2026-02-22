@@ -1,4 +1,4 @@
-use std::{thread, time::Duration};
+use std::{process::exit, thread, time::Duration};
 
 use kameo::actor::Spawn;
 use kameo_actors::{DeliveryStrategy, message_bus::MessageBus};
@@ -25,14 +25,13 @@ unsafe extern "C" {
 
 /// Entry point to do PID1 stuff and run system until it stops for some reason.
 pub fn boot() {
-    debug!("Booting qdos");
+    trace!("Booting qdos");
     std::panic::set_hook(Box::new(|info| {
         let location = info.location().map(|l| l.to_string()).unwrap_or_default();
         let payload = info
             .payload()
-            .downcast_ref::<&dyn std::fmt::Display>()
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "🙈".into());
+            .downcast_ref::<&'static str>()
+            .unwrap_or(&"🙈");
         tracing::error!("PANIC!!\n{payload}\n└─ at {location}");
     }));
 
@@ -45,16 +44,23 @@ pub fn boot() {
     for signal in signals.forever() {
         match Signal::from_named_raw(signal) {
             Some(Signal::CHILD) => {
-                let Ok(Some((pid, status))) = wait(WaitOptions::empty()) else {
+                let Ok(Some((pid, status))) = wait(WaitOptions::UNTRACED) else {
                     warn!("Failed to wait child process");
                     break;
                 };
-                if pid == sys_pid
-                    && let Some(code) = status.exit_status()
-                {
-                    trace!("System stopped with code {code}");
+                trace!("Reaping child {pid}");
+                if pid == sys_pid {
+                    let mut exit_code = 0;
+                    if let Some(code) = status.exit_status() {
+                        trace!("System stopped with code {code}");
+                        exit_code = code;
+                    }
+                    if let Some(sig) = status.terminating_signal() {
+                        trace!("System stopped by signal {sig}");
+                        exit_code = 128 + sig;
+                    }
                     let _ = reboot(RebootCommand::PowerOff);
-                    return;
+                    exit(exit_code);
                 }
             }
             Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
@@ -67,13 +73,14 @@ pub fn boot() {
                     }
                     let _ = kill_process(sys_pid, Signal::TERM);
                     std::thread::sleep(Duration::from_secs(WAIT_TIMEOUT));
-                    // DIE!
+                    trace!("Timed out, DIE {sys_pid}!");
                     let _ = kill_process(sys_pid, Signal::KILL);
                 });
             }
             _ => {}
         }
     }
+    trace!("bye!");
     let _ = reboot(RebootCommand::Halt);
 }
 
