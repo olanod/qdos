@@ -88,7 +88,7 @@ impl App {
     }
 
     fn handle_key_events(&mut self, event: KeyEvent) {
-        if matches!(event.code, KeyCode::Esc) {
+        if matches!(event.code, KeyCode::Esc) && self.form.target_list.selected.is_none() {
             self.cancelled = true;
         } else {
             self.form.handle_key_event(event);
@@ -120,7 +120,7 @@ impl App {
         // horizontal layout for centering
         let [_, main, _] = Layout::horizontal([
             Constraint::Fill(1),
-            Constraint::Min(45),
+            Constraint::Length(45),
             Constraint::Fill(1),
         ])
         .areas(frame.area());
@@ -189,43 +189,45 @@ impl ConfigForm {
     }
 
     fn handle_key_event(&mut self, event: KeyEvent) {
-        let selecting_target = self.target_list.selected.is_some();
-        let (selected_field, selected_prompt) = self.selected();
+        if self.target_list.selected.is_some() {
+            match event.code {
+                KeyCode::Up => self.target_list.previous(),
+                KeyCode::Down => self.target_list.next(),
+                KeyCode::Enter => {
+                    if let Some(idx) = self.target_list.selected {
+                        let target = Target::VARIANTS[idx];
+                        if let Some(prompt) = self.fields.get_mut(&Field::Target) {
+                            *prompt = TextState::new().with_value(target.as_ref().to_string());
+                        }
+                    }
+                    self.target_list.select(None);
+                }
+                KeyCode::Left | KeyCode::Esc => self.target_list.select(None),
+                _ => {}
+            }
+            return;
+        }
 
+        let (selected_field, selected_prompt) = self.selected();
         match (event.code, event.modifiers) {
             (KeyCode::Up, _) | (KeyCode::Tab, KeyModifiers::SHIFT) => {
-                if selecting_target {
-                    self.target_list.previous();
-                } else {
-                    selected_prompt.blur();
-                    self.field_list.previous();
-                }
+                selected_prompt.blur();
+                self.field_list.previous();
             }
             (KeyCode::Down, _) | (KeyCode::Tab, KeyModifiers::NONE) => {
-                if selecting_target {
-                    self.target_list.next();
-                } else {
-                    selected_prompt.blur();
-                    self.field_list.next();
-                }
+                selected_prompt.blur();
+                self.field_list.next();
             }
             (KeyCode::Right, _) => {
                 if selected_prompt.is_focused() {
                     selected_prompt.handle_key_event(event);
+                } else if matches!(selected_field, Field::Target) {
+                    self.target_list.select(Some(0));
                 } else {
                     selected_prompt.focus();
-                    if matches!(selected_field, Field::Target) {
-                        self.target_list.select(Some(0));
-                    }
                 }
             }
-            (KeyCode::Enter, _) => {
-                if selecting_target {
-                    self.target_list.select(None);
-                } else {
-                    self.done = true;
-                }
-            }
+            (KeyCode::Enter, _) => self.done = true,
             (_, _) => {
                 if selected_prompt.is_focused() && !matches!(selected_field, Field::Target) {
                     selected_prompt.handle_key_event(event);
@@ -241,8 +243,7 @@ impl Widget for &mut ConfigForm {
             ListBuilder::new(|cx| {
                 let (field, value) = self.fields.iter().nth(cx.index).expect("valid field");
                 let item = if matches!(field, Field::Target) {
-                    let selector = self.target_list.selected.map(|_| self.target_list.clone());
-                    ListItem::Select(*field, value.clone(), cx.is_selected, selector)
+                    ListItem::Select(*field, value.clone(), cx.is_selected)
                 } else {
                     ListItem::Text(*field, value.clone(), cx.is_selected)
                 };
@@ -251,18 +252,36 @@ impl Widget for &mut ConfigForm {
             3,
         );
         list.render(area, buf, &mut self.field_list);
+
+        if self.target_list.selected.is_some() {
+            const SEL_SIZE: u16 = 20;
+            let (x, y) = (area.x + area.width - SEL_SIZE, area.y);
+            let n_targets = Target::VARIANTS.len();
+            let popup_area = Rect::new(x, y, SEL_SIZE, n_targets as u16 + 2);
+
+            Clear.render(popup_area, buf);
+            ListView::new(
+                ListBuilder::new(|cx| {
+                    let target = Target::VARIANTS[cx.index].as_ref();
+                    let selected = if cx.is_selected { " ↵" } else { "" };
+                    (format!("{target}{selected}"), 1)
+                }),
+                n_targets,
+            )
+            .block(Block::bordered().bg(Color::Gray).fg(Color::White))
+            .render(popup_area, buf, &mut self.target_list);
+        }
     }
 }
 
 enum ListItem {
-    Select(Field, TextState<'static>, bool, Option<ListState>),
+    Select(Field, TextState<'static>, bool),
     Text(Field, TextState<'static>, bool),
 }
 impl Widget for ListItem {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let (field, mut prompt, selected, maybe_selector) = match self {
-            ListItem::Select(l, v, s, ls) => (l, v, s, ls),
-            ListItem::Text(l, v, s) => (l, v, s, None),
+        let (field, mut prompt, selected) = match self {
+            ListItem::Select(l, v, s) | ListItem::Text(l, v, s) => (l, v, s),
         };
         if prompt.is_empty() {
             prompt = prompt.with_status(Status::Aborted);
@@ -278,29 +297,8 @@ impl Widget for ListItem {
 
             if prompt.is_focused() {
                 let (x, y) = prompt.cursor();
-                if let Some(mut list) = maybe_selector {
-                    let n_targets = Target::VARIANTS.len();
-                    let area = Rect::new(x, y, 20, n_targets as u16 + 2);
-                    Clear.render(area, buf);
-
-                    ListView::new(
-                        ListBuilder::new(|cx| {
-                            let s = format!(
-                                "{} {}",
-                                Target::VARIANTS[cx.index].as_ref(),
-                                if cx.is_selected { "🠸" } else { "" },
-                            );
-                            (s, 1)
-                        }),
-                        n_targets,
-                    )
-                    .block(Block::bordered().bg(Color::Gray).fg(Color::White))
-                    // NOTE underlying text from the TextPrompt is overwritting the targets content
-                    .render(area, buf, &mut list);
-                } else {
-                    let rect = Rect::new(x, y, 1, 1);
-                    buf.set_style(rect, Style::new().reversed().slow_blink());
-                };
+                let rect = Rect::new(x, y, 1, 1);
+                buf.set_style(rect, Style::new().reversed().slow_blink());
             }
         }
     }
