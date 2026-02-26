@@ -1,11 +1,8 @@
 use color_eyre::Result;
-use std::{collections::HashMap, path::PathBuf, thread::spawn};
+use std::{path::PathBuf, process::exit, thread::spawn};
 
 mod apk;
 mod tui;
-
-const OUT_DIR: &str = "Out dir";
-const TARGET: &str = "Target";
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -14,24 +11,19 @@ fn main() -> Result<()> {
     let init_path = args.next().map(PathBuf::from).expect("Init binary path");
     let rootfs_only = args.next().map(|f| f == "--rootfs-only").unwrap_or(false);
 
-    let (qboot, updates) = installer::Qboot::new(init_path, rootfs_only)?;
+    let (qboot, updates) = installer::QDboot::new(init_path, rootfs_only)?;
 
-    let defaults = {
-        let mut map = HashMap::new();
-        map.insert(TARGET, "qemu".into());
-        map.insert(OUT_DIR, "./out".into());
-        map.insert("User", "user".into());
-        // map.insert("Hostname", "qdos".into());
-        map
-    };
-
-    let (mut app, start) = tui::App::new(updates, defaults);
+    let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
         let config = start.recv().expect("UI start");
         qboot.install(&config).expect("ok")
     });
 
-    ratatui::run(|terminal| app.run(terminal))
+    let code = match ratatui::run(|terminal| app.run(terminal))? {
+        tui::ExitStatus::Cancelled => 130,
+        tui::ExitStatus::Done => 0,
+    };
+    exit(code)
 }
 
 pub mod installer {
@@ -42,35 +34,29 @@ pub mod installer {
     };
     use std::{
         collections::HashSet,
-        fmt,
         fs::{self, File},
         io::{self, BufWriter, Read, Write},
         iter::successors,
         os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
+        str::FromStr,
         sync::mpsc::{self, Receiver, Sender},
     };
+    use strum::EnumProperty;
 
-    use crate::{OUT_DIR, apk, tui::Fields};
+    use crate::{
+        apk,
+        target::Target,
+        tui::{Field, Fields},
+    };
 
-    pub struct Qboot {
+    pub struct QDboot {
         init_binary: PathBuf,
         rootfs_only: bool,
         updater: Sender<Update>,
     }
 
-    #[derive(Debug)]
-    enum Error {
-        InvalidTarget,
-    }
-    impl fmt::Display for Error {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "Invalid target")
-        }
-    }
-    impl std::error::Error for Error {}
-
-    impl Qboot {
+    impl QDboot {
         pub fn new(
             init_binary: PathBuf,
             rootfs_only: bool,
@@ -87,14 +73,20 @@ pub mod installer {
         }
 
         pub fn install(self, config: &Fields) -> Result<()> {
-            let out_dir = config.get(OUT_DIR).map(PathBuf::from).expect("outdir");
+            let out_dir = config
+                .get(&Field::OutDir)
+                .map(PathBuf::from)
+                .expect("outdir");
             if out_dir.exists() {
                 fs::remove_dir_all(&out_dir)?;
             }
             fs::create_dir(&out_dir)?;
 
-            let target = config.get(crate::TARGET).expect("target");
-            let rootfs_only = self.rootfs_only || target == "container";
+            let target = config
+                .get(&Field::Target)
+                .and_then(|t| Target::from_str(t).ok())
+                .expect("target");
+            let rootfs_only = self.rootfs_only || matches!(target, Target::Container);
             if rootfs_only {
                 let init = out_dir.join("init");
                 fs::copy(self.init_binary, &init)?;
@@ -116,8 +108,7 @@ pub mod installer {
             }
 
             // Process packages and add files to archive
-            let target = crate::target::get(target).ok_or(Error::InvalidTarget)?;
-            let arch = target.arch;
+            let arch = target.get_str("arch").expect("target arch");
             for pkg in target.packages() {
                 let mut package = apk::fetch_package(arch, pkg)?;
                 package.process_files(|path, mut file| {
@@ -209,35 +200,25 @@ pub mod installer {
     }
 }
 
-// Supported targets and the files we need to install for each
+// Supported targets and the alpine packages we need to install for each
 mod target {
-    pub const QEMU: StaticTarget = Target::new("aarch64", &["linux-virt"]);
-    pub const CONTAINER: StaticTarget = Target::new("x86_64", &[]);
+    use strum::{AsRefStr, EnumProperty, EnumString, VariantArray};
 
-    pub fn get(target: &str) -> Option<StaticTarget> {
-        match target {
-            "qemu" => Some(QEMU),
-            "container" => Some(CONTAINER),
-            _ => None,
-        }
+    #[derive(Default, Clone, Copy, EnumString, VariantArray, EnumProperty, AsRefStr)]
+    pub enum Target {
+        #[default]
+        #[strum(props(arch = "x86_64"))]
+        Container,
+        #[strum(props(arch = "aarch64"))]
+        Qemu,
     }
 
-    pub type StaticTarget = Target<'static, &'static [Package<'static>]>;
-    pub type Package<'a> = &'a str;
-
-    pub struct Target<'a, P> {
-        pub arch: &'a str,
-        pkgs: P,
-    }
-    impl<'a, P> Target<'a, P>
-    where
-        P: IntoIterator<Item = &'a Package<'a>>,
-    {
-        pub const fn new(arch: &'a str, pkgs: P) -> Self {
-            Target { arch, pkgs }
-        }
-        pub fn packages(self) -> impl Iterator<Item = &'a Package<'a>> {
-            self.pkgs.into_iter()
+    impl Target {
+        pub fn packages(&self) -> &[&str] {
+            match self {
+                Target::Container => &[],
+                Target::Qemu => &["linux-virt"],
+            }
         }
     }
 }
