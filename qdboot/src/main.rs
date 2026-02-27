@@ -6,12 +6,10 @@ mod tui;
 
 fn main() -> Result<()> {
     color_eyre::install()?;
-
     let mut args = std::env::args().skip(1);
     let init_path = args.next().map(PathBuf::from).expect("Init binary path");
-    let rootfs_only = args.next().map(|f| f == "--rootfs-only").unwrap_or(false);
 
-    let (qboot, updates) = installer::QDboot::new(init_path, rootfs_only)?;
+    let (qboot, updates) = installer::QDboot::new(init_path)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
@@ -52,20 +50,15 @@ pub mod installer {
 
     pub struct QDboot {
         init_binary: PathBuf,
-        rootfs_only: bool,
         updater: Sender<Update>,
     }
 
     impl QDboot {
-        pub fn new(
-            init_binary: PathBuf,
-            rootfs_only: bool,
-        ) -> io::Result<(Self, Receiver<Update>)> {
+        pub fn new(init_binary: PathBuf) -> io::Result<(Self, Receiver<Update>)> {
             let (tx, rx) = mpsc::channel();
             Ok((
                 Self {
                     init_binary,
-                    rootfs_only,
                     updater: tx,
                 },
                 rx,
@@ -86,60 +79,63 @@ pub mod installer {
                 .get(&Field::Target)
                 .and_then(|t| Target::from_str(t).ok())
                 .expect("target");
-            let rootfs_only = self.rootfs_only || matches!(target, Target::Container);
-            if rootfs_only {
-                let init = out_dir.join("init");
-                fs::copy(self.init_binary, &init)?;
-                let _ = self.updater.send(Update::File(init));
-                return Ok(());
-            }
+            let container = matches!(target, Target::Container);
 
-            let mut out = BufWriter::new(File::create(out_dir.join("initrd.cpio"))?);
-            let mut ino = 0u32;
-            let mut parents = HashSet::new();
-            {
-                let mut file = File::open(self.init_binary)?;
-                let init_file = Path::new("init");
+            // Install init binary: copy to dir or add to archive
+            let mut archive = if container {
+                fs::copy(&self.init_binary, out_dir.join("init"))?;
+                let _ = self.updater.send(Update::File("init".into()));
+                None
+            } else {
+                let mut out = BufWriter::new(File::create(out_dir.join("initrd.cpio"))?);
+                let mut ino = 0u32;
+                let mut file = File::open(&self.init_binary)?;
                 let size = file.metadata()?.size();
                 Self::save_file_to_archive(
-                    &mut out, init_file, &mut ino, 0o100755, &mut file, size,
+                    &mut out,
+                    Path::new("init"),
+                    &mut ino,
+                    0o100755,
+                    &mut file,
+                    size,
                 )?;
-                let _ = self.updater.send(Update::File(init_file.into()));
-            }
+                let _ = self.updater.send(Update::File("init".into()));
+                Some((out, ino, HashSet::new()))
+            };
 
-            // Process packages and add files to archive
+            // Process packages
             let arch = target.get_str("arch").expect("target arch");
             for pkg in target.packages() {
                 let mut package = apk::fetch_package(arch, pkg)?;
                 package.process_files(|path, mut file| {
-                    if let Some(file) = path.file_name()
-                        && file.to_str().unwrap().starts_with('.')
+                    if let Some(fname) = path.file_name()
+                        && fname.to_str().unwrap().starts_with('.')
                     {
                         let _ = self.updater.send(Update::Ignored(path));
                         return Ok(());
                     }
-                    let size = file.size();
-                    if let Ok(boot_file) = path.strip_prefix("boot/") {
-                        let path = out_dir.join(boot_file);
-                        if let Some(parent) = path.parent() {
-                            fs::create_dir_all(parent)?;
+                    if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
+                        if let Ok(boot_file) = path.strip_prefix("boot/") {
+                            Self::copy_to_dir(&out_dir, boot_file, &mut file)?;
+                            let _ = self.updater.send(Update::BootFile(boot_file.into()));
+                        } else {
+                            let mode = file.header().mode()?;
+                            let size = file.size();
+                            Self::create_parent_dirs(out, &path, ino, mode, parents)?;
+                            Self::save_file_to_archive(out, &path, ino, mode, &mut file, size)?;
+                            let _ = self.updater.send(Update::File(path));
                         }
-                        let mut out_file = BufWriter::new(File::create(&path)?);
-                        io::copy(&mut file, &mut out_file)?;
-                        let _ = self.updater.send(Update::BootFile(boot_file.into()));
-                        Ok(())
                     } else {
-                        let mode = file.header().mode()?;
-                        Self::create_parent_dirs(&mut out, &path, &mut ino, mode, &mut parents)?;
-                        Self::save_file_to_archive(
-                            &mut out, &path, &mut ino, mode, &mut file, size,
-                        )?;
+                        Self::copy_to_dir(&out_dir, &path, &mut file)?;
                         let _ = self.updater.send(Update::File(path));
-                        Ok(())
                     }
+                    Ok(())
                 })?;
             }
-            trailer(out)?;
+
+            if let Some((out, _, _)) = archive {
+                trailer(out)?;
+            }
 
             Ok(())
         }
@@ -163,6 +159,20 @@ pub mod installer {
             let mut writer = builder.write(output, size as u32);
             io::copy(file, &mut writer)?;
             writer.finish()?;
+            Ok(())
+        }
+
+        fn copy_to_dir(
+            dest_dir: &Path,
+            path: &Path,
+            file: &mut impl Read,
+        ) -> Result<(), io::Error> {
+            let dest = dest_dir.join(path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out = BufWriter::new(File::create(dest)?);
+            io::copy(file, &mut out)?;
             Ok(())
         }
 
@@ -214,11 +224,21 @@ mod target {
     }
 
     impl Target {
-        pub fn packages(&self) -> &[&str] {
-            match self {
-                Target::Container => &[],
-                Target::Qemu => &["linux-virt"],
-            }
+        const COMMON: &[&str] = &[
+            // "alpine-baselayout-data",
+        ];
+
+        pub fn packages(&self) -> impl Iterator<Item = &'static str> {
+            let (base_pkgs, ui): (&[&str], &[&str]) = match self {
+                Target::Container => (&[], &[]),
+                Target::Qemu => (&["linux-virt"], &[]),
+            };
+
+            Self::COMMON
+                .iter()
+                .copied()
+                .chain(base_pkgs.iter().copied())
+                .chain(ui.iter().copied())
         }
     }
 }
