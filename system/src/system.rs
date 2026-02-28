@@ -4,11 +4,11 @@ use kameo::prelude::*;
 use kameo_actors::message_bus::MessageBus;
 use tokio::{io, time::sleep};
 
-use crate::hw::HwManager;
+use crate::hw::Devices;
 
 #[derive(Actor)]
 pub struct System {
-    hw: ActorRef<HwManager>,
+    hw: ActorRef<Devices>,
     bus: ActorRef<MessageBus>,
 }
 
@@ -37,7 +37,7 @@ impl Message<Cmd> for System {
 }
 
 impl System {
-    pub fn new(bus: ActorRef<MessageBus>, hw: ActorRef<HwManager>) -> Self {
+    pub fn new(bus: ActorRef<MessageBus>, hw: ActorRef<Devices>) -> Self {
         System { hw, bus }
     }
 

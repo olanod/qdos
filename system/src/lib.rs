@@ -12,10 +12,13 @@ use signal_hook::{
     iterator::Signals,
 };
 use tokio::runtime::Builder;
-use tracing::{debug, trace, warn};
+use tracing::{trace, warn};
 
 use crate::system::{Cmd, System};
 
+#[cfg_attr(not(feature = "distro"), path = "hw/dummy.rs")]
+mod hw;
+#[cfg(feature = "distro")]
 mod hw;
 mod system;
 
@@ -90,9 +93,8 @@ fn run_system() {
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        let kernel_ver = linux::kernel_release().await;
         let bus = MessageBus::spawn(MessageBus::new(DeliveryStrategy::Guaranteed));
-        let hw = hw::manager(kernel_ver, bus.clone()).await;
+        let hw = hw::device_manager(bus.clone()).await;
 
         let sys = System::spawn(System::new(bus, hw));
         let _ = sys.tell(Cmd::Init).await;
@@ -100,11 +102,12 @@ fn run_system() {
     })
 }
 
-mod linux {
+#[cfg(feature = "distro-linux")]
+mod kernel {
     use tokio::{fs, sync::OnceCell};
 
     static RELEASE: OnceCell<String> = OnceCell::const_new();
-    pub async fn kernel_release() -> &'static str {
+    pub async fn release() -> &'static str {
         RELEASE
             .get_or_init(async || read_release().await.expect("release file exists"))
             .await

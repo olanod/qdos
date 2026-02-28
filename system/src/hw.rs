@@ -32,12 +32,13 @@ mod modules_db;
 
 type DeviceDetected = StreamMessage<DeviceEvent, Vec<Device>, ()>;
 
-pub async fn manager(kernel_ver: &'static str, bus: ActorRef<MessageBus>) -> ActorRef<HwManager> {
+pub async fn device_manager(bus: ActorRef<MessageBus>) -> ActorRef<Devices> {
+    let kernel_ver = crate::kernel::release().await;
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
-    HwManager::spawn(HwManager::new(mod_db, bus))
+    Devices::spawn(Devices::new(mod_db, bus))
 }
 
-pub struct HwManager {
+pub struct Devices {
     bus: ActorRef<MessageBus>,
     devices: HashMap<String, Device>,
     modules: HashSet<PathBuf>,
@@ -47,9 +48,9 @@ pub struct HwManager {
 }
 
 #[messages]
-impl HwManager {
+impl Devices {
     #[message]
-    pub fn enumerate_devices(&self) -> Vec<Device> {
+    pub fn enumerate(&self) -> Vec<Device> {
         self.devices.values().cloned().collect()
     }
 
@@ -94,7 +95,7 @@ impl HwManager {
     }
 }
 
-impl Message<DeviceDetected> for HwManager {
+impl Message<DeviceDetected> for Devices {
     type Reply = io::Result<()>;
 
     async fn handle(
@@ -124,7 +125,7 @@ impl Message<DeviceDetected> for HwManager {
     }
 }
 
-impl HwManager {
+impl Devices {
     pub fn new(mod_db: ModulesDb, bus: ActorRef<MessageBus>) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
@@ -133,7 +134,7 @@ impl HwManager {
             Some(KOBJECT_UEVENT),
         )
         .expect("create uevent socket");
-        HwManager {
+        Devices {
             bus,
             devices: HashMap::new(),
             mod_db,
@@ -214,7 +215,7 @@ impl HwManager {
     }
 }
 
-impl Actor for HwManager {
+impl Actor for Devices {
     type Args = Self;
     type Error = io::Error;
     async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {

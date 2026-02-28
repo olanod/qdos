@@ -6,7 +6,9 @@ alias r := run_qemu
 alias rc := run_container
 
 build:
-    cargo build -p qdos-system --release --target aarch64-unknown-linux-gnu
+    cargo build -p qdos-system \
+        --features distro-linux \
+        --release --target aarch64-unknown-linux-gnu
 
 installer: build
     cargo run -p qdboot --release target/aarch64-unknown-linux-gnu/release/qdos-system
@@ -27,7 +29,7 @@ run_container:
     RUSTFLAGS="-C target-feature=+crt-static" cargo build \
         -p qdos-system --release --target x86_64-unknown-linux-gnu
     cargo run -p qdboot --release \
-        target/x86_64-unknown-linux-gnu/release/qdos-system --rootfs-only
+        target/x86_64-unknown-linux-gnu/release/qdos-system
     podman run \
         --rm -it \
         --rootfs {{ source_directory() / "out" }} \
