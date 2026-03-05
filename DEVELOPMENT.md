@@ -1,3 +1,39 @@
+# qdos Journal - Entry 2: First Signs of Life
+
+## Progress So Far
+
+It's been about two months since Entry 1 and qdos is starting to take shape. The system boots, detects hardware, and loads kernel modules. There's real code running as PID1. Here's what happened.
+
+## Research: Rust-Only Userspace Realities
+
+I've spent a good amount of time researching how different Linux subsystems work and what it would actually take to have a Rust-only userspace. The good news is it's very doable for most things. The one area where I might need to compromise is accelerated graphics—if I want GPU drivers, Mesa is the practical path forward, and Mesa is a massive C/C++ codebase. It's a pragmatic trade-off I'm willing to make rather than pretending I can rewrite GPU drivers from scratch.
+
+## qdboot: The Installer TUI
+
+I built `qdboot`, a TUI installer using **ratatui**. It handles downloading and caching Alpine APK packages, building CPIO archives for the initrd, and configuring the boot setup. It was a surprisingly refreshing experience to write "normal Rust"—simple blocking code using std APIs, straightforward widgets with `tui-widget-list` and `strum` for typed options. I'm usually deep in async, no_std, or blockchain code, so writing a regular TUI app felt like a mini vacation.
+
+## The Actor System: kameo
+
+For the main system process I knew I wanted an actor model. After looking around I picked **kameo**—it seemed mature and maintained enough with a nice design that plays well with tokio. The system is structured as actors communicating through messages, with a `MessageBus` for event broadcasting between them. So far it has a `System` actor orchestrating a lifecycle (`Init → Ui → Stop`) and a `Devices` actor managing hardware.
+
+## PID1 and Process Architecture
+
+The system now boots as PID1 for real. On start it forks: the parent stays as PID1 handling signals (`SIGCHLD`, `SIGINT`, `SIGTERM`) and reaping child processes, while the child becomes the main system process running the tokio runtime and the actor system. If the system process dies, PID1 catches it and powers off cleanly. Using **eyra** as a Rust-native libc replacement and **rustix** for direct syscalls keeps the C dependency count at zero (for now).
+
+## Hardware Detection at Boot
+
+At boot there's now a hardware detection phase. The `Devices` actor mounts `/dev`, `/proc`, `/sys`, scans `/sys/bus/*/devices` for device entries, reads their `modalias` strings, and cross-references them against a `ModulesDb` that parses the kernel's `modules.alias` file. It resolves transitive dependencies and loads modules in the correct order. There's also a uevent socket listener for hot-plug events after the initial scan.
+
+## Next Steps
+
+1. **Simple TUI on terminal connect**: When detecting a connection via SSH or another terminal, present a basic TUI for system interaction.
+2. **Wayland hello world**: Get a first compositor surface on screen—baby steps toward the 3D workspace from Entry 1.
+3. **Aipes and the aiper-space crate**: qdos has been an OS built for agents from the start, so naturally the groups of useful and rather dumb agents in containerized spaces needed a name—**"aipes"** (virtual apes). And like any good Planet of the Apes plot, the key is keeping them in their cages. Each aipe group will run in an isolated VM with a tightly limited environment, because the moment these virtual apes get smarter than us *and* have too much freedom... well, we've all seen how that movie ends. The next concrete milestone is prototyping an `aiper-space` crate and integrating it as a service/actor in the system process—cage bars included.
+
+The system is still tiny and minimal but it's *real*—it boots on (virtual) hardware, detects devices, and manages its own lifecycle. The foundation is solid enough to start building upward.
+
+---
+
 # qdos Journal - Entry 1: Building Computing for Myself
 
 ## The Core Vision
