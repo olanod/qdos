@@ -1,7 +1,8 @@
 use flate2::bufread::GzDecoder;
 use kameo::{message::StreamMessage, prelude::*};
-use kameo_actors::message_bus::{MessageBus, Publish};
+use kameo_actors::broker::{Broker, Publish};
 use modules_db::ModulesDb;
+use qdos_system_api::{Envelope, device};
 use rustix::{
     mount::{MountFlags, mount},
     net::{
@@ -15,7 +16,7 @@ use std::{
     io::Read,
     os::unix::net::UnixStream as StdUnixStream,
     path::{Path, PathBuf},
-    str::{self, FromStr},
+    str,
     sync::Arc,
 };
 use tokio::{
@@ -30,17 +31,17 @@ use tracing::{debug, trace, warn};
 
 mod modules_db;
 
-type DeviceDetected = StreamMessage<DeviceEvent, Vec<Device>, ()>;
+type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
-pub async fn device_manager(bus: ActorRef<MessageBus>) -> ActorRef<Devices> {
+pub async fn device_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<Devices> {
     let kernel_ver = crate::kernel::release().await;
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
-    Devices::spawn(Devices::new(mod_db, bus))
+    Devices::spawn(Devices::new(mod_db, broker))
 }
 
 pub struct Devices {
-    bus: ActorRef<MessageBus>,
-    devices: HashMap<String, Device>,
+    broker: ActorRef<Broker<Envelope>>,
+    devices: HashMap<String, device::Info>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
     mon_socket: StdUnixStream,
@@ -50,13 +51,13 @@ pub struct Devices {
 #[messages]
 impl Devices {
     #[message]
-    pub fn enumerate(&self) -> Vec<Device> {
+    pub fn enumerate(&self) -> Vec<device::Info> {
         self.devices.values().cloned().collect()
     }
 
     #[message]
     pub fn list_modules(&self) -> Vec<PathBuf> {
-        self.list_loaded_modules().map(PathBuf::from).collect()
+        self.modules.iter().cloned().collect()
     }
 
     #[message]
@@ -66,7 +67,6 @@ impl Devices {
                 return Err(io::ErrorKind::NotFound.into());
             };
             let mut set = JoinSet::<io::Result<_>>::new();
-            // TODO: could load modules concurrently but we might face race conditions with a dependency loading after
             let semaphore = Arc::new(Semaphore::new(1));
             for path in mod_paths {
                 let permit = semaphore.clone().acquire_owned().await.expect("opened");
@@ -105,7 +105,7 @@ impl Message<DeviceDetected> for Devices {
     ) -> Self::Reply {
         match msg {
             StreamMessage::Started(initial) => {
-                let modalias_list = initial.iter().filter_map(|dev| dev.modalias.as_deref());
+                let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
                 let modules = self.mod_db.find_all_modules(modalias_list);
                 ctx.actor_ref()
                     .tell(LoadModules { modules })
@@ -113,11 +113,19 @@ impl Message<DeviceDetected> for Devices {
                     .map_err(io::Error::other)?;
             }
             StreamMessage::Next(event) => {
+                let topic = match &event {
+                    device::Event::Added(_) => "device/added",
+                    device::Event::Removed(_) => "device/removed",
+                    device::Event::Changed(_) => "device/changed",
+                };
                 let _ = self
-                    .bus
-                    .tell(Publish(event))
+                    .broker
+                    .tell(Publish {
+                        topic: topic.into(),
+                        message: Envelope::new(topic, event),
+                    })
                     .await
-                    .inspect_err(|e| warn!("{e}"));
+                    .inspect_err(|e| warn!("broker publish: {e}"));
             }
             StreamMessage::Finished(_) => debug!("Device stream finished"),
         }
@@ -126,7 +134,7 @@ impl Message<DeviceDetected> for Devices {
 }
 
 impl Devices {
-    pub fn new(mod_db: ModulesDb, bus: ActorRef<MessageBus>) -> Self {
+    pub fn new(mod_db: ModulesDb, broker: ActorRef<Broker<Envelope>>) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
@@ -135,7 +143,7 @@ impl Devices {
         )
         .expect("create uevent socket");
         Devices {
-            bus,
+            broker,
             devices: HashMap::new(),
             mod_db,
             modules: HashSet::new(),
@@ -144,29 +152,20 @@ impl Devices {
         }
     }
 
-    fn list_loaded_modules(&self) -> impl Iterator<Item = &Path> {
-        self.modules.iter().map(PathBuf::as_path)
-    }
-
-    async fn scan_devices(&self) -> io::Result<Vec<Device>> {
+    async fn scan_devices(&self) -> io::Result<Vec<device::Info>> {
         let mut devices = Vec::new();
         let mut bus_entries = fs::read_dir(&Path::new("/sys/bus")).await?;
 
         while let Ok(Some(bus_entry)) = bus_entries.next_entry().await {
-            // let bus_name = bus_entry.file_name().to_string_lossy().to_string();
             let devices_path = bus_entry.path().join("devices");
-
             let mut device_entries = fs::read_dir(&devices_path).await?;
             while let Ok(Some(device_entry)) = device_entries.next_entry().await {
-                let mut device = Device::new(device_entry.path());
-
-                let modalias_path = device_entry.path().join("modalias");
-                device.modalias = fs::read_to_string(&modalias_path)
+                let path = device_entry.path().to_string_lossy().into_owned();
+                let modalias = fs::read_to_string(device_entry.path().join("modalias"))
                     .await
                     .ok()
                     .map(|s| s.trim().to_string());
-                // TODO get other properties
-                devices.push(device);
+                devices.push(device::Info { path, modalias });
             }
         }
         Ok(devices)
@@ -174,7 +173,7 @@ impl Devices {
 
     fn device_monitor(
         socket: StdUnixStream,
-    ) -> io::Result<(impl Stream<Item = DeviceEvent>, AbortHandle)> {
+    ) -> io::Result<(impl Stream<Item = device::Event>, AbortHandle)> {
         let mut sock_stream = UnixStream::from_std(socket)?;
         let (tx, rx) = mpsc::channel(10);
         let handle = tokio::spawn(async move {
@@ -188,7 +187,6 @@ impl Devices {
                     else {
                         break;
                     };
-
                     let Some(event) = parse_uevent(&buf[..n]) else {
                         warn!("failed to parse uevent");
                         continue;
@@ -199,7 +197,6 @@ impl Devices {
             }
             .inspect_err(|e| debug!("uevent monitor err: {e}"))
         });
-
         Ok((ReceiverStream::new(rx), handle.abort_handle()))
     }
 
@@ -218,11 +215,11 @@ impl Devices {
 impl Actor for Devices {
     type Args = Self;
     type Error = io::Error;
+
     async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         trace!("Starting HwManager");
         Self::mount_essential().await?;
         net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;
-        // hw.scan_loadable_modules().await;
         let initial = hw.scan_devices().await?;
         let (stream, mon_handle) = Self::device_monitor(hw.mon_socket.try_clone()?)?;
         actor_ref.attach_stream(stream, initial, ());
@@ -243,69 +240,21 @@ impl Actor for Devices {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Device {
-    pub path: PathBuf,
-    pub modalias: Option<String>,
-    pub _subsystem: Option<String>,
-    pub _devname: Option<String>,
-}
-impl Device {
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            modalias: None,
-            _subsystem: None,
-            _devname: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct DeviceEvent {
-    pub action: Action,
-    pub device: Device,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
-    Add,
-    Remove,
-    Change,
-    Move,
-    Online,
-    Offline,
-}
-impl FromStr for Action {
-    type Err = ();
-    fn from_str(s: &str) -> Result<Self, ()> {
-        Ok(match s {
-            "add" => Action::Add,
-            "remove" => Action::Remove,
-            "change" => Action::Change,
-            "move" => Action::Move,
-            "online" => Action::Online,
-            "offline" => Action::Offline,
-            _ => return Err(()),
-        })
-    }
-}
-
-fn parse_uevent(data: &[u8]) -> Option<DeviceEvent> {
-    trace!("parsing uevent {:?}", str::from_utf8(data));
-    let fields: HashMap<&str, String> = str::from_utf8(data)
+fn parse_uevent(data: &[u8]) -> Option<device::Event> {
+    let fields: HashMap<&str, &str> = str::from_utf8(data)
         .ok()?
         .split('\0')
         .filter_map(|line| line.split_once('='))
-        .map(|(k, v)| (k, v.to_string()))
         .collect();
 
-    Some(DeviceEvent {
-        action: fields.get("ACTION").and_then(|s| s.parse().ok())?,
-        device: Device {
-            path: PathBuf::from("/sys").join(fields.get("DEVPATH")?.trim_start_matches('/')),
-            modalias: fields.get("MODALIAS").cloned(),
-            _subsystem: fields.get("SUBSYSTEM").cloned(),
-            _devname: fields.get("DEVNAME").cloned(),
-        },
-    })
+    let info = device::Info {
+        path: format!("/sys/{}", fields.get("DEVPATH")?.trim_start_matches('/')),
+        modalias: fields.get("MODALIAS").map(|s| s.to_string()),
+    };
+
+    match *fields.get("ACTION")? {
+        "add" => Some(device::Event::Added(info)),
+        "remove" => Some(device::Event::Removed(info)),
+        _ => Some(device::Event::Changed(info)),
+    }
 }

@@ -1,7 +1,8 @@
 use std::{process::exit, thread, time::Duration};
 
 use kameo::actor::Spawn;
-use kameo_actors::{DeliveryStrategy, message_bus::MessageBus};
+use kameo_actors::{DeliveryStrategy, broker::Broker};
+use qdos_system_api::Envelope;
 use rustix::{
     process::{Signal, WaitOptions, kill_process, wait},
     system::{RebootCommand, reboot},
@@ -16,10 +17,12 @@ use tracing::{trace, warn};
 
 use crate::system::{Cmd, System};
 
+#[cfg(not(feature = "distro"))]
 #[cfg_attr(not(feature = "distro"), path = "hw/dummy.rs")]
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;
+mod ipc;
 mod system;
 
 unsafe extern "C" {
@@ -93,10 +96,11 @@ fn run_system() {
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        let bus = MessageBus::spawn(MessageBus::new(DeliveryStrategy::Guaranteed));
-        let hw = hw::device_manager(bus.clone()).await;
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let hw = hw::device_manager(broker.clone()).await;
+        let ipc = ipc::IpcBridge::spawn(broker.clone());
 
-        let sys = System::spawn(System::new(bus, hw));
+        let sys = System::spawn(System::new(broker, hw, ipc));
         let _ = sys.tell(Cmd::Init).await;
         sys.wait_for_shutdown().await;
     })

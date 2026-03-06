@@ -1,15 +1,17 @@
-use std::time::Duration;
-
 use kameo::prelude::*;
-use kameo_actors::message_bus::MessageBus;
+use kameo_actors::broker::{Broker, Publish};
+use qdos_system_api::{Envelope, system as sys_msg};
+use std::time::Duration;
 use tokio::{io, time::sleep};
 
 use crate::hw::Devices;
+use crate::ipc::IpcBridge;
 
 #[derive(Actor)]
 pub struct System {
     hw: ActorRef<Devices>,
-    bus: ActorRef<MessageBus>,
+    broker: ActorRef<Broker<Envelope>>,
+    ipc: ActorRef<IpcBridge>,
 }
 
 pub enum Cmd {
@@ -25,10 +27,16 @@ impl Message<Cmd> for System {
             Cmd::Init => self.boot(cx).await?,
             Cmd::Ui => self.run_ui(cx).await?,
             Cmd::Stop => {
+                let _ = self
+                    .broker
+                    .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
+                    .await;
+                let _ = self.ipc.stop_gracefully().await;
+                self.ipc.wait_for_shutdown().await;
                 let _ = self.hw.stop_gracefully().await;
                 self.hw.wait_for_shutdown().await;
-                let _ = self.bus.stop_gracefully().await;
-                self.bus.wait_for_shutdown().await;
+                let _ = self.broker.stop_gracefully().await;
+                self.broker.wait_for_shutdown().await;
                 cx.stop();
             }
         };
@@ -37,14 +45,22 @@ impl Message<Cmd> for System {
 }
 
 impl System {
-    pub fn new(bus: ActorRef<MessageBus>, hw: ActorRef<Devices>) -> Self {
-        System { hw, bus }
+    pub fn new(
+        broker: ActorRef<Broker<Envelope>>,
+        hw: ActorRef<Devices>,
+        ipc: ActorRef<IpcBridge>,
+    ) -> Self {
+        System { hw, broker, ipc }
     }
 
     async fn boot(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
         self.hw.wait_for_startup().await;
+        self.ipc.wait_for_startup().await;
+        let _ = self
+            .broker
+            .tell(bus_publish("system/ready", sys_msg::Event::Ready))
+            .await;
         let _ = cx.actor_ref().tell(Cmd::Ui).await;
-
         Ok(())
     }
 
@@ -52,5 +68,12 @@ impl System {
         sleep(Duration::from_secs(2)).await;
         let _ = cx.actor_ref().tell(Cmd::Stop).await;
         Ok(())
+    }
+}
+
+fn bus_publish(topic: &str, msg: impl Into<qdos_system_api::Msg>) -> Publish<Envelope> {
+    Publish {
+        topic: topic.into(),
+        message: Envelope::new(topic, msg),
     }
 }

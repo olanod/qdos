@@ -5,6 +5,8 @@ resolver = "3"
 members = [
   "system",
   "qdboot",
+  "terminape",
+  "system-api",
 ]
 
 [workspace.dependencies]

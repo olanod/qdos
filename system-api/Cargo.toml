@@ -1,0 +1,10 @@
+[package]
+name = "qdos-system-api"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+derive_more = { version = "1", features = ["from"] }
+rkyv = { version = "0.8", default-features = true }
+rancor = "0.1"
+tokio = { version = "1", features = ["net", "io-util", "macros", "rt"] }
