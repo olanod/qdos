@@ -1,0 +1,227 @@
+use bevy::prelude::*;
+
+// ── Flat-top hexagon math ───────────────────────────────────────────────────
+//
+//  Flat-top orientation means the top and bottom edges are horizontal and
+//  the vertices point left / right.
+//
+//        ╱‾‾‾‾╲        vertices at 0°, 60°, 120°, 180°, 240°, 300°
+//       ╱      ╲
+//      │        │
+//       ╲      ╱
+//        ╲____╱
+//
+//  Width  = 2 * size
+//  Height = √3 * size
+
+/// Return the 6 vertices of a flat-top regular hexagon centered at the origin.
+pub fn hex_vertices(size: f32) -> [Vec2; 6] {
+    let mut verts = [Vec2::ZERO; 6];
+    for i in 0..6 {
+        let angle = std::f32::consts::TAU / 6.0 * i as f32; // 0°, 60°, …
+        verts[i] = Vec2::new(size * angle.cos(), size * angle.sin());
+    }
+    verts
+}
+
+// ── Axial coordinate helpers ────────────────────────────────────────────────
+//
+//  We use axial coordinates (q, r) for hex grids.
+//  Flat-top layout:
+//      x = size * 3/2 * q
+//      y = size * √3 * (r + q/2)
+
+/// Convert axial hex coordinates to world-space pixel position (flat-top).
+pub fn axial_to_pixel(q: i32, r: i32, size: f32) -> Vec2 {
+    let x = size * 1.5 * q as f32;
+    let y = size * 3.0_f32.sqrt() * (r as f32 + q as f32 * 0.5);
+    Vec2::new(x, y)
+}
+
+/// Convert world-space pixel position back to fractional axial coordinates.
+pub fn pixel_to_axial(pos: Vec2, size: f32) -> (f32, f32) {
+    let q = pos.x * (2.0 / 3.0) / size;
+    let r = (-pos.x / 3.0 + 3.0_f32.sqrt() / 3.0 * pos.y) / size;
+    (q, r)
+}
+
+/// Round fractional axial coordinates to the nearest hex cell.
+pub fn axial_round(q_frac: f32, r_frac: f32) -> (i32, i32) {
+    let s_frac = -q_frac - r_frac;
+
+    let mut q = q_frac.round();
+    let mut r = r_frac.round();
+    let s = s_frac.round();
+
+    let q_diff = (q - q_frac).abs();
+    let r_diff = (r - r_frac).abs();
+    let s_diff = (s - s_frac).abs();
+
+    if q_diff > r_diff && q_diff > s_diff {
+        q = -r - s;
+    } else if r_diff > s_diff {
+        r = -q - s;
+    }
+    // else s would be corrected, but we don't need it
+
+    (q as i32, r as i32)
+}
+
+/// Snap a world-space position to the nearest hex grid center.
+pub fn snap_to_grid(pos: Vec2, size: f32) -> Vec2 {
+    let (qf, rf) = pixel_to_axial(pos, size);
+    let (q, r) = axial_round(qf, rf);
+    axial_to_pixel(q, r, size)
+}
+
+// ── Hex ring / spiral helpers ───────────────────────────────────────────────
+
+/// The six axial direction vectors for flat-top hexagons.
+pub const AXIAL_DIRECTIONS: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
+
+/// Return axial coordinates of all cells in a hex ring of the given radius
+/// centered at `(cq, cr)`.  Radius 0 yields just the center.
+pub fn hex_ring(cq: i32, cr: i32, radius: u32) -> Vec<(i32, i32)> {
+    if radius == 0 {
+        return vec![(cq, cr)];
+    }
+
+    let mut results = Vec::with_capacity(6 * radius as usize);
+    // Start at the cell `radius` steps in direction 4 (−q, +r) from center.
+    let mut q = cq + AXIAL_DIRECTIONS[4].0 * radius as i32;
+    let mut r = cr + AXIAL_DIRECTIONS[4].1 * radius as i32;
+
+    for dir in 0..6 {
+        for _ in 0..radius {
+            results.push((q, r));
+            q += AXIAL_DIRECTIONS[dir].0;
+            r += AXIAL_DIRECTIONS[dir].1;
+        }
+    }
+    results
+}
+
+/// Return axial coordinates of all cells in a filled hex disc (spiral) of the
+/// given radius centered at `(cq, cr)`.  Radius 0 → 1 cell, radius 1 → 7, etc.
+pub fn hex_spiral(cq: i32, cr: i32, radius: u32) -> Vec<(i32, i32)> {
+    let mut results = vec![(cq, cr)];
+    for ring in 1..=radius {
+        results.extend(hex_ring(cq, cr, ring));
+    }
+    results
+}
+
+/// Number of cells in a filled hex of the given radius.
+pub fn hex_cell_count(radius: u32) -> usize {
+    if radius == 0 {
+        return 1;
+    }
+    // 1 + 6*(1 + 2 + … + radius) = 1 + 3*radius*(radius+1)
+    1 + 3 * radius as usize * (radius as usize + 1)
+}
+
+/// Compute the circumradius of a zone hexagon that can visually contain
+/// `n_cells` hex cells (each with `cell_radius`) plus some padding.
+/// Assumes cells are arranged in concentric rings.
+pub fn zone_radius_for_cells(n_cells: usize, cell_radius: f32, gap: f32, padding: f32) -> f32 {
+    // Determine how many rings we need
+    let rings = rings_needed(n_cells);
+    // The outermost cell center is `rings` hops away.  Each hop is √3 * cell_radius + gap.
+    let hop = 3.0_f32.sqrt() * cell_radius + gap;
+    let outermost_center_dist = hop * rings as f32;
+    outermost_center_dist + cell_radius + padding
+}
+
+/// Minimum number of concentric hex rings (0-indexed) to hold `n` cells.
+pub fn rings_needed(n: usize) -> u32 {
+    let mut ring = 0u32;
+    while hex_cell_count(ring) < n {
+        ring += 1;
+    }
+    ring
+}
+
+// ── Neighbor / distance ─────────────────────────────────────────────────────
+
+/// Axial hex distance between two cells.
+pub fn hex_distance(q1: i32, r1: i32, q2: i32, r2: i32) -> i32 {
+    let dq = (q1 - q2).abs();
+    let dr = (r1 - r2).abs();
+    let ds = ((q1 + r1) - (q2 + r2)).abs();
+    dq.max(dr).max(ds)
+}
+
+/// Return the 6 axial neighbors of `(q, r)`.
+pub fn hex_neighbors(q: i32, r: i32) -> [(i32, i32); 6] {
+    AXIAL_DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_count() {
+        let v = hex_vertices(10.0);
+        assert_eq!(v.len(), 6);
+    }
+
+    #[test]
+    fn flat_top_first_vertex_points_right() {
+        let v = hex_vertices(100.0);
+        // First vertex should be at (100, 0) — pointing right.
+        assert!((v[0].x - 100.0).abs() < 0.01);
+        assert!(v[0].y.abs() < 0.01);
+    }
+
+    #[test]
+    fn axial_origin_is_world_origin() {
+        let p = axial_to_pixel(0, 0, 50.0);
+        assert_eq!(p, Vec2::ZERO);
+    }
+
+    #[test]
+    fn round_trip_axial() {
+        for q in -3..=3 {
+            for r in -3..=3 {
+                let px = axial_to_pixel(q, r, 60.0);
+                let (qf, rf) = pixel_to_axial(px, 60.0);
+                let (qi, ri) = axial_round(qf, rf);
+                assert_eq!((qi, ri), (q, r), "round-trip failed for ({q}, {r})");
+            }
+        }
+    }
+
+    #[test]
+    fn spiral_counts() {
+        assert_eq!(hex_cell_count(0), 1);
+        assert_eq!(hex_cell_count(1), 7);
+        assert_eq!(hex_cell_count(2), 19);
+        assert_eq!(hex_spiral(0, 0, 0).len(), 1);
+        assert_eq!(hex_spiral(0, 0, 1).len(), 7);
+        assert_eq!(hex_spiral(0, 0, 2).len(), 19);
+    }
+
+    #[test]
+    fn ring_radius_zero_is_center() {
+        assert_eq!(hex_ring(3, 4, 0), vec![(3, 4)]);
+    }
+
+    #[test]
+    fn distance_self_is_zero() {
+        assert_eq!(hex_distance(2, -1, 2, -1), 0);
+    }
+
+    #[test]
+    fn distance_neighbors_is_one() {
+        for (dq, dr) in AXIAL_DIRECTIONS {
+            assert_eq!(hex_distance(0, 0, dq, dr), 1);
+        }
+    }
+
+    #[test]
+    fn snap_near_origin() {
+        let snapped = snap_to_grid(Vec2::new(5.0, 3.0), 60.0);
+        assert_eq!(snapped, axial_to_pixel(0, 0, 60.0));
+    }
+}
