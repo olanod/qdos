@@ -16,12 +16,10 @@ use bevy::prelude::*;
 
 /// Return the 6 vertices of a flat-top regular hexagon centered at the origin.
 pub fn hex_vertices(size: f32) -> [Vec2; 6] {
-    let mut verts = [Vec2::ZERO; 6];
-    for i in 0..6 {
-        let angle = std::f32::consts::TAU / 6.0 * i as f32; // 0°, 60°, …
-        verts[i] = Vec2::new(size * angle.cos(), size * angle.sin());
-    }
-    verts
+    std::array::from_fn(|i| {
+        let angle = std::f32::consts::TAU / 6.0 * i as f32;
+        Vec2::new(size * angle.cos(), size * angle.sin())
+    })
 }
 
 // ── Axial coordinate helpers ────────────────────────────────────────────────
@@ -67,13 +65,6 @@ pub fn axial_round(q_frac: f32, r_frac: f32) -> (i32, i32) {
     (q as i32, r as i32)
 }
 
-/// Snap a world-space position to the nearest hex grid center.
-pub fn snap_to_grid(pos: Vec2, size: f32) -> Vec2 {
-    let (qf, rf) = pixel_to_axial(pos, size);
-    let (q, r) = axial_round(qf, rf);
-    axial_to_pixel(q, r, size)
-}
-
 // ── Hex ring / spiral helpers ───────────────────────────────────────────────
 
 /// The six axial direction vectors for flat-top hexagons.
@@ -91,11 +82,11 @@ pub fn hex_ring(cq: i32, cr: i32, radius: u32) -> Vec<(i32, i32)> {
     let mut q = cq + AXIAL_DIRECTIONS[4].0 * radius as i32;
     let mut r = cr + AXIAL_DIRECTIONS[4].1 * radius as i32;
 
-    for dir in 0..6 {
+    for (dq, dr) in &AXIAL_DIRECTIONS {
         for _ in 0..radius {
             results.push((q, r));
-            q += AXIAL_DIRECTIONS[dir].0;
-            r += AXIAL_DIRECTIONS[dir].1;
+            q += dq;
+            r += dr;
         }
     }
     results
@@ -141,19 +132,57 @@ pub fn rings_needed(n: usize) -> u32 {
     ring
 }
 
-// ── Neighbor / distance ─────────────────────────────────────────────────────
-
-/// Axial hex distance between two cells.
-pub fn hex_distance(q1: i32, r1: i32, q2: i32, r2: i32) -> i32 {
-    let dq = (q1 - q2).abs();
-    let dr = (r1 - r2).abs();
-    let ds = ((q1 + r1) - (q2 + r2)).abs();
-    dq.max(dr).max(ds)
+/// Find the nearest entity in a given direction from `origin`, using a
+/// scoring heuristic that favours alignment over raw distance.
+///
+/// Shared by focus navigation, placement cursor, and wire-mode input.
+pub fn find_nearest_in_direction(
+    origin: Vec2,
+    direction: Vec2,
+    candidates: &[(Entity, Vec2)],
+    exclude: Entity,
+) -> Option<Entity> {
+    candidates
+        .iter()
+        .filter(|(e, _)| *e != exclude)
+        .filter(|(_, pos)| (*pos - origin).dot(direction) > 0.0)
+        .min_by(|(_, a), (_, b)| {
+            let score = |p: Vec2| -> f32 {
+                let delta = p - origin;
+                let along = delta.dot(direction);
+                let perp = (delta - direction * along).length();
+                perp * 2.0 + delta.length() * 0.5
+            };
+            score(*a)
+                .partial_cmp(&score(*b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(e, _)| *e)
 }
 
-/// Return the 6 axial neighbors of `(q, r)`.
-pub fn hex_neighbors(q: i32, r: i32) -> [(i32, i32); 6] {
-    AXIAL_DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr))
+/// Direction key helper — returns a unit direction if a navigation key was
+/// *just pressed*.
+///
+/// When `require_no_shift` is true the function returns `None` if Shift is
+/// held (used for discrete cell/zone navigation where Shift means "pan").
+pub fn nav_direction(keyboard: &ButtonInput<KeyCode>, require_no_shift: bool) -> Option<Vec2> {
+    if require_no_shift
+        && (keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight))
+    {
+        return None;
+    }
+
+    if keyboard.just_pressed(KeyCode::ArrowRight) || keyboard.just_pressed(KeyCode::KeyL) {
+        Some(Vec2::X)
+    } else if keyboard.just_pressed(KeyCode::ArrowLeft) || keyboard.just_pressed(KeyCode::KeyH) {
+        Some(Vec2::NEG_X)
+    } else if keyboard.just_pressed(KeyCode::ArrowUp) || keyboard.just_pressed(KeyCode::KeyK) {
+        Some(Vec2::Y)
+    } else if keyboard.just_pressed(KeyCode::ArrowDown) || keyboard.just_pressed(KeyCode::KeyJ) {
+        Some(Vec2::NEG_Y)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -208,6 +237,27 @@ mod tests {
     }
 
     #[test]
+    fn snap_near_origin() {
+        let (qf, rf) = pixel_to_axial(Vec2::new(5.0, 3.0), 60.0);
+        let (q, r) = axial_round(qf, rf);
+        let snapped = axial_to_pixel(q, r, 60.0);
+        assert_eq!(snapped, axial_to_pixel(0, 0, 60.0));
+    }
+
+    /// Axial hex distance between two cells.
+    fn hex_distance(q1: i32, r1: i32, q2: i32, r2: i32) -> i32 {
+        let dq = (q1 - q2).abs();
+        let dr = (r1 - r2).abs();
+        let ds = ((q1 + r1) - (q2 + r2)).abs();
+        dq.max(dr).max(ds)
+    }
+
+    /// Return the 6 axial neighbors of `(q, r)`.
+    fn hex_neighbors(q: i32, r: i32) -> [(i32, i32); 6] {
+        AXIAL_DIRECTIONS.map(|(dq, dr)| (q + dq, r + dr))
+    }
+
+    #[test]
     fn distance_self_is_zero() {
         assert_eq!(hex_distance(2, -1, 2, -1), 0);
     }
@@ -220,8 +270,12 @@ mod tests {
     }
 
     #[test]
-    fn snap_near_origin() {
-        let snapped = snap_to_grid(Vec2::new(5.0, 3.0), 60.0);
-        assert_eq!(snapped, axial_to_pixel(0, 0, 60.0));
+    fn neighbors_count() {
+        let n = hex_neighbors(3, -2);
+        assert_eq!(n.len(), 6);
+        // Every neighbor should be distance 1 from the origin cell.
+        for (nq, nr) in n {
+            assert_eq!(hex_distance(3, -2, nq, nr), 1);
+        }
     }
 }

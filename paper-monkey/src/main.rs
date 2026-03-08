@@ -4,7 +4,11 @@ mod canvas;
 mod command_bar;
 mod focus;
 mod hex;
+mod hex_mesh;
+mod panel;
+mod textures;
 mod theme;
+mod wire;
 mod zone;
 
 fn main() {
@@ -20,9 +24,12 @@ fn main() {
         .insert_resource(ClearColor(theme::CANVAS_BG))
         .add_plugins((
             canvas::CanvasPlugin,
+            textures::TexturesPlugin,
             zone::ZonePlugin,
             focus::FocusPlugin,
             command_bar::CommandBarPlugin,
+            panel::PanelPlugin,
+            wire::WirePlugin,
         ))
         .run();
 }

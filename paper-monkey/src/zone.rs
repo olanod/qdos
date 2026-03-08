@@ -1,6 +1,8 @@
 use bevy::prelude::*;
 
 use crate::hex;
+use crate::hex_mesh;
+use crate::textures::PaperTextures;
 use crate::theme;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
@@ -9,90 +11,286 @@ pub struct ZonePlugin;
 
 impl Plugin for ZonePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_demo_zones.after(crate::canvas::setup_camera))
-            .add_systems(Update, animate_active_cells);
+        app.insert_resource(ZonePlacement::default())
+            .add_systems(Startup, spawn_demo_zones.after(crate::canvas::setup_camera))
+            .add_systems(Update, (animate_active_cells, animate_pop));
     }
 }
 
-/// Spawn a new empty zone at runtime (called from the command bar).
-/// Returns the zone entity so the caller can focus it.
-pub fn spawn_empty_zone(
+// ── Zone placement ──────────────────────────────────────────────────────────
+
+/// State for the interactive "new zone" grid-cell picker.
+///
+/// Activated by the command bar's `CreateZone` action.  While active the user
+/// navigates canvas grid cells with mnei / arrow keys.  Enter confirms, Escape
+/// cancels.
+#[derive(Resource, Default)]
+pub struct ZonePlacement {
+    pub active: bool,
+    /// Set to `true` by the focus input system when the user presses Enter.
+    pub confirmed: bool,
+    pub name: String,
+    /// Axial grid coordinate of the placement cursor.
+    pub cursor_q: i32,
+    pub cursor_r: i32,
+}
+
+// ── Pop animation ───────────────────────────────────────────────────────────
+
+/// Attached to newly-spawned zone / cell entities.  The `animate_pop` system
+/// scales the entity from near-zero to full size over `duration` seconds
+/// using an ease-out-back curve for a satisfying "pop" feel.
+#[derive(Component)]
+pub struct PopAnimation {
+    pub timer: f32,
+    pub duration: f32,
+}
+
+impl PopAnimation {
+    pub fn new() -> Self {
+        Self {
+            timer: 0.0,
+            duration: 0.25,
+        }
+    }
+}
+
+/// Ease-out-back: overshoots to ~1.07 then settles at 1.0.
+fn ease_out_back(t: f32) -> f32 {
+    let c1: f32 = 1.70158;
+    let c3 = c1 + 1.0;
+    let t1 = t - 1.0;
+    1.0 + c3 * t1 * t1 * t1 + c1 * t1 * t1
+}
+
+fn animate_pop(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut query: Query<(Entity, &mut Transform, &mut PopAnimation)>,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut tf, mut pop) in query.iter_mut() {
+        pop.timer += dt;
+        let t = (pop.timer / pop.duration).clamp(0.0, 1.0);
+        let s = ease_out_back(t);
+        tf.scale = Vec3::splat(s);
+        if t >= 1.0 {
+            tf.scale = Vec3::ONE;
+            commands.entity(entity).remove::<PopAnimation>();
+        }
+    }
+}
+
+/// Return the set of grid cells currently occupied by zones.
+pub fn occupied_grid_cells(zones: &Query<&Transform, With<Zone>>) -> Vec<(i32, i32)> {
+    zones
+        .iter()
+        .map(|tf| {
+            let pos = tf.translation.truncate();
+            let (qf, rf) = hex::pixel_to_axial(pos, theme::GRID_HEX_RADIUS);
+            hex::axial_round(qf, rf)
+        })
+        .collect()
+}
+
+// ── Shared zone-building config ─────────────────────────────────────────────
+
+/// All the data needed to spawn a zone.  Replaces the 8–10 positional
+/// arguments that `spawn_placed_zone` / `spawn_zone` / `spawn_empty_zone`
+/// used to take individually.
+pub struct ZoneConfig<'a> {
+    pub name: &'a str,
+    pub tint_index: usize,
+    pub rotation_deg: f32,
+    pub grid_q: i32,
+    pub grid_r: i32,
+    pub index: usize,
+    pub cells: &'a [CellConfig<'a>],
+    pub with_pop: bool,
+}
+
+/// Per-cell config (matches the old `DemoCell`).
+pub struct CellConfig<'a> {
+    pub name: &'a str,
+    pub glyph: &'a str,
+    pub status: AipeStatus,
+    pub queue_depth: u32,
+}
+
+/// Core zone builder — shared by demo zones, placement flow, and any future
+/// spawn paths.  Returns the zone root entity.
+fn build_zone_core(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<ColorMaterial>>,
-    name: &str,
-    position: Vec2,
-    tint_index: usize,
-    rotation_deg: f32,
-    index: usize,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    paper: &PaperTextures,
+    cfg: &ZoneConfig,
 ) -> Entity {
-    let zone_radius = theme::ZONE_PADDING + theme::HEX_CELL_RADIUS;
+    let n_cells = cfg.cells.len().max(1);
+    let zone_radius = hex::zone_radius_for_cells(
+        n_cells,
+        theme::HEX_CELL_RADIUS,
+        theme::HEX_CELL_GAP,
+        theme::ZONE_PADDING,
+    );
 
-    let tint = theme::zone_tint(tint_index);
-    let border_color = theme::darken(tint, 0.18);
-    let flat_top = Quat::from_rotation_z(theme::FLAT_TOP_ROTATION);
-    let tilt = Quat::from_rotation_z(rotation_deg.to_radians());
-    let rotation = tilt * flat_top;
+    let tint = theme::zone_tint(cfg.tint_index);
+    let border_color = theme::zone_border_color(cfg.tint_index);
+    let pos = hex::axial_to_pixel(cfg.grid_q, cfg.grid_r, theme::GRID_HEX_RADIUS);
+    let gz = hex_mesh::globe_z(pos.x, pos.y, theme::GLOBE_RADIUS);
+    let tilt_rad = cfg.rotation_deg.to_radians();
 
-    // Shadow
-    let shadow_mesh = meshes.add(RegularPolygon::new(zone_radius * 1.02, 6));
-    let shadow_mat = materials.add(ColorMaterial::from_color(theme::SHADOW_WARM));
-    commands.spawn((
-        Mesh2d(shadow_mesh),
-        MeshMaterial2d(shadow_mat),
-        Transform::from_xyz(
-            position.x + theme::SHADOW_OFFSET.x,
-            position.y + theme::SHADOW_OFFSET.y,
-            theme::Z_ZONE_SHADOW,
-        )
-        .with_rotation(rotation),
-        ZoneShadow,
+    let initial_scale = if cfg.with_pop {
+        Vec3::splat(0.01)
+    } else {
+        Vec3::ONE
+    };
+
+    // ── Zone fill ───────────────────────────────────────────────────────
+    let fill_mesh = meshes.add(hex_mesh::hex_prism(zone_radius, theme::ZONE_FILL_HEIGHT));
+    let fill_mat = materials.add(StandardMaterial {
+        base_color: tint,
+        base_color_texture: Some(paper.paper_diffuse.clone()),
+        normal_map_texture: Some(paper.paper_normal.clone()),
+        perceptual_roughness: theme::MAT_ZONE_ROUGHNESS,
+        metallic: 0.0,
+        reflectance: 0.2,
+        ..default()
+    });
+
+    let mut zone_cmd = commands.spawn((
+        Mesh3d(fill_mesh),
+        MeshMaterial3d(fill_mat),
+        zone_transform(pos, gz, theme::ZONE_BORDER_HEIGHT * 0.5, tilt_rad)
+            .with_scale(initial_scale),
+        Zone {
+            name: cfg.name.to_string(),
+            rotation_deg: cfg.rotation_deg,
+        },
+        ZoneIndex(cfg.index),
+        ZoneRadius(zone_radius),
     ));
+    if cfg.with_pop {
+        zone_cmd.insert(PopAnimation::new());
+    }
+    let zone_entity = zone_cmd.id();
 
-    // Border
-    let border_mesh = meshes.add(RegularPolygon::new(
+    // ── Zone border ─────────────────────────────────────────────────────
+    let border_mesh = meshes.add(hex_mesh::hex_prism(
         zone_radius + theme::ZONE_BORDER_THICKNESS,
-        6,
+        theme::ZONE_BORDER_HEIGHT,
     ));
-    let border_mat = materials.add(ColorMaterial::from_color(border_color));
-    commands.spawn((
-        Mesh2d(border_mesh),
-        MeshMaterial2d(border_mat),
-        Transform::from_xyz(position.x, position.y, theme::Z_ZONE_BORDER).with_rotation(rotation),
+    let border_mat = materials.add(StandardMaterial {
+        base_color: border_color,
+        base_color_texture: Some(paper.paper_diffuse.clone()),
+        normal_map_texture: Some(paper.paper_normal.clone()),
+        // Self-luminous border — the emissive multiplier is high enough
+        // that the saturated colour reads clearly regardless of how
+        // bright the ambient / directional light is.
+        emissive: {
+            let bc = border_color.to_srgba();
+            let s = theme::ZONE_BORDER_EMISSIVE;
+            LinearRgba::new(bc.red * s, bc.green * s, bc.blue * s, 1.0)
+        },
+        perceptual_roughness: theme::MAT_ZONE_ROUGHNESS * 0.85,
+        metallic: 0.0,
+        reflectance: 0.25,
+        ..default()
+    });
+    let mut border_cmd = commands.spawn((
+        Mesh3d(border_mesh),
+        MeshMaterial3d(border_mat),
+        zone_transform(pos, gz, 0.0, tilt_rad).with_scale(initial_scale),
         ZoneBorder,
+        ZoneBorderOf(zone_entity),
     ));
+    if cfg.with_pop {
+        border_cmd.insert(PopAnimation::new());
+    }
 
-    // Fill (primary Zone entity)
-    let fill_mesh = meshes.add(RegularPolygon::new(zone_radius, 6));
-    let fill_mat = materials.add(ColorMaterial::from_color(tint));
-    let zone_entity = commands
-        .spawn((
-            Mesh2d(fill_mesh),
-            MeshMaterial2d(fill_mat),
-            Transform::from_xyz(position.x, position.y, theme::Z_ZONE_FILL).with_rotation(rotation),
-            Zone {
-                name: name.to_string(),
-                tint_index,
-                rotation_deg,
-            },
-            ZoneIndex(index),
-            ZoneRadius(zone_radius),
-        ))
-        .id();
-
-    // Name label
-    let label_y = position.y + zone_radius * 0.62;
-    commands.spawn((
-        Text2d::new(name.to_uppercase()),
+    // ── Zone name label ─────────────────────────────────────────────────
+    let label_offset_y = zone_radius * 0.62;
+    let label_z = gz + theme::ZONE_BORDER_HEIGHT + theme::ZONE_FILL_HEIGHT + 1.0;
+    let mut label_cmd = commands.spawn((
+        Text2d::new(cfg.name.to_uppercase()),
         TextFont {
             font_size: 15.0,
             ..default()
         },
-        TextColor(theme::darken(tint, 0.45)),
-        Transform::from_xyz(position.x, label_y, theme::Z_ZONE_LABEL),
+        TextColor(theme::darken(border_color, 0.25)),
+        Transform::from_xyz(pos.x, pos.y + label_offset_y, label_z).with_scale(initial_scale),
     ));
+    if cfg.with_pop {
+        label_cmd.insert(PopAnimation::new());
+    }
+
+    // ── Aipe cells ──────────────────────────────────────────────────────
+    let cell_positions = hex::hex_spiral(0, 0, hex::rings_needed(n_cells));
+
+    for (i, cell_cfg) in cfg.cells.iter().enumerate() {
+        let (cq, cr) = cell_positions[i];
+        let cell_offset =
+            hex::axial_to_pixel(cq, cr, theme::HEX_CELL_RADIUS * 2.0 + theme::HEX_CELL_GAP);
+        let cell_world = pos + cell_offset;
+
+        spawn_aipe_cell(
+            commands,
+            meshes,
+            materials,
+            paper,
+            cell_cfg,
+            cell_world,
+            tint,
+            zone_entity,
+            cfg.with_pop,
+        );
+    }
 
     zone_entity
+}
+
+// ── Public spawn helpers ────────────────────────────────────────────────────
+
+/// Spawn a fully-textured zone with one default aipe cell.
+///
+/// Used by the placement flow.  Every entity gets a `PopAnimation` so the
+/// zone "pops" onto the board.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_placed_zone(
+    commands: &mut Commands,
+    meshes: &mut ResMut<Assets<Mesh>>,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    paper: &PaperTextures,
+    name: &str,
+    grid_q: i32,
+    grid_r: i32,
+    tint_index: usize,
+    rotation_deg: f32,
+    index: usize,
+) -> Entity {
+    let default_cell = CellConfig {
+        name: "Agent",
+        glyph: "AG",
+        status: AipeStatus::Idle,
+        queue_depth: 0,
+    };
+
+    build_zone_core(
+        commands,
+        meshes,
+        materials,
+        paper,
+        &ZoneConfig {
+            name,
+            tint_index,
+            rotation_deg,
+            grid_q,
+            grid_r,
+            index,
+            cells: &[default_cell],
+            with_pop: true,
+        },
+    )
 }
 
 // ── Components ──────────────────────────────────────────────────────────────
@@ -101,7 +299,6 @@ pub fn spawn_empty_zone(
 #[derive(Component)]
 pub struct Zone {
     pub name: String,
-    pub tint_index: usize,
     pub rotation_deg: f32,
 }
 
@@ -114,7 +311,8 @@ pub struct ZoneIndex(pub usize);
 #[derive(Component)]
 pub struct ZoneRadius(pub f32);
 
-/// Marker for a zone's shadow hex.
+/// Marker for a zone's shadow hex — kept for API compatibility but no longer
+/// spawned (real 3D shadows replace the manual shadow meshes).
 #[derive(Component)]
 pub struct ZoneShadow;
 
@@ -122,16 +320,14 @@ pub struct ZoneShadow;
 #[derive(Component)]
 pub struct ZoneBorder;
 
+/// Links a zone border entity back to its owning zone, so the focus system
+/// can make the correct border glow when a zone is focused.
+#[derive(Component)]
+pub struct ZoneBorderOf(pub Entity);
+
 /// Links an aipe cell (or any sub-entity) back to its owning zone entity.
 #[derive(Component)]
 pub struct InZone(pub Entity);
-
-/// The axial grid position of an aipe cell within its zone's local hex grid.
-#[derive(Component, Clone, Copy)]
-pub struct CellGridPos {
-    pub q: i32,
-    pub r: i32,
-}
 
 /// The state an aipe can be in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,117 +363,125 @@ pub struct AipeCell {
 #[derive(Component)]
 pub struct AipeCellRing {
     pub status: AipeStatus,
-    pub base_alpha: f32,
+}
+
+/// Marker for the magnet token mesh sitting on top of a cell.
+#[derive(Component)]
+pub struct AipeMagnet;
+
+/// Stores the resting Z position of an aipe cell so the focus system can
+/// smoothly raise / lower it without recalculating from scratch each frame.
+#[derive(Component)]
+pub struct CellBaseZ(pub f32);
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+/// Build a `Transform` for a zone-level entity on the globe surface.
+fn zone_transform(pos: Vec2, gz: f32, z_offset: f32, tilt_rad: f32) -> Transform {
+    let face_camera = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let tilt = Quat::from_rotation_z(tilt_rad);
+    Transform::from_xyz(pos.x, pos.y, gz + z_offset).with_rotation(tilt * face_camera)
 }
 
 // ── Demo data ───────────────────────────────────────────────────────────────
 
-struct DemoZone {
-    name: &'static str,
-    tint_index: usize,
-    position: Vec2,
-    rotation_deg: f32,
-    cells: &'static [DemoCell],
-}
+type DemoZoneEntry<'a> = (&'a str, usize, i32, i32, f32, &'a [CellConfig<'a>]);
 
-struct DemoCell {
-    name: &'static str,
-    glyph: &'static str,
-    status: AipeStatus,
-    queue_depth: u32,
-}
-
-const DEMO_ZONES: &[DemoZone] = &[
-    DemoZone {
-        name: "Research",
-        tint_index: 2, // Dusty blue
-        position: Vec2::new(-320.0, 140.0),
-        rotation_deg: -1.8,
-        cells: &[
-            DemoCell {
+const DEMO_ZONES: &[DemoZoneEntry] = &[
+    (
+        "Research",
+        2, // Dusty blue
+        1,
+        0,
+        0.0,
+        &[
+            CellConfig {
                 name: "Scraper",
                 glyph: "SR",
                 status: AipeStatus::Active,
                 queue_depth: 3,
             },
-            DemoCell {
+            CellConfig {
                 name: "Summarizer",
                 glyph: "SM",
                 status: AipeStatus::Idle,
                 queue_depth: 0,
             },
-            DemoCell {
+            CellConfig {
                 name: "Analyst",
                 glyph: "AN",
                 status: AipeStatus::Waiting,
                 queue_depth: 1,
             },
         ],
-    },
-    DemoZone {
-        name: "Writing",
-        tint_index: 0, // Cream
-        position: Vec2::new(180.0, 60.0),
-        rotation_deg: 2.2,
-        cells: &[
-            DemoCell {
+    ),
+    (
+        "Writing",
+        0, // Cream
+        -1,
+        1,
+        0.0,
+        &[
+            CellConfig {
                 name: "Writer",
                 glyph: "WR",
                 status: AipeStatus::Active,
                 queue_depth: 2,
             },
-            DemoCell {
+            CellConfig {
                 name: "Editor",
                 glyph: "ED",
                 status: AipeStatus::Idle,
                 queue_depth: 0,
             },
         ],
-    },
-    DemoZone {
-        name: "Output",
-        tint_index: 4, // Peach
-        position: Vec2::new(60.0, -260.0),
-        rotation_deg: 1.5,
-        cells: &[DemoCell {
+    ),
+    (
+        "Output",
+        4, // Peach
+        1,
+        -1,
+        0.0,
+        &[CellConfig {
             name: "Publisher",
             glyph: "PB",
             status: AipeStatus::Error,
             queue_depth: 0,
         }],
-    },
-    DemoZone {
-        name: "Orchestration",
-        tint_index: 5, // Lavender
-        position: Vec2::new(-100.0, -70.0),
-        rotation_deg: -2.4,
-        cells: &[
-            DemoCell {
+    ),
+    (
+        "Orchestration",
+        5, // Lavender
+        0,
+        0,
+        0.0,
+        &[
+            CellConfig {
                 name: "Conductor",
                 glyph: "OR",
                 status: AipeStatus::Active,
                 queue_depth: 5,
             },
-            DemoCell {
+            CellConfig {
                 name: "Router",
                 glyph: "RT",
                 status: AipeStatus::Idle,
                 queue_depth: 0,
             },
-            DemoCell {
+            CellConfig {
                 name: "Monitor",
                 glyph: "MO",
                 status: AipeStatus::Waiting,
                 queue_depth: 0,
             },
-            DemoCell {
+            CellConfig {
                 name: "Retry",
                 glyph: "RY",
                 status: AipeStatus::Idle,
                 queue_depth: 0,
             },
         ],
-    },
+    ),
 ];
 
 // ── Spawn systems ───────────────────────────────────────────────────────────
@@ -285,112 +489,27 @@ const DEMO_ZONES: &[DemoZone] = &[
 pub fn spawn_demo_zones(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    paper: Res<PaperTextures>,
 ) {
-    for (idx, demo) in DEMO_ZONES.iter().enumerate() {
-        spawn_zone(&mut commands, &mut meshes, &mut materials, demo, idx);
-    }
-}
-
-fn spawn_zone(
-    commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<ColorMaterial>>,
-    demo: &DemoZone,
-    index: usize,
-) {
-    let n_cells = demo.cells.len();
-    let zone_radius = hex::zone_radius_for_cells(
-        n_cells,
-        theme::HEX_CELL_RADIUS,
-        theme::HEX_CELL_GAP,
-        theme::ZONE_PADDING,
-    );
-
-    let tint = theme::zone_tint(demo.tint_index);
-    let border_color = theme::darken(tint, 0.18);
-    let flat_top = Quat::from_rotation_z(theme::FLAT_TOP_ROTATION);
-    let tilt = Quat::from_rotation_z(demo.rotation_deg.to_radians());
-    let rotation = tilt * flat_top;
-    let pos = demo.position;
-
-    // ── Zone shadow ─────────────────────────────────────────────────────
-    let shadow_mesh = meshes.add(RegularPolygon::new(zone_radius * 1.02, 6));
-    let shadow_mat = materials.add(ColorMaterial::from_color(theme::SHADOW_WARM));
-    commands.spawn((
-        Mesh2d(shadow_mesh),
-        MeshMaterial2d(shadow_mat),
-        Transform::from_xyz(
-            pos.x + theme::SHADOW_OFFSET.x,
-            pos.y + theme::SHADOW_OFFSET.y,
-            theme::Z_ZONE_SHADOW,
-        )
-        .with_rotation(rotation),
-        ZoneShadow,
-    ));
-
-    // ── Zone border ─────────────────────────────────────────────────────
-    let border_mesh = meshes.add(RegularPolygon::new(
-        zone_radius + theme::ZONE_BORDER_THICKNESS,
-        6,
-    ));
-    let border_mat = materials.add(ColorMaterial::from_color(border_color));
-    commands.spawn((
-        Mesh2d(border_mesh),
-        MeshMaterial2d(border_mat),
-        Transform::from_xyz(pos.x, pos.y, theme::Z_ZONE_BORDER).with_rotation(rotation),
-        ZoneBorder,
-    ));
-
-    // ── Zone fill (the primary Zone entity) ─────────────────────────────
-    let fill_mesh = meshes.add(RegularPolygon::new(zone_radius, 6));
-    let fill_mat = materials.add(ColorMaterial::from_color(tint));
-    let zone_entity = commands
-        .spawn((
-            Mesh2d(fill_mesh),
-            MeshMaterial2d(fill_mat),
-            Transform::from_xyz(pos.x, pos.y, theme::Z_ZONE_FILL).with_rotation(rotation),
-            Zone {
-                name: demo.name.to_string(),
-                tint_index: demo.tint_index,
-                rotation_deg: demo.rotation_deg,
+    for (idx, &(name, tint_index, grid_q, grid_r, rotation_deg, cells)) in
+        DEMO_ZONES.iter().enumerate()
+    {
+        build_zone_core(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &paper,
+            &ZoneConfig {
+                name,
+                tint_index,
+                rotation_deg,
+                grid_q,
+                grid_r,
+                index: idx,
+                cells,
+                with_pop: false,
             },
-            ZoneIndex(index),
-            ZoneRadius(zone_radius),
-        ))
-        .id();
-
-    // ── Zone name label ─────────────────────────────────────────────────
-    let label_y = pos.y + zone_radius * 0.62;
-    commands.spawn((
-        Text2d::new(demo.name.to_uppercase()),
-        TextFont {
-            font_size: 15.0,
-            ..default()
-        },
-        TextColor(theme::darken(tint, 0.45)),
-        Transform::from_xyz(pos.x, label_y, theme::Z_ZONE_LABEL),
-    ));
-
-    // ── Aipe cells ──────────────────────────────────────────────────────
-    let cell_positions = hex::hex_spiral(0, 0, hex::rings_needed(n_cells));
-
-    for (i, demo_cell) in demo.cells.iter().enumerate() {
-        let (cq, cr) = cell_positions[i];
-        let cell_offset =
-            hex::axial_to_pixel(cq, cr, theme::HEX_CELL_RADIUS * 2.0 + theme::HEX_CELL_GAP);
-        let cell_world = pos + cell_offset;
-
-        spawn_aipe_cell(
-            commands,
-            meshes,
-            materials,
-            demo_cell,
-            cell_world,
-            tint,
-            zone_entity,
-            cq,
-            cr,
         );
     }
 }
@@ -399,160 +518,258 @@ fn spawn_zone(
 fn spawn_aipe_cell(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<ColorMaterial>>,
-    demo: &DemoCell,
+    materials: &mut ResMut<Assets<StandardMaterial>>,
+    paper: &PaperTextures,
+    cfg: &CellConfig,
     position: Vec2,
     zone_tint: Color,
     zone_entity: Entity,
-    grid_q: i32,
-    grid_r: i32,
+    with_pop: bool,
 ) {
     let r = theme::HEX_CELL_RADIUS;
     let ring_r = r + theme::CELL_RING_THICKNESS;
+    let ring_color = cfg.status.ring_color();
+    let gz = hex_mesh::globe_z(position.x, position.y, theme::GLOBE_RADIUS);
 
-    let ring_color = demo.status.ring_color();
+    // World-space Z for the cell root.
+    let cell_base_z =
+        gz + theme::ZONE_BORDER_HEIGHT + theme::ZONE_FILL_HEIGHT + theme::CELL_ELEVATION;
 
-    let flat_top = Quat::from_rotation_z(theme::FLAT_TOP_ROTATION);
+    let face_camera = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
 
-    // ── Cell shadow ─────────────────────────────────────────────────────
-    let shadow_mesh = meshes.add(RegularPolygon::new(ring_r * 1.03, 6));
-    let shadow_mat = materials.add(ColorMaterial::from_color(theme::SHADOW_WARM));
-    commands.spawn((
-        Mesh2d(shadow_mesh),
-        MeshMaterial2d(shadow_mat),
-        Transform::from_xyz(
-            position.x + theme::SHADOW_OFFSET.x * 0.5,
-            position.y + theme::SHADOW_OFFSET.y * 0.5,
-            theme::Z_CELL_SHADOW,
-        )
-        .with_rotation(flat_top),
+    // ── Prepare meshes & materials ──────────────────────────────────────
+
+    // Status ring
+    let ring_mesh = meshes.add(hex_mesh::hex_ring_prism(
+        r + 0.5,
+        ring_r,
+        theme::CELL_RING_HEIGHT,
     ));
+    let ring_emissive_strength = if cfg.status == AipeStatus::Active {
+        theme::RING_EMISSIVE_ACTIVE
+    } else {
+        theme::RING_EMISSIVE_IDLE
+    };
+    let ring_srgba = ring_color.to_srgba();
+    let ring_mat = materials.add(StandardMaterial {
+        base_color: ring_color,
+        emissive: LinearRgba::new(
+            ring_srgba.red * ring_emissive_strength,
+            ring_srgba.green * ring_emissive_strength,
+            ring_srgba.blue * ring_emissive_strength,
+            1.0,
+        ),
+        perceptual_roughness: theme::MAT_RING_ROUGHNESS,
+        metallic: 0.05,
+        reflectance: 0.4,
+        ..default()
+    });
 
-    // ── Status ring (outer hex) ─────────────────────────────────────────
-    let ring_mesh = meshes.add(RegularPolygon::new(ring_r, 6));
-    let ring_mat = materials.add(ColorMaterial::from_color(ring_color));
-    commands.spawn((
-        Mesh2d(ring_mesh),
-        MeshMaterial2d(ring_mat),
-        Transform::from_xyz(position.x, position.y, theme::Z_CELL_RING).with_rotation(flat_top),
-        AipeCellRing {
-            status: demo.status,
-            base_alpha: 1.0,
-        },
+    // Cell fill — warm cardboard with a hint of the zone tint.
+    let cardboard = theme::CELL_CARDBOARD.to_srgba();
+    let zt = zone_tint.to_srgba();
+    let mix = theme::CELL_TINT_MIX;
+    let fill_color = Color::srgb(
+        cardboard.red * (1.0 - mix) + zt.red * mix,
+        cardboard.green * (1.0 - mix) + zt.green * mix,
+        cardboard.blue * (1.0 - mix) + zt.blue * mix,
+    );
+    let fill_mesh = meshes.add(hex_mesh::hex_prism(r, theme::CELL_FILL_HEIGHT));
+    let fill_mat = materials.add(StandardMaterial {
+        base_color: fill_color,
+        base_color_texture: Some(paper.paper_diffuse.clone()),
+        normal_map_texture: Some(paper.paper_normal.clone()),
+        perceptual_roughness: theme::MAT_CELL_ROUGHNESS,
+        metallic: 0.0,
+        reflectance: 0.25,
+        ..default()
+    });
+
+    // Magnet
+    let magnet_mesh = meshes.add(hex_mesh::magnet_cylinder(
+        theme::MAGNET_RADIUS,
+        theme::MAGNET_HEIGHT,
+        theme::MAGNET_SEGMENTS,
+        theme::MAGNET_BEVEL,
     ));
+    let magnet_color = theme::darken(ring_color, 0.1);
+    let magnet_srgba = magnet_color.to_srgba();
+    let magnet_emissive_strength = if cfg.status == AipeStatus::Active {
+        theme::MAGNET_EMISSIVE_ACTIVE
+    } else {
+        theme::MAGNET_EMISSIVE_IDLE
+    };
+    let magnet_mat = materials.add(StandardMaterial {
+        base_color: magnet_color,
+        emissive: LinearRgba::new(
+            magnet_srgba.red * magnet_emissive_strength,
+            magnet_srgba.green * magnet_emissive_strength,
+            magnet_srgba.blue * magnet_emissive_strength,
+            1.0,
+        ),
+        perceptual_roughness: theme::MAT_MAGNET_ROUGHNESS,
+        metallic: 0.1,
+        reflectance: 0.5,
+        ..default()
+    });
 
-    // ── Cell fill (inner hex) — this is the primary AipeCell entity ─────
-    let fill_color = theme::lighten(zone_tint, 0.35);
-    let fill_mesh = meshes.add(RegularPolygon::new(r, 6));
-    let fill_mat = materials.add(ColorMaterial::from_color(fill_color));
-    commands.spawn((
-        Mesh2d(fill_mesh),
-        MeshMaterial2d(fill_mat),
-        Transform::from_xyz(position.x, position.y, theme::Z_CELL_FILL).with_rotation(flat_top),
+    // ── Local Z offsets ─────────────────────────────────────────────────
+    let ring_local_z = 0.0;
+    let fill_local_z = theme::CELL_RING_HEIGHT * 0.25;
+    let magnet_local_z = theme::CELL_RING_HEIGHT + theme::CELL_FILL_HEIGHT + 0.5;
+    let glyph_local_z = magnet_local_z + theme::MAGNET_HEIGHT + 2.0;
+
+    let root_transform = if with_pop {
+        Transform::from_xyz(position.x, position.y, cell_base_z).with_scale(Vec3::splat(0.01))
+    } else {
+        Transform::from_xyz(position.x, position.y, cell_base_z)
+    };
+
+    let mut root = commands.spawn((
+        root_transform,
+        Visibility::default(),
         AipeCell {
-            name: demo.name.to_string(),
-            glyph: demo.glyph.to_string(),
-            status: demo.status,
-            queue_depth: demo.queue_depth,
+            name: cfg.name.to_string(),
+            glyph: cfg.glyph.to_string(),
+            status: cfg.status,
+            queue_depth: cfg.queue_depth,
         },
         InZone(zone_entity),
-        CellGridPos {
-            q: grid_q,
-            r: grid_r,
-        },
+        CellBaseZ(cell_base_z),
     ));
 
-    // ── Role glyph ──────────────────────────────────────────────────────
-    commands.spawn((
-        Text2d::new(demo.glyph),
-        TextFont {
-            font_size: 18.0,
-            ..default()
-        },
-        TextColor(theme::TEXT_PRIMARY),
-        Transform::from_xyz(position.x, position.y + 5.0, theme::Z_CELL_LABEL),
-    ));
+    if with_pop {
+        root.insert(PopAnimation::new());
+    }
 
-    // ── Name label ──────────────────────────────────────────────────────
-    commands.spawn((
-        Text2d::new(demo.name),
-        TextFont {
-            font_size: 10.0,
-            ..default()
-        },
-        TextColor(theme::TEXT_SECONDARY),
-        Transform::from_xyz(position.x, position.y - 12.0, theme::Z_CELL_LABEL),
-    ));
-
-    // ── Queue badge (only if queue_depth > 0) ───────────────────────────
-    if demo.queue_depth > 0 {
-        let badge_y = position.y - r - 10.0;
-        let badge_text = format!("{}", demo.queue_depth);
-
-        let badge_bg_mesh = meshes.add(RegularPolygon::new(8.0, 6));
-        let badge_bg_mat = materials.add(ColorMaterial::from_color(ring_color));
-        commands.spawn((
-            Mesh2d(badge_bg_mesh),
-            MeshMaterial2d(badge_bg_mat),
-            Transform::from_xyz(position.x, badge_y, theme::Z_CELL_LABEL).with_rotation(flat_top),
+    root.with_children(|parent| {
+        // ── Status ring ─────────────────────────────────────────────
+        parent.spawn((
+            Mesh3d(ring_mesh),
+            MeshMaterial3d(ring_mat),
+            Transform::from_xyz(0.0, 0.0, ring_local_z).with_rotation(face_camera),
+            AipeCellRing { status: cfg.status },
         ));
 
-        commands.spawn((
-            Text2d::new(badge_text),
+        // ── Cell fill ───────────────────────────────────────────────
+        parent.spawn((
+            Mesh3d(fill_mesh),
+            MeshMaterial3d(fill_mat),
+            Transform::from_xyz(0.0, 0.0, fill_local_z).with_rotation(face_camera),
+        ));
+
+        // ── Magnet token ────────────────────────────────────────────
+        parent.spawn((
+            Mesh3d(magnet_mesh),
+            MeshMaterial3d(magnet_mat),
+            Transform::from_xyz(0.0, 0.0, magnet_local_z).with_rotation(face_camera),
+            AipeMagnet,
+        ));
+
+        // ── Role glyph ──────────────────────────────────────────────
+        parent.spawn((
+            Text2d::new(cfg.glyph),
+            TextFont {
+                font_size: 18.0,
+                ..default()
+            },
+            TextColor(theme::TEXT_PRIMARY),
+            Transform::from_xyz(0.0, 5.0, glyph_local_z),
+        ));
+
+        // ── Name label ──────────────────────────────────────────────
+        parent.spawn((
+            Text2d::new(cfg.name),
             TextFont {
                 font_size: 10.0,
                 ..default()
             },
-            TextColor(Color::WHITE),
-            Transform::from_xyz(position.x, badge_y, theme::Z_CELL_LABEL + 0.1),
+            TextColor(theme::TEXT_SECONDARY),
+            Transform::from_xyz(0.0, -12.0, glyph_local_z),
         ));
-    }
 
-    // ── Error dog-ear (folded corner) ───────────────────────────────────
-    if demo.status == AipeStatus::Error {
-        let ear_mesh = meshes.add(Triangle2d::new(
-            Vec2::new(0.0, 0.0),
-            Vec2::new(-14.0, 0.0),
-            Vec2::new(0.0, -14.0),
-        ));
-        let ear_mat = materials.add(ColorMaterial::from_color(theme::AIPE_ERROR));
-        let ear_offset = Vec2::new(r * 0.55, r * 0.65);
-        commands.spawn((
-            Mesh2d(ear_mesh),
-            MeshMaterial2d(ear_mat),
-            Transform::from_xyz(
-                position.x + ear_offset.x,
-                position.y + ear_offset.y,
-                theme::Z_CELL_LABEL + 0.2,
-            ),
-        ));
-    }
+        // ── Queue badge ─────────────────────────────────────────────
+        if cfg.queue_depth > 0 {
+            let badge_local_y = -r - 10.0;
+
+            let badge_mesh = meshes.add(hex_mesh::hex_prism(8.0, 2.0));
+            let badge_mat = materials.add(StandardMaterial {
+                base_color: ring_color,
+                perceptual_roughness: 0.5,
+                metallic: 0.0,
+                ..default()
+            });
+            parent.spawn((
+                Mesh3d(badge_mesh),
+                MeshMaterial3d(badge_mat),
+                Transform::from_xyz(0.0, badge_local_y, glyph_local_z).with_rotation(face_camera),
+            ));
+
+            parent.spawn((
+                Text2d::new(cfg.queue_depth.to_string()),
+                TextFont {
+                    font_size: 10.0,
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+                Transform::from_xyz(0.0, badge_local_y, glyph_local_z + 3.0),
+            ));
+        }
+
+        // ── Error dog-ear ───────────────────────────────────────────
+        if cfg.status == AipeStatus::Error {
+            let ear_mesh = meshes.add(Triangle3d::new(
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(-14.0, 0.0, 0.0),
+                Vec3::new(0.0, -14.0, 0.0),
+            ));
+            let ear_mat = materials.add(StandardMaterial {
+                base_color: theme::AIPE_ERROR,
+                perceptual_roughness: 0.6,
+                metallic: 0.0,
+                ..default()
+            });
+            let ear_offset = Vec2::new(r * 0.55, r * 0.65);
+            parent.spawn((
+                Mesh3d(ear_mesh),
+                MeshMaterial3d(ear_mat),
+                Transform::from_xyz(ear_offset.x, ear_offset.y, glyph_local_z + 1.0),
+            ));
+        }
+    });
 }
 
 // ── Animation systems ───────────────────────────────────────────────────────
 
-/// Pulse the status ring brightness for active aipe cells (slow breathe).
+/// Pulse the status ring emissive brightness and the magnet glow for active cells.
 fn animate_active_cells(
     time: Res<Time>,
-    ring_query: Query<(&AipeCellRing, &MeshMaterial2d<ColorMaterial>)>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    ring_query: Query<(&AipeCellRing, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let t = time.elapsed_secs();
+    let pulse = 0.5 + 0.5 * (t * 2.5).sin();
+
     for (ring, mat_handle) in &ring_query {
         if ring.status != AipeStatus::Active {
             continue;
         }
-        // Slow sinusoidal pulse: ~2.5 s period, lerp between base amber and
-        // a noticeably lighter version so the breathing is clearly visible.
-        let t = time.elapsed_secs();
-        let pulse = 0.5 + 0.5 * (t * 2.5).sin();
 
         if let Some(mat) = materials.get_mut(mat_handle.id()) {
             let base = theme::AIPE_ACTIVE.to_srgba();
             let bright = theme::lighten(theme::AIPE_ACTIVE, 0.45).to_srgba();
-            mat.color = Color::srgb(
+            mat.base_color = Color::srgb(
                 base.red + (bright.red - base.red) * pulse,
                 base.green + (bright.green - base.green) * pulse,
                 base.blue + (bright.blue - base.blue) * pulse,
+            );
+
+            let emissive_strength = theme::RING_EMISSIVE_ACTIVE * (0.5 + 0.5 * pulse);
+            mat.emissive = LinearRgba::new(
+                base.red * emissive_strength,
+                base.green * emissive_strength,
+                base.blue * emissive_strength,
+                1.0,
             );
         }
     }

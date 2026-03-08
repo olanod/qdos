@@ -1,7 +1,8 @@
 use bevy::prelude::*;
 
 // ── Canvas ──────────────────────────────────────────────────────────────────
-pub const CANVAS_BG: Color = Color::srgb(0.961, 0.945, 0.925); // #F5F1EC
+/// Warm off-white matching plan §2.3 — `#F5F1EC`.
+pub const CANVAS_BG: Color = Color::srgb(0.961, 0.945, 0.925);
 
 // ── Text ────────────────────────────────────────────────────────────────────
 pub const TEXT_PRIMARY: Color = Color::srgb(0.102, 0.090, 0.078); // #1A1714
@@ -9,9 +10,6 @@ pub const TEXT_SECONDARY: Color = Color::srgb(0.420, 0.396, 0.376); // #6B6560
 
 // ── Focus & interaction ─────────────────────────────────────────────────────
 pub const FOCUS_RING: Color = Color::srgb(0.784, 0.486, 0.165); // #C87C2A
-
-// ── Shadows ─────────────────────────────────────────────────────────────────
-pub const SHADOW_WARM: Color = Color::srgba(0.235, 0.157, 0.078, 0.15);
 
 // ── Aipe status ring colors ─────────────────────────────────────────────────
 pub const AIPE_IDLE: Color = Color::srgb(0.541, 0.620, 0.545); // #8A9E8B sage
@@ -23,20 +21,43 @@ pub const AIPE_ERROR: Color = Color::srgb(0.710, 0.353, 0.290); // #B55A4A muted
 pub const WIRE_COLOR: Color = Color::srgb(0.608, 0.580, 0.557); // #9B948E
 
 // ── Zone tints (8 preset muted card-stock colors) ───────────────────────────
+//
+// Zone fills should read as *almost white* — the faintest whisper of a
+// tint, like high-quality stationery paper.  The border is darkened from
+// these, providing the only real colour cue.
 pub const ZONE_TINTS: [Color; 8] = [
-    Color::srgb(0.953, 0.933, 0.882), // 0 Cream
-    Color::srgb(0.878, 0.867, 0.851), // 1 Warm gray
-    Color::srgb(0.847, 0.898, 0.929), // 2 Dusty blue
-    Color::srgb(0.871, 0.918, 0.878), // 3 Sage
-    Color::srgb(0.933, 0.890, 0.871), // 4 Peach
-    Color::srgb(0.910, 0.878, 0.929), // 5 Lavender
-    Color::srgb(0.933, 0.918, 0.847), // 6 Straw
-    Color::srgb(0.878, 0.902, 0.871), // 7 Mint
+    Color::srgb(0.994, 0.990, 0.980), // 0 Cream — near-white warm
+    Color::srgb(0.985, 0.983, 0.978), // 1 Warm gray — barely warm
+    Color::srgb(0.975, 0.985, 0.994), // 2 Dusty blue — ghost of blue
+    Color::srgb(0.980, 0.992, 0.984), // 3 Sage — ghost of green
+    Color::srgb(0.994, 0.984, 0.980), // 4 Peach — ghost of blush
+    Color::srgb(0.988, 0.982, 0.994), // 5 Lavender — ghost of violet
+    Color::srgb(0.994, 0.990, 0.975), // 6 Straw — ghost of ivory
+    Color::srgb(0.982, 0.990, 0.980), // 7 Mint — ghost of green
+];
+
+/// Saturated border colours — coloured cardstock edges that pop against the
+/// near-white zone fills.  Muted enough for papercraft, vivid enough for
+/// contrast even under bright indoor lighting.
+pub const ZONE_BORDER_COLORS: [Color; 8] = [
+    Color::srgb(0.76, 0.65, 0.50), // 0 Cream  → warm tan / sand
+    Color::srgb(0.55, 0.51, 0.48), // 1 Gray   → warm charcoal
+    Color::srgb(0.40, 0.56, 0.72), // 2 Blue   → soft denim blue
+    Color::srgb(0.42, 0.62, 0.46), // 3 Sage   → leafy green
+    Color::srgb(0.78, 0.48, 0.40), // 4 Peach  → terracotta / coral
+    Color::srgb(0.58, 0.44, 0.68), // 5 Lav    → dusty purple
+    Color::srgb(0.74, 0.64, 0.36), // 6 Straw  → golden ochre
+    Color::srgb(0.38, 0.62, 0.54), // 7 Mint   → teal
 ];
 
 /// Return a zone tint by index (wraps around).
 pub fn zone_tint(index: usize) -> Color {
     ZONE_TINTS[index % ZONE_TINTS.len()]
+}
+
+/// Return a saturated border colour for the given zone index (wraps around).
+pub fn zone_border_color(index: usize) -> Color {
+    ZONE_BORDER_COLORS[index % ZONE_BORDER_COLORS.len()]
 }
 
 /// Darken a color by mixing it toward black. `amount` in 0.0..1.0.
@@ -88,34 +109,181 @@ pub const ZONE_BORDER_THICKNESS: f32 = 3.0;
 /// Thickness of the aipe cell status ring.
 pub const CELL_RING_THICKNESS: f32 = 3.0;
 
-/// Shadow offset (x, y) for the papercraft depth effect.
-pub const SHADOW_OFFSET: Vec2 = Vec2::new(5.0, -5.0);
-
 /// Background hex grid cell radius.
-pub const GRID_HEX_RADIUS: f32 = 90.0;
+///
+/// Sized so that the largest expected zone (4-cell, radius ≈ 144) fits
+/// inside a single grid cell with clearance.  Adjacent zones placed on
+/// neighbouring grid cells will never overlap because the minimum
+/// cell-to-cell distance (√3 × radius ≈ 346) exceeds twice the maximum
+/// zone radius (2 × 144 = 288).
+pub const GRID_HEX_RADIUS: f32 = 200.0;
 
-/// Very faint grid line color.
-pub const GRID_COLOR: Color = Color::srgba(0.0, 0.0, 0.0, 0.045);
+/// Grid line color — with the low EV100 exposure, gizmo sRGB values
+/// survive the tonemapping pipeline without any HDR boost.  The alpha
+/// controls transparency; the warm brown reads clearly against white paper.
+pub const GRID_COLOR: Color = Color::srgba(0.30, 0.22, 0.10, 0.60);
+
+/// Custom camera EV100.  Lowered from the `INDOOR` preset (7) to 0 so
+/// the tonemapper operates in a range where coloured surfaces keep their
+/// saturation instead of being crushed toward white.  Light intensities
+/// are scaled down proportionally.
+pub const CAMERA_EV100: f32 = 0.0;
 
 // ── Camera ──────────────────────────────────────────────────────────────────
 
 /// Canvas pan speed in pixels per second.
 pub const PAN_SPEED: f32 = 600.0;
 
-/// Rotation to apply to Bevy's default pointy-top `RegularPolygon` meshes
-/// to make them flat-top (30° = π/6).
-pub const FLAT_TOP_ROTATION: f32 = std::f32::consts::FRAC_PI_6;
+// ── Board-game camera ───────────────────────────────────────────────────────
+//
+// The canvas is a flat surface (no globe curvature).  A perspective camera
+// is positioned above and behind the board centre, tilted downward — like
+// sitting at a table looking at a board game.  This lets you see the side
+// faces of hex prisms, giving real depth to the papercraft pieces.
 
-// ── Z-layers (back → front) ────────────────────────────────────────────────
-pub const Z_GRID: f32 = 0.0;
-pub const Z_ZONE_SHADOW: f32 = 1.0;
-pub const Z_ZONE_BORDER: f32 = 2.0;
-pub const Z_ZONE_FILL: f32 = 3.0;
-pub const Z_ZONE_LABEL: f32 = 4.0;
-pub const Z_CELL_SHADOW: f32 = 5.0;
-pub const Z_CELL_RING: f32 = 6.0;
-pub const Z_CELL_FILL: f32 = 7.0;
-pub const Z_CELL_LABEL: f32 = 8.0;
-pub const Z_FOCUS_RING: f32 = 9.0;
-pub const Z_OVERLAY: f32 = 50.0;
-pub const Z_COMMAND_BAR: f32 = 100.0;
+/// Globe radius — set extremely large so `globe_z` returns ≈ 0 everywhere,
+/// giving a flat playing surface.  Existing call-sites still compile
+/// unchanged; the curvature is simply negligible.
+pub const GLOBE_RADIUS: f32 = 1_000_000.0;
+
+/// Perspective camera field-of-view in radians (~45°).
+/// Wide enough to see several zones comfortably, narrow enough that the
+/// center dominates — like looking down at a tabletop.
+pub const CAMERA_FOV: f32 = 0.78;
+
+/// Camera distance from the board centre (hypotenuse, not just Z).
+pub const CAMERA_DISTANCE: f32 = 900.0;
+
+/// Tilt angle in degrees measured from straight-down (vertical).
+/// 0 = top-down, 90 = eye-level.  25° gives a comfortable board-game
+/// viewpoint where you clearly see hex prism sides and depth.
+pub const CAMERA_TILT_DEG: f32 = 25.0;
+
+/// How far a focused aipe cell rises above its resting position.
+pub const CELL_FOCUS_ELEVATION: f32 = 14.0;
+
+/// Emissive strength multiplier applied to a focused zone's border material.
+/// Combined with bloom this produces a soft amber glow.
+pub const ZONE_GLOW_STRENGTH: f32 = 3.5;
+
+/// Emissive multiplier for idle / waiting / error status rings.
+/// With the low-EV exposure, modest values are enough to self-illuminate.
+pub const RING_EMISSIVE_IDLE: f32 = 1.2;
+
+/// Emissive multiplier for the *active* (pulsing) status ring.
+pub const RING_EMISSIVE_ACTIVE: f32 = 4.0;
+
+/// Emissive multiplier baked into zone border materials at spawn time.
+/// Makes the saturated border colour self-luminous so it pops against
+/// the near-white zone fill.
+pub const ZONE_BORDER_EMISSIVE: f32 = 1.0;
+
+/// Emissive multiplier for magnet tokens in non-active states.
+/// A modest self-glow keeps the game-piece colour readable.
+pub const MAGNET_EMISSIVE_IDLE: f32 = 0.6;
+
+/// Emissive multiplier for magnet tokens on active cells.
+pub const MAGNET_EMISSIVE_ACTIVE: f32 = 2.5;
+
+// ── Camera animation ────────────────────────────────────────────────────────
+
+/// Lerp speed for camera position / zoom transitions (higher = snappier).
+pub const CAMERA_LERP_SPEED: f32 = 5.0;
+
+/// When zooming into a zone, the zone should fill roughly this fraction
+/// of the viewport width.
+pub const ZONE_ZOOM_FRACTION: f32 = 0.65;
+
+/// Floor on zoom distance so the camera never gets uncomfortably close.
+pub const MIN_ZOOM_DISTANCE: f32 = 300.0;
+
+/// Alpha applied to zone fill / border materials of non-focused zones
+/// when the user has drilled into a zone (NavLevel::Zone and below).
+pub const ZONE_DIM_ALPHA: f32 = 0.12;
+
+// ── 3D Elevations (Y in mesh-local space, Z in world space) ────────────────
+
+/// Zone border prism thickness.
+pub const ZONE_BORDER_HEIGHT: f32 = 2.0;
+/// Zone fill prism thickness (the main card body).
+pub const ZONE_FILL_HEIGHT: f32 = 4.0;
+/// Cell status-ring prism thickness.
+pub const CELL_RING_HEIGHT: f32 = 1.5;
+/// Cell fill prism thickness (the game card).
+pub const CELL_FILL_HEIGHT: f32 = 4.0;
+/// How far the cell sits above the zone surface.
+pub const CELL_ELEVATION: f32 = 3.0;
+
+// ── Aipe magnet token ──────────────────────────────────────────────────────
+
+/// Radius of the magnet cylinder that sits on top of each cell.
+pub const MAGNET_RADIUS: f32 = 12.0;
+/// Height of the magnet piece.
+pub const MAGNET_HEIGHT: f32 = 8.0;
+/// Number of radial segments for the magnet cylinder mesh.
+pub const MAGNET_SEGMENTS: u32 = 20;
+/// Fraction of height used for the top bevel (rounded edge feel).
+pub const MAGNET_BEVEL: f32 = 0.3;
+
+// ── 3D Lighting ────────────────────────────────────────────────────────────
+//
+// Tuned for a bright, airy, paper-on-a-desk aesthetic.  The ambient
+// component is intentionally high so shadows stay very soft — harsh shadows
+// would break the papercraft illusion.
+
+/// Warm directional light color (desk-lamp feel).
+pub const LIGHT_COLOR: Color = Color::srgb(1.0, 0.97, 0.92);
+/// Directional light intensity (illuminance in lux).
+/// Calibrated for EV100 = 0 so that white paper (sRGB ≈ 0.96) lands in
+/// the tonemapper mid-tone sweet-spot while coloured surfaces keep their
+/// saturation.  Much lower than the original 15 k because the exposure
+/// compensation is ~128× larger at EV100 = 0 vs 7.
+pub const LIGHT_INTENSITY: f32 = 20.0;
+/// Ambient light brightness — proportionally low.  The directional /
+/// ambient ratio is ≈ 4:1, keeping shadows soft and paper-friendly.
+pub const AMBIENT_BRIGHTNESS: f32 = 5.0;
+
+// ── PBR material tuning ────────────────────────────────────────────────────
+
+/// Zone card roughness (matte cardstock — very high = flat paper).
+pub const MAT_ZONE_ROUGHNESS: f32 = 0.92;
+/// Cell card roughness (slightly smoother game card).
+pub const MAT_CELL_ROUGHNESS: f32 = 0.82;
+/// Status ring roughness — lowered for a shinier, more vivid look that
+/// catches the light and pops against matte card surfaces.
+pub const MAT_RING_ROUGHNESS: f32 = 0.35;
+/// Magnet roughness (smooth plastic game piece).
+pub const MAT_MAGNET_ROUGHNESS: f32 = 0.38;
+/// Canvas background roughness (matte canvas cloth).
+pub const MAT_CANVAS_ROUGHNESS: f32 = 0.98;
+
+/// How far outside the viewport to extend the hex grid (multiplier on half-extent).
+pub const GRID_OVERDRAW: f32 = 3.0;
+
+/// Set the alpha channel on a color, returning a new `Color`.
+pub fn with_alpha(color: Color, alpha: f32) -> Color {
+    let Srgba {
+        red, green, blue, ..
+    } = color.to_srgba();
+    Color::srgba(red, green, blue, alpha)
+}
+
+// ── Canvas background plane ────────────────────────────────────────────────
+
+/// Half-extent of the flat background plane (large enough to survive panning).
+pub const CANVAS_PLANE_HALF_EXTENT: f32 = 8000.0;
+
+/// UV repetition factor — controls how often the paper texture tiles across
+/// the background plane.  Higher = finer grain.
+pub const CANVAS_UV_SCALE: f32 = 40.0;
+
+// ── Cell card-stock colour ─────────────────────────────────────────────────
+
+/// Warm kraft / cardboard base colour for aipe cell fills.
+/// This is mixed with a touch of the zone tint so cells still "belong" to
+/// their zone but read as sturdy cardboard game tiles.
+pub const CELL_CARDBOARD: Color = Color::srgb(0.86, 0.80, 0.72);
+
+/// How much of the zone tint to blend into the cardboard colour (0–1).
+/// 0 = pure cardboard, 1 = pure zone tint.
+pub const CELL_TINT_MIX: f32 = 0.15;

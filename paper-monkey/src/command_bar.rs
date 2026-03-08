@@ -5,7 +5,8 @@ use bevy::prelude::*;
 use crate::canvas::MainCamera;
 use crate::focus::NavState;
 use crate::theme;
-use crate::zone::{AipeCell, InZone, Zone, ZoneIndex};
+use crate::wire::{self, WireConnection};
+use crate::zone::{AipeCell, InZone, Zone, ZoneIndex, ZonePlacement};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -32,7 +33,7 @@ impl Plugin for CommandBarPlugin {
 
 // ── Resources ───────────────────────────────────────────────────────────────
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct CommandBarState {
     pub open: bool,
     pub input: String,
@@ -41,18 +42,6 @@ pub struct CommandBarState {
     /// Skip input processing on the frame the bar opens so the trigger key
     /// (Space / `/`) doesn't leak into the text field.
     just_opened: bool,
-}
-
-impl Default for CommandBarState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            input: String::new(),
-            suggestions: Vec::new(),
-            selected: 0,
-            just_opened: false,
-        }
-    }
 }
 
 // ── Data types ──────────────────────────────────────────────────────────────
@@ -66,6 +55,8 @@ pub struct Suggestion {
 #[derive(Clone, Debug)]
 pub enum CommandAction {
     CreateZone { name: String },
+    ConnectAipes { source: String, target: String },
+    DisconnectAipes { source: String, target: String },
     ShowErrors,
     ShowActive,
     Noop,
@@ -170,7 +161,7 @@ fn spawn_command_bar_ui(mut commands: Commands) {
 
                         // Blinking cursor
                         row.spawn((
-                            Text::new("▎"),
+                            Text::new("|"),
                             TextFont {
                                 font_size: 15.0,
                                 ..default()
@@ -260,8 +251,19 @@ fn spawn_command_bar_ui(mut commands: Commands) {
 
 // ── Toggle open / close ─────────────────────────────────────────────────────
 
-fn toggle_command_bar(keyboard: Res<ButtonInput<KeyCode>>, mut state: ResMut<CommandBarState>) {
+fn toggle_command_bar(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut state: ResMut<CommandBarState>,
+    wire_mode: Res<crate::wire::WireModeState>,
+    placement: Res<ZonePlacement>,
+) {
     if state.open {
+        return;
+    }
+
+    // Don't open the command bar while wire mode or placement mode is
+    // active — those modes own keyboard input.
+    if wire_mode.active || placement.active {
         return;
     }
 
@@ -317,19 +319,15 @@ fn command_bar_input(
                 state.input.clear();
                 state.suggestions.clear();
             }
-            Key::ArrowDown | Key::Tab => {
-                if !state.suggestions.is_empty() {
-                    state.selected = (state.selected + 1) % state.suggestions.len();
-                }
+            Key::ArrowDown | Key::Tab if !state.suggestions.is_empty() => {
+                state.selected = (state.selected + 1) % state.suggestions.len();
             }
-            Key::ArrowUp => {
-                if !state.suggestions.is_empty() {
-                    state.selected = if state.selected == 0 {
-                        state.suggestions.len() - 1
-                    } else {
-                        state.selected - 1
-                    };
-                }
+            Key::ArrowUp if !state.suggestions.is_empty() => {
+                state.selected = if state.selected == 0 {
+                    state.suggestions.len() - 1
+                } else {
+                    state.selected - 1
+                };
             }
             Key::Enter => {
                 let action = state
@@ -357,6 +355,7 @@ fn generate_suggestions(
     zones: Query<(&Zone, &ZoneIndex)>,
     cells: Query<(&AipeCell, &InZone)>,
 ) {
+    let zone_count = zones.iter().count();
     // Only regenerate when the input or open-state changed.
     if !state.is_changed() {
         return;
@@ -376,24 +375,31 @@ fn generate_suggestions(
         // Default suggestions when input is empty.
         state.suggestions.push(Suggestion {
             icon: "+",
-            label: "new zone <name>  — Create a new zone".into(),
+            label: "new zone  - Create a new zone".into(),
+            action: CommandAction::CreateZone {
+                name: format!("Zone {}", zone_count + 1),
+            },
+        });
+        state.suggestions.push(Suggestion {
+            icon: "~",
+            label: "connect <a> to <b>  - Wire two aipes".into(),
             action: CommandAction::Noop,
         });
         state.suggestions.push(Suggestion {
-            icon: "⬡",
-            label: "show errors  — Filter to error state".into(),
+            icon: "*",
+            label: "show errors  - Filter to error state".into(),
             action: CommandAction::ShowErrors,
         });
         state.suggestions.push(Suggestion {
-            icon: "⬡",
-            label: "show active  — Filter to active state".into(),
+            icon: "*",
+            label: "show active  - Filter to active state".into(),
             action: CommandAction::ShowActive,
         });
 
         // List existing zones for quick navigation.
         for (zone, zi) in zones.iter() {
             state.suggestions.push(Suggestion {
-                icon: "⬡",
+                icon: "*",
                 label: format!("go to zone \"{}\"  ({})", zone.name, zi.0 + 1),
                 action: CommandAction::Noop,
             });
@@ -417,8 +423,10 @@ fn generate_suggestions(
         if name.is_empty() {
             state.suggestions.push(Suggestion {
                 icon: "+",
-                label: "new zone <name>  — type a name then Enter".into(),
-                action: CommandAction::Noop,
+                label: format!("Create zone \"Zone {}\"", zone_count + 1),
+                action: CommandAction::CreateZone {
+                    name: format!("Zone {}", zone_count + 1),
+                },
             });
         } else {
             state.suggestions.push(Suggestion {
@@ -431,17 +439,118 @@ fn generate_suggestions(
         }
     }
 
+    // ── "connect" command ───────────────────────────────────────────────
+    if input.starts_with("connect") || "connect".starts_with(&input) {
+        // Parse "connect <source> to <target>"
+        let after = state
+            .input
+            .trim()
+            .strip_prefix("connect")
+            .or_else(|| state.input.trim().strip_prefix("Connect"))
+            .unwrap_or("")
+            .trim();
+
+        if after.is_empty() || !after.contains(" to ") {
+            // Show hint or fuzzy-match cell names for source.
+            state.suggestions.push(Suggestion {
+                icon: "~",
+                label: "connect <source> to <target>  - type names then Enter".into(),
+                action: CommandAction::Noop,
+            });
+
+            // If there's a partial source name, suggest matching cells.
+            if !after.is_empty() {
+                let partial = after.to_lowercase();
+                for (cell, _iz) in cells.iter() {
+                    if cell.name.to_lowercase().contains(&partial) {
+                        state.suggestions.push(Suggestion {
+                            icon: "~",
+                            label: format!("connect {} to ...", cell.name),
+                            action: CommandAction::Noop,
+                        });
+                    }
+                }
+            }
+        } else if let Some((src_name, tgt_name)) = after.split_once(" to ") {
+            let src = src_name.trim();
+            let tgt = tgt_name.trim();
+
+            if !src.is_empty() && !tgt.is_empty() {
+                state.suggestions.push(Suggestion {
+                    icon: "~",
+                    label: format!("Connect \"{}\" → \"{}\"", src, tgt),
+                    action: CommandAction::ConnectAipes {
+                        source: src.to_string(),
+                        target: tgt.to_string(),
+                    },
+                });
+            }
+
+            // Also suggest matching target names.
+            if !src.is_empty() {
+                let tgt_lower = tgt.to_lowercase();
+                for (cell, _iz) in cells.iter() {
+                    if !tgt_lower.is_empty()
+                        && cell.name.to_lowercase().contains(&tgt_lower)
+                        && cell.name.to_lowercase() != tgt_lower
+                    {
+                        state.suggestions.push(Suggestion {
+                            icon: "~",
+                            label: format!("Connect \"{}\" → \"{}\"", src, cell.name),
+                            action: CommandAction::ConnectAipes {
+                                source: src.to_string(),
+                                target: cell.name.clone(),
+                            },
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // ── "disconnect" command ────────────────────────────────────────────
+    if input.starts_with("disconnect") || "disconnect".starts_with(&input) {
+        let after = state
+            .input
+            .trim()
+            .strip_prefix("disconnect")
+            .or_else(|| state.input.trim().strip_prefix("Disconnect"))
+            .unwrap_or("")
+            .trim();
+
+        if after.is_empty() || !after.contains(" from ") {
+            state.suggestions.push(Suggestion {
+                icon: "x",
+                label: "disconnect <source> from <target>  - remove a wire".into(),
+                action: CommandAction::Noop,
+            });
+        } else if let Some((src_name, tgt_name)) = after.split_once(" from ") {
+            let src = src_name.trim();
+            let tgt = tgt_name.trim();
+            if !src.is_empty() && !tgt.is_empty() {
+                state.suggestions.push(Suggestion {
+                    icon: "x",
+                    label: format!("Disconnect \"{}\" ✕ \"{}\"", src, tgt),
+                    action: CommandAction::DisconnectAipes {
+                        source: src.to_string(),
+                        target: tgt.to_string(),
+                    },
+                });
+            }
+        }
+    }
+
     // ── "show" commands ─────────────────────────────────────────────────
     if "show errors".starts_with(&input) || input.starts_with("show errors") {
         state.suggestions.push(Suggestion {
-            icon: "⬡",
+            icon: "*",
             label: "Show errors".into(),
             action: CommandAction::ShowErrors,
         });
     }
     if "show active".starts_with(&input) || input.starts_with("show active") {
         state.suggestions.push(Suggestion {
-            icon: "⬡",
+            icon: "*",
             label: "Show active".into(),
             action: CommandAction::ShowActive,
         });
@@ -451,7 +560,7 @@ fn generate_suggestions(
     for (zone, zi) in zones.iter() {
         if zone.name.to_lowercase().contains(&input) {
             state.suggestions.push(Suggestion {
-                icon: "⬡",
+                icon: "*",
                 label: format!("Go to zone \"{}\"  ({})", zone.name, zi.0 + 1),
                 action: CommandAction::Noop,
             });
@@ -489,6 +598,7 @@ fn generate_suggestions(
 
 // ── Sync UI ─────────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_command_bar_ui(
     state: Res<CommandBarState>,
     nav: Res<NavState>,
@@ -589,7 +699,7 @@ fn sync_command_bar_ui(
     for (label, mut text) in sug_label_q.iter_mut() {
         if let Some(sug) = state.suggestions.get(label.0) {
             let prefix = if label.0 == state.selected {
-                "▸ "
+                "> "
             } else {
                 "  "
             };
@@ -599,26 +709,23 @@ fn sync_command_bar_ui(
 
     // ── Context hint ────────────────────────────────────────────────────
     for mut text in hint_q.iter_mut() {
-        let ctx = build_context_string(&nav, &zones, &cells);
-        **text = ctx;
+        **text = build_context_string(&nav, &zones, &cells);
     }
 }
 
 fn build_context_string(nav: &NavState, zones: &Query<&Zone>, cells: &Query<&AipeCell>) -> String {
-    let mut parts = vec!["Context:".to_string()];
+    let mut parts = vec!["Context:".to_string(), nav.level.label().to_string()];
 
-    parts.push(format!("{}", nav.level.label()));
-
-    if let Some(zone_e) = nav.focused_zone {
-        if let Ok(zone) = zones.get(zone_e) {
-            parts.push(format!("› Zone: {}", zone.name));
-        }
+    if let Some(zone_e) = nav.focused_zone
+        && let Ok(zone) = zones.get(zone_e)
+    {
+        parts.push(format!("› Zone: {}", zone.name));
     }
 
-    if let Some(cell_e) = nav.focused_cell {
-        if let Ok(cell) = cells.get(cell_e) {
-            parts.push(format!("› Aipe: {}", cell.name));
-        }
+    if let Some(cell_e) = nav.focused_cell
+        && let Ok(cell) = cells.get(cell_e)
+    {
+        parts.push(format!("› Aipe: {}", cell.name));
     }
 
     parts.join(" ")
@@ -626,60 +733,116 @@ fn build_context_string(nav: &NavState, zones: &Query<&Zone>, cells: &Query<&Aip
 
 // ── Command execution ───────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn execute_commands(
     mut events: MessageReader<RunCommandEvent>,
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
+    _meshes: ResMut<Assets<Mesh>>,
+    _materials: ResMut<Assets<StandardMaterial>>,
     mut nav: ResMut<NavState>,
+    mut placement: ResMut<ZonePlacement>,
     camera_q: Query<&Transform, With<MainCamera>>,
-    zones: Query<&ZoneIndex, With<Zone>>,
+    zones: Query<(&ZoneIndex, &Transform), With<Zone>>,
+    cell_query: Query<(Entity, &AipeCell)>,
+    wire_query: Query<(Entity, &WireConnection)>,
 ) {
     for RunCommandEvent(action) in events.read() {
         match action {
             CommandAction::CreateZone { name } => {
-                // Pick the next zone index.
-                let next_idx = zones
-                    .iter()
-                    .map(|zi| zi.0)
-                    .max()
-                    .map(|m| m + 1)
-                    .unwrap_or(0);
-
-                // Place new zone near the camera center, offset a little.
+                // Compute starting cursor position: the grid cell nearest
+                // to the camera centre that isn't already occupied.
                 let cam_pos = camera_q
                     .single()
                     .map(|tf| tf.translation.truncate())
                     .unwrap_or(Vec2::ZERO);
-                let offset = Vec2::new(
-                    (next_idx as f32 * 47.0) % 200.0 - 100.0,
-                    (next_idx as f32 * 31.0) % 160.0 - 80.0,
-                );
-                let position = cam_pos + offset;
 
-                // Pick a tint (cycle through palette).
-                let tint_index = next_idx % theme::ZONE_TINTS.len();
+                // Project camera position onto the canvas (ray → z=0).
+                let fwd = camera_q
+                    .single()
+                    .map(|tf| *tf.forward())
+                    .unwrap_or(-Vec3::Z);
+                let board_center = if fwd.z.abs() > 1e-6 {
+                    let cam3 = camera_q
+                        .single()
+                        .map(|tf| tf.translation)
+                        .unwrap_or(Vec3::ZERO);
+                    let hit = cam3 + fwd * (-cam3.z / fwd.z);
+                    hit.truncate()
+                } else {
+                    cam_pos
+                };
 
-                // Small random-ish tilt based on index.
-                let tilt_options = [-2.1_f32, 1.7, -1.4, 2.5, -1.9, 1.2, -2.3, 1.8];
-                let rotation_deg = tilt_options[next_idx % tilt_options.len()];
+                let (qf, rf) = crate::hex::pixel_to_axial(board_center, theme::GRID_HEX_RADIUS);
+                let (start_q, start_r) = crate::hex::axial_round(qf, rf);
 
-                let zone_entity = crate::zone::spawn_empty_zone(
-                    &mut commands,
-                    &mut meshes,
-                    &mut materials,
-                    name,
-                    position,
-                    tint_index,
-                    rotation_deg,
-                    next_idx,
-                );
+                // Collect occupied cells.
+                let occupied: Vec<(i32, i32)> = zones
+                    .iter()
+                    .map(|(_, tf)| {
+                        let p = tf.translation.truncate();
+                        let (qf2, rf2) = crate::hex::pixel_to_axial(p, theme::GRID_HEX_RADIUS);
+                        crate::hex::axial_round(qf2, rf2)
+                    })
+                    .collect();
 
-                // Focus the new zone.
-                nav.focused_zone = Some(zone_entity);
-                nav.level = crate::focus::NavLevel::Zone;
+                // If the starting cell is occupied, spiral outward to find a free one.
+                let (cq, cr) = if occupied.contains(&(start_q, start_r)) {
+                    (1..=10)
+                        .flat_map(|ring| crate::hex::hex_ring(start_q, start_r, ring))
+                        .find(|cell| !occupied.contains(cell))
+                        .unwrap_or((start_q, start_r))
+                } else {
+                    (start_q, start_r)
+                };
 
-                info!("Created zone \"{}\" at {:?}", name, position);
+                // Activate placement mode — the focus module takes over input.
+                placement.active = true;
+                placement.confirmed = false;
+                placement.name = name.clone();
+                placement.cursor_q = cq;
+                placement.cursor_r = cr;
+
+                // Return to canvas level so the placement cursor is visible.
+                nav.level = crate::focus::NavLevel::Canvas;
+
+                info!("Placement mode for zone \"{}\"", name);
+            }
+            CommandAction::ConnectAipes { source, target } => {
+                let src_e = wire::find_cell_by_name(source, &cell_query);
+                let tgt_e = wire::find_cell_by_name(target, &cell_query);
+
+                match (src_e, tgt_e) {
+                    (Some(s), Some(t)) => {
+                        wire::create_wire(&mut commands, s, t);
+                        info!("Connected \"{}\" → \"{}\"", source, target);
+                    }
+                    (None, _) => {
+                        warn!("Could not find aipe named \"{}\"", source);
+                    }
+                    (_, None) => {
+                        warn!("Could not find aipe named \"{}\"", target);
+                    }
+                }
+            }
+            CommandAction::DisconnectAipes { source, target } => {
+                let src_e = wire::find_cell_by_name(source, &cell_query);
+                let tgt_e = wire::find_cell_by_name(target, &cell_query);
+
+                match (src_e, tgt_e) {
+                    (Some(s), Some(t)) => {
+                        if wire::remove_wire(&mut commands, &wire_query, s, t) {
+                            info!("Disconnected \"{}\" ✕ \"{}\"", source, target);
+                        } else {
+                            warn!("No wire found from \"{}\" to \"{}\"", source, target);
+                        }
+                    }
+                    (None, _) => {
+                        warn!("Could not find aipe named \"{}\"", source);
+                    }
+                    (_, None) => {
+                        warn!("Could not find aipe named \"{}\"", target);
+                    }
+                }
             }
             CommandAction::ShowErrors => {
                 info!("Show errors (not yet implemented)");
