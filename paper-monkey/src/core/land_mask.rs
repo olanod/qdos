@@ -29,7 +29,7 @@ pub const fn is_land(lat: f64, lng: f64) -> bool {
     classify(lat, lng) == 1
 }
 
-/// Returns true if the given lat/lng (degrees) falls in a polar region.
+/// Returns true if the given lat/lng (degrees) falls in a polar space.
 pub const fn is_polar(lat: f64, lng: f64) -> bool {
     classify(lat, lng) == 2
 }

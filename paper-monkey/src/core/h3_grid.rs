@@ -13,10 +13,10 @@ use h3o::{CellIndex, LatLng, Resolution};
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
-/// H3 resolution for zones.
-pub const ZONE_RESOLUTION: Resolution = Resolution::Twelve;
+/// H3 resolution for spaces.
+pub const SPACE_RESOLUTION: Resolution = Resolution::Twelve;
 
-/// H3 resolution for aipe agents (children of zone cells).
+/// H3 resolution for aipe agents (children of space cells).
 pub const AGENT_RESOLUTION: Resolution = Resolution::Fourteen;
 
 /// H3 resolution for the planet overview.
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn random_equator_cells_unique() {
-        let cells = random_equator_cells(ZONE_RESOLUTION, 10, 42);
+        let cells = random_equator_cells(SPACE_RESOLUTION, 10, 42);
         assert_eq!(cells.len(), 10);
         // All unique.
         for (i, a) in cells.iter().enumerate() {
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn equator_cells_near_equator() {
-        let cells = random_equator_cells(ZONE_RESOLUTION, 5, 99);
+        let cells = random_equator_cells(SPACE_RESOLUTION, 5, 99);
         for cell in &cells {
             let ll = LatLng::from(*cell);
             let lat_deg = ll.lat_radians().to_degrees();
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn cell_to_globe_on_sphere() {
-        let cell = random_equator_cells(ZONE_RESOLUTION, 1, 1)[0];
+        let cell = random_equator_cells(SPACE_RESOLUTION, 1, 1)[0];
         let pos = cell_to_globe_pos(cell, 100.0);
         let dist = pos.length();
         assert!(
@@ -312,15 +312,15 @@ mod tests {
 
     #[test]
     fn boundary_has_vertices() {
-        let cell = random_equator_cells(ZONE_RESOLUTION, 1, 7)[0];
+        let cell = random_equator_cells(SPACE_RESOLUTION, 1, 7)[0];
         let verts = cell_boundary_globe(cell, 100.0);
         assert!(verts.len() == 5 || verts.len() == 6);
     }
 
     #[test]
     fn children_at_agent_res() {
-        let zone_cell = random_equator_cells(ZONE_RESOLUTION, 1, 13)[0];
-        let agents = children(zone_cell, AGENT_RESOLUTION);
+        let space_cell = random_equator_cells(SPACE_RESOLUTION, 1, 13)[0];
+        let agents = children(space_cell, AGENT_RESOLUTION);
         // res12 → res14 = 7^2 = 49 children.
         assert_eq!(agents.len(), 49);
     }
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn random_land_cells_returns_enough() {
-        let cells = random_land_cells(ZONE_RESOLUTION, 5, 42);
+        let cells = random_land_cells(SPACE_RESOLUTION, 5, 42);
         assert_eq!(cells.len(), 5, "should find 5 land cells");
         // All unique.
         for (i, a) in cells.iter().enumerate() {

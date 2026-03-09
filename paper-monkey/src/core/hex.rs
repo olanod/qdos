@@ -111,10 +111,10 @@ pub fn hex_cell_count(radius: u32) -> usize {
     1 + 3 * radius as usize * (radius as usize + 1)
 }
 
-/// Compute the circumradius of a zone hexagon that can visually contain
+/// Compute the circumradius of a space hexagon that can visually contain
 /// `n_cells` hex cells (each with `cell_radius`) plus some padding.
 /// Assumes cells are arranged in concentric rings.
-pub fn zone_radius_for_cells(n_cells: usize, cell_radius: f32, gap: f32, padding: f32) -> f32 {
+pub fn space_radius_for_cells(n_cells: usize, cell_radius: f32, gap: f32, padding: f32) -> f32 {
     // Determine how many rings we need
     let rings = rings_needed(n_cells);
     // The outermost cell center is `rings` hops away.  Each hop is √3 * cell_radius + gap.
@@ -164,7 +164,7 @@ pub fn find_nearest_in_direction(
 /// *just pressed*.
 ///
 /// When `require_no_shift` is true the function returns `None` if Shift is
-/// held (used for discrete cell/zone navigation where Shift means "pan").
+/// held (used for discrete cell/space navigation where Shift means "pan").
 pub fn nav_direction(keyboard: &ButtonInput<KeyCode>, require_no_shift: bool) -> Option<Vec2> {
     if require_no_shift
         && (keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight))

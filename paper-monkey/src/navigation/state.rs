@@ -9,11 +9,11 @@ use crate::rendering::theme;
 pub enum NavLevel {
     /// Level 0 — planet: slowly rotating globe showing H3 res1 cells.
     Planet,
-    /// Level 1 — canvas: pan, Tab between zones, 1–9 jump.
+    /// Level 1 — home: pan, Tab between spaces, 1–9 jump.
     #[default]
-    Canvas,
-    /// Level 2 — inside a zone: arrow-keys between cells.
-    Zone,
+    Home,
+    /// Level 2 — inside a space: arrow-keys between cells.
+    Space,
     /// Level 3 — cell focused: Enter opens panel, arrow-keys still move.
     Cell,
     /// Level 4 — panel open (placeholder for now).
@@ -24,8 +24,8 @@ impl NavLevel {
     pub fn label(self) -> &'static str {
         match self {
             NavLevel::Planet => "PLANET",
-            NavLevel::Canvas => "CANVAS",
-            NavLevel::Zone => "ZONE",
+            NavLevel::Home => "HOME",
+            NavLevel::Space => "SPACE",
             NavLevel::Cell => "CELL",
             NavLevel::Panel => "PANEL",
         }
@@ -38,15 +38,15 @@ impl NavLevel {
 #[derive(Resource)]
 pub struct NavState {
     pub level: NavLevel,
-    pub focused_zone: Option<Entity>,
+    pub focused_space: Option<Entity>,
     pub focused_cell: Option<Entity>,
 }
 
 impl Default for NavState {
     fn default() -> Self {
         Self {
-            level: NavLevel::Canvas,
-            focused_zone: None,
+            level: NavLevel::Home,
+            focused_space: None,
             focused_cell: None,
         }
     }
@@ -90,7 +90,7 @@ pub enum TransitionPhase {
     ZoomingIn {
         /// Globe rotation at the start of the transition.
         start_rot: Quat,
-        /// The target rotation for the globe (so the zone faces camera).
+        /// The target rotation for the globe (so the space faces camera).
         target_rot: Quat,
         /// Progress 0..1.
         progress: f32,

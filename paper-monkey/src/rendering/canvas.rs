@@ -64,7 +64,7 @@ pub fn setup_camera(mut commands: Commands) {
         // washing to white.  Reinhard's per-channel curve was crushing all
         // bright colours toward (1,1,1).
         Tonemapping::TonyMcMapface,
-        // Bloom — soft glow on emissive status rings and focused zone borders.
+        // Bloom — soft glow on emissive status rings and focused space borders.
         Exposure {
             ev100: theme::CAMERA_EV100,
         },
@@ -105,7 +105,7 @@ fn setup_lighting(mut commands: Commands) {
 /// Spawn a large flat plane as the canvas background.
 ///
 /// Replaces the old globe-cap mesh.  The plane sits just below Z = 0 so
-/// zones and cells (which start at Z ≥ 0) render on top.  The paper
+/// spaces and cells (which start at Z ≥ 0) render on top.  The paper
 /// texture tiles across the surface via scaled UV coordinates.
 fn setup_background_plane(
     mut commands: Commands,
@@ -146,7 +146,7 @@ fn setup_background_plane(
         ..default()
     });
 
-    // Position at Z = −1 so it sits just below all zone/cell geometry.
+    // Position at Z = −1 so it sits just below all space/cell geometry.
     commands.spawn((
         Mesh3d(plane_handle),
         MeshMaterial3d(plane_mat),
@@ -157,7 +157,7 @@ fn setup_background_plane(
 
 /// Draw a faint hexagonal grid on the canvas surface using gizmos.
 ///
-/// The grid follows the camera so only the visible region is drawn, keeping
+/// The grid follows the camera so only the visible space is drawn, keeping
 /// the per-frame cost constant regardless of how far the user has panned.
 fn draw_hex_grid(
     nav: Res<NavState>,

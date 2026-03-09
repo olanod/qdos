@@ -5,7 +5,7 @@ use crate::navigation::{NavLevel, NavState};
 use crate::core::hex;
 use crate::rendering::hex_mesh;
 use crate::rendering::theme;
-use crate::world::zone::{AipeCell, InZone, Zone, ZoneBorder, ZoneShadow};
+use crate::world::space::{AipeCell, InSpace, Space, SpaceBorder, SpaceShadow};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -22,7 +22,7 @@ impl Plugin for WirePlugin {
                     toggle_wire_view,
                     wire_mode_input,
                     render_wires,
-                    dim_zones_for_wire_view,
+                    dim_spaces_for_wire_view,
                 )
                     .chain(),
             );
@@ -86,7 +86,7 @@ const CURVE_OFFSET_FRACTION: f32 = 0.2;
 
 // ── Demo wires ──────────────────────────────────────────────────────────────
 
-/// After demo zones are spawned, create some wires between cells by name.
+/// After demo spaces are spawned, create some wires between cells by name.
 fn spawn_demo_wires(mut commands: Commands, cells: Query<(Entity, &AipeCell)>) {
     let demo_connections: &[(&str, &str)] = &[
         ("Scraper", "Summarizer"),
@@ -118,7 +118,7 @@ fn spawn_demo_wires(mut commands: Commands, cells: Query<(Entity, &AipeCell)>) {
 
 // ── Wire view toggle ────────────────────────────────────────────────────────
 
-/// `W` key toggles wire-view mode (all wires full opacity, zones dim).
+/// `W` key toggles wire-view mode (all wires full opacity, spaces dim).
 fn toggle_wire_view(
     keyboard: Res<ButtonInput<KeyCode>>,
     command_bar: Res<CommandBarState>,
@@ -148,7 +148,7 @@ fn wire_mode_input(
     mut wire_mode: ResMut<WireModeState>,
     mut nav: ResMut<NavState>,
     command_bar: Res<CommandBarState>,
-    cells: Query<(Entity, &InZone, &Transform), With<AipeCell>>,
+    cells: Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
     existing_wires: Query<(Entity, &WireConnection)>,
 ) {
     if command_bar.open {
@@ -177,7 +177,7 @@ fn wire_mode_input(
         return;
     }
 
-    // ── Directional navigation across ALL cells (not just current zone) ─
+    // ── Directional navigation across ALL cells (not just current space) ─
     if let Some(direction) = hex::nav_direction(&keyboard, false) {
         let source = wire_mode.source.unwrap_or(Entity::PLACEHOLDER);
 
@@ -209,8 +209,8 @@ fn wire_mode_input(
             {
                 wire_mode.candidate = Some(next);
                 nav.focused_cell = Some(next);
-                if let Ok((_, in_zone, _)) = cells.get(next) {
-                    nav.focused_zone = Some(in_zone.0);
+                if let Ok((_, in_space, _)) = cells.get(next) {
+                    nav.focused_space = Some(in_space.0);
                 }
             }
         } else if !all_cells.is_empty() {
@@ -241,8 +241,8 @@ fn wire_mode_input(
 
             wire_mode.candidate = Some(next);
             nav.focused_cell = Some(next);
-            if let Ok((_, in_zone, _)) = cells.get(next) {
-                nav.focused_zone = Some(in_zone.0);
+            if let Ok((_, in_space, _)) = cells.get(next) {
+                nav.focused_space = Some(in_space.0);
             }
         }
     }
@@ -288,9 +288,9 @@ fn render_wires(
     let focused_cell = nav.focused_cell;
     let cell_focused = matches!(nav.level, NavLevel::Cell | NavLevel::Panel);
 
-    // Wire Z: float above zone/cell surfaces so wires are clearly visible.
-    let wire_z_boost = theme::ZONE_BORDER_HEIGHT
-        + theme::ZONE_FILL_HEIGHT
+    // Wire Z: float above space/cell surfaces so wires are clearly visible.
+    let wire_z_boost = theme::SPACE_BORDER_HEIGHT
+        + theme::SPACE_FILL_HEIGHT
         + theme::CELL_ELEVATION
         + theme::CELL_RING_HEIGHT
         + theme::CELL_FILL_HEIGHT
@@ -577,16 +577,16 @@ pub fn remove_wire(
     false
 }
 
-// ── Zone dimming for wire view / wire mode ──────────────────────────────────
+// ── Space dimming for wire view / wire mode ──────────────────────────────────
 
-/// When wire-view mode or wire-mode is active, dim zone fills, borders, and
+/// When wire-view mode or wire-mode is active, dim space fills, borders, and
 /// shadows so the wires stand out clearly against a muted canvas.
-fn dim_zones_for_wire_view(
+fn dim_spaces_for_wire_view(
     wire_mode: Res<WireModeState>,
     wire_view: Res<WireViewState>,
-    zone_fills: Query<&MeshMaterial3d<StandardMaterial>, With<Zone>>,
-    zone_borders: Query<&MeshMaterial3d<StandardMaterial>, With<ZoneBorder>>,
-    zone_shadows: Query<&MeshMaterial3d<StandardMaterial>, With<ZoneShadow>>,
+    space_fills: Query<&MeshMaterial3d<StandardMaterial>, With<Space>>,
+    space_borders: Query<&MeshMaterial3d<StandardMaterial>, With<SpaceBorder>>,
+    space_shadows: Query<&MeshMaterial3d<StandardMaterial>, With<SpaceShadow>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     if !wire_mode.is_changed() && !wire_view.is_changed() {
@@ -603,19 +603,19 @@ fn dim_zones_for_wire_view(
         mat.base_color = Color::srgba(srgba.red, srgba.green, srgba.blue, alpha);
     };
 
-    for mat_handle in zone_fills.iter() {
+    for mat_handle in space_fills.iter() {
         if let Some(mat) = materials.get_mut(mat_handle.id()) {
             set_alpha(mat, fill_alpha);
         }
     }
 
-    for mat_handle in zone_borders.iter() {
+    for mat_handle in space_borders.iter() {
         if let Some(mat) = materials.get_mut(mat_handle.id()) {
             set_alpha(mat, border_alpha);
         }
     }
 
-    for mat_handle in zone_shadows.iter() {
+    for mat_handle in space_shadows.iter() {
         if let Some(mat) = materials.get_mut(mat_handle.id()) {
             set_alpha(mat, shadow_alpha);
         }

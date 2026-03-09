@@ -10,13 +10,13 @@ use crate::rendering::theme;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
-pub struct ZonePlugin;
+pub struct SpacePlugin;
 
-impl Plugin for ZonePlugin {
+impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ZonePlacement::default())
+        app.insert_resource(SpacePlacement::default())
             .insert_resource(WorldOrigin::default())
-            .add_systems(Startup, spawn_demo_zones.after(crate::rendering::canvas::setup_camera))
+            .add_systems(Startup, spawn_demo_spaces.after(crate::rendering::canvas::setup_camera))
             .add_systems(Update, (animate_active_cells, animate_pop));
     }
 }
@@ -25,9 +25,9 @@ impl Plugin for ZonePlugin {
 
 /// The H3 cell used as the canvas coordinate origin.
 ///
-/// All zone positions are computed relative to this cell using
-/// equirectangular projection.  This is set once during demo zone
-/// spawning and updated if the user navigates to a different region.
+/// All space positions are computed relative to this cell using
+/// equirectangular projection.  This is set once during demo space
+/// spawning and updated if the user navigates to a different space.
 #[derive(Resource)]
 pub struct WorldOrigin {
     pub cell: Option<CellIndex>,
@@ -50,15 +50,15 @@ impl Default for WorldOrigin {
     }
 }
 
-// ── Zone placement ──────────────────────────────────────────────────────────
+// ── Space placement ──────────────────────────────────────────────────────────
 
-/// State for the interactive "new zone" grid-cell picker.
+/// State for the interactive "new space" grid-cell picker.
 ///
-/// Activated by the command bar's `CreateZone` action.  While active the user
+/// Activated by the command bar's `CreateSpace` action.  While active the user
 /// navigates canvas grid cells with mnei / arrow keys.  Enter confirms, Escape
 /// cancels.
 #[derive(Resource, Default)]
-pub struct ZonePlacement {
+pub struct SpacePlacement {
     pub active: bool,
     /// Set to `true` by the focus input system when the user presses Enter.
     pub confirmed: bool,
@@ -72,7 +72,7 @@ pub struct ZonePlacement {
 
 // ── Pop animation ───────────────────────────────────────────────────────────
 
-/// Attached to newly-spawned zone / cell entities.  The `animate_pop` system
+/// Attached to newly-spawned space / cell entities.  The `animate_pop` system
 /// scales the entity from near-zero to full size over `duration` seconds
 /// using an ease-out-back curve for a satisfying "pop" feel.
 #[derive(Component)]
@@ -116,9 +116,9 @@ fn animate_pop(
     }
 }
 
-/// Return the set of grid cells currently occupied by zones.
-pub fn occupied_grid_cells(zones: &Query<&Transform, With<Zone>>) -> Vec<(i32, i32)> {
-    zones
+/// Return the set of grid cells currently occupied by spaces.
+pub fn occupied_grid_cells(spaces: &Query<&Transform, With<Space>>) -> Vec<(i32, i32)> {
+    spaces
         .iter()
         .map(|tf| {
             let pos = tf.translation.truncate();
@@ -128,17 +128,17 @@ pub fn occupied_grid_cells(zones: &Query<&Transform, With<Zone>>) -> Vec<(i32, i
         .collect()
 }
 
-/// Return the H3 cells currently occupied by zones.
-pub fn occupied_h3_cells(zones: &Query<&Zone>) -> Vec<CellIndex> {
-    zones.iter().map(|z| z.h3_cell).collect()
+/// Return the H3 cells currently occupied by spaces.
+pub fn occupied_h3_cells(spaces: &Query<&Space>) -> Vec<CellIndex> {
+    spaces.iter().map(|z| z.h3_cell).collect()
 }
 
-// ── Shared zone-building config ─────────────────────────────────────────────
+// ── Shared space-building config ─────────────────────────────────────────────
 
-/// All the data needed to spawn a zone.  Replaces the 8–10 positional
-/// arguments that `spawn_placed_zone` / `spawn_zone` / `spawn_empty_zone`
+/// All the data needed to spawn a space.  Replaces the 8–10 positional
+/// arguments that `spawn_placed_space` / `spawn_space` / `spawn_empty_space`
 /// used to take individually.
-pub struct ZoneConfig<'a> {
+pub struct SpaceConfig<'a> {
     pub name: &'a str,
     pub tint_index: usize,
     pub rotation_deg: f32,
@@ -158,25 +158,25 @@ pub struct CellConfig<'a> {
     pub queue_depth: u32,
 }
 
-/// Core zone builder — shared by demo zones, placement flow, and any future
-/// spawn paths.  Returns the zone root entity.
-fn build_zone_core(
+/// Core space builder — shared by demo spaces, placement flow, and any future
+/// spawn paths.  Returns the space root entity.
+fn build_space_core(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     paper: &PaperTextures,
-    cfg: &ZoneConfig,
+    cfg: &SpaceConfig,
 ) -> Entity {
     let n_cells = cfg.cells.len().max(1);
-    let zone_radius = hex::zone_radius_for_cells(
+    let space_radius = hex::space_radius_for_cells(
         n_cells,
         theme::HEX_CELL_RADIUS,
         theme::HEX_CELL_GAP,
-        theme::ZONE_PADDING,
+        theme::SPACE_PADDING,
     );
 
-    let tint = theme::zone_tint(cfg.tint_index);
-    let border_color = theme::zone_border_color(cfg.tint_index);
+    let tint = theme::space_tint(cfg.tint_index);
+    let border_color = theme::space_border_color(cfg.tint_index);
     let pos = hex::axial_to_pixel(cfg.grid_q, cfg.grid_r, theme::GRID_HEX_RADIUS);
     let gz = hex_mesh::globe_z(pos.x, pos.y, theme::GLOBE_RADIUS);
     let tilt_rad = cfg.rotation_deg.to_radians();
@@ -187,40 +187,40 @@ fn build_zone_core(
         Vec3::ONE
     };
 
-    // ── Zone fill ───────────────────────────────────────────────────────
-    let fill_mesh = meshes.add(hex_mesh::hex_prism(zone_radius, theme::ZONE_FILL_HEIGHT));
+    // ── Space fill ───────────────────────────────────────────────────────
+    let fill_mesh = meshes.add(hex_mesh::hex_prism(space_radius, theme::SPACE_FILL_HEIGHT));
     let fill_mat = materials.add(StandardMaterial {
         base_color: tint,
         base_color_texture: Some(paper.paper_diffuse.clone()),
         normal_map_texture: Some(paper.paper_normal.clone()),
-        perceptual_roughness: theme::MAT_ZONE_ROUGHNESS,
+        perceptual_roughness: theme::MAT_SPACE_ROUGHNESS,
         metallic: 0.0,
         reflectance: 0.2,
         ..default()
     });
 
-    let mut zone_cmd = commands.spawn((
+    let mut space_cmd = commands.spawn((
         Mesh3d(fill_mesh),
         MeshMaterial3d(fill_mat),
-        zone_transform(pos, gz, theme::ZONE_BORDER_HEIGHT * 0.5, tilt_rad)
+        space_transform(pos, gz, theme::SPACE_BORDER_HEIGHT * 0.5, tilt_rad)
             .with_scale(initial_scale),
-        Zone {
+        Space {
             name: cfg.name.to_string(),
             rotation_deg: cfg.rotation_deg,
             h3_cell: cfg.h3_cell,
         },
-        ZoneIndex(cfg.index),
-        ZoneRadius(zone_radius),
+        SpaceIndex(cfg.index),
+        SpaceRadius(space_radius),
     ));
     if cfg.with_pop {
-        zone_cmd.insert(PopAnimation::new());
+        space_cmd.insert(PopAnimation::new());
     }
-    let zone_entity = zone_cmd.id();
+    let space_entity = space_cmd.id();
 
-    // ── Zone border ─────────────────────────────────────────────────────
+    // ── Space border ─────────────────────────────────────────────────────
     let border_mesh = meshes.add(hex_mesh::hex_prism(
-        zone_radius + theme::ZONE_BORDER_THICKNESS,
-        theme::ZONE_BORDER_HEIGHT,
+        space_radius + theme::SPACE_BORDER_THICKNESS,
+        theme::SPACE_BORDER_HEIGHT,
     ));
     let border_mat = materials.add(StandardMaterial {
         base_color: border_color,
@@ -231,10 +231,10 @@ fn build_zone_core(
         // bright the ambient / directional light is.
         emissive: {
             let bc = border_color.to_srgba();
-            let s = theme::ZONE_BORDER_EMISSIVE;
+            let s = theme::SPACE_BORDER_EMISSIVE;
             LinearRgba::new(bc.red * s, bc.green * s, bc.blue * s, 1.0)
         },
-        perceptual_roughness: theme::MAT_ZONE_ROUGHNESS * 0.85,
+        perceptual_roughness: theme::MAT_SPACE_ROUGHNESS * 0.85,
         metallic: 0.0,
         reflectance: 0.25,
         ..default()
@@ -242,17 +242,17 @@ fn build_zone_core(
     let mut border_cmd = commands.spawn((
         Mesh3d(border_mesh),
         MeshMaterial3d(border_mat),
-        zone_transform(pos, gz, 0.0, tilt_rad).with_scale(initial_scale),
-        ZoneBorder,
-        ZoneBorderOf(zone_entity),
+        space_transform(pos, gz, 0.0, tilt_rad).with_scale(initial_scale),
+        SpaceBorder,
+        SpaceBorderOf(space_entity),
     ));
     if cfg.with_pop {
         border_cmd.insert(PopAnimation::new());
     }
 
-    // ── Zone name label ─────────────────────────────────────────────────
-    let label_offset_y = zone_radius * 0.62;
-    let label_z = gz + theme::ZONE_BORDER_HEIGHT + theme::ZONE_FILL_HEIGHT + 1.0;
+    // ── Space name label ─────────────────────────────────────────────────
+    let label_offset_y = space_radius * 0.62;
+    let label_z = gz + theme::SPACE_BORDER_HEIGHT + theme::SPACE_FILL_HEIGHT + 1.0;
     let mut label_cmd = commands.spawn((
         Text2d::new(cfg.name.to_uppercase()),
         TextFont {
@@ -285,23 +285,23 @@ fn build_zone_core(
             cell_cfg,
             cell_world,
             tint,
-            zone_entity,
+            space_entity,
             cfg.with_pop,
             agent_h3,
         );
     }
 
-    zone_entity
+    space_entity
 }
 
 // ── Public spawn helpers ────────────────────────────────────────────────────
 
-/// Spawn a fully-textured zone with one default aipe cell.
+/// Spawn a fully-textured space with one default aipe cell.
 ///
 /// Used by the placement flow.  Every entity gets a `PopAnimation` so the
-/// zone "pops" onto the board.
+/// space "pops" onto the board.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_placed_zone(
+pub fn spawn_placed_space(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
@@ -321,12 +321,12 @@ pub fn spawn_placed_zone(
         queue_depth: 0,
     };
 
-    build_zone_core(
+    build_space_core(
         commands,
         meshes,
         materials,
         paper,
-        &ZoneConfig {
+        &SpaceConfig {
             name,
             tint_index,
             rotation_deg,
@@ -342,41 +342,41 @@ pub fn spawn_placed_zone(
 
 // ── Components ──────────────────────────────────────────────────────────────
 
-/// A zone — a spatial cluster of aipe cells on the canvas.
+/// A space — a spatial cluster of aipe cells on the canvas.
 #[derive(Component)]
-pub struct Zone {
+pub struct Space {
     pub name: String,
     pub rotation_deg: f32,
-    /// The H3 res12 cell this zone occupies.
+    /// The H3 res12 cell this space occupies.
     pub h3_cell: CellIndex,
 }
 
 /// Tab-order index assigned at creation time, used for `Tab` / `1`–`9` navigation.
 #[derive(Component)]
-pub struct ZoneIndex(pub usize);
+pub struct SpaceIndex(pub usize);
 
-/// Cached zone circumradius so the focus ring can size itself without
+/// Cached space circumradius so the focus ring can size itself without
 /// recomputing from cell count every frame.
 #[derive(Component)]
-pub struct ZoneRadius(pub f32);
+pub struct SpaceRadius(pub f32);
 
-/// Marker for a zone's shadow hex — kept for API compatibility but no longer
+/// Marker for a space's shadow hex — kept for API compatibility but no longer
 /// spawned (real 3D shadows replace the manual shadow meshes).
 #[derive(Component)]
-pub struct ZoneShadow;
+pub struct SpaceShadow;
 
-/// Marker for a zone's border hex.
+/// Marker for a space's border hex.
 #[derive(Component)]
-pub struct ZoneBorder;
+pub struct SpaceBorder;
 
-/// Links a zone border entity back to its owning zone, so the focus system
-/// can make the correct border glow when a zone is focused.
+/// Links a space border entity back to its owning space, so the focus system
+/// can make the correct border glow when a space is focused.
 #[derive(Component)]
-pub struct ZoneBorderOf(pub Entity);
+pub struct SpaceBorderOf(pub Entity);
 
-/// Links an aipe cell (or any sub-entity) back to its owning zone entity.
+/// Links an aipe cell (or any sub-entity) back to its owning space entity.
 #[derive(Component)]
-pub struct InZone(pub Entity);
+pub struct InSpace(pub Entity);
 
 /// The state an aipe can be in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,14 +399,14 @@ impl AipeStatus {
     }
 }
 
-/// An individual aipe cell that lives inside a zone.
+/// An individual aipe cell that lives inside a space.
 #[derive(Component)]
 pub struct AipeCell {
     pub name: String,
     pub glyph: String,
     pub status: AipeStatus,
     pub queue_depth: u32,
-    /// The H3 res14 cell this agent occupies within the parent zone.
+    /// The H3 res14 cell this agent occupies within the parent space.
     pub h3_cell: Option<CellIndex>,
 }
 
@@ -427,8 +427,8 @@ pub struct CellBaseZ(pub f32);
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Build a `Transform` for a zone-level entity on the globe surface.
-fn zone_transform(pos: Vec2, gz: f32, z_offset: f32, tilt_rad: f32) -> Transform {
+/// Build a `Transform` for a space-level entity on the globe surface.
+fn space_transform(pos: Vec2, gz: f32, z_offset: f32, tilt_rad: f32) -> Transform {
     let face_camera = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let tilt = Quat::from_rotation_z(tilt_rad);
     Transform::from_xyz(pos.x, pos.y, gz + z_offset).with_rotation(tilt * face_camera)
@@ -436,9 +436,9 @@ fn zone_transform(pos: Vec2, gz: f32, z_offset: f32, tilt_rad: f32) -> Transform
 
 // ── Demo data ───────────────────────────────────────────────────────────────
 
-type DemoZoneEntry<'a> = (&'a str, usize, i32, i32, f32, &'a [CellConfig<'a>]);
+type DemoSpaceEntry<'a> = (&'a str, usize, i32, i32, f32, &'a [CellConfig<'a>]);
 
-const DEMO_ZONES: &[DemoZoneEntry] = &[
+const DEMO_SPACES: &[DemoSpaceEntry] = &[
     (
         "Research",
         2, // Dusty blue
@@ -537,27 +537,27 @@ const DEMO_ZONES: &[DemoZoneEntry] = &[
 
 // ── Spawn systems ───────────────────────────────────────────────────────────
 
-pub fn spawn_demo_zones(
+pub fn spawn_demo_spaces(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Res<PaperTextures>,
     mut world_origin: ResMut<WorldOrigin>,
 ) {
-    // Pick random H3 res12 cells on land for demo zones.
+    // Pick random H3 res12 cells on land for demo spaces.
     let h3_cells = h3_grid::random_land_cells(
-        h3_grid::ZONE_RESOLUTION,
-        DEMO_ZONES.len(),
+        h3_grid::SPACE_RESOLUTION,
+        DEMO_SPACES.len(),
         42,
     );
 
-    // Use the first zone's cell as the world origin.
+    // Use the first space's cell as the world origin.
     if let Some(&origin) = h3_cells.first() {
         world_origin.cell = Some(origin);
     }
 
     for (idx, &(name, tint_index, _legacy_q, _legacy_r, rotation_deg, cells)) in
-        DEMO_ZONES.iter().enumerate()
+        DEMO_SPACES.iter().enumerate()
     {
         let h3_cell = h3_cells[idx];
 
@@ -572,12 +572,12 @@ pub fn spawn_demo_zones(
         let (qf, rf) = hex::pixel_to_axial(pos, theme::GRID_HEX_RADIUS);
         let (grid_q, grid_r) = hex::axial_round(qf, rf);
 
-        build_zone_core(
+        build_space_core(
             &mut commands,
             &mut meshes,
             &mut materials,
             &paper,
-            &ZoneConfig {
+            &SpaceConfig {
                 name,
                 tint_index,
                 rotation_deg,
@@ -600,8 +600,8 @@ fn spawn_aipe_cell(
     paper: &PaperTextures,
     cfg: &CellConfig,
     position: Vec2,
-    zone_tint: Color,
-    zone_entity: Entity,
+    space_tint: Color,
+    space_entity: Entity,
     with_pop: bool,
     h3_cell: Option<CellIndex>,
 ) {
@@ -612,7 +612,7 @@ fn spawn_aipe_cell(
 
     // World-space Z for the cell root.
     let cell_base_z =
-        gz + theme::ZONE_BORDER_HEIGHT + theme::ZONE_FILL_HEIGHT + theme::CELL_ELEVATION;
+        gz + theme::SPACE_BORDER_HEIGHT + theme::SPACE_FILL_HEIGHT + theme::CELL_ELEVATION;
 
     let face_camera = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
 
@@ -644,9 +644,9 @@ fn spawn_aipe_cell(
         ..default()
     });
 
-    // Cell fill — warm cardboard with a hint of the zone tint.
+    // Cell fill — warm cardboard with a hint of the space tint.
     let cardboard = theme::CELL_CARDBOARD.to_srgba();
-    let zt = zone_tint.to_srgba();
+    let zt = space_tint.to_srgba();
     let mix = theme::CELL_TINT_MIX;
     let fill_color = Color::srgb(
         cardboard.red * (1.0 - mix) + zt.red * mix,
@@ -714,7 +714,7 @@ fn spawn_aipe_cell(
             queue_depth: cfg.queue_depth,
             h3_cell,
         },
-        InZone(zone_entity),
+        InSpace(space_entity),
         CellBaseZ(cell_base_z),
     ));
 

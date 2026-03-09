@@ -34,7 +34,7 @@ fn main() {
             let lng = -180.0 + STEP * 0.5 + col as f64 * STEP;
 
             if lat.abs() > POLAR_LAT {
-                // Polar region — mark as ice regardless of land/ocean.
+                // Polar space — mark as ice regardless of land/ocean.
                 mask[row * W + col] = 2;
             } else if is_land(lat, lng, &polygons) {
                 mask[row * W + col] = 1;

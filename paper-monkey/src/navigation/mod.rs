@@ -27,8 +27,8 @@ impl Plugin for NavigationPlugin {
                     visuals::draw_focus_ring,
                     visuals::draw_placement_cursor,
                     visuals::cell_focus_elevation,
-                    visuals::zone_focus_glow,
-                    visuals::dim_inactive_zones,
+                    visuals::space_focus_glow,
+                    visuals::dim_inactive_spaces,
                     visuals::update_transition_fade,
                     visuals::update_level_hint,
                 )

@@ -7,8 +7,8 @@ use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::ui::command_bar::CommandBarState;
 use crate::world::wire::WireModeState;
-use crate::world::zone::{
-    self, AipeCell, InZone, Zone, ZoneIndex, ZonePlacement,
+use crate::world::space::{
+    self, AipeCell, InSpace, Space, SpaceIndex, SpacePlacement,
 };
 
 use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPhase};
@@ -65,10 +65,10 @@ pub(crate) fn nav_input(
     mut transition: ResMut<PlanetTransition>,
     command_bar: Res<CommandBarState>,
     wire_mode: Res<WireModeState>,
-    placement: Res<ZonePlacement>,
-    zones: Query<(Entity, &ZoneIndex, &Transform), With<Zone>>,
-    zone_data: Query<&Zone>,
-    cells: Query<(Entity, &InZone, &Transform), With<AipeCell>>,
+    placement: Res<SpacePlacement>,
+    spaces: Query<(Entity, &SpaceIndex, &Transform), With<Space>>,
+    space_data: Query<&Space>,
+    cells: Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
     globe_q: Query<&Transform, With<PlanetGlobe>>,
     time: Res<Time>,
 ) {
@@ -90,12 +90,12 @@ pub(crate) fn nav_input(
 
     match nav.level {
         NavLevel::Planet => {
-            handle_planet_input(&keyboard, &mut nav, &mut transition, &zone_data, &globe_q)
+            handle_planet_input(&keyboard, &mut nav, &mut transition, &space_data, &globe_q)
         }
-        NavLevel::Canvas => {
-            handle_canvas_input(&keyboard, &mut nav, &mut transition, &zones)
+        NavLevel::Home => {
+            handle_canvas_input(&keyboard, &mut nav, &mut transition, &spaces)
         }
-        NavLevel::Zone => handle_zone_input(&keyboard, &mut nav, &cells),
+        NavLevel::Space => handle_space_input(&keyboard, &mut nav, &cells),
         NavLevel::Cell => handle_cell_input(&keyboard, &mut nav, &cells),
         NavLevel::Panel => handle_panel_input(&keyboard, &mut nav),
     }
@@ -107,7 +107,7 @@ fn handle_planet_input(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
     transition: &mut PlanetTransition,
-    zones: &Query<&Zone>,
+    spaces: &Query<&Space>,
     globe_q: &Query<&Transform, With<PlanetGlobe>>,
 ) {
     // Don't accept input during a transition.
@@ -115,14 +115,14 @@ fn handle_planet_input(
         return;
     }
 
-    // Enter: begin zoom-in transition toward the zones' location.
+    // Enter: begin zoom-in transition toward the spaces' location.
     if keyboard.just_pressed(KeyCode::Enter) {
-        // Find the first zone's H3 cell to determine where to rotate.
-        if let Some(zone) = zones.iter().next() {
+        // Find the first space's H3 cell to determine where to rotate.
+        if let Some(space) = spaces.iter().next() {
             // The cell sits at some longitude on the globe.  To bring it
             // to face the camera (+Z), we need a Y rotation of −longitude.
             // We only rotate around Y so the globe always stays "upright".
-            let ll = h3o::LatLng::from(zone.h3_cell);
+            let ll = h3o::LatLng::from(space.h3_cell);
             let cell_lng = ll.lng_radians() as f32;
 
             let globe_rot = globe_q
@@ -144,7 +144,7 @@ fn handle_planet_input(
                 progress: 0.0,
             };
         } else {
-            nav.level = NavLevel::Canvas;
+            nav.level = NavLevel::Home;
         }
     }
 }
@@ -155,7 +155,7 @@ fn handle_canvas_input(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
     transition: &mut PlanetTransition,
-    zones: &Query<(Entity, &ZoneIndex, &Transform), With<Zone>>,
+    spaces: &Query<(Entity, &SpaceIndex, &Transform), With<Space>>,
 ) {
     // Don't accept input during a transition.
     if transition.phase != TransitionPhase::Idle {
@@ -168,66 +168,66 @@ fn handle_canvas_input(
         return;
     }
 
-    // ── Directional zone focus ──────────────────────────────────────────
+    // ── Directional space focus ──────────────────────────────────────────
     if let Some(dir) = hex::nav_direction(keyboard, true) {
-        let zone_positions: Vec<(Entity, Vec2)> = zones
+        let space_positions: Vec<(Entity, Vec2)> = spaces
             .iter()
             .map(|(e, _, tf)| (e, tf.translation.truncate()))
             .collect();
 
-        if let Some(current) = nav.focused_zone {
-            if let Some(next) = zone_positions
+        if let Some(current) = nav.focused_space {
+            if let Some(next) = space_positions
                 .iter()
                 .find(|(e, _)| *e == current)
                 .map(|(_, p)| *p)
                 .and_then(|cur_pos| {
-                    hex::find_nearest_in_direction(cur_pos, dir, &zone_positions, current)
+                    hex::find_nearest_in_direction(cur_pos, dir, &space_positions, current)
                 })
             {
-                nav.focused_zone = Some(next);
+                nav.focused_space = Some(next);
             }
-        } else if !zone_positions.is_empty() {
-            nav.focused_zone = Some(zone_positions[0].0);
+        } else if !space_positions.is_empty() {
+            nav.focused_space = Some(space_positions[0].0);
         }
     }
 
-    // ── Tab / Shift+Tab: cycle zone focus ───────────────────────────────
+    // ── Tab / Shift+Tab: cycle space focus ───────────────────────────────
     if keyboard.just_pressed(KeyCode::Tab) {
-        cycle_zone_focus(nav, zones, shift_held(keyboard));
+        cycle_space_focus(nav, spaces, shift_held(keyboard));
     }
 
-    // ── Number keys 1–9: jump to zone by index ─────────────────────────
+    // ── Number keys 1–9: jump to space by index ─────────────────────────
     for (key, idx) in number_keys() {
         if keyboard.just_pressed(key)
-            && let Some((entity, _, _)) = zones.iter().find(|(_, zi, _)| zi.0 == idx)
+            && let Some((entity, _, _)) = spaces.iter().find(|(_, zi, _)| zi.0 == idx)
         {
-            nav.focused_zone = Some(entity);
+            nav.focused_space = Some(entity);
         }
     }
 
-    // ── Enter: drill into focused zone ──────────────────────────────────
+    // ── Enter: drill into focused space ──────────────────────────────────
     if keyboard.just_pressed(KeyCode::Enter)
-        && let Some(zone_e) = nav.focused_zone
-        && zones.get(zone_e).is_ok()
+        && let Some(space_e) = nav.focused_space
+        && spaces.get(space_e).is_ok()
     {
-        nav.level = NavLevel::Zone;
+        nav.level = NavLevel::Space;
         nav.focused_cell = None;
     }
 }
 
-fn cycle_zone_focus(
+fn cycle_space_focus(
     nav: &mut NavState,
-    zones: &Query<(Entity, &ZoneIndex, &Transform), With<Zone>>,
+    spaces: &Query<(Entity, &SpaceIndex, &Transform), With<Space>>,
     reverse: bool,
 ) {
-    let mut sorted: Vec<(Entity, usize)> = zones.iter().map(|(e, zi, _)| (e, zi.0)).collect();
+    let mut sorted: Vec<(Entity, usize)> = spaces.iter().map(|(e, zi, _)| (e, zi.0)).collect();
     if sorted.is_empty() {
         return;
     }
     sorted.sort_by_key(|(_, idx)| *idx);
 
     let current_pos = nav
-        .focused_zone
+        .focused_space
         .and_then(|e| sorted.iter().position(|(se, _)| *se == e));
 
     let next = match (current_pos, reverse) {
@@ -238,42 +238,42 @@ fn cycle_zone_focus(
         (None, true) => sorted.len() - 1,
     };
 
-    nav.focused_zone = Some(sorted[next].0);
+    nav.focused_space = Some(sorted[next].0);
 }
 
-// ── Level 2: Zone ───────────────────────────────────────────────────────────
+// ── Level 2: Space ───────────────────────────────────────────────────────────
 
-fn handle_zone_input(
+fn handle_space_input(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
-    cells: &Query<(Entity, &InZone, &Transform), With<AipeCell>>,
+    cells: &Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
 ) {
-    let Some(zone_entity) = nav.focused_zone else {
-        nav.level = NavLevel::Canvas;
+    let Some(space_entity) = nav.focused_space else {
+        nav.level = NavLevel::Home;
         return;
     };
 
     if keyboard.just_pressed(KeyCode::Escape) {
-        nav.level = NavLevel::Canvas;
+        nav.level = NavLevel::Home;
         nav.focused_cell = None;
         return;
     }
 
-    let zone_cells: Vec<(Entity, Vec2)> = cells
+    let space_cells: Vec<(Entity, Vec2)> = cells
         .iter()
-        .filter(|(_, iz, _)| iz.0 == zone_entity)
+        .filter(|(_, iz, _)| iz.0 == space_entity)
         .map(|(e, _, tf)| (e, tf.translation.truncate()))
         .collect();
 
-    if zone_cells.is_empty() {
+    if space_cells.is_empty() {
         return;
     }
 
-    if nav.focused_cell.is_none() || !zone_cells.iter().any(|(e, _)| Some(*e) == nav.focused_cell) {
-        nav.focused_cell = Some(zone_cells[0].0);
+    if nav.focused_cell.is_none() || !space_cells.iter().any(|(e, _)| Some(*e) == nav.focused_cell) {
+        nav.focused_cell = Some(space_cells[0].0);
     }
 
-    navigate_among_cells(keyboard, nav, &zone_cells);
+    navigate_among_cells(keyboard, nav, &space_cells);
 
     if keyboard.just_pressed(KeyCode::Enter) && nav.focused_cell.is_some() {
         nav.level = NavLevel::Cell;
@@ -285,44 +285,44 @@ fn handle_zone_input(
 fn handle_cell_input(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
-    cells: &Query<(Entity, &InZone, &Transform), With<AipeCell>>,
+    cells: &Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
 ) {
     if keyboard.just_pressed(KeyCode::Escape) {
-        nav.level = NavLevel::Zone;
+        nav.level = NavLevel::Space;
         return;
     }
 
-    let Some(zone_entity) = nav.focused_zone else {
-        nav.level = NavLevel::Canvas;
+    let Some(space_entity) = nav.focused_space else {
+        nav.level = NavLevel::Home;
         return;
     };
 
-    let zone_cells: Vec<(Entity, Vec2)> = cells
+    let space_cells: Vec<(Entity, Vec2)> = cells
         .iter()
-        .filter(|(_, iz, _)| iz.0 == zone_entity)
+        .filter(|(_, iz, _)| iz.0 == space_entity)
         .map(|(e, _, tf)| (e, tf.translation.truncate()))
         .collect();
 
-    navigate_among_cells(keyboard, nav, &zone_cells);
+    navigate_among_cells(keyboard, nav, &space_cells);
 
     if keyboard.just_pressed(KeyCode::Enter) && nav.focused_cell.is_some() {
         nav.level = NavLevel::Panel;
     }
 }
 
-/// Shared arrow-key cell navigation used by both Zone and Cell levels.
+/// Shared arrow-key cell navigation used by both Space and Cell levels.
 fn navigate_among_cells(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
-    zone_cells: &[(Entity, Vec2)],
+    space_cells: &[(Entity, Vec2)],
 ) {
     if let Some(dir) = hex::nav_direction(keyboard, true)
         && let Some(current) = nav.focused_cell
-        && let Some(cur_pos) = zone_cells
+        && let Some(cur_pos) = space_cells
             .iter()
             .find(|(e, _)| *e == current)
             .map(|(_, p)| *p)
-        && let Some(next) = hex::find_nearest_in_direction(cur_pos, dir, zone_cells, current)
+        && let Some(next) = hex::find_nearest_in_direction(cur_pos, dir, space_cells, current)
     {
         nav.focused_cell = Some(next);
     }
@@ -341,14 +341,14 @@ fn handle_panel_input(keyboard: &ButtonInput<KeyCode>, nav: &mut NavState) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn placement_input(
     keyboard: Res<ButtonInput<KeyCode>>,
-    mut placement: ResMut<ZonePlacement>,
+    mut placement: ResMut<SpacePlacement>,
     mut nav: ResMut<NavState>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Res<PaperTextures>,
-    zone_transforms: Query<&Transform, With<Zone>>,
-    zone_indices: Query<&ZoneIndex, With<Zone>>,
+    space_transforms: Query<&Transform, With<Space>>,
+    space_indices: Query<&SpaceIndex, With<Space>>,
 ) {
     if !placement.active {
         return;
@@ -360,7 +360,7 @@ pub(crate) fn placement_input(
         return;
     }
 
-    let occupied = zone::occupied_grid_cells(&zone_transforms);
+    let occupied = space::occupied_grid_cells(&space_transforms);
 
     // ── Direction keys: move cursor ─────────────────────────────────────
     if let Some(dir) = hex::nav_direction(&keyboard, true) {
@@ -406,7 +406,7 @@ pub(crate) fn placement_input(
             return;
         }
 
-        let next_idx = zone_indices
+        let next_idx = space_indices
             .iter()
             .map(|zi| zi.0)
             .max()
@@ -415,14 +415,14 @@ pub(crate) fn placement_input(
 
         let tilt_options = [-2.1_f32, 1.7, -1.4, 2.5, -1.9, 1.2, -2.3, 1.8];
         let rotation_deg = tilt_options[next_idx % tilt_options.len()];
-        let tint_index = next_idx % theme::ZONE_TINTS.len();
+        let tint_index = next_idx % theme::SPACE_TINTS.len();
 
-        // Generate an H3 cell for the new zone.
+        // Generate an H3 cell for the new space.
         let h3_cell = placement.cursor_cell.unwrap_or_else(|| {
-            h3_grid::random_equator_cells(h3_grid::ZONE_RESOLUTION, 1, next_idx as u32 + 1000)[0]
+            h3_grid::random_equator_cells(h3_grid::SPACE_RESOLUTION, 1, next_idx as u32 + 1000)[0]
         });
 
-        let zone_entity = zone::spawn_placed_zone(
+        let space_entity = space::spawn_placed_space(
             &mut commands,
             &mut meshes,
             &mut materials,
@@ -436,8 +436,8 @@ pub(crate) fn placement_input(
             next_idx,
         );
 
-        nav.focused_zone = Some(zone_entity);
-        nav.level = NavLevel::Canvas;
+        nav.focused_space = Some(space_entity);
+        nav.level = NavLevel::Home;
         placement.active = false;
     }
 }

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use crate::ui::command_bar::CommandBarState;
 use crate::navigation::{NavLevel, NavState};
 use crate::rendering::theme;
-use crate::world::zone::{AipeCell, AipeStatus, InZone, Zone};
+use crate::world::space::{AipeCell, AipeStatus, InSpace, Space};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -201,7 +201,7 @@ fn spawn_panel_ui(mut commands: Commands) {
                     ));
                 });
 
-            // ── Meta line (zone + status) ───────────────────────────
+            // ── Meta line (space + status) ───────────────────────────
             panel
                 .spawn(Node {
                     padding: UiRect::new(Val::Px(16.0), Val::Px(16.0), Val::Px(0.0), Val::Px(10.0)),
@@ -209,7 +209,7 @@ fn spawn_panel_ui(mut commands: Commands) {
                 })
                 .with_children(|row| {
                     row.spawn((
-                        Text::new("Zone: - / Status: -"),
+                        Text::new("Space: - / Status: -"),
                         TextFont {
                             font_size: 12.0,
                             ..default()
@@ -528,8 +528,8 @@ fn sync_panel_ui(
     panel: Res<PanelState>,
     nav: Res<NavState>,
     time: Res<Time>,
-    cells: Query<(&AipeCell, &InZone)>,
-    zones: Query<&Zone>,
+    cells: Query<(&AipeCell, &InSpace)>,
+    spaces: Query<&Space>,
     // Header
     mut glyph_q: Query<
         &mut Text,
@@ -622,10 +622,10 @@ fn sync_panel_ui(
         return;
     };
 
-    let Ok((cell, in_zone)) = cells.get(cell_entity) else {
+    let Ok((cell, in_space)) = cells.get(cell_entity) else {
         return;
     };
-    let zone_name = zones.get(in_zone.0).map(|z| z.name.as_str()).unwrap_or("-");
+    let space_name = spaces.get(in_space.0).map(|z| z.name.as_str()).unwrap_or("-");
 
     let status_label = match cell.status {
         AipeStatus::Idle => "* Idle",
@@ -644,7 +644,7 @@ fn sync_panel_ui(
 
     // ── Meta ────────────────────────────────────────────────────────────
     for mut t in meta_q.iter_mut() {
-        **t = format!("Zone: {}  {}", zone_name, status_label);
+        **t = format!("Space: {}  {}", space_name, status_label);
     }
 
     // ── Task ────────────────────────────────────────────────────────────

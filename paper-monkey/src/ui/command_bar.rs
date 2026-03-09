@@ -6,7 +6,7 @@ use crate::rendering::canvas::MainCamera;
 use crate::navigation::NavState;
 use crate::rendering::theme;
 use crate::world::wire::{self, WireConnection};
-use crate::world::zone::{AipeCell, InZone, Zone, ZoneIndex, ZonePlacement};
+use crate::world::space::{AipeCell, InSpace, Space, SpaceIndex, SpacePlacement};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -54,7 +54,7 @@ pub struct Suggestion {
 
 #[derive(Clone, Debug)]
 pub enum CommandAction {
-    CreateZone { name: String },
+    CreateSpace { name: String },
     ConnectAipes { source: String, target: String },
     DisconnectAipes { source: String, target: String },
     ShowErrors,
@@ -255,7 +255,7 @@ fn toggle_command_bar(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<CommandBarState>,
     wire_mode: Res<crate::world::wire::WireModeState>,
-    placement: Res<ZonePlacement>,
+    placement: Res<SpacePlacement>,
 ) {
     if state.open {
         return;
@@ -352,10 +352,10 @@ fn command_bar_input(
 fn generate_suggestions(
     state: ResMut<CommandBarState>,
     _nav: Res<NavState>,
-    zones: Query<(&Zone, &ZoneIndex)>,
-    cells: Query<(&AipeCell, &InZone)>,
+    spaces: Query<(&Space, &SpaceIndex)>,
+    cells: Query<(&AipeCell, &InSpace)>,
 ) {
-    let zone_count = zones.iter().count();
+    let space_count = spaces.iter().count();
     // Only regenerate when the input or open-state changed.
     if !state.is_changed() {
         return;
@@ -375,9 +375,9 @@ fn generate_suggestions(
         // Default suggestions when input is empty.
         state.suggestions.push(Suggestion {
             icon: "+",
-            label: "new zone  - Create a new zone".into(),
-            action: CommandAction::CreateZone {
-                name: format!("Zone {}", zone_count + 1),
+            label: "new space  - Create a new space".into(),
+            action: CommandAction::CreateSpace {
+                name: format!("Space {}", space_count + 1),
             },
         });
         state.suggestions.push(Suggestion {
@@ -396,11 +396,11 @@ fn generate_suggestions(
             action: CommandAction::ShowActive,
         });
 
-        // List existing zones for quick navigation.
-        for (zone, zi) in zones.iter() {
+        // List existing spaces for quick navigation.
+        for (space, zi) in spaces.iter() {
             state.suggestions.push(Suggestion {
                 icon: "*",
-                label: format!("go to zone \"{}\"  ({})", zone.name, zi.0 + 1),
+                label: format!("go to space \"{}\"  ({})", space.name, zi.0 + 1),
                 action: CommandAction::Noop,
             });
         }
@@ -409,30 +409,30 @@ fn generate_suggestions(
         return;
     }
 
-    // ── "new zone" command ──────────────────────────────────────────────
-    if input.starts_with("new zone") || "new zone".starts_with(&input) {
+    // ── "new space" command ──────────────────────────────────────────────
+    if input.starts_with("new space") || "new space".starts_with(&input) {
         let name = state
             .input
             .trim()
-            .strip_prefix("new zone")
-            .or_else(|| state.input.trim().strip_prefix("New zone"))
-            .or_else(|| state.input.trim().strip_prefix("New Zone"))
+            .strip_prefix("new space")
+            .or_else(|| state.input.trim().strip_prefix("New space"))
+            .or_else(|| state.input.trim().strip_prefix("New Space"))
             .unwrap_or("")
             .trim();
 
         if name.is_empty() {
             state.suggestions.push(Suggestion {
                 icon: "+",
-                label: format!("Create zone \"Zone {}\"", zone_count + 1),
-                action: CommandAction::CreateZone {
-                    name: format!("Zone {}", zone_count + 1),
+                label: format!("Create space \"Space {}\"", space_count + 1),
+                action: CommandAction::CreateSpace {
+                    name: format!("Space {}", space_count + 1),
                 },
             });
         } else {
             state.suggestions.push(Suggestion {
                 icon: "+",
-                label: format!("Create zone \"{}\"", name),
-                action: CommandAction::CreateZone {
+                label: format!("Create space \"{}\"", name),
+                action: CommandAction::CreateSpace {
                     name: name.to_string(),
                 },
             });
@@ -556,12 +556,12 @@ fn generate_suggestions(
         });
     }
 
-    // ── Zone name fuzzy matching ────────────────────────────────────────
-    for (zone, zi) in zones.iter() {
-        if zone.name.to_lowercase().contains(&input) {
+    // ── Space name fuzzy matching ────────────────────────────────────────
+    for (space, zi) in spaces.iter() {
+        if space.name.to_lowercase().contains(&input) {
             state.suggestions.push(Suggestion {
                 icon: "*",
-                label: format!("Go to zone \"{}\"  ({})", zone.name, zi.0 + 1),
+                label: format!("Go to space \"{}\"  ({})", space.name, zi.0 + 1),
                 action: CommandAction::Noop,
             });
         }
@@ -578,13 +578,13 @@ fn generate_suggestions(
         }
     }
 
-    // If nothing matched but there's text, offer to create a zone with that name.
+    // If nothing matched but there's text, offer to create a space with that name.
     if state.suggestions.is_empty() && !state.input.trim().is_empty() {
         let raw = state.input.trim().to_string();
         state.suggestions.push(Suggestion {
             icon: "+",
-            label: format!("Create zone \"{}\"", raw),
-            action: CommandAction::CreateZone { name: raw },
+            label: format!("Create space \"{}\"", raw),
+            action: CommandAction::CreateSpace { name: raw },
         });
     }
 
@@ -635,7 +635,7 @@ fn sync_command_bar_ui(
             Without<CursorBlink>,
         ),
     >,
-    zones: Query<&Zone>,
+    spaces: Query<&Space>,
     cells: Query<&AipeCell>,
 ) {
     // ── Show / hide root ────────────────────────────────────────────────
@@ -709,17 +709,17 @@ fn sync_command_bar_ui(
 
     // ── Context hint ────────────────────────────────────────────────────
     for mut text in hint_q.iter_mut() {
-        **text = build_context_string(&nav, &zones, &cells);
+        **text = build_context_string(&nav, &spaces, &cells);
     }
 }
 
-fn build_context_string(nav: &NavState, zones: &Query<&Zone>, cells: &Query<&AipeCell>) -> String {
+fn build_context_string(nav: &NavState, spaces: &Query<&Space>, cells: &Query<&AipeCell>) -> String {
     let mut parts = vec!["Context:".to_string(), nav.level.label().to_string()];
 
-    if let Some(zone_e) = nav.focused_zone
-        && let Ok(zone) = zones.get(zone_e)
+    if let Some(space_e) = nav.focused_space
+        && let Ok(space) = spaces.get(space_e)
     {
-        parts.push(format!("› Zone: {}", zone.name));
+        parts.push(format!("› Space: {}", space.name));
     }
 
     if let Some(cell_e) = nav.focused_cell
@@ -740,15 +740,15 @@ fn execute_commands(
     _meshes: ResMut<Assets<Mesh>>,
     _materials: ResMut<Assets<StandardMaterial>>,
     mut nav: ResMut<NavState>,
-    mut placement: ResMut<ZonePlacement>,
+    mut placement: ResMut<SpacePlacement>,
     camera_q: Query<&Transform, With<MainCamera>>,
-    zones: Query<(&ZoneIndex, &Transform), With<Zone>>,
+    spaces: Query<(&SpaceIndex, &Transform), With<Space>>,
     cell_query: Query<(Entity, &AipeCell)>,
     wire_query: Query<(Entity, &WireConnection)>,
 ) {
     for RunCommandEvent(action) in events.read() {
         match action {
-            CommandAction::CreateZone { name } => {
+            CommandAction::CreateSpace { name } => {
                 // Compute starting cursor position: the grid cell nearest
                 // to the camera centre that isn't already occupied.
                 let cam_pos = camera_q
@@ -776,7 +776,7 @@ fn execute_commands(
                 let (start_q, start_r) = crate::core::hex::axial_round(qf, rf);
 
                 // Collect occupied cells.
-                let occupied: Vec<(i32, i32)> = zones
+                let occupied: Vec<(i32, i32)> = spaces
                     .iter()
                     .map(|(_, tf)| {
                         let p = tf.translation.truncate();
@@ -803,9 +803,9 @@ fn execute_commands(
                 placement.cursor_r = cr;
 
                 // Return to canvas level so the placement cursor is visible.
-                nav.level = crate::navigation::NavLevel::Canvas;
+                nav.level = crate::navigation::NavLevel::Home;
 
-                info!("Placement mode for zone \"{}\"", name);
+                info!("Placement mode for space \"{}\"", name);
             }
             CommandAction::ConnectAipes { source, target } => {
                 let src_e = wire::find_cell_by_name(source, &cell_query);

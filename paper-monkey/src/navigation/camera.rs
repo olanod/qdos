@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use crate::core::hex;
 use crate::rendering::canvas::MainCamera;
 use crate::rendering::theme;
-use crate::world::zone::{Zone, ZonePlacement, ZoneRadius};
+use crate::world::space::{Space, SpacePlacement, SpaceRadius};
 
 use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPhase};
 
@@ -11,9 +11,9 @@ use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, Transitio
 
 pub(crate) fn update_camera_target(
     nav: Res<NavState>,
-    placement: Res<ZonePlacement>,
+    placement: Res<SpacePlacement>,
     mut target: ResMut<CameraTarget>,
-    zones: Query<(&Transform, &ZoneRadius), With<Zone>>,
+    spaces: Query<(&Transform, &SpaceRadius), With<Space>>,
 ) {
     // During placement, track the cursor.
     if placement.active && placement.is_changed() {
@@ -38,15 +38,15 @@ pub(crate) fn update_camera_target(
         return;
     }
 
-    if let Some(zone_e) = nav.focused_zone
-        && let Ok((tf, zr)) = zones.get(zone_e)
+    if let Some(space_e) = nav.focused_space
+        && let Ok((tf, zr)) = spaces.get(space_e)
     {
         target.center = tf.translation.truncate();
 
-        let inside = matches!(nav.level, NavLevel::Zone | NavLevel::Cell | NavLevel::Panel);
+        let inside = matches!(nav.level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel);
         if inside {
             let half_tan = (theme::CAMERA_FOV * 0.5).tan();
-            let d = zr.0 / (theme::ZONE_ZOOM_FRACTION * half_tan);
+            let d = zr.0 / (theme::SPACE_ZOOM_FRACTION * half_tan);
             target.distance = d.max(theme::MIN_ZOOM_DISTANCE);
         } else {
             target.distance = theme::CAMERA_DISTANCE;

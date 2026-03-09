@@ -21,7 +21,7 @@ fn main() {
             rendering::canvas::CanvasPlugin,
             rendering::globe::GlobePlugin,
             rendering::textures::TexturesPlugin,
-            world::zone::ZonePlugin,
+            world::space::SpacePlugin,
             navigation::NavigationPlugin,
             ui::command_bar::CommandBarPlugin,
             ui::panel::PanelPlugin,

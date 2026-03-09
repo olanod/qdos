@@ -32,7 +32,7 @@ const CANVAS_SIZE: u32 = 256;
 
 /// How much the paper grain varies from the base brightness (0.0–1.0).
 /// Kept very low so the texture adds subtle life without overpowering
-/// the zone tint colors.
+/// the space tint colors.
 const PAPER_GRAIN_STRENGTH: f32 = 0.06;
 
 /// The coarser canvas weave is a bit stronger.

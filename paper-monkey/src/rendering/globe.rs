@@ -9,7 +9,7 @@ use crate::core::land_mask;
 use crate::navigation::{NavLevel, NavState, PlanetTransition, TransitionPhase};
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
-use crate::world::zone::Zone;
+use crate::world::space::Space;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -23,7 +23,7 @@ impl Plugin for GlobePlugin {
                 globe_visibility,
                 rotate_globe,
                 draw_planet_grid,
-                sync_zone_highlights,
+                sync_space_highlights,
             ),
         );
     }
@@ -59,9 +59,9 @@ struct PlanetCellData {
     terrain: Terrain,
 }
 
-/// Marker for zone-highlight meshes that are children of the globe.
+/// Marker for space-highlight meshes that are children of the globe.
 #[derive(Component)]
-struct ZoneHighlightCell(CellIndex);
+struct SpaceHighlightCell(CellIndex);
 
 // ── Systems ─────────────────────────────────────────────────────────────────
 
@@ -207,7 +207,7 @@ fn globe_visibility(
     }
 
     // Canvas background stays visible in all views — it provides the
-    // consistent paper-textured backdrop behind both the globe and zones.
+    // consistent paper-textured backdrop behind both the globe and spaces.
     for mut vis in bg_q.iter_mut() {
         *vis = Visibility::Visible;
     }
@@ -271,24 +271,24 @@ fn draw_planet_grid(
     }
 }
 
-/// Spawn / despawn highlight meshes for res1 cells that contain zones.
+/// Spawn / despawn highlight meshes for res1 cells that contain spaces.
 ///
 /// Each highlighted cell gets a filled hex polygon mesh (triangle fan)
 /// parented to the globe so it rotates with it.  Uses a warm golden
 /// emissive material so it glows softly.
 #[allow(clippy::too_many_arguments)]
-fn sync_zone_highlights(
+fn sync_space_highlights(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    zones: Query<&Zone>,
+    spaces: Query<&Space>,
     grid: Res<PlanetGrid>,
-    existing: Query<(Entity, &ZoneHighlightCell)>,
+    existing: Query<(Entity, &SpaceHighlightCell)>,
     globe_q: Query<Entity, With<PlanetGlobe>>,
     nav: Res<NavState>,
 ) {
     // Only update when nav state changes (e.g. entering planet view
-    // after a zone was added).
+    // after a space was added).
     if !nav.is_changed() {
         return;
     }
@@ -298,7 +298,7 @@ fn sync_zone_highlights(
     };
 
     // Determine which res1 cells should be highlighted.
-    let needed: Vec<CellIndex> = zones
+    let needed: Vec<CellIndex> = spaces
         .iter()
         .filter_map(|z| h3_grid::planet_cell(z.h3_cell))
         .collect();
@@ -360,7 +360,7 @@ fn sync_zone_highlights(
                 Mesh3d(mesh_handle),
                 MeshMaterial3d(mat),
                 Transform::IDENTITY,
-                ZoneHighlightCell(*cell_idx),
+                SpaceHighlightCell(*cell_idx),
             ));
         });
     }

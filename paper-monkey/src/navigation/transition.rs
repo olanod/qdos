@@ -67,7 +67,7 @@ pub(crate) fn planet_transition(
 
             // Swap scene at the peak of the fade.
             if p >= SWAP_POINT && nav.level == NavLevel::Planet {
-                nav.level = NavLevel::Canvas;
+                nav.level = NavLevel::Home;
             }
 
             if p >= 1.0 {
