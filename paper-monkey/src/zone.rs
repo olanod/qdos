@@ -1,7 +1,10 @@
 use bevy::prelude::*;
 
+use h3o::CellIndex;
+
 use crate::hex;
 use crate::hex_mesh;
+use crate::h3_grid;
 use crate::textures::PaperTextures;
 use crate::theme;
 
@@ -12,8 +15,38 @@ pub struct ZonePlugin;
 impl Plugin for ZonePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ZonePlacement::default())
+            .insert_resource(WorldOrigin::default())
             .add_systems(Startup, spawn_demo_zones.after(crate::canvas::setup_camera))
             .add_systems(Update, (animate_active_cells, animate_pop));
+    }
+}
+
+// ── World origin ───────────────────────────────────────────────────────────
+
+/// The H3 cell used as the canvas coordinate origin.
+///
+/// All zone positions are computed relative to this cell using
+/// equirectangular projection.  This is set once during demo zone
+/// spawning and updated if the user navigates to a different region.
+#[derive(Resource)]
+pub struct WorldOrigin {
+    pub cell: Option<CellIndex>,
+    /// Scale factor: world units per radian of longitude.
+    pub scale: f32,
+}
+
+impl Default for WorldOrigin {
+    fn default() -> Self {
+        Self {
+            cell: None,
+            // At res12, cells are ~9m across.  We want them rendered at
+            // roughly GRID_HEX_RADIUS apart on screen.  The angular
+            // spacing between adjacent res12 cells at the equator is
+            // ~1.4e-6 rad (9m / 6.371e6m).
+            // scale = GRID_HEX_RADIUS / angular_spacing ≈ 200 / 1.4e-6
+            // ≈ 1.4e8.
+            scale: 1.4e8,
+        }
     }
 }
 
@@ -30,9 +63,11 @@ pub struct ZonePlacement {
     /// Set to `true` by the focus input system when the user presses Enter.
     pub confirmed: bool,
     pub name: String,
-    /// Axial grid coordinate of the placement cursor.
+    /// Axial grid coordinate of the placement cursor (legacy, used for rendering).
     pub cursor_q: i32,
     pub cursor_r: i32,
+    /// The H3 cell the placement cursor is on (if available).
+    pub cursor_cell: Option<CellIndex>,
 }
 
 // ── Pop animation ───────────────────────────────────────────────────────────
@@ -93,6 +128,11 @@ pub fn occupied_grid_cells(zones: &Query<&Transform, With<Zone>>) -> Vec<(i32, i
         .collect()
 }
 
+/// Return the H3 cells currently occupied by zones.
+pub fn occupied_h3_cells(zones: &Query<&Zone>) -> Vec<CellIndex> {
+    zones.iter().map(|z| z.h3_cell).collect()
+}
+
 // ── Shared zone-building config ─────────────────────────────────────────────
 
 /// All the data needed to spawn a zone.  Replaces the 8–10 positional
@@ -104,6 +144,7 @@ pub struct ZoneConfig<'a> {
     pub rotation_deg: f32,
     pub grid_q: i32,
     pub grid_r: i32,
+    pub h3_cell: CellIndex,
     pub index: usize,
     pub cells: &'a [CellConfig<'a>],
     pub with_pop: bool,
@@ -166,6 +207,7 @@ fn build_zone_core(
         Zone {
             name: cfg.name.to_string(),
             rotation_deg: cfg.rotation_deg,
+            h3_cell: cfg.h3_cell,
         },
         ZoneIndex(cfg.index),
         ZoneRadius(zone_radius),
@@ -226,12 +268,14 @@ fn build_zone_core(
 
     // ── Aipe cells ──────────────────────────────────────────────────────
     let cell_positions = hex::hex_spiral(0, 0, hex::rings_needed(n_cells));
+    let agent_h3_cells = h3_grid::children(cfg.h3_cell, h3_grid::AGENT_RESOLUTION);
 
     for (i, cell_cfg) in cfg.cells.iter().enumerate() {
         let (cq, cr) = cell_positions[i];
         let cell_offset =
             hex::axial_to_pixel(cq, cr, theme::HEX_CELL_RADIUS * 2.0 + theme::HEX_CELL_GAP);
         let cell_world = pos + cell_offset;
+        let agent_h3 = agent_h3_cells.get(i).copied();
 
         spawn_aipe_cell(
             commands,
@@ -243,6 +287,7 @@ fn build_zone_core(
             tint,
             zone_entity,
             cfg.with_pop,
+            agent_h3,
         );
     }
 
@@ -264,6 +309,7 @@ pub fn spawn_placed_zone(
     name: &str,
     grid_q: i32,
     grid_r: i32,
+    h3_cell: CellIndex,
     tint_index: usize,
     rotation_deg: f32,
     index: usize,
@@ -286,6 +332,7 @@ pub fn spawn_placed_zone(
             rotation_deg,
             grid_q,
             grid_r,
+            h3_cell,
             index,
             cells: &[default_cell],
             with_pop: true,
@@ -300,6 +347,8 @@ pub fn spawn_placed_zone(
 pub struct Zone {
     pub name: String,
     pub rotation_deg: f32,
+    /// The H3 res12 cell this zone occupies.
+    pub h3_cell: CellIndex,
 }
 
 /// Tab-order index assigned at creation time, used for `Tab` / `1`–`9` navigation.
@@ -357,6 +406,8 @@ pub struct AipeCell {
     pub glyph: String,
     pub status: AipeStatus,
     pub queue_depth: u32,
+    /// The H3 res14 cell this agent occupies within the parent zone.
+    pub h3_cell: Option<CellIndex>,
 }
 
 /// Marker for the status ring mesh so we can animate it.
@@ -491,10 +542,36 @@ pub fn spawn_demo_zones(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Res<PaperTextures>,
+    mut world_origin: ResMut<WorldOrigin>,
 ) {
-    for (idx, &(name, tint_index, grid_q, grid_r, rotation_deg, cells)) in
+    // Pick random H3 res12 cells on land for demo zones.
+    let h3_cells = h3_grid::random_land_cells(
+        h3_grid::ZONE_RESOLUTION,
+        DEMO_ZONES.len(),
+        42,
+    );
+
+    // Use the first zone's cell as the world origin.
+    if let Some(&origin) = h3_cells.first() {
+        world_origin.cell = Some(origin);
+    }
+
+    for (idx, &(name, tint_index, _legacy_q, _legacy_r, rotation_deg, cells)) in
         DEMO_ZONES.iter().enumerate()
     {
+        let h3_cell = h3_cells[idx];
+
+        // Compute canvas position relative to the world origin.
+        let pos = if let Some(origin) = world_origin.cell {
+            h3_grid::cell_to_canvas_pos(h3_cell, origin, world_origin.scale)
+        } else {
+            Vec2::ZERO
+        };
+
+        // Convert canvas position back to axial grid coords for legacy rendering.
+        let (qf, rf) = hex::pixel_to_axial(pos, theme::GRID_HEX_RADIUS);
+        let (grid_q, grid_r) = hex::axial_round(qf, rf);
+
         build_zone_core(
             &mut commands,
             &mut meshes,
@@ -506,6 +583,7 @@ pub fn spawn_demo_zones(
                 rotation_deg,
                 grid_q,
                 grid_r,
+                h3_cell,
                 index: idx,
                 cells,
                 with_pop: false,
@@ -525,6 +603,7 @@ fn spawn_aipe_cell(
     zone_tint: Color,
     zone_entity: Entity,
     with_pop: bool,
+    h3_cell: Option<CellIndex>,
 ) {
     let r = theme::HEX_CELL_RADIUS;
     let ring_r = r + theme::CELL_RING_THICKNESS;
@@ -633,6 +712,7 @@ fn spawn_aipe_cell(
             glyph: cfg.glyph.to_string(),
             status: cfg.status,
             queue_depth: cfg.queue_depth,
+            h3_cell,
         },
         InZone(zone_entity),
         CellBaseZ(cell_base_z),

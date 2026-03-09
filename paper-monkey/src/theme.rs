@@ -201,6 +201,32 @@ pub const MIN_ZOOM_DISTANCE: f32 = 300.0;
 /// when the user has drilled into a zone (NavLevel::Zone and below).
 pub const ZONE_DIM_ALPHA: f32 = 0.12;
 
+// ── Planet / globe view ─────────────────────────────────────────────────
+
+/// Visual radius of the planet globe mesh in world units.
+pub const PLANET_GLOBE_RADIUS: f32 = 400.0;
+
+/// Camera distance when viewing the planet globe.
+pub const PLANET_CAMERA_DISTANCE: f32 = 1200.0;
+
+/// Rotation speed of the planet globe in radians per second.
+pub const PLANET_ROTATION_SPEED: f32 = 0.08;
+
+/// Color for H3 res1 cell boundary lines on the globe.
+pub const PLANET_GRID_COLOR: Color = Color::srgba(0.30, 0.22, 0.10, 0.25);
+
+/// Color for highlighted res1 cells (containing zones) — warm golden.
+pub const PLANET_HIGHLIGHT_COLOR: Color = Color::srgba(0.784, 0.486, 0.165, 0.7);
+
+/// Soft sage green for land cells on the globe.
+pub const PLANET_LAND_COLOR: Color = Color::srgb(0.68, 0.76, 0.62);
+
+/// Soft dusty blue for ocean cells on the globe.
+pub const PLANET_OCEAN_COLOR: Color = Color::srgb(0.58, 0.70, 0.80);
+
+/// Warm white for polar ice cap cells on the globe.
+pub const PLANET_POLAR_COLOR: Color = Color::srgb(0.94, 0.94, 0.92);
+
 // ── 3D Elevations (Y in mesh-local space, Z in world space) ────────────────
 
 /// Zone border prism thickness.

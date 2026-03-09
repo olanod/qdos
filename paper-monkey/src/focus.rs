@@ -6,6 +6,7 @@ use crate::hex;
 use crate::textures::PaperTextures;
 use crate::theme;
 use crate::wire::{WireModeState, WireViewState};
+use crate::h3_grid;
 use crate::zone::{
     self, AipeCell, CellBaseZ, InZone, Zone, ZoneBorder, ZoneBorderOf, ZoneIndex, ZonePlacement,
     ZoneRadius,
@@ -19,10 +20,12 @@ impl Plugin for FocusPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(NavState::default())
             .insert_resource(CameraTarget::default())
+            .insert_resource(PlanetTransition::default())
             .add_systems(
                 Update,
                 (
                     nav_input,
+                    planet_transition,
                     placement_input,
                     update_camera_target,
                     animate_camera,
@@ -31,33 +34,37 @@ impl Plugin for FocusPlugin {
                     cell_focus_elevation,
                     zone_focus_glow,
                     dim_inactive_zones,
+                    update_transition_fade,
                     update_level_hint,
                 )
                     .chain(),
             )
-            .add_systems(Startup, spawn_level_hint);
+            .add_systems(Startup, (spawn_level_hint, spawn_transition_fade));
     }
 }
 
 // ── Resources ───────────────────────────────────────────────────────────────
 
-/// The four navigation levels described in the plan (§5.1).
+/// The five navigation levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NavLevel {
-    /// Level 0 — canvas: pan, Tab between zones, 1–9 jump.
+    /// Level 0 — planet: slowly rotating globe showing H3 res1 cells.
+    Planet,
+    /// Level 1 — canvas: pan, Tab between zones, 1–9 jump.
     #[default]
     Canvas,
-    /// Level 1 — inside a zone: arrow-keys between cells.
+    /// Level 2 — inside a zone: arrow-keys between cells.
     Zone,
-    /// Level 2 — cell focused: Enter opens panel, arrow-keys still move.
+    /// Level 3 — cell focused: Enter opens panel, arrow-keys still move.
     Cell,
-    /// Level 3 — panel open (placeholder for now).
+    /// Level 4 — panel open (placeholder for now).
     Panel,
 }
 
 impl NavLevel {
     pub fn label(self) -> &'static str {
         match self {
+            NavLevel::Planet => "PLANET",
             NavLevel::Canvas => "CANVAS",
             NavLevel::Zone => "ZONE",
             NavLevel::Cell => "CELL",
@@ -72,6 +79,37 @@ pub struct NavState {
     pub level: NavLevel,
     pub focused_zone: Option<Entity>,
     pub focused_cell: Option<Entity>,
+}
+
+/// Tracks the animated transition between Planet and Canvas views.
+#[derive(Resource, Default)]
+pub struct PlanetTransition {
+    /// Current phase of the transition, if any.
+    pub phase: TransitionPhase,
+    /// Crossfade factor: 0.0 = full globe, 1.0 = full canvas.
+    /// Used by visibility systems to blend between the two views.
+    pub crossfade: f32,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+pub enum TransitionPhase {
+    /// No transition running.
+    #[default]
+    Idle,
+    /// Rotating globe to face the target cell, then zooming in.
+    ZoomingIn {
+        /// Globe rotation at the start of the transition.
+        start_rot: Quat,
+        /// The target rotation for the globe (so the zone faces camera).
+        target_rot: Quat,
+        /// Progress 0..1.
+        progress: f32,
+    },
+    /// Zooming out from canvas to planet.
+    ZoomingOut {
+        /// Progress 0..1.
+        progress: f32,
+    },
 }
 
 impl Default for NavState {
@@ -105,6 +143,10 @@ impl Default for CameraTarget {
 
 // ── Components ──────────────────────────────────────────────────────────────
 
+/// Fullscreen fade overlay used during planet ↔ canvas transitions.
+#[derive(Component)]
+struct TransitionFade;
+
 /// Marker on the small HUD text that shows current nav level.
 #[derive(Component)]
 struct LevelHint;
@@ -135,6 +177,39 @@ fn spawn_level_hint(mut commands: Commands) {
                 LevelHint,
             ));
         });
+}
+
+/// Spawn a fullscreen overlay node for transition fades.
+/// Starts fully transparent; `update_transition_fade` drives the alpha.
+fn spawn_transition_fade(mut commands: Commands) {
+    commands.spawn((
+        Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            position_type: PositionType::Absolute,
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        GlobalZIndex(998), // just below the HUD text
+        TransitionFade,
+    ));
+}
+
+/// Set the fade overlay alpha from the transition's crossfade value.
+fn update_transition_fade(
+    transition: Res<PlanetTransition>,
+    mut query: Query<&mut BackgroundColor, With<TransitionFade>>,
+) {
+    let alpha = transition.crossfade;
+    let color = if alpha > 0.001 {
+        // Use the canvas background color for a natural paper-white fade.
+        theme::with_alpha(theme::CANVAS_BG, alpha)
+    } else {
+        Color::NONE
+    };
+    for mut bg in query.iter_mut() {
+        bg.0 = color;
+    }
 }
 
 // ── Helpers: key mapping ────────────────────────────────────────────────────
@@ -172,14 +247,22 @@ fn nav_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut nav: ResMut<NavState>,
     mut target: ResMut<CameraTarget>,
+    mut transition: ResMut<PlanetTransition>,
     command_bar: Res<CommandBarState>,
     wire_mode: Res<WireModeState>,
     placement: Res<ZonePlacement>,
     zones: Query<(Entity, &ZoneIndex, &Transform), With<Zone>>,
+    zone_data: Query<&Zone>,
     cells: Query<(Entity, &InZone, &Transform), With<AipeCell>>,
+    globe_q: Query<&Transform, With<crate::canvas::PlanetGlobe>>,
     time: Res<Time>,
 ) {
     if command_bar.open || wire_mode.active || placement.active {
+        return;
+    }
+
+    // Block all nav input during a transition.
+    if transition.phase != TransitionPhase::Idle {
         return;
     }
 
@@ -191,20 +274,218 @@ fn nav_input(
     }
 
     match nav.level {
-        NavLevel::Canvas => handle_canvas_input(&keyboard, &mut nav, &zones),
+        NavLevel::Planet => {
+            handle_planet_input(&keyboard, &mut nav, &mut transition, &zone_data, &globe_q)
+        }
+        NavLevel::Canvas => {
+            handle_canvas_input(&keyboard, &mut nav, &mut transition, &zones)
+        }
         NavLevel::Zone => handle_zone_input(&keyboard, &mut nav, &cells),
         NavLevel::Cell => handle_cell_input(&keyboard, &mut nav, &cells),
         NavLevel::Panel => handle_panel_input(&keyboard, &mut nav),
     }
 }
 
-// ── Level 0: Canvas ─────────────────────────────────────────────────────────
+// ── Level 0: Planet ─────────────────────────────────────────────────────────
+
+fn handle_planet_input(
+    keyboard: &ButtonInput<KeyCode>,
+    nav: &mut NavState,
+    transition: &mut PlanetTransition,
+    zones: &Query<&Zone>,
+    globe_q: &Query<&Transform, With<crate::canvas::PlanetGlobe>>,
+) {
+    // Don't accept input during a transition.
+    if transition.phase != TransitionPhase::Idle {
+        return;
+    }
+
+    // Enter: begin zoom-in transition toward the zones' location.
+    if keyboard.just_pressed(KeyCode::Enter) {
+        // Find the first zone's H3 cell to determine where to rotate.
+        if let Some(zone) = zones.iter().next() {
+            // The cell sits at some longitude on the globe.  To bring it
+            // to face the camera (+Z), we need a Y rotation of −longitude.
+            // We only rotate around Y so the globe always stays "upright".
+            let ll = h3o::LatLng::from(zone.h3_cell);
+            let cell_lng = ll.lng_radians() as f32;
+
+            let globe_rot = globe_q
+                .single()
+                .map(|tf| tf.rotation)
+                .unwrap_or(Quat::IDENTITY);
+
+            // Extract the current Y rotation angle from the globe.
+            let (current_y, _, _) = globe_rot.to_euler(EulerRot::YXZ);
+
+            // Target Y angle: negate the cell longitude so it faces +Z.
+            let target_y = -cell_lng;
+            let target_rot = Quat::from_rotation_y(target_y);
+            let start_rot = Quat::from_rotation_y(current_y);
+
+            transition.phase = TransitionPhase::ZoomingIn {
+                start_rot,
+                target_rot,
+                progress: 0.0,
+            };
+        } else {
+            nav.level = NavLevel::Canvas;
+        }
+    }
+}
+
+// ── Planet transition ───────────────────────────────────────────────────────
+
+/// Transition duration in seconds.
+const TRANSITION_DURATION: f32 = 1.1;
+
+/// Progress at which the screen fade peaks (fully opaque) and the scene
+/// swaps from globe to canvas (or vice-versa).  At 0.65 the globe has
+/// had time to rotate and zoom in close before the fade begins.
+const SWAP_POINT: f32 = 0.65;
+
+/// How wide the fade bell is: the fade is fully transparent outside
+/// [SWAP_POINT - FADE_HALF, SWAP_POINT + FADE_HALF] and opaque at SWAP_POINT.
+const FADE_HALF: f32 = 0.15;
+
+/// Drives the animated zoom-in / zoom-out between Planet and Canvas.
+///
+/// Uses a fullscreen fade overlay (warm white) that peaks at the swap
+/// point.  While the overlay is opaque, the globe/canvas visibility is
+/// swapped.  The camera smoothly zooms the entire time with a single
+/// ease curve — no sub-segment jerkiness.
+fn planet_transition(
+    mut nav: ResMut<NavState>,
+    mut transition: ResMut<PlanetTransition>,
+    mut target: ResMut<CameraTarget>,
+    mut camera_q: Query<&mut Transform, (With<MainCamera>, Without<crate::canvas::PlanetGlobe>)>,
+    mut globe_q: Query<
+        &mut Transform,
+        (
+            With<crate::canvas::PlanetGlobe>,
+            Without<MainCamera>,
+        ),
+    >,
+    time: Res<Time>,
+) {
+    let dt = time.delta_secs();
+    let tilt = theme::CAMERA_TILT_DEG.to_radians();
+
+    let phase = transition.phase;
+
+    match phase {
+        TransitionPhase::Idle => {}
+
+        TransitionPhase::ZoomingIn {
+            start_rot,
+            target_rot,
+            progress,
+        } => {
+            let p = (progress + dt / TRANSITION_DURATION).min(1.0);
+            let t = ease_in_out(p);
+
+            // Globe rotation: slerp smoothly over the whole animation.
+            if let Ok(mut globe_tf) = globe_q.single_mut() {
+                globe_tf.rotation = start_rot.slerp(target_rot, t);
+            }
+
+            // Camera: smooth zoom from planet distance → canvas distance.
+            let dist = theme::PLANET_CAMERA_DISTANCE
+                + (theme::CAMERA_DISTANCE - theme::PLANET_CAMERA_DISTANCE) * t;
+            if let Ok(mut cam_tf) = camera_q.single_mut() {
+                cam_tf.translation =
+                    Vec3::new(0.0, -dist * tilt.sin(), dist * tilt.cos());
+            }
+
+            // Fade overlay: bell curve peaking at SWAP_POINT.
+            transition.crossfade = fade_bell(p);
+
+            // Swap scene at the peak of the fade.
+            if p >= SWAP_POINT && nav.level == NavLevel::Planet {
+                nav.level = NavLevel::Canvas;
+            }
+
+            if p >= 1.0 {
+                target.center = Vec2::ZERO;
+                target.distance = theme::CAMERA_DISTANCE;
+                transition.crossfade = 0.0;
+                transition.phase = TransitionPhase::Idle;
+            } else {
+                transition.phase = TransitionPhase::ZoomingIn {
+                    start_rot,
+                    target_rot,
+                    progress: p,
+                };
+            }
+        }
+
+        TransitionPhase::ZoomingOut { progress } => {
+            let p = (progress + dt / TRANSITION_DURATION).min(1.0);
+            let t = ease_in_out(p);
+
+            // Camera: smooth zoom from canvas distance → planet distance.
+            let dist = theme::CAMERA_DISTANCE
+                + (theme::PLANET_CAMERA_DISTANCE - theme::CAMERA_DISTANCE) * t;
+            if let Ok(mut cam_tf) = camera_q.single_mut() {
+                cam_tf.translation =
+                    Vec3::new(0.0, -dist * tilt.sin(), dist * tilt.cos());
+            }
+
+            // Fade overlay.
+            transition.crossfade = fade_bell(p);
+
+            // Swap scene at the peak of the fade.
+            if p >= SWAP_POINT && nav.level != NavLevel::Planet {
+                nav.level = NavLevel::Planet;
+            }
+
+            if p >= 1.0 {
+                target.center = Vec2::ZERO;
+                target.distance = theme::PLANET_CAMERA_DISTANCE;
+                transition.crossfade = 0.0;
+                transition.phase = TransitionPhase::Idle;
+            } else {
+                transition.phase = TransitionPhase::ZoomingOut { progress: p };
+            }
+        }
+    }
+}
+
+/// Bell-shaped fade: 0 → 1 → 0 centered on `SWAP_POINT`.
+/// Returns the opacity of the fullscreen fade overlay.
+fn fade_bell(p: f32) -> f32 {
+    let d = ((p - SWAP_POINT) / FADE_HALF).abs();
+    (1.0 - d).max(0.0)
+}
+
+/// Smooth ease-in-out curve (cubic).
+fn ease_in_out(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+// ── Level 1: Canvas ─────────────────────────────────────────────────────────
 
 fn handle_canvas_input(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
+    transition: &mut PlanetTransition,
     zones: &Query<(Entity, &ZoneIndex, &Transform), With<Zone>>,
 ) {
+    // Don't accept input during a transition.
+    if transition.phase != TransitionPhase::Idle {
+        return;
+    }
+
+    // ── Escape: begin zoom-out transition to planet view ─────────────────
+    if keyboard.just_pressed(KeyCode::Escape) {
+        transition.phase = TransitionPhase::ZoomingOut { progress: 0.0 };
+        return;
+    }
+
     // ── Directional zone focus ──────────────────────────────────────────
     if let Some(dir) = hex::nav_direction(keyboard, true) {
         let zone_positions: Vec<(Entity, Vec2)> = zones
@@ -458,6 +739,12 @@ fn placement_input(
         let rotation_deg = tilt_options[next_idx % tilt_options.len()];
         let tint_index = next_idx % theme::ZONE_TINTS.len();
 
+        // Generate an H3 cell for the new zone.  Use the placement cursor
+        // cell if available, otherwise pick a random one.
+        let h3_cell = placement.cursor_cell.unwrap_or_else(|| {
+            h3_grid::random_equator_cells(h3_grid::ZONE_RESOLUTION, 1, next_idx as u32 + 1000)[0]
+        });
+
         let zone_entity = zone::spawn_placed_zone(
             &mut commands,
             &mut meshes,
@@ -466,6 +753,7 @@ fn placement_input(
             &placement.name,
             placement.cursor_q,
             placement.cursor_r,
+            h3_cell,
             tint_index,
             rotation_deg,
             next_idx,
@@ -501,6 +789,13 @@ fn update_camera_target(
         return;
     }
 
+    // Planet view: center on origin, zoom way out.
+    if nav.level == NavLevel::Planet {
+        target.center = Vec2::ZERO;
+        target.distance = theme::PLANET_CAMERA_DISTANCE;
+        return;
+    }
+
     if let Some(zone_e) = nav.focused_zone
         && let Ok((tf, zr)) = zones.get(zone_e)
     {
@@ -520,9 +815,15 @@ fn update_camera_target(
 /// Smoothly move the camera toward `CameraTarget`.
 fn animate_camera(
     target: Res<CameraTarget>,
+    transition: Res<PlanetTransition>,
     time: Res<Time>,
     mut camera_q: Query<&mut Transform, With<MainCamera>>,
 ) {
+    // During transitions, planet_transition drives the camera directly.
+    if transition.phase != TransitionPhase::Idle {
+        return;
+    }
+
     let Ok(mut cam_tf) = camera_q.single_mut() else {
         return;
     };
@@ -580,6 +881,9 @@ fn draw_focus_ring(
     let color = theme::with_alpha(theme::FOCUS_RING, pulse);
 
     match nav.level {
+        NavLevel::Planet => {
+            // No focus ring on the planet view.
+        }
         NavLevel::Canvas => {
             if let Some(zone_e) = nav.focused_zone
                 && let Ok((tf, zr, zone)) = zone_q.get(zone_e)
@@ -705,12 +1009,17 @@ fn dim_inactive_zones(
         return;
     }
 
+    let on_planet = nav.level == NavLevel::Planet;
     let inside = matches!(nav.level, NavLevel::Zone | NavLevel::Cell | NavLevel::Panel);
 
     // Helper: set alpha on a material, toggling alpha mode as needed.
     let set_alpha = |mat: &mut StandardMaterial, active: bool| {
         let c = mat.base_color.to_srgba();
-        if inside && !active {
+        if on_planet {
+            // Hide all zone geometry during planet view.
+            mat.base_color = Color::srgba(c.red, c.green, c.blue, 0.0);
+            mat.alpha_mode = AlphaMode::Blend;
+        } else if inside && !active {
             mat.base_color = Color::srgba(c.red, c.green, c.blue, theme::ZONE_DIM_ALPHA);
             mat.alpha_mode = AlphaMode::Blend;
         } else {
@@ -735,12 +1044,16 @@ fn dim_inactive_zones(
 
     // ── Cells of non-focused zones: hide entirely ───────────────────────
     for (_entity, in_zone, mut vis) in cells.iter_mut() {
-        let active = Some(in_zone.0) == nav.focused_zone;
-        *vis = if inside && !active {
-            Visibility::Hidden
+        if on_planet {
+            *vis = Visibility::Hidden;
         } else {
-            Visibility::Inherited
-        };
+            let active = Some(in_zone.0) == nav.focused_zone;
+            *vis = if inside && !active {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+        }
     }
 }
 
