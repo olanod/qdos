@@ -1,11 +1,11 @@
 use bevy::prelude::*;
 
-use crate::command_bar::CommandBarState;
-use crate::focus::{NavLevel, NavState};
-use crate::hex;
-use crate::hex_mesh;
-use crate::theme;
-use crate::zone::{AipeCell, InZone, Zone, ZoneBorder, ZoneShadow};
+use crate::ui::command_bar::CommandBarState;
+use crate::navigation::{NavLevel, NavState};
+use crate::core::hex;
+use crate::rendering::hex_mesh;
+use crate::rendering::theme;
+use crate::world::zone::{AipeCell, InZone, Zone, ZoneBorder, ZoneShadow};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 

@@ -2,10 +2,10 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
-use crate::command_bar::CommandBarState;
-use crate::focus::{NavLevel, NavState};
-use crate::theme;
-use crate::zone::{AipeCell, AipeStatus, InZone, Zone};
+use crate::ui::command_bar::CommandBarState;
+use crate::navigation::{NavLevel, NavState};
+use crate::rendering::theme;
+use crate::world::zone::{AipeCell, AipeStatus, InZone, Zone};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 

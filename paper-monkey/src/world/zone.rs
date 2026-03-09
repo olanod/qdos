@@ -2,11 +2,11 @@ use bevy::prelude::*;
 
 use h3o::CellIndex;
 
-use crate::hex;
-use crate::hex_mesh;
-use crate::h3_grid;
-use crate::textures::PaperTextures;
-use crate::theme;
+use crate::core::hex;
+use crate::core::h3_grid;
+use crate::rendering::hex_mesh;
+use crate::rendering::textures::PaperTextures;
+use crate::rendering::theme;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -16,7 +16,7 @@ impl Plugin for ZonePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ZonePlacement::default())
             .insert_resource(WorldOrigin::default())
-            .add_systems(Startup, spawn_demo_zones.after(crate::canvas::setup_camera))
+            .add_systems(Startup, spawn_demo_zones.after(crate::rendering::canvas::setup_camera))
             .add_systems(Update, (animate_active_cells, animate_pop));
     }
 }

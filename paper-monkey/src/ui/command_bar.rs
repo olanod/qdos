@@ -2,11 +2,11 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 
-use crate::canvas::MainCamera;
-use crate::focus::NavState;
-use crate::theme;
-use crate::wire::{self, WireConnection};
-use crate::zone::{AipeCell, InZone, Zone, ZoneIndex, ZonePlacement};
+use crate::rendering::canvas::MainCamera;
+use crate::navigation::NavState;
+use crate::rendering::theme;
+use crate::world::wire::{self, WireConnection};
+use crate::world::zone::{AipeCell, InZone, Zone, ZoneIndex, ZonePlacement};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -254,7 +254,7 @@ fn spawn_command_bar_ui(mut commands: Commands) {
 fn toggle_command_bar(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<CommandBarState>,
-    wire_mode: Res<crate::wire::WireModeState>,
+    wire_mode: Res<crate::world::wire::WireModeState>,
     placement: Res<ZonePlacement>,
 ) {
     if state.open {
@@ -772,23 +772,23 @@ fn execute_commands(
                     cam_pos
                 };
 
-                let (qf, rf) = crate::hex::pixel_to_axial(board_center, theme::GRID_HEX_RADIUS);
-                let (start_q, start_r) = crate::hex::axial_round(qf, rf);
+                let (qf, rf) = crate::core::hex::pixel_to_axial(board_center, theme::GRID_HEX_RADIUS);
+                let (start_q, start_r) = crate::core::hex::axial_round(qf, rf);
 
                 // Collect occupied cells.
                 let occupied: Vec<(i32, i32)> = zones
                     .iter()
                     .map(|(_, tf)| {
                         let p = tf.translation.truncate();
-                        let (qf2, rf2) = crate::hex::pixel_to_axial(p, theme::GRID_HEX_RADIUS);
-                        crate::hex::axial_round(qf2, rf2)
+                        let (qf2, rf2) = crate::core::hex::pixel_to_axial(p, theme::GRID_HEX_RADIUS);
+                        crate::core::hex::axial_round(qf2, rf2)
                     })
                     .collect();
 
                 // If the starting cell is occupied, spiral outward to find a free one.
                 let (cq, cr) = if occupied.contains(&(start_q, start_r)) {
                     (1..=10)
-                        .flat_map(|ring| crate::hex::hex_ring(start_q, start_r, ring))
+                        .flat_map(|ring| crate::core::hex::hex_ring(start_q, start_r, ring))
                         .find(|cell| !occupied.contains(cell))
                         .unwrap_or((start_q, start_r))
                 } else {
@@ -803,7 +803,7 @@ fn execute_commands(
                 placement.cursor_r = cr;
 
                 // Return to canvas level so the placement cursor is visible.
-                nav.level = crate::focus::NavLevel::Canvas;
+                nav.level = crate::navigation::NavLevel::Canvas;
 
                 info!("Placement mode for zone \"{}\"", name);
             }

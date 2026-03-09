@@ -78,7 +78,7 @@ pub fn random_equator_cells(resolution: Resolution, count: usize, seed: u32) -> 
 /// Samples random positions on known land masses until enough unique cells
 /// are found.  The land mask is the compile-time dataset from Natural Earth.
 pub fn random_land_cells(resolution: Resolution, count: usize, seed: u32) -> Vec<CellIndex> {
-    use crate::land_mask;
+    use crate::core::land_mask;
 
     let mut cells = Vec::with_capacity(count);
     let mut seen = Vec::new();

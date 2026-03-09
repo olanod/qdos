@@ -1,17 +1,10 @@
 use bevy::prelude::*;
 
-mod canvas;
-mod command_bar;
-mod focus;
-mod h3_grid;
-mod hex;
-mod land_mask;
-mod hex_mesh;
-mod panel;
-mod textures;
-mod theme;
-mod wire;
-mod zone;
+mod core;
+mod navigation;
+mod rendering;
+mod ui;
+mod world;
 
 fn main() {
     App::new()
@@ -23,15 +16,16 @@ fn main() {
             }),
             ..default()
         }))
-        .insert_resource(ClearColor(theme::CANVAS_BG))
+        .insert_resource(ClearColor(rendering::theme::CANVAS_BG))
         .add_plugins((
-            canvas::CanvasPlugin,
-            textures::TexturesPlugin,
-            zone::ZonePlugin,
-            focus::FocusPlugin,
-            command_bar::CommandBarPlugin,
-            panel::PanelPlugin,
-            wire::WirePlugin,
+            rendering::canvas::CanvasPlugin,
+            rendering::globe::GlobePlugin,
+            rendering::textures::TexturesPlugin,
+            world::zone::ZonePlugin,
+            navigation::NavigationPlugin,
+            ui::command_bar::CommandBarPlugin,
+            ui::panel::PanelPlugin,
+            world::wire::WirePlugin,
         ))
         .run();
 }
