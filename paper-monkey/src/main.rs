@@ -23,6 +23,7 @@ fn main() {
             rendering::textures::TexturesPlugin,
             world::space::SpacePlugin,
             navigation::NavigationPlugin,
+            ui::blitz_render::BlitzPlugin,
             ui::command_bar::CommandBarPlugin,
             ui::panel::PanelPlugin,
             world::wire::WirePlugin,
