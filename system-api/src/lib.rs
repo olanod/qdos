@@ -10,16 +10,29 @@ pub mod unix;
 #[cfg(feature = "transport-mock")]
 pub mod mock;
 
-pub use msg::{ClientMsg, Envelope, Msg, ServerMsg, device, system};
+pub use msg::{
+    AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, device, machine, region, skill,
+    space, system,
+};
 pub use transport::Transport;
 
-#[cfg(feature = "transport-unix")]
-pub use unix::UnixTransport;
 #[cfg(feature = "transport-mock")]
 pub use mock::MockTransport;
+#[cfg(feature = "transport-unix")]
+pub use unix::UnixTransport;
 
+#[cfg(feature = "aipe")]
+pub use api::AipeApi;
 #[cfg(feature = "device")]
 pub use api::DeviceApi;
+#[cfg(feature = "machine")]
+pub use api::MachineApi;
+#[cfg(feature = "region")]
+pub use api::RegionApi;
+#[cfg(feature = "skill")]
+pub use api::SkillRegistry;
+#[cfg(feature = "space")]
+pub use api::SpaceApi;
 #[cfg(feature = "system")]
 pub use api::SystemApi;
 

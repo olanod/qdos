@@ -1,5 +1,34 @@
+pub mod aipe;
+pub mod device;
+pub mod machine;
+pub mod region;
+pub mod skill;
+pub mod space;
+pub mod system;
+
 use derive_more::From;
 use rkyv::{Archive, Deserialize, Serialize};
+
+/// H3 cell index stored as a raw u64 for wire compatibility.
+/// Consumers convert to/from `h3o::CellIndex` as needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Archive, Serialize, Deserialize)]
+pub struct H3Cell(pub u64);
+
+impl From<u64> for H3Cell {
+    fn from(v: u64) -> Self {
+        Self(v)
+    }
+}
+
+/// Lightweight aipe identifier assigned by the system on creation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Archive, Serialize, Deserialize)]
+pub struct AipeId(pub u32);
+
+impl From<u32> for AipeId {
+    fn from(v: u32) -> Self {
+        Self(v)
+    }
+}
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum ClientMsg {
@@ -34,39 +63,9 @@ impl Envelope {
 pub enum Msg {
     Device(device::Event),
     System(system::Event),
-}
-
-pub mod device {
-    use rkyv::{Archive, Deserialize, Serialize};
-
-    #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-    pub enum Event {
-        Added(Info),
-        Removed(Info),
-        Changed(Info),
-    }
-
-    #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-    pub struct Info {
-        pub path: String,
-        pub modalias: Option<String>,
-    }
-}
-
-pub mod system {
-    use rkyv::{Archive, Deserialize, Serialize};
-
-    #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-    pub enum Event {
-        Ready,
-        Stopping,
-        Status(Status),
-    }
-
-    #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-    pub struct Status {
-        pub device_count: u64,
-        pub module_count: u64,
-        pub uptime_secs: u64,
-    }
+    Region(region::Msg),
+    Space(space::Msg),
+    Aipe(aipe::Msg),
+    Machine(machine::Msg),
+    Skill(skill::Msg),
 }

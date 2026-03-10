@@ -1,0 +1,80 @@
+use std::collections::BTreeMap;
+
+use rkyv::{Archive, Deserialize, Serialize};
+
+use super::H3Cell;
+
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub enum Msg {
+    Request(Request),
+    Response(Response),
+    Event(Event),
+}
+
+// -- Requests (client → system) --
+
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub enum Request {
+    Create(CreateSpace),
+    Get(H3Cell),
+    /// List spaces in a region. None = list all.
+    List(Option<H3Cell>),
+    Delete(H3Cell),
+}
+
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub struct CreateSpace {
+    /// H3 res12 cell for this space.
+    pub cell: H3Cell,
+    /// Parent region (res7).
+    pub region: H3Cell,
+    /// Adjacent parent space within the region (None = direct root of region).
+    pub parent: Option<H3Cell>,
+    pub kind: SpaceKind,
+}
+
+// -- Responses (system → client) --
+
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub enum Response {
+    Info(SpaceInfo),
+    Listed(Vec<SpaceInfo>),
+    Deleted,
+}
+
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub struct SpaceInfo {
+    /// H3 res12 cell.
+    pub cell: H3Cell,
+    /// Parent region (res7).
+    pub region: H3Cell,
+    /// Adjacent parent space (None = root of region).
+    pub parent: Option<H3Cell>,
+    pub kind: SpaceKind,
+    /// Named groups of res14 cells within this space.
+    /// Each `u8` encodes a local res14 child index:
+    /// bits `[5:3]` = res13 offset (0–6), bits `[2:0]` = res14 offset (0–6).
+    pub layers: BTreeMap<String, Vec<u8>>,
+}
+
+/// What a space specializes in.
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub enum SpaceKind {
+    Home,
+    Library,
+    ArtGallery,
+    Store,
+    Workshop,
+    Garden,
+    /// Catch-all for unlisted kinds.
+    Other(String),
+}
+
+// -- Events (broadcast) --
+
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub enum Event {
+    Created(SpaceInfo),
+    Removed(H3Cell),
+    Resized(SpaceInfo),
+}

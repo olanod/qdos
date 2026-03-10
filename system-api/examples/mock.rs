@@ -1,11 +1,25 @@
+use std::collections::BTreeMap;
+
+use tokio_stream::StreamExt;
+
 use qdos_system_api::mock::MockTransport;
+use qdos_system_api::msg::aipe::{self, AipeInfo, AipeStatus};
+use qdos_system_api::msg::machine::{self, MachineInfo, MachineStatus};
+use qdos_system_api::msg::region::{self, RegionInfo};
+use qdos_system_api::msg::space::{self, SpaceInfo, SpaceKind};
 use qdos_system_api::msg::{Envelope, Msg, ServerMsg};
-use qdos_system_api::{DeviceApi, SystemApi, Transport, device, system};
+use qdos_system_api::{
+    AipeApi, AipeId, DeviceApi, H3Cell, MachineApi, RegionApi, SpaceApi, device,
+};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    // Build once — auto-acks subscribes, events are reusable.
+    let region_cell = H3Cell(0x872830828ffffff);
+    let space_cell = H3Cell(0x8c2830828d4d3ff);
+    let archie_id = AipeId(1);
+
     let mut client = MockTransport::builder()
+        // Device events in the reusable sequence.
         .event(
             "device.added",
             device::Event::Added(device::Info {
@@ -14,92 +28,131 @@ async fn main() -> std::io::Result<()> {
             }),
         )
         .event(
-            "device.removed",
-            device::Event::Removed(device::Info {
-                path: "/dev/sdb".into(),
+            "device.changed",
+            device::Event::Changed(device::Info {
+                path: "/dev/sensor0".into(),
                 modalias: None,
             }),
         )
-        .on_publish(|envelope| {
-            Some(ServerMsg::Delivery(Envelope::new(
-                format!("echo.{}", envelope.topic),
-                envelope.msg.clone(),
-            )))
-        })
-        // Emit a sensor reading every 2 recv calls.
-        .on_interval(2, |ctx| {
-            // Only emit if the client subscribed to device events.
-            if !ctx.subscriptions.iter().any(|s| s.starts_with("device")) {
-                return None;
+        // CRUD responder.
+        .on_publish(move |envelope| match &envelope.msg {
+            Msg::Region(region::Msg::Request(region::Request::Create(req))) => {
+                Some(ServerMsg::Delivery(Envelope::new(
+                    "region.create",
+                    Msg::Region(region::Msg::Response(region::Response::Info(RegionInfo {
+                        cell: req.cell,
+                        parent: req.parent,
+                        public_spaces: vec![space_cell],
+                    }))),
+                )))
             }
-            Some(Envelope::new(
-                "device.changed",
-                device::Event::Changed(device::Info {
-                    path: format!("/dev/sensor{}", ctx.tick),
-                    modalias: None,
-                }),
-            ))
+            Msg::Space(space::Msg::Request(space::Request::Create(req))) => {
+                Some(ServerMsg::Delivery(Envelope::new(
+                    "space.create",
+                    Msg::Space(space::Msg::Response(space::Response::Info(SpaceInfo {
+                        cell: req.cell,
+                        region: req.region,
+                        parent: req.parent,
+                        kind: req.kind.clone(),
+                        layers: BTreeMap::new(),
+                    }))),
+                )))
+            }
+            Msg::Aipe(aipe::Msg::Request(aipe::Request::Create(req))) => {
+                Some(ServerMsg::Delivery(Envelope::new(
+                    "aipe.create",
+                    Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(AipeInfo {
+                        id: archie_id,
+                        username: req.username.clone(),
+                        bio: req.bio.clone(),
+                        space: req.space,
+                        status: AipeStatus::Idle,
+                        skills: req.skills.clone(),
+                        spawned_by: req.spawned_by,
+                        spawned: vec![],
+                    }))),
+                )))
+            }
+            Msg::Machine(machine::Msg::Request(machine::Request::Allocate { aipe })) => {
+                Some(ServerMsg::Delivery(Envelope::new(
+                    "machine.allocate",
+                    Msg::Machine(machine::Msg::Response(machine::Response::Info(
+                        MachineInfo {
+                            aipe: *aipe,
+                            status: MachineStatus::Running,
+                            terminal: false,
+                        },
+                    ))),
+                )))
+            }
+            _ => None,
         })
         .build();
 
-    // --- Test 1: subscribe + drain device events ---
-    println!("=== Test 1: Device events ===");
-    client.subscribe_devices().await?;
-    while let Some((topic, event)) = client.recv_device_event().await? {
-        println!("  [{topic}] {event:?}");
-    }
-
-    // --- Test 2: reset + replay the same events ---
-    println!("\n=== Test 2: Replay after reset ===");
-    client.reset();
-    while let Some((topic, event)) = client.recv_device_event().await? {
-        println!("  [{topic}] {event:?}");
-    }
-
-    // --- Test 3: push a runtime event ---
-    println!("\n=== Test 3: Runtime push ===");
-    client.subscribe_system().await?;
-    client.push("system.ready", system::Event::Ready);
-    if let Some((topic, event)) = client.recv_system_event().await? {
-        println!("  [{topic}] {event:?}");
-    }
-
-    // --- Test 4: publish handler fires on every publish ---
-    println!("\n=== Test 4: Publish echo handler ===");
-    client
-        .publish("system.status", Msg::System(system::Event::Ready))
+    // --- Region CRUD ---
+    println!("=== Create region ===");
+    let info = client
+        .create_region(region::CreateRegion {
+            cell: region_cell,
+            parent: None,
+        })
         .await?;
-    if let Some(envelope) = client.recv().await? {
-        println!("  [{topic}] {msg:?}", topic = envelope.topic, msg = envelope.msg);
-    }
+    println!(
+        "  created: cell={:x}, public_spaces={}",
+        info.cell.0,
+        info.public_spaces.len()
+    );
 
-    // Publish again — handler is still alive.
-    client
-        .publish("device.ping", Msg::System(system::Event::Ready))
+    // --- Space CRUD ---
+    println!("\n=== Create space ===");
+    let space = client
+        .create_space(space::CreateSpace {
+            cell: space_cell,
+            region: region_cell,
+            parent: None,
+            kind: SpaceKind::Library,
+        })
         .await?;
-    if let Some(envelope) = client.recv().await? {
-        println!("  [{topic}] {msg:?}", topic = envelope.topic, msg = envelope.msg);
-    }
+    println!("  created: cell={:x}, kind={:?}", space.cell.0, space.kind);
 
-    // --- Test 5: interval events ---
-    println!("\n=== Test 5: Interval sensor readings ===");
-    // The interval fires every 2 recv calls.
-    // recv calls so far: several from above. Let's do a fresh batch.
-    for _ in 0..6 {
-        if let Some(envelope) = client.recv().await? {
-            println!("  [{topic}] {msg:?}", topic = envelope.topic, msg = envelope.msg);
-        } else {
-            println!("  (none)");
+    // --- Aipe CRUD ---
+    println!("\n=== Create aipe ===");
+    let aipe = client
+        .create_aipe(aipe::CreateAipe {
+            username: "archie".into(),
+            bio: "research assistant".into(),
+            space: space_cell,
+            skills: vec!["chat".into(), "web-search".into()],
+            spawned_by: None,
+        })
+        .await?;
+    println!("  created: @{} (id={}), status={:?}", aipe.username, aipe.id.0, aipe.status);
+
+    // --- Machine API ---
+    println!("\n=== Allocate machine ===");
+    let machine = client.allocate_machine(aipe.id).await?;
+    println!(
+        "  allocated: aipe={}, status={:?}, terminal={}",
+        machine.aipe.0, machine.status, machine.terminal
+    );
+
+    // --- Device event stream ---
+    println!("\n=== Device event stream ===");
+    {
+        let stream = client.device_events();
+        tokio::pin!(stream);
+        let mut count = 0;
+        while let Some(result) = stream.next().await {
+            let (topic, event) = result?;
+            println!("  [{topic}] {event:?}");
+            count += 1;
+            if count >= 2 {
+                break;
+            }
         }
     }
 
-    // --- Test 6: subscriptions tracked ---
-    println!("\n=== Subscriptions ===");
-    for pattern in &client.subscriptions {
-        println!("  {pattern}");
-    }
-
-    // --- Test 7: sent log ---
+    // --- Sent log ---
     println!("\n=== Sent log ({} messages) ===", client.sent.len());
     for msg in &client.sent {
         println!("  -> {msg:?}");

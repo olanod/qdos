@@ -34,7 +34,7 @@ pub trait Transport {
     async fn recv(&mut self) -> io::Result<Option<Envelope>> {
         match self.recv_raw().await? {
             Some(ServerMsg::Delivery(envelope)) => Ok(Some(envelope)),
-            Some(ServerMsg::Error(e)) => Err(io::Error::new(io::ErrorKind::Other, e)),
+            Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
             Some(ServerMsg::Ack) | None => Ok(None),
         }
     }
@@ -42,7 +42,7 @@ pub trait Transport {
     async fn expect_ack(&mut self) -> io::Result<()> {
         match self.recv_raw().await? {
             Some(ServerMsg::Ack) => Ok(()),
-            Some(ServerMsg::Error(e)) => Err(io::Error::new(io::ErrorKind::Other, e)),
+            Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
             Some(other) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("expected Ack, got {other:?}"),
