@@ -23,6 +23,7 @@ fn main() {
             rendering::textures::TexturesPlugin,
             world::space::SpacePlugin,
             navigation::NavigationPlugin,
+            ui::input_focus::InputFocusPlugin,
             ui::blitz_render::BlitzPlugin,
             ui::command_bar::CommandBarPlugin,
             ui::panel::PanelPlugin,

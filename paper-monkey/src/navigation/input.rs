@@ -5,8 +5,7 @@ use crate::core::h3_grid;
 use crate::rendering::globe::PlanetGlobe;
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
-use crate::ui::command_bar::CommandBarState;
-use crate::world::wire::WireModeState;
+use crate::ui::input_focus::{InputFocus, InputLayer};
 use crate::world::space::{
     self, AipeCell, InSpace, Space, SpaceIndex, SpacePlacement,
 };
@@ -63,16 +62,14 @@ pub(crate) fn nav_input(
     mut nav: ResMut<NavState>,
     mut target: ResMut<CameraTarget>,
     mut transition: ResMut<PlanetTransition>,
-    command_bar: Res<CommandBarState>,
-    wire_mode: Res<WireModeState>,
-    placement: Res<SpacePlacement>,
+    focus: Res<InputFocus>,
     spaces: Query<(Entity, &SpaceIndex, &Transform), With<Space>>,
     space_data: Query<&Space>,
     cells: Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
     globe_q: Query<&Transform, With<PlanetGlobe>>,
     time: Res<Time>,
 ) {
-    if command_bar.open || wire_mode.active || placement.active {
+    if focus.layer != InputLayer::Navigation {
         return;
     }
 
@@ -97,7 +94,7 @@ pub(crate) fn nav_input(
         }
         NavLevel::Space => handle_space_input(&keyboard, &mut nav, &cells),
         NavLevel::Cell => handle_cell_input(&keyboard, &mut nav, &cells),
-        NavLevel::Panel => handle_panel_input(&keyboard, &mut nav),
+        NavLevel::Panel => {} // Handled by panel_nav_input / panel_text_input
     }
 }
 
@@ -328,19 +325,12 @@ fn navigate_among_cells(
     }
 }
 
-// ── Level 4: Panel ──────────────────────────────────────────────────────────
-
-fn handle_panel_input(keyboard: &ButtonInput<KeyCode>, nav: &mut NavState) {
-    if keyboard.just_pressed(KeyCode::Escape) {
-        nav.level = NavLevel::Cell;
-    }
-}
-
 // ── Placement input ─────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn placement_input(
     keyboard: Res<ButtonInput<KeyCode>>,
+    focus: Res<InputFocus>,
     mut placement: ResMut<SpacePlacement>,
     mut nav: ResMut<NavState>,
     mut commands: Commands,
@@ -350,7 +340,7 @@ pub(crate) fn placement_input(
     space_transforms: Query<&Transform, With<Space>>,
     space_indices: Query<&SpaceIndex, With<Space>>,
 ) {
-    if !placement.active {
+    if focus.layer != InputLayer::Placement {
         return;
     }
 

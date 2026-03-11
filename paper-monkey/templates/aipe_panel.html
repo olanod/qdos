@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: "Berkeley Mono", "SF Mono", "Fira Code", monospace;
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+}
+.panel {
+    width: {{ width }}px;
+    height: {{ height }}px;
+    background: #FAF8F3;
+    border-left: 1.5px solid #D6D0C8;
+}
+.header {
+    display: flex;
+    align-items: center;
+    padding: 12px 14px;
+    gap: 8px;
+}
+.header-glyph {
+    font-size: 14px;
+    color: #6B6560;
+}
+.header-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: #1A1714;
+}
+.header-status {
+    font-size: 11px;
+    padding: 2px 8px;
+    color: {{ status_color }};
+    background: {{ status_bg }};
+}
+.tab-bar {
+    display: flex;
+    padding: 0 10px;
+    gap: 2px;
+}
+.tab {
+    padding: 6px 12px;
+    font-size: 11px;
+    color: #6B6560;
+}
+.tab-active {
+    padding: 6px 12px;
+    font-size: 11px;
+    color: #1A1714;
+    background: rgba(200, 124, 42, 0.12);
+}
+.divider {
+    width: 100%;
+    height: 1px;
+    background: #E5DFD8;
+}
+.spacer {
+    height: {{ spacer_height }}px;
+}
+.log-area {
+    padding: 8px 12px;
+}
+.log-entry {
+    padding: 2px 0;
+    font-size: 11px;
+    display: flex;
+    gap: 6px;
+}
+.log-source {
+    color: #6B6560;
+    white-space: nowrap;
+}
+.log-text {
+    color: #1A1714;
+}
+.log-text-error {
+    color: #C44;
+}
+.log-text-system {
+    color: #6B6560;
+}
+.input-area {
+    padding: 8px 12px 10px;
+    background: #EDE8E0;
+}
+.input-box {
+    padding: 8px 10px;
+    background: #F4F1EC;
+}
+.input-box-focused {
+    padding: 8px 10px;
+    background: #FAF8F3;
+}
+.input-text {
+    color: #1A1714;
+    font-size: 12px;
+    white-space: pre-wrap;
+}
+.input-cursor {
+    color: #C87C2A;
+    font-size: 12px;
+}
+.input-hint {
+    padding: 4px 0 0;
+    font-size: 10px;
+    color: #9A9590;
+}
+.skills-list {
+    padding: 8px 12px;
+}
+.skill-item {
+    display: flex;
+    align-items: center;
+    padding: 6px 8px;
+    gap: 8px;
+}
+.skill-icon {
+    font-size: 12px;
+    color: #6B6560;
+}
+.skill-name {
+    font-size: 12px;
+    color: #1A1714;
+}
+.skill-desc {
+    font-size: 10px;
+    color: #6B6560;
+}
+.skill-status {
+    font-size: 10px;
+    padding: 1px 6px;
+}
+.skill-active { color: #4A8; background: rgba(68, 170, 136, 0.12); }
+.skill-inactive { color: #6B6560; background: rgba(107, 101, 96, 0.08); }
+.tasks-list {
+    padding: 8px 12px;
+}
+.task-item {
+    padding: 6px 8px;
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+}
+.task-priority {
+    font-size: 11px;
+    white-space: nowrap;
+}
+.task-priority-high { color: #C44; }
+.task-priority-normal { color: #C87C2A; }
+.task-priority-low { color: #6B6560; }
+.task-title {
+    font-size: 12px;
+    color: #1A1714;
+}
+.task-meta {
+    font-size: 10px;
+    color: #6B6560;
+}
+.machine-placeholder {
+    padding: 40px 20px;
+    text-align: center;
+}
+.machine-icon {
+    font-size: 24px;
+    color: #D6D0C8;
+    padding: 16px 0;
+}
+.machine-title {
+    font-size: 13px;
+    color: #6B6560;
+    padding: 4px 0;
+}
+.machine-desc {
+    font-size: 11px;
+    color: #9A9590;
+}
+</style>
+</head>
+<body>
+<div class="panel">
+<div class="header"><span class="header-glyph">[{{ glyph }}]</span> <span class="header-name">{{ name }}</span> <span class="header-status">{{ status_label }}</span></div>
+<div class="divider"></div>
+<div class="tab-bar">{% for tab in tabs %}<div class="{% if tab.active %}tab-active{% else %}tab{% endif %}">{{ tab.label }}</div>{% endfor %}</div>
+<div class="divider"></div>
+<div class="spacer"></div>
+{% match active_tab %}{% when ActiveTab::Conversation %}<div class="log-area">{% for entry in log_entries %}<div class="log-entry"><span class="log-source">{{ entry.source }}</span> <span class="{% match entry.kind %}{% when LogKind::Normal %}log-text{% when LogKind::Error %}log-text-error{% when LogKind::System %}log-text-system{% endmatch %}">{{ entry.text }}</span></div>{% endfor %}{% if log_entries.is_empty() %}<div class="log-entry"><span class="log-text-system">no log entries yet</span></div>{% endif %}</div>
+<div class="divider"></div>
+<div class="input-area"><div class="{% if input_focused %}input-box-focused{% else %}input-box{% endif %}"><span class="input-text">{{ input_text }}</span>{% if input_focused %}<span class="input-cursor">|</span>{% endif %}</div><div class="input-hint">{{ input_hint }}</div></div>
+{% when ActiveTab::Skills %}<div class="skills-list">{% for skill in skills %}<div class="skill-item"><span class="skill-icon">{{ skill.icon }}</span><div><div class="skill-name">{{ skill.name }}</div><div class="skill-desc">{{ skill.desc }}</div></div><span class="skill-status {% if skill.active %}skill-active{% else %}skill-inactive{% endif %}">{% if skill.active %}on{% else %}off{% endif %}</span></div>{% endfor %}{% if skills.is_empty() %}<div class="skill-item"><span class="log-text-system">no skills installed</span></div>{% endif %}</div>
+{% when ActiveTab::Tasks %}<div class="tasks-list">{% for task in tasks %}<div class="task-item"><span class="task-priority {% match task.priority %}{% when TaskPriority::High %}task-priority-high{% when TaskPriority::Normal %}task-priority-normal{% when TaskPriority::Low %}task-priority-low{% endmatch %}">{{ task.priority_label }}</span><div><div class="task-title">{{ task.title }}</div><div class="task-meta">{{ task.meta }}</div></div></div>{% endfor %}{% if tasks.is_empty() %}<div class="task-item"><span class="log-text-system">inbox empty</span></div>{% endif %}</div>
+{% when ActiveTab::Machine %}<div class="machine-placeholder"><div class="machine-icon">&gt;_</div><div class="machine-title">Terminal</div><div class="machine-desc">GPU-accelerated terminal (wezterm-style wgpu) will replace this placeholder.</div></div>
+{% endmatch %}</div>
+</body>
+</html>

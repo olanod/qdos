@@ -10,6 +10,7 @@ use crate::navigation::{NavLevel, NavState};
 use crate::rendering::canvas::MainCamera;
 use crate::rendering::theme;
 use crate::ui::blitz_render;
+use crate::ui::input_focus::{InputFocus, InputLayer};
 use crate::world::space::{AipeCell, InSpace, Space, SpaceIndex, SpacePlacement};
 use crate::world::wire::{self, WireConnection};
 
@@ -125,10 +126,12 @@ fn spawn_command_bar_ui(mut commands: Commands) {
 fn toggle_command_bar(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<CommandBarState>,
-    wire_mode: Res<crate::world::wire::WireModeState>,
-    placement: Res<SpacePlacement>,
+    focus: Res<InputFocus>,
 ) {
-    if state.open || wire_mode.active || placement.active {
+    // Open from Navigation or PanelNav (panel open but input not focused).
+    if state.open
+        || (focus.layer != InputLayer::Navigation && focus.layer != InputLayer::PanelNav)
+    {
         return;
     }
 

@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::ui::command_bar::CommandBarState;
+use crate::ui::input_focus::{InputFocus, InputLayer};
 use crate::navigation::{NavLevel, NavState};
 use crate::core::hex;
 use crate::rendering::hex_mesh;
@@ -121,11 +121,12 @@ fn spawn_demo_wires(mut commands: Commands, cells: Query<(Entity, &AipeCell)>) {
 /// `W` key toggles wire-view mode (all wires full opacity, spaces dim).
 fn toggle_wire_view(
     keyboard: Res<ButtonInput<KeyCode>>,
-    command_bar: Res<CommandBarState>,
+    focus: Res<InputFocus>,
     wire_mode: Res<WireModeState>,
     mut wire_view: ResMut<WireViewState>,
 ) {
-    if command_bar.open || wire_mode.active {
+    // Only toggle from Navigation layer, and not during wire mode.
+    if focus.layer != InputLayer::Navigation || wire_mode.active {
         return;
     }
 
@@ -147,11 +148,12 @@ fn wire_mode_input(
     mut commands: Commands,
     mut wire_mode: ResMut<WireModeState>,
     mut nav: ResMut<NavState>,
-    command_bar: Res<CommandBarState>,
+    focus: Res<InputFocus>,
     cells: Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
     existing_wires: Query<(Entity, &WireConnection)>,
 ) {
-    if command_bar.open {
+    // Wire mode activation needs Navigation layer, active wire mode needs WireMode layer.
+    if focus.layer != InputLayer::Navigation && focus.layer != InputLayer::WireMode {
         return;
     }
 
