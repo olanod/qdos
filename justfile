@@ -1,7 +1,7 @@
 set shell := ["nu", "-c"]
 
 alias b := build
-alias i := installer
+alias i := install
 alias r := run_qemu
 alias rc := run_container
 
@@ -10,7 +10,7 @@ build:
         --features distro-linux \
         --release --target aarch64-unknown-linux-gnu
 
-installer target="": build
+install target="": build
     cargo run -p qdboot --release -- {{ if target != "" { "--target " + target } else { "" } }} target/aarch64-unknown-linux-gnu/release/qdos-system
 
 run_qemu:

@@ -9,7 +9,9 @@ fn main() -> Result<()> {
     let mut args = pico_args::Arguments::from_env();
 
     let target: Option<String> = args.opt_value_from_str("--target")?;
-    let init_path: PathBuf = args.free_from_str().expect("Usage: qdboot [--target <Target>] <init-binary>");
+    let init_path: PathBuf = args
+        .free_from_str()
+        .expect("Usage: qdboot [--target <Target>] <init-binary>");
 
     if let Some(target_name) = target {
         run_headless(init_path, &target_name)

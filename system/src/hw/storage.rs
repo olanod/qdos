@@ -200,7 +200,10 @@ async fn do_mount(dev_path: &Path, mount_point: &Path) -> io::Result<()> {
     let dev_path = dev_path.to_owned();
     let mount_point = mount_point.to_owned();
     tokio::task::spawn_blocking(move || {
-        mount(dev_path, mount_point, "btrfs", MountFlags::empty(), c"").map_err(io::Error::from)
+        mount(&dev_path, &mount_point, "btrfs", MountFlags::empty(), c"").map_err(|e| {
+            warn!("mount: {e}");
+            io::Error::from(e)
+        })
     })
     .await
     .map_err(io::Error::other)?

@@ -65,7 +65,7 @@ impl System {
     }
 
     async fn run_ui(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
-        sleep(Duration::from_secs(2)).await;
+        sleep(Duration::from_secs(3)).await;
         let _ = cx.actor_ref().tell(Cmd::Stop).await;
         Ok(())
     }

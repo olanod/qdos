@@ -34,6 +34,9 @@ pub(crate) mod storage;
 
 type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
+/// Modules required by the OS that aren't discoverable via hardware modalias.
+const ESSENTIAL_MODULES: &[&str] = &["crc32c", "btrfs"];
+
 pub async fn device_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<Devices> {
     let kernel_ver = crate::kernel::release().await;
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
@@ -78,6 +81,9 @@ impl Devices {
             let mut set = JoinSet::<io::Result<_>>::new();
             let semaphore = Arc::new(Semaphore::new(1));
             for path in mod_paths {
+                if self.modules.contains(&path) {
+                    continue;
+                }
                 let permit = semaphore.clone().acquire_owned().await.expect("opened");
                 set.spawn_blocking(move || {
                     use std::{fs::File, io::BufReader};
@@ -115,13 +121,15 @@ impl Message<DeviceDetected> for Devices {
         match msg {
             StreamMessage::Started(initial) => {
                 let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
-                let modules = self.mod_db.find_all_modules(modalias_list);
+                let mut modules = self.mod_db.find_all_modules(modalias_list);
+                modules.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
                 ctx.actor_ref()
                     .tell(LoadModules { modules })
                     .await
                     .map_err(io::Error::other)?;
             }
             StreamMessage::Next(event) => {
+                trace!("uevent: {:?}", &event);
                 let (topic, subsystem) = match &event {
                     device::Event::Added(i) => ("device/added", &i.subsystem),
                     device::Event::Removed(i) => ("device/removed", &i.subsystem),
