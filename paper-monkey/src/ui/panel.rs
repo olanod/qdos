@@ -50,7 +50,12 @@ pub struct PanelState {
     pub skills: Vec<SkillInfo>,
     pub tasks: Vec<TaskInfo>,
     dirty: bool,
+    /// Cooldown timer to debounce re-renders during rapid typing.
+    render_cooldown: f32,
 }
+
+/// Minimum seconds between Blitz re-renders (debounce).
+const RENDER_DEBOUNCE_SECS: f32 = 0.05; // 50ms → max 20 renders/sec
 
 impl Default for PanelState {
     fn default() -> Self {
@@ -65,6 +70,7 @@ impl Default for PanelState {
             skills: Vec::new(),
             tasks: Vec::new(),
             dirty: false,
+            render_cooldown: 0.0,
         }
     }
 }
@@ -787,6 +793,7 @@ fn sync_panel_ui(
     cells: Query<(&AipeCell, &InSpace)>,
     _spaces: Query<&Space>,
     mut renderer: PanelRenderer,
+    time: Res<Time>,
 ) {
     let is_showing = panel.showing.is_some() && panel.slide_t > 0.001;
 
@@ -802,10 +809,21 @@ fn sync_panel_ui(
         return;
     };
 
+    // Tick the debounce cooldown.
+    if panel.render_cooldown > 0.0 {
+        panel.render_cooldown -= time.delta_secs();
+    }
+
     if !panel.dirty && !panel.is_changed() {
         return;
     }
+
+    // Debounce: skip this frame if cooldown hasn't elapsed, keep dirty flag.
+    if panel.render_cooldown > 0.0 {
+        return;
+    }
     panel.dirty = false;
+    panel.render_cooldown = RENDER_DEBOUNCE_SECS;
 
     let Ok((cell, _in_space)) = cells.get(cell_entity) else {
         return;
