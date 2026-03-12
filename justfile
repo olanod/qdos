@@ -20,6 +20,7 @@ run_qemu:
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
         -device virtio-gpu-pci \
+        -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -nographic \
         -append "quiet console=ttyAMA0"
 

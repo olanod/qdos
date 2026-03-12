@@ -12,7 +12,7 @@ pub mod mock;
 
 pub use msg::{
     AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, device, machine, region, skill,
-    space, system,
+    space, storage, system,
 };
 pub use transport::Transport;
 
@@ -33,6 +33,8 @@ pub use api::RegionApi;
 pub use api::SkillRegistry;
 #[cfg(feature = "space")]
 pub use api::SpaceApi;
+#[cfg(feature = "storage")]
+pub use api::StorageApi;
 #[cfg(feature = "system")]
 pub use api::SystemApi;
 

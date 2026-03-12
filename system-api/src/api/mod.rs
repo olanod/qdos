@@ -37,6 +37,11 @@ mod skill;
 #[cfg(feature = "skill")]
 pub use skill::SkillRegistry;
 
+#[cfg(feature = "storage")]
+mod storage;
+#[cfg(feature = "storage")]
+pub use storage::StorageApi;
+
 pub(crate) fn unexpected(envelope: &Envelope) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,

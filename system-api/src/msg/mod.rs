@@ -4,6 +4,7 @@ pub mod machine;
 pub mod region;
 pub mod skill;
 pub mod space;
+pub mod storage;
 pub mod system;
 
 use derive_more::From;
@@ -63,6 +64,7 @@ impl Envelope {
 pub enum Msg {
     Device(device::Event),
     System(system::Event),
+    Storage(storage::Msg),
     Region(region::Msg),
     Space(space::Msg),
     Aipe(aipe::Msg),

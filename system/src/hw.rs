@@ -30,6 +30,7 @@ use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, trace, warn};
 
 mod modules_db;
+pub(crate) mod storage;
 
 type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
@@ -42,6 +43,7 @@ pub async fn device_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<Devi
 pub struct Devices {
     broker: ActorRef<Broker<Envelope>>,
     devices: HashMap<String, device::Info>,
+    disks: HashMap<String, ActorRef<storage::Storage>>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
     mon_socket: StdUnixStream,
@@ -58,6 +60,13 @@ impl Devices {
     #[message]
     pub fn list_modules(&self) -> Vec<PathBuf> {
         self.modules.iter().cloned().collect()
+    }
+
+    /// Query mount point for a disk by name (e.g. "vda").
+    #[message]
+    pub async fn disk_mount(&self, name: String) -> Option<PathBuf> {
+        let disk = self.disks.get(&name)?;
+        disk.ask(storage::MountPoint).await.ok().flatten()
     }
 
     #[message]
@@ -113,11 +122,16 @@ impl Message<DeviceDetected> for Devices {
                     .map_err(io::Error::other)?;
             }
             StreamMessage::Next(event) => {
-                let topic = match &event {
-                    device::Event::Added(_) => "device/added",
-                    device::Event::Removed(_) => "device/removed",
-                    device::Event::Changed(_) => "device/changed",
+                let (topic, subsystem) = match &event {
+                    device::Event::Added(i) => ("device/added", &i.subsystem),
+                    device::Event::Removed(i) => ("device/removed", &i.subsystem),
+                    device::Event::Changed(i) => ("device/changed", &i.subsystem),
                 };
+                // React to block device hotplug
+                if subsystem.as_deref() == Some("block") {
+                    self.handle_block_event(&event).await;
+                }
+
                 let _ = self
                     .broker
                     .tell(Publish {
@@ -145,6 +159,7 @@ impl Devices {
         Devices {
             broker,
             devices: HashMap::new(),
+            disks: HashMap::new(),
             mod_db,
             modules: HashSet::new(),
             mon_socket: StdUnixStream::from(socket),
@@ -165,7 +180,12 @@ impl Devices {
                     .await
                     .ok()
                     .map(|s| s.trim().to_string());
-                devices.push(device::Info { path, modalias });
+                devices.push(device::Info {
+                    path,
+                    modalias,
+                    subsystem: None,
+                    devname: None,
+                });
             }
         }
         Ok(devices)
@@ -187,11 +207,11 @@ impl Devices {
                     else {
                         break;
                     };
-                    let Some(event) = parse_uevent(&buf[..n]) else {
+                    let Some(uevent) = parse_uevent(&buf[..n]) else {
                         warn!("failed to parse uevent");
                         continue;
                     };
-                    tx.send(event).await.map_err(io::Error::other)?;
+                    tx.send(uevent).await.map_err(io::Error::other)?;
                 }
                 Ok::<_, io::Error>(())
             }
@@ -217,7 +237,6 @@ impl Actor for Devices {
     type Error = io::Error;
 
     async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        trace!("Starting HwManager");
         Self::mount_essential().await?;
         net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;
         let initial = hw.scan_devices().await?;
@@ -232,11 +251,51 @@ impl Actor for Devices {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
+        for (_, disk) in self.disks.drain() {
+            let _ = disk.stop_gracefully().await;
+        }
         if let Some(task) = self.mon_abort.as_ref() {
             trace!("Stopping monitor stream");
             task.abort()
         };
         Ok(())
+    }
+}
+
+impl Devices {
+    async fn handle_block_event(&mut self, event: &device::Event) {
+        match &event {
+            device::Event::Added(device::Info {
+                devname: Some(devname),
+                ..
+            }) => {
+                if self.disks.contains_key(devname) {
+                    return;
+                }
+                let size_bytes = storage::read_dev_size(devname).await;
+                if size_bytes < 1024 * 1024 {
+                    return;
+                }
+                debug!("Block device added: {devname}");
+                let actor = storage::Storage::spawn(storage::Storage::new(
+                    self.broker.clone(),
+                    devname.to_owned(),
+                    size_bytes,
+                ));
+                actor.wait_for_startup().await;
+                self.disks.insert(devname.to_owned(), actor);
+            }
+            device::Event::Removed(device::Info {
+                devname: Some(devname),
+                ..
+            }) => {
+                if let Some(actor) = self.disks.remove(devname) {
+                    debug!("Block device removed: {devname}");
+                    let _ = actor.stop_gracefully().await;
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -250,11 +309,15 @@ fn parse_uevent(data: &[u8]) -> Option<device::Event> {
     let info = device::Info {
         path: format!("/sys/{}", fields.get("DEVPATH")?.trim_start_matches('/')),
         modalias: fields.get("MODALIAS").map(|s| s.to_string()),
+        subsystem: fields.get("SUBSYSTEM").map(|s| s.to_string()),
+        devname: fields.get("DEVNAME").map(|s| s.to_string()),
     };
 
-    match *fields.get("ACTION")? {
-        "add" => Some(device::Event::Added(info)),
-        "remove" => Some(device::Event::Removed(info)),
-        _ => Some(device::Event::Changed(info)),
-    }
+    let event = match *fields.get("ACTION")? {
+        "add" => device::Event::Added(info),
+        "remove" => device::Event::Removed(info),
+        _ => device::Event::Changed(info),
+    };
+
+    Some(event)
 }

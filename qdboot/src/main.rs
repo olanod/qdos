@@ -137,6 +137,10 @@ pub mod installer {
                 trailer(out)?;
             }
 
+            if matches!(target, Target::Qemu) {
+                Self::create_disk_image(&out_dir, &self.updater)?;
+            }
+
             Ok(())
         }
 
@@ -199,6 +203,47 @@ pub mod installer {
                 *ino += 1;
                 writer.finish()?;
             }
+            Ok(())
+        }
+    }
+
+    impl QDboot {
+        fn create_disk_image(out_dir: &Path, updater: &Sender<Update>) -> Result<()> {
+            use std::process::Command;
+
+            let disk_path = out_dir.join("qdos.qcow2");
+            let raw_path = out_dir.join("qdos.raw");
+
+            let _ = updater.send(Update::File("qdos.qcow2".into()));
+
+            // Create a raw image and format as btrfs with label "qdos"
+            let status = Command::new("truncate")
+                .args(["-s", "512M"])
+                .arg(&raw_path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other("truncate failed").into());
+            }
+
+            let status = Command::new("mkfs.btrfs")
+                .args(["-f", "-L", "qdos"])
+                .arg(&raw_path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other("mkfs.btrfs failed").into());
+            }
+
+            // Convert to qcow2 for efficient storage
+            let status = Command::new("qemu-img")
+                .args(["convert", "-f", "raw", "-O", "qcow2"])
+                .arg(&raw_path)
+                .arg(&disk_path)
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other("qemu-img convert failed").into());
+            }
+
+            fs::remove_file(&raw_path)?;
             Ok(())
         }
     }

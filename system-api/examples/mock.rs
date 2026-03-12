@@ -23,15 +23,19 @@ async fn main() -> std::io::Result<()> {
         .event(
             "device.added",
             device::Event::Added(device::Info {
-                path: "/dev/sda".into(),
+                path: "/sys/devices/pci0000:00/0000:00:1f.2/ata1/host0/target0:0:0/0:0:0:0/block/sda".into(),
                 modalias: Some("scsi:t-0x00".into()),
+                subsystem: Some("block".into()),
+                devname: Some("sda".into()),
             }),
         )
         .event(
             "device.changed",
             device::Event::Changed(device::Info {
-                path: "/dev/sensor0".into(),
+                path: "/sys/devices/platform/sensor0".into(),
                 modalias: None,
+                subsystem: Some("platform".into()),
+                devname: None,
             }),
         )
         // CRUD responder.
@@ -126,7 +130,10 @@ async fn main() -> std::io::Result<()> {
             spawned_by: None,
         })
         .await?;
-    println!("  created: @{} (id={}), status={:?}", aipe.username, aipe.id.0, aipe.status);
+    println!(
+        "  created: @{} (id={}), status={:?}",
+        aipe.username, aipe.id.0, aipe.status
+    );
 
     // --- Machine API ---
     println!("\n=== Allocate machine ===");
