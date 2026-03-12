@@ -1,0 +1,384 @@
+//! Backend abstraction for communicating with the qdos system daemon.
+//!
+//! The app talks to the backend exclusively through a pair of channels
+//! (`Cmd` out, `Evt` in) stored in the [`Backend`] resource.
+//!
+//! [`Backend::spawn`] takes any `T: Transport` and runs it on a dedicated
+//! thread, dispatching [`Cmd`]s through the high-level API traits
+//! (`SpaceApi`, `AipeApi`, etc.) and sending results back as [`Evt`]s.
+
+#[cfg(feature = "mock-backend")]
+pub mod mock;
+
+use std::sync::{Mutex, mpsc};
+
+use bevy::prelude::*;
+
+use qdos_system_api::msg::aipe;
+use qdos_system_api::msg::space;
+use qdos_system_api::transport::Transport;
+use qdos_system_api::msg::aipe::CreateTask;
+use qdos_system_api::{AipeApi, AipeId, H3Cell, SpaceApi};
+
+// ── Commands (app → backend) ────────────────────────────────────────────────
+
+#[derive(Debug)]
+pub enum Cmd {
+    // Space CRUD
+    ListSpaces,
+    CreateSpace(space::CreateSpace),
+
+    DeleteSpace(H3Cell),
+
+    // Aipe CRUD
+    ListAipes { space: H3Cell },
+    GetAipe(AipeId),
+    CreateAipe(aipe::CreateAipe),
+    DeleteAipe(AipeId),
+
+    // Aipe operations
+    Exec { aipe: AipeId, script: String },
+    ReadLog { aipe: AipeId, after: Option<u64> },
+    ListSkills(AipeId),
+    InstallSkill { aipe: AipeId, skill: String },
+    UninstallSkill { aipe: AipeId, skill: String },
+    ListTasks(AipeId),
+    AssignTask { aipe: AipeId, task: CreateTask },
+
+    // Subscriptions
+    Subscribe(String),
+}
+
+// ── Events (backend → app) ──────────────────────────────────────────────────
+
+#[derive(Debug)]
+pub enum Evt {
+    // Responses
+    Spaces(Vec<space::SpaceInfo>),
+    Aipes(Vec<aipe::AipeInfo>),
+    Aipe(aipe::AipeInfo),
+    Log(Vec<aipe::LogEntry>),
+    Queued,
+    Skills(Vec<aipe::InstalledSkill>),
+    Tasks(Vec<aipe::Task>),
+    TaskCreated(aipe::Task),
+    SpaceCreated(space::SpaceInfo),
+    SpaceDeleted(H3Cell),
+    AipeCreated(aipe::AipeInfo),
+    AipeDeleted(AipeId),
+    AipeUpdated(aipe::AipeInfo),
+
+    // Broadcast events (from subscriptions)
+    AipeStatusChanged { aipe: AipeId, status: aipe::AipeStatus },
+    LogAppended { aipe: AipeId, entry: aipe::LogEntry },
+    TaskAssigned { aipe: AipeId, task: aipe::Task },
+    TaskUpdated { aipe: AipeId, task: aipe::Task },
+    SpaceEvent(space::Event),
+
+    // Errors
+    Error(String),
+}
+
+// ── Backend resource ────────────────────────────────────────────────────────
+
+/// Channel pair for communicating with the system backend.
+///
+/// The receiver is wrapped in a `Mutex` so the resource is `Sync`
+/// (required by Bevy).  Only one system ever reads it (`process_backend_events`
+/// in `First`), so the lock is uncontended.
+#[derive(Resource)]
+pub struct Backend {
+    tx: mpsc::Sender<Cmd>,
+    rx: Mutex<mpsc::Receiver<Evt>>,
+}
+
+impl Backend {
+    /// Create a Backend from pre-built channel endpoints.
+    pub fn new(tx: mpsc::Sender<Cmd>, rx: mpsc::Receiver<Evt>) -> Self {
+        Self {
+            tx,
+            rx: Mutex::new(rx),
+        }
+    }
+
+    /// Spawn a backend thread that owns `transport` and dispatches commands
+    /// through the high-level API traits.
+    ///
+    /// Works with any `Transport` implementation — `MockTransport` for tests,
+    /// `UnixTransport` for production.
+    pub fn spawn<T>(transport: T) -> Self
+    where
+        T: Transport + Send + 'static,
+    {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+
+        std::thread::Builder::new()
+            .name("backend".into())
+            .spawn(move || {
+                pollster::block_on(run_transport(transport, cmd_rx, evt_tx));
+            })
+            .expect("spawn backend thread");
+
+        Self::new(cmd_tx, evt_rx)
+    }
+
+    /// Send a command to the backend.  Non-blocking, fire-and-forget.
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+
+    /// Drain all pending events from the backend.
+    pub fn poll(&self) -> Vec<Evt> {
+        let rx = self.rx.lock().unwrap();
+        rx.try_iter().collect()
+    }
+
+    /// A backend with no daemon connected.  Commands are silently dropped,
+    /// no events arrive.  The app runs with demo data until a real backend
+    /// is wired in.
+    pub fn disconnected() -> Self {
+        let (tx, _dropped_rx) = mpsc::channel();
+        let (_dropped_tx, rx) = mpsc::channel();
+        Self {
+            tx,
+            rx: Mutex::new(rx),
+        }
+    }
+}
+
+// ── Transport dispatch loop ─────────────────────────────────────────────────
+
+/// Process commands by calling the appropriate API trait methods on the
+/// transport.  Each command maps directly to one high-level API call.
+async fn run_transport<T: Transport>(
+    mut transport: T,
+    cmd_rx: mpsc::Receiver<Cmd>,
+    evt_tx: mpsc::Sender<Evt>,
+) {
+    for cmd in cmd_rx {
+        let evt = dispatch(&mut transport, cmd).await;
+        if evt_tx.send(evt).is_err() {
+            break; // App dropped its end.
+        }
+    }
+}
+
+async fn dispatch<T: Transport>(transport: &mut T, cmd: Cmd) -> Evt {
+    match cmd {
+        // ── Space ───────────────────────────────────────────────────────
+        Cmd::ListSpaces => transport
+            .list_spaces(None)
+            .await
+            .map(Evt::Spaces)
+            .unwrap_or_else(err),
+
+        Cmd::CreateSpace(req) => transport
+            .create_space(req)
+            .await
+            .map(Evt::SpaceCreated)
+            .unwrap_or_else(err),
+
+        Cmd::DeleteSpace(cell) => transport
+            .delete_space(cell)
+            .await
+            .map(|()| Evt::SpaceDeleted(cell))
+            .unwrap_or_else(err),
+
+        // ── Aipe CRUD ──────────────────────────────────────────────────
+        Cmd::ListAipes { space } => transport
+            .list_aipes(Some(space))
+            .await
+            .map(Evt::Aipes)
+            .unwrap_or_else(err),
+
+        Cmd::GetAipe(id) => transport
+            .get_aipe(id)
+            .await
+            .map(Evt::Aipe)
+            .unwrap_or_else(err),
+
+        Cmd::CreateAipe(req) => transport
+            .create_aipe(req)
+            .await
+            .map(Evt::AipeCreated)
+            .unwrap_or_else(err),
+
+        Cmd::DeleteAipe(id) => transport
+            .delete_aipe(id)
+            .await
+            .map(|()| Evt::AipeDeleted(id))
+            .unwrap_or_else(err),
+
+        // ── Aipe operations ────────────────────────────────────────────
+        Cmd::InstallSkill { aipe, skill } => transport
+            .install_skill(aipe, &skill)
+            .await
+            .map(Evt::AipeUpdated)
+            .unwrap_or_else(err),
+
+        Cmd::UninstallSkill { aipe, skill } => transport
+            .uninstall_skill(aipe, &skill)
+            .await
+            .map(Evt::AipeUpdated)
+            .unwrap_or_else(err),
+
+        Cmd::AssignTask { aipe, task } => transport
+            .assign_task(aipe, task)
+            .await
+            .map(Evt::TaskCreated)
+            .unwrap_or_else(err),
+
+        Cmd::Exec { aipe, script } => transport
+            .exec(aipe, &script)
+            .await
+            .map(|()| Evt::Queued)
+            .unwrap_or_else(err),
+
+        Cmd::ReadLog { aipe, after } => transport
+            .read_log(aipe, after)
+            .await
+            .map(Evt::Log)
+            .unwrap_or_else(err),
+
+        Cmd::ListSkills(aipe) => transport
+            .list_skills(aipe)
+            .await
+            .map(Evt::Skills)
+            .unwrap_or_else(err),
+
+        Cmd::ListTasks(aipe) => transport
+            .list_tasks(aipe)
+            .await
+            .map(Evt::Tasks)
+            .unwrap_or_else(err),
+
+        Cmd::Subscribe(pattern) => transport
+            .subscribe(&pattern)
+            .await
+            .map(|()| Evt::Spaces(vec![])) // Ack — no payload.
+            .unwrap_or_else(err),
+    }
+}
+
+fn err(e: std::io::Error) -> Evt {
+    Evt::Error(e.to_string())
+}
+
+// ── Plugin ──────────────────────────────────────────────────────────────────
+
+/// Plugin that processes backend events each frame.
+///
+/// Requires a [`Backend`] resource to already be inserted before the app
+/// starts (typically in `main()` or test setup).
+pub struct BackendPlugin;
+
+impl Plugin for BackendPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<SpaceDataReady>()
+            .add_message::<AipeDataReady>()
+            .add_message::<AipeLogReady>()
+            .add_message::<AipeSkillsReady>()
+            .add_message::<AipeTasksReady>()
+            .add_message::<ExecQueued>()
+            .add_message::<SpaceDeletedEvt>()
+            .add_message::<AipeDeletedEvt>()
+            .add_message::<BackendError>()
+            .add_systems(First, process_backend_events);
+    }
+}
+
+/// Drain backend events and apply them to ECS state.
+fn process_backend_events(
+    backend: Option<Res<Backend>>,
+    mut space_events: MessageWriter<SpaceDataReady>,
+    mut aipe_events: MessageWriter<AipeDataReady>,
+    mut log_events: MessageWriter<AipeLogReady>,
+    mut skill_events: MessageWriter<AipeSkillsReady>,
+    mut task_events: MessageWriter<AipeTasksReady>,
+    mut exec_events: MessageWriter<ExecQueued>,
+    mut space_deleted: MessageWriter<SpaceDeletedEvt>,
+    mut aipe_deleted: MessageWriter<AipeDeletedEvt>,
+    mut errors: MessageWriter<BackendError>,
+) {
+    let Some(backend) = backend else { return };
+
+    for evt in backend.poll() {
+        match evt {
+            Evt::Spaces(spaces) => {
+                space_events.write(SpaceDataReady(spaces));
+            }
+            Evt::Aipes(aipes) => {
+                aipe_events.write(AipeDataReady(aipes));
+            }
+            Evt::Aipe(info) => {
+                aipe_events.write(AipeDataReady(vec![info]));
+            }
+            Evt::Log(entries) => {
+                log_events.write(AipeLogReady(entries));
+            }
+            Evt::Skills(skills) => {
+                skill_events.write(AipeSkillsReady(skills));
+            }
+            Evt::Tasks(tasks) => {
+                task_events.write(AipeTasksReady(tasks));
+            }
+            Evt::Queued => {
+                exec_events.write(ExecQueued);
+            }
+            Evt::SpaceCreated(info) => {
+                space_events.write(SpaceDataReady(vec![info]));
+            }
+            Evt::AipeCreated(info) => {
+                aipe_events.write(AipeDataReady(vec![info]));
+            }
+            Evt::AipeUpdated(info) => {
+                aipe_events.write(AipeDataReady(vec![info]));
+            }
+            Evt::AipeDeleted(id) => {
+                aipe_deleted.write(AipeDeletedEvt(id));
+            }
+            Evt::SpaceDeleted(cell) => {
+                space_deleted.write(SpaceDeletedEvt(cell));
+            }
+            Evt::TaskCreated(_task) => {
+                info!("task assigned");
+            }
+            Evt::Error(msg) => {
+                warn!("backend error: {msg}");
+                errors.write(BackendError(msg));
+            }
+            // Broadcast events — will be handled as we wire up subscriptions.
+            _ => {}
+        }
+    }
+}
+
+// ── Bevy messages (backend → ECS bridge) ────────────────────────────────────
+
+#[derive(Message, Debug)]
+pub struct SpaceDataReady(pub Vec<space::SpaceInfo>);
+
+#[derive(Message, Debug)]
+pub struct AipeDataReady(pub Vec<aipe::AipeInfo>);
+
+#[derive(Message, Debug)]
+pub struct AipeLogReady(pub Vec<aipe::LogEntry>);
+
+#[derive(Message, Debug)]
+pub struct AipeSkillsReady(pub Vec<aipe::InstalledSkill>);
+
+#[derive(Message, Debug)]
+pub struct AipeTasksReady(pub Vec<aipe::Task>);
+
+#[derive(Message, Debug)]
+pub struct ExecQueued;
+
+#[derive(Message, Debug)]
+pub struct SpaceDeletedEvt(pub H3Cell);
+
+#[derive(Message, Debug)]
+pub struct AipeDeletedEvt(pub AipeId);
+
+#[derive(Message, Debug)]
+pub struct BackendError(pub String);

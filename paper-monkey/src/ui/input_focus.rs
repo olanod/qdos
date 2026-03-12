@@ -54,22 +54,26 @@ pub enum InputLayer {
 
 // ── Compute system ──────────────────────────────────────────────────────────
 
-fn compute_input_focus(
+pub fn compute_input_focus(
     nav: Res<NavState>,
-    command_bar: Res<CommandBarState>,
-    wire_mode: Res<WireModeState>,
-    placement: Res<SpacePlacement>,
-    panel: Res<PanelState>,
+    command_bar: Option<Res<CommandBarState>>,
+    wire_mode: Option<Res<WireModeState>>,
+    placement: Option<Res<SpacePlacement>>,
+    panel: Option<Res<PanelState>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    focus.layer = if command_bar.open {
+    let cb_open = command_bar.is_some_and(|cb| cb.open);
+    let placement_active = placement.is_some_and(|p| p.active);
+    let wire_active = wire_mode.is_some_and(|w| w.active);
+
+    focus.layer = if cb_open {
         InputLayer::CommandBar
-    } else if placement.active {
+    } else if placement_active {
         InputLayer::Placement
-    } else if wire_mode.active {
+    } else if wire_active {
         InputLayer::WireMode
     } else if nav.level == NavLevel::Panel {
-        if panel.input_focused {
+        if panel.is_some_and(|p| p.input_focused) {
             InputLayer::PanelInput
         } else {
             InputLayer::PanelNav

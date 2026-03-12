@@ -4,10 +4,11 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
+use crate::backend::{Backend, Cmd};
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::blitz_render;
 use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::world::space::{AipeCell, AipeStatus, InSpace, Space};
+use crate::world::space::{AipeCell, AipeStatus, ApiAipeId, InSpace, Space};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -49,7 +50,9 @@ pub struct PanelState {
     pub slide_target: f32,
     pub skills: Vec<SkillInfo>,
     pub tasks: Vec<TaskInfo>,
-    dirty: bool,
+    pub dirty: bool,
+    /// Set to true to re-fetch log/skills/tasks from the backend.
+    pub refresh_backend: bool,
     /// Cooldown timer to debounce re-renders during rapid typing.
     render_cooldown: f32,
 }
@@ -70,6 +73,7 @@ impl Default for PanelState {
             skills: Vec::new(),
             tasks: Vec::new(),
             dirty: false,
+            refresh_backend: false,
             render_cooldown: 0.0,
         }
     }
@@ -237,7 +241,7 @@ fn spawn_panel_ui(mut commands: Commands) {
 
 // ── Lifecycle: open/close panel based on nav level ──────────────────────────
 
-fn panel_lifecycle(nav: Res<NavState>, mut panel: ResMut<PanelState>, cells: Query<&AipeCell>) {
+pub fn panel_lifecycle(nav: Res<NavState>, mut panel: ResMut<PanelState>) {
     match nav.level {
         NavLevel::Panel => {
             let cell_entity = nav.focused_cell;
@@ -252,13 +256,7 @@ fn panel_lifecycle(nav: Res<NavState>, mut panel: ResMut<PanelState>, cells: Que
                 panel.log_entries.clear();
                 panel.skills.clear();
                 panel.tasks.clear();
-
-                if let Some(entity) = cell_entity
-                    && let Ok(cell) = cells.get(entity)
-                {
-                    populate_mock_data(&mut panel);
-                    populate_mock_log(&mut panel.log_entries, cell);
-                }
+                // Data populated by sync systems (handle_log_data, etc.)
             }
         }
         _ => {
@@ -273,88 +271,9 @@ fn panel_lifecycle(nav: Res<NavState>, mut panel: ResMut<PanelState>, cells: Que
     }
 }
 
-fn populate_mock_log(entries: &mut Vec<LogEntry>, cell: &AipeCell) {
-    let push = |entries: &mut Vec<LogEntry>, source: &str, text: &str, kind: LogKind| {
-        entries.push(LogEntry {
-            source: source.to_string(),
-            text: text.to_string(),
-            kind,
-        });
-    };
-
-    push(entries, "sys", "aipe started", LogKind::System);
-
-    match cell.status {
-        AipeStatus::Active => {
-            push(entries, "usr", "start working on current task", LogKind::Normal);
-            push(entries, "core", "processing...", LogKind::Normal);
-            push(entries, "search", "found 14 results, filtering", LogKind::Normal);
-            push(entries, "core", "top 3 candidates selected", LogKind::Normal);
-        }
-        AipeStatus::Error => {
-            push(entries, "net", "connection timed out after 30s", LogKind::Error);
-            push(entries, "net", "retried 3x, giving up", LogKind::Error);
-            push(entries, "sys", "needs attention", LogKind::System);
-        }
-        AipeStatus::Waiting => {
-            push(entries, "sys", "waiting for upstream input", LogKind::System);
-        }
-        AipeStatus::Idle => {
-            push(entries, "sys", "ready, no tasks in queue", LogKind::System);
-        }
-    }
-}
-
-fn populate_mock_data(panel: &mut PanelState) {
-    panel.skills = vec![
-        SkillInfo {
-            icon: "*".into(),
-            name: "web-search".into(),
-            desc: "search and scrape web pages".into(),
-            active: true,
-        },
-        SkillInfo {
-            icon: "*".into(),
-            name: "code-exec".into(),
-            desc: "run sandboxed code snippets".into(),
-            active: true,
-        },
-        SkillInfo {
-            icon: "*".into(),
-            name: "file-io".into(),
-            desc: "read/write local filesystem".into(),
-            active: false,
-        },
-        SkillInfo {
-            icon: "*".into(),
-            name: "calendar".into(),
-            desc: "schedule and manage events".into(),
-            active: false,
-        },
-    ];
-
-    panel.tasks = vec![
-        TaskInfo {
-            title: "Summarize weekly report".into(),
-            meta: "from: scheduler / 2m ago".into(),
-            priority: TaskPriority::High,
-        },
-        TaskInfo {
-            title: "Index new documents".into(),
-            meta: "from: file-watcher / 15m ago".into(),
-            priority: TaskPriority::Normal,
-        },
-        TaskInfo {
-            title: "Clean up temp files".into(),
-            meta: "from: cron / 1h ago".into(),
-            priority: TaskPriority::Low,
-        },
-    ];
-}
-
 // ── Panel nav input (PanelNav layer) ────────────────────────────────────────
 
-fn panel_nav_input(
+pub fn panel_nav_input(
     focus: Res<InputFocus>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mut panel: ResMut<PanelState>,
@@ -405,24 +324,44 @@ fn panel_nav_input(
 
 // ── Panel text input (PanelInput layer) ─────────────────────────────────────
 
-fn submit_input(panel: &mut PanelState) {
+fn submit_input(
+    panel: &mut PanelState,
+    backend: &Option<Res<Backend>>,
+    aipe_id: Option<qdos_system_api::AipeId>,
+) {
     let trimmed = panel.input.trim().to_string();
     if trimmed.is_empty() {
         return;
     }
 
-    let cmd = auto_close_quotes(&trimmed);
+    let script = auto_close_quotes(&trimmed);
 
     panel.log_entries.push(LogEntry {
         source: "usr".into(),
-        text: cmd.clone(),
+        text: script.clone(),
         kind: LogKind::Normal,
     });
-    panel.log_entries.push(LogEntry {
-        source: "sys".into(),
-        text: format!("exec: {}", &cmd[..cmd.len().min(60)]),
-        kind: LogKind::System,
-    });
+
+    if let Some(backend) = backend {
+        if let Some(aipe) = aipe_id {
+            backend.send(Cmd::Exec {
+                aipe,
+                script: script.clone(),
+            });
+            panel.log_entries.push(LogEntry {
+                source: "sys".into(),
+                text: "queued".into(),
+                kind: LogKind::System,
+            });
+            panel.refresh_backend = true;
+        }
+    } else {
+        panel.log_entries.push(LogEntry {
+            source: "sys".into(),
+            text: "no backend connected".into(),
+            kind: LogKind::Error,
+        });
+    }
 
     panel.input = DEFAULT_INPUT.to_string();
     panel.dirty = true;
@@ -518,16 +457,24 @@ fn find_open_quote(input: &str) -> Option<OpenQuote> {
     None
 }
 
-fn panel_text_input(
+pub fn panel_text_input(
     focus: Res<InputFocus>,
     mut events: MessageReader<bevy::input::keyboard::KeyboardInput>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mut panel: ResMut<PanelState>,
+    backend: Option<Res<Backend>>,
+    aipe_ids: Query<&ApiAipeId>,
 ) {
     if focus.layer != InputLayer::PanelInput {
         events.clear();
         return;
     }
+
+    // Resolve the focused aipe's API ID for exec commands.
+    let aipe_id = panel
+        .showing
+        .and_then(|e| aipe_ids.get(e).ok())
+        .map(|id| qdos_system_api::AipeId(id.0));
 
     for event in events.read() {
         if event.state != ButtonState::Pressed {
@@ -545,7 +492,7 @@ fn panel_text_input(
 
             // Shift+Enter: always submit (auto-closing quotes if needed).
             Key::Enter if shift => {
-                submit_input(&mut panel);
+                submit_input(&mut panel, &backend, aipe_id);
             }
 
             // Enter: submit if input is "complete" (no open quotes),
@@ -555,7 +502,7 @@ fn panel_text_input(
                     panel.input.push('\n');
                     panel.dirty = true;
                 } else {
-                    submit_input(&mut panel);
+                    submit_input(&mut panel, &backend, aipe_id);
                 }
             }
 

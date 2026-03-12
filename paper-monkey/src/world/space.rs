@@ -16,7 +16,6 @@ impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(SpacePlacement::default())
             .insert_resource(WorldOrigin::default())
-            .add_systems(Startup, spawn_demo_spaces.after(crate::rendering::canvas::setup_camera))
             .add_systems(Update, (animate_active_cells, animate_pop));
     }
 }
@@ -158,9 +157,9 @@ pub struct CellConfig<'a> {
     pub queue_depth: u32,
 }
 
-/// Core space builder — shared by demo spaces, placement flow, and any future
+/// Core space builder — shared by backend sync, placement flow, and any future
 /// spawn paths.  Returns the space root entity.
-fn build_space_core(
+pub fn build_space_core(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
@@ -425,6 +424,11 @@ pub struct AipeMagnet;
 #[derive(Component)]
 pub struct CellBaseZ(pub f32);
 
+/// Links an aipe cell to its backend API id, enabling backend commands
+/// (read log, list skills, etc.) for the selected cell.
+#[derive(Component)]
+pub struct ApiAipeId(pub u32);
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Build a `Transform` for a space-level entity on the globe surface.
@@ -434,166 +438,10 @@ fn space_transform(pos: Vec2, gz: f32, z_offset: f32, tilt_rad: f32) -> Transfor
     Transform::from_xyz(pos.x, pos.y, gz + z_offset).with_rotation(tilt * face_camera)
 }
 
-// ── Demo data ───────────────────────────────────────────────────────────────
-
-type DemoSpaceEntry<'a> = (&'a str, usize, i32, i32, f32, &'a [CellConfig<'a>]);
-
-const DEMO_SPACES: &[DemoSpaceEntry] = &[
-    (
-        "Research",
-        2, // Dusty blue
-        1,
-        0,
-        0.0,
-        &[
-            CellConfig {
-                name: "Scraper",
-                glyph: "SR",
-                status: AipeStatus::Active,
-                queue_depth: 3,
-            },
-            CellConfig {
-                name: "Summarizer",
-                glyph: "SM",
-                status: AipeStatus::Idle,
-                queue_depth: 0,
-            },
-            CellConfig {
-                name: "Analyst",
-                glyph: "AN",
-                status: AipeStatus::Waiting,
-                queue_depth: 1,
-            },
-        ],
-    ),
-    (
-        "Writing",
-        0, // Cream
-        -1,
-        1,
-        0.0,
-        &[
-            CellConfig {
-                name: "Writer",
-                glyph: "WR",
-                status: AipeStatus::Active,
-                queue_depth: 2,
-            },
-            CellConfig {
-                name: "Editor",
-                glyph: "ED",
-                status: AipeStatus::Idle,
-                queue_depth: 0,
-            },
-        ],
-    ),
-    (
-        "Output",
-        4, // Peach
-        1,
-        -1,
-        0.0,
-        &[CellConfig {
-            name: "Publisher",
-            glyph: "PB",
-            status: AipeStatus::Error,
-            queue_depth: 0,
-        }],
-    ),
-    (
-        "Orchestration",
-        5, // Lavender
-        0,
-        0,
-        0.0,
-        &[
-            CellConfig {
-                name: "Conductor",
-                glyph: "OR",
-                status: AipeStatus::Active,
-                queue_depth: 5,
-            },
-            CellConfig {
-                name: "Router",
-                glyph: "RT",
-                status: AipeStatus::Idle,
-                queue_depth: 0,
-            },
-            CellConfig {
-                name: "Monitor",
-                glyph: "MO",
-                status: AipeStatus::Waiting,
-                queue_depth: 0,
-            },
-            CellConfig {
-                name: "Retry",
-                glyph: "RY",
-                status: AipeStatus::Idle,
-                queue_depth: 0,
-            },
-        ],
-    ),
-];
-
 // ── Spawn systems ───────────────────────────────────────────────────────────
 
-pub fn spawn_demo_spaces(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    paper: Res<PaperTextures>,
-    mut world_origin: ResMut<WorldOrigin>,
-) {
-    // Pick random H3 res12 cells on land for demo spaces.
-    let h3_cells = h3_grid::random_land_cells(
-        h3_grid::SPACE_RESOLUTION,
-        DEMO_SPACES.len(),
-        42,
-    );
-
-    // Use the first space's cell as the world origin.
-    if let Some(&origin) = h3_cells.first() {
-        world_origin.cell = Some(origin);
-    }
-
-    for (idx, &(name, tint_index, _legacy_q, _legacy_r, rotation_deg, cells)) in
-        DEMO_SPACES.iter().enumerate()
-    {
-        let h3_cell = h3_cells[idx];
-
-        // Compute canvas position relative to the world origin.
-        let pos = if let Some(origin) = world_origin.cell {
-            h3_grid::cell_to_canvas_pos(h3_cell, origin, world_origin.scale)
-        } else {
-            Vec2::ZERO
-        };
-
-        // Convert canvas position back to axial grid coords for legacy rendering.
-        let (qf, rf) = hex::pixel_to_axial(pos, theme::GRID_HEX_RADIUS);
-        let (grid_q, grid_r) = hex::axial_round(qf, rf);
-
-        build_space_core(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            &paper,
-            &SpaceConfig {
-                name,
-                tint_index,
-                rotation_deg,
-                grid_q,
-                grid_r,
-                h3_cell,
-                index: idx,
-                cells,
-                with_pop: false,
-            },
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-fn spawn_aipe_cell(
+pub fn spawn_aipe_cell(
     commands: &mut Commands,
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
@@ -604,7 +452,7 @@ fn spawn_aipe_cell(
     space_entity: Entity,
     with_pop: bool,
     h3_cell: Option<CellIndex>,
-) {
+) -> Entity {
     let r = theme::HEX_CELL_RADIUS;
     let ring_r = r + theme::CELL_RING_THICKNESS;
     let ring_color = cfg.status.ring_color();
@@ -722,6 +570,8 @@ fn spawn_aipe_cell(
         root.insert(PopAnimation::new());
     }
 
+    let cell_entity = root.id();
+
     root.with_children(|parent| {
         // ── Status ring ─────────────────────────────────────────────
         parent.spawn((
@@ -817,6 +667,8 @@ fn spawn_aipe_cell(
             ));
         }
     });
+
+    cell_entity
 }
 
 // ── Animation systems ───────────────────────────────────────────────────────

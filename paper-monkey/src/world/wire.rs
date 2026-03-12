@@ -15,7 +15,6 @@ impl Plugin for WirePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(WireModeState::default())
             .insert_resource(WireViewState::default())
-            .add_systems(PostStartup, spawn_demo_wires)
             .add_systems(
                 Update,
                 (
@@ -83,38 +82,6 @@ const WIRE_ALPHA_PREVIEW: f32 = 0.7;
 /// How far the bezier control point is offset perpendicular to the direct line,
 /// as a fraction of the distance between source and target.
 const CURVE_OFFSET_FRACTION: f32 = 0.2;
-
-// ── Demo wires ──────────────────────────────────────────────────────────────
-
-/// After demo spaces are spawned, create some wires between cells by name.
-fn spawn_demo_wires(mut commands: Commands, cells: Query<(Entity, &AipeCell)>) {
-    let demo_connections: &[(&str, &str)] = &[
-        ("Scraper", "Summarizer"),
-        ("Summarizer", "Analyst"),
-        ("Analyst", "Writer"),
-        ("Writer", "Editor"),
-        ("Editor", "Publisher"),
-        ("Conductor", "Scraper"),
-        ("Conductor", "Writer"),
-        ("Router", "Publisher"),
-    ];
-
-    let name_map: Vec<(Entity, String)> = cells
-        .iter()
-        .map(|(e, cell)| (e, cell.name.clone()))
-        .collect();
-
-    let find = |name: &str| name_map.iter().find(|(_, n)| n == name).map(|(e, _)| *e);
-
-    for (src_name, tgt_name) in demo_connections {
-        if let (Some(src), Some(tgt)) = (find(src_name), find(tgt_name)) {
-            commands.spawn(WireConnection {
-                source: src,
-                target: tgt,
-            });
-        }
-    }
-}
 
 // ── Wire view toggle ────────────────────────────────────────────────────────
 

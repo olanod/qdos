@@ -1,9 +1,9 @@
 use bevy::prelude::*;
 
+use crate::backend::{Backend, Cmd};
 use crate::core::hex;
 use crate::core::h3_grid;
 use crate::rendering::globe::PlanetGlobe;
-use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::ui::input_focus::{InputFocus, InputLayer};
 use crate::world::space::{
@@ -57,7 +57,7 @@ pub(super) fn number_keys() -> [(KeyCode, usize); 9] {
 
 /// Central input dispatcher — reads keys and updates `NavState` + `CameraTarget`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn nav_input(
+pub fn nav_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut nav: ResMut<NavState>,
     mut target: ResMut<CameraTarget>,
@@ -333,10 +333,7 @@ pub(crate) fn placement_input(
     focus: Res<InputFocus>,
     mut placement: ResMut<SpacePlacement>,
     mut nav: ResMut<NavState>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    paper: Res<PaperTextures>,
+    backend: Option<Res<Backend>>,
     space_transforms: Query<&Transform, With<Space>>,
     space_indices: Query<&SpaceIndex, With<Space>>,
 ) {
@@ -403,30 +400,27 @@ pub(crate) fn placement_input(
             .map(|m| m + 1)
             .unwrap_or(0);
 
-        let tilt_options = [-2.1_f32, 1.7, -1.4, 2.5, -1.9, 1.2, -2.3, 1.8];
-        let rotation_deg = tilt_options[next_idx % tilt_options.len()];
-        let tint_index = next_idx % theme::SPACE_TINTS.len();
-
         // Generate an H3 cell for the new space.
         let h3_cell = placement.cursor_cell.unwrap_or_else(|| {
             h3_grid::random_equator_cells(h3_grid::SPACE_RESOLUTION, 1, next_idx as u32 + 1000)[0]
         });
 
-        let space_entity = space::spawn_placed_space(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            &paper,
-            &placement.name,
-            placement.cursor_q,
-            placement.cursor_r,
-            h3_cell,
-            tint_index,
-            rotation_deg,
-            next_idx,
-        );
+        // Send CreateSpace to the backend — the sync system will spawn it
+        // from the response.
+        if let Some(ref backend) = backend {
+            let cell = qdos_system_api::H3Cell(u64::from(h3_cell));
+            let region = qdos_system_api::H3Cell(
+                u64::from(h3_cell.parent(h3o::Resolution::Seven).unwrap_or(h3_cell)),
+            );
+            backend.send(Cmd::CreateSpace(qdos_system_api::msg::space::CreateSpace {
+                cell,
+                region,
+                parent: None,
+                kind: qdos_system_api::msg::space::SpaceKind::Other(placement.name.clone()),
+            }));
+            info!("Placement confirmed — sent CreateSpace for \"{}\"", placement.name);
+        }
 
-        nav.focused_space = Some(space_entity);
         nav.level = NavLevel::Home;
         placement.active = false;
     }
