@@ -10,8 +10,8 @@ build:
         --features distro-linux \
         --release --target aarch64-unknown-linux-gnu
 
-installer: build
-    cargo run -p qdboot --release target/aarch64-unknown-linux-gnu/release/qdos-system
+installer target="": build
+    cargo run -p qdboot --release -- {{ if target != "" { "--target " + target } else { "" } }} target/aarch64-unknown-linux-gnu/release/qdos-system
 
 run_qemu:
     qemu-system-aarch64 -M virt \

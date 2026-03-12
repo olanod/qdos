@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+pico-args = "0.5"
 directories = "6.0.0"
 cpio = "0.4.1"
 # apk

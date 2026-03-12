@@ -1,14 +1,39 @@
 use color_eyre::Result;
-use std::{path::PathBuf, process::exit, thread::spawn};
+use std::{path::PathBuf, process::exit, str::FromStr, thread::spawn};
 
 mod apk;
 mod tui;
 
 fn main() -> Result<()> {
     color_eyre::install()?;
-    let mut args = std::env::args().skip(1);
-    let init_path = args.next().map(PathBuf::from).expect("Init binary path");
+    let mut args = pico_args::Arguments::from_env();
 
+    let target: Option<String> = args.opt_value_from_str("--target")?;
+    let init_path: PathBuf = args.free_from_str().expect("Usage: qdboot [--target <Target>] <init-binary>");
+
+    if let Some(target_name) = target {
+        run_headless(init_path, &target_name)
+    } else {
+        run_interactive(init_path)
+    }
+}
+
+fn run_headless(init_path: PathBuf, target_name: &str) -> Result<()> {
+    use tui::Field;
+    let target = target::Target::from_str(target_name)
+        .unwrap_or_else(|_| panic!("Unknown target: {target_name}"));
+
+    let config = tui::Fields::from([
+        (Field::Target, target.as_ref().to_string()),
+        (Field::OutDir, "./out".into()),
+        (Field::User, "user".into()),
+    ]);
+
+    let (qboot, _) = installer::QDboot::new(init_path)?;
+    qboot.install(&config)
+}
+
+fn run_interactive(init_path: PathBuf) -> Result<()> {
     let (qboot, updates) = installer::QDboot::new(init_path)?;
 
     let (mut app, start) = tui::App::new(updates);
@@ -209,17 +234,20 @@ pub mod installer {
 
     impl QDboot {
         fn create_disk_image(out_dir: &Path, updater: &Sender<Update>) -> Result<()> {
-            use std::process::Command;
+            use std::process::{Command, Stdio};
 
             let disk_path = out_dir.join("qdos.qcow2");
             let raw_path = out_dir.join("qdos.raw");
 
             let _ = updater.send(Update::File("qdos.qcow2".into()));
 
-            // Create a raw image and format as btrfs with label "qdos"
+            let quiet = || Stdio::null();
+
             let status = Command::new("truncate")
                 .args(["-s", "512M"])
                 .arg(&raw_path)
+                .stdout(quiet())
+                .stderr(quiet())
                 .status()?;
             if !status.success() {
                 return Err(io::Error::other("truncate failed").into());
@@ -228,16 +256,19 @@ pub mod installer {
             let status = Command::new("mkfs.btrfs")
                 .args(["-f", "-L", "qdos"])
                 .arg(&raw_path)
+                .stdout(quiet())
+                .stderr(quiet())
                 .status()?;
             if !status.success() {
                 return Err(io::Error::other("mkfs.btrfs failed").into());
             }
 
-            // Convert to qcow2 for efficient storage
             let status = Command::new("qemu-img")
                 .args(["convert", "-f", "raw", "-O", "qcow2"])
                 .arg(&raw_path)
                 .arg(&disk_path)
+                .stdout(quiet())
+                .stderr(quiet())
                 .status()?;
             if !status.success() {
                 return Err(io::Error::other("qemu-img convert failed").into());
