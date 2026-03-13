@@ -2,9 +2,9 @@ mod actions;
 mod suggestions;
 
 use askama::Template;
+use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::fmt::Write;
 
@@ -62,6 +62,25 @@ pub struct Suggestion {
     pub icon: &'static str,
     pub label: String,
     pub action: CommandAction,
+    /// Command prefix to fill into input when this suggestion is arrow-selected.
+    /// Empty means no auto-fill.
+    pub completion: String,
+}
+
+impl Suggestion {
+    fn new(icon: &'static str, label: String, action: CommandAction) -> Self {
+        Self {
+            icon,
+            label,
+            action,
+            completion: String::new(),
+        }
+    }
+
+    fn with_completion(mut self, completion: impl Into<String>) -> Self {
+        self.completion = completion.into();
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -146,8 +165,7 @@ fn toggle_command_bar(
     mut state: ResMut<CommandBarState>,
     focus: Res<InputFocus>,
 ) {
-    if state.open
-        || (focus.layer != InputLayer::Navigation && focus.layer != InputLayer::PanelNav)
+    if state.open || (focus.layer != InputLayer::Navigation && focus.layer != InputLayer::PanelNav)
     {
         return;
     }

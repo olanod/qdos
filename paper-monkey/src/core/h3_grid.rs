@@ -60,7 +60,7 @@ pub fn random_equator_cells(resolution: Resolution, count: usize, seed: u32) -> 
         let lat_hash = simple_hash(i as u32 + 1, seed.wrapping_add(7919));
         let lat = (lat_hash as f64 / u32::MAX as f64) * 2.0 * spread_deg - spread_deg;
 
-        let ll = LatLng::new(lat.to_radians(), lng.to_radians()).expect("valid lat/lng");
+        let ll = LatLng::new(lat, lng).expect("valid lat/lng");
         let cell = ll.to_cell(resolution);
 
         // Avoid duplicates.
@@ -87,18 +87,18 @@ pub fn random_land_cells(resolution: Resolution, count: usize, seed: u32) -> Vec
     // position.  We try a grid of well-known land coordinates first,
     // then fall back to random sampling.
     let land_anchors: [(f64, f64); 12] = [
-        (48.8, 2.3),     // Paris
-        (40.7, -74.0),   // New York
-        (35.7, 139.7),   // Tokyo
-        (-33.9, 151.2),  // Sydney
-        (55.8, 37.6),    // Moscow
-        (30.0, 31.2),    // Cairo
-        (-23.5, -46.6),  // São Paulo
-        (39.9, 116.4),   // Beijing
-        (19.4, -99.1),   // Mexico City
-        (28.6, 77.2),    // Delhi
-        (-1.3, 36.8),    // Nairobi
-        (51.5, -0.1),    // London
+        (48.8, 2.3),    // Paris
+        (40.7, -74.0),  // New York
+        (35.7, 139.7),  // Tokyo
+        (-33.9, 151.2), // Sydney
+        (55.8, 37.6),   // Moscow
+        (30.0, 31.2),   // Cairo
+        (-23.5, -46.6), // São Paulo
+        (39.9, 116.4),  // Beijing
+        (19.4, -99.1),  // Mexico City
+        (28.6, 77.2),   // Delhi
+        (-1.3, 36.8),   // Nairobi
+        (51.5, -0.1),   // London
     ];
 
     // Pick one anchor based on seed.
@@ -128,7 +128,7 @@ pub fn random_land_cells(resolution: Resolution, count: usize, seed: u32) -> Vec
             continue;
         }
 
-        let Ok(ll) = LatLng::new(lat.to_radians(), lng.to_radians()) else {
+        let Ok(ll) = LatLng::new(lat, lng) else {
             continue;
         };
         let cell = ll.to_cell(resolution);
@@ -178,6 +178,31 @@ fn lat_lng_to_globe(lat: f32, lng: f32, radius: f32) -> Vec3 {
         radius * lat.sin(),
         radius * cos_lat * lng.cos(),
     )
+}
+
+/// Reverse of [`cell_to_canvas_pos`]: given a flat canvas position,
+/// find the H3 cell at `resolution` that maps to that position.
+///
+/// Uses `f64` throughout to avoid losing the small angular offset when
+/// added to the origin's absolute lat/lng (which can be large).
+pub fn canvas_pos_to_cell(
+    pos: Vec2,
+    origin: CellIndex,
+    scale: f32,
+    resolution: Resolution,
+) -> CellIndex {
+    let origin_ll = LatLng::from(origin);
+    let scale = scale as f64;
+    let cos_lat = origin_ll.lat_radians().cos().max(1e-12);
+
+    let dlng = pos.x as f64 / (cos_lat * scale);
+    let dlat = pos.y as f64 / scale;
+
+    let lng = origin_ll.lng_radians() + dlng;
+    let lat = origin_ll.lat_radians() + dlat;
+
+    let ll = LatLng::from_radians(lat, lng).expect("valid lat/lng from canvas pos");
+    ll.to_cell(resolution)
 }
 
 // ── Cell boundaries ────────────────────────────────────────────────────────
@@ -306,7 +331,11 @@ mod tests {
         let cells = all_planet_cells();
         // H3 res1 should have 842 cells (7 children per base cell × 122 base cells,
         // minus pentagon adjustments).  The exact count is 842.
-        assert!(cells.len() > 800, "expected ~842 res1 cells, got {}", cells.len());
+        assert!(
+            cells.len() > 800,
+            "expected ~842 res1 cells, got {}",
+            cells.len()
+        );
         assert!(cells.len() < 900);
     }
 
@@ -333,6 +362,50 @@ mod tests {
 
         let back = Vec3::new(0.0, 0.0, -100.0); // back of sphere
         assert!(!is_front_facing(back, camera));
+    }
+
+    /// Verify that canvas_pos → H3 cell → canvas_pos round-trips within
+    /// one grid hex radius, using the mock HOME_CELL as origin.
+    #[test]
+    fn canvas_pos_to_cell_round_trip() {
+        use crate::rendering::theme;
+
+        // Use the mock HOME_CELL as origin (same as the live app).
+        let origin = CellIndex::try_from(0x8c2830828d4d3ff_u64).unwrap();
+        let scale = 1.4e8_f32;
+
+        // Test several grid positions adjacent to origin.
+        let grid_positions = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
+
+        for (q, r) in grid_positions {
+            let pos = crate::core::hex::axial_to_pixel(q, r, theme::GRID_HEX_RADIUS);
+            let cell = canvas_pos_to_cell(pos, origin, scale, SPACE_RESOLUTION);
+
+            // Cell must differ from origin (otherwise sync would skip it as duplicate).
+            assert_ne!(
+                cell, origin,
+                "grid ({q},{r}) produced same H3 cell as origin"
+            );
+
+            // Round-trip: cell back to canvas position.
+            let pos_back = cell_to_canvas_pos(cell, origin, scale);
+            let error = (pos - pos_back).length();
+
+            assert!(
+                error < theme::GRID_HEX_RADIUS,
+                "grid ({q},{r}): round-trip error {error:.1} exceeds grid radius {}",
+                theme::GRID_HEX_RADIUS
+            );
+
+            // Verify it snaps to the same grid cell.
+            let (qf, rf) = crate::core::hex::pixel_to_axial(pos_back, theme::GRID_HEX_RADIUS);
+            let (q_back, r_back) = crate::core::hex::axial_round(qf, rf);
+            assert_eq!(
+                (q, r),
+                (q_back, r_back),
+                "grid ({q},{r}): round-tripped to ({q_back},{r_back})"
+            );
+        }
     }
 
     #[test]

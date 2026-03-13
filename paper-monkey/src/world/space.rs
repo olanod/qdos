@@ -2,8 +2,8 @@ use bevy::prelude::*;
 
 use h3o::CellIndex;
 
-use crate::core::hex;
 use crate::core::h3_grid;
+use crate::core::hex;
 use crate::rendering::hex_mesh;
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
@@ -67,6 +67,9 @@ pub struct SpacePlacement {
     pub cursor_r: i32,
     /// The H3 cell the placement cursor is on (if available).
     pub cursor_cell: Option<CellIndex>,
+    /// When set, the sync system will auto-focus the next space spawned with
+    /// this H3 cell.  Written by `placement_input`, cleared by `handle_space_data`.
+    pub pending_focus: Option<CellIndex>,
 }
 
 // ── Pop animation ───────────────────────────────────────────────────────────

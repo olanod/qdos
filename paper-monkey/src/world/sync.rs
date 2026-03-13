@@ -5,19 +5,19 @@
 
 use bevy::prelude::*;
 
+use qdos_system_api::AipeId;
 use qdos_system_api::msg::aipe;
 use qdos_system_api::msg::space::SpaceKind;
-use qdos_system_api::AipeId;
 
 use crate::backend::{
-    AipeDataReady, AipeDeletedEvt, AipeLogReady, AipeSkillsReady, AipeTasksReady, BackendError,
-    Backend, Cmd, SpaceDataReady, SpaceDeletedEvt,
+    AipeDataReady, AipeDeletedEvt, AipeLogReady, AipeSkillsReady, AipeTasksReady, Backend,
+    BackendError, Cmd, SpaceDataReady, SpaceDeletedEvt,
 };
 use crate::core::{h3_grid, hex};
+use crate::navigation::NavState;
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::ui::panel::{LogEntry, LogKind, PanelState, SkillInfo, TaskInfo, TaskPriority};
-use crate::navigation::NavState;
 use crate::world::space::{
     AipeStatus, ApiAipeId, CellConfig, InSpace, Space, SpaceConfig, SpaceIndex, WorldOrigin,
 };
@@ -28,21 +28,20 @@ pub struct SyncPlugin;
 
 impl Plugin for SyncPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, request_initial_data)
-            .add_systems(
-                Update,
-                (
-                    handle_space_data,
-                    handle_aipe_data,
-                    handle_space_deleted,
-                    handle_aipe_deleted,
-                    handle_errors,
-                    request_panel_data,
-                    handle_log_data,
-                    handle_skills_data,
-                    handle_tasks_data,
-                ),
-            );
+        app.add_systems(Startup, request_initial_data).add_systems(
+            Update,
+            (
+                handle_space_data,
+                handle_aipe_data,
+                handle_space_deleted,
+                handle_aipe_deleted,
+                handle_errors,
+                request_panel_data,
+                handle_log_data,
+                handle_skills_data,
+                handle_tasks_data,
+            ),
+        );
     }
 }
 
@@ -156,39 +155,51 @@ fn handle_aipe_data(
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Option<Res<PaperTextures>>,
     spaces: Query<(Entity, &Space, &Transform)>,
-    existing_aipes: Query<&ApiAipeId>,
+    existing_aipes: Query<(&ApiAipeId, &InSpace)>,
 ) {
     let Some(paper) = paper else { return };
 
     for AipeDataReady(aipes) in events.read() {
+        info!("AipeDataReady: {} aipe(s) in batch", aipes.len());
         for info in aipes {
             // Skip if this aipe already exists.
-            if existing_aipes.iter().any(|id| id.0 == info.id.0) {
+            if existing_aipes.iter().any(|(id, _)| id.0 == info.id.0) {
+                info!(
+                    "  Skipping aipe \"{}\" (id={}) — already exists",
+                    info.username, info.id.0
+                );
                 continue;
             }
 
             let space_cell = match h3o::CellIndex::try_from(info.space.0) {
                 Ok(c) => c,
-                Err(_) => continue,
+                Err(_) => {
+                    warn!(
+                        "  Invalid H3 cell for aipe \"{}\": {:#x}",
+                        info.username, info.space.0
+                    );
+                    continue;
+                }
             };
 
             // Find the parent space entity.
             let Some((space_entity, _space, space_tf)) =
                 spaces.iter().find(|(_, s, _)| s.h3_cell == space_cell)
             else {
+                warn!(
+                    "  No space entity found for aipe \"{}\" (space cell {:#x})",
+                    info.username, info.space.0
+                );
                 continue;
             };
 
             let space_pos = space_tf.translation.truncate();
 
-            // Count existing cells in this space to compute spiral position.
-            let existing_count = existing_aipes
+            // Count existing cells in this specific space.
+            let cell_index = existing_aipes
                 .iter()
-                .count(); // rough, but fine for positioning
-
-            // Find how many cells already exist in this space specifically.
-            // For now just use total aipes spawned so far in this batch as offset.
-            let cell_index = existing_count;
+                .filter(|(_, in_space)| in_space.0 == space_entity)
+                .count();
             let positions = hex::hex_spiral(0, 0, hex::rings_needed(cell_index + 1));
             let (cq, cr) = positions[cell_index];
             let cell_offset =
@@ -203,9 +214,7 @@ fn handle_aipe_data(
                 .collect::<String>()
                 .to_uppercase();
 
-            let tint = theme::space_tint(
-                (info.space.0 % theme::SPACE_TINTS.len() as u64) as usize,
-            );
+            let tint = theme::space_tint((info.space.0 % theme::SPACE_TINTS.len() as u64) as usize);
 
             let agent_h3 = h3_grid::children(space_cell, h3_grid::AGENT_RESOLUTION)
                 .get(cell_index)
@@ -232,6 +241,10 @@ fn handle_aipe_data(
             );
 
             commands.entity(cell_entity).insert(ApiAipeId(info.id.0));
+            info!(
+                "  Spawned aipe \"{}\" (id={}) at ({:.0},{:.0}), cell_index={cell_index}",
+                info.username, info.id.0, cell_world.x, cell_world.y,
+            );
         }
     }
 }
@@ -270,20 +283,14 @@ fn request_panel_data(
     };
 
     let aipe = AipeId(api_id.0);
-    backend.send(Cmd::ReadLog {
-        aipe,
-        after: None,
-    });
+    backend.send(Cmd::ReadLog { aipe, after: None });
     backend.send(Cmd::ListSkills(aipe));
     backend.send(Cmd::ListTasks(aipe));
 }
 
 // ── Panel data handlers ─────────────────────────────────────────────────────
 
-fn handle_log_data(
-    mut panel: ResMut<PanelState>,
-    mut events: MessageReader<AipeLogReady>,
-) {
+fn handle_log_data(mut panel: ResMut<PanelState>, mut events: MessageReader<AipeLogReady>) {
     for AipeLogReady(entries) in events.read() {
         panel.log_entries.clear();
         for entry in entries {
@@ -301,10 +308,7 @@ fn handle_log_data(
     }
 }
 
-fn handle_skills_data(
-    mut panel: ResMut<PanelState>,
-    mut events: MessageReader<AipeSkillsReady>,
-) {
+fn handle_skills_data(mut panel: ResMut<PanelState>, mut events: MessageReader<AipeSkillsReady>) {
     for AipeSkillsReady(skills) in events.read() {
         panel.skills = skills
             .iter()
@@ -319,10 +323,7 @@ fn handle_skills_data(
     }
 }
 
-fn handle_tasks_data(
-    mut panel: ResMut<PanelState>,
-    mut events: MessageReader<AipeTasksReady>,
-) {
+fn handle_tasks_data(mut panel: ResMut<PanelState>, mut events: MessageReader<AipeTasksReady>) {
     for AipeTasksReady(tasks) in events.read() {
         panel.tasks = tasks
             .iter()
@@ -413,10 +414,7 @@ fn handle_aipe_deleted(
 
 // ── Error handling ─────────────────────────────────────────────────────────
 
-fn handle_errors(
-    mut events: MessageReader<BackendError>,
-    mut panel: ResMut<PanelState>,
-) {
+fn handle_errors(mut events: MessageReader<BackendError>, mut panel: ResMut<PanelState>) {
     for BackendError(msg) in events.read() {
         panel.log_entries.push(LogEntry {
             source: "err".into(),

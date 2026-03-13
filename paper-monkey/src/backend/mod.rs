@@ -15,9 +15,9 @@ use std::sync::{Mutex, mpsc};
 use bevy::prelude::*;
 
 use qdos_system_api::msg::aipe;
+use qdos_system_api::msg::aipe::CreateTask;
 use qdos_system_api::msg::space;
 use qdos_system_api::transport::Transport;
-use qdos_system_api::msg::aipe::CreateTask;
 use qdos_system_api::{AipeApi, AipeId, H3Cell, SpaceApi};
 
 // ── Commands (app → backend) ────────────────────────────────────────────────
@@ -69,10 +69,22 @@ pub enum Evt {
     AipeUpdated(aipe::AipeInfo),
 
     // Broadcast events (from subscriptions)
-    AipeStatusChanged { aipe: AipeId, status: aipe::AipeStatus },
-    LogAppended { aipe: AipeId, entry: aipe::LogEntry },
-    TaskAssigned { aipe: AipeId, task: aipe::Task },
-    TaskUpdated { aipe: AipeId, task: aipe::Task },
+    AipeStatusChanged {
+        aipe: AipeId,
+        status: aipe::AipeStatus,
+    },
+    LogAppended {
+        aipe: AipeId,
+        entry: aipe::LogEntry,
+    },
+    TaskAssigned {
+        aipe: AipeId,
+        task: aipe::Task,
+    },
+    TaskUpdated {
+        aipe: AipeId,
+        task: aipe::Task,
+    },
     SpaceEvent(space::Event),
 
     // Errors

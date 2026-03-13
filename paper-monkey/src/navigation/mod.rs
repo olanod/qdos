@@ -9,6 +9,8 @@ pub use state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPh
 
 use bevy::prelude::*;
 
+use crate::world::space::{Space, SpacePlacement};
+
 pub struct NavigationPlugin;
 
 impl Plugin for NavigationPlugin {
@@ -19,6 +21,7 @@ impl Plugin for NavigationPlugin {
             .add_systems(
                 Update,
                 (
+                    resolve_pending_focus,
                     input::nav_input,
                     transition::planet_transition,
                     input::placement_input,
@@ -38,5 +41,27 @@ impl Plugin for NavigationPlugin {
                 Startup,
                 (visuals::spawn_level_hint, visuals::spawn_transition_fade),
             );
+    }
+}
+
+/// Resolve a pending auto-focus from placement.
+///
+/// When the user places a new space, `placement.pending_focus` is set to its
+/// H3 cell.  The space entity is spawned via deferred `Commands`, so it only
+/// appears in queries one frame later.  This system checks each frame whether
+/// the pending space now exists and, if so, focuses it.
+fn resolve_pending_focus(
+    mut placement: ResMut<SpacePlacement>,
+    mut nav: ResMut<NavState>,
+    spaces: Query<(Entity, &Space)>,
+) {
+    let Some(target_cell) = placement.pending_focus else {
+        return;
+    };
+
+    if let Some((entity, _)) = spaces.iter().find(|(_, s)| s.h3_cell == target_cell) {
+        nav.focused_space = Some(entity);
+        placement.pending_focus = None;
+        info!("Auto-focused newly placed space");
     }
 }

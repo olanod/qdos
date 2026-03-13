@@ -52,18 +52,26 @@ pub(super) fn execute_commands(
                     if let Some(space_e) = nav.focused_space {
                         if let Ok(space) = space_data.get(space_e) {
                             let cell = qdos_system_api::H3Cell(u64::from(space.h3_cell));
-                            backend.send(Cmd::CreateAipe(
-                                qdos_system_api::msg::aipe::CreateAipe {
-                                    username: name.clone(),
-                                    bio: String::new(),
-                                    space: cell,
-                                    skills: vec![],
-                                    spawned_by: None,
-                                },
-                            ));
-                            info!("Creating aipe \"{name}\"");
+                            backend.send(Cmd::CreateAipe(qdos_system_api::msg::aipe::CreateAipe {
+                                username: name.clone(),
+                                bio: String::new(),
+                                space: cell,
+                                skills: vec![],
+                                spawned_by: None,
+                            }));
+                            info!(
+                                "Creating aipe \"{name}\" in space \"{}\" (cell {:#x})",
+                                space.name,
+                                u64::from(space.h3_cell)
+                            );
+                        } else {
+                            warn!("CreateAipe: focused space entity has no Space component");
                         }
+                    } else {
+                        warn!("CreateAipe: no focused space");
                     }
+                } else {
+                    warn!("CreateAipe: no backend");
                 }
             }
             CommandAction::DeleteAipe { entity } => {

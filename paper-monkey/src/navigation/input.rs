@@ -1,14 +1,13 @@
 use bevy::prelude::*;
 
 use crate::backend::{Backend, Cmd};
-use crate::core::hex;
 use crate::core::h3_grid;
+use crate::core::hex;
 use crate::rendering::globe::PlanetGlobe;
 use crate::rendering::theme;
+use crate::ui::command_bar::CommandBarState;
 use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::world::space::{
-    self, AipeCell, InSpace, Space, SpaceIndex, SpacePlacement,
-};
+use crate::world::space::{self, AipeCell, InSpace, Space, SpaceIndex, SpacePlacement};
 
 use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPhase};
 
@@ -62,6 +61,7 @@ pub fn nav_input(
     mut nav: ResMut<NavState>,
     mut target: ResMut<CameraTarget>,
     mut transition: ResMut<PlanetTransition>,
+    mut command_bar: Option<ResMut<CommandBarState>>,
     focus: Res<InputFocus>,
     spaces: Query<(Entity, &SpaceIndex, &Transform), With<Space>>,
     space_data: Query<&Space>,
@@ -89,10 +89,10 @@ pub fn nav_input(
         NavLevel::Planet => {
             handle_planet_input(&keyboard, &mut nav, &mut transition, &space_data, &globe_q)
         }
-        NavLevel::Home => {
-            handle_canvas_input(&keyboard, &mut nav, &mut transition, &spaces)
+        NavLevel::Home => handle_canvas_input(&keyboard, &mut nav, &mut transition, &spaces),
+        NavLevel::Space => {
+            handle_space_input(&keyboard, &mut nav, command_bar.as_deref_mut(), &cells)
         }
-        NavLevel::Space => handle_space_input(&keyboard, &mut nav, &cells),
         NavLevel::Cell => handle_cell_input(&keyboard, &mut nav, &cells),
         NavLevel::Panel => {} // Handled by panel_nav_input / panel_text_input
     }
@@ -202,7 +202,7 @@ fn handle_canvas_input(
         }
     }
 
-    // ── Enter: drill into focused space ──────────────────────────────────
+    // ── Enter: drill into focused space ────────────────────────────────
     if keyboard.just_pressed(KeyCode::Enter)
         && let Some(space_e) = nav.focused_space
         && spaces.get(space_e).is_ok()
@@ -243,6 +243,7 @@ fn cycle_space_focus(
 fn handle_space_input(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,
+    command_bar: Option<&mut CommandBarState>,
     cells: &Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
 ) {
     let Some(space_entity) = nav.focused_space else {
@@ -263,10 +264,22 @@ fn handle_space_input(
         .collect();
 
     if space_cells.is_empty() {
+        // Space has no aipes — prompt to create one.
+        if let Some(cb) = command_bar
+            && !cb.open
+        {
+            cb.open = true;
+            cb.input = "new aipe ".to_string();
+            cb.selected = 0;
+        }
         return;
     }
 
-    if nav.focused_cell.is_none() || !space_cells.iter().any(|(e, _)| Some(*e) == nav.focused_cell) {
+    if nav.focused_cell.is_none()
+        || !space_cells
+            .iter()
+            .any(|(e, _)| Some(*e) == nav.focused_cell)
+    {
         nav.focused_cell = Some(space_cells[0].0);
     }
 
@@ -334,6 +347,7 @@ pub(crate) fn placement_input(
     mut placement: ResMut<SpacePlacement>,
     mut nav: ResMut<NavState>,
     backend: Option<Res<Backend>>,
+    world_origin: Res<crate::world::space::WorldOrigin>,
     space_transforms: Query<&Transform, With<Space>>,
     space_indices: Query<&SpaceIndex, With<Space>>,
 ) {
@@ -400,27 +414,43 @@ pub(crate) fn placement_input(
             .map(|m| m + 1)
             .unwrap_or(0);
 
-        // Generate an H3 cell for the new space.
-        let h3_cell = placement.cursor_cell.unwrap_or_else(|| {
+        // Derive an H3 cell from the grid position via the world origin
+        // projection, so the space round-trips to the correct canvas location.
+        let h3_cell = if let Some(cell) = placement.cursor_cell {
+            cell
+        } else if let Some(origin) = world_origin.cell {
+            let pos = hex::axial_to_pixel(
+                placement.cursor_q,
+                placement.cursor_r,
+                theme::GRID_HEX_RADIUS,
+            );
+            h3_grid::canvas_pos_to_cell(pos, origin, world_origin.scale, h3_grid::SPACE_RESOLUTION)
+        } else {
+            // No origin yet (very first space) — use a random cell.
             h3_grid::random_equator_cells(h3_grid::SPACE_RESOLUTION, 1, next_idx as u32 + 1000)[0]
-        });
+        };
 
         // Send CreateSpace to the backend — the sync system will spawn it
         // from the response.
         if let Some(ref backend) = backend {
             let cell = qdos_system_api::H3Cell(u64::from(h3_cell));
-            let region = qdos_system_api::H3Cell(
-                u64::from(h3_cell.parent(h3o::Resolution::Seven).unwrap_or(h3_cell)),
-            );
+            let region = qdos_system_api::H3Cell(u64::from(
+                h3_cell.parent(h3o::Resolution::Seven).unwrap_or(h3_cell),
+            ));
             backend.send(Cmd::CreateSpace(qdos_system_api::msg::space::CreateSpace {
                 cell,
                 region,
                 parent: None,
                 kind: qdos_system_api::msg::space::SpaceKind::Other(placement.name.clone()),
             }));
-            info!("Placement confirmed — sent CreateSpace for \"{}\"", placement.name);
+            info!(
+                "Placement confirmed — sent CreateSpace for \"{}\"",
+                placement.name
+            );
         }
 
+        // Tell the sync system to auto-focus this space when it appears.
+        placement.pending_focus = Some(h3_cell);
         nav.level = NavLevel::Home;
         placement.active = false;
     }

@@ -43,7 +43,10 @@ pub(crate) fn update_camera_target(
     {
         target.center = tf.translation.truncate();
 
-        let inside = matches!(nav.level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel);
+        let inside = matches!(
+            nav.level,
+            NavLevel::Space | NavLevel::Cell | NavLevel::Panel
+        );
         if inside {
             let half_tan = (theme::CAMERA_FOV * 0.5).tan();
             let d = zr.0 / (theme::SPACE_ZOOM_FRACTION * half_tan);

@@ -24,13 +24,7 @@ pub(crate) fn planet_transition(
     mut transition: ResMut<PlanetTransition>,
     mut target: ResMut<CameraTarget>,
     mut camera_q: Query<&mut Transform, (With<MainCamera>, Without<PlanetGlobe>)>,
-    mut globe_q: Query<
-        &mut Transform,
-        (
-            With<PlanetGlobe>,
-            Without<MainCamera>,
-        ),
-    >,
+    mut globe_q: Query<&mut Transform, (With<PlanetGlobe>, Without<MainCamera>)>,
     time: Res<Time>,
 ) {
     let dt = time.delta_secs();
@@ -58,8 +52,7 @@ pub(crate) fn planet_transition(
             let dist = theme::PLANET_CAMERA_DISTANCE
                 + (theme::CAMERA_DISTANCE - theme::PLANET_CAMERA_DISTANCE) * t;
             if let Ok(mut cam_tf) = camera_q.single_mut() {
-                cam_tf.translation =
-                    Vec3::new(0.0, -dist * tilt.sin(), dist * tilt.cos());
+                cam_tf.translation = Vec3::new(0.0, -dist * tilt.sin(), dist * tilt.cos());
             }
 
             // Fade overlay: bell curve peaking at SWAP_POINT.
@@ -92,8 +85,7 @@ pub(crate) fn planet_transition(
             let dist = theme::CAMERA_DISTANCE
                 + (theme::PLANET_CAMERA_DISTANCE - theme::CAMERA_DISTANCE) * t;
             if let Ok(mut cam_tf) = camera_q.single_mut() {
-                cam_tf.translation =
-                    Vec3::new(0.0, -dist * tilt.sin(), dist * tilt.cos());
+                cam_tf.translation = Vec3::new(0.0, -dist * tilt.sin(), dist * tilt.cos());
             }
 
             // Fade overlay.

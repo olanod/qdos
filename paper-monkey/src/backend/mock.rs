@@ -5,6 +5,7 @@
 //! `mock-backend` cargo feature).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use qdos_system_api::mock::MockTransport;
 use qdos_system_api::msg::aipe;
@@ -13,6 +14,9 @@ use qdos_system_api::msg::{Envelope, Msg, ServerMsg};
 use qdos_system_api::{AipeId, H3Cell};
 
 use super::Backend;
+
+/// Counter for generating unique aipe IDs across create requests.
+static NEXT_AIPE_ID: AtomicU32 = AtomicU32::new(100);
 
 /// Well-known cell used by the demo Home space.
 pub const HOME_CELL: H3Cell = H3Cell(0x8c2830828d4d3ff);
@@ -84,10 +88,11 @@ pub fn mock_transport() -> MockTransport {
                 )))
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Create(req))) => {
+                let new_id = NEXT_AIPE_ID.fetch_add(1, Ordering::Relaxed);
                 Some(ServerMsg::Delivery(Envelope::new(
                     "aipe.create",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(aipe::AipeInfo {
-                        id: AipeId(42),
+                        id: AipeId(new_id),
                         username: req.username.clone(),
                         bio: req.bio.clone(),
                         space: req.space,

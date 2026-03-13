@@ -2,10 +2,10 @@ use bevy::prelude::*;
 
 use crate::core::hex;
 use crate::rendering::theme;
-use crate::world::wire::{WireModeState, WireViewState};
 use crate::world::space::{
     AipeCell, CellBaseZ, InSpace, Space, SpaceBorder, SpaceBorderOf, SpacePlacement, SpaceRadius,
 };
+use crate::world::wire::{WireModeState, WireViewState};
 
 use super::state::{NavLevel, NavState, PlanetTransition};
 
@@ -152,7 +152,11 @@ pub(super) fn draw_hex_ring_3d(
 
 // ── Placement cursor ────────────────────────────────────────────────────────
 
-pub(crate) fn draw_placement_cursor(placement: Res<SpacePlacement>, mut gizmos: Gizmos, time: Res<Time>) {
+pub(crate) fn draw_placement_cursor(
+    placement: Res<SpacePlacement>,
+    mut gizmos: Gizmos,
+    time: Res<Time>,
+) {
     if !placement.active {
         return;
     }
@@ -184,7 +188,10 @@ pub(crate) fn cell_focus_elevation(
     mut cells: Query<(Entity, &mut Transform, &CellBaseZ), With<AipeCell>>,
 ) {
     let blend = (6.0 * time.delta_secs()).min(1.0);
-    let should_elevate = matches!(nav.level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel);
+    let should_elevate = matches!(
+        nav.level,
+        NavLevel::Space | NavLevel::Cell | NavLevel::Panel
+    );
 
     for (entity, mut tf, base) in cells.iter_mut() {
         let target_z = if should_elevate && Some(entity) == nav.focused_cell {
@@ -242,7 +249,10 @@ pub(crate) fn dim_inactive_spaces(
     }
 
     let on_planet = nav.level == NavLevel::Planet;
-    let inside = matches!(nav.level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel);
+    let inside = matches!(
+        nav.level,
+        NavLevel::Space | NavLevel::Cell | NavLevel::Panel
+    );
 
     let set_alpha = |mat: &mut StandardMaterial, active: bool| {
         let c = mat.base_color.to_srgba();

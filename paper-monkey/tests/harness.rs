@@ -5,11 +5,11 @@
 
 #![allow(dead_code)]
 
-use bevy::input::keyboard::Key;
 use bevy::input::ButtonState;
+use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
-use paper_monkey::backend::{mock, Backend, BackendPlugin};
+use paper_monkey::backend::{Backend, BackendPlugin, mock};
 use paper_monkey::navigation::{NavLevel, NavState};
 use paper_monkey::ui::input_focus::InputFocusPlugin;
 use paper_monkey::ui::panel::{PanelState, PanelTab};
@@ -52,9 +52,7 @@ impl<'w> FakeKeyboard<'w> {
     pub fn type_char(&mut self, c: &str) {
         self.world
             .write_message(bevy::input::keyboard::KeyboardInput {
-                key_code: KeyCode::Unidentified(
-                    bevy::input::keyboard::NativeKeyCode::Unidentified,
-                ),
+                key_code: KeyCode::Unidentified(bevy::input::keyboard::NativeKeyCode::Unidentified),
                 logical_key: Key::Character(c.into()),
                 state: ButtonState::Pressed,
                 text: None,

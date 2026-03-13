@@ -72,7 +72,12 @@ fn setup_globe(
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Res<PaperTextures>,
 ) {
-    let globe_mesh = meshes.add(Sphere::new(theme::PLANET_GLOBE_RADIUS).mesh().ico(4).unwrap());
+    let globe_mesh = meshes.add(
+        Sphere::new(theme::PLANET_GLOBE_RADIUS)
+            .mesh()
+            .ico(4)
+            .unwrap(),
+    );
 
     let globe_mat = materials.add(StandardMaterial {
         base_color: theme::CANVAS_BG,
@@ -180,7 +185,9 @@ fn setup_globe(
         });
     }
 
-    commands.insert_resource(PlanetGrid { cells: planet_cells });
+    commands.insert_resource(PlanetGrid {
+        cells: planet_cells,
+    });
 }
 
 /// Show/hide the globe and canvas background based on nav level.

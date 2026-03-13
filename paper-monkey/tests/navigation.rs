@@ -162,8 +162,14 @@ fn enter_from_cell_opens_panel() {
 #[test]
 fn full_drill_down_home_to_panel() {
     let mut app = harness::TestApp::new(harness::mock_backend());
-    let (_, cell_e) =
-        harness::spawn_space_with_cell(&mut app, "Research", "Scraper", "SR", 0, AipeStatus::Active);
+    let (_, cell_e) = harness::spawn_space_with_cell(
+        &mut app,
+        "Research",
+        "Scraper",
+        "SR",
+        0,
+        AipeStatus::Active,
+    );
     harness::goto_home(&mut app);
 
     // Home → focus space.

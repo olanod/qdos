@@ -1,10 +1,10 @@
 use bevy::prelude::*;
 
-use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::navigation::{NavLevel, NavState};
 use crate::core::hex;
+use crate::navigation::{NavLevel, NavState};
 use crate::rendering::hex_mesh;
 use crate::rendering::theme;
+use crate::ui::input_focus::{InputFocus, InputLayer};
 use crate::world::space::{AipeCell, InSpace, Space, SpaceBorder, SpaceShadow};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────

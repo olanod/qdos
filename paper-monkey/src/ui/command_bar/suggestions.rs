@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use crate::navigation::{NavLevel, NavState};
 use crate::world::space::{AipeCell, InSpace, Space, SpaceIndex};
 
-use super::{CommandAction, CommandBarState, Suggestion, MAX_SUGGESTIONS};
+use super::{CommandAction, CommandBarState, MAX_SUGGESTIONS, Suggestion};
 
 // ── Context ────────────────────────────────────────────────────────────────
 
@@ -24,10 +24,7 @@ pub(super) struct SuggestionContext<'w, 's> {
 
 // ── Top-level system ───────────────────────────────────────────────────────
 
-pub(super) fn generate_suggestions(
-    state: ResMut<CommandBarState>,
-    ctx: SuggestionContext,
-) {
+pub(super) fn generate_suggestions(state: ResMut<CommandBarState>, ctx: SuggestionContext) {
     if !state.is_changed() {
         return;
     }
@@ -40,27 +37,30 @@ pub(super) fn generate_suggestions(
     state.suggestions.clear();
     let input = state.input.trim().to_lowercase();
     let level = ctx.nav.level;
+    let inside_space = matches!(level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel);
 
-    // Always-available commands.
-    suggest_create_space(state, &input);
+    // ── Primary actions (context-ordered) ───────────────────────────────
 
-    // Space-level: create aipe.
-    if matches!(level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel) {
+    // Inside a space: aipe operations come first.
+    if inside_space {
         suggest_create_aipe(state, &input);
     }
 
     // Cell/Panel-level: aipe-specific operations.
-    if matches!(level, NavLevel::Cell | NavLevel::Panel) {
-        if let Some(cell_e) = ctx.nav.focused_cell {
-            suggest_aipe_operations(state, &input, cell_e, &ctx);
-        }
+    if matches!(level, NavLevel::Cell | NavLevel::Panel)
+        && let Some(cell_e) = ctx.nav.focused_cell
+    {
+        suggest_aipe_operations(state, &input, cell_e, &ctx);
     }
 
-    // Space-level: delete space.
-    if matches!(level, NavLevel::Space | NavLevel::Cell | NavLevel::Panel) {
-        if let Some(space_e) = ctx.nav.focused_space {
-            suggest_delete_space(state, &input, space_e, &ctx);
-        }
+    // Space creation only at Home/Planet level, or when explicitly typed.
+    if !inside_space || matches_prefix(&input, "new space") {
+        suggest_create_space(state, &input);
+    }
+
+    // Delete space (only when explicitly typed).
+    if inside_space && let Some(space_e) = ctx.nav.focused_space {
+        suggest_delete_space(state, &input, space_e, &ctx);
     }
 
     // Wire operations (connect/disconnect).
@@ -70,14 +70,29 @@ pub(super) fn generate_suggestions(
     // Navigation: fuzzy search for spaces and aipes.
     suggest_navigation(state, &input, &ctx);
 
-    // Fallback: offer to create a space with the typed name.
+    // ── Fallback ────────────────────────────────────────────────────────
     if state.suggestions.is_empty() && !input.is_empty() {
         let raw = state.input.trim().to_string();
-        state.suggestions.push(Suggestion {
-            icon: "+",
-            label: format!("Create space \"{raw}\""),
-            action: CommandAction::CreateSpace { name: raw },
-        });
+        if inside_space {
+            // Inside a space: treat unknown input as an aipe name.
+            state.suggestions.push(
+                Suggestion::new(
+                    "+",
+                    format!("Create aipe \"{raw}\""),
+                    CommandAction::CreateAipe { name: raw },
+                )
+                .with_completion("new aipe "),
+            );
+        } else {
+            state.suggestions.push(
+                Suggestion::new(
+                    "+",
+                    format!("Create space \"{raw}\""),
+                    CommandAction::CreateSpace { name: raw },
+                )
+                .with_completion("new space "),
+            );
+        }
     }
 
     state.suggestions.truncate(MAX_SUGGESTIONS);
@@ -121,26 +136,36 @@ fn suggest_create_space(state: &mut CommandBarState, input: &str) {
             .unwrap_or("New Space")
             .to_string()
     };
-    state.suggestions.push(Suggestion {
-        icon: "+",
-        label: format!("Create space \"{name}\""),
-        action: CommandAction::CreateSpace { name },
-    });
+    state.suggestions.push(
+        Suggestion::new(
+            "+",
+            format!("Create space \"{name}\""),
+            CommandAction::CreateSpace { name },
+        )
+        .with_completion("new space "),
+    );
 }
 
 fn suggest_create_aipe(state: &mut CommandBarState, input: &str) {
-    if !input.is_empty() && !matches_prefix(input, "new aipe") {
+    if !input.is_empty()
+        && !matches_prefix(input, "new aipe")
+        && !matches_prefix(input, "create aipe")
+    {
         return;
     }
     let name = strip_command_prefix(&state.input, "new aipe")
+        .or_else(|| strip_command_prefix(&state.input, "create aipe"))
         .filter(|s| !s.is_empty())
         .unwrap_or("new-aipe")
         .to_string();
-    state.suggestions.push(Suggestion {
-        icon: "+",
-        label: format!("Create aipe \"{name}\""),
-        action: CommandAction::CreateAipe { name },
-    });
+    state.suggestions.push(
+        Suggestion::new(
+            "+",
+            format!("Create aipe \"{name}\""),
+            CommandAction::CreateAipe { name },
+        )
+        .with_completion("new aipe "),
+    );
 }
 
 fn suggest_aipe_operations(
@@ -163,19 +188,25 @@ fn suggest_aipe_operations(
             .unwrap_or("")
             .to_string();
         if script.is_empty() {
-            state.suggestions.push(Suggestion {
-                icon: ">",
-                label: format!("exec <script>  — run on {cell_name}"),
-                action: CommandAction::Exec {
-                    script: String::new(),
-                },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    ">",
+                    format!("exec <script>  — run on {cell_name}"),
+                    CommandAction::Exec {
+                        script: String::new(),
+                    },
+                )
+                .with_completion("exec "),
+            );
         } else {
-            state.suggestions.push(Suggestion {
-                icon: ">",
-                label: format!("Run \"{script}\" on {cell_name}"),
-                action: CommandAction::Exec { script },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    ">",
+                    format!("Run \"{script}\" on {cell_name}"),
+                    CommandAction::Exec { script },
+                )
+                .with_completion("exec "),
+            );
         }
     }
 
@@ -186,19 +217,25 @@ fn suggest_aipe_operations(
             .unwrap_or("")
             .to_string();
         if skill.is_empty() {
-            state.suggestions.push(Suggestion {
-                icon: "v",
-                label: format!("install <skill>  — add to {cell_name}"),
-                action: CommandAction::InstallSkill {
-                    skill: String::new(),
-                },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    "v",
+                    format!("install <skill>  — add to {cell_name}"),
+                    CommandAction::InstallSkill {
+                        skill: String::new(),
+                    },
+                )
+                .with_completion("install "),
+            );
         } else {
-            state.suggestions.push(Suggestion {
-                icon: "v",
-                label: format!("Install \"{skill}\" on {cell_name}"),
-                action: CommandAction::InstallSkill { skill },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    "v",
+                    format!("Install \"{skill}\" on {cell_name}"),
+                    CommandAction::InstallSkill { skill },
+                )
+                .with_completion("install "),
+            );
         }
     }
 
@@ -209,19 +246,25 @@ fn suggest_aipe_operations(
             .unwrap_or("")
             .to_string();
         if skill.is_empty() {
-            state.suggestions.push(Suggestion {
-                icon: "x",
-                label: format!("uninstall <skill>  — remove from {cell_name}"),
-                action: CommandAction::UninstallSkill {
-                    skill: String::new(),
-                },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    "x",
+                    format!("uninstall <skill>  — remove from {cell_name}"),
+                    CommandAction::UninstallSkill {
+                        skill: String::new(),
+                    },
+                )
+                .with_completion("uninstall "),
+            );
         } else {
-            state.suggestions.push(Suggestion {
-                icon: "x",
-                label: format!("Uninstall \"{skill}\" from {cell_name}"),
-                action: CommandAction::UninstallSkill { skill },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    "x",
+                    format!("Uninstall \"{skill}\" from {cell_name}"),
+                    CommandAction::UninstallSkill { skill },
+                )
+                .with_completion("uninstall "),
+            );
         }
     }
 
@@ -233,29 +276,38 @@ fn suggest_aipe_operations(
             .unwrap_or("")
             .to_string();
         if goal.is_empty() {
-            state.suggestions.push(Suggestion {
-                icon: "!",
-                label: format!("assign <goal>  — task for {cell_name}"),
-                action: CommandAction::AssignTask {
-                    goal: String::new(),
-                },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    "!",
+                    format!("assign <goal>  — task for {cell_name}"),
+                    CommandAction::AssignTask {
+                        goal: String::new(),
+                    },
+                )
+                .with_completion("assign "),
+            );
         } else {
-            state.suggestions.push(Suggestion {
-                icon: "!",
-                label: format!("Assign \"{goal}\" to {cell_name}"),
-                action: CommandAction::AssignTask { goal },
-            });
+            state.suggestions.push(
+                Suggestion::new(
+                    "!",
+                    format!("Assign \"{goal}\" to {cell_name}"),
+                    CommandAction::AssignTask { goal },
+                )
+                .with_completion("assign "),
+            );
         }
     }
 
     // Delete aipe.
     if matches_prefix(input, "delete aipe") || matches_prefix(input, "remove aipe") {
-        state.suggestions.push(Suggestion {
-            icon: "x",
-            label: format!("Delete aipe \"{cell_name}\""),
-            action: CommandAction::DeleteAipe { entity: cell_e },
-        });
+        state.suggestions.push(
+            Suggestion::new(
+                "x",
+                format!("Delete aipe \"{cell_name}\""),
+                CommandAction::DeleteAipe { entity: cell_e },
+            )
+            .with_completion("delete aipe"),
+        );
     }
 }
 
@@ -273,11 +325,14 @@ fn suggest_delete_space(
         .get(space_e)
         .map(|(_, s, _)| s.name.as_str())
         .unwrap_or("space");
-    state.suggestions.push(Suggestion {
-        icon: "x",
-        label: format!("Delete space \"{name}\""),
-        action: CommandAction::DeleteSpace { entity: space_e },
-    });
+    state.suggestions.push(
+        Suggestion::new(
+            "x",
+            format!("Delete space \"{name}\""),
+            CommandAction::DeleteSpace { entity: space_e },
+        )
+        .with_completion("delete space"),
+    );
 }
 
 fn suggest_connect(
@@ -297,14 +352,17 @@ fn suggest_connect(
             let partial = after.to_lowercase();
             for (_, cell, _) in cells.iter() {
                 if cell.name.to_lowercase().contains(&partial) {
-                    state.suggestions.push(Suggestion {
-                        icon: "~",
-                        label: format!("connect {} to ...", cell.name),
-                        action: CommandAction::ConnectAipes {
-                            source: cell.name.clone(),
-                            target: String::new(),
-                        },
-                    });
+                    state.suggestions.push(
+                        Suggestion::new(
+                            "~",
+                            format!("connect {} to ...", cell.name),
+                            CommandAction::ConnectAipes {
+                                source: cell.name.clone(),
+                                target: String::new(),
+                            },
+                        )
+                        .with_completion(format!("connect {} to ", cell.name)),
+                    );
                 }
             }
         }
@@ -312,14 +370,14 @@ fn suggest_connect(
         let src = src_name.trim();
         let tgt = tgt_name.trim();
         if !src.is_empty() && !tgt.is_empty() {
-            state.suggestions.push(Suggestion {
-                icon: "~",
-                label: format!("Connect \"{src}\" → \"{tgt}\""),
-                action: CommandAction::ConnectAipes {
+            state.suggestions.push(Suggestion::new(
+                "~",
+                format!("Connect \"{src}\" → \"{tgt}\""),
+                CommandAction::ConnectAipes {
                     source: src.to_string(),
                     target: tgt.to_string(),
                 },
-            });
+            ));
         }
         if !src.is_empty() {
             let tgt_lower = tgt.to_lowercase();
@@ -329,14 +387,14 @@ fn suggest_connect(
                     && cell_lower.contains(&tgt_lower)
                     && cell_lower != tgt_lower
                 {
-                    state.suggestions.push(Suggestion {
-                        icon: "~",
-                        label: format!("Connect \"{src}\" → \"{}\"", cell.name),
-                        action: CommandAction::ConnectAipes {
+                    state.suggestions.push(Suggestion::new(
+                        "~",
+                        format!("Connect \"{src}\" → \"{}\"", cell.name),
+                        CommandAction::ConnectAipes {
                             source: src.to_string(),
                             target: cell.name.clone(),
                         },
-                    });
+                    ));
                 }
             }
         }
@@ -355,42 +413,38 @@ fn suggest_disconnect(state: &mut CommandBarState, input: &str) {
         let src = src_name.trim();
         let tgt = tgt_name.trim();
         if !src.is_empty() && !tgt.is_empty() {
-            state.suggestions.push(Suggestion {
-                icon: "x",
-                label: format!("Disconnect \"{src}\" ✕ \"{tgt}\""),
-                action: CommandAction::DisconnectAipes {
+            state.suggestions.push(Suggestion::new(
+                "x",
+                format!("Disconnect \"{src}\" ✕ \"{tgt}\""),
+                CommandAction::DisconnectAipes {
                     source: src.to_string(),
                     target: tgt.to_string(),
                 },
-            });
+            ));
         }
     }
 }
 
-fn suggest_navigation(
-    state: &mut CommandBarState,
-    input: &str,
-    ctx: &SuggestionContext,
-) {
+fn suggest_navigation(state: &mut CommandBarState, input: &str, ctx: &SuggestionContext) {
     if input.is_empty() {
         return;
     }
     for (entity, space, idx) in ctx.spaces.iter() {
         if space.name.to_lowercase().contains(input) {
-            state.suggestions.push(Suggestion {
-                icon: ">",
-                label: format!("Go to space \"{}\"  ({})", space.name, idx.0 + 1),
-                action: CommandAction::FocusSpace { entity },
-            });
+            state.suggestions.push(Suggestion::new(
+                ">",
+                format!("Go to space \"{}\"  ({})", space.name, idx.0 + 1),
+                CommandAction::FocusSpace { entity },
+            ));
         }
     }
     for (entity, cell, _) in ctx.cells.iter() {
         if cell.name.to_lowercase().contains(input) {
-            state.suggestions.push(Suggestion {
-                icon: ">",
-                label: format!("Focus aipe \"{}\"", cell.name),
-                action: CommandAction::FocusAipe { entity },
-            });
+            state.suggestions.push(Suggestion::new(
+                ">",
+                format!("Focus aipe \"{}\"", cell.name),
+                CommandAction::FocusAipe { entity },
+            ));
         }
     }
 }
