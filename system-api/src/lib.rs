@@ -11,8 +11,8 @@ pub mod unix;
 pub mod mock;
 
 pub use msg::{
-    AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, device, machine, region, skill,
-    space, storage, system,
+    AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, device, machine, network, region,
+    skill, space, storage, system,
 };
 pub use transport::Transport;
 
@@ -27,6 +27,8 @@ pub use api::AipeApi;
 pub use api::DeviceApi;
 #[cfg(feature = "machine")]
 pub use api::MachineApi;
+#[cfg(feature = "network")]
+pub use api::NetworkApi;
 #[cfg(feature = "region")]
 pub use api::RegionApi;
 #[cfg(feature = "skill")]

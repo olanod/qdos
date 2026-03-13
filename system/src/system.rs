@@ -6,10 +6,12 @@ use tokio::{io, time::sleep};
 
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
+use crate::network::NetworkManager;
 
 #[derive(Actor)]
 pub struct System {
     hw: ActorRef<Devices>,
+    net: ActorRef<NetworkManager>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
 }
@@ -33,6 +35,8 @@ impl Message<Cmd> for System {
                     .await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
+                let _ = self.net.stop_gracefully().await;
+                self.net.wait_for_shutdown().await;
                 let _ = self.hw.stop_gracefully().await;
                 self.hw.wait_for_shutdown().await;
                 let _ = self.broker.stop_gracefully().await;
@@ -48,9 +52,10 @@ impl System {
     pub fn new(
         broker: ActorRef<Broker<Envelope>>,
         hw: ActorRef<Devices>,
+        net: ActorRef<NetworkManager>,
         ipc: ActorRef<IpcBridge>,
     ) -> Self {
-        System { hw, broker, ipc }
+        System { hw, net, broker, ipc }
     }
 
     async fn boot(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {

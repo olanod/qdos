@@ -23,6 +23,7 @@ mod hw;
 #[cfg(feature = "distro")]
 mod hw;
 mod ipc;
+mod network;
 mod system;
 
 unsafe extern "C" {
@@ -98,9 +99,10 @@ fn run_system() {
     rt.block_on(async {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let hw = hw::device_manager(broker.clone()).await;
+        let net = network::network_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn(broker.clone());
 
-        let sys = System::spawn(System::new(broker, hw, ipc));
+        let sys = System::spawn(System::new(broker, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;
         sys.wait_for_shutdown().await;
     })

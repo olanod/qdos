@@ -32,6 +32,11 @@ mod machine;
 #[cfg(feature = "machine")]
 pub use machine::MachineApi;
 
+#[cfg(feature = "network")]
+mod network;
+#[cfg(feature = "network")]
+pub use network::NetworkApi;
+
 #[cfg(feature = "skill")]
 mod skill;
 #[cfg(feature = "skill")]

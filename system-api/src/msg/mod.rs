@@ -1,6 +1,7 @@
 pub mod aipe;
 pub mod device;
 pub mod machine;
+pub mod network;
 pub mod region;
 pub mod skill;
 pub mod space;
@@ -69,5 +70,6 @@ pub enum Msg {
     Space(space::Msg),
     Aipe(aipe::Msg),
     Machine(machine::Msg),
+    Network(network::Msg),
     Skill(skill::Msg),
 }

@@ -30,6 +30,7 @@ use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, trace, warn};
 
 mod modules_db;
+pub(crate) mod network;
 pub(crate) mod storage;
 
 type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
@@ -47,6 +48,7 @@ pub struct Devices {
     broker: ActorRef<Broker<Envelope>>,
     devices: HashMap<String, device::Info>,
     disks: HashMap<String, ActorRef<storage::Storage>>,
+    ifaces: HashMap<String, ActorRef<network::NetIface>>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
     mon_socket: StdUnixStream,
@@ -139,6 +141,10 @@ impl Message<DeviceDetected> for Devices {
                 if subsystem.as_deref() == Some("block") {
                     self.handle_block_event(&event).await;
                 }
+                // React to network interface hotplug
+                if subsystem.as_deref() == Some("net") {
+                    self.handle_net_event(&event).await;
+                }
 
                 let _ = self
                     .broker
@@ -168,6 +174,7 @@ impl Devices {
             broker,
             devices: HashMap::new(),
             disks: HashMap::new(),
+            ifaces: HashMap::new(),
             mod_db,
             modules: HashSet::new(),
             mon_socket: StdUnixStream::from(socket),
@@ -259,6 +266,9 @@ impl Actor for Devices {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
+        for (_, iface) in self.ifaces.drain() {
+            let _ = iface.stop_gracefully().await;
+        }
         for (_, disk) in self.disks.drain() {
             let _ = disk.stop_gracefully().await;
         }
@@ -303,6 +313,50 @@ impl Devices {
                 }
             }
             _ => {}
+        }
+    }
+
+    async fn handle_net_event(&mut self, event: &device::Event) {
+        let info = match &event {
+            device::Event::Added(i) => i,
+            device::Event::Removed(i) => i,
+            device::Event::Changed(i) => i,
+        };
+        // Net uevents don't always carry DEVNAME; extract interface name from
+        // the sysfs path (e.g. "/sys/devices/.../net/eth0").
+        let iface_name = info
+            .devname
+            .as_deref()
+            .or_else(|| Path::new(&info.path).file_name()?.to_str())
+            .unwrap_or("");
+        if iface_name.is_empty() {
+            return;
+        }
+
+        match &event {
+            device::Event::Added(_) => {
+                if self.ifaces.contains_key(iface_name) {
+                    return;
+                }
+                debug!("Network interface added: {iface_name}");
+                let actor = network::NetIface::spawn(network::NetIface::new(
+                    self.broker.clone(),
+                    iface_name.to_owned(),
+                ));
+                actor.wait_for_startup().await;
+                self.ifaces.insert(iface_name.to_owned(), actor);
+            }
+            device::Event::Removed(_) => {
+                if let Some(actor) = self.ifaces.remove(iface_name) {
+                    debug!("Network interface removed: {iface_name}");
+                    let _ = actor.stop_gracefully().await;
+                }
+            }
+            device::Event::Changed(_) => {
+                if let Some(actor) = self.ifaces.get(iface_name) {
+                    let _ = actor.tell(network::LinkChanged).await;
+                }
+            }
         }
     }
 }
