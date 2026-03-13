@@ -31,6 +31,7 @@ impl Plugin for SyncPlugin {
         app.add_systems(Startup, request_initial_data).add_systems(
             Update,
             (
+                // Entity sync (spawn/update), then deletion, then panel data flow.
                 handle_space_data,
                 handle_aipe_data,
                 handle_space_deleted,
@@ -40,7 +41,8 @@ impl Plugin for SyncPlugin {
                 handle_log_data,
                 handle_skills_data,
                 handle_tasks_data,
-            ),
+            )
+                .chain(),
         );
     }
 }

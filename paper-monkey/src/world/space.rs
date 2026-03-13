@@ -296,52 +296,6 @@ pub fn build_space_core(
     space_entity
 }
 
-// ── Public spawn helpers ────────────────────────────────────────────────────
-
-/// Spawn a fully-textured space with one default aipe cell.
-///
-/// Used by the placement flow.  Every entity gets a `PopAnimation` so the
-/// space "pops" onto the board.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_placed_space(
-    commands: &mut Commands,
-    meshes: &mut ResMut<Assets<Mesh>>,
-    materials: &mut ResMut<Assets<StandardMaterial>>,
-    paper: &PaperTextures,
-    name: &str,
-    grid_q: i32,
-    grid_r: i32,
-    h3_cell: CellIndex,
-    tint_index: usize,
-    rotation_deg: f32,
-    index: usize,
-) -> Entity {
-    let default_cell = CellConfig {
-        name: "Agent",
-        glyph: "AG",
-        status: AipeStatus::Idle,
-        queue_depth: 0,
-    };
-
-    build_space_core(
-        commands,
-        meshes,
-        materials,
-        paper,
-        &SpaceConfig {
-            name,
-            tint_index,
-            rotation_deg,
-            grid_q,
-            grid_r,
-            h3_cell,
-            index,
-            cells: &[default_cell],
-            with_pop: true,
-        },
-    )
-}
-
 // ── Components ──────────────────────────────────────────────────────────────
 
 /// A space — a spatial cluster of aipe cells on the canvas.

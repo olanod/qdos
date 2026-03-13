@@ -3,11 +3,11 @@ use std::io;
 use futures_core::Stream;
 
 use super::{no_response, unexpected};
-use crate::msg::{AipeId, Envelope, H3Cell, Msg};
 use crate::msg::aipe::{
     self, AipeInfo, CreateAipe, CreateTask, Event, InstalledSkill, LogEntry, Request, Response,
     Task,
 };
+use crate::msg::{AipeId, Envelope, H3Cell, Msg};
 use crate::transport::Transport;
 
 fn req(r: Request) -> Msg {
@@ -18,7 +18,10 @@ fn req(r: Request) -> Msg {
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         match $self.recv().await? {
-            Some(Envelope { msg: Msg::Aipe(aipe::Msg::Response($pat)), .. }) => Ok($val),
+            Some(Envelope {
+                msg: Msg::Aipe(aipe::Msg::Response($pat)),
+                ..
+            }) => Ok($val),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -45,45 +48,54 @@ pub trait AipeApi: Transport {
     }
 
     async fn delete_aipe(&mut self, id: AipeId) -> io::Result<()> {
-        self.publish("aipe.delete", req(Request::Delete(id))).await?;
+        self.publish("aipe.delete", req(Request::Delete(id)))
+            .await?;
         expect!(self, Response::Deleted => ())
     }
 
     // -- Skills --
 
     async fn list_skills(&mut self, aipe: AipeId) -> io::Result<Vec<InstalledSkill>> {
-        self.publish("aipe.skill.list", req(Request::ListSkills(aipe))).await?;
+        self.publish("aipe.skill.list", req(Request::ListSkills(aipe)))
+            .await?;
         expect!(self, Response::Skills(skills) => skills)
     }
 
     async fn install_skill(&mut self, aipe: AipeId, skill: &str) -> io::Result<AipeInfo> {
-        self.publish("aipe.skill.install", req(Request::InstallSkill {
-            aipe,
-            skill: skill.into(),
-        })).await?;
+        self.publish(
+            "aipe.skill.install",
+            req(Request::InstallSkill {
+                aipe,
+                skill: skill.into(),
+            }),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
     async fn uninstall_skill(&mut self, aipe: AipeId, skill: &str) -> io::Result<AipeInfo> {
-        self.publish("aipe.skill.uninstall", req(Request::UninstallSkill {
-            aipe,
-            skill: skill.into(),
-        })).await?;
+        self.publish(
+            "aipe.skill.uninstall",
+            req(Request::UninstallSkill {
+                aipe,
+                skill: skill.into(),
+            }),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
     // -- Tasks --
 
     async fn assign_task(&mut self, aipe: AipeId, task: CreateTask) -> io::Result<Task> {
-        self.publish("aipe.task.assign", req(Request::Assign {
-            aipe,
-            task,
-        })).await?;
+        self.publish("aipe.task.assign", req(Request::Assign { aipe, task }))
+            .await?;
         expect!(self, Response::TaskInfo(task) => task)
     }
 
     async fn list_tasks(&mut self, aipe: AipeId) -> io::Result<Vec<Task>> {
-        self.publish("aipe.task.list", req(Request::ListTasks(aipe))).await?;
+        self.publish("aipe.task.list", req(Request::ListTasks(aipe)))
+            .await?;
         expect!(self, Response::Tasks(tasks) => tasks)
     }
 
@@ -91,20 +103,22 @@ pub trait AipeApi: Transport {
 
     /// Send a nushell script to an aipe. Returns once queued; output appears in the log.
     async fn exec(&mut self, aipe: AipeId, script: &str) -> io::Result<()> {
-        self.publish("aipe.exec", req(Request::Exec {
-            aipe,
-            script: script.into(),
-        })).await?;
+        self.publish(
+            "aipe.exec",
+            req(Request::Exec {
+                aipe,
+                script: script.into(),
+            }),
+        )
+        .await?;
         expect!(self, Response::Queued => ())
     }
 
     // -- Log --
 
     async fn read_log(&mut self, aipe: AipeId, after: Option<u64>) -> io::Result<Vec<LogEntry>> {
-        self.publish("aipe.log", req(Request::ReadLog {
-            aipe,
-            after,
-        })).await?;
+        self.publish("aipe.log", req(Request::ReadLog { aipe, after }))
+            .await?;
         expect!(self, Response::Log(entries) => entries)
     }
 
