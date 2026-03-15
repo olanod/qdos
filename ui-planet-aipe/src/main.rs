@@ -1,12 +1,12 @@
 use bevy::prelude::*;
 
-use paper_monkey::backend;
+use planet_aipe::backend;
 #[cfg(not(feature = "mock-backend"))]
-use paper_monkey::backend::Backend;
-use paper_monkey::navigation;
-use paper_monkey::rendering;
-use paper_monkey::ui;
-use paper_monkey::world;
+use planet_aipe::backend::Backend;
+use planet_aipe::navigation;
+use planet_aipe::rendering;
+use planet_aipe::ui;
+use planet_aipe::world;
 
 fn main() {
     #[cfg(feature = "mock-backend")]

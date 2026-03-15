@@ -3,7 +3,7 @@
 mod harness;
 
 use bevy::prelude::*;
-use paper_monkey::ui::panel::{PanelState, PanelTab};
+use planet_aipe::ui::panel::{PanelState, PanelTab};
 
 #[test]
 fn panel_input_starts_with_default_prompt() {

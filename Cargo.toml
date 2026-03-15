@@ -6,7 +6,8 @@ members = [
   "system",
   "qdboot",
   "terminape",
-  "system-api", "paper-monkey",
+  "system-api",
+  "ui-planet-aipe",
 ]
 
 [workspace.dependencies]

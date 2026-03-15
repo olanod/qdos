@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
-use paper_monkey::backend::{Backend, Cmd};
+use planet_aipe::backend::{Backend, Cmd};
 
 use qdos_system_api::mock::MockTransport;
 use qdos_system_api::msg::aipe::{self, AipeInfo, AipeStatus, CreateAipe};
@@ -18,7 +18,7 @@ use qdos_system_api::{AipeId, H3Cell};
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Synchronous helper: send a command and wait for the response event.
-fn send_and_poll(backend: &Backend, cmd: Cmd) -> Vec<paper_monkey::backend::Evt> {
+fn send_and_poll(backend: &Backend, cmd: Cmd) -> Vec<planet_aipe::backend::Evt> {
     backend.send(cmd);
     // Mock transport responds instantly on its thread; give it a moment.
     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -35,7 +35,7 @@ fn list_spaces_returns_configured_spaces() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::Spaces(spaces) => {
+        planet_aipe::backend::Evt::Spaces(spaces) => {
             assert_eq!(spaces.len(), 1);
             assert_eq!(spaces[0].cell, H3Cell(0x8c2830828d4d3ff));
             assert!(matches!(spaces[0].kind, SpaceKind::Home));
@@ -59,7 +59,7 @@ fn list_aipes_returns_configured_aipes() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::Aipes(aipes) => {
+        planet_aipe::backend::Evt::Aipes(aipes) => {
             assert_eq!(aipes.len(), 1);
             assert_eq!(aipes[0].username, "archie");
             assert_eq!(aipes[0].id, AipeId(1));
@@ -86,7 +86,7 @@ fn read_log_returns_entries() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::Log(entries) => {
+        planet_aipe::backend::Evt::Log(entries) => {
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].source, "sys");
             assert_eq!(entries[0].content, "aipe started");
@@ -111,7 +111,7 @@ fn exec_returns_queued() {
     );
 
     assert_eq!(events.len(), 1);
-    assert!(matches!(events[0], paper_monkey::backend::Evt::Queued));
+    assert!(matches!(events[0], planet_aipe::backend::Evt::Queued));
 }
 
 // ── List skills ─────────────────────────────────────────────────────────────
@@ -124,7 +124,7 @@ fn list_skills_returns_installed() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::Skills(skills) => {
+        planet_aipe::backend::Evt::Skills(skills) => {
             assert_eq!(skills.len(), 1);
             assert_eq!(skills[0].name, "web-search");
             assert_eq!(skills[0].version, "0.1.0");
@@ -143,7 +143,7 @@ fn list_tasks_returns_empty() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::Tasks(tasks) => {
+        planet_aipe::backend::Evt::Tasks(tasks) => {
             assert!(tasks.is_empty());
         }
         other => panic!("expected Evt::Tasks, got {:?}", other),
@@ -190,7 +190,7 @@ fn create_space_via_backend() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::SpaceCreated(info) => {
+        planet_aipe::backend::Evt::SpaceCreated(info) => {
             assert_eq!(info.cell, new_cell);
             assert_eq!(info.region, region_cell);
             assert!(matches!(info.kind, SpaceKind::Workshop));
@@ -241,7 +241,7 @@ fn create_aipe_via_backend() {
 
     assert_eq!(events.len(), 1);
     match &events[0] {
-        paper_monkey::backend::Evt::AipeCreated(info) => {
+        planet_aipe::backend::Evt::AipeCreated(info) => {
             assert_eq!(info.id, AipeId(42));
             assert_eq!(info.username, "nova");
             assert_eq!(info.bio, "data analyst");
@@ -289,5 +289,5 @@ fn unknown_command_returns_error_or_empty() {
     // With no handler, the mock returns None from recv, which the API
     // treats as "no response" error.
     assert_eq!(events.len(), 1);
-    assert!(matches!(events[0], paper_monkey::backend::Evt::Error(_)));
+    assert!(matches!(events[0], planet_aipe::backend::Evt::Error(_)));
 }

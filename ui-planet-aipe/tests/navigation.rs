@@ -3,10 +3,10 @@
 mod harness;
 
 use bevy::prelude::*;
-use paper_monkey::navigation::{NavLevel, NavState};
-use paper_monkey::ui::input_focus::InputFocus;
-use paper_monkey::ui::panel::{PanelState, PanelTab};
-use paper_monkey::world::space::AipeStatus;
+use planet_aipe::navigation::{NavLevel, NavState};
+use planet_aipe::ui::input_focus::InputFocus;
+use planet_aipe::ui::panel::{PanelState, PanelTab};
+use planet_aipe::world::space::AipeStatus;
 
 // ── Home level ──────────────────────────────────────────────────────────────
 
@@ -234,7 +234,7 @@ fn panel_nav_captures_input_from_navigation() {
     let mut app = harness::TestApp::new(harness::mock_backend());
     harness::goto_panel(&mut app, PanelTab::Conversation);
 
-    use paper_monkey::ui::input_focus::InputLayer;
+    use planet_aipe::ui::input_focus::InputLayer;
     assert_eq!(app.res::<InputFocus>().layer, InputLayer::PanelNav);
 }
 
@@ -249,7 +249,7 @@ fn focused_input_captures_from_panel_nav() {
     app.keyboard().clear();
     app.tick(); // compute_input_focus picks up input_focused in First
 
-    use paper_monkey::ui::input_focus::InputLayer;
+    use planet_aipe::ui::input_focus::InputLayer;
     assert_eq!(app.res::<InputFocus>().layer, InputLayer::PanelInput);
 }
 

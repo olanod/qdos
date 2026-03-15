@@ -9,11 +9,11 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 
-use paper_monkey::backend::{Backend, BackendPlugin, mock};
-use paper_monkey::navigation::{NavLevel, NavState};
-use paper_monkey::ui::input_focus::InputFocusPlugin;
-use paper_monkey::ui::panel::{PanelState, PanelTab};
-use paper_monkey::world::space::{
+use planet_aipe::backend::{Backend, BackendPlugin, mock};
+use planet_aipe::navigation::{NavLevel, NavState};
+use planet_aipe::ui::input_focus::InputFocusPlugin;
+use planet_aipe::ui::panel::{PanelState, PanelTab};
+use planet_aipe::world::space::{
     AipeCell, AipeStatus, InSpace, Space, SpaceIndex, SpacePlacement, WorldOrigin,
 };
 
@@ -98,9 +98,9 @@ impl Plugin for HeadlessLogicPlugin {
 
         // Navigation — only the data resources and input system.
         app.insert_resource(NavState::default())
-            .insert_resource(paper_monkey::navigation::CameraTarget::default())
-            .insert_resource(paper_monkey::navigation::PlanetTransition::default())
-            .add_systems(Update, paper_monkey::navigation::input::nav_input);
+            .insert_resource(planet_aipe::navigation::CameraTarget::default())
+            .insert_resource(planet_aipe::navigation::PlanetTransition::default())
+            .add_systems(Update, planet_aipe::navigation::input::nav_input);
 
         // Input focus.
         app.add_plugins(InputFocusPlugin);
@@ -110,9 +110,9 @@ impl Plugin for HeadlessLogicPlugin {
         app.add_systems(
             Update,
             (
-                paper_monkey::ui::panel::panel_lifecycle,
-                paper_monkey::ui::panel::panel_nav_input,
-                paper_monkey::ui::panel::panel_text_input,
+                planet_aipe::ui::panel::panel_lifecycle,
+                planet_aipe::ui::panel::panel_nav_input,
+                planet_aipe::ui::panel::panel_text_input,
             )
                 .chain(),
         );

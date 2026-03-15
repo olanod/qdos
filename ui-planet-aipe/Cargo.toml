@@ -1,5 +1,5 @@
 [package]
-name = "paper-monkey"
+name = "planet-aipe"
 version = "0.1.0"
 edition = "2024"
 
@@ -27,7 +27,7 @@ qdos-system-api = { path = "../system-api", default-features = false, features =
 pollster = "0.4"
 
 [dev-dependencies]
-paper-monkey = { path = ".", features = ["mock-backend"] }
+planet-aipe = { path = ".", features = ["mock-backend"] }
 qdos-system-api = { path = "../system-api", features = ["transport-mock"] }
 
 [build-dependencies]
