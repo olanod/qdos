@@ -36,7 +36,7 @@ pub(crate) mod storage;
 type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
 /// Modules required by the OS that aren't discoverable via hardware modalias.
-const ESSENTIAL_MODULES: &[&str] = &["crc32c", "btrfs"];
+const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs"];
 
 pub async fn device_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<Devices> {
     let kernel_ver = crate::kernel::release().await;

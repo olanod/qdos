@@ -19,7 +19,9 @@ tracing-subscriber = "0.3.22"
 flate2 = { workspace = true }
 signal-hook = "0.4.3"
 glob = "0.3"
+dhcparse = "1"
 qdos-system-api = { path = "../system-api" }
+etherparse = "0.19"
 
 [features]
 distro = []

@@ -21,6 +21,8 @@ run_qemu:
         -initrd out/initrd.cpio \
         -device virtio-gpu-pci \
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
+        -netdev user,id=net0 \
+        -device virtio-net-pci,netdev=net0 \
         -nographic \
         -append "quiet console=ttyAMA0"
 

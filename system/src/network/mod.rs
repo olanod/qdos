@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 
 use glob::Pattern;
 use kameo::prelude::*;
@@ -7,16 +8,14 @@ use qdos_system_api::{Envelope, Msg, network};
 use tokio::io;
 use tracing::{debug, info, trace, warn};
 
+mod dhcp;
+mod link;
+
 /// System-level network manager. Coordinates higher-level networking concerns
 /// across all interface types: wired, wifi, bluetooth, lora.
 ///
 /// Subscribes to `network/*` broker events from `hw::NetIface` actors to
-/// track known interfaces. Handles connection-level logic:
-/// - DHCP / static IP assignment
-/// - Wifi scanning and association
-/// - Bluetooth pairing
-/// - LoRa channel configuration
-/// - DNS and routing
+/// track known interfaces. Auto-configures Ethernet interfaces via DHCP.
 pub struct NetworkManager {
     broker: ActorRef<Broker<Envelope>>,
     interfaces: HashMap<String, network::InterfaceInfo>,
@@ -57,19 +56,12 @@ impl NetworkManager {
         self.connections.get(&interface).cloned()
     }
 
-    /// Request a wired connection (DHCP) on the given interface.
+    /// Called when auto-configure completes for an interface.
     #[message]
-    pub async fn connect_wired(&mut self, interface: String) -> io::Result<()> {
-        info!("Connecting wired on {interface}");
-        // TODO: run DHCP client, configure IP, routes, DNS
-        let conn = network::ConnectionInfo {
-            interface: interface.clone(),
-            details: network::ConnectionDetails::Wired,
-        };
-        self.connections.insert(interface.clone(), conn.clone());
+    async fn configured(&mut self, interface: String, conn: network::ConnectionInfo) {
+        self.connections.insert(interface, conn.clone());
         self.publish("network/connected", network::Event::Connected(conn))
             .await;
-        Ok(())
     }
 
     /// Request a wifi connection.
@@ -162,14 +154,32 @@ impl NetworkManager {
 impl Message<Envelope> for NetworkManager {
     type Reply = ();
 
-    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, envelope: Envelope, ctx: &mut Context<Self, Self::Reply>) {
         let Msg::Network(network::Msg::Event(event)) = envelope.msg else {
             return;
         };
         trace!("network event: {event:?}");
         match event {
             network::Event::InterfaceUp(info) => {
-                self.interfaces.insert(info.name.clone(), info);
+                let should_configure = matches!(info.kind, network::InterfaceKind::Ethernet)
+                    && !self.connections.contains_key(&info.name);
+                self.interfaces.insert(info.name.clone(), info.clone());
+                if should_configure {
+                    let actor_ref = ctx.actor_ref().clone();
+                    tokio::spawn(async move {
+                        match auto_configure(&info).await {
+                            Ok(conn) => {
+                                let _ = actor_ref
+                                    .tell(Configured {
+                                        interface: info.name,
+                                        conn,
+                                    })
+                                    .await;
+                            }
+                            Err(e) => warn!("auto-configure {} failed: {e}", info.name),
+                        }
+                    });
+                }
             }
             network::Event::InterfaceDown(name) => {
                 self.interfaces.remove(&name);
@@ -224,4 +234,45 @@ impl NetworkManager {
             .await
             .inspect_err(|e| warn!("broker publish: {e}"));
     }
+}
+
+/// Bring up an Ethernet interface and configure it via DHCP.
+async fn auto_configure(info: &network::InterfaceInfo) -> io::Result<network::ConnectionInfo> {
+    let mac = parse_mac(&info.mac)?;
+
+    link::set_link_up(info.index).await?;
+    let lease = dhcp::request_lease(&info.name, &mac, info.index).await?;
+
+    let prefix = mask_to_prefix(lease.subnet_mask);
+    link::add_addr(info.index, lease.client_ip, prefix).await?;
+
+    if let Some(gw) = lease.gateway {
+        link::add_default_route(gw, info.index).await?;
+    }
+    info!(
+        "Configured {} via DHCP: {}/{} gw={:?}",
+        info.name, lease.client_ip, prefix, lease.gateway
+    );
+
+    Ok(network::ConnectionInfo {
+        interface: info.name.clone(),
+        details: network::ConnectionDetails::Wired,
+    })
+}
+
+fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6 {
+        return Err(io::Error::other("invalid MAC address"));
+    }
+    let mut bytes = [0u8; 6];
+    for (i, part) in parts.iter().enumerate() {
+        bytes[i] =
+            u8::from_str_radix(part, 16).map_err(|_| io::Error::other("invalid MAC hex"))?;
+    }
+    Ok(bytes)
+}
+
+fn mask_to_prefix(mask: Ipv4Addr) -> u8 {
+    u32::from(mask).leading_ones() as u8
 }
