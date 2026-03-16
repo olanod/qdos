@@ -5,6 +5,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::ui::blitz_render;
+use crate::ui::command_bar::{BAR_DEFAULT_WIDTH, BAR_HEIGHT};
 use crate::world::space::{AipeCell, AipeStatus, InSpace, Space};
 
 use super::state::*;
@@ -304,13 +305,18 @@ pub(super) fn sync_panel_ui(
         return;
     };
 
-    // Use logical (CSS) height — physical_height is already HiDPI-scaled.
-    let window_height = renderer
+    // Use logical (CSS) dimensions — physical sizes are already HiDPI-scaled.
+    let (window_width, window_height) = renderer
         .windows
         .single()
-        .map(|w| w.resolution.height() as u32)
-        .unwrap_or(PANEL_HEIGHT);
-    let panel_height = window_height.max(400);
+        .map(|w| (w.resolution.width() as u32, w.resolution.height() as u32))
+        .unwrap_or((800, PANEL_HEIGHT));
+
+    // When the window is narrow the command bar goes full-width at the bottom;
+    // shrink the panel so it doesn't render behind the bar.
+    let bar_full_width = window_width < BAR_DEFAULT_WIDTH + 16 + PANEL_WIDTH;
+    let bar_inset = if bar_full_width { BAR_HEIGHT } else { 0 };
+    let panel_height = (window_height - bar_inset).max(400);
 
     let html = panel_html(&panel, cell, panel_height);
 

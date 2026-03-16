@@ -10,6 +10,7 @@ use crate::backend::Backend;
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::blitz_render;
 use crate::ui::input_focus::{InputFocus, InputLayer};
+use crate::ui::panel::{PANEL_WIDTH, PanelState};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -120,8 +121,10 @@ struct CommandBarRoot;
 struct CommandBarImageNode;
 
 const MAX_SUGGESTIONS: usize = 6;
-const BAR_WIDTH: u32 = 500;
-const BAR_HEIGHT: u32 = 44;
+/// Height of the input row alone (no suggestions).
+pub(crate) const BAR_HEIGHT: u32 = 44;
+/// Default bar width when docked bottom-left.
+pub(crate) const BAR_DEFAULT_WIDTH: u32 = 500;
 const SUGGESTION_ROW_HEIGHT: u32 = 32;
 
 // ── Spawn UI ────────────────────────────────────────────────────────────────
@@ -133,7 +136,7 @@ fn spawn_command_bar_ui(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(16.0),
                 bottom: Val::Px(16.0),
-                width: Val::Px(BAR_WIDTH as f32),
+                width: Val::Px(BAR_DEFAULT_WIDTH as f32),
                 height: Val::Px(BAR_HEIGHT as f32),
                 ..default()
             },
@@ -276,7 +279,7 @@ struct CommandBarTemplate<'a> {
     connected: bool,
 }
 
-fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool) -> String {
+fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool, width: u32) -> String {
     let cursor_char = if blink { "|" } else { "" };
     let input_with_cursor = format!("{}{cursor_char}", state.input);
 
@@ -292,7 +295,7 @@ fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool) -> Str
         .collect();
 
     let tmpl = CommandBarTemplate {
-        width: BAR_WIDTH,
+        width,
         input_with_cursor: &input_with_cursor,
         suggestions,
         nav_icon,
@@ -334,12 +337,25 @@ impl ContextInfo<'_> {
 
 fn sync_command_bar_ui(
     state: Res<CommandBarState>,
+    panel: Res<PanelState>,
     ctx: ContextInfo,
     mut renderer: CommandBarRenderer,
 ) {
-    if !state.is_changed() {
+    if !state.is_changed() && !panel.is_changed() {
         return;
     }
+
+    let window_width = renderer
+        .windows
+        .single()
+        .map(|w| w.resolution.width() as u32)
+        .unwrap_or(800);
+
+    let panel_showing = panel.showing.is_some() && panel.slide_t > 0.001;
+
+    // Go full-width at bottom when the default bar would overlap the panel.
+    let full_width = panel_showing && window_width < BAR_DEFAULT_WIDTH + 16 + PANEL_WIDTH;
+    let bar_width = if full_width { window_width } else { BAR_DEFAULT_WIDTH };
 
     // Compute dynamic height: base 44px + suggestions when active.
     let suggestion_count = if state.input_active {
@@ -354,13 +370,22 @@ fn sync_command_bar_ui(
             0
         };
 
-    // Update the root node height.
+    // Update the root node position and size.
     for mut node in renderer.root_q.iter_mut() {
         node.height = Val::Px(dynamic_height as f32);
+        if full_width {
+            node.left = Val::Px(0.0);
+            node.bottom = Val::Px(0.0);
+            node.width = Val::Percent(100.0);
+        } else {
+            node.left = Val::Px(16.0);
+            node.bottom = Val::Px(16.0);
+            node.width = Val::Px(BAR_DEFAULT_WIDTH as f32);
+        }
     }
 
     let nav_icon = ctx.nav_icon();
-    let html = command_bar_html(&state, nav_icon, true);
+    let html = command_bar_html(&state, nav_icon, true, bar_width);
 
     let scale = renderer
         .windows
@@ -369,7 +394,7 @@ fn sync_command_bar_ui(
         .unwrap_or(1.0);
     let handle = renderer.blitz.request_render(
         html,
-        BAR_WIDTH,
+        bar_width,
         dynamic_height,
         scale,
         &mut renderer.images,

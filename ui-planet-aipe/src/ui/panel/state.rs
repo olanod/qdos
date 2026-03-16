@@ -5,7 +5,7 @@ use bevy::prelude::*;
 // ── Constants ───────────────────────────────────────────────────────────────
 
 pub(super) const DEFAULT_INPUT: &str = "msg r#'";
-pub(super) const PANEL_WIDTH: u32 = 420;
+pub(crate) const PANEL_WIDTH: u32 = 420;
 pub(super) const PANEL_HEIGHT: u32 = 700;
 pub(super) const SLIDE_SPEED: f32 = 8.0;
 
