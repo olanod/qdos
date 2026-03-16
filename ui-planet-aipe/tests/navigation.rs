@@ -110,7 +110,7 @@ fn space_level_auto_focuses_first_cell() {
 }
 
 #[test]
-fn enter_from_space_drills_into_cell() {
+fn enter_from_space_opens_panel() {
     let mut app = harness::TestApp::new(harness::mock_backend());
     let (space_e, cell_e) =
         harness::spawn_space_with_cell(&mut app, "Research", "Scraper", "SR", 0, AipeStatus::Idle);
@@ -123,38 +123,8 @@ fn enter_from_space_drills_into_cell() {
     app.keyboard().press(KeyCode::Enter);
     app.tick();
 
-    assert_eq!(app.res::<NavState>().level, NavLevel::Cell);
-    assert_eq!(app.res::<NavState>().focused_cell, Some(cell_e));
-}
-
-// ── Cell level ──────────────────────────────────────────────────────────────
-
-#[test]
-fn escape_from_cell_returns_to_space() {
-    let mut app = harness::TestApp::new(harness::mock_backend());
-    let (space_e, cell_e) =
-        harness::spawn_space_with_cell(&mut app, "Research", "Scraper", "SR", 0, AipeStatus::Idle);
-    harness::goto_cell(&mut app, space_e, cell_e);
-
-    assert_eq!(app.res::<NavState>().level, NavLevel::Cell);
-
-    app.keyboard().press(KeyCode::Escape);
-    app.tick();
-
-    assert_eq!(app.res::<NavState>().level, NavLevel::Space);
-}
-
-#[test]
-fn enter_from_cell_opens_panel() {
-    let mut app = harness::TestApp::new(harness::mock_backend());
-    let (space_e, cell_e) =
-        harness::spawn_space_with_cell(&mut app, "Research", "Scraper", "SR", 0, AipeStatus::Idle);
-    harness::goto_cell(&mut app, space_e, cell_e);
-
-    app.keyboard().press(KeyCode::Enter);
-    app.tick();
-
     assert_eq!(app.res::<NavState>().level, NavLevel::Panel);
+    assert_eq!(app.res::<NavState>().focused_cell, Some(cell_e));
 }
 
 // ── Full drill-down ─────────────────────────────────────────────────────────
@@ -184,15 +154,9 @@ fn full_drill_down_home_to_panel() {
     app.keyboard().clear();
     assert_eq!(app.res::<NavState>().level, NavLevel::Space);
 
-    // Space auto-focuses cell, then Enter → Cell.
+    // Space auto-focuses cell, then Enter → Panel.
     app.tick(); // auto-focus
     app.keyboard().clear();
-    app.keyboard().press(KeyCode::Enter);
-    app.tick();
-    app.keyboard().clear();
-    assert_eq!(app.res::<NavState>().level, NavLevel::Cell);
-
-    // Cell → Panel.
     app.keyboard().press(KeyCode::Enter);
     app.tick();
     assert_eq!(app.res::<NavState>().level, NavLevel::Panel);
@@ -209,13 +173,7 @@ fn full_escape_back_panel_to_home() {
         harness::spawn_space_with_cell(&mut app, "Research", "Scraper", "SR", 0, AipeStatus::Idle);
     harness::goto_panel(&mut app, PanelTab::Conversation);
 
-    // Panel → Cell (Esc from PanelNav).
-    app.keyboard().press(KeyCode::Escape);
-    app.tick();
-    app.keyboard().clear();
-    assert_eq!(app.res::<NavState>().level, NavLevel::Cell);
-
-    // Cell → Space.
+    // Panel → Space (Esc from PanelNav).
     app.keyboard().press(KeyCode::Escape);
     app.tick();
     app.keyboard().clear();
@@ -302,15 +260,10 @@ fn drill_into_second_space() {
     assert_eq!(app.res::<NavState>().level, NavLevel::Space);
     assert_eq!(app.res::<NavState>().focused_space, Some(space_b));
 
-    // Auto-focus cell, then drill to Cell and Panel.
+    // Auto-focus cell, then Enter → Panel directly.
     app.tick();
     app.keyboard().clear();
     assert_eq!(app.res::<NavState>().focused_cell, Some(cell_b));
-
-    app.keyboard().press(KeyCode::Enter);
-    app.tick();
-    app.keyboard().clear();
-    assert_eq!(app.res::<NavState>().level, NavLevel::Cell);
 
     app.keyboard().press(KeyCode::Enter);
     app.tick();

@@ -5194,28 +5194,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d211803b9b6b570f68772237e415a029d5a50c65d382910b879fb19d3271f94d"
 
 [[package]]
-name = "paper-monkey"
-version = "0.1.0"
-dependencies = [
- "anyrender",
- "anyrender_vello",
- "askama",
- "bevy",
- "blitz-dom",
- "blitz-html",
- "blitz-paint",
- "blitz-traits",
- "h3o",
- "paper-monkey",
- "parley",
- "pollster",
- "qdos-system-api",
- "serde_json",
- "vello",
- "wgpu",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5444,6 +5422,28 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
+
+[[package]]
+name = "planet-aipe"
+version = "0.1.0"
+dependencies = [
+ "anyrender",
+ "anyrender_vello",
+ "askama",
+ "bevy",
+ "blitz-dom",
+ "blitz-html",
+ "blitz-paint",
+ "blitz-traits",
+ "h3o",
+ "parley",
+ "planet-aipe",
+ "pollster",
+ "qdos-system-api",
+ "serde_json",
+ "vello",
+ "wgpu",
+]
 
 [[package]]
 name = "png"

@@ -8,8 +8,7 @@ use crate::core::hex;
 use crate::navigation::{NavLevel, NavState};
 use crate::rendering::canvas::MainCamera;
 use crate::rendering::theme;
-use crate::world::space::{AipeCell, ApiAipeId, Space, SpaceIndex, SpacePlacement};
-use crate::world::wire::{self, WireConnection};
+use crate::world::space::{ApiAipeId, Space, SpaceIndex, SpacePlacement};
 
 use super::{CommandAction, RunCommandEvent};
 
@@ -18,7 +17,6 @@ use super::{CommandAction, RunCommandEvent};
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_commands(
     mut events: MessageReader<RunCommandEvent>,
-    mut commands: Commands,
     backend: Option<Res<Backend>>,
     mut nav: ResMut<NavState>,
     mut placement: ResMut<SpacePlacement>,
@@ -26,9 +24,7 @@ pub(super) fn execute_commands(
     camera_q: Query<&Transform, With<MainCamera>>,
     spaces: Query<(&SpaceIndex, &Transform), With<Space>>,
     space_data: Query<&Space>,
-    cell_query: Query<(Entity, &AipeCell)>,
     aipe_ids: Query<&ApiAipeId>,
-    wire_query: Query<(Entity, &WireConnection)>,
 ) {
     for RunCommandEvent(action) in events.read() {
         match action {
@@ -149,35 +145,6 @@ pub(super) fn execute_commands(
                 }
             }
 
-            // ── Wire operations (local ECS) ────────────────────────────
-            CommandAction::ConnectAipes { source, target } => {
-                let src_e = wire::find_cell_by_name(source, &cell_query);
-                let tgt_e = wire::find_cell_by_name(target, &cell_query);
-                match (src_e, tgt_e) {
-                    (Some(s), Some(t)) => {
-                        wire::create_wire(&mut commands, s, t);
-                        info!("Connected \"{source}\" → \"{target}\"");
-                    }
-                    (None, _) => warn!("Could not find aipe named \"{source}\""),
-                    (_, None) => warn!("Could not find aipe named \"{target}\""),
-                }
-            }
-            CommandAction::DisconnectAipes { source, target } => {
-                let src_e = wire::find_cell_by_name(source, &cell_query);
-                let tgt_e = wire::find_cell_by_name(target, &cell_query);
-                match (src_e, tgt_e) {
-                    (Some(s), Some(t)) => {
-                        if wire::remove_wire(&mut commands, &wire_query, s, t) {
-                            info!("Disconnected \"{source}\" ✕ \"{target}\"");
-                        } else {
-                            warn!("No wire found from \"{source}\" to \"{target}\"");
-                        }
-                    }
-                    (None, _) => warn!("Could not find aipe named \"{source}\""),
-                    (_, None) => warn!("Could not find aipe named \"{target}\""),
-                }
-            }
-
             // ── Navigation (local) ─────────────────────────────────────
             CommandAction::FocusSpace { entity } => {
                 nav.focused_space = Some(*entity);
@@ -186,7 +153,7 @@ pub(super) fn execute_commands(
             }
             CommandAction::FocusAipe { entity } => {
                 nav.focused_cell = Some(*entity);
-                nav.level = NavLevel::Cell;
+                nav.level = NavLevel::Space;
                 info!("Navigating to aipe");
             }
         }

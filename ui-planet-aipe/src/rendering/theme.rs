@@ -17,9 +17,6 @@ pub const AIPE_ACTIVE: Color = Color::srgb(0.784, 0.486, 0.165); // #C87C2A ambe
 pub const AIPE_WAITING: Color = Color::srgb(0.478, 0.608, 0.710); // #7A9BB5 dusty blue
 pub const AIPE_ERROR: Color = Color::srgb(0.710, 0.353, 0.290); // #B55A4A muted red
 
-// ── Wires ───────────────────────────────────────────────────────────────────
-pub const WIRE_COLOR: Color = Color::srgb(0.608, 0.580, 0.557); // #9B948E
-
 // ── Space tints (8 preset muted card-stock colors) ───────────────────────────
 //
 // Space fills should read as *almost white* — the faintest whisper of a

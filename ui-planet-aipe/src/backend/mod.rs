@@ -102,6 +102,7 @@ pub enum Evt {
 pub struct Backend {
     tx: mpsc::Sender<Cmd>,
     rx: Mutex<mpsc::Receiver<Evt>>,
+    pub connected: bool,
 }
 
 impl Backend {
@@ -110,6 +111,7 @@ impl Backend {
         Self {
             tx,
             rx: Mutex::new(rx),
+            connected: true,
         }
     }
 
@@ -155,6 +157,7 @@ impl Backend {
         Self {
             tx,
             rx: Mutex::new(rx),
+            connected: false,
         }
     }
 }

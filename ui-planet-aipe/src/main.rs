@@ -37,7 +37,6 @@ fn main() {
             ui::blitz_render::BlitzPlugin,
             ui::command_bar::CommandBarPlugin,
             ui::panel::PanelPlugin,
-            world::wire::WirePlugin,
             backend::BackendPlugin,
         ))
         .run();

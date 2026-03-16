@@ -90,10 +90,9 @@ pub fn nav_input(
             handle_planet_input(&keyboard, &mut nav, &mut transition, &space_data, &globe_q)
         }
         NavLevel::Home => handle_canvas_input(&keyboard, &mut nav, &mut transition, &spaces),
-        NavLevel::Space => {
+        NavLevel::Space | NavLevel::Cell => {
             handle_space_input(&keyboard, &mut nav, command_bar.as_deref_mut(), &cells)
         }
-        NavLevel::Cell => handle_cell_input(&keyboard, &mut nav, &cells),
         NavLevel::Panel => {} // Handled by panel_nav_input / panel_text_input
     }
 }
@@ -266,9 +265,9 @@ fn handle_space_input(
     if space_cells.is_empty() {
         // Space has no aipes — prompt to create one.
         if let Some(cb) = command_bar
-            && !cb.open
+            && !cb.input_active
         {
-            cb.open = true;
+            cb.input_active = true;
             cb.input = "new aipe ".to_string();
             cb.selected = 0;
         }
@@ -286,41 +285,11 @@ fn handle_space_input(
     navigate_among_cells(keyboard, nav, &space_cells);
 
     if keyboard.just_pressed(KeyCode::Enter) && nav.focused_cell.is_some() {
-        nav.level = NavLevel::Cell;
-    }
-}
-
-// ── Level 3: Cell ───────────────────────────────────────────────────────────
-
-fn handle_cell_input(
-    keyboard: &ButtonInput<KeyCode>,
-    nav: &mut NavState,
-    cells: &Query<(Entity, &InSpace, &Transform), With<AipeCell>>,
-) {
-    if keyboard.just_pressed(KeyCode::Escape) {
-        nav.level = NavLevel::Space;
-        return;
-    }
-
-    let Some(space_entity) = nav.focused_space else {
-        nav.level = NavLevel::Home;
-        return;
-    };
-
-    let space_cells: Vec<(Entity, Vec2)> = cells
-        .iter()
-        .filter(|(_, iz, _)| iz.0 == space_entity)
-        .map(|(e, _, tf)| (e, tf.translation.truncate()))
-        .collect();
-
-    navigate_among_cells(keyboard, nav, &space_cells);
-
-    if keyboard.just_pressed(KeyCode::Enter) && nav.focused_cell.is_some() {
         nav.level = NavLevel::Panel;
     }
 }
 
-/// Shared arrow-key cell navigation used by both Space and Cell levels.
+/// Shared arrow-key cell navigation.
 fn navigate_among_cells(
     keyboard: &ButtonInput<KeyCode>,
     nav: &mut NavState,

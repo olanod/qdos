@@ -56,9 +56,9 @@ pub fn panel_nav_input(
         panel.dirty = true;
     }
 
-    // Escape: close panel (drop to Cell level).
+    // Escape: close panel (drop to Space level).
     if keyboard.just_pressed(KeyCode::Escape) {
-        nav.level = NavLevel::Cell;
+        nav.level = NavLevel::Space;
     }
 }
 

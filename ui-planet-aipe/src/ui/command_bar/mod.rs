@@ -6,12 +6,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
-use std::fmt::Write;
-
-use crate::navigation::NavState;
+use crate::backend::Backend;
+use crate::navigation::{NavLevel, NavState};
 use crate::ui::blitz_render;
 use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::world::space::{AipeCell, Space};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -26,9 +24,10 @@ impl Plugin for CommandBarPlugin {
             .add_systems(
                 Update,
                 (
-                    toggle_command_bar,
+                    activate_command_bar,
                     command_bar_input,
                     suggestions::generate_suggestions,
+                    sync_backend_status,
                     sync_command_bar_ui,
                     actions::execute_commands,
                 )
@@ -41,13 +40,14 @@ impl Plugin for CommandBarPlugin {
 
 #[derive(Resource, Default)]
 pub struct CommandBarState {
-    pub open: bool,
+    pub input_active: bool,
     pub input: String,
     pub suggestions: Vec<Suggestion>,
     pub selected: usize,
-    /// Skip input processing on the frame the bar opens so the trigger key
+    pub connected: bool,
+    /// Skip input processing on the frame the bar activates so the trigger key
     /// (Space / `/`) doesn't leak into the text field.
-    just_opened: bool,
+    just_activated: bool,
 }
 
 /// Separate from CommandBarState to avoid triggering change detection loops.
@@ -103,10 +103,6 @@ pub enum CommandAction {
     // Execution
     Exec { script: String },
 
-    // Wire operations (local ECS, not backend)
-    ConnectAipes { source: String, target: String },
-    DisconnectAipes { source: String, target: String },
-
     // Navigation (local)
     FocusSpace { entity: Entity },
     FocusAipe { entity: Entity },
@@ -121,11 +117,12 @@ struct RunCommandEvent(CommandAction);
 struct CommandBarRoot;
 
 #[derive(Component)]
-struct CommandBarImage;
+struct CommandBarImageNode;
 
 const MAX_SUGGESTIONS: usize = 6;
-const BAR_WIDTH: u32 = 580;
-const BAR_HEIGHT: u32 = 300;
+const BAR_WIDTH: u32 = 500;
+const BAR_HEIGHT: u32 = 44;
+const SUGGESTION_ROW_HEIGHT: u32 = 32;
 
 // ── Spawn UI ────────────────────────────────────────────────────────────────
 
@@ -133,46 +130,46 @@ fn spawn_command_bar_ui(mut commands: Commands) {
     commands
         .spawn((
             Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Start,
-                padding: UiRect::top(Val::Percent(12.0)),
                 position_type: PositionType::Absolute,
+                left: Val::Px(16.0),
+                bottom: Val::Px(16.0),
+                width: Val::Px(BAR_WIDTH as f32),
+                height: Val::Px(BAR_HEIGHT as f32),
                 ..default()
             },
             GlobalZIndex(900),
-            Visibility::Hidden,
+            Visibility::Visible,
             CommandBarRoot,
         ))
         .with_children(|root| {
             root.spawn((
                 ImageNode::default(),
                 Node {
-                    width: Val::Px(BAR_WIDTH as f32),
-                    height: Val::Px(BAR_HEIGHT as f32),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
-                CommandBarImage,
+                CommandBarImageNode,
             ));
         });
 }
 
-// ── Toggle open / close ─────────────────────────────────────────────────────
+// ── Activate / deactivate input ─────────────────────────────────────────────
 
-fn toggle_command_bar(
+fn activate_command_bar(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<CommandBarState>,
     focus: Res<InputFocus>,
 ) {
-    if state.open || (focus.layer != InputLayer::Navigation && focus.layer != InputLayer::PanelNav)
+    if state.input_active
+        || (focus.layer != InputLayer::Navigation && focus.layer != InputLayer::PanelNav)
     {
         return;
     }
 
     if keyboard.just_pressed(KeyCode::Space) || keyboard.just_pressed(KeyCode::Slash) {
-        state.open = true;
-        state.just_opened = true;
+        state.input_active = true;
+        state.just_activated = true;
         state.input.clear();
         state.suggestions.clear();
         state.selected = 0;
@@ -186,13 +183,13 @@ fn command_bar_input(
     mut state: ResMut<CommandBarState>,
     mut run_events: MessageWriter<RunCommandEvent>,
 ) {
-    if !state.open {
+    if !state.input_active {
         events.clear();
         return;
     }
 
-    if state.just_opened {
-        state.just_opened = false;
+    if state.just_activated {
+        state.just_activated = false;
         events.clear();
         return;
     }
@@ -216,7 +213,7 @@ fn command_bar_input(
                 state.selected = 0;
             }
             Key::Escape => {
-                state.open = false;
+                state.input_active = false;
                 state.input.clear();
                 state.suggestions.clear();
             }
@@ -239,12 +236,24 @@ fn command_bar_input(
                     run_events.write(RunCommandEvent(action));
                 }
 
-                state.open = false;
+                state.input_active = false;
                 state.input.clear();
                 state.suggestions.clear();
             }
             _ => {}
         }
+    }
+}
+
+// ── Sync backend connectivity ───────────────────────────────────────────────
+
+fn sync_backend_status(
+    backend: Option<Res<Backend>>,
+    mut state: ResMut<CommandBarState>,
+) {
+    let connected = backend.is_some_and(|b| b.connected);
+    if state.connected != connected {
+        state.connected = connected;
     }
 }
 
@@ -262,10 +271,12 @@ struct CommandBarTemplate<'a> {
     width: u32,
     input_with_cursor: &'a str,
     suggestions: Vec<SuggestionView<'a>>,
-    context: &'a str,
+    nav_icon: &'a str,
+    input_active: bool,
+    connected: bool,
 }
 
-fn command_bar_html(state: &CommandBarState, context: &str, blink: bool) -> String {
+fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool) -> String {
     let cursor_char = if blink { "|" } else { "" };
     let input_with_cursor = format!("{}{cursor_char}", state.input);
 
@@ -284,7 +295,9 @@ fn command_bar_html(state: &CommandBarState, context: &str, blink: bool) -> Stri
         width: BAR_WIDTH,
         input_with_cursor: &input_with_cursor,
         suggestions,
-        context,
+        nav_icon,
+        input_active: state.input_active,
+        connected: state.connected,
     };
 
     tmpl.render().expect("command bar template render failed")
@@ -297,35 +310,25 @@ struct CommandBarRenderer<'w, 's> {
     render_state: ResMut<'w, CommandBarRenderState>,
     images: ResMut<'w, Assets<Image>>,
     blitz: ResMut<'w, blitz_render::BlitzAsync>,
-    root_q: Query<'w, 's, &'static mut Visibility, With<CommandBarRoot>>,
-    img_q: Query<'w, 's, &'static mut ImageNode, With<CommandBarImage>>,
+    root_q: Query<'w, 's, &'static mut Node, With<CommandBarRoot>>,
+    img_q: Query<'w, 's, &'static mut ImageNode, With<CommandBarImageNode>>,
     windows: Query<'w, 's, &'static Window>,
 }
 
 #[derive(SystemParam)]
-struct ContextInfo<'w, 's> {
+struct ContextInfo<'w> {
     nav: Res<'w, NavState>,
-    spaces: Query<'w, 's, &'static Space>,
-    cells: Query<'w, 's, &'static AipeCell>,
 }
 
-impl ContextInfo<'_, '_> {
-    fn build_context_string(&self) -> String {
-        let mut s = format!("Context: {}", self.nav.level.label());
-
-        if let Some(space_e) = self.nav.focused_space
-            && let Ok(space) = self.spaces.get(space_e)
-        {
-            let _ = write!(s, " › Space: {}", space.name);
+impl ContextInfo<'_> {
+    fn nav_icon(&self) -> &'static str {
+        match self.nav.level {
+            NavLevel::Cell | NavLevel::Panel => {
+                // At cell/panel level, show aipe glyph
+                "\u{2B23}" // ⬣
+            }
+            _ => "\u{2B21}", // ⬡
         }
-
-        if let Some(cell_e) = self.nav.focused_cell
-            && let Ok(cell) = self.cells.get(cell_e)
-        {
-            let _ = write!(s, " › Aipe: {}", cell.name);
-        }
-
-        s
     }
 }
 
@@ -334,20 +337,30 @@ fn sync_command_bar_ui(
     ctx: ContextInfo,
     mut renderer: CommandBarRenderer,
 ) {
-    for mut vis in renderer.root_q.iter_mut() {
-        *vis = if state.open {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-    }
-
-    if !state.open || !state.is_changed() {
+    if !state.is_changed() {
         return;
     }
 
-    let context = ctx.build_context_string();
-    let html = command_bar_html(&state, &context, true);
+    // Compute dynamic height: base 44px + suggestions when active.
+    let suggestion_count = if state.input_active {
+        state.suggestions.len() as u32
+    } else {
+        0
+    };
+    let dynamic_height = BAR_HEIGHT
+        + if suggestion_count > 0 {
+            suggestion_count * SUGGESTION_ROW_HEIGHT + 8 + 1 // 8px padding + 1px divider
+        } else {
+            0
+        };
+
+    // Update the root node height.
+    for mut node in renderer.root_q.iter_mut() {
+        node.height = Val::Px(dynamic_height as f32);
+    }
+
+    let nav_icon = ctx.nav_icon();
+    let html = command_bar_html(&state, nav_icon, true);
 
     let scale = renderer
         .windows
@@ -357,7 +370,7 @@ fn sync_command_bar_ui(
     let handle = renderer.blitz.request_render(
         html,
         BAR_WIDTH,
-        BAR_HEIGHT,
+        dynamic_height,
         scale,
         &mut renderer.images,
         renderer.render_state.handle.as_ref(),

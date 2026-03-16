@@ -4,7 +4,6 @@ use crate::navigation::{NavLevel, NavState};
 use crate::ui::command_bar::CommandBarState;
 use crate::ui::panel::PanelState;
 use crate::world::space::SpacePlacement;
-use crate::world::wire::WireModeState;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -32,10 +31,10 @@ pub struct InputFocus {
 /// Active input layer — only one is active at a time.
 ///
 /// Priority from highest to lowest:
-///   CommandBar > Placement > WireMode > PanelInput > PanelNav > Navigation
+///   CommandBar > Placement > PanelInput > PanelNav > Navigation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InputLayer {
-    /// Normal navigation: globe, home, space, cell levels.
+    /// Normal navigation: globe, home, space levels.
     #[default]
     Navigation,
     /// Panel is open, text input not focused.
@@ -44,8 +43,6 @@ pub enum InputLayer {
     /// Panel text input is focused — captures all keys.
     /// Esc unfocuses back to PanelNav.
     PanelInput,
-    /// Wire mode is active.
-    WireMode,
     /// Space placement mode is active.
     Placement,
     /// Command bar is open — top-level text input.
@@ -57,21 +54,17 @@ pub enum InputLayer {
 pub fn compute_input_focus(
     nav: Res<NavState>,
     command_bar: Option<Res<CommandBarState>>,
-    wire_mode: Option<Res<WireModeState>>,
     placement: Option<Res<SpacePlacement>>,
     panel: Option<Res<PanelState>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    let cb_open = command_bar.is_some_and(|cb| cb.open);
+    let cb_open = command_bar.is_some_and(|cb| cb.input_active);
     let placement_active = placement.is_some_and(|p| p.active);
-    let wire_active = wire_mode.is_some_and(|w| w.active);
 
     focus.layer = if cb_open {
         InputLayer::CommandBar
     } else if placement_active {
         InputLayer::Placement
-    } else if wire_active {
-        InputLayer::WireMode
     } else if nav.level == NavLevel::Panel {
         if panel.is_some_and(|p| p.input_focused) {
             InputLayer::PanelInput

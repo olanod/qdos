@@ -30,7 +30,7 @@ pub(super) fn generate_suggestions(state: ResMut<CommandBarState>, ctx: Suggesti
     }
 
     let state = state.into_inner();
-    if !state.open {
+    if !state.input_active {
         return;
     }
 
@@ -62,10 +62,6 @@ pub(super) fn generate_suggestions(state: ResMut<CommandBarState>, ctx: Suggesti
     if inside_space && let Some(space_e) = ctx.nav.focused_space {
         suggest_delete_space(state, &input, space_e, &ctx);
     }
-
-    // Wire operations (connect/disconnect).
-    suggest_connect(state, &input, &ctx.cells);
-    suggest_disconnect(state, &input);
 
     // Navigation: fuzzy search for spaces and aipes.
     suggest_navigation(state, &input, &ctx);
@@ -333,96 +329,6 @@ fn suggest_delete_space(
         )
         .with_completion("delete space"),
     );
-}
-
-fn suggest_connect(
-    state: &mut CommandBarState,
-    input: &str,
-    cells: &Query<(Entity, &AipeCell, &InSpace)>,
-) {
-    if !matches_prefix(input, "connect") {
-        return;
-    }
-    let after = strip_command_prefix(&state.input, "connect")
-        .unwrap_or("")
-        .to_string();
-
-    if after.is_empty() || !after.contains(" to ") {
-        if !after.is_empty() {
-            let partial = after.to_lowercase();
-            for (_, cell, _) in cells.iter() {
-                if cell.name.to_lowercase().contains(&partial) {
-                    state.suggestions.push(
-                        Suggestion::new(
-                            "~",
-                            format!("connect {} to ...", cell.name),
-                            CommandAction::ConnectAipes {
-                                source: cell.name.clone(),
-                                target: String::new(),
-                            },
-                        )
-                        .with_completion(format!("connect {} to ", cell.name)),
-                    );
-                }
-            }
-        }
-    } else if let Some((src_name, tgt_name)) = after.split_once(" to ") {
-        let src = src_name.trim();
-        let tgt = tgt_name.trim();
-        if !src.is_empty() && !tgt.is_empty() {
-            state.suggestions.push(Suggestion::new(
-                "~",
-                format!("Connect \"{src}\" → \"{tgt}\""),
-                CommandAction::ConnectAipes {
-                    source: src.to_string(),
-                    target: tgt.to_string(),
-                },
-            ));
-        }
-        if !src.is_empty() {
-            let tgt_lower = tgt.to_lowercase();
-            for (_, cell, _) in cells.iter() {
-                let cell_lower = cell.name.to_lowercase();
-                if !tgt_lower.is_empty()
-                    && cell_lower.contains(&tgt_lower)
-                    && cell_lower != tgt_lower
-                {
-                    state.suggestions.push(Suggestion::new(
-                        "~",
-                        format!("Connect \"{src}\" → \"{}\"", cell.name),
-                        CommandAction::ConnectAipes {
-                            source: src.to_string(),
-                            target: cell.name.clone(),
-                        },
-                    ));
-                }
-            }
-        }
-    }
-}
-
-fn suggest_disconnect(state: &mut CommandBarState, input: &str) {
-    if !matches_prefix(input, "disconnect") {
-        return;
-    }
-    let after = strip_command_prefix(&state.input, "disconnect")
-        .unwrap_or("")
-        .to_string();
-
-    if let Some((src_name, tgt_name)) = after.split_once(" from ") {
-        let src = src_name.trim();
-        let tgt = tgt_name.trim();
-        if !src.is_empty() && !tgt.is_empty() {
-            state.suggestions.push(Suggestion::new(
-                "x",
-                format!("Disconnect \"{src}\" ✕ \"{tgt}\""),
-                CommandAction::DisconnectAipes {
-                    source: src.to_string(),
-                    target: tgt.to_string(),
-                },
-            ));
-        }
-    }
 }
 
 fn suggest_navigation(state: &mut CommandBarState, input: &str, ctx: &SuggestionContext) {

@@ -5,7 +5,6 @@ use crate::rendering::theme;
 use crate::world::space::{
     AipeCell, CellBaseZ, InSpace, Space, SpaceBorder, SpaceBorderOf, SpacePlacement, SpaceRadius,
 };
-use crate::world::wire::{WireModeState, WireViewState};
 
 use super::state::{NavLevel, NavState, PlanetTransition};
 
@@ -299,15 +298,9 @@ pub(crate) fn dim_inactive_spaces(
 pub(crate) fn update_level_hint(
     nav: Res<NavState>,
     placement: Res<SpacePlacement>,
-    wire_mode: Res<WireModeState>,
-    wire_view: Res<WireViewState>,
     mut query: Query<&mut Text, With<LevelHint>>,
 ) {
-    if !nav.is_changed()
-        && !placement.is_changed()
-        && !wire_mode.is_changed()
-        && !wire_view.is_changed()
-    {
+    if !nav.is_changed() && !placement.is_changed() {
         return;
     }
 
@@ -320,20 +313,12 @@ pub(crate) fn update_level_hint(
             return;
         }
 
-        let base = match nav.level {
+        **text = match nav.level {
             NavLevel::Home => nav.level.label().to_string(),
             _ => {
                 let idx = nav.focused_space.map(|_| "").unwrap_or("");
                 format!("{}{}", nav.level.label(), idx)
             }
-        };
-
-        **text = if wire_mode.active {
-            format!("{} · WIRE MODE", base)
-        } else if wire_view.active {
-            format!("{} · WIRE VIEW", base)
-        } else {
-            base
         };
     }
 }
