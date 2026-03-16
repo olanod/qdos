@@ -1,9 +1,9 @@
 use bevy::prelude::*;
 
-use crate::core::hex;
+use crate::core::h3_grid;
 use crate::rendering::canvas::MainCamera;
 use crate::rendering::theme;
-use crate::world::space::{Space, SpacePlacement, SpaceRadius};
+use crate::world::space::{Placement, Space, SpaceRadius, WorldOrigin};
 
 use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPhase};
 
@@ -11,19 +11,18 @@ use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, Transitio
 
 pub(crate) fn update_camera_target(
     nav: Res<NavState>,
-    placement: Res<SpacePlacement>,
+    placement: Res<Placement>,
+    world_origin: Res<WorldOrigin>,
     mut target: ResMut<CameraTarget>,
     spaces: Query<(&Transform, &SpaceRadius), With<Space>>,
 ) {
     // During placement, track the cursor.
-    if placement.active && placement.is_changed() {
-        let pos = hex::axial_to_pixel(
-            placement.cursor_q,
-            placement.cursor_r,
-            theme::GRID_HEX_RADIUS,
-        );
-        target.center = pos;
-        target.distance = theme::CAMERA_DISTANCE;
+    if placement.active() && placement.is_changed() {
+        if let (Some(cursor_cell), Some(origin)) = (placement.cursor_cell, world_origin.cell) {
+            let pos = h3_grid::cell_to_canvas_pos(cursor_cell, origin, world_origin.scale);
+            target.center = pos;
+            target.distance = theme::CAMERA_DISTANCE;
+        }
         return;
     }
 

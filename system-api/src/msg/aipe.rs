@@ -59,6 +59,8 @@ pub struct CreateAipe {
     pub bio: String,
     /// Parent space (res12).
     pub space: H3Cell,
+    /// Specific res14 cell within the space. None = backend picks.
+    pub cell: Option<H3Cell>,
     /// Skills to install on creation.
     pub skills: Vec<String>,
     /// If spawned by another aipe, its id. None = user-created root aipe.
@@ -94,6 +96,8 @@ pub struct AipeInfo {
     pub bio: String,
     /// Parent space (res12).
     pub space: H3Cell,
+    /// Specific res14 cell within the space. None = not assigned.
+    pub cell: Option<H3Cell>,
     pub status: AipeStatus,
     pub skills: Vec<String>,
     /// Parent aipe that spawned this one. None = user-created root aipe.

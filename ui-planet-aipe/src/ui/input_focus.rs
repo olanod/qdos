@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::command_bar::CommandBarState;
 use crate::ui::panel::PanelState;
-use crate::world::space::SpacePlacement;
+use crate::world::space::Placement;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -43,7 +43,7 @@ pub enum InputLayer {
     /// Panel text input is focused — captures all keys.
     /// Esc unfocuses back to PanelNav.
     PanelInput,
-    /// Space placement mode is active.
+    /// Placement mode is active (space or aipe).
     Placement,
     /// Command bar is open — top-level text input.
     CommandBar,
@@ -54,12 +54,12 @@ pub enum InputLayer {
 pub fn compute_input_focus(
     nav: Res<NavState>,
     command_bar: Option<Res<CommandBarState>>,
-    placement: Option<Res<SpacePlacement>>,
+    placement: Option<Res<Placement>>,
     panel: Option<Res<PanelState>>,
     mut focus: ResMut<InputFocus>,
 ) {
     let cb_open = command_bar.is_some_and(|cb| cb.input_active);
-    let placement_active = placement.is_some_and(|p| p.active);
+    let placement_active = placement.is_some_and(|p| p.active());
 
     focus.layer = if cb_open {
         InputLayer::CommandBar

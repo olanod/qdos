@@ -72,6 +72,7 @@ async fn main() -> std::io::Result<()> {
                         username: req.username.clone(),
                         bio: req.bio.clone(),
                         space: req.space,
+                        cell: req.cell,
                         status: AipeStatus::Idle,
                         skills: req.skills.clone(),
                         spawned_by: req.spawned_by,
@@ -128,6 +129,7 @@ async fn main() -> std::io::Result<()> {
             username: "archie".into(),
             bio: "research assistant".into(),
             space: space_cell,
+            cell: None,
             skills: vec!["chat".into(), "web-search".into()],
             spawned_by: None,
         })

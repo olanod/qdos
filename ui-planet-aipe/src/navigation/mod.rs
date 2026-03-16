@@ -9,7 +9,7 @@ pub use state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPh
 
 use bevy::prelude::*;
 
-use crate::world::space::{Space, SpacePlacement};
+use crate::world::space::{AipeCell, Placement, PlacementKind, Space};
 
 pub struct NavigationPlugin;
 
@@ -46,22 +46,36 @@ impl Plugin for NavigationPlugin {
 
 /// Resolve a pending auto-focus from placement.
 ///
-/// When the user places a new space, `placement.pending_focus` is set to its
-/// H3 cell.  The space entity is spawned via deferred `Commands`, so it only
-/// appears in queries one frame later.  This system checks each frame whether
-/// the pending space now exists and, if so, focuses it.
+/// After confirming a placement, `placement.pending_focus` holds the H3 cell
+/// of the just-created entity.  The entity appears one frame later (deferred
+/// `Commands`), so this system checks each frame whether it has arrived.
 fn resolve_pending_focus(
-    mut placement: ResMut<SpacePlacement>,
+    mut placement: ResMut<Placement>,
     mut nav: ResMut<NavState>,
     spaces: Query<(Entity, &Space)>,
+    cells: Query<(Entity, &AipeCell)>,
 ) {
     let Some(target_cell) = placement.pending_focus else {
         return;
     };
 
-    if let Some((entity, _)) = spaces.iter().find(|(_, s)| s.h3_cell == target_cell) {
-        nav.focused_space = Some(entity);
-        placement.pending_focus = None;
-        info!("Auto-focused newly placed space");
+    match &placement.kind {
+        // After placement completes, kind is None — check both.
+        None | Some(PlacementKind::Space) => {
+            if let Some((entity, _)) = spaces.iter().find(|(_, s)| s.h3_cell == target_cell) {
+                nav.focused_space = Some(entity);
+                placement.pending_focus = None;
+                info!("Auto-focused newly placed space");
+            }
+        }
+        _ => {}
+    }
+
+    if placement.pending_focus.is_some() {
+        if let Some((entity, _)) = cells.iter().find(|(_, c)| c.h3_cell == Some(target_cell)) {
+            nav.focused_cell = Some(entity);
+            placement.pending_focus = None;
+            info!("Auto-focused newly placed aipe");
+        }
     }
 }

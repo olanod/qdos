@@ -270,6 +270,253 @@ pub fn hex_ring_prism(inner_radius: f32, outer_radius: f32, thickness: f32) -> M
         .with_inserted_indices(Indices::U32(indices))
 }
 
+/// Create a flat prism from an arbitrary convex polygon (top face, bottom face, side quads).
+///
+/// `vertices` are 2D points (x, z in 3D) defining the polygon outline in order.
+/// The prism extends from y=0 to y=thickness.
+pub fn polygon_prism(vertices: &[Vec2], thickness: f32) -> Mesh {
+    let n = vertices.len();
+    assert!(n >= 3, "polygon must have at least 3 vertices");
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    // Compute center for UVs and fan triangulation.
+    let center = vertices.iter().copied().sum::<Vec2>() / n as f32;
+    let max_r = vertices
+        .iter()
+        .map(|v| (*v - center).length())
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+
+    // ── Top face (y = thickness) ────────────────────────────────────────
+    let base_idx = positions.len() as u32;
+    positions.push([center.x, thickness, center.y]);
+    normals.push([0.0, 1.0, 0.0]);
+    uvs.push([0.5, 0.5]);
+
+    for v in vertices {
+        positions.push([v.x, thickness, v.y]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push([
+            ((v.x - center.x) / max_r + 1.0) * 0.5,
+            ((v.y - center.y) / max_r + 1.0) * 0.5,
+        ]);
+    }
+
+    for i in 0..n as u32 {
+        let next = (i + 1) % n as u32;
+        indices.push(base_idx);
+        indices.push(base_idx + 1 + i);
+        indices.push(base_idx + 1 + next);
+    }
+
+    // ── Bottom face (y = 0) ─────────────────────────────────────────────
+    let base_idx = positions.len() as u32;
+    positions.push([center.x, 0.0, center.y]);
+    normals.push([0.0, -1.0, 0.0]);
+    uvs.push([0.5, 0.5]);
+
+    for v in vertices {
+        positions.push([v.x, 0.0, v.y]);
+        normals.push([0.0, -1.0, 0.0]);
+        uvs.push([
+            ((v.x - center.x) / max_r + 1.0) * 0.5,
+            ((v.y - center.y) / max_r + 1.0) * 0.5,
+        ]);
+    }
+
+    for i in 0..n as u32 {
+        let next = (i + 1) % n as u32;
+        indices.push(base_idx);
+        indices.push(base_idx + 1 + next);
+        indices.push(base_idx + 1 + i);
+    }
+
+    // ── Side faces ──────────────────────────────────────────────────────
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let (x0, z0) = (vertices[i].x, vertices[i].y);
+        let (x1, z1) = (vertices[next].x, vertices[next].y);
+
+        let mid_x = (x0 + x1) * 0.5 - center.x;
+        let mid_z = (z0 + z1) * 0.5 - center.y;
+        let len = (mid_x * mid_x + mid_z * mid_z).sqrt().max(1e-6);
+        let normal = [mid_x / len, 0.0, mid_z / len];
+
+        let base_idx = positions.len() as u32;
+
+        positions.push([x0, 0.0, z0]);
+        positions.push([x1, 0.0, z1]);
+        positions.push([x1, thickness, z1]);
+        positions.push([x0, thickness, z0]);
+
+        for _ in 0..4 {
+            normals.push(normal);
+            uvs.push([0.5, 0.5]);
+        }
+
+        indices.push(base_idx);
+        indices.push(base_idx + 1);
+        indices.push(base_idx + 2);
+        indices.push(base_idx);
+        indices.push(base_idx + 2);
+        indices.push(base_idx + 3);
+    }
+
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Create an annular ring prism from two convex polygons (outer and inner).
+///
+/// Both `outer` and `inner` must have the same number of vertices and be
+/// in corresponding order.  The ring extends from y=0 to y=thickness.
+pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mesh {
+    let n = outer.len();
+    assert_eq!(n, inner.len(), "outer and inner must have same vertex count");
+    assert!(n >= 3);
+
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut normals: Vec<[f32; 3]> = Vec::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    // ── Top face (annular ring at y = thickness) ────────────────────────
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let base_idx = positions.len() as u32;
+
+        positions.push([outer[i].x, thickness, outer[i].y]);
+        positions.push([outer[next].x, thickness, outer[next].y]);
+        positions.push([inner[next].x, thickness, inner[next].y]);
+        positions.push([inner[i].x, thickness, inner[i].y]);
+
+        for _ in 0..4 {
+            normals.push([0.0, 1.0, 0.0]);
+            uvs.push([0.5, 0.5]);
+        }
+
+        indices.push(base_idx);
+        indices.push(base_idx + 1);
+        indices.push(base_idx + 2);
+        indices.push(base_idx);
+        indices.push(base_idx + 2);
+        indices.push(base_idx + 3);
+    }
+
+    // ── Bottom face (annular ring at y = 0) ─────────────────────────────
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let base_idx = positions.len() as u32;
+
+        positions.push([outer[i].x, 0.0, outer[i].y]);
+        positions.push([inner[i].x, 0.0, inner[i].y]);
+        positions.push([inner[next].x, 0.0, inner[next].y]);
+        positions.push([outer[next].x, 0.0, outer[next].y]);
+
+        for _ in 0..4 {
+            normals.push([0.0, -1.0, 0.0]);
+            uvs.push([0.5, 0.5]);
+        }
+
+        indices.push(base_idx);
+        indices.push(base_idx + 1);
+        indices.push(base_idx + 2);
+        indices.push(base_idx);
+        indices.push(base_idx + 2);
+        indices.push(base_idx + 3);
+    }
+
+    // Compute center for normal direction.
+    let center = outer.iter().copied().sum::<Vec2>() / n as f32;
+
+    // ── Outer side faces ────────────────────────────────────────────────
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let (x0, z0) = (outer[i].x, outer[i].y);
+        let (x1, z1) = (outer[next].x, outer[next].y);
+
+        let mid_x = (x0 + x1) * 0.5 - center.x;
+        let mid_z = (z0 + z1) * 0.5 - center.y;
+        let len = (mid_x * mid_x + mid_z * mid_z).sqrt().max(1e-6);
+        let normal = [mid_x / len, 0.0, mid_z / len];
+
+        let base_idx = positions.len() as u32;
+
+        positions.push([x0, 0.0, z0]);
+        positions.push([x1, 0.0, z1]);
+        positions.push([x1, thickness, z1]);
+        positions.push([x0, thickness, z0]);
+
+        for _ in 0..4 {
+            normals.push(normal);
+            uvs.push([0.5, 0.5]);
+        }
+
+        indices.push(base_idx);
+        indices.push(base_idx + 1);
+        indices.push(base_idx + 2);
+        indices.push(base_idx);
+        indices.push(base_idx + 2);
+        indices.push(base_idx + 3);
+    }
+
+    // ── Inner side faces (normals point inward) ─────────────────────────
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let (x0, z0) = (inner[i].x, inner[i].y);
+        let (x1, z1) = (inner[next].x, inner[next].y);
+
+        let mid_x = (x0 + x1) * 0.5 - center.x;
+        let mid_z = (z0 + z1) * 0.5 - center.y;
+        let len = (mid_x * mid_x + mid_z * mid_z).sqrt().max(1e-6);
+        let normal = [-mid_x / len, 0.0, -mid_z / len];
+
+        let base_idx = positions.len() as u32;
+
+        positions.push([x1, 0.0, z1]);
+        positions.push([x0, 0.0, z0]);
+        positions.push([x0, thickness, z0]);
+        positions.push([x1, thickness, z1]);
+
+        for _ in 0..4 {
+            normals.push(normal);
+            uvs.push([0.5, 0.5]);
+        }
+
+        indices.push(base_idx);
+        indices.push(base_idx + 1);
+        indices.push(base_idx + 2);
+        indices.push(base_idx);
+        indices.push(base_idx + 2);
+        indices.push(base_idx + 3);
+    }
+
+    Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Scale polygon vertices outward from their centroid by `amount` (additive to radius).
+pub fn scale_polygon(vertices: &[Vec2], amount: f32) -> Vec<Vec2> {
+    let center = vertices.iter().copied().sum::<Vec2>() / vertices.len() as f32;
+    vertices
+        .iter()
+        .map(|v| {
+            let dir = (*v - center).normalize_or_zero();
+            *v + dir * amount
+        })
+        .collect()
+}
+
 /// Create a rounded cylinder mesh for the aipe "magnet" token.
 ///
 /// The magnet sits on top of a cell hex. It's a short cylinder with a

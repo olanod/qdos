@@ -14,7 +14,7 @@ use planet_aipe::navigation::{NavLevel, NavState};
 use planet_aipe::ui::input_focus::InputFocusPlugin;
 use planet_aipe::ui::panel::{PanelState, PanelTab};
 use planet_aipe::world::space::{
-    AipeCell, AipeStatus, InSpace, Space, SpaceIndex, SpacePlacement, WorldOrigin,
+    AipeCell, AipeStatus, InSpace, Placement, Space, SpaceIndex, WorldOrigin,
 };
 
 // ── Mock backend ────────────────────────────────────────────────────────────
@@ -93,7 +93,7 @@ struct HeadlessLogicPlugin;
 impl Plugin for HeadlessLogicPlugin {
     fn build(&self, app: &mut App) {
         // Space resources (no demo spawn, no animations).
-        app.insert_resource(SpacePlacement::default())
+        app.insert_resource(Placement::default())
             .insert_resource(WorldOrigin::default());
 
         // Navigation — only the data resources and input system.

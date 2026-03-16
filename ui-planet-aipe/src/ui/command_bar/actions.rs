@@ -4,11 +4,10 @@
 use bevy::prelude::*;
 
 use crate::backend::{Backend, Cmd};
-use crate::core::hex;
+use crate::core::h3_grid;
 use crate::navigation::{NavLevel, NavState};
 use crate::rendering::canvas::MainCamera;
-use crate::rendering::theme;
-use crate::world::space::{ApiAipeId, Space, SpaceIndex, SpacePlacement};
+use crate::world::space::{ApiAipeId, Placement, PlacementKind, Space, SpaceIndex, WorldOrigin};
 
 use super::{CommandAction, RunCommandEvent};
 
@@ -19,18 +18,19 @@ pub(super) fn execute_commands(
     mut events: MessageReader<RunCommandEvent>,
     backend: Option<Res<Backend>>,
     mut nav: ResMut<NavState>,
-    mut placement: ResMut<SpacePlacement>,
+    mut placement: ResMut<Placement>,
     mut panel: ResMut<crate::ui::panel::PanelState>,
     camera_q: Query<&Transform, With<MainCamera>>,
     spaces: Query<(&SpaceIndex, &Transform), With<Space>>,
     space_data: Query<&Space>,
     aipe_ids: Query<&ApiAipeId>,
+    world_origin: Res<WorldOrigin>,
 ) {
     for RunCommandEvent(action) in events.read() {
         match action {
             // ── Space operations ────────────────────────────────────────
             CommandAction::CreateSpace { name } => {
-                start_placement(name, &mut nav, &mut placement, &camera_q, &spaces);
+                start_space_placement(name, &mut nav, &mut placement, &camera_q, &spaces, &world_origin);
             }
             CommandAction::DeleteSpace { entity } => {
                 if let Some(ref backend) = backend {
@@ -44,30 +44,14 @@ pub(super) fn execute_commands(
 
             // ── Aipe operations ────────────────────────────────────────
             CommandAction::CreateAipe { name } => {
-                if let Some(ref backend) = backend {
-                    if let Some(space_e) = nav.focused_space {
-                        if let Ok(space) = space_data.get(space_e) {
-                            let cell = qdos_system_api::H3Cell(u64::from(space.h3_cell));
-                            backend.send(Cmd::CreateAipe(qdos_system_api::msg::aipe::CreateAipe {
-                                username: name.clone(),
-                                bio: String::new(),
-                                space: cell,
-                                skills: vec![],
-                                spawned_by: None,
-                            }));
-                            info!(
-                                "Creating aipe \"{name}\" in space \"{}\" (cell {:#x})",
-                                space.name,
-                                u64::from(space.h3_cell)
-                            );
-                        } else {
-                            warn!("CreateAipe: focused space entity has no Space component");
-                        }
+                if let Some(space_e) = nav.focused_space {
+                    if let Ok(space) = space_data.get(space_e) {
+                        start_aipe_placement(name, &mut nav, &mut placement, space.h3_cell);
                     } else {
-                        warn!("CreateAipe: no focused space");
+                        warn!("CreateAipe: focused space entity has no Space component");
                     }
                 } else {
-                    warn!("CreateAipe: no backend");
+                    warn!("CreateAipe: no focused space — must be inside a space");
                 }
             }
             CommandAction::DeleteAipe { entity } => {
@@ -160,14 +144,15 @@ pub(super) fn execute_commands(
     }
 }
 
-// ── Placement ──────────────────────────────────────────────────────────────
+// ── Placement helpers ───────────────────────────────────────────────────────
 
-pub(super) fn start_placement(
+fn start_space_placement(
     name: &str,
     nav: &mut NavState,
-    placement: &mut SpacePlacement,
+    placement: &mut Placement,
     camera_q: &Query<&Transform, With<MainCamera>>,
     spaces: &Query<(&SpaceIndex, &Transform), With<Space>>,
+    world_origin: &WorldOrigin,
 ) {
     let cam_tf = camera_q.single().copied().unwrap_or(Transform::IDENTITY);
 
@@ -179,33 +164,67 @@ pub(super) fn start_placement(
         cam_tf.translation.truncate()
     };
 
-    let (qf, rf) = hex::pixel_to_axial(board_center, theme::GRID_HEX_RADIUS);
-    let (start_q, start_r) = hex::axial_round(qf, rf);
+    let Some(origin) = world_origin.cell else {
+        placement.kind = Some(PlacementKind::Space);
+        placement.name = name.to_string();
+        placement.cursor_cell = None;
+        nav.level = NavLevel::Home;
+        info!("Placement mode for space \"{name}\"");
+        return;
+    };
 
-    let occupied: Vec<(i32, i32)> = spaces
+    let start_cell = h3_grid::canvas_pos_to_cell(
+        board_center,
+        origin,
+        world_origin.scale,
+        h3_grid::SPACE_RESOLUTION,
+    );
+
+    let occupied: Vec<h3o::CellIndex> = spaces
         .iter()
         .map(|(_, tf)| {
-            let p = tf.translation.truncate();
-            let (qf, rf) = hex::pixel_to_axial(p, theme::GRID_HEX_RADIUS);
-            hex::axial_round(qf, rf)
+            h3_grid::canvas_pos_to_cell(
+                tf.translation.truncate(),
+                origin,
+                world_origin.scale,
+                h3_grid::SPACE_RESOLUTION,
+            )
         })
         .collect();
 
-    let (cq, cr) = if occupied.contains(&(start_q, start_r)) {
-        (1..=10)
-            .flat_map(|ring| hex::hex_ring(start_q, start_r, ring))
-            .find(|cell| !occupied.contains(cell))
-            .unwrap_or((start_q, start_r))
+    let cursor_cell = if !occupied.contains(&start_cell) {
+        start_cell
     } else {
-        (start_q, start_r)
+        start_cell
+            .grid_disk::<Vec<_>>(10)
+            .into_iter()
+            .find(|c| !occupied.contains(c))
+            .unwrap_or(start_cell)
     };
 
-    placement.active = true;
-    placement.confirmed = false;
+    placement.kind = Some(PlacementKind::Space);
     placement.name = name.to_string();
-    placement.cursor_q = cq;
-    placement.cursor_r = cr;
+    placement.cursor_cell = Some(cursor_cell);
 
     nav.level = NavLevel::Home;
     info!("Placement mode for space \"{name}\"");
+}
+
+fn start_aipe_placement(
+    name: &str,
+    nav: &mut NavState,
+    placement: &mut Placement,
+    space_cell: h3o::CellIndex,
+) {
+    placement.kind = Some(PlacementKind::Aipe { space_cell });
+    placement.name = name.to_string();
+    // cursor_cell initialized by placement_input on first frame.
+    placement.cursor_cell = None;
+
+    nav.level = NavLevel::Space;
+    info!(
+        "Placement mode for aipe \"{}\" in space {:#x}",
+        name,
+        u64::from(space_cell),
+    );
 }

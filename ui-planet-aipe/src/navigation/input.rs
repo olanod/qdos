@@ -7,7 +7,9 @@ use crate::rendering::globe::PlanetGlobe;
 use crate::rendering::theme;
 use crate::ui::command_bar::CommandBarState;
 use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::world::space::{self, AipeCell, InSpace, Space, SpaceIndex, SpacePlacement};
+use crate::world::space::{
+    AipeCell, InSpace, Placement, PlacementKind, Space, SpaceIndex, WorldOrigin,
+};
 
 use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPhase};
 
@@ -307,49 +309,92 @@ fn navigate_among_cells(
     }
 }
 
-// ── Placement input ─────────────────────────────────────────────────────────
+// ── Placement input (space + aipe) ──────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn placement_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
-    mut placement: ResMut<SpacePlacement>,
+    mut placement: ResMut<Placement>,
     mut nav: ResMut<NavState>,
     backend: Option<Res<Backend>>,
-    world_origin: Res<crate::world::space::WorldOrigin>,
-    space_transforms: Query<&Transform, With<Space>>,
-    space_indices: Query<&SpaceIndex, With<Space>>,
+    world_origin: Res<WorldOrigin>,
+    spaces: Query<&Space>,
+    aipe_cells: Query<&AipeCell>,
 ) {
     if focus.layer != InputLayer::Placement {
         return;
     }
+    let Some(ref kind) = placement.kind.clone() else {
+        return;
+    };
 
-    // ── Escape: cancel placement ────────────────────────────────────────
     if keyboard.just_pressed(KeyCode::Escape) {
-        placement.active = false;
+        placement.cancel();
         return;
     }
 
-    let occupied = space::occupied_grid_cells(&space_transforms);
+    let Some(origin) = world_origin.cell else {
+        return;
+    };
 
-    // ── Direction keys: move cursor ─────────────────────────────────────
+    // Build the candidate set and occupied set based on placement kind.
+    let (candidates, occupied) = match kind {
+        PlacementKind::Space => {
+            let occupied: Vec<h3o::CellIndex> =
+                crate::world::space::occupied_h3_cells(&spaces);
+
+            // Init cursor at origin if needed.
+            if placement.cursor_cell.is_none() {
+                placement.cursor_cell = Some(h3_grid::canvas_pos_to_cell(
+                    Vec2::ZERO,
+                    origin,
+                    world_origin.scale,
+                    h3_grid::SPACE_RESOLUTION,
+                ));
+            }
+
+            let cursor = placement.cursor_cell.unwrap();
+            let neighbors = h3_grid::neighbors(cursor);
+            let cands: Vec<h3o::CellIndex> = neighbors
+                .into_iter()
+                .filter(|c| !occupied.contains(c))
+                .collect();
+            (cands, occupied)
+        }
+        PlacementKind::Aipe { space_cell } => {
+            let children = h3_grid::children(*space_cell, h3_grid::AGENT_RESOLUTION);
+            let occupied: Vec<h3o::CellIndex> =
+                aipe_cells.iter().filter_map(|c| c.h3_cell).collect();
+
+            // Init cursor at first free child.
+            if placement.cursor_cell.is_none() {
+                let free = children.iter().find(|c| !occupied.contains(c)).copied();
+                placement.cursor_cell = free.or_else(|| children.first().copied());
+            }
+
+            let cands: Vec<h3o::CellIndex> = children
+                .into_iter()
+                .filter(|c| !occupied.contains(c) && Some(*c) != placement.cursor_cell)
+                .collect();
+            (cands, occupied)
+        }
+    };
+
+    let Some(cursor_cell) = placement.cursor_cell else {
+        return;
+    };
+
+    // ── Direction keys: move cursor among candidates ────────────────────
     if let Some(dir) = hex::nav_direction(&keyboard, true) {
-        let cur_pos = hex::axial_to_pixel(
-            placement.cursor_q,
-            placement.cursor_r,
-            theme::GRID_HEX_RADIUS,
-        );
+        let cur_pos = h3_grid::cell_to_canvas_pos(cursor_cell, origin, world_origin.scale);
 
-        // Build candidate list from the 6 hex neighbours, excluding occupied.
-        let candidates: Vec<((i32, i32), Vec2)> = hex::AXIAL_DIRECTIONS
+        let positioned: Vec<(h3o::CellIndex, Vec2)> = candidates
             .iter()
-            .map(|(dq, dr)| (placement.cursor_q + dq, placement.cursor_r + dr))
-            .filter(|cell| !occupied.contains(cell))
-            .map(|(q, r)| ((q, r), hex::axial_to_pixel(q, r, theme::GRID_HEX_RADIUS)))
+            .map(|c| (*c, h3_grid::cell_to_canvas_pos(*c, origin, world_origin.scale)))
             .collect();
 
-        // Pick the neighbour that best matches the pressed direction.
-        if let Some(((nq, nr), _)) = candidates
+        if let Some((next_cell, _)) = positioned
             .iter()
             .filter(|(_, pos)| (*pos - cur_pos).dot(dir) > 0.0)
             .min_by(|(_, a), (_, b)| {
@@ -364,63 +409,62 @@ pub(crate) fn placement_input(
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
         {
-            placement.cursor_q = *nq;
-            placement.cursor_r = *nr;
+            placement.cursor_cell = Some(*next_cell);
         }
     }
 
-    // ── Enter: confirm placement ────────────────────────────────────────
+    // ── Enter: confirm ──────────────────────────────────────────────────
     if keyboard.just_pressed(KeyCode::Enter) {
-        // Don't place on an occupied cell (shouldn't happen, but guard).
-        if occupied.contains(&(placement.cursor_q, placement.cursor_r)) {
+        if occupied.contains(&cursor_cell) {
             return;
         }
 
-        let next_idx = space_indices
-            .iter()
-            .map(|zi| zi.0)
-            .max()
-            .map(|m| m + 1)
-            .unwrap_or(0);
-
-        // Derive an H3 cell from the grid position via the world origin
-        // projection, so the space round-trips to the correct canvas location.
-        let h3_cell = if let Some(cell) = placement.cursor_cell {
-            cell
-        } else if let Some(origin) = world_origin.cell {
-            let pos = hex::axial_to_pixel(
-                placement.cursor_q,
-                placement.cursor_r,
-                theme::GRID_HEX_RADIUS,
-            );
-            h3_grid::canvas_pos_to_cell(pos, origin, world_origin.scale, h3_grid::SPACE_RESOLUTION)
-        } else {
-            // No origin yet (very first space) — use a random cell.
-            h3_grid::random_equator_cells(h3_grid::SPACE_RESOLUTION, 1, next_idx as u32 + 1000)[0]
-        };
-
-        // Send CreateSpace to the backend — the sync system will spawn it
-        // from the response.
         if let Some(ref backend) = backend {
-            let cell = qdos_system_api::H3Cell(u64::from(h3_cell));
-            let region = qdos_system_api::H3Cell(u64::from(
-                h3_cell.parent(h3o::Resolution::Seven).unwrap_or(h3_cell),
-            ));
-            backend.send(Cmd::CreateSpace(qdos_system_api::msg::space::CreateSpace {
-                cell,
-                region,
-                parent: None,
-                kind: qdos_system_api::msg::space::SpaceKind::Other(placement.name.clone()),
-            }));
-            info!(
-                "Placement confirmed — sent CreateSpace for \"{}\"",
-                placement.name
-            );
+            match kind {
+                PlacementKind::Space => {
+                    let cell = qdos_system_api::H3Cell(u64::from(cursor_cell));
+                    let region = qdos_system_api::H3Cell(u64::from(
+                        cursor_cell
+                            .parent(h3o::Resolution::Seven)
+                            .unwrap_or(cursor_cell),
+                    ));
+                    backend.send(Cmd::CreateSpace(
+                        qdos_system_api::msg::space::CreateSpace {
+                            cell,
+                            region,
+                            parent: None,
+                            kind: qdos_system_api::msg::space::SpaceKind::Other(
+                                placement.name.clone(),
+                            ),
+                        },
+                    ));
+                    nav.level = NavLevel::Home;
+                    info!("Placement confirmed — CreateSpace \"{}\"", placement.name);
+                }
+                PlacementKind::Aipe { space_cell } => {
+                    let space = qdos_system_api::H3Cell(u64::from(*space_cell));
+                    let cell = qdos_system_api::H3Cell(u64::from(cursor_cell));
+                    backend.send(Cmd::CreateAipe(
+                        qdos_system_api::msg::aipe::CreateAipe {
+                            username: placement.name.clone(),
+                            bio: String::new(),
+                            space,
+                            cell: Some(cell),
+                            skills: vec![],
+                            spawned_by: None,
+                        },
+                    ));
+                    info!(
+                        "Placement confirmed — CreateAipe \"{}\" at {:#x}",
+                        placement.name,
+                        u64::from(cursor_cell),
+                    );
+                }
+            }
         }
 
-        // Tell the sync system to auto-focus this space when it appears.
-        placement.pending_focus = Some(h3_cell);
-        nav.level = NavLevel::Home;
-        placement.active = false;
+        placement.pending_focus = Some(cursor_cell);
+        placement.kind = None;
+        placement.cursor_cell = None;
     }
 }

@@ -3,7 +3,6 @@ use bevy::prelude::*;
 use h3o::CellIndex;
 
 use crate::core::h3_grid;
-use crate::core::hex;
 use crate::rendering::hex_mesh;
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
@@ -14,7 +13,7 @@ pub struct SpacePlugin;
 
 impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SpacePlacement::default())
+        app.insert_resource(Placement::default())
             .insert_resource(WorldOrigin::default())
             .add_systems(Update, (animate_active_cells, animate_pop));
     }
@@ -49,27 +48,42 @@ impl Default for WorldOrigin {
     }
 }
 
-// ── Space placement ──────────────────────────────────────────────────────────
+// ── Placement ───────────────────────────────────────────────────────────────
 
-/// State for the interactive "new space" grid-cell picker.
+/// What kind of entity is being placed.
+#[derive(Debug, Clone)]
+pub enum PlacementKind {
+    /// Placing a new space on the res12 grid.
+    Space,
+    /// Placing a new aipe on a res14 sub-cell within a space.
+    Aipe { space_cell: CellIndex },
+}
+
+/// Interactive cell picker for placing spaces or aipes.
 ///
-/// Activated by the command bar's `CreateSpace` action.  While active the user
-/// navigates canvas grid cells with mnei / arrow keys.  Enter confirms, Escape
-/// cancels.
+/// Activated by the command bar's `CreateSpace` / `CreateAipe` actions.
+/// While active the user navigates H3 cells with arrow keys.
+/// Enter confirms, Escape cancels.
 #[derive(Resource, Default)]
-pub struct SpacePlacement {
-    pub active: bool,
-    /// Set to `true` by the focus input system when the user presses Enter.
-    pub confirmed: bool,
+pub struct Placement {
+    pub kind: Option<PlacementKind>,
     pub name: String,
-    /// Axial grid coordinate of the placement cursor (legacy, used for rendering).
-    pub cursor_q: i32,
-    pub cursor_r: i32,
-    /// The H3 cell the placement cursor is on (if available).
+    /// The H3 cell the placement cursor is on.
     pub cursor_cell: Option<CellIndex>,
-    /// When set, the sync system will auto-focus the next space spawned with
-    /// this H3 cell.  Written by `placement_input`, cleared by `handle_space_data`.
+    /// When set, the resolve system will auto-focus the next entity spawned
+    /// at this cell.  Written on confirm, cleared once matched.
     pub pending_focus: Option<CellIndex>,
+}
+
+impl Placement {
+    pub fn active(&self) -> bool {
+        self.kind.is_some()
+    }
+
+    pub fn cancel(&mut self) {
+        self.kind = None;
+        self.cursor_cell = None;
+    }
 }
 
 // ── Pop animation ───────────────────────────────────────────────────────────
@@ -118,18 +132,6 @@ fn animate_pop(
     }
 }
 
-/// Return the set of grid cells currently occupied by spaces.
-pub fn occupied_grid_cells(spaces: &Query<&Transform, With<Space>>) -> Vec<(i32, i32)> {
-    spaces
-        .iter()
-        .map(|tf| {
-            let pos = tf.translation.truncate();
-            let (qf, rf) = hex::pixel_to_axial(pos, theme::GRID_HEX_RADIUS);
-            hex::axial_round(qf, rf)
-        })
-        .collect()
-}
-
 /// Return the H3 cells currently occupied by spaces.
 pub fn occupied_h3_cells(spaces: &Query<&Space>) -> Vec<CellIndex> {
     spaces.iter().map(|z| z.h3_cell).collect()
@@ -144,9 +146,11 @@ pub struct SpaceConfig<'a> {
     pub name: &'a str,
     pub tint_index: usize,
     pub rotation_deg: f32,
-    pub grid_q: i32,
-    pub grid_r: i32,
     pub h3_cell: CellIndex,
+    /// The world origin cell for equirectangular projection.
+    pub origin: CellIndex,
+    /// Scale factor (world units per radian).
+    pub scale: f32,
     pub index: usize,
     pub cells: &'a [CellConfig<'a>],
     pub with_pop: bool,
@@ -169,19 +173,16 @@ pub fn build_space_core(
     paper: &PaperTextures,
     cfg: &SpaceConfig,
 ) -> Entity {
-    let n_cells = cfg.cells.len().max(1);
-    let space_radius = hex::space_radius_for_cells(
-        n_cells,
-        theme::HEX_CELL_RADIUS,
-        theme::HEX_CELL_GAP,
-        theme::SPACE_PADDING,
-    );
+    // H3 cell boundary projected to canvas — this is the space's actual shape.
+    let boundary = h3_grid::cell_boundary_canvas(cfg.h3_cell, cfg.origin, cfg.scale);
+    let space_radius = h3_grid::cell_circumradius_canvas(cfg.h3_cell, cfg.origin, cfg.scale);
 
     let tint = theme::space_tint(cfg.tint_index);
     let border_color = theme::space_border_color(cfg.tint_index);
-    let pos = hex::axial_to_pixel(cfg.grid_q, cfg.grid_r, theme::GRID_HEX_RADIUS);
+    let pos = h3_grid::cell_to_canvas_pos(cfg.h3_cell, cfg.origin, cfg.scale);
     let gz = hex_mesh::globe_z(pos.x, pos.y, theme::GLOBE_RADIUS);
-    let tilt_rad = cfg.rotation_deg.to_radians();
+    // H3 cells have their own natural orientation — no extra tilt.
+    let tilt_rad = 0.0_f32;
 
     let initial_scale = if cfg.with_pop {
         Vec3::splat(0.01)
@@ -189,8 +190,19 @@ pub fn build_space_core(
         Vec3::ONE
     };
 
+    // Center-relative boundary vertices for mesh generation.
+    // Negate Y because face_camera rotation (X by π/2) maps mesh Z → world -Y,
+    // so we pre-negate to get the correct canvas orientation.
+    let local_verts: Vec<Vec2> = boundary
+        .iter()
+        .map(|v| {
+            let d = *v - pos;
+            Vec2::new(d.x, -d.y)
+        })
+        .collect();
+
     // ── Space fill ───────────────────────────────────────────────────────
-    let fill_mesh = meshes.add(hex_mesh::hex_prism(space_radius, theme::SPACE_FILL_HEIGHT));
+    let fill_mesh = meshes.add(hex_mesh::polygon_prism(&local_verts, theme::SPACE_FILL_HEIGHT));
     let fill_mat = materials.add(StandardMaterial {
         base_color: tint,
         base_color_texture: Some(paper.paper_diffuse.clone()),
@@ -220,17 +232,16 @@ pub fn build_space_core(
     let space_entity = space_cmd.id();
 
     // ── Space border ─────────────────────────────────────────────────────
-    let border_mesh = meshes.add(hex_mesh::hex_prism(
-        space_radius + theme::SPACE_BORDER_THICKNESS,
+    let outer_verts = hex_mesh::scale_polygon(&local_verts, theme::SPACE_BORDER_THICKNESS);
+    let border_mesh = meshes.add(hex_mesh::polygon_ring_prism(
+        &outer_verts,
+        &local_verts,
         theme::SPACE_BORDER_HEIGHT,
     ));
     let border_mat = materials.add(StandardMaterial {
         base_color: border_color,
         base_color_texture: Some(paper.paper_diffuse.clone()),
         normal_map_texture: Some(paper.paper_normal.clone()),
-        // Self-luminous border — the emissive multiplier is high enough
-        // that the saturated colour reads clearly regardless of how
-        // bright the ambient / directional light is.
         emissive: {
             let bc = border_color.to_srgba();
             let s = theme::SPACE_BORDER_EMISSIVE;
@@ -268,22 +279,21 @@ pub fn build_space_core(
         label_cmd.insert(PopAnimation::new());
     }
 
-    // ── Aipe cells ──────────────────────────────────────────────────────
-    let cell_positions = hex::hex_spiral(0, 0, hex::rings_needed(n_cells));
+    // ── Aipe cells — positioned at H3 res14 child cell centers ──────────
     let agent_h3_cells = h3_grid::children(cfg.h3_cell, h3_grid::AGENT_RESOLUTION);
 
     for (i, cell_cfg) in cfg.cells.iter().enumerate() {
-        let (cq, cr) = cell_positions[i];
-        let cell_offset =
-            hex::axial_to_pixel(cq, cr, theme::HEX_CELL_RADIUS * 2.0 + theme::HEX_CELL_GAP);
-        let cell_world = pos + cell_offset;
         let agent_h3 = agent_h3_cells.get(i).copied();
+        let cell_world = agent_h3
+            .map(|c| h3_grid::cell_to_canvas_pos(c, cfg.origin, cfg.scale))
+            .unwrap_or(pos);
 
         spawn_aipe_cell(
             commands,
             meshes,
             materials,
             paper,
+            cfg,
             cell_cfg,
             cell_world,
             tint,
@@ -403,6 +413,7 @@ pub fn spawn_aipe_cell(
     meshes: &mut ResMut<Assets<Mesh>>,
     materials: &mut ResMut<Assets<StandardMaterial>>,
     paper: &PaperTextures,
+    space_cfg: &SpaceConfig,
     cfg: &CellConfig,
     position: Vec2,
     space_tint: Color,
@@ -410,8 +421,31 @@ pub fn spawn_aipe_cell(
     with_pop: bool,
     h3_cell: Option<CellIndex>,
 ) -> Entity {
-    let r = theme::HEX_CELL_RADIUS;
-    let ring_r = r + theme::CELL_RING_THICKNESS;
+    // Use H3 cell boundary for shape if available, else fall back to regular hex.
+    let (local_verts, r) = if let Some(cell) = h3_cell {
+        let boundary =
+            h3_grid::cell_boundary_canvas(cell, space_cfg.origin, space_cfg.scale);
+        let r = h3_grid::cell_circumradius_canvas(cell, space_cfg.origin, space_cfg.scale);
+        let verts: Vec<Vec2> = boundary
+            .iter()
+            .map(|v| {
+                let d = *v - position;
+                Vec2::new(d.x, -d.y)
+            })
+            .collect();
+        (verts, r)
+    } else {
+        // Fallback: regular hexagon.
+        let r = theme::HEX_CELL_RADIUS;
+        let verts: Vec<Vec2> = (0..6)
+            .map(|i| {
+                let angle = std::f32::consts::TAU / 6.0 * i as f32;
+                Vec2::new(r * angle.cos(), r * angle.sin())
+            })
+            .collect();
+        (verts, r)
+    };
+
     let ring_color = cfg.status.ring_color();
     let gz = hex_mesh::globe_z(position.x, position.y, theme::GLOBE_RADIUS);
 
@@ -423,10 +457,12 @@ pub fn spawn_aipe_cell(
 
     // ── Prepare meshes & materials ──────────────────────────────────────
 
-    // Status ring
-    let ring_mesh = meshes.add(hex_mesh::hex_ring_prism(
-        r + 0.5,
-        ring_r,
+    // Status ring — polygon ring from cell boundary
+    let inner_verts = local_verts.clone();
+    let outer_verts = hex_mesh::scale_polygon(&local_verts, theme::CELL_RING_THICKNESS);
+    let ring_mesh = meshes.add(hex_mesh::polygon_ring_prism(
+        &outer_verts,
+        &inner_verts,
         theme::CELL_RING_HEIGHT,
     ));
     let ring_emissive_strength = if cfg.status == AipeStatus::Active {
@@ -449,7 +485,7 @@ pub fn spawn_aipe_cell(
         ..default()
     });
 
-    // Cell fill — warm cardboard with a hint of the space tint.
+    // Cell fill — H3-shaped polygon prism
     let cardboard = theme::CELL_CARDBOARD.to_srgba();
     let zt = space_tint.to_srgba();
     let mix = theme::CELL_TINT_MIX;
@@ -458,7 +494,7 @@ pub fn spawn_aipe_cell(
         cardboard.green * (1.0 - mix) + zt.green * mix,
         cardboard.blue * (1.0 - mix) + zt.blue * mix,
     );
-    let fill_mesh = meshes.add(hex_mesh::hex_prism(r, theme::CELL_FILL_HEIGHT));
+    let fill_mesh = meshes.add(hex_mesh::polygon_prism(&local_verts, theme::CELL_FILL_HEIGHT));
     let fill_mat = materials.add(StandardMaterial {
         base_color: fill_color,
         base_color_texture: Some(paper.paper_diffuse.clone()),

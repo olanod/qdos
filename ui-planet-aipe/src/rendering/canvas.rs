@@ -5,10 +5,12 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::Hdr;
 
-use crate::core::hex;
+use crate::core::h3_grid;
 use crate::navigation::{NavLevel, NavState};
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
+use crate::world::space::WorldOrigin;
+
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -157,10 +159,11 @@ fn setup_background_plane(
 
 /// Draw a faint hexagonal grid on the canvas surface using gizmos.
 ///
-/// The grid follows the camera so only the visible space is drawn, keeping
-/// the per-frame cost constant regardless of how far the user has panned.
+/// Uses real H3 res12 cells centered on the camera position, so the grid
+/// shows the actual geospatial cell shapes (slightly irregular hexagons).
 fn draw_hex_grid(
     nav: Res<NavState>,
+    world_origin: Res<WorldOrigin>,
     mut gizmos: Gizmos,
     camera_q: Query<(&Transform, &Projection), With<MainCamera>>,
 ) {
@@ -168,6 +171,10 @@ fn draw_hex_grid(
     if nav.level == NavLevel::Planet {
         return;
     }
+
+    let Some(origin) = world_origin.cell else {
+        return;
+    };
 
     let Ok((cam_tf, _projection)) = camera_q.single() else {
         return;
@@ -182,7 +189,6 @@ fn draw_hex_grid(
         cam_tf.translation.truncate()
     };
 
-    let size = theme::GRID_HEX_RADIUS;
     let base_srgba = theme::GRID_COLOR.to_srgba();
 
     let half_extent = theme::CAMERA_DISTANCE * (theme::CAMERA_FOV * 0.5).tan();
@@ -191,44 +197,37 @@ fn draw_hex_grid(
     let fade_end = draw_extent * 0.85;
     let fade_range = fade_end - fade_start;
 
-    let col_step = 1.5 * size;
-    let row_step = 3.0_f32.sqrt() * size;
-
-    let min_q = ((cam_center.x - draw_extent) / col_step).floor() as i32 - 1;
-    let max_q = ((cam_center.x + draw_extent) / col_step).ceil() as i32 + 1;
-    let min_r = ((cam_center.y - draw_extent) / row_step).floor() as i32 - 1;
-    let max_r = ((cam_center.y + draw_extent) / row_step).ceil() as i32 + 1;
-
-    let verts_2d = hex::hex_vertices(size * 0.98);
     let grid_z = 0.1;
-    let margin = draw_extent + size * 2.0;
 
-    for q in min_q..=max_q {
-        for r in min_r..=max_r {
-            let center_2d = hex::axial_to_pixel(q, r, size);
-            let delta = center_2d - cam_center;
+    // Find the H3 res12 cell under the camera center, then expand outward.
+    let center_cell =
+        h3_grid::canvas_pos_to_cell(cam_center, origin, world_origin.scale, h3_grid::SPACE_RESOLUTION);
 
-            if delta.x.abs() > margin || delta.y.abs() > margin {
-                continue;
-            }
+    // grid_disk with radius 3 gives enough cells to overdraw the viewport.
+    let cells = center_cell.grid_disk::<Vec<_>>(3);
 
-            let dist = delta.length();
-            if dist > fade_end {
-                continue;
-            }
+    for cell in cells {
+        let cell_center = h3_grid::cell_to_canvas_pos(cell, origin, world_origin.scale);
+        let delta = cell_center - cam_center;
+        let dist = delta.length();
 
-            let alpha = if dist < fade_start {
-                base_srgba.alpha
-            } else {
-                base_srgba.alpha * (1.0 - ((dist - fade_start) / fade_range).clamp(0.0, 1.0))
-            };
-            let faded = Color::srgba(base_srgba.red, base_srgba.green, base_srgba.blue, alpha);
+        if dist > fade_end {
+            continue;
+        }
 
-            for i in 0..6 {
-                let a2 = center_2d + verts_2d[i];
-                let b2 = center_2d + verts_2d[(i + 1) % 6];
-                gizmos.line(a2.extend(grid_z), b2.extend(grid_z), faded);
-            }
+        let alpha = if dist < fade_start {
+            base_srgba.alpha
+        } else {
+            base_srgba.alpha * (1.0 - ((dist - fade_start) / fade_range).clamp(0.0, 1.0))
+        };
+        let faded = Color::srgba(base_srgba.red, base_srgba.green, base_srgba.blue, alpha);
+
+        let verts = h3_grid::cell_boundary_canvas(cell, origin, world_origin.scale);
+        let n = verts.len();
+        for i in 0..n {
+            let a = verts[i];
+            let b = verts[(i + 1) % n];
+            gizmos.line(a.extend(grid_z), b.extend(grid_z), faded);
         }
     }
 }

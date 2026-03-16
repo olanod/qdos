@@ -219,6 +219,34 @@ pub fn cell_boundary_globe(cell: CellIndex, radius: f32) -> Vec<Vec3> {
         .collect()
 }
 
+/// Project an H3 cell's boundary vertices to flat 2D canvas coordinates.
+///
+/// Uses the same equirectangular projection as `cell_to_canvas_pos` but for
+/// each boundary vertex instead of just the center.  Returns 5 or 6 points.
+pub fn cell_boundary_canvas(cell: CellIndex, origin: CellIndex, scale: f32) -> Vec<Vec2> {
+    let origin_ll = LatLng::from(origin);
+    let cos_lat = (origin_ll.lat_radians() as f32).cos();
+    let boundary = cell.boundary();
+    boundary
+        .iter()
+        .map(|ll| {
+            let dlng = (ll.lng_radians() - origin_ll.lng_radians()) as f32;
+            let dlat = (ll.lat_radians() - origin_ll.lat_radians()) as f32;
+            Vec2::new(dlng * cos_lat * scale, dlat * scale)
+        })
+        .collect()
+}
+
+/// Max distance from cell center to any boundary vertex in canvas coords.
+pub fn cell_circumradius_canvas(cell: CellIndex, origin: CellIndex, scale: f32) -> f32 {
+    let center = cell_to_canvas_pos(cell, origin, scale);
+    let verts = cell_boundary_canvas(cell, origin, scale);
+    verts
+        .iter()
+        .map(|v| (*v - center).length())
+        .fold(0.0_f32, f32::max)
+}
+
 // ── Hierarchy ──────────────────────────────────────────────────────────────
 
 /// Get the parent cell at the given resolution.

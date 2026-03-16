@@ -13,7 +13,7 @@ use crate::backend::{
     AipeDataReady, AipeDeletedEvt, AipeLogReady, AipeSkillsReady, AipeTasksReady, Backend,
     BackendError, Cmd, SpaceDataReady, SpaceDeletedEvt,
 };
-use crate::core::{h3_grid, hex};
+use crate::core::h3_grid;
 use crate::navigation::NavState;
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
@@ -87,15 +87,6 @@ fn handle_space_data(
                 world_origin.cell = Some(cell_index);
             }
 
-            // Compute canvas position.
-            let pos = world_origin
-                .cell
-                .map(|origin| h3_grid::cell_to_canvas_pos(cell_index, origin, world_origin.scale))
-                .unwrap_or(bevy::math::Vec2::ZERO);
-
-            let (qf, rf) = hex::pixel_to_axial(pos, theme::GRID_HEX_RADIUS);
-            let (grid_q, grid_r) = hex::axial_round(qf, rf);
-
             let next_idx = space_indices
                 .iter()
                 .map(|si| si.0)
@@ -110,6 +101,7 @@ fn handle_space_data(
 
             let name = space_kind_name(&info.kind);
 
+            let origin = world_origin.cell.unwrap();
             super::space::build_space_core(
                 &mut commands,
                 &mut meshes,
@@ -119,9 +111,9 @@ fn handle_space_data(
                     name: &name,
                     tint_index,
                     rotation_deg,
-                    grid_q,
-                    grid_r,
                     h3_cell: cell_index,
+                    origin,
+                    scale: world_origin.scale,
                     index: next_idx,
                     cells: &[],
                     with_pop: true,
@@ -156,10 +148,12 @@ fn handle_aipe_data(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Option<Res<PaperTextures>>,
+    world_origin: Res<WorldOrigin>,
     spaces: Query<(Entity, &Space, &Transform)>,
     existing_aipes: Query<(&ApiAipeId, &InSpace)>,
 ) {
     let Some(paper) = paper else { return };
+    let Some(origin) = world_origin.cell else { return };
 
     for AipeDataReady(aipes) in events.read() {
         info!("AipeDataReady: {} aipe(s) in batch", aipes.len());
@@ -185,7 +179,7 @@ fn handle_aipe_data(
             };
 
             // Find the parent space entity.
-            let Some((space_entity, _space, space_tf)) =
+            let Some((space_entity, _space, _space_tf)) =
                 spaces.iter().find(|(_, s, _)| s.h3_cell == space_cell)
             else {
                 warn!(
@@ -195,18 +189,25 @@ fn handle_aipe_data(
                 continue;
             };
 
-            let space_pos = space_tf.translation.truncate();
+            // Position aipe at its res14 cell if specified, otherwise pick next free child.
+            let agent_h3 = info
+                .cell
+                .and_then(|c| h3o::CellIndex::try_from(c.0).ok())
+                .or_else(|| {
+                    let cell_index = existing_aipes
+                        .iter()
+                        .filter(|(_, in_space)| in_space.0 == space_entity)
+                        .count();
+                    let agent_h3_cells =
+                        h3_grid::children(space_cell, h3_grid::AGENT_RESOLUTION);
+                    agent_h3_cells.get(cell_index).copied()
+                });
 
-            // Count existing cells in this specific space.
-            let cell_index = existing_aipes
-                .iter()
-                .filter(|(_, in_space)| in_space.0 == space_entity)
-                .count();
-            let positions = hex::hex_spiral(0, 0, hex::rings_needed(cell_index + 1));
-            let (cq, cr) = positions[cell_index];
-            let cell_offset =
-                hex::axial_to_pixel(cq, cr, theme::HEX_CELL_RADIUS * 2.0 + theme::HEX_CELL_GAP);
-            let cell_world = space_pos + cell_offset;
+            let cell_world = agent_h3
+                .map(|c| h3_grid::cell_to_canvas_pos(c, origin, world_origin.scale))
+                .unwrap_or_else(|| {
+                    h3_grid::cell_to_canvas_pos(space_cell, origin, world_origin.scale)
+                });
 
             let status = map_aipe_status(&info.status);
             let glyph = info
@@ -217,16 +218,26 @@ fn handle_aipe_data(
                 .to_uppercase();
 
             let tint = theme::space_tint((info.space.0 % theme::SPACE_TINTS.len() as u64) as usize);
+            let tint_index = (info.space.0 % theme::SPACE_TINTS.len() as u64) as usize;
 
-            let agent_h3 = h3_grid::children(space_cell, h3_grid::AGENT_RESOLUTION)
-                .get(cell_index)
-                .copied();
-
-            let cfg = CellConfig {
+            let cell_cfg = CellConfig {
                 name: &info.username,
                 glyph: &glyph,
                 status,
                 queue_depth: 0,
+            };
+
+            // Build a temporary SpaceConfig for the aipe cell builder.
+            let space_cfg = SpaceConfig {
+                name: "",
+                tint_index,
+                rotation_deg: 0.0,
+                h3_cell: space_cell,
+                origin,
+                scale: world_origin.scale,
+                index: 0,
+                cells: &[],
+                with_pop: false,
             };
 
             let cell_entity = super::space::spawn_aipe_cell(
@@ -234,7 +245,8 @@ fn handle_aipe_data(
                 &mut meshes,
                 &mut materials,
                 &paper,
-                &cfg,
+                &space_cfg,
+                &cell_cfg,
                 cell_world,
                 tint,
                 space_entity,
@@ -244,8 +256,8 @@ fn handle_aipe_data(
 
             commands.entity(cell_entity).insert(ApiAipeId(info.id.0));
             info!(
-                "  Spawned aipe \"{}\" (id={}) at ({:.0},{:.0}), cell_index={cell_index}",
-                info.username, info.id.0, cell_world.x, cell_world.y,
+                "  Spawned aipe \"{}\" (id={}) at ({:.0},{:.0}), h3={:?}",
+                info.username, info.id.0, cell_world.x, cell_world.y, agent_h3,
             );
         }
     }

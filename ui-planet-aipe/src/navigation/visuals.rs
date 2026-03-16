@@ -1,9 +1,10 @@
 use bevy::prelude::*;
 
-use crate::core::hex;
+use crate::core::h3_grid;
 use crate::rendering::theme;
 use crate::world::space::{
-    AipeCell, CellBaseZ, InSpace, Space, SpaceBorder, SpaceBorderOf, SpacePlacement, SpaceRadius,
+    AipeCell, CellBaseZ, InSpace, Placement, PlacementKind, Space, SpaceBorder, SpaceBorderOf,
+    SpaceRadius, WorldOrigin,
 };
 
 use super::state::{NavLevel, NavState, PlanetTransition};
@@ -83,10 +84,11 @@ pub(crate) fn update_transition_fade(
 
 pub(crate) fn draw_focus_ring(
     nav: Res<NavState>,
+    world_origin: Res<WorldOrigin>,
     mut gizmos: Gizmos,
     time: Res<Time>,
     space_q: Query<(&Transform, &SpaceRadius, &Space), With<Space>>,
-    cell_q: Query<&Transform, With<AipeCell>>,
+    cell_q: Query<(&Transform, &AipeCell)>,
 ) {
     let t = time.elapsed_secs();
     let pulse = 0.85 + 0.15 * (t * 3.5).sin();
@@ -98,53 +100,66 @@ pub(crate) fn draw_focus_ring(
         }
         NavLevel::Home => {
             if let Some(space_e) = nav.focused_space
-                && let Ok((tf, zr, space)) = space_q.get(space_e)
+                && let Ok((tf, _zr, space)) = space_q.get(space_e)
+                && let Some(origin) = world_origin.cell
             {
-                let center = tf.translation.truncate();
                 let z = tf.translation.z + theme::SPACE_FILL_HEIGHT + 1.0;
-                let radius = zr.0 + theme::SPACE_BORDER_THICKNESS + 4.0;
-                let tilt = space.rotation_deg.to_radians();
-                draw_hex_ring_3d(&mut gizmos, center, z, radius, tilt, color);
-                draw_hex_ring_3d(&mut gizmos, center, z, radius + 1.5, tilt, color);
+                draw_h3_cell_ring(&mut gizmos, space.h3_cell, origin, world_origin.scale, z, color, 4.0);
+                draw_h3_cell_ring(&mut gizmos, space.h3_cell, origin, world_origin.scale, z, color, 5.5);
             }
         }
         NavLevel::Space | NavLevel::Cell | NavLevel::Panel => {
             if let Some(space_e) = nav.focused_space
-                && let Ok((tf, zr, space)) = space_q.get(space_e)
+                && let Ok((tf, _zr, space)) = space_q.get(space_e)
+                && let Some(origin) = world_origin.cell
             {
-                let center = tf.translation.truncate();
                 let z = tf.translation.z + theme::SPACE_FILL_HEIGHT + 1.0;
-                let radius = zr.0 + theme::SPACE_BORDER_THICKNESS + 4.0;
-                let tilt = space.rotation_deg.to_radians();
                 let dim = theme::with_alpha(theme::FOCUS_RING, 0.3);
-                draw_hex_ring_3d(&mut gizmos, center, z, radius, tilt, dim);
+                draw_h3_cell_ring(&mut gizmos, space.h3_cell, origin, world_origin.scale, z, dim, 4.0);
+
+                // Draw the res14 sub-grid inside the focused space.
+                let sub_grid_color = theme::with_alpha(theme::GRID_COLOR, 0.35);
+                let children = h3_grid::children(space.h3_cell, h3_grid::AGENT_RESOLUTION);
+                let grid_z = tf.translation.z + theme::SPACE_FILL_HEIGHT + 0.5;
+                for child in &children {
+                    let verts = h3_grid::cell_boundary_canvas(*child, origin, world_origin.scale);
+                    let n = verts.len();
+                    for i in 0..n {
+                        let a = verts[i];
+                        let b = verts[(i + 1) % n];
+                        gizmos.line(a.extend(grid_z), b.extend(grid_z), sub_grid_color);
+                    }
+                }
             }
             if let Some(cell_e) = nav.focused_cell
-                && let Ok(tf) = cell_q.get(cell_e)
+                && let Ok((tf, aipe_cell)) = cell_q.get(cell_e)
+                && let Some(h3_cell) = aipe_cell.h3_cell
+                && let Some(origin) = world_origin.cell
             {
-                let center = tf.translation.truncate();
                 let z = tf.translation.z + theme::CELL_FILL_HEIGHT + 1.0;
-                let radius = theme::HEX_CELL_RADIUS + theme::CELL_RING_THICKNESS + 4.0;
-                draw_hex_ring_3d(&mut gizmos, center, z, radius, 0.0, color);
-                draw_hex_ring_3d(&mut gizmos, center, z, radius + 1.5, 0.0, color);
+                draw_h3_cell_ring(&mut gizmos, h3_cell, origin, world_origin.scale, z, color, 4.0);
+                draw_h3_cell_ring(&mut gizmos, h3_cell, origin, world_origin.scale, z, color, 5.5);
             }
         }
     }
 }
 
-pub(super) fn draw_hex_ring_3d(
+/// Draw an H3 cell boundary outline as a gizmo ring, expanded outward by `expand`.
+fn draw_h3_cell_ring(
     gizmos: &mut Gizmos,
-    center: Vec2,
+    cell: h3o::CellIndex,
+    origin: h3o::CellIndex,
+    scale: f32,
     z: f32,
-    radius: f32,
-    tilt: f32,
     color: Color,
+    expand: f32,
 ) {
-    let verts = hex::hex_vertices(radius);
-    let rot = Mat2::from_angle(tilt);
-    for i in 0..6 {
-        let a = center + rot * verts[i];
-        let b = center + rot * verts[(i + 1) % 6];
+    let verts = h3_grid::cell_boundary_canvas(cell, origin, scale);
+    let center = verts.iter().copied().sum::<Vec2>() / verts.len() as f32;
+    let n = verts.len();
+    for i in 0..n {
+        let a = verts[i] + (verts[i] - center).normalize_or_zero() * expand;
+        let b = verts[(i + 1) % n] + (verts[(i + 1) % n] - center).normalize_or_zero() * expand;
         gizmos.line(Vec3::new(a.x, a.y, z), Vec3::new(b.x, b.y, z), color);
     }
 }
@@ -152,30 +167,34 @@ pub(super) fn draw_hex_ring_3d(
 // ── Placement cursor ────────────────────────────────────────────────────────
 
 pub(crate) fn draw_placement_cursor(
-    placement: Res<SpacePlacement>,
+    placement: Res<Placement>,
+    world_origin: Res<WorldOrigin>,
     mut gizmos: Gizmos,
     time: Res<Time>,
 ) {
-    if !placement.active {
+    let Some(ref kind) = placement.kind else {
         return;
-    }
-
-    let pos = hex::axial_to_pixel(
-        placement.cursor_q,
-        placement.cursor_r,
-        theme::GRID_HEX_RADIUS,
-    );
+    };
+    let Some(cursor_cell) = placement.cursor_cell else {
+        return;
+    };
+    let Some(origin) = world_origin.cell else {
+        return;
+    };
 
     let t = time.elapsed_secs();
     let pulse = 0.45 + 0.55 * (t * 3.0).sin().abs();
     let color = theme::with_alpha(theme::FOCUS_RING, pulse);
 
-    let radius = theme::GRID_HEX_RADIUS * 0.98;
-    let z = 0.5;
+    let z = match kind {
+        PlacementKind::Space => 0.5,
+        PlacementKind::Aipe { .. } => {
+            theme::SPACE_BORDER_HEIGHT + theme::SPACE_FILL_HEIGHT + theme::CELL_ELEVATION + 1.0
+        }
+    };
 
-    // Draw two concentric rings for thickness.
     for offset in [-2.0_f32, 0.0, 2.0] {
-        draw_hex_ring_3d(&mut gizmos, pos, z, radius + offset, 0.0, color);
+        draw_h3_cell_ring(&mut gizmos, cursor_cell, origin, world_origin.scale, z, color, offset);
     }
 }
 
@@ -297,7 +316,7 @@ pub(crate) fn dim_inactive_spaces(
 
 pub(crate) fn update_level_hint(
     nav: Res<NavState>,
-    placement: Res<SpacePlacement>,
+    placement: Res<Placement>,
     mut query: Query<&mut Text, With<LevelHint>>,
 ) {
     if !nav.is_changed() && !placement.is_changed() {
@@ -305,10 +324,14 @@ pub(crate) fn update_level_hint(
     }
 
     for mut text in &mut query {
-        if placement.active {
+        if let Some(ref kind) = placement.kind {
+            let label = match kind {
+                PlacementKind::Space => "SPACE",
+                PlacementKind::Aipe { .. } => "AIPE",
+            };
             **text = format!(
-                "PLACE SPACE · \"{}\"  ↑↓←→ move · Enter place · Esc cancel",
-                placement.name
+                "PLACE {label} · \"{}\"  ↑↓←→ move · Enter place · Esc cancel",
+                placement.name,
             );
             return;
         }
