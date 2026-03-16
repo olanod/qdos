@@ -13,7 +13,10 @@ pub trait MachineApi: Transport {
     async fn allocate_machine(&mut self, aipe: AipeId) -> io::Result<MachineInfo> {
         self.publish(
             "machine.allocate",
-            Msg::Machine(machine::Msg::Request(Request::Allocate { aipe })),
+            Msg::Machine(machine::Msg::Request(Request::Allocate {
+                aipe,
+                bundle: None,
+            })),
         )
         .await?;
         match self.recv().await? {

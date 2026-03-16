@@ -7,6 +7,7 @@ members = [
   "qdboot",
   "terminape",
   "system-api",
+  "system-tests",
 ]
 
 [workspace.dependencies]

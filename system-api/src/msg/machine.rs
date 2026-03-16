@@ -14,7 +14,12 @@ pub enum Msg {
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Request {
     /// Allocate a linux container for an aipe.
-    Allocate { aipe: AipeId },
+    /// `bundle` selects the OCI bundle name under `/qdos/bundles/`.
+    /// None defaults to "aipe".
+    Allocate {
+        aipe: AipeId,
+        bundle: Option<String>,
+    },
     /// Release an aipe's machine.
     Release { aipe: AipeId },
     /// Query machine status.
@@ -52,4 +57,5 @@ pub enum Event {
     Allocated(MachineInfo),
     Released { aipe: AipeId },
     StatusChanged { aipe: AipeId, status: MachineStatus },
+    AllocationFailed { aipe: AipeId, reason: String },
 }

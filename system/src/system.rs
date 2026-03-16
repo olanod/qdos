@@ -4,6 +4,7 @@ use qdos_system_api::{Envelope, system as sys_msg};
 use tokio::io;
 use tracing::info;
 
+use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
 use crate::network::NetworkManager;
@@ -12,6 +13,7 @@ use crate::network::NetworkManager;
 pub struct System {
     hw: ActorRef<Devices>,
     net: ActorRef<NetworkManager>,
+    containers: ActorRef<ContainerManager>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
 }
@@ -34,6 +36,8 @@ impl Message<Cmd> for System {
                     .await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
+                let _ = self.containers.stop_gracefully().await;
+                self.containers.wait_for_shutdown().await;
                 let _ = self.net.stop_gracefully().await;
                 self.net.wait_for_shutdown().await;
                 let _ = self.hw.stop_gracefully().await;
@@ -52,9 +56,16 @@ impl System {
         broker: ActorRef<Broker<Envelope>>,
         hw: ActorRef<Devices>,
         net: ActorRef<NetworkManager>,
+        containers: ActorRef<ContainerManager>,
         ipc: ActorRef<IpcBridge>,
     ) -> Self {
-        System { hw, net, broker, ipc }
+        System {
+            hw,
+            net,
+            containers,
+            broker,
+            ipc,
+        }
     }
 
     async fn boot(&mut self) -> io::Result<()> {

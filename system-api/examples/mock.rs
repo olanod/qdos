@@ -77,7 +77,7 @@ async fn main() -> std::io::Result<()> {
                     }))),
                 )))
             }
-            Msg::Machine(machine::Msg::Request(machine::Request::Allocate { aipe })) => {
+            Msg::Machine(machine::Msg::Request(machine::Request::Allocate { aipe, .. })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
                     "machine.allocate",
                     Msg::Machine(machine::Msg::Response(machine::Response::Info(

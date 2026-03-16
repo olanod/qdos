@@ -22,6 +22,7 @@ use crate::system::{Cmd, System};
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;
+pub mod container;
 mod ipc;
 mod network;
 mod system;
@@ -100,9 +101,10 @@ fn run_system() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let hw = hw::device_manager(broker.clone()).await;
         let net = network::network_manager(broker.clone());
+        let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn(broker.clone());
 
-        let sys = System::spawn(System::new(broker, hw, net, ipc));
+        let sys = System::spawn(System::new(broker, hw, net, containers, ipc));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.
