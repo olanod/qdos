@@ -12,13 +12,13 @@ use signal_hook::{
     consts::{SIGCHLD, SIGINT, SIGTERM},
     iterator::Signals,
 };
-use tokio::runtime::Builder;
+use tokio::{runtime::Builder, signal::unix};
 use tracing::{trace, warn};
 
 use crate::system::{Cmd, System};
 
 #[cfg(not(feature = "distro"))]
-#[cfg_attr(not(feature = "distro"), path = "hw/dummy.rs")]
+#[cfg_attr(not(feature = "distro"), path = "hw/container.rs")]
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;
@@ -104,6 +104,19 @@ fn run_system() {
 
         let sys = System::spawn(System::new(broker, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;
+
+        // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.
+        let sys_ref = sys.clone();
+        tokio::spawn(async move {
+            let mut sigterm =
+                unix::signal(unix::SignalKind::terminate()).expect("register SIGTERM");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = sigterm.recv() => {},
+            }
+            let _ = sys_ref.tell(Cmd::Stop).await;
+        });
+
         sys.wait_for_shutdown().await;
     })
 }

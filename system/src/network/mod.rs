@@ -237,10 +237,19 @@ impl NetworkManager {
 }
 
 /// Bring up an Ethernet interface and configure it via DHCP.
+/// If the interface already has an IPv4 address (e.g. container runtime), skip DHCP.
 async fn auto_configure(info: &network::InterfaceInfo) -> io::Result<network::ConnectionInfo> {
-    let mac = parse_mac(&info.mac)?;
+    // Already configured (e.g. by a container runtime)? Skip link-up and DHCP.
+    if let Some((ip, prefix)) = link::get_addr(info.index).await? {
+        info!("Interface {} already configured: {ip}/{prefix}", info.name);
+        return Ok(network::ConnectionInfo {
+            interface: info.name.clone(),
+            details: network::ConnectionDetails::Wired,
+        });
+    }
 
     link::set_link_up(info.index).await?;
+    let mac = parse_mac(&info.mac)?;
     let lease = dhcp::request_lease(&info.name, &mac, info.index).await?;
 
     let prefix = mask_to_prefix(lease.subnet_mask);

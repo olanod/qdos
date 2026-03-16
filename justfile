@@ -31,7 +31,7 @@ run_qemu:
 run_container:
     RUSTFLAGS="-C target-feature=+crt-static" cargo build \
         -p qdos-system --release --target x86_64-unknown-linux-gnu
-    cargo run -p qdboot --release \
+    cargo run -p qdboot --release -- --target Container \
         target/x86_64-unknown-linux-gnu/release/qdos-system
     podman run \
         --rm -it \

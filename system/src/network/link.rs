@@ -11,12 +11,15 @@ use tracing::debug;
 // Netlink message types
 const RTM_SETLINK: u16 = 19;
 const RTM_NEWADDR: u16 = 20;
+const RTM_GETADDR: u16 = 22;
 const RTM_NEWROUTE: u16 = 24;
 const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
 
 // Netlink flags
 const NLM_F_REQUEST: u16 = 1;
 const NLM_F_ACK: u16 = 4;
+const NLM_F_DUMP: u16 = 0x300;
 const NLM_F_CREATE: u16 = 0x400;
 const NLM_F_EXCL: u16 = 0x200;
 
@@ -81,6 +84,73 @@ pub async fn add_addr(index: u32, ip: Ipv4Addr, prefix: u8) -> io::Result<()> {
         nl_execute(&fd, &msg)?;
         debug!("Address {ip}/{prefix} added to ifindex={index}");
         Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+/// Query the first IPv4 address assigned to an interface, if any.
+pub async fn get_addr(index: u32) -> io::Result<Option<(Ipv4Addr, u8)>> {
+    tokio::task::spawn_blocking(move || {
+        let fd = open_netlink()?;
+
+        // ifaddrmsg: family(1) + prefixlen(1) + flags(1) + scope(1) + index(4) = 8 bytes
+        let mut ifaddr = [0u8; 8];
+        ifaddr[0] = AF_INET;
+        ifaddr[4..8].copy_from_slice(&index.to_ne_bytes());
+
+        let msg = nl_msg(
+            RTM_GETADDR,
+            NLM_F_REQUEST | NLM_F_DUMP,
+            10,
+            &ifaddr,
+            &[],
+        );
+        let addr = SocketAddrNetlink::new(0, 0);
+        net::sendto(&fd, &msg, SendFlags::empty(), &addr)?;
+
+        let mut buf = [0u8; 4096];
+        loop {
+            let (_, n) = net::recv(&fd, &mut buf[..], net::RecvFlags::empty())?;
+            let mut offset = 0;
+            while offset + 16 <= n {
+                let msg_len = u32::from_ne_bytes([
+                    buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3],
+                ]) as usize;
+                let msg_type = u16::from_ne_bytes([buf[offset + 4], buf[offset + 5]]);
+
+                if msg_type == NLMSG_DONE {
+                    return Ok(None);
+                }
+                if msg_type == NLMSG_ERROR {
+                    let error = i32::from_ne_bytes([
+                        buf[offset + 16], buf[offset + 17],
+                        buf[offset + 18], buf[offset + 19],
+                    ]);
+                    if error < 0 {
+                        return Err(io::Error::from_raw_os_error(-error));
+                    }
+                    return Ok(None);
+                }
+
+                if msg_type == RTM_NEWADDR && offset + 16 + 8 <= n {
+                    let hdr = offset + 16; // start of ifaddrmsg
+                    let prefix = buf[hdr + 1];
+                    let ifidx = u32::from_ne_bytes([
+                        buf[hdr + 4], buf[hdr + 5], buf[hdr + 6], buf[hdr + 7],
+                    ]);
+                    if ifidx == index {
+                        // Parse NLAs for IFA_LOCAL
+                        if let Some(ip) = parse_nla_ipv4(&buf[hdr + 8..offset + msg_len], IFA_LOCAL)
+                        {
+                            return Ok(Some((ip, prefix)));
+                        }
+                    }
+                }
+
+                offset += (msg_len + 3) & !3; // align to 4 bytes
+            }
+        }
     })
     .await
     .map_err(io::Error::other)?
@@ -156,6 +226,23 @@ fn nla(nla_type: u16, data: &[u8]) -> Vec<u8> {
     attr[2..4].copy_from_slice(&nla_type.to_ne_bytes());
     attr[4..4 + data.len()].copy_from_slice(data);
     attr
+}
+
+/// Walk netlink attributes looking for one of `target_type` that holds an IPv4 address.
+fn parse_nla_ipv4(mut data: &[u8], target_type: u16) -> Option<Ipv4Addr> {
+    while data.len() >= 4 {
+        let nla_len = u16::from_ne_bytes([data[0], data[1]]) as usize;
+        let nla_type = u16::from_ne_bytes([data[2], data[3]]);
+        if nla_len < 4 || nla_len > data.len() {
+            break;
+        }
+        if nla_type == target_type && nla_len >= 8 {
+            return Some(Ipv4Addr::new(data[4], data[5], data[6], data[7]));
+        }
+        let padded = (nla_len + 3) & !3;
+        data = &data[padded.min(data.len())..];
+    }
+    None
 }
 
 fn nl_execute(fd: &OwnedFd, msg: &[u8]) -> io::Result<()> {

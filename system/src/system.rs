@@ -1,8 +1,8 @@
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, system as sys_msg};
-use std::time::Duration;
-use tokio::{io, time::sleep};
+use tokio::io;
+use tracing::info;
 
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -18,7 +18,6 @@ pub struct System {
 
 pub enum Cmd {
     Init,
-    Ui,
     Stop,
 }
 
@@ -26,9 +25,9 @@ impl Message<Cmd> for System {
     type Reply = io::Result<()>;
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
-            Cmd::Init => self.boot(cx).await?,
-            Cmd::Ui => self.run_ui(cx).await?,
+            Cmd::Init => self.boot().await?,
             Cmd::Stop => {
+                info!("System shutting down");
                 let _ = self
                     .broker
                     .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
@@ -58,20 +57,14 @@ impl System {
         System { hw, net, broker, ipc }
     }
 
-    async fn boot(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
+    async fn boot(&mut self) -> io::Result<()> {
         self.hw.wait_for_startup().await;
         self.ipc.wait_for_startup().await;
         let _ = self
             .broker
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
-        let _ = cx.actor_ref().tell(Cmd::Ui).await;
-        Ok(())
-    }
-
-    async fn run_ui(&mut self, cx: &Context<Self, io::Result<()>>) -> io::Result<()> {
-        sleep(Duration::from_secs(3)).await;
-        let _ = cx.actor_ref().tell(Cmd::Stop).await;
+        info!("System ready");
         Ok(())
     }
 }
