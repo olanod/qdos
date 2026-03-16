@@ -3,8 +3,8 @@ use std::io;
 use futures_core::Stream;
 
 use super::{no_response, unexpected};
-use crate::msg::{AipeId, Envelope, Msg};
 use crate::msg::machine::{self, Event, MachineInfo, Request, Response};
+use crate::msg::{AipeId, Envelope, Msg};
 use crate::transport::Transport;
 
 #[allow(async_fn_in_trait)]
@@ -20,7 +20,10 @@ pub trait MachineApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Machine(machine::Msg::Response(Response::Info(info))), .. }) => Ok(info),
+            Some(Envelope {
+                msg: Msg::Machine(machine::Msg::Response(Response::Info(info))),
+                ..
+            }) => Ok(info),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -34,7 +37,10 @@ pub trait MachineApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Machine(machine::Msg::Response(Response::Released)), .. }) => Ok(()),
+            Some(Envelope {
+                msg: Msg::Machine(machine::Msg::Response(Response::Released)),
+                ..
+            }) => Ok(()),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -48,7 +54,10 @@ pub trait MachineApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Machine(machine::Msg::Response(Response::Info(info))), .. }) => Ok(info),
+            Some(Envelope {
+                msg: Msg::Machine(machine::Msg::Response(Response::Info(info))),
+                ..
+            }) => Ok(info),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }

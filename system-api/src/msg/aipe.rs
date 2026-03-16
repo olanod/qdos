@@ -22,19 +22,34 @@ pub enum Request {
 
     // Skills
     ListSkills(AipeId),
-    InstallSkill { aipe: AipeId, skill: String },
-    UninstallSkill { aipe: AipeId, skill: String },
+    InstallSkill {
+        aipe: AipeId,
+        skill: String,
+    },
+    UninstallSkill {
+        aipe: AipeId,
+        skill: String,
+    },
 
     // Tasks
-    Assign { aipe: AipeId, task: CreateTask },
+    Assign {
+        aipe: AipeId,
+        task: CreateTask,
+    },
     ListTasks(AipeId),
 
     // Execution — fire a nushell script, results appear in the log.
-    Exec { aipe: AipeId, script: String },
+    Exec {
+        aipe: AipeId,
+        script: String,
+    },
 
     // Log
     /// Read log entries after the given sequence number (None = all).
-    ReadLog { aipe: AipeId, after: Option<u64> },
+    ReadLog {
+        aipe: AipeId,
+        after: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]

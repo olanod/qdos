@@ -8,6 +8,7 @@ members = [
   "terminape",
   "system-api",
   "system-tests",
+  "ui-planet-aipe",
 ]
 
 [workspace.dependencies]

@@ -5,7 +5,9 @@ use crate::transport::Transport;
 
 #[allow(async_fn_in_trait)]
 pub trait StorageApi: Transport {
-    fn storage_events(&mut self) -> impl Stream<Item = std::io::Result<(String, storage::Event)>> + '_ {
+    fn storage_events(
+        &mut self,
+    ) -> impl Stream<Item = std::io::Result<(String, storage::Event)>> + '_ {
         async_stream::try_stream! {
             self.subscribe("storage.*").await?;
             loop {

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+}
+.bar {
+    width: {{ width }}px;
+    background: #FAF8F3;
+    border-top: 1px solid #D6D0C8;
+    box-shadow: 0 -2px 12px rgba(26, 23, 20, 0.10);
+    overflow: hidden;
+}
+.suggestions {
+    padding: 4px;
+}
+.suggestion {
+    padding: 6px 12px;
+    font-size: 13px;
+}
+.divider {
+    width: 100%;
+    height: 1px;
+    background: #E5DFD8;
+}
+.input-row {
+    display: flex;
+    align-items: center;
+    padding: 10px 16px;
+    height: 44px;
+}
+.hex-icon {
+    color: #6B6560;
+    font-size: 16px;
+    margin-right: 10px;
+}
+.input-text {
+    color: #1A1714;
+    font-size: 14px;
+    white-space: pre;
+    flex: 1;
+}
+.placeholder {
+    color: #A09890;
+    font-size: 14px;
+    flex: 1;
+}
+.status-dot {
+    font-size: 10px;
+    margin-left: 10px;
+}
+</style>
+</head>
+<body>
+<div class="bar">
+    {% if input_active && !suggestions.is_empty() %}
+    <div class="suggestions">
+        {% for sug in suggestions %}
+        <div class="suggestion"{% if sug.selected %} style="background: rgba(200, 124, 42, 0.12);"{% endif %}>
+            <span style="color: #6B6560;">{% if sug.selected %}&gt;{% else %}&nbsp;{% endif %}</span>
+            <span style="color: #6B6560;">{{ sug.icon }}</span>
+            <span style="color: #1A1714;">{{ sug.label }}</span>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="divider"></div>
+    {% endif %}
+    <div class="input-row">
+        <span class="hex-icon">{{ nav_icon }}</span>
+        {% if input_active %}
+        <span class="input-text">{{ input_with_cursor }}</span>
+        {% else %}
+        <span class="placeholder">type a command...</span>
+        {% endif %}
+        <span class="status-dot" style="color: {% if connected %}#5A9E6F{% else %}#A09890{% endif %};">&#9679;</span>
+    </div>
+</div>
+</body>
+</html>

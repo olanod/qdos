@@ -23,7 +23,9 @@ async fn main() -> std::io::Result<()> {
         .event(
             "device.added",
             device::Event::Added(device::Info {
-                path: "/sys/devices/pci0000:00/0000:00:1f.2/ata1/host0/target0:0:0/0:0:0:0/block/sda".into(),
+                path:
+                    "/sys/devices/pci0000:00/0000:00:1f.2/ata1/host0/target0:0:0/0:0:0:0/block/sda"
+                        .into(),
                 modalias: Some("scsi:t-0x00".into()),
                 subsystem: Some("block".into()),
                 devname: Some("sda".into()),
@@ -70,6 +72,7 @@ async fn main() -> std::io::Result<()> {
                         username: req.username.clone(),
                         bio: req.bio.clone(),
                         space: req.space,
+                        cell: req.cell,
                         status: AipeStatus::Idle,
                         skills: req.skills.clone(),
                         spawned_by: req.spawned_by,
@@ -126,6 +129,7 @@ async fn main() -> std::io::Result<()> {
             username: "archie".into(),
             bio: "research assistant".into(),
             space: space_cell,
+            cell: None,
             skills: vec!["chat".into(), "web-search".into()],
             spawned_by: None,
         })
