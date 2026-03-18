@@ -3,14 +3,13 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
+use kameo_actors::broker::{Broker, Publish};
 use libcontainer::container::builder::ContainerBuilder;
 use libcontainer::container::{Container, ContainerStatus};
 use libcontainer::syscall::syscall::SyscallType;
 use qdos_system_api::msg::AipeId;
-use qdos_system_api::{Envelope, Msg, machine};
+use qdos_system_api::{Envelope, machine};
 use tokio::io;
 use tracing::{debug, info, warn};
 
@@ -23,7 +22,7 @@ const KILL_GRACE_SECS: u64 = 5;
 ///
 /// Each aipe gets at most one container. Container creation and destruction
 /// are offloaded to blocking threads so the actor stays responsive under load.
-/// Subscribes to `machine/*` broker events for request handling.
+/// Reached only via direct `ActorRef` messages from `AipeManager`.
 pub struct ContainerManager {
     self_ref: Option<ActorRef<ContainerManager>>,
     broker: ActorRef<Broker<Envelope>>,
@@ -237,48 +236,6 @@ impl ContainerManager {
     }
 }
 
-/// Handle broker-delivered machine requests.
-impl Message<Envelope> for ContainerManager {
-    type Reply = ();
-
-    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
-        let Msg::Machine(machine::Msg::Request(req)) = envelope.msg else {
-            return;
-        };
-        match req {
-            machine::Request::Allocate { aipe, bundle } => {
-                if let Err(e) = self.allocate(aipe, bundle).await {
-                    self.publish(
-                        "machine/error",
-                        machine::Event::AllocationFailed {
-                            aipe,
-                            reason: e.to_string(),
-                        },
-                    )
-                    .await;
-                }
-            }
-            machine::Request::Release { aipe } => {
-                if let Err(e) = self.release(aipe).await {
-                    warn!("Release request failed for aipe {}: {e}", aipe.0);
-                }
-            }
-            machine::Request::Status { aipe } => {
-                if let Ok(info) = self.status(aipe) {
-                    self.publish(
-                        "machine/status",
-                        machine::Event::StatusChanged {
-                            aipe,
-                            status: info.status,
-                        },
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-}
-
 impl Actor for ContainerManager {
     type Args = Self;
     type Error = io::Error;
@@ -287,15 +244,7 @@ impl Actor for ContainerManager {
         mut this: Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        this.self_ref = Some(actor_ref.clone());
-
-        let _ = this
-            .broker
-            .tell(Subscribe {
-                topic: Pattern::new("machine/*").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
-            })
-            .await;
+        this.self_ref = Some(actor_ref);
 
         // Ensure state directories exist.
         tokio::fs::create_dir_all(&this.root).await?;

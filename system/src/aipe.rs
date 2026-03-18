@@ -1,0 +1,581 @@
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use glob::Pattern;
+use kameo::prelude::*;
+use kameo_actors::broker::{Broker, Publish, Subscribe};
+use qdos_system_api::msg::{AipeId, H3Cell};
+use qdos_system_api::{Envelope, Msg, aipe};
+use tokio::io;
+use tracing::{debug, info, warn};
+
+use crate::container::ContainerManager;
+
+/// Manages all aipe lifecycle: CRUD, skills, tasks, logs, and exec.
+///
+/// Subscribes to `aipe/*` on the broker for request handling.
+/// Delegates machine allocation to `ContainerManager` via direct messages.
+pub struct AipeManager {
+    self_ref: Option<ActorRef<AipeManager>>,
+    broker: ActorRef<Broker<Envelope>>,
+    containers: ActorRef<ContainerManager>,
+    aipes: HashMap<AipeId, AipeState>,
+    next_id: u32,
+}
+
+struct AipeState {
+    info: aipe::AipeInfo,
+    log: Vec<aipe::LogEntry>,
+    tasks: Vec<aipe::Task>,
+    next_seq: u64,
+    next_task_id: u64,
+}
+
+pub fn aipe_manager(
+    broker: ActorRef<Broker<Envelope>>,
+    containers: ActorRef<ContainerManager>,
+) -> ActorRef<AipeManager> {
+    AipeManager::spawn(AipeManager::new(broker, containers))
+}
+
+impl AipeManager {
+    pub fn new(
+        broker: ActorRef<Broker<Envelope>>,
+        containers: ActorRef<ContainerManager>,
+    ) -> Self {
+        AipeManager {
+            self_ref: None,
+            broker,
+            containers,
+            aipes: HashMap::new(),
+            next_id: 1,
+        }
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+
+    fn append_log(&mut self, id: AipeId, source: &str, content: &str) -> Option<aipe::LogEntry> {
+        let state = self.aipes.get_mut(&id)?;
+        let entry = aipe::LogEntry {
+            seq: state.next_seq,
+            timestamp: Self::now_ms(),
+            source: source.into(),
+            content: content.into(),
+        };
+        state.next_seq += 1;
+        state.log.push(entry.clone());
+        Some(entry)
+    }
+
+    fn not_found(id: AipeId) -> io::Error {
+        io::Error::other(format!("aipe {} not found", id.0))
+    }
+
+    async fn publish(&self, topic: &str, event: aipe::Event) {
+        let _ = self
+            .broker
+            .tell(Publish {
+                topic: topic.into(),
+                message: Envelope::new(topic, aipe::Msg::Event(event)),
+            })
+            .await
+            .inspect_err(|e| warn!("broker publish: {e}"));
+    }
+
+    async fn respond(&self, topic: &str, response: aipe::Response) {
+        let _ = self
+            .broker
+            .tell(Publish {
+                topic: topic.into(),
+                message: Envelope::new(topic, aipe::Msg::Response(response)),
+            })
+            .await
+            .inspect_err(|e| warn!("broker respond: {e}"));
+    }
+}
+
+// -- Request handlers (called both from broker envelope and direct messages) --
+
+#[messages]
+impl AipeManager {
+    #[message]
+    pub fn create_aipe(&mut self, req: aipe::CreateAipe) -> io::Result<aipe::AipeInfo> {
+        let id = AipeId(self.next_id);
+        self.next_id += 1;
+
+        let info = aipe::AipeInfo {
+            id,
+            username: req.username,
+            bio: req.bio,
+            space: req.space,
+            cell: req.cell,
+            status: aipe::AipeStatus::Idle,
+            skills: req.skills,
+            spawned_by: req.spawned_by,
+            spawned: Vec::new(),
+        };
+
+        // If spawned by another aipe, record in parent's spawned list.
+        if let Some(parent_id) = req.spawned_by {
+            if let Some(parent) = self.aipes.get_mut(&parent_id) {
+                parent.info.spawned.push(id);
+            }
+        }
+
+        let state = AipeState {
+            info: info.clone(),
+            log: Vec::new(),
+            tasks: Vec::new(),
+            next_seq: 1,
+            next_task_id: 1,
+        };
+        self.aipes.insert(id, state);
+
+        self.append_log(id, "system", "aipe created");
+        info!("Created aipe {} ({})", id.0, info.username);
+        Ok(info)
+    }
+
+    #[message]
+    pub fn get_aipe(&self, id: AipeId) -> io::Result<aipe::AipeInfo> {
+        self.aipes
+            .get(&id)
+            .map(|s| s.info.clone())
+            .ok_or_else(|| Self::not_found(id))
+    }
+
+    #[message]
+    pub fn list_aipes(&self, space: Option<H3Cell>) -> io::Result<Vec<aipe::AipeInfo>> {
+        Ok(self
+            .aipes
+            .values()
+            .filter(|s| match space {
+                Some(cell) => s.info.space == cell,
+                None => true,
+            })
+            .map(|s| s.info.clone())
+            .collect())
+    }
+
+    #[message]
+    pub async fn delete_aipe(&mut self, id: AipeId) -> io::Result<()> {
+        let state = self
+            .aipes
+            .remove(&id)
+            .ok_or_else(|| Self::not_found(id))?;
+
+        // Remove from parent's spawned list.
+        if let Some(parent_id) = state.info.spawned_by {
+            if let Some(parent) = self.aipes.get_mut(&parent_id) {
+                parent.info.spawned.retain(|&s| s != id);
+            }
+        }
+
+        // Release machine if one was allocated.
+        let _ = self
+            .containers
+            .tell(crate::container::Release { aipe: id })
+            .await;
+
+        self.publish("aipe/removed", aipe::Event::Removed(id)).await;
+        info!("Deleted aipe {}", id.0);
+        Ok(())
+    }
+
+    #[message]
+    pub fn list_skills(&self, id: AipeId) -> io::Result<Vec<aipe::InstalledSkill>> {
+        let state = self.aipes.get(&id).ok_or_else(|| Self::not_found(id))?;
+        Ok(state
+            .info
+            .skills
+            .iter()
+            .map(|name| aipe::InstalledSkill {
+                name: name.clone(),
+                version: "0.0.0".into(),
+            })
+            .collect())
+    }
+
+    #[message]
+    pub fn install_skill(&mut self, id: AipeId, skill: String) -> io::Result<()> {
+        let state = self.aipes.get_mut(&id).ok_or_else(|| Self::not_found(id))?;
+        if !state.info.skills.contains(&skill) {
+            state.info.skills.push(skill.clone());
+            self.append_log(id, "system", &format!("skill installed: {skill}"));
+        }
+        Ok(())
+    }
+
+    #[message]
+    pub fn uninstall_skill(&mut self, id: AipeId, skill: String) -> io::Result<()> {
+        let state = self.aipes.get_mut(&id).ok_or_else(|| Self::not_found(id))?;
+        let before = state.info.skills.len();
+        state.info.skills.retain(|s| s != &skill);
+        if state.info.skills.len() < before {
+            self.append_log(id, "system", &format!("skill uninstalled: {skill}"));
+        }
+        Ok(())
+    }
+
+    #[message]
+    pub fn assign_task(&mut self, id: AipeId, task: aipe::CreateTask) -> io::Result<aipe::Task> {
+        let state = self.aipes.get_mut(&id).ok_or_else(|| Self::not_found(id))?;
+        let t = aipe::Task {
+            id: state.next_task_id,
+            goal: task.goal.clone(),
+            assigned_by: task.assigned_by,
+            status: aipe::TaskStatus::Pending,
+        };
+        state.next_task_id += 1;
+        state.tasks.push(t.clone());
+        self.append_log(id, "system", &format!("task assigned: {}", task.goal));
+        Ok(t)
+    }
+
+    #[message]
+    pub fn list_tasks(&self, id: AipeId) -> io::Result<Vec<aipe::Task>> {
+        let state = self.aipes.get(&id).ok_or_else(|| Self::not_found(id))?;
+        Ok(state.tasks.clone())
+    }
+
+    #[message]
+    pub fn exec(&mut self, id: AipeId, script: String) -> io::Result<()> {
+        if !self.aipes.contains_key(&id) {
+            return Err(Self::not_found(id));
+        }
+        let _ = script; // PVM not yet available
+        self.append_log(id, "system", "exec queued (PVM not yet available)");
+        Ok(())
+    }
+
+    #[message]
+    pub fn read_log(&self, id: AipeId, after: Option<u64>) -> io::Result<Vec<aipe::LogEntry>> {
+        let state = self.aipes.get(&id).ok_or_else(|| Self::not_found(id))?;
+        let entries = match after {
+            Some(seq) => state.log.iter().filter(|e| e.seq > seq).cloned().collect(),
+            None => state.log.clone(),
+        };
+        Ok(entries)
+    }
+}
+
+/// Handle broker-delivered aipe requests.
+impl Message<Envelope> for AipeManager {
+    type Reply = ();
+
+    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+        let Msg::Aipe(aipe::Msg::Request(req)) = envelope.msg else {
+            return;
+        };
+        let topic = &envelope.topic;
+
+        match req {
+            aipe::Request::Create(create) => {
+                match self.create_aipe(create) {
+                    Ok(info) => {
+                        self.publish("aipe/created", aipe::Event::Created(info.clone()))
+                            .await;
+                        self.respond(topic, aipe::Response::Info(info)).await;
+                    }
+                    Err(e) => warn!("create aipe: {e}"),
+                }
+            }
+            aipe::Request::Get(id) => {
+                if let Ok(info) = self.get_aipe(id) {
+                    self.respond(topic, aipe::Response::Info(info)).await;
+                }
+            }
+            aipe::Request::List(space) => {
+                if let Ok(list) = self.list_aipes(space) {
+                    self.respond(topic, aipe::Response::Listed(list)).await;
+                }
+            }
+            aipe::Request::Delete(id) => {
+                if self.delete_aipe(id).await.is_ok() {
+                    self.respond(topic, aipe::Response::Deleted).await;
+                }
+            }
+            aipe::Request::ListSkills(id) => {
+                if let Ok(skills) = self.list_skills(id) {
+                    self.respond(topic, aipe::Response::Skills(skills)).await;
+                }
+            }
+            aipe::Request::InstallSkill { aipe: id, skill } => {
+                if self.install_skill(id, skill.clone()).is_ok() {
+                    self.publish(
+                        "aipe/skill-installed",
+                        aipe::Event::SkillInstalled {
+                            aipe: id,
+                            skill,
+                        },
+                    )
+                    .await;
+                    if let Ok(skills) = self.list_skills(id) {
+                        self.respond(topic, aipe::Response::Skills(skills)).await;
+                    }
+                }
+            }
+            aipe::Request::UninstallSkill { aipe: id, skill } => {
+                if self.uninstall_skill(id, skill.clone()).is_ok() {
+                    self.publish(
+                        "aipe/skill-uninstalled",
+                        aipe::Event::SkillUninstalled {
+                            aipe: id,
+                            skill,
+                        },
+                    )
+                    .await;
+                    if let Ok(skills) = self.list_skills(id) {
+                        self.respond(topic, aipe::Response::Skills(skills)).await;
+                    }
+                }
+            }
+            aipe::Request::Assign { aipe: id, task } => {
+                match self.assign_task(id, task) {
+                    Ok(t) => {
+                        self.publish(
+                            "aipe/task-assigned",
+                            aipe::Event::TaskAssigned {
+                                aipe: id,
+                                task: t.clone(),
+                            },
+                        )
+                        .await;
+                        self.respond(topic, aipe::Response::TaskInfo(t)).await;
+                    }
+                    Err(e) => warn!("assign task: {e}"),
+                }
+            }
+            aipe::Request::ListTasks(id) => {
+                if let Ok(tasks) = self.list_tasks(id) {
+                    self.respond(topic, aipe::Response::Tasks(tasks)).await;
+                }
+            }
+            aipe::Request::Exec { aipe: id, script } => {
+                if self.exec(id, script).is_ok() {
+                    self.respond(topic, aipe::Response::Queued).await;
+                }
+            }
+            aipe::Request::ReadLog { aipe: id, after } => {
+                if let Ok(entries) = self.read_log(id, after) {
+                    self.respond(topic, aipe::Response::Log(entries)).await;
+                }
+            }
+        }
+    }
+}
+
+impl Actor for AipeManager {
+    type Args = Self;
+    type Error = io::Error;
+
+    async fn on_start(
+        mut this: Self::Args,
+        actor_ref: ActorRef<Self>,
+    ) -> Result<Self, Self::Error> {
+        this.self_ref = Some(actor_ref.clone());
+
+        let _ = this
+            .broker
+            .tell(Subscribe {
+                topic: Pattern::new("aipe/*").expect("valid pattern"),
+                recipient: actor_ref.recipient(),
+            })
+            .await;
+
+        debug!("Aipe manager started");
+        Ok(this)
+    }
+
+    async fn on_stop(
+        &mut self,
+        _actor_ref: WeakActorRef<Self>,
+        _reason: ActorStopReason,
+    ) -> Result<(), Self::Error> {
+        let count = self.aipes.len();
+        debug!("Aipe manager stopping, {count} aipes");
+
+        // Release all machines.
+        for &id in self.aipes.keys() {
+            let _ = self
+                .containers
+                .tell(crate::container::Release { aipe: id })
+                .await;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn;
+    use kameo_actors::DeliveryStrategy;
+
+    fn test_create_req() -> aipe::CreateAipe {
+        aipe::CreateAipe {
+            username: "test-aipe".into(),
+            bio: "a test aipe".into(),
+            space: H3Cell(0x8a2a1072b59ffff),
+            cell: None,
+            skills: vec!["echo".into()],
+            spawned_by: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn create_and_get() {
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(broker.clone());
+        let mgr = aipe_manager(broker, containers);
+
+        let info = mgr
+            .ask(CreateAipe {
+                req: test_create_req(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.username, "test-aipe");
+        assert_eq!(info.id, AipeId(1));
+
+        let got = mgr.ask(GetAipe { id: info.id }).await.unwrap();
+        assert_eq!(got.username, "test-aipe");
+    }
+
+    #[tokio::test]
+    async fn list_and_delete() {
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(broker.clone());
+        let mgr = aipe_manager(broker, containers);
+
+        let a = mgr
+            .ask(CreateAipe {
+                req: test_create_req(),
+            })
+            .await
+            .unwrap();
+        let list = mgr.ask(ListAipes { space: None }).await.unwrap();
+        assert_eq!(list.len(), 1);
+
+        mgr.ask(DeleteAipe { id: a.id }).await.unwrap();
+
+        let list = mgr.ask(ListAipes { space: None }).await.unwrap();
+        assert!(list.is_empty());
+    }
+
+    #[tokio::test]
+    async fn skills() {
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(broker.clone());
+        let mgr = aipe_manager(broker, containers);
+
+        let info = mgr
+            .ask(CreateAipe {
+                req: test_create_req(),
+            })
+            .await
+            .unwrap();
+
+        // Already has "echo" from creation.
+        let skills = mgr.ask(ListSkills { id: info.id }).await.unwrap();
+        assert_eq!(skills.len(), 1);
+
+        // Install another.
+        mgr.ask(InstallSkill {
+            id: info.id,
+            skill: "fetch".into(),
+        })
+        .await
+        .unwrap();
+        let skills = mgr.ask(ListSkills { id: info.id }).await.unwrap();
+        assert_eq!(skills.len(), 2);
+
+        // Uninstall.
+        mgr.ask(UninstallSkill {
+            id: info.id,
+            skill: "echo".into(),
+        })
+        .await
+        .unwrap();
+        let skills = mgr.ask(ListSkills { id: info.id }).await.unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "fetch");
+    }
+
+    #[tokio::test]
+    async fn log_entries() {
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(broker.clone());
+        let mgr = aipe_manager(broker, containers);
+
+        let info = mgr
+            .ask(CreateAipe {
+                req: test_create_req(),
+            })
+            .await
+            .unwrap();
+
+        // Creation produces a log entry.
+        let log = mgr
+            .ask(ReadLog {
+                id: info.id,
+                after: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].source, "system");
+
+        // Exec stub adds another.
+        mgr.ask(Exec {
+            id: info.id,
+            script: "echo hi".into(),
+        })
+        .await
+        .unwrap();
+        let log = mgr
+            .ask(ReadLog {
+                id: info.id,
+                after: Some(1),
+            })
+            .await
+            .unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(log[0].content.contains("PVM not yet available"));
+    }
+
+    #[tokio::test]
+    async fn tasks() {
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(broker.clone());
+        let mgr = aipe_manager(broker, containers);
+
+        let info = mgr
+            .ask(CreateAipe {
+                req: test_create_req(),
+            })
+            .await
+            .unwrap();
+        let task = mgr
+            .ask(AssignTask {
+                id: info.id,
+                task: aipe::CreateTask {
+                    goal: "do stuff".into(),
+                    assigned_by: info.id,
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(task.goal, "do stuff");
+        assert_eq!(task.status, aipe::TaskStatus::Pending);
+
+        let tasks = mgr.ask(ListTasks { id: info.id }).await.unwrap();
+        assert_eq!(tasks.len(), 1);
+    }
+}

@@ -5,6 +5,7 @@ use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
 use tracing::info;
 
+use crate::aipe::AipeManager;
 use crate::compositor::{Compositor, StartModeset};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
@@ -17,6 +18,7 @@ pub struct System {
     hw: ActorRef<Devices>,
     net: ActorRef<NetworkManager>,
     containers: ActorRef<ContainerManager>,
+    aipes: ActorRef<AipeManager>,
     spaces: ActorRef<SpaceManager>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
@@ -45,6 +47,8 @@ impl Message<Cmd> for System {
                 self.compositor.wait_for_shutdown().await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
+                let _ = self.aipes.stop_gracefully().await;
+                self.aipes.wait_for_shutdown().await;
                 let _ = self.spaces.stop_gracefully().await;
                 self.spaces.wait_for_shutdown().await;
                 let _ = self.containers.stop_gracefully().await;
@@ -92,6 +96,7 @@ impl System {
         hw: ActorRef<Devices>,
         net: ActorRef<NetworkManager>,
         containers: ActorRef<ContainerManager>,
+        aipes: ActorRef<AipeManager>,
         ipc: ActorRef<IpcBridge>,
         compositor: ActorRef<Compositor>,
         spaces: ActorRef<SpaceManager>,
@@ -100,6 +105,7 @@ impl System {
             hw,
             net,
             containers,
+            aipes,
             spaces,
             broker,
             ipc,

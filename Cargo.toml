@@ -9,6 +9,8 @@ members = [
   "system-api",
   "system-tests",
   "ui-planet-aipe",
+  "bonzo-sdk",
+  "bonzo-macros",
 ]
 
 [workspace.dependencies]
