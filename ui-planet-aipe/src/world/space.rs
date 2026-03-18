@@ -102,12 +102,12 @@ impl Placement {
 // ── Aipe 3D models ─────────────────────────────────────────────────────────
 
 /// All available aipe GLB model files, ordered smallest-first for fast default.
-const AIPE_MODEL_FILES: &[&str] = &[
-    "paper_monkey.glb",
-    "monkey_banana.glb",
-    "wise_orangutan.glb",
-    "monkey_hoody.glb",
-    "chimp_tshirt.glb",
+pub const AIPE_MODEL_FILES: &[&str] = &[
+    "monkey1.glb",
+    "monkey2.glb",
+    "monkey3.glb",
+    "monkey4.glb",
+    "monkey5.glb",
 ];
 
 /// A single loaded model variant.
@@ -457,6 +457,7 @@ pub fn build_space_core(
             cfg.with_pop,
             agent_h3,
             models.as_deref_mut(),
+            None,
         );
     }
 
@@ -578,6 +579,7 @@ pub fn spawn_aipe_cell(
     with_pop: bool,
     h3_cell: Option<CellIndex>,
     models: Option<&mut AipeModels>,
+    model_index: Option<usize>,
 ) -> Entity {
     // Use H3 cell boundary for shape if available, else fall back to regular hex.
     let (local_verts, r) = if let Some(cell) = h3_cell {
@@ -741,8 +743,13 @@ pub fn spawn_aipe_cell(
 
         // ── 3D character model (replaces magnet + glyph) ────────────
         if let Some(models) = models {
-            let variant_idx = models.next % models.variants.len();
-            models.next += 1;
+            let variant_idx = if let Some(idx) = model_index {
+                idx % models.variants.len()
+            } else {
+                let idx = models.next % models.variants.len();
+                models.next += 1;
+                idx
+            };
             let variant = &models.variants[variant_idx];
             parent.spawn((
                 SceneRoot(variant.scene.clone()),

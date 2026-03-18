@@ -220,6 +220,7 @@ fn create_aipe_via_backend() {
                         skills: req.skills.clone(),
                         spawned_by: req.spawned_by,
                         spawned: vec![],
+                        meta: BTreeMap::new(),
                     }))),
                 )))
             }

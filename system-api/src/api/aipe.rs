@@ -122,6 +122,25 @@ pub trait AipeApi: Transport {
         expect!(self, Response::Log(entries) => entries)
     }
 
+    // -- Metadata --
+
+    async fn set_meta(&mut self, aipe: AipeId, key: &str, value: &str) -> io::Result<AipeInfo> {
+        self.publish("aipe.meta.set", req(Request::SetMeta {
+            aipe,
+            key: key.into(),
+            value: value.into(),
+        })).await?;
+        expect!(self, Response::MetaUpdated(info) => info)
+    }
+
+    async fn delete_meta(&mut self, aipe: AipeId, key: &str) -> io::Result<AipeInfo> {
+        self.publish("aipe.meta.delete", req(Request::DeleteMeta {
+            aipe,
+            key: key.into(),
+        })).await?;
+        expect!(self, Response::MetaUpdated(info) => info)
+    }
+
     // -- Events --
 
     fn aipe_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {

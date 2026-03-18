@@ -20,7 +20,7 @@ use crate::rendering::theme;
 use crate::ui::panel::{LogEntry, LogKind, PanelState, SkillInfo, TaskInfo, TaskPriority};
 use crate::world::space::{
     AipeModels, AipeStatus, ApiAipeId, CellConfig, InSpace, Space, SpaceConfig, SpaceIndex,
-    WorldOrigin,
+    WorldOrigin, AIPE_MODEL_FILES,
 };
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
@@ -147,6 +147,7 @@ fn space_kind_name(kind: &SpaceKind) -> String {
 
 fn handle_aipe_data(
     mut events: MessageReader<AipeDataReady>,
+    backend: Option<Res<Backend>>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -231,6 +232,26 @@ fn handle_aipe_data(
                 queue_depth: 0,
             };
 
+            // Determine model index from meta, or round-robin and persist.
+            let model_index = if let Some(model_name) = info.meta.get("ui.model") {
+                AIPE_MODEL_FILES.iter().position(|f| f == model_name)
+            } else {
+                // Pick via round-robin and persist the choice.
+                let idx = aipe_models
+                    .as_ref()
+                    .map(|m| m.next % m.variants.len())
+                    .unwrap_or(0);
+                let chosen = AIPE_MODEL_FILES.get(idx).copied().unwrap_or(AIPE_MODEL_FILES[0]);
+                if let Some(ref backend) = backend {
+                    backend.send(Cmd::SetMeta {
+                        aipe: info.id,
+                        key: "ui.model".into(),
+                        value: chosen.into(),
+                    });
+                }
+                Some(idx)
+            };
+
             // Build a temporary SpaceConfig for the aipe cell builder.
             let space_cfg = SpaceConfig {
                 name: "",
@@ -257,6 +278,7 @@ fn handle_aipe_data(
                 true,
                 agent_h3,
                 aipe_models.as_deref_mut(),
+                model_index,
             );
 
             commands.entity(cell_entity).insert(ApiAipeId(info.id.0));

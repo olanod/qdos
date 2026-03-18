@@ -77,6 +77,7 @@ async fn main() -> std::io::Result<()> {
                         skills: req.skills.clone(),
                         spawned_by: req.spawned_by,
                         spawned: vec![],
+                        meta: BTreeMap::new(),
                     }))),
                 )))
             }

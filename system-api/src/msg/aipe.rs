@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use rkyv::{Archive, Deserialize, Serialize};
 
 use super::{AipeId, H3Cell};
@@ -50,6 +52,10 @@ pub enum Request {
         aipe: AipeId,
         after: Option<u64>,
     },
+
+    // Metadata
+    SetMeta { aipe: AipeId, key: String, value: String },
+    DeleteMeta { aipe: AipeId, key: String },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -86,6 +92,7 @@ pub enum Response {
     /// Script was queued for execution.
     Queued,
     Log(Vec<LogEntry>),
+    MetaUpdated(AipeInfo),
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -104,6 +111,7 @@ pub struct AipeInfo {
     pub spawned_by: Option<AipeId>,
     /// Ids of aipes this one has spawned.
     pub spawned: Vec<AipeId>,
+    pub meta: BTreeMap<String, String>,
 }
 
 /// A skill installed on an aipe.
@@ -162,4 +170,5 @@ pub enum Event {
     TaskAssigned { aipe: AipeId, task: Task },
     TaskUpdated { aipe: AipeId, task: Task },
     LogAppended { aipe: AipeId, entry: LogEntry },
+    MetaChanged { aipe: AipeId, key: String, value: Option<String> },
 }

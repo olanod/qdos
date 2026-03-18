@@ -45,6 +45,9 @@ pub enum Cmd {
     ListTasks(AipeId),
     AssignTask { aipe: AipeId, task: CreateTask },
 
+    // Metadata
+    SetMeta { aipe: AipeId, key: String, value: String },
+
     // Subscriptions
     Subscribe(String),
 }
@@ -67,6 +70,7 @@ pub enum Evt {
     AipeCreated(aipe::AipeInfo),
     AipeDeleted(AipeId),
     AipeUpdated(aipe::AipeInfo),
+    MetaUpdated(aipe::AipeInfo),
 
     // Broadcast events (from subscriptions)
     AipeStatusChanged {
@@ -268,6 +272,12 @@ async fn dispatch<T: Transport>(transport: &mut T, cmd: Cmd) -> Evt {
             .map(Evt::Tasks)
             .unwrap_or_else(err),
 
+        Cmd::SetMeta { aipe, key, value } => transport
+            .set_meta(aipe, &key, &value)
+            .await
+            .map(Evt::MetaUpdated)
+            .unwrap_or_else(err),
+
         Cmd::Subscribe(pattern) => transport
             .subscribe(&pattern)
             .await
@@ -348,6 +358,9 @@ fn process_backend_events(
                 aipe_events.write(AipeDataReady(vec![info]));
             }
             Evt::AipeUpdated(info) => {
+                aipe_events.write(AipeDataReady(vec![info]));
+            }
+            Evt::MetaUpdated(info) => {
                 aipe_events.write(AipeDataReady(vec![info]));
             }
             Evt::AipeDeleted(id) => {
