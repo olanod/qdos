@@ -19,7 +19,8 @@ use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::ui::panel::{LogEntry, LogKind, PanelState, SkillInfo, TaskInfo, TaskPriority};
 use crate::world::space::{
-    AipeStatus, ApiAipeId, CellConfig, InSpace, Space, SpaceConfig, SpaceIndex, WorldOrigin,
+    AipeModels, AipeStatus, ApiAipeId, CellConfig, InSpace, Space, SpaceConfig, SpaceIndex,
+    WorldOrigin,
 };
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
@@ -64,6 +65,7 @@ fn handle_space_data(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Option<Res<PaperTextures>>,
+    mut aipe_models: Option<ResMut<AipeModels>>,
     mut world_origin: ResMut<WorldOrigin>,
     existing_spaces: Query<&Space>,
     space_indices: Query<&SpaceIndex>,
@@ -118,6 +120,7 @@ fn handle_space_data(
                     cells: &[],
                     with_pop: true,
                 },
+                aipe_models.as_deref_mut(),
             );
 
             // Request aipes for this space.
@@ -148,6 +151,7 @@ fn handle_aipe_data(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Option<Res<PaperTextures>>,
+    mut aipe_models: Option<ResMut<AipeModels>>,
     world_origin: Res<WorldOrigin>,
     spaces: Query<(Entity, &Space, &Transform)>,
     existing_aipes: Query<(&ApiAipeId, &InSpace)>,
@@ -252,6 +256,7 @@ fn handle_aipe_data(
                 space_entity,
                 true,
                 agent_h3,
+                aipe_models.as_deref_mut(),
             );
 
             commands.entity(cell_entity).insert(ApiAipeId(info.id.0));

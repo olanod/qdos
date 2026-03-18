@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use crate::core::h3_grid;
 use crate::rendering::canvas::MainCamera;
 use crate::rendering::theme;
-use crate::world::space::{Placement, Space, SpaceRadius, WorldOrigin};
+use crate::world::space::{AipeCell, Placement, Space, SpaceRadius, WorldOrigin};
 
 use super::state::{CameraTarget, NavLevel, NavState, PlanetTransition, TransitionPhase};
 
@@ -15,6 +15,7 @@ pub(crate) fn update_camera_target(
     world_origin: Res<WorldOrigin>,
     mut target: ResMut<CameraTarget>,
     spaces: Query<(&Transform, &SpaceRadius), With<Space>>,
+    cells: Query<&Transform, (With<AipeCell>, Without<Space>)>,
 ) {
     // During placement, track the cursor.
     if placement.active() && placement.is_changed() {
@@ -22,6 +23,7 @@ pub(crate) fn update_camera_target(
             let pos = h3_grid::cell_to_canvas_pos(cursor_cell, origin, world_origin.scale);
             target.center = pos;
             target.distance = theme::CAMERA_DISTANCE;
+            target.tilt_deg = theme::CAMERA_TILT_DEG;
         }
         return;
     }
@@ -34,8 +36,24 @@ pub(crate) fn update_camera_target(
     if nav.level == NavLevel::Planet {
         target.center = Vec2::ZERO;
         target.distance = theme::PLANET_CAMERA_DISTANCE;
+        target.tilt_deg = theme::CAMERA_TILT_DEG;
         return;
     }
+
+    // Panel view: zoom into the focused cell, lower camera for front view.
+    if nav.level == NavLevel::Panel {
+        if let Some(cell_e) = nav.focused_cell
+            && let Ok(cell_tf) = cells.get(cell_e)
+        {
+            target.center = cell_tf.translation.truncate();
+            target.distance = theme::PANEL_CAMERA_DISTANCE;
+            target.tilt_deg = theme::PANEL_CAMERA_TILT_DEG;
+            return;
+        }
+    }
+
+    // Default tilt for all other levels.
+    target.tilt_deg = theme::CAMERA_TILT_DEG;
 
     if let Some(space_e) = nav.focused_space
         && let Ok((tf, zr)) = spaces.get(space_e)
@@ -72,7 +90,7 @@ pub(crate) fn animate_camera(
         return;
     };
 
-    let tilt = theme::CAMERA_TILT_DEG.to_radians();
+    let tilt = target.tilt_deg.to_radians();
     let goal = Vec3::new(
         target.center.x,
         target.center.y - target.distance * tilt.sin(),
@@ -80,6 +98,14 @@ pub(crate) fn animate_camera(
     );
 
     let blend = (theme::CAMERA_LERP_SPEED * time.delta_secs()).min(1.0);
-    let delta = (goal - cam_tf.translation) * blend;
-    cam_tf.translation += delta;
+    let pos = cam_tf.translation;
+    cam_tf.translation = pos + (goal - pos) * blend;
+
+    // Smoothly rotate camera to look at the target center from the new angle.
+    let look_at = Vec3::new(target.center.x, target.center.y, 0.0);
+    let goal_rot = Transform::from_translation(cam_tf.translation)
+        .looking_at(look_at, Vec3::Y)
+        .rotation;
+    let rot = cam_tf.rotation;
+    cam_tf.rotation = rot.slerp(goal_rot, blend);
 }

@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex};
+use bevy::animation::transition::AnimationTransitions;
 use bevy::prelude::*;
 
 use h3o::CellIndex;
@@ -15,7 +19,16 @@ impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Placement::default())
             .insert_resource(WorldOrigin::default())
-            .add_systems(Update, (animate_active_cells, animate_pop));
+            .add_systems(Startup, load_aipe_models)
+            .add_systems(
+                Update,
+                (
+                    animate_active_cells,
+                    animate_pop,
+                    auto_play_aipe_animation,
+                    paperify_aipe_materials,
+                ),
+            );
     }
 }
 
@@ -84,6 +97,148 @@ impl Placement {
         self.kind = None;
         self.cursor_cell = None;
     }
+}
+
+// ── Aipe 3D models ─────────────────────────────────────────────────────────
+
+/// All available aipe GLB model files, ordered smallest-first for fast default.
+const AIPE_MODEL_FILES: &[&str] = &[
+    "paper_monkey.glb",
+    "monkey_banana.glb",
+    "wise_orangutan.glb",
+    "monkey_hoody.glb",
+    "chimp_tshirt.glb",
+];
+
+/// A single loaded model variant.
+pub struct AipeModelVariant {
+    pub scene: Handle<Scene>,
+    pub idle_node: AnimationNodeIndex,
+    pub graph: Handle<AnimationGraph>,
+}
+
+/// Pre-loaded 3D model assets for aipe characters.
+#[derive(Resource)]
+pub struct AipeModels {
+    pub variants: Vec<AipeModelVariant>,
+    /// Counter for round-robin assignment.
+    pub next: usize,
+}
+
+/// Marker on the SceneRoot entity spawned for an aipe's 3D model.
+/// Stores the variant index so the animation system can find the right graph.
+#[derive(Component)]
+pub struct AipeModel(pub usize);
+
+fn load_aipe_models(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
+) {
+    let variants: Vec<AipeModelVariant> = AIPE_MODEL_FILES
+        .iter()
+        .map(|file| {
+            let clip = asset_server.load(format!("{file}#Animation0"));
+            let (graph, idle_node) = AnimationGraph::from_clip(clip);
+            let graph_handle = graphs.add(graph);
+            AipeModelVariant {
+                scene: asset_server.load(format!("{file}#Scene0")),
+                idle_node,
+                graph: graph_handle,
+            }
+        })
+        .collect();
+
+    commands.insert_resource(AipeModels { variants, next: 0 });
+}
+
+/// Override materials on newly-spawned GLTF meshes to match the papercraft
+/// aesthetic — high roughness, no metallic, no specular reflections.
+fn paperify_aipe_materials(
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    new_meshes: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>),
+        Added<MeshMaterial3d<StandardMaterial>>,
+    >,
+    aipe_models: Query<(), With<AipeModel>>,
+    child_of: Query<&ChildOf>,
+) {
+    for (entity, mat_handle) in &new_meshes {
+        // Walk up the hierarchy — only touch materials under an AipeModel.
+        if !has_ancestor(&child_of, &aipe_models, entity) {
+            continue;
+        }
+        if let Some(mat) = materials.get_mut(mat_handle.id()) {
+            mat.perceptual_roughness = 0.95;
+            mat.metallic = 0.0;
+            mat.reflectance = 0.1;
+        }
+    }
+}
+
+/// Walk up the `ChildOf` hierarchy to check if any ancestor has `AipeModel`.
+fn has_ancestor(
+    child_of: &Query<&ChildOf>,
+    markers: &Query<(), With<AipeModel>>,
+    mut entity: Entity,
+) -> bool {
+    for _ in 0..16 {
+        if markers.contains(entity) {
+            return true;
+        }
+        if let Ok(parent) = child_of.get(entity) {
+            entity = parent.0;
+        } else {
+            return false;
+        }
+    }
+    false
+}
+
+/// Detect newly-spawned AnimationPlayers (from GLTF scenes) and start the
+/// idle animation loop automatically.  Walks up to the `AipeModel` ancestor
+/// to find which variant's animation graph to use.
+fn auto_play_aipe_animation(
+    mut commands: Commands,
+    models: Option<Res<AipeModels>>,
+    mut q: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
+    aipe_model_q: Query<&AipeModel>,
+    child_of: Query<&ChildOf>,
+) {
+    let Some(models) = models else { return };
+    for (entity, mut player) in &mut q {
+        // Find the AipeModel ancestor to get the variant index.
+        let variant_idx = find_ancestor_variant(&child_of, &aipe_model_q, entity)
+            .unwrap_or(0);
+        let variant = &models.variants[variant_idx % models.variants.len()];
+
+        let mut transitions = AnimationTransitions::new();
+        transitions
+            .play(&mut player, variant.idle_node, Duration::ZERO)
+            .repeat();
+        commands
+            .entity(entity)
+            .insert((AnimationGraphHandle(variant.graph.clone()), transitions));
+    }
+}
+
+/// Walk up the hierarchy to find an `AipeModel` and return its variant index.
+fn find_ancestor_variant(
+    child_of: &Query<&ChildOf>,
+    aipe_models: &Query<&AipeModel>,
+    mut entity: Entity,
+) -> Option<usize> {
+    for _ in 0..16 {
+        if let Ok(model) = aipe_models.get(entity) {
+            return Some(model.0);
+        }
+        if let Ok(parent) = child_of.get(entity) {
+            entity = parent.0;
+        } else {
+            return None;
+        }
+    }
+    None
 }
 
 // ── Pop animation ───────────────────────────────────────────────────────────
@@ -172,6 +327,7 @@ pub fn build_space_core(
     materials: &mut ResMut<Assets<StandardMaterial>>,
     paper: &PaperTextures,
     cfg: &SpaceConfig,
+    mut models: Option<&mut AipeModels>,
 ) -> Entity {
     // H3 cell boundary projected to canvas — this is the space's actual shape.
     let boundary = h3_grid::cell_boundary_canvas(cfg.h3_cell, cfg.origin, cfg.scale);
@@ -300,6 +456,7 @@ pub fn build_space_core(
             space_entity,
             cfg.with_pop,
             agent_h3,
+            models.as_deref_mut(),
         );
     }
 
@@ -420,6 +577,7 @@ pub fn spawn_aipe_cell(
     space_entity: Entity,
     with_pop: bool,
     h3_cell: Option<CellIndex>,
+    models: Option<&mut AipeModels>,
 ) -> Entity {
     // Use H3 cell boundary for shape if available, else fall back to regular hex.
     let (local_verts, r) = if let Some(cell) = h3_cell {
@@ -581,24 +739,37 @@ pub fn spawn_aipe_cell(
             Transform::from_xyz(0.0, 0.0, fill_local_z).with_rotation(face_camera),
         ));
 
-        // ── Magnet token ────────────────────────────────────────────
-        parent.spawn((
-            Mesh3d(magnet_mesh),
-            MeshMaterial3d(magnet_mat),
-            Transform::from_xyz(0.0, 0.0, magnet_local_z).with_rotation(face_camera),
-            AipeMagnet,
-        ));
+        // ── 3D character model (replaces magnet + glyph) ────────────
+        if let Some(models) = models {
+            let variant_idx = models.next % models.variants.len();
+            models.next += 1;
+            let variant = &models.variants[variant_idx];
+            parent.spawn((
+                SceneRoot(variant.scene.clone()),
+                Transform::from_xyz(0.0, 0.0, magnet_local_z)
+                    .with_rotation(face_camera)
+                    .with_scale(Vec3::splat(theme::AIPE_MODEL_SCALE)),
+                AipeModel(variant_idx),
+            ));
+        } else {
+            // Fallback: magnet + glyph when models aren't loaded (headless).
+            parent.spawn((
+                Mesh3d(magnet_mesh),
+                MeshMaterial3d(magnet_mat),
+                Transform::from_xyz(0.0, 0.0, magnet_local_z).with_rotation(face_camera),
+                AipeMagnet,
+            ));
 
-        // ── Role glyph ──────────────────────────────────────────────
-        parent.spawn((
-            Text2d::new(cfg.glyph),
-            TextFont {
-                font_size: 18.0,
-                ..default()
-            },
-            TextColor(theme::TEXT_PRIMARY),
-            Transform::from_xyz(0.0, 5.0, glyph_local_z),
-        ));
+            parent.spawn((
+                Text2d::new(cfg.glyph),
+                TextFont {
+                    font_size: 18.0,
+                    ..default()
+                },
+                TextColor(theme::TEXT_PRIMARY),
+                Transform::from_xyz(0.0, 5.0, glyph_local_z),
+            ));
+        }
 
         // ── Name label ──────────────────────────────────────────────
         parent.spawn((

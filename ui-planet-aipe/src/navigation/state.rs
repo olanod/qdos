@@ -60,6 +60,8 @@ pub struct CameraTarget {
     pub center: Vec2,
     /// Distance from the board surface (controls zoom).
     pub distance: f32,
+    /// Camera tilt in degrees from vertical (0 = top-down, 90 = eye-level).
+    pub tilt_deg: f32,
 }
 
 impl Default for CameraTarget {
@@ -67,6 +69,7 @@ impl Default for CameraTarget {
         Self {
             center: Vec2::ZERO,
             distance: theme::CAMERA_DISTANCE,
+            tilt_deg: theme::CAMERA_TILT_DEG,
         }
     }
 }

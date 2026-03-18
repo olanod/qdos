@@ -159,6 +159,13 @@ pub const CAMERA_TILT_DEG: f32 = 25.0;
 /// How far a focused aipe cell rises above its resting position.
 pub const CELL_FOCUS_ELEVATION: f32 = 14.0;
 
+/// Camera distance when viewing an aipe in panel mode (close-up).
+pub const PANEL_CAMERA_DISTANCE: f32 = 200.0;
+
+/// Camera tilt in panel mode — closer to eye-level to see the 3D model
+/// from the front (0 = top-down, 90 = eye-level).
+pub const PANEL_CAMERA_TILT_DEG: f32 = 55.0;
+
 /// Emissive strength multiplier applied to a focused space's border material.
 /// Combined with bloom this produces a soft amber glow.
 pub const SPACE_GLOW_STRENGTH: f32 = 3.5;
@@ -247,6 +254,12 @@ pub const MAGNET_HEIGHT: f32 = 8.0;
 pub const MAGNET_SEGMENTS: u32 = 20;
 /// Fraction of height used for the top bevel (rounded edge feel).
 pub const MAGNET_BEVEL: f32 = 0.3;
+
+// ── Aipe 3D model ───────────────────────────────────────────────────────────
+
+/// Uniform scale applied to the loaded aipe GLB model.
+/// Tune this so the chibi character fits comfortably on the hex cell.
+pub const AIPE_MODEL_SCALE: f32 = 15.0;
 
 // ── 3D Lighting ────────────────────────────────────────────────────────────
 //
