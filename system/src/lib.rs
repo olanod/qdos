@@ -30,6 +30,7 @@ pub mod container;
 mod libc_shim;
 mod ipc;
 mod network;
+mod sandbox;
 mod space;
 mod system;
 

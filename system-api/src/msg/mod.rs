@@ -1,4 +1,6 @@
 pub mod aipe;
+#[cfg(feature = "aipex")]
+pub mod aipex;
 pub mod device;
 pub mod display;
 pub mod machine;

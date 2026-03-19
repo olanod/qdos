@@ -10,7 +10,7 @@ members = [
   "system-tests",
   "ui-planet-aipe",
   "bonzo-sdk",
-  "bonzo-macros",
+  "bonzo-macros", "aipex",
 ]
 
 [workspace.dependencies]

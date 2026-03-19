@@ -1,15 +1,27 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
+use qdos_system_api::aipex::{AipexEvt, DaemonCmd};
+use qdos_system_api::frame;
 use qdos_system_api::msg::{AipeId, H3Cell};
 use qdos_system_api::{Envelope, Msg, aipe};
 use tokio::io;
 use tracing::{debug, info, warn};
 
 use crate::container::ContainerManager;
+use crate::sandbox;
+
+/// Path to the aipex binary.
+pub(crate) const AIPEX_BIN: &str = "/usr/bin/aipex";
+/// Base directory for aipe state databases.
+const AIPEX_STATE_DIR: &str = "/qdos/aipes";
+
+/// Channel for sending commands to a running aipex relay task.
+type AipexSender = tokio::sync::mpsc::UnboundedSender<DaemonCmd>;
 
 /// Manages all aipe lifecycle: CRUD, skills, tasks, logs, and exec.
 ///
@@ -29,6 +41,8 @@ struct AipeState {
     tasks: Vec<aipe::Task>,
     next_seq: u64,
     next_task_id: u64,
+    /// Channel to send commands to the aipex relay task.
+    aipex: Option<AipexSender>,
 }
 
 pub fn aipe_manager(
@@ -133,6 +147,7 @@ impl AipeManager {
             tasks: Vec::new(),
             next_seq: 1,
             next_task_id: 1,
+            aipex: None,
         };
         self.aipes.insert(id, state);
 
@@ -244,12 +259,48 @@ impl AipeManager {
     }
 
     #[message]
-    pub fn exec(&mut self, id: AipeId, script: String) -> io::Result<()> {
-        if !self.aipes.contains_key(&id) {
-            return Err(Self::not_found(id));
+    pub async fn exec(&mut self, id: AipeId, script: String) -> io::Result<()> {
+        let state = self.aipes.get_mut(&id).ok_or_else(|| Self::not_found(id))?;
+
+        // Ensure aipex process is running (lazily spawned on first exec)
+        if state.aipex.is_none() {
+            let state_dir = format!("{AIPEX_STATE_DIR}/{}", id.0);
+            std::fs::create_dir_all(&state_dir)?;
+            let db_path = PathBuf::from(format!("{state_dir}/state.db"));
+
+            let mut handle = sandbox::spawn(id.0, &db_path)?;
+
+            // Wait for Ready event from the sandboxed aipex process
+            match frame::read::<_, AipexEvt>(&mut handle.reader).await? {
+                Some(AipexEvt::Ready) => {
+                    info!("aipex {} ready", id.0);
+                }
+                Some(other) => {
+                    warn!("aipex {}: unexpected first event: {other:?}", id.0);
+                }
+                None => {
+                    return Err(io::Error::other("aipex closed before Ready"));
+                }
+            }
+
+            // Spawn the relay task that handles bidirectional IPC
+            let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+            let installed_skills: Vec<String> = state.info.skills.clone();
+            let broker = self.broker.clone();
+            tokio::spawn(aipex_relay(id, handle, cmd_rx, installed_skills, broker));
+
+            state.aipex = Some(cmd_tx);
         }
-        let _ = script; // PVM not yet available
-        self.append_log(id, "system", "exec queued (PVM not yet available)");
+
+        let cmd_tx = state.aipex.as_ref().unwrap();
+        cmd_tx
+            .send(DaemonCmd::ExecScript {
+                script: script.clone(),
+                gas: 10_000_000,
+            })
+            .map_err(|_| io::Error::other("aipex relay task exited"))?;
+
+        self.append_log(id, "system", &format!("exec queued: {script}"));
         Ok(())
     }
 
@@ -357,7 +408,7 @@ impl Message<Envelope> for AipeManager {
                 }
             }
             aipe::Request::Exec { aipe: id, script } => {
-                if self.exec(id, script).is_ok() {
+                if self.exec(id, script).await.is_ok() {
                     self.respond(topic, aipe::Response::Queued).await;
                 }
             }
@@ -410,6 +461,148 @@ impl Actor for AipeManager {
 
         Ok(())
     }
+}
+
+/// Background task that relays commands/events between AipeManager and a sandboxed aipex.
+///
+/// Handles the FetchSkill/SkillData resolution loop: when aipex requests a skill,
+/// this task looks it up in the installed skills list and responds.
+async fn aipex_relay(
+    id: AipeId,
+    handle: sandbox::SandboxHandle,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DaemonCmd>,
+    installed_skills: Vec<String>,
+    broker: ActorRef<Broker<Envelope>>,
+) {
+    let sandbox::SandboxHandle {
+        child: _child,
+        mut reader,
+        mut writer,
+    } = handle;
+
+    loop {
+        tokio::select! {
+            // Forward commands from AipeManager → aipex
+            Some(cmd) = cmd_rx.recv() => {
+                if let Err(e) = frame::write(&mut writer, &cmd).await {
+                    warn!("aipex {}: write error: {e}", id.0);
+                    break;
+                }
+            }
+
+            // Read events from aipex → handle or forward
+            result = frame::read::<_, AipexEvt>(&mut reader) => {
+                let evt = match result {
+                    Ok(Some(evt)) => evt,
+                    Ok(None) => {
+                        info!("aipex {} disconnected", id.0);
+                        break;
+                    }
+                    Err(e) => {
+                        warn!("aipex {}: read error: {e}", id.0);
+                        break;
+                    }
+                };
+
+                match evt {
+                    AipexEvt::FetchSkill { name } => {
+                        debug!("aipex {} requests skill: {name}", id.0);
+
+                        // Check installed skills. For MVP, installed skills are
+                        // available as inline (nushell) scripts. CID-based PVM blobs
+                        // come from the OS skill registry (future).
+                        let response = if installed_skills.contains(&name) {
+                            DaemonCmd::SkillData {
+                                name: name.clone(),
+                                source: qdos_system_api::msg::skill::SkillSource::Inline(
+                                    name.clone(),
+                                ),
+                                dependencies: Vec::new(),
+                            }
+                        } else {
+                            DaemonCmd::SkillNotFound { name: name.clone() }
+                        };
+
+                        if let Err(e) = frame::write(&mut writer, &response).await {
+                            warn!("aipex {}: failed to send SkillData: {e}", id.0);
+                            break;
+                        }
+                    }
+
+                    AipexEvt::Log { source, content } => {
+                        debug!("aipex {} log [{source}]: {content}", id.0);
+                        let _ = broker
+                            .tell(Publish {
+                                topic: format!("aipe/{}/log", id.0),
+                                message: Envelope::new(
+                                    &format!("aipe/{}/log", id.0),
+                                    aipe::Msg::Event(aipe::Event::LogAppended {
+                                        aipe: id,
+                                        entry: aipe::LogEntry {
+                                            seq: 0, // relay doesn't track seq
+                                            timestamp: AipeManager::now_ms(),
+                                            source,
+                                            content,
+                                        },
+                                    }),
+                                ),
+                            })
+                            .await;
+                    }
+
+                    AipexEvt::ScriptResult { output, gas_used } => {
+                        info!("aipex {} script done ({gas_used} gas, {} bytes output)", id.0, output.len());
+                        let _ = broker
+                            .tell(Publish {
+                                topic: format!("aipe/{}/exec", id.0),
+                                message: Envelope::new(
+                                    &format!("aipe/{}/exec", id.0),
+                                    aipe::Msg::Event(aipe::Event::ExecDone {
+                                        aipe: id,
+                                        output,
+                                        gas_used,
+                                    }),
+                                ),
+                            })
+                            .await;
+                    }
+
+                    AipexEvt::ScriptError { error } => {
+                        warn!("aipex {} script error: {error}", id.0);
+                        let _ = broker
+                            .tell(Publish {
+                                topic: format!("aipe/{}/exec", id.0),
+                                message: Envelope::new(
+                                    &format!("aipe/{}/exec", id.0),
+                                    aipe::Msg::Event(aipe::Event::ExecError {
+                                        aipe: id,
+                                        error,
+                                    }),
+                                ),
+                            })
+                            .await;
+                    }
+
+                    AipexEvt::StatusChanged(status) => {
+                        debug!("aipex {} status: {status:?}", id.0);
+                    }
+
+                    AipexEvt::ProofReady { skill, proof } => {
+                        debug!("aipex {} proof for {skill} ({} bytes)", id.0, proof.len());
+                    }
+
+                    AipexEvt::Ready => {
+                        // Already handled during spawn
+                    }
+
+                    AipexEvt::Pong => {
+                        debug!("aipex {} pong", id.0);
+                    }
+                }
+            }
+        }
+    }
+    info!("aipex relay for aipe {} exited", id.0);
 }
 
 #[cfg(test)]
@@ -532,22 +725,14 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].source, "system");
 
-        // Exec stub adds another.
-        mgr.ask(Exec {
-            id: info.id,
-            script: "echo hi".into(),
-        })
-        .await
-        .unwrap();
-        let log = mgr
-            .ask(ReadLog {
+        // Exec tries to spawn aipex — will fail in test env (no binary).
+        let result = mgr
+            .ask(Exec {
                 id: info.id,
-                after: Some(1),
+                script: "echo".into(),
             })
-            .await
-            .unwrap();
-        assert_eq!(log.len(), 1);
-        assert!(log[0].content.contains("PVM not yet available"));
+            .await;
+        assert!(result.is_err(), "exec should fail without aipex binary");
     }
 
     #[tokio::test]

@@ -171,4 +171,6 @@ pub enum Event {
     TaskUpdated { aipe: AipeId, task: Task },
     LogAppended { aipe: AipeId, entry: LogEntry },
     MetaChanged { aipe: AipeId, key: String, value: Option<String> },
+    ExecDone { aipe: AipeId, output: Vec<u8>, gas_used: u64 },
+    ExecError { aipe: AipeId, error: String },
 }
