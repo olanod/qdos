@@ -192,7 +192,7 @@ pub const MAGNET_EMISSIVE_ACTIVE: f32 = 2.5;
 // ── Camera animation ────────────────────────────────────────────────────────
 
 /// Lerp speed for camera position / zoom transitions (higher = snappier).
-pub const CAMERA_LERP_SPEED: f32 = 5.0;
+pub const CAMERA_LERP_SPEED: f32 = 3.0;
 
 /// When zooming into a space, the space should fill roughly this fraction
 /// of the viewport width.

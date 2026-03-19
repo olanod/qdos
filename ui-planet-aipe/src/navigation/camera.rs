@@ -97,15 +97,17 @@ pub(crate) fn animate_camera(
         target.distance * tilt.cos(),
     );
 
-    let blend = (theme::CAMERA_LERP_SPEED * time.delta_secs()).min(1.0);
+    let dt = time.delta_secs();
+    let pos_blend = (theme::CAMERA_LERP_SPEED * dt).min(1.0);
     let pos = cam_tf.translation;
-    cam_tf.translation = pos + (goal - pos) * blend;
+    cam_tf.translation = pos + (goal - pos) * pos_blend;
 
-    // Smoothly rotate camera to look at the target center from the new angle.
+    // Rotation lerps slower than position to reduce tumbling.
+    let rot_blend = (theme::CAMERA_LERP_SPEED * 0.6 * dt).min(1.0);
     let look_at = Vec3::new(target.center.x, target.center.y, 0.0);
     let goal_rot = Transform::from_translation(cam_tf.translation)
         .looking_at(look_at, Vec3::Y)
         .rotation;
     let rot = cam_tf.rotation;
-    cam_tf.rotation = rot.slerp(goal_rot, blend);
+    cam_tf.rotation = rot.slerp(goal_rot, rot_blend);
 }
