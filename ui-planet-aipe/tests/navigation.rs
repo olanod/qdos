@@ -196,20 +196,6 @@ fn panel_nav_captures_input_from_navigation() {
     assert_eq!(app.res::<InputFocus>().layer, InputLayer::PanelNav);
 }
 
-#[test]
-fn focused_input_captures_from_panel_nav() {
-    let mut app = harness::TestApp::new(harness::mock_backend());
-    harness::goto_panel(&mut app, PanelTab::Conversation);
-
-    // Focus the text input.
-    app.keyboard().press(KeyCode::Enter);
-    app.tick(); // panel_nav_input sets input_focused = true
-    app.keyboard().clear();
-    app.tick(); // compute_input_focus picks up input_focused in First
-
-    use planet_aipe::ui::input_focus::InputLayer;
-    assert_eq!(app.res::<InputFocus>().layer, InputLayer::PanelInput);
-}
 
 // ── Multiple spaces and cells ───────────────────────────────────────────────
 

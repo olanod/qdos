@@ -74,7 +74,7 @@ body {
         {% if input_active %}
         <span class="input-text">{{ input_with_cursor }}</span>
         {% else %}
-        <span class="placeholder">type a command...</span>
+        <span class="placeholder">{{ placeholder }}</span>
         {% endif %}
         <span class="status-dot" style="color: {% if connected %}#5A9E6F{% else %}#A09890{% endif %};">&#9679;</span>
     </div>

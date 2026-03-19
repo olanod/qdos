@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+{% include "card_styles.html" %}
+.skills-list {
+    padding: 8px 12px;
+}
+.skill-item {
+    display: flex;
+    align-items: center;
+    padding: 6px 8px;
+    gap: 8px;
+}
+.skill-icon {
+    font-size: 12px;
+    color: #6B6560;
+}
+.skill-name {
+    font-size: 12px;
+    color: #1A1714;
+}
+.skill-desc {
+    font-size: 10px;
+    color: #6B6560;
+}
+.skill-status {
+    font-size: 10px;
+    padding: 1px 6px;
+}
+.skill-active { color: #4A8; background: rgba(68, 170, 136, 0.12); }
+.skill-inactive { color: #6B6560; background: rgba(107, 101, 96, 0.08); }
+</style>
+</head>
+<body>
+<div class="card">
+<div class="header"><span class="header-glyph">[{{ glyph }}]</span> <span class="header-name">{{ name }}</span> <span class="header-status">{{ status_label }}</span></div>
+<div class="divider"></div>
+<div class="skills-list">{% for skill in skills %}<div class="skill-item"><span class="skill-icon">{{ skill.icon }}</span><div><div class="skill-name">{{ skill.name }}</div><div class="skill-desc">{{ skill.desc }}</div></div><span class="skill-status {% if skill.active %}skill-active{% else %}skill-inactive{% endif %}">{% if skill.active %}on{% else %}off{% endif %}</span></div>{% endfor %}{% if skills.is_empty() %}<div class="skill-item"><span class="log-text-system" style="color:#6B6560;">no skills installed</span></div>{% endif %}</div>
+</div>
+</body>
+</html>

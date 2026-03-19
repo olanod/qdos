@@ -112,7 +112,6 @@ impl Plugin for HeadlessLogicPlugin {
             (
                 planet_aipe::ui::panel::panel_lifecycle,
                 planet_aipe::ui::panel::panel_nav_input,
-                planet_aipe::ui::panel::panel_text_input,
             )
                 .chain(),
         );
@@ -288,8 +287,8 @@ pub fn goto_panel(app: &mut TestApp, tab: PanelTab) {
     let mut panel = app.world_mut().resource_mut::<PanelState>();
     panel.showing = Some(cell_entity);
     panel.active_tab = tab;
-    panel.slide_t = 1.0;
-    panel.slide_target = 1.0;
+    panel.open_t = 1.0;
+    panel.open_target = 1.0;
 
     app.tick();
 }

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+{% include "card_styles.html" %}
+.machine-placeholder {
+    padding: 30px 20px;
+    text-align: center;
+}
+.machine-icon {
+    font-size: 20px;
+    color: #D6D0C8;
+    padding: 12px 0;
+}
+.machine-title {
+    font-size: 12px;
+    color: #6B6560;
+    padding: 4px 0;
+}
+.machine-desc {
+    font-size: 10px;
+    color: #9A9590;
+}
+</style>
+</head>
+<body>
+<div class="card">
+<div class="header"><span class="header-glyph">[{{ glyph }}]</span> <span class="header-name">{{ name }}</span> <span class="header-status">{{ status_label }}</span></div>
+<div class="divider"></div>
+<div class="machine-placeholder"><div class="machine-icon">&gt;_</div><div class="machine-title">Terminal</div><div class="machine-desc">GPU-accelerated terminal coming soon.</div></div>
+</div>
+</body>
+</html>

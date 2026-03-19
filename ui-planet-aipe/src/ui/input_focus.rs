@@ -2,7 +2,6 @@ use bevy::prelude::*;
 
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::command_bar::CommandBarState;
-use crate::ui::panel::PanelState;
 use crate::world::space::Placement;
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
@@ -31,18 +30,15 @@ pub struct InputFocus {
 /// Active input layer — only one is active at a time.
 ///
 /// Priority from highest to lowest:
-///   CommandBar > Placement > PanelInput > PanelNav > Navigation
+///   CommandBar > Placement > PanelNav > Navigation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InputLayer {
     /// Normal navigation: globe, home, space levels.
     #[default]
     Navigation,
-    /// Panel is open, text input not focused.
-    /// Tab/Shift+Tab/numbers switch tabs, Enter focuses input, Esc closes panel.
+    /// Panel is open — tab switching, Esc closes panel.
+    /// Text input goes through the command bar.
     PanelNav,
-    /// Panel text input is focused — captures all keys.
-    /// Esc unfocuses back to PanelNav.
-    PanelInput,
     /// Placement mode is active (space or aipe).
     Placement,
     /// Command bar is open — top-level text input.
@@ -55,7 +51,6 @@ pub fn compute_input_focus(
     nav: Res<NavState>,
     command_bar: Option<Res<CommandBarState>>,
     placement: Option<Res<Placement>>,
-    panel: Option<Res<PanelState>>,
     mut focus: ResMut<InputFocus>,
 ) {
     let cb_open = command_bar.is_some_and(|cb| cb.input_active);
@@ -66,11 +61,7 @@ pub fn compute_input_focus(
     } else if placement_active {
         InputLayer::Placement
     } else if nav.level == NavLevel::Panel {
-        if panel.is_some_and(|p| p.input_focused) {
-            InputLayer::PanelInput
-        } else {
-            InputLayer::PanelNav
-        }
+        InputLayer::PanelNav
     } else {
         InputLayer::Navigation
     };

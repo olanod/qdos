@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+{% include "card_styles.html" %}
+.log-area {
+    padding: 8px 12px;
+}
+.log-entry {
+    padding: 2px 0;
+    font-size: 11px;
+    display: flex;
+    gap: 6px;
+}
+.log-source {
+    color: #6B6560;
+    white-space: nowrap;
+}
+.log-text { color: #1A1714; }
+.log-text-error { color: #C44; }
+.log-text-system { color: #6B6560; }
+</style>
+</head>
+<body>
+<div class="card">
+<div class="header"><span class="header-glyph">[{{ glyph }}]</span> <span class="header-name">{{ name }}</span> <span class="header-status">{{ status_label }}</span></div>
+<div class="divider"></div>
+<div class="log-area">{% for entry in log_entries %}<div class="log-entry"><span class="log-source">{{ entry.source }}</span> <span class="{% match entry.kind %}{% when LogKind::Normal %}log-text{% when LogKind::Error %}log-text-error{% when LogKind::System %}log-text-system{% endmatch %}">{{ entry.text }}</span></div>{% endfor %}{% if log_entries.is_empty() %}<div class="log-entry"><span class="log-text-system">no log entries yet</span></div>{% endif %}</div>
+</div>
+</body>
+</html>

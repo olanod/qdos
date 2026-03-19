@@ -1,16 +1,31 @@
-//! Panel state, data types, and quote-tracking logic.
+//! Card stack state, data types, and layout constants.
 
 use bevy::prelude::*;
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
-pub(super) const DEFAULT_INPUT: &str = "msg r#'";
-pub(crate) const PANEL_WIDTH: u32 = 420;
-pub(super) const PANEL_HEIGHT: u32 = 700;
-pub(super) const SLIDE_SPEED: f32 = 8.0;
+/// Max card width — matches command bar default width.
+pub(crate) const CARD_MAX_WIDTH: u32 = 500;
+/// Card dimensions computed from viewport.
+pub(crate) fn card_dimensions(window_width: u32, window_height: u32) -> (u32, u32) {
+    let width = CARD_MAX_WIDTH.min(window_width.saturating_sub(32));
+    let height = (window_height / 4).clamp(160, 420);
+    (width, height)
+}
+/// Card open/close spring speed (inverse seconds).
+pub(super) const CARD_SPRING_SPEED: f32 = 10.0;
+
+/// Number of tabs.
+pub(super) const TAB_COUNT: usize = 4;
+/// Blitz render channels: 0 = command bar, 1..4 = cards, 5 = tab pills.
+pub(super) const CARD_CHANNEL_BASE: u8 = 1;
+pub(super) const PILLS_CHANNEL: u8 = 5;
 
 /// Minimum seconds between Blitz re-renders (debounce).
-pub(super) const RENDER_DEBOUNCE_SECS: f32 = 0.05; // 50ms → max 20 renders/sec
+pub(super) const RENDER_DEBOUNCE_SECS: f32 = 0.05;
+
+/// Height of the tab pills row.
+pub(super) const PILLS_HEIGHT: u32 = 28;
 
 // ── Resources ───────────────────────────────────────────────────────────────
 
@@ -19,19 +34,45 @@ pub struct PanelState {
     pub showing: Option<Entity>,
     pub active_tab: PanelTab,
     pub log_entries: Vec<LogEntry>,
-    /// The full editable input buffer. Pre-filled with `msg r#'` but fully editable.
-    pub input: String,
-    /// Whether the text input box is focused (captures all keys).
-    pub input_focused: bool,
-    pub slide_t: f32,
-    pub slide_target: f32,
     pub skills: Vec<SkillInfo>,
     pub tasks: Vec<TaskInfo>,
-    pub dirty: bool,
+    /// Per-tab dirty flag.
+    pub(super) dirty_tabs: [bool; TAB_COUNT],
+    /// Dirty flag for the tab pills row.
+    pub(super) dirty_pills: bool,
     /// Set to true to re-fetch log/skills/tasks from the backend.
     pub refresh_backend: bool,
-    /// Cooldown timer to debounce re-renders during rapid typing.
+    /// Cooldown timer to debounce re-renders.
     pub(super) render_cooldown: f32,
+    /// 0.0 = cards hidden, 1.0 = fully shown.
+    pub open_t: f32,
+    pub open_target: f32,
+}
+
+impl PanelState {
+    /// Mark all cards + pills as dirty (e.g. on open).
+    pub fn mark_all_dirty(&mut self) {
+        self.dirty_tabs = [true; TAB_COUNT];
+        self.dirty_pills = true;
+    }
+
+    /// Convenience: mark the dirty flag for the public API (sync systems).
+    pub fn set_dirty(&mut self) {
+        // Mark the active tab and pills dirty.
+        if let Some(idx) = self.active_tab.index() {
+            self.dirty_tabs[idx] = true;
+        }
+    }
+}
+
+// Keep `dirty` field accessible for backward compat with sync.rs
+impl PanelState {
+    /// Backward-compatible dirty setter used by sync systems.
+    pub fn set_dirty_flag(&mut self, val: bool) {
+        if val {
+            self.set_dirty();
+        }
+    }
 }
 
 impl Default for PanelState {
@@ -40,15 +81,14 @@ impl Default for PanelState {
             showing: None,
             active_tab: PanelTab::Conversation,
             log_entries: Vec::new(),
-            input: DEFAULT_INPUT.to_string(),
-            input_focused: false,
-            slide_t: 0.0,
-            slide_target: 0.0,
             skills: Vec::new(),
             tasks: Vec::new(),
-            dirty: false,
+            dirty_tabs: [false; TAB_COUNT],
+            dirty_pills: false,
             refresh_backend: false,
             render_cooldown: 0.0,
+            open_t: 0.0,
+            open_target: 0.0,
         }
     }
 }
@@ -67,7 +107,7 @@ pub enum PanelTab {
 impl PanelTab {
     pub fn label(self) -> &'static str {
         match self {
-            PanelTab::Conversation => "conv",
+            PanelTab::Conversation => "log",
             PanelTab::Skills => "skills",
             PanelTab::Tasks => "tasks",
             PanelTab::Machine => "machine",
@@ -81,6 +121,15 @@ impl PanelTab {
             PanelTab::Tasks,
             PanelTab::Machine,
         ]
+    }
+
+    pub fn index(self) -> Option<usize> {
+        match self {
+            PanelTab::Conversation => Some(0),
+            PanelTab::Skills => Some(1),
+            PanelTab::Tasks => Some(2),
+            PanelTab::Machine => Some(3),
+        }
     }
 
     pub fn next(self) -> PanelTab {
@@ -155,86 +204,4 @@ impl TaskPriority {
             TaskPriority::Low => " .",
         }
     }
-}
-
-// ── Quote tracking (nushell-aware Enter behavior) ───────────────────────────
-
-/// Check if the input has an unclosed quote, meaning Enter should add a
-/// newline instead of submitting.
-pub(super) fn has_open_quote(input: &str) -> bool {
-    find_open_quote(input).is_some()
-}
-
-#[derive(Debug)]
-pub(super) enum OpenQuote {
-    RawString,
-    Single,
-    Double,
-    Backtick,
-}
-
-/// Like `has_open_quote` but returns which quote type is open.
-pub(super) fn find_open_quote(input: &str) -> Option<OpenQuote> {
-    let mut i = 0;
-    let bytes = input.as_bytes();
-    let len = bytes.len();
-
-    while i < len {
-        match bytes[i] {
-            b'r' if i + 2 < len && bytes[i + 1] == b'#' && bytes[i + 2] == b'\'' => {
-                i += 3;
-                loop {
-                    if i >= len {
-                        return Some(OpenQuote::RawString);
-                    }
-                    if bytes[i] == b'\'' && i + 1 < len && bytes[i + 1] == b'#' {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            b'\'' => {
-                i += 1;
-                while i < len && bytes[i] != b'\'' {
-                    i += 1;
-                }
-                if i >= len {
-                    return Some(OpenQuote::Single);
-                }
-                i += 1;
-            }
-            b'"' => {
-                i += 1;
-                while i < len {
-                    if bytes[i] == b'\\' && i + 1 < len {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'"' {
-                        break;
-                    }
-                    i += 1;
-                }
-                if i >= len {
-                    return Some(OpenQuote::Double);
-                }
-                i += 1;
-            }
-            b'`' => {
-                i += 1;
-                while i < len && bytes[i] != b'`' {
-                    i += 1;
-                }
-                if i >= len {
-                    return Some(OpenQuote::Backtick);
-                }
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
-        }
-    }
-    None
 }

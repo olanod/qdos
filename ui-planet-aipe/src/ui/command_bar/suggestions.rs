@@ -69,7 +69,17 @@ pub(super) fn generate_suggestions(state: ResMut<CommandBarState>, ctx: Suggesti
     // ── Fallback ────────────────────────────────────────────────────────
     if state.suggestions.is_empty() && !input.is_empty() {
         let raw = state.input.trim().to_string();
-        if inside_space {
+        if matches!(level, NavLevel::Cell | NavLevel::Panel) {
+            // At cell/panel level: treat unknown input as a script to exec.
+            state.suggestions.push(
+                Suggestion::new(
+                    ">",
+                    format!("Run \"{raw}\""),
+                    CommandAction::Exec { script: raw },
+                )
+                .with_completion("exec "),
+            );
+        } else if inside_space {
             // Inside a space: treat unknown input as an aipe name.
             state.suggestions.push(
                 Suggestion::new(

@@ -10,7 +10,7 @@ use crate::backend::Backend;
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::blitz_render;
 use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::ui::panel::{PANEL_WIDTH, PanelState};
+
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -134,10 +134,11 @@ fn spawn_command_bar_ui(mut commands: Commands) {
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: Val::Px(16.0),
                 bottom: Val::Px(16.0),
                 width: Val::Px(BAR_DEFAULT_WIDTH as f32),
                 height: Val::Px(BAR_HEIGHT as f32),
+                // Centered — left is computed in sync_command_bar_ui.
+                left: Val::Px(150.0),
                 ..default()
             },
             GlobalZIndex(900),
@@ -277,9 +278,10 @@ struct CommandBarTemplate<'a> {
     nav_icon: &'a str,
     input_active: bool,
     connected: bool,
+    placeholder: &'a str,
 }
 
-fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool, width: u32) -> String {
+fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool, width: u32, placeholder: &str) -> String {
     let cursor_char = if blink { "|" } else { "" };
     let input_with_cursor = format!("{}{cursor_char}", state.input);
 
@@ -301,6 +303,7 @@ fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool, width:
         nav_icon,
         input_active: state.input_active,
         connected: state.connected,
+        placeholder,
     };
 
     tmpl.render().expect("command bar template render failed")
@@ -333,15 +336,23 @@ impl ContextInfo<'_> {
             _ => "\u{2B21}", // ⬡
         }
     }
+
+    fn placeholder(&self) -> &'static str {
+        match self.nav.level {
+            NavLevel::Panel => "exec, assign, install...",
+            NavLevel::Cell => "exec, assign, install...",
+            NavLevel::Space => "new aipe, navigate...",
+            _ => "type a command...",
+        }
+    }
 }
 
 fn sync_command_bar_ui(
     state: Res<CommandBarState>,
-    panel: Res<PanelState>,
     ctx: ContextInfo,
     mut renderer: CommandBarRenderer,
 ) {
-    if !state.is_changed() && !panel.is_changed() {
+    if !state.is_changed() {
         return;
     }
 
@@ -351,11 +362,8 @@ fn sync_command_bar_ui(
         .map(|w| w.resolution.width() as u32)
         .unwrap_or(800);
 
-    let panel_showing = panel.showing.is_some() && panel.slide_t > 0.001;
-
-    // Go full-width at bottom when the default bar would overlap the panel.
-    let full_width = panel_showing && window_width < BAR_DEFAULT_WIDTH + 16 + PANEL_WIDTH;
-    let bar_width = if full_width { window_width } else { BAR_DEFAULT_WIDTH };
+    // Center the bar in the full window width — cards float above, not beside.
+    let bar_width = BAR_DEFAULT_WIDTH.min(window_width.saturating_sub(32));
 
     // Compute dynamic height: base 44px + suggestions when active.
     let suggestion_count = if state.input_active {
@@ -370,22 +378,19 @@ fn sync_command_bar_ui(
             0
         };
 
+    let center_left = ((window_width.saturating_sub(bar_width)) / 2) as f32;
+
     // Update the root node position and size.
     for mut node in renderer.root_q.iter_mut() {
         node.height = Val::Px(dynamic_height as f32);
-        if full_width {
-            node.left = Val::Px(0.0);
-            node.bottom = Val::Px(0.0);
-            node.width = Val::Percent(100.0);
-        } else {
-            node.left = Val::Px(16.0);
-            node.bottom = Val::Px(16.0);
-            node.width = Val::Px(BAR_DEFAULT_WIDTH as f32);
-        }
+        node.left = Val::Px(center_left);
+        node.bottom = Val::Px(16.0);
+        node.width = Val::Px(bar_width as f32);
     }
 
     let nav_icon = ctx.nav_icon();
-    let html = command_bar_html(&state, nav_icon, true, bar_width);
+    let placeholder = ctx.placeholder();
+    let html = command_bar_html(&state, nav_icon, true, bar_width, placeholder);
 
     let scale = renderer
         .windows

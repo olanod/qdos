@@ -6,11 +6,10 @@ use bevy::prelude::*;
 
 use crate::navigation::{NavLevel, NavState};
 
-pub use input::{panel_nav_input, panel_text_input};
+pub use input::panel_nav_input;
 pub use state::*;
 
-use render::{PanelRenderState, panel_slide_animation, spawn_panel_ui, sync_panel_ui};
-use state::DEFAULT_INPUT;
+use render::{ActiveCardHeight, CardRenderState, card_stack_animation, spawn_card_stack, sync_card_renders};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -19,16 +18,16 @@ pub struct PanelPlugin;
 impl Plugin for PanelPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PanelState::default())
-            .insert_resource(PanelRenderState::default())
-            .add_systems(Startup, spawn_panel_ui)
+            .insert_resource(CardRenderState::default())
+            .insert_resource(ActiveCardHeight(260))
+            .add_systems(Startup, spawn_card_stack)
             .add_systems(
                 Update,
                 (
                     panel_lifecycle,
                     panel_nav_input,
-                    panel_text_input,
-                    panel_slide_animation,
-                    sync_panel_ui,
+                    card_stack_animation,
+                    sync_card_renders,
                 )
                     .chain(),
             );
@@ -43,11 +42,9 @@ pub fn panel_lifecycle(nav: Res<NavState>, mut panel: ResMut<PanelState>) {
             let cell_entity = nav.focused_cell;
             if panel.showing != cell_entity {
                 panel.showing = cell_entity;
-                panel.slide_target = 1.0;
+                panel.open_target = 1.0;
                 panel.active_tab = PanelTab::Conversation;
-                panel.input = DEFAULT_INPUT.to_string();
-                panel.input_focused = false;
-                panel.dirty = true;
+                panel.mark_all_dirty();
 
                 panel.log_entries.clear();
                 panel.skills.clear();
@@ -56,11 +53,10 @@ pub fn panel_lifecycle(nav: Res<NavState>, mut panel: ResMut<PanelState>) {
             }
         }
         _ => {
-            if panel.showing.is_some() && panel.slide_target != 0.0 {
-                panel.slide_target = 0.0;
-                panel.input_focused = false;
+            if panel.showing.is_some() && panel.open_target != 0.0 {
+                panel.open_target = 0.0;
             }
-            if panel.slide_t <= 0.001 {
+            if panel.open_t <= 0.001 {
                 panel.showing = None;
             }
         }

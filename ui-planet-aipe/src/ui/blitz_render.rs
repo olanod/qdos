@@ -49,6 +49,8 @@ struct RenderRequest {
     width: u32,
     height: u32,
     scale: f32,
+    /// Logical channel — drain keeps the latest request per channel.
+    channel: u8,
 }
 
 struct SceneResult {
@@ -101,40 +103,40 @@ impl BlitzAsync {
         let mut scene = Scene::new();
 
         for req in req_rx.iter() {
-            // Drain queued requests — only process the latest one.
-            let req = {
-                let mut latest = req;
-                while let Ok(newer) = req_rx.try_recv() {
-                    latest = newer;
-                }
-                latest
-            };
-
-            let pw = (req.width as f32 * req.scale) as u32;
-            let ph = (req.height as f32 * req.scale) as u32;
-
-            let viewport = Viewport::new(pw, ph, req.scale, ColorScheme::Light);
-            let config = DocumentConfig {
-                viewport: Some(viewport),
-                font_ctx: Some(font_ctx.clone()),
-                ..Default::default()
-            };
-
-            let mut doc = HtmlDocument::from_html(&req.html, config);
-            doc.resolve(0.0);
-
-            scene.reset();
-            {
-                let mut painter = VelloScenePainter::new(&mut scene);
-                blitz_paint::paint_scene(&mut painter, &doc, req.scale as f64, pw, ph);
+            // Drain queued requests — keep latest per channel.
+            let mut by_channel = std::collections::BTreeMap::<u8, RenderRequest>::new();
+            by_channel.insert(req.channel, req);
+            while let Ok(newer) = req_rx.try_recv() {
+                by_channel.insert(newer.channel, newer);
             }
 
-            let _ = res_tx.send(SceneResult {
-                id: req.id,
-                scene: scene.clone(),
-                width: pw,
-                height: ph,
-            });
+            for (_ch, req) in by_channel {
+                let pw = (req.width as f32 * req.scale) as u32;
+                let ph = (req.height as f32 * req.scale) as u32;
+
+                let viewport = Viewport::new(pw, ph, req.scale, ColorScheme::Light);
+                let config = DocumentConfig {
+                    viewport: Some(viewport),
+                    font_ctx: Some(font_ctx.clone()),
+                    ..Default::default()
+                };
+
+                let mut doc = HtmlDocument::from_html(&req.html, config);
+                doc.resolve(0.0);
+
+                scene.reset();
+                {
+                    let mut painter = VelloScenePainter::new(&mut scene);
+                    blitz_paint::paint_scene(&mut painter, &doc, req.scale as f64, pw, ph);
+                }
+
+                let _ = res_tx.send(SceneResult {
+                    id: req.id,
+                    scene: scene.clone(),
+                    width: pw,
+                    height: ph,
+                });
+            }
         }
     }
 
@@ -149,6 +151,21 @@ impl BlitzAsync {
         images: &mut Assets<Image>,
         existing_handle: Option<&Handle<Image>>,
     ) -> Handle<Image> {
+        self.request_render_ch(html, width, height, scale, images, existing_handle, 0)
+    }
+
+    /// Like `request_render` but on a specific channel.
+    /// The layout thread keeps the latest request per channel when draining.
+    pub fn request_render_ch(
+        &mut self,
+        html: String,
+        width: u32,
+        height: u32,
+        scale: f32,
+        images: &mut Assets<Image>,
+        existing_handle: Option<&Handle<Image>>,
+        channel: u8,
+    ) -> Handle<Image> {
         let id = RenderId(self.next_id);
         self.next_id += 1;
 
@@ -158,6 +175,7 @@ impl BlitzAsync {
             width,
             height,
             scale,
+            channel,
         });
 
         let handle = existing_handle.cloned().unwrap_or_else(|| {

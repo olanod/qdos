@@ -1,95 +1,317 @@
-//! Panel HTML generation and Blitz render sync.
+//! Card stack rendering — 3D mesh quads with Blitz-rendered textures.
 
 use askama::Template;
+use bevy::camera::ClearColorConfig;
+use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::ecs::system::SystemParam;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use crate::ui::blitz_render;
-use crate::ui::command_bar::{BAR_DEFAULT_WIDTH, BAR_HEIGHT};
+use crate::ui::command_bar::BAR_HEIGHT;
 use crate::world::space::{AipeCell, AipeStatus, InSpace, Space};
 
 use super::state::*;
 
-// ── Render state (separate to avoid change-detection loops) ─────────────────
+// ── Card constants (orthographic: 1 world unit = 1 pixel) ───────────────────
+
+/// Z gap between stacked cards.
+const CARD_Z_STEP: f32 = 1.0;
+/// Radians of backward tilt per depth level for inactive cards.
+const CARD_TILT_STEP: f32 = 0.04;
+/// Vertical peek offset per depth level (pixels, downward).
+const CARD_PEEK_Y: f32 = 14.0;
+/// Horizontal peek offset per depth level (pixels, rightward).
+const CARD_PEEK_X: f32 = 7.0;
+/// Per-depth opacity: [active, depth1, depth2, depth3].
+const CARD_DEPTH_ALPHA: [f32; TAB_COUNT] = [1.0, 0.08, 0.04, 0.02];
+/// Spring speed for card position/alpha interpolation.
+const CARD_ANIM_SPEED: f32 = 8.0;
+
+// ── Render state ────────────────────────────────────────────────────────────
 
 #[derive(Resource, Default)]
-pub(super) struct PanelRenderState {
-    handle: Option<Handle<Image>>,
+pub(super) struct CardRenderState {
+    card_handles: [Option<Handle<Image>>; TAB_COUNT],
+    card_materials: [Option<Handle<StandardMaterial>>; TAB_COUNT],
+    pills_handle: Option<Handle<Image>>,
 }
 
-// ── UI marker components ────────────────────────────────────────────────────
+// ── 3D card component ───────────────────────────────────────────────────────
 
 #[derive(Component)]
-pub(super) struct PanelRoot;
+pub(super) struct Card3d {
+    pub tab_index: usize,
+    /// Current camera-local offset (animated).
+    pub offset: Vec3,
+    /// Current opacity (animated).
+    pub alpha: f32,
+    /// Current tilt in radians (animated).
+    pub tilt: f32,
+    /// Target camera-local offset.
+    pub target_offset: Vec3,
+    /// Target opacity.
+    pub target_alpha: f32,
+    /// Target tilt.
+    pub target_tilt: f32,
+}
+
+/// Render layer for card quads — separate from the main scene.
+const CARD_RENDER_LAYER: usize = 1;
+
+/// Marker for the overlay camera that renders cards without tonemapping.
+#[derive(Component)]
+pub(super) struct CardCamera;
+
+// ── Tab pills (remain as 2D UI overlay) ─────────────────────────────────────
 
 #[derive(Component)]
-pub(super) struct PanelImage;
+pub(super) struct TabPillsRoot;
 
-// ── Spawn UI ────────────────────────────────────────────────────────────────
+#[derive(Component)]
+pub(super) struct TabPillsImage;
 
-pub(super) fn spawn_panel_ui(mut commands: Commands) {
+// ── Tracks the rendered height of the active card for positioning ───────────
+
+#[derive(Resource, Default)]
+pub(super) struct ActiveCardHeight(pub u32);
+
+// ── Spawn 3D card quads + UI pills ──────────────────────────────────────────
+
+pub(super) fn spawn_card_stack(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut render_state: ResMut<CardRenderState>,
+) {
+    // Create a unit quad mesh (1x1 in XY plane, centered at origin).
+    let quad = Mesh::new(PrimitiveTopology::TriangleList, default())
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [-0.5, -0.5, 0.0],
+                [0.5, -0.5, 0.0],
+                [0.5, 0.5, 0.0],
+                [-0.5, 0.5, 0.0],
+            ],
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4])
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            // Y-flipped: image row 0 = top of quad (top-left origin convention).
+            vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        )
+        .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    let quad_handle = meshes.add(quad);
+
+    // Spawn 4 card quads, initially hidden.
+    for i in 0..TAB_COUNT {
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 1.0, 1.0, 0.0),
+            base_color_texture: None,
+            unlit: true,
+            alpha_mode: AlphaMode::Premultiplied,
+            ..default()
+        });
+        render_state.card_materials[i] = Some(mat.clone());
+
+        commands.spawn((
+            Mesh3d(quad_handle.clone()),
+            MeshMaterial3d(mat),
+            Transform::from_scale(Vec3::ZERO),
+            Visibility::Hidden,
+            RenderLayers::layer(CARD_RENDER_LAYER),
+            Card3d {
+                tab_index: i,
+                offset: Vec3::ZERO,
+                alpha: 0.0,
+                tilt: 0.0,
+                target_offset: Vec3::ZERO,
+                target_alpha: 0.0,
+                target_tilt: 0.0,
+            },
+        ));
+    }
+
+    // Overlay camera: orthographic (1 unit = 1 pixel), no tonemapping.
+    // Origin at bottom-left, +X right, +Y up, looking down -Z.
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            order: 1,
+            clear_color: ClearColorConfig::Custom(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+            ..default()
+        },
+        Projection::from(OrthographicProjection {
+            near: -100.0,
+            far: 100.0,
+            // WindowSize: 1 world unit = 1 pixel.
+            scaling_mode: bevy::camera::ScalingMode::WindowSize,
+            ..OrthographicProjection::default_3d()
+        }),
+        // Camera at Z=50 looking down -Z. Position set each frame.
+        Transform::from_xyz(0.0, 0.0, 50.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Tonemapping::None,
+        RenderLayers::layer(CARD_RENDER_LAYER),
+        CardCamera,
+    ));
+
+    // Tab pills row — stays as 2D UI overlay.
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(-(PANEL_WIDTH as f32)),
-                top: Val::Px(0.0),
-                width: Val::Px(PANEL_WIDTH as f32),
-                height: Val::Percent(100.0),
+                bottom: Val::Px(0.0),
+                left: Val::Px(0.0),
+                width: Val::Px(CARD_MAX_WIDTH as f32),
+                height: Val::Px(PILLS_HEIGHT as f32),
                 ..default()
             },
-            GlobalZIndex(800),
-            Visibility::Visible,
-            PanelRoot,
+            GlobalZIndex(860),
+            Visibility::Hidden,
+            TabPillsRoot,
         ))
         .with_children(|root| {
             root.spawn((
                 ImageNode::default(),
                 Node {
-                    width: Val::Px(PANEL_WIDTH as f32),
-                    height: Val::Px(PANEL_HEIGHT as f32),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
-                PanelImage,
+                TabPillsImage,
             ));
         });
 }
 
-// ── Slide animation ─────────────────────────────────────────────────────────
+// ── Card 3D animation ───────────────────────────────────────────────────────
 
-pub(super) fn panel_slide_animation(
+pub(super) fn card_stack_animation(
     time: Res<Time>,
     mut panel: ResMut<PanelState>,
-    mut root_q: Query<&mut Node, With<PanelRoot>>,
+    _active_height: Res<ActiveCardHeight>,
+    mut cards: Query<(&mut Card3d, &mut Transform, &mut Visibility), Without<CardCamera>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    render_state: Res<CardRenderState>,
+    mut card_camera_q: Query<(&mut Transform, &mut Projection), (With<CardCamera>, Without<Card3d>)>,
+    mut pills_root: Query<
+        (&mut Node, &mut Visibility),
+        (With<TabPillsRoot>, Without<Card3d>),
+    >,
+    windows: Query<&Window>,
 ) {
     let dt = time.delta_secs();
-    let diff = panel.slide_target - panel.slide_t;
+
+    // Open/close spring.
+    let diff = panel.open_target - panel.open_t;
     if diff.abs() < 0.001 {
-        panel.slide_t = panel.slide_target;
+        panel.open_t = panel.open_target;
     } else {
-        panel.slide_t += diff * SLIDE_SPEED * dt;
-        panel.slide_t = panel.slide_t.clamp(0.0, 1.0);
+        panel.open_t += diff * CARD_SPRING_SPEED * dt;
+        panel.open_t = panel.open_t.clamp(0.0, 1.0);
     }
 
-    let eased = ease_out_cubic(panel.slide_t);
-    let right_px = -(PANEL_WIDTH as f32) * (1.0 - eased);
+    let is_visible = panel.open_t > 0.001;
+    let active_idx = panel.active_tab.index().unwrap_or(0);
 
-    for mut node in root_q.iter_mut() {
-        node.right = Val::Px(right_px);
+    let window_w = windows
+        .single()
+        .map(|w| w.resolution.width())
+        .unwrap_or(800.0);
+    let window_h = windows
+        .single()
+        .map(|w| w.resolution.height())
+        .unwrap_or(600.0);
+
+    // Position orthographic camera: centered on the viewport.
+    // With ScalingMode::WindowSize, the camera sees window_w x window_h world units.
+    // Camera at center of viewport, looking down -Z.
+    if let Ok((mut cam_tf, _)) = card_camera_q.single_mut() {
+        cam_tf.translation = Vec3::new(window_w * 0.5, window_h * 0.5, 50.0);
+        cam_tf.rotation = Quat::IDENTITY;
+    }
+
+    // Card pixel dimensions (dynamic based on viewport).
+    let (dim_w, dim_h) = card_dimensions(window_w as u32, window_h as u32);
+    let card_w = dim_w as f32;
+    let card_h = dim_h as f32;
+
+    // Card center position: centered horizontally, above command bar + pills.
+    let base_x = window_w * 0.5;
+    let base_y = (BAR_HEIGHT + 16 + 4 + PILLS_HEIGHT) as f32 + card_h * 0.5;
+
+    // Compute targets for each card.
+    for (mut card, mut tf, mut vis) in cards.iter_mut() {
+        let depth = if card.tab_index == active_idx {
+            0
+        } else {
+            let d = (card.tab_index as i32 - active_idx as i32).unsigned_abs() as usize;
+            d.min(TAB_COUNT - d)
+        };
+
+        let depth_f = depth as f32;
+
+        // Target position in pixel space (origin bottom-left).
+        card.target_offset = Vec3::new(
+            base_x + depth_f * CARD_PEEK_X,
+            base_y - depth_f * CARD_PEEK_Y,
+            -depth_f * CARD_Z_STEP,
+        );
+        card.target_alpha = CARD_DEPTH_ALPHA[depth.min(TAB_COUNT - 1)] * panel.open_t;
+        card.target_tilt = depth_f * CARD_TILT_STEP;
+
+        // Spring interpolation.
+        let speed = CARD_ANIM_SPEED * dt;
+        let offset_delta = (card.target_offset - card.offset) * speed;
+        let alpha_delta = (card.target_alpha - card.alpha) * speed;
+        let tilt_delta = (card.target_tilt - card.tilt) * speed;
+        card.offset += offset_delta;
+        card.alpha += alpha_delta;
+        card.tilt += tilt_delta;
+
+        // Slight backward tilt for inactive cards (rotation around X).
+        let card_rot = Quat::from_rotation_x(-card.tilt);
+
+        // Scale: 1 unit = 1 pixel (quad is 1x1, scale to card pixel size).
+        let s = panel.open_t;
+        tf.translation = card.offset;
+        tf.rotation = card_rot;
+        tf.scale = Vec3::new(card_w * s, card_h * s, 1.0);
+
+        *vis = if card.alpha > 0.001 {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+
+        // Update material: premultiplied alpha (scale RGB and A equally).
+        if let Some(mat_handle) = &render_state.card_materials[card.tab_index] {
+            if let Some(mat) = materials.get_mut(mat_handle) {
+                let a = card.alpha;
+                mat.base_color = Color::srgba(a, a, a, a);
+            }
+        }
+    }
+
+    // Position pills just above the command bar.
+    let center_left = ((window_w as u32).saturating_sub(dim_w) / 2) as f32;
+    let pills_bottom = (BAR_HEIGHT + 16 + 4) as f32;
+
+    for (mut node, mut vis) in pills_root.iter_mut() {
+        *vis = if is_visible {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        node.left = Val::Px(center_left);
+        node.bottom = Val::Px(pills_bottom);
     }
 }
 
-fn ease_out_cubic(t: f32) -> f32 {
-    let t1 = 1.0 - t;
-    1.0 - t1 * t1 * t1
-}
+// ── HTML generation (Askama templates) ───────────────────────────────────────
 
-// ── HTML generation (Askama template) ───────────────────────────────────────
-
-struct TabView {
-    label: &'static str,
-    active: bool,
-}
+// -- Shared view types --
 
 struct LogEntryView<'a> {
     source: &'a str,
@@ -111,233 +333,296 @@ struct TaskView<'a> {
     priority_label: &'a str,
 }
 
-/// Enum mirrored for Askama template matching.
-#[allow(dead_code)]
-enum ActiveTab {
-    Conversation,
-    Skills,
-    Tasks,
-    Machine,
+struct TabPillView {
+    label: &'static str,
+    active: bool,
 }
 
+// -- Per-tab templates --
+
 #[derive(Template)]
-#[template(path = "aipe_panel.html")]
-struct AipePanelTemplate<'a> {
+#[template(path = "card_log.html")]
+struct CardLogTemplate<'a> {
     width: u32,
     height: u32,
-    spacer_height: u32,
     glyph: &'a str,
     name: &'a str,
     status_label: &'a str,
     status_color: &'a str,
     status_bg: &'a str,
-    tabs: Vec<TabView>,
-    active_tab: ActiveTab,
     log_entries: Vec<LogEntryView<'a>>,
-    input_text: &'a str,
-    input_focused: bool,
-    input_hint: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "card_skills.html")]
+struct CardSkillsTemplate<'a> {
+    width: u32,
+    height: u32,
+    glyph: &'a str,
+    name: &'a str,
+    status_label: &'a str,
+    status_color: &'a str,
+    status_bg: &'a str,
     skills: Vec<SkillView<'a>>,
+}
+
+#[derive(Template)]
+#[template(path = "card_tasks.html")]
+struct CardTasksTemplate<'a> {
+    width: u32,
+    height: u32,
+    glyph: &'a str,
+    name: &'a str,
+    status_label: &'a str,
+    status_color: &'a str,
+    status_bg: &'a str,
     tasks: Vec<TaskView<'a>>,
 }
 
-fn panel_html(panel: &PanelState, cell: &AipeCell, height: u32) -> String {
-    let (status_label, status_color, status_bg) = match cell.status {
+#[derive(Template)]
+#[template(path = "card_machine.html")]
+struct CardMachineTemplate<'a> {
+    width: u32,
+    height: u32,
+    glyph: &'a str,
+    name: &'a str,
+    status_label: &'a str,
+    status_color: &'a str,
+    status_bg: &'a str,
+}
+
+#[derive(Template)]
+#[template(path = "tab_pills.html")]
+struct TabPillsTemplate {
+    tabs: Vec<TabPillView>,
+}
+
+fn status_info(status: AipeStatus) -> (&'static str, &'static str, &'static str) {
+    match status {
         AipeStatus::Idle => ("idle", "#6B6560", "rgba(107, 101, 96, 0.08)"),
         AipeStatus::Active => ("active", "#4A8", "rgba(68, 170, 136, 0.12)"),
         AipeStatus::Waiting => ("waiting", "#C87C2A", "rgba(200, 124, 42, 0.12)"),
         AipeStatus::Error => ("error", "#C44", "rgba(204, 68, 68, 0.12)"),
-    };
-
-    let tabs: Vec<TabView> = PanelTab::all()
-        .iter()
-        .map(|&tab| TabView {
-            label: tab.label(),
-            active: tab == panel.active_tab,
-        })
-        .collect();
-
-    let active_tab = match panel.active_tab {
-        PanelTab::Conversation => ActiveTab::Conversation,
-        PanelTab::Skills => ActiveTab::Skills,
-        PanelTab::Tasks => ActiveTab::Tasks,
-        PanelTab::Machine => ActiveTab::Machine,
-    };
-
-    let log_entries: Vec<LogEntryView> = panel
-        .log_entries
-        .iter()
-        .map(|e| LogEntryView {
-            source: &e.source,
-            text: &e.text,
-            kind: e.kind,
-        })
-        .collect();
-
-    let skills: Vec<SkillView> = panel
-        .skills
-        .iter()
-        .map(|s| SkillView {
-            icon: &s.icon,
-            name: &s.name,
-            desc: &s.desc,
-            active: s.active,
-        })
-        .collect();
-
-    let tasks: Vec<TaskView> = panel
-        .tasks
-        .iter()
-        .map(|t| TaskView {
-            title: &t.title,
-            meta: &t.meta,
-            priority: t.priority,
-            priority_label: t.priority.label(),
-        })
-        .collect();
-
-    // Estimate content height to compute spacer that pushes content to bottom.
-    // Top chrome: header(40) + divider(1) + tabs(32) + divider(1) = 74
-    let top_chrome = 74_u32;
-    let content_height = match panel.active_tab {
-        PanelTab::Conversation => {
-            let log_count = panel.log_entries.len().max(1) as u32;
-            let input_lines = panel.input.lines().count().max(1) as u32;
-            // log area: padding(16) + entries(16 each)
-            // divider(1)
-            // input area: padding(18) + box padding(16) + lines(16 each) + hint(18)
-            16 + log_count * 16 + 1 + 18 + 16 + input_lines * 16 + 18
-        }
-        PanelTab::Skills => {
-            let count = panel.skills.len().max(1) as u32;
-            16 + count * 36
-        }
-        PanelTab::Tasks => {
-            let count = panel.tasks.len().max(1) as u32;
-            16 + count * 36
-        }
-        PanelTab::Machine => 160,
-    };
-    let spacer_height = height.saturating_sub(top_chrome + content_height);
-
-    let input_hint = if panel.input_focused {
-        if has_open_quote(&panel.input) {
-            "open quote: enter = newline / shift+enter = send / esc = unfocus"
-        } else {
-            "enter = send / shift+enter = force send / esc = unfocus"
-        }
-    } else {
-        "enter = focus input / tab = switch tabs / 1-4 = jump tab"
-    };
-
-    let tmpl = AipePanelTemplate {
-        width: PANEL_WIDTH,
-        height,
-        spacer_height,
-        glyph: &cell.glyph,
-        name: &cell.name,
-        status_label,
-        status_color,
-        status_bg,
-        tabs,
-        active_tab,
-        log_entries,
-        input_text: &panel.input,
-        input_focused: panel.input_focused,
-        input_hint,
-        skills,
-        tasks,
-    };
-
-    tmpl.render().expect("aipe panel template render failed")
+    }
 }
 
-// ── Sync UI (Blitz render) ──────────────────────────────────────────────────
+fn card_html(panel: &PanelState, cell: &AipeCell, tab: PanelTab, card_w: u32, card_h: u32) -> String {
+    let (status_label, status_color, status_bg) = status_info(cell.status);
+    let glyph = &cell.glyph;
+    let name = &cell.name;
+    let width = card_w;
+    let height = card_h;
+
+    match tab {
+        PanelTab::Conversation => {
+            let log_entries: Vec<LogEntryView> = panel
+                .log_entries
+                .iter()
+                .map(|e| LogEntryView {
+                    source: &e.source,
+                    text: &e.text,
+                    kind: e.kind,
+                })
+                .collect();
+            CardLogTemplate {
+                width,
+                height,
+                glyph,
+                name,
+                status_label,
+                status_color,
+                status_bg,
+                log_entries,
+            }
+            .render()
+            .expect("card_log template render failed")
+        }
+        PanelTab::Skills => {
+            let skills: Vec<SkillView> = panel
+                .skills
+                .iter()
+                .map(|s| SkillView {
+                    icon: &s.icon,
+                    name: &s.name,
+                    desc: &s.desc,
+                    active: s.active,
+                })
+                .collect();
+            CardSkillsTemplate {
+                width,
+                height,
+                glyph,
+                name,
+                status_label,
+                status_color,
+                status_bg,
+                skills,
+            }
+            .render()
+            .expect("card_skills template render failed")
+        }
+        PanelTab::Tasks => {
+            let tasks: Vec<TaskView> = panel
+                .tasks
+                .iter()
+                .map(|t| TaskView {
+                    title: &t.title,
+                    meta: &t.meta,
+                    priority: t.priority,
+                    priority_label: t.priority.label(),
+                })
+                .collect();
+            CardTasksTemplate {
+                width,
+                height,
+                glyph,
+                name,
+                status_label,
+                status_color,
+                status_bg,
+                tasks,
+            }
+            .render()
+            .expect("card_tasks template render failed")
+        }
+        PanelTab::Machine => {
+            CardMachineTemplate {
+                width,
+                height,
+                glyph,
+                name,
+                status_label,
+                status_color,
+                status_bg,
+            }
+            .render()
+            .expect("card_machine template render failed")
+        }
+    }
+}
+
+fn pills_html(active: PanelTab) -> String {
+    let tabs: Vec<TabPillView> = PanelTab::all()
+        .iter()
+        .map(|&tab| TabPillView {
+            label: tab.label(),
+            active: tab == active,
+        })
+        .collect();
+    TabPillsTemplate { tabs }
+        .render()
+        .expect("tab_pills template render failed")
+}
+
+// ── Sync card textures (Blitz render) ───────────────────────────────────────
 
 #[derive(SystemParam)]
-pub(super) struct PanelRenderer<'w, 's> {
-    render_state: ResMut<'w, PanelRenderState>,
+pub(super) struct CardRenderer<'w, 's> {
+    render_state: ResMut<'w, CardRenderState>,
     images: ResMut<'w, Assets<Image>>,
     blitz: ResMut<'w, blitz_render::BlitzAsync>,
-    root_q: Query<'w, 's, &'static mut Visibility, With<PanelRoot>>,
-    img_q: Query<'w, 's, (&'static mut ImageNode, &'static mut Node), With<PanelImage>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    pills_img: Query<'w, 's, &'static mut ImageNode, With<TabPillsImage>>,
     windows: Query<'w, 's, &'static Window>,
 }
 
-pub(super) fn sync_panel_ui(
+pub(super) fn sync_card_renders(
     mut panel: ResMut<PanelState>,
+    mut active_height: ResMut<ActiveCardHeight>,
     cells: Query<(&AipeCell, &InSpace)>,
     _spaces: Query<&Space>,
-    mut renderer: PanelRenderer,
+    mut renderer: CardRenderer,
     time: Res<Time>,
 ) {
-    let is_showing = panel.showing.is_some() && panel.slide_t > 0.001;
-
-    for mut vis in renderer.root_q.iter_mut() {
-        *vis = if is_showing {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-    }
-
     let Some(cell_entity) = panel.showing else {
         return;
     };
+    if panel.open_t < 0.001 {
+        return;
+    }
 
     // Tick the debounce cooldown.
     if panel.render_cooldown > 0.0 {
         panel.render_cooldown -= time.delta_secs();
     }
 
-    if !panel.dirty && !panel.is_changed() {
+    // Check if anything needs rendering.
+    let any_dirty = panel.dirty_tabs.iter().any(|&d| d) || panel.dirty_pills;
+    if !any_dirty && !panel.is_changed() {
         return;
     }
 
-    // Debounce: skip this frame if cooldown hasn't elapsed, keep dirty flag.
     if panel.render_cooldown > 0.0 {
         return;
     }
-    panel.dirty = false;
-    panel.render_cooldown = RENDER_DEBOUNCE_SECS;
 
-    let Ok((cell, _in_space)) = cells.get(cell_entity) else {
+    let Ok((cell, _)) = cells.get(cell_entity) else {
         return;
     };
 
-    // Use logical (CSS) dimensions — physical sizes are already HiDPI-scaled.
-    let (window_width, window_height) = renderer
+    let (scale, win_w, win_h) = renderer
         .windows
         .single()
-        .map(|w| (w.resolution.width() as u32, w.resolution.height() as u32))
-        .unwrap_or((800, PANEL_HEIGHT));
+        .map(|w| (w.scale_factor(), w.resolution.width() as u32, w.resolution.height() as u32))
+        .unwrap_or((1.0, 800, 600));
+    let (card_w, card_h) = card_dimensions(win_w, win_h);
 
-    // When the window is narrow the command bar goes full-width at the bottom;
-    // shrink the panel so it doesn't render behind the bar.
-    let bar_full_width = window_width < BAR_DEFAULT_WIDTH + 16 + PANEL_WIDTH;
-    let bar_inset = if bar_full_width { BAR_HEIGHT } else { 0 };
-    let panel_height = (window_height - bar_inset).max(400);
+    active_height.0 = card_h;
 
-    let html = panel_html(&panel, cell, panel_height);
+    // Render dirty cards.
+    for i in 0..TAB_COUNT {
+        if !panel.dirty_tabs[i] {
+            continue;
+        }
+        panel.dirty_tabs[i] = false;
 
-    let scale = renderer
-        .windows
-        .single()
-        .map(|w| w.scale_factor())
-        .unwrap_or(1.0);
+        let tab = match PanelTab::from_index(i) {
+            Some(t) => t,
+            None => continue,
+        };
 
-    let handle = renderer.blitz.request_render(
-        html,
-        PANEL_WIDTH,
-        panel_height,
-        scale,
-        &mut renderer.images,
-        renderer.render_state.handle.as_ref(),
-    );
+        let html = card_html(&panel, cell, tab, card_w, card_h);
+        let channel = CARD_CHANNEL_BASE + i as u8;
 
-    renderer.render_state.handle = Some(handle.clone());
-    for (mut img_node, mut node) in renderer.img_q.iter_mut() {
-        img_node.image = handle.clone();
-        node.height = Val::Px(panel_height as f32);
+        let handle = renderer.blitz.request_render_ch(
+            html,
+            card_w,
+            card_h,
+            scale,
+            &mut renderer.images,
+            renderer.render_state.card_handles[i].as_ref(),
+            channel,
+        );
+        renderer.render_state.card_handles[i] = Some(handle.clone());
+
+        // Update the 3D card's material texture.
+        if let Some(mat_handle) = &renderer.render_state.card_materials[i] {
+            if let Some(mat) = renderer.materials.get_mut(mat_handle) {
+                mat.base_color_texture = Some(handle.clone());
+            }
+        }
     }
+
+    // Render pills if dirty.
+    if panel.dirty_pills {
+        panel.dirty_pills = false;
+
+        let html = pills_html(panel.active_tab);
+        let handle = renderer.blitz.request_render_ch(
+            html,
+            card_w,
+            PILLS_HEIGHT,
+            scale,
+            &mut renderer.images,
+            renderer.render_state.pills_handle.as_ref(),
+            PILLS_CHANNEL,
+        );
+        renderer.render_state.pills_handle = Some(handle.clone());
+
+        for mut img_node in renderer.pills_img.iter_mut() {
+            img_node.image = handle.clone();
+        }
+    }
+
+    panel.render_cooldown = RENDER_DEBOUNCE_SECS;
 }

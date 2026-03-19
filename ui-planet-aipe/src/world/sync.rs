@@ -345,7 +345,7 @@ fn handle_log_data(mut panel: ResMut<PanelState>, mut events: MessageReader<Aipe
                 },
             });
         }
-        panel.dirty = true;
+        panel.set_dirty();
     }
 }
 
@@ -360,7 +360,7 @@ fn handle_skills_data(mut panel: ResMut<PanelState>, mut events: MessageReader<A
                 active: true,
             })
             .collect();
-        panel.dirty = true;
+        panel.set_dirty();
     }
 }
 
@@ -379,7 +379,7 @@ fn handle_tasks_data(mut panel: ResMut<PanelState>, mut events: MessageReader<Ai
                 },
             })
             .collect();
-        panel.dirty = true;
+        panel.set_dirty();
     }
 }
 
@@ -408,7 +408,7 @@ fn handle_space_deleted(
                 // If the panel is showing this aipe, close it.
                 if panel.showing == Some(child_e) {
                     panel.showing = None;
-                    panel.slide_target = 0.0;
+                    panel.open_target = 0.0;
                 }
                 commands.entity(child_e).despawn();
             }
@@ -440,7 +440,7 @@ fn handle_aipe_deleted(
         // If the panel is showing this aipe, close it.
         if panel.showing == Some(entity) {
             panel.showing = None;
-            panel.slide_target = 0.0;
+            panel.open_target = 0.0;
         }
 
         // Clear nav focus if needed.
@@ -462,6 +462,6 @@ fn handle_errors(mut events: MessageReader<BackendError>, mut panel: ResMut<Pane
             text: msg.clone(),
             kind: LogKind::Error,
         });
-        panel.dirty = true;
+        panel.set_dirty();
     }
 }
