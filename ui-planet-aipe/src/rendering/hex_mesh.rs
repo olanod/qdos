@@ -379,7 +379,11 @@ pub fn polygon_prism(vertices: &[Vec2], thickness: f32) -> Mesh {
 /// in corresponding order.  The ring extends from y=0 to y=thickness.
 pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mesh {
     let n = outer.len();
-    assert_eq!(n, inner.len(), "outer and inner must have same vertex count");
+    assert_eq!(
+        n,
+        inner.len(),
+        "outer and inner must have same vertex count"
+    );
     assert!(n >= 3);
 
     let mut positions: Vec<[f32; 3]> = Vec::new();

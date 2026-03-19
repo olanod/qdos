@@ -54,16 +54,6 @@ impl PanelState {
     }
 }
 
-// Keep `dirty` field accessible for backward compat with sync.rs
-impl PanelState {
-    /// Backward-compatible dirty setter used by sync systems.
-    pub fn set_dirty_flag(&mut self, val: bool) {
-        if val {
-            self.set_dirty();
-        }
-    }
-}
-
 impl Default for PanelState {
     fn default() -> Self {
         Self {

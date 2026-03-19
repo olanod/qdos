@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::ui::blitz_render;
 use crate::ui::layout::{PILLS_HEIGHT, UiLayout};
-use crate::world::space::{AipeCell, InSpace, Space};
+use crate::world::space::{AipeCell, InSpace};
 
 use super::animation::TabPillsImage;
 use super::state::*;
@@ -37,7 +37,6 @@ pub(super) fn sync_card_renders(
     mut panel: ResMut<PanelState>,
     layout: Res<UiLayout>,
     cells: Query<(&AipeCell, &InSpace)>,
-    _spaces: Query<&Space>,
     mut renderer: CardRenderer,
     time: Res<Time>,
 ) {

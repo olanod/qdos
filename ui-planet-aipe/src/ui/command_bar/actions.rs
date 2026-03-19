@@ -30,103 +30,93 @@ pub(super) fn execute_commands(
         match action {
             // ── Space operations ────────────────────────────────────────
             CommandAction::CreateSpace { name } => {
-                start_space_placement(name, &mut nav, &mut placement, &camera_q, &spaces, &world_origin);
+                start_space_placement(
+                    name,
+                    &mut nav,
+                    &mut placement,
+                    &camera_q,
+                    &spaces,
+                    &world_origin,
+                );
             }
             CommandAction::DeleteSpace { entity } => {
-                if let Some(ref backend) = backend {
-                    if let Ok(space) = space_data.get(*entity) {
-                        let cell = qdos_system_api::H3Cell(u64::from(space.h3_cell));
-                        backend.send(Cmd::DeleteSpace(cell));
-                        info!("Deleting space \"{}\"", space.name);
-                    }
-                }
+                let Some(ref backend) = backend else { continue };
+                let Ok(space) = space_data.get(*entity) else {
+                    continue;
+                };
+                let cell = qdos_system_api::H3Cell(u64::from(space.h3_cell));
+                backend.send(Cmd::DeleteSpace(cell));
+                info!("Deleting space \"{}\"", space.name);
             }
 
             // ── Aipe operations ────────────────────────────────────────
             CommandAction::CreateAipe { name } => {
-                if let Some(space_e) = nav.focused_space {
-                    if let Ok(space) = space_data.get(space_e) {
-                        start_aipe_placement(name, &mut nav, &mut placement, space.h3_cell);
-                    } else {
-                        warn!("CreateAipe: focused space entity has no Space component");
-                    }
-                } else {
+                let Some(space_e) = nav.focused_space else {
                     warn!("CreateAipe: no focused space — must be inside a space");
-                }
+                    continue;
+                };
+                let Ok(space) = space_data.get(space_e) else {
+                    warn!("CreateAipe: focused space entity has no Space component");
+                    continue;
+                };
+                start_aipe_placement(name, &mut nav, &mut placement, space.h3_cell);
             }
             CommandAction::DeleteAipe { entity } => {
-                if let Some(ref backend) = backend {
-                    if let Ok(api_id) = aipe_ids.get(*entity) {
-                        backend.send(Cmd::DeleteAipe(qdos_system_api::AipeId(api_id.0)));
-                        info!("Deleting aipe");
-                    }
-                }
+                let Some(ref backend) = backend else { continue };
+                let Ok(api_id) = aipe_ids.get(*entity) else {
+                    continue;
+                };
+                backend.send(Cmd::DeleteAipe(qdos_system_api::AipeId(api_id.0)));
+                info!("Deleting aipe");
             }
 
-            // ── Skill operations ───────────────────────────────────────
+            // ── Aipe-targeted backend commands ─────────────────────────
             CommandAction::InstallSkill { skill } => {
-                if let Some(ref backend) = backend {
-                    if let Some(cell_e) = nav.focused_cell {
-                        if let Ok(api_id) = aipe_ids.get(cell_e) {
-                            backend.send(Cmd::InstallSkill {
-                                aipe: qdos_system_api::AipeId(api_id.0),
-                                skill: skill.clone(),
-                            });
-                            info!("Installing skill \"{skill}\"");
-                            panel.refresh_backend = true;
-                        }
-                    }
-                }
+                let Some((backend, aipe)) = resolve_aipe_backend(&backend, &nav, &aipe_ids) else {
+                    continue;
+                };
+                backend.send(Cmd::InstallSkill {
+                    aipe,
+                    skill: skill.clone(),
+                });
+                info!("Installing skill \"{skill}\"");
+                panel.refresh_backend = true;
             }
             CommandAction::UninstallSkill { skill } => {
-                if let Some(ref backend) = backend {
-                    if let Some(cell_e) = nav.focused_cell {
-                        if let Ok(api_id) = aipe_ids.get(cell_e) {
-                            backend.send(Cmd::UninstallSkill {
-                                aipe: qdos_system_api::AipeId(api_id.0),
-                                skill: skill.clone(),
-                            });
-                            info!("Uninstalling skill \"{skill}\"");
-                            panel.refresh_backend = true;
-                        }
-                    }
-                }
+                let Some((backend, aipe)) = resolve_aipe_backend(&backend, &nav, &aipe_ids) else {
+                    continue;
+                };
+                backend.send(Cmd::UninstallSkill {
+                    aipe,
+                    skill: skill.clone(),
+                });
+                info!("Uninstalling skill \"{skill}\"");
+                panel.refresh_backend = true;
             }
-
-            // ── Task operations ────────────────────────────────────────
             CommandAction::AssignTask { goal } => {
-                if let Some(ref backend) = backend {
-                    if let Some(cell_e) = nav.focused_cell {
-                        if let Ok(api_id) = aipe_ids.get(cell_e) {
-                            let aipe_id = qdos_system_api::AipeId(api_id.0);
-                            backend.send(Cmd::AssignTask {
-                                aipe: aipe_id,
-                                task: qdos_system_api::msg::aipe::CreateTask {
-                                    goal: goal.clone(),
-                                    assigned_by: aipe_id,
-                                },
-                            });
-                            info!("Assigning task \"{goal}\"");
-                            panel.refresh_backend = true;
-                        }
-                    }
-                }
+                let Some((backend, aipe)) = resolve_aipe_backend(&backend, &nav, &aipe_ids) else {
+                    continue;
+                };
+                backend.send(Cmd::AssignTask {
+                    aipe,
+                    task: qdos_system_api::msg::aipe::CreateTask {
+                        goal: goal.clone(),
+                        assigned_by: aipe,
+                    },
+                });
+                info!("Assigning task \"{goal}\"");
+                panel.refresh_backend = true;
             }
-
-            // ── Execution ──────────────────────────────────────────────
             CommandAction::Exec { script } => {
-                if let Some(ref backend) = backend {
-                    if let Some(cell_e) = nav.focused_cell {
-                        if let Ok(api_id) = aipe_ids.get(cell_e) {
-                            backend.send(Cmd::Exec {
-                                aipe: qdos_system_api::AipeId(api_id.0),
-                                script: script.clone(),
-                            });
-                            info!("Executing script");
-                            panel.refresh_backend = true;
-                        }
-                    }
-                }
+                let Some((backend, aipe)) = resolve_aipe_backend(&backend, &nav, &aipe_ids) else {
+                    continue;
+                };
+                backend.send(Cmd::Exec {
+                    aipe,
+                    script: script.clone(),
+                });
+                info!("Executing script");
+                panel.refresh_backend = true;
             }
 
             // ── Navigation (local) ─────────────────────────────────────
@@ -142,6 +132,18 @@ pub(super) fn execute_commands(
             }
         }
     }
+}
+
+/// Resolve the backend + focused aipe's API id, returning `None` if any is missing.
+fn resolve_aipe_backend<'a>(
+    backend: &'a Option<Res<Backend>>,
+    nav: &NavState,
+    aipe_ids: &Query<&ApiAipeId>,
+) -> Option<(&'a Backend, qdos_system_api::AipeId)> {
+    let backend = backend.as_ref()?;
+    let cell_e = nav.focused_cell?;
+    let api_id = aipe_ids.get(cell_e).ok()?;
+    Some((backend, qdos_system_api::AipeId(api_id.0)))
 }
 
 // ── Placement helpers ───────────────────────────────────────────────────────

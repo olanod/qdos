@@ -1,17 +1,16 @@
 mod actions;
 mod suggestions;
+mod template;
 
-use askama::Template;
+use crate::backend::Backend;
+use crate::navigation::NavState;
+use crate::ui::blitz_render;
+use crate::ui::input_focus::{InputFocus, InputLayer};
+use crate::ui::layout::{BAR_HEIGHT, SUGGESTION_ROW_HEIGHT, UI_MAX_WIDTH, UiLayout};
 use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
-use crate::backend::Backend;
-use crate::navigation::{NavLevel, NavState};
-use crate::ui::blitz_render;
-use crate::ui::input_focus::{InputFocus, InputLayer};
-use crate::ui::layout::{UiLayout, BAR_HEIGHT, SUGGESTION_ROW_HEIGHT, UI_MAX_WIDTH};
-
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -247,62 +246,11 @@ fn command_bar_input(
 
 // ── Sync backend connectivity ───────────────────────────────────────────────
 
-fn sync_backend_status(
-    backend: Option<Res<Backend>>,
-    mut state: ResMut<CommandBarState>,
-) {
+fn sync_backend_status(backend: Option<Res<Backend>>, mut state: ResMut<CommandBarState>) {
     let connected = backend.is_some_and(|b| b.connected);
     if state.connected != connected {
         state.connected = connected;
     }
-}
-
-// ── HTML generation (Askama template) ───────────────────────────────────────
-
-struct SuggestionView<'a> {
-    selected: bool,
-    icon: &'static str,
-    label: &'a str,
-}
-
-#[derive(Template)]
-#[template(path = "command_bar.html")]
-struct CommandBarTemplate<'a> {
-    width: u32,
-    input_with_cursor: &'a str,
-    suggestions: Vec<SuggestionView<'a>>,
-    nav_icon: &'a str,
-    input_active: bool,
-    connected: bool,
-    placeholder: &'a str,
-}
-
-fn command_bar_html(state: &CommandBarState, nav_icon: &str, blink: bool, width: u32, placeholder: &str) -> String {
-    let cursor_char = if blink { "|" } else { "" };
-    let input_with_cursor = format!("{}{cursor_char}", state.input);
-
-    let suggestions: Vec<SuggestionView> = state
-        .suggestions
-        .iter()
-        .enumerate()
-        .map(|(i, sug)| SuggestionView {
-            selected: i == state.selected,
-            icon: sug.icon,
-            label: &sug.label,
-        })
-        .collect();
-
-    let tmpl = CommandBarTemplate {
-        width,
-        input_with_cursor: &input_with_cursor,
-        suggestions,
-        nav_icon,
-        input_active: state.input_active,
-        connected: state.connected,
-        placeholder,
-    };
-
-    tmpl.render().expect("command bar template render failed")
 }
 
 // ── Sync UI (Blitz render) ──────────────────────────────────────────────────
@@ -316,36 +264,10 @@ struct CommandBarRenderer<'w, 's> {
     img_q: Query<'w, 's, &'static mut ImageNode, With<CommandBarImageNode>>,
 }
 
-#[derive(SystemParam)]
-struct ContextInfo<'w> {
-    nav: Res<'w, NavState>,
-}
-
-impl ContextInfo<'_> {
-    fn nav_icon(&self) -> &'static str {
-        match self.nav.level {
-            NavLevel::Cell | NavLevel::Panel => {
-                // At cell/panel level, show aipe glyph
-                "\u{2B23}" // ⬣
-            }
-            _ => "\u{2B21}", // ⬡
-        }
-    }
-
-    fn placeholder(&self) -> &'static str {
-        match self.nav.level {
-            NavLevel::Panel => "exec, assign, install...",
-            NavLevel::Cell => "exec, assign, install...",
-            NavLevel::Space => "new aipe, navigate...",
-            _ => "type a command...",
-        }
-    }
-}
-
 fn sync_command_bar_ui(
     state: Res<CommandBarState>,
     layout: Res<UiLayout>,
-    ctx: ContextInfo,
+    nav: Res<NavState>,
     mut renderer: CommandBarRenderer,
 ) {
     if !state.is_changed() {
@@ -375,9 +297,9 @@ fn sync_command_bar_ui(
         node.width = Val::Px(bar_width as f32);
     }
 
-    let nav_icon = ctx.nav_icon();
-    let placeholder = ctx.placeholder();
-    let html = command_bar_html(&state, nav_icon, true, bar_width, placeholder);
+    let nav_icon = template::nav_icon(&nav);
+    let placeholder = template::placeholder(&nav);
+    let html = template::command_bar_html(&state, nav_icon, true, bar_width, placeholder);
 
     let handle = renderer.blitz.request_render(
         html,

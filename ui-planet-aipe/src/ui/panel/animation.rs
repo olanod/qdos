@@ -6,7 +6,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
-use crate::ui::layout::{UiLayout, PILLS_HEIGHT, UI_MAX_WIDTH};
+use crate::ui::layout::{PILLS_HEIGHT, UI_MAX_WIDTH, UiLayout};
 
 use super::render::CardRenderState;
 use super::state::*;
@@ -164,11 +164,11 @@ pub(super) fn card_stack_animation(
     mut cards: Query<(&mut Card3d, &mut Transform, &mut Visibility), Without<CardCamera>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     render_state: Res<CardRenderState>,
-    mut card_camera_q: Query<(&mut Transform, &mut Projection), (With<CardCamera>, Without<Card3d>)>,
-    mut pills_root: Query<
-        (&mut Node, &mut Visibility),
-        (With<TabPillsRoot>, Without<Card3d>),
+    mut card_camera_q: Query<
+        (&mut Transform, &mut Projection),
+        (With<CardCamera>, Without<Card3d>),
     >,
+    mut pills_root: Query<(&mut Node, &mut Visibility), (With<TabPillsRoot>, Without<Card3d>)>,
 ) {
     let dt = time.delta_secs();
 

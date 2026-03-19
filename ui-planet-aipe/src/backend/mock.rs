@@ -197,40 +197,48 @@ pub fn mock_transport() -> MockTransport {
             }
 
             // ── Metadata ─────────────────────────────────────────────────
-            Msg::Aipe(aipe::Msg::Request(aipe::Request::SetMeta { aipe: id, key, value })) => {
+            Msg::Aipe(aipe::Msg::Request(aipe::Request::SetMeta {
+                aipe: id,
+                key,
+                value,
+            })) => {
                 let mut meta = BTreeMap::new();
                 meta.insert(key.clone(), value.clone());
                 Some(ServerMsg::Delivery(Envelope::new(
                     "aipe.meta.set",
-                    Msg::Aipe(aipe::Msg::Response(aipe::Response::MetaUpdated(aipe::AipeInfo {
-                        id: *id,
-                        username: "archie".into(),
-                        bio: "research assistant".into(),
-                        space: space_cell,
-                        cell: None,
-                        status: aipe::AipeStatus::Idle,
-                        skills: vec![],
-                        spawned_by: None,
-                        spawned: vec![],
-                        meta,
-                    }))),
+                    Msg::Aipe(aipe::Msg::Response(aipe::Response::MetaUpdated(
+                        aipe::AipeInfo {
+                            id: *id,
+                            username: "archie".into(),
+                            bio: "research assistant".into(),
+                            space: space_cell,
+                            cell: None,
+                            status: aipe::AipeStatus::Idle,
+                            skills: vec![],
+                            spawned_by: None,
+                            spawned: vec![],
+                            meta,
+                        },
+                    ))),
                 )))
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::DeleteMeta { aipe: id, .. })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
                     "aipe.meta.delete",
-                    Msg::Aipe(aipe::Msg::Response(aipe::Response::MetaUpdated(aipe::AipeInfo {
-                        id: *id,
-                        username: "archie".into(),
-                        bio: "research assistant".into(),
-                        space: space_cell,
-                        cell: None,
-                        status: aipe::AipeStatus::Idle,
-                        skills: vec![],
-                        spawned_by: None,
-                        spawned: vec![],
-                        meta: BTreeMap::new(),
-                    }))),
+                    Msg::Aipe(aipe::Msg::Response(aipe::Response::MetaUpdated(
+                        aipe::AipeInfo {
+                            id: *id,
+                            username: "archie".into(),
+                            bio: "research assistant".into(),
+                            space: space_cell,
+                            cell: None,
+                            status: aipe::AipeStatus::Idle,
+                            skills: vec![],
+                            spawned_by: None,
+                            spawned: vec![],
+                            meta: BTreeMap::new(),
+                        },
+                    ))),
                 )))
             }
 

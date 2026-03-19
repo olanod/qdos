@@ -31,22 +31,43 @@ pub enum Cmd {
     DeleteSpace(H3Cell),
 
     // Aipe CRUD
-    ListAipes { space: H3Cell },
+    ListAipes {
+        space: H3Cell,
+    },
     GetAipe(AipeId),
     CreateAipe(aipe::CreateAipe),
     DeleteAipe(AipeId),
 
     // Aipe operations
-    Exec { aipe: AipeId, script: String },
-    ReadLog { aipe: AipeId, after: Option<u64> },
+    Exec {
+        aipe: AipeId,
+        script: String,
+    },
+    ReadLog {
+        aipe: AipeId,
+        after: Option<u64>,
+    },
     ListSkills(AipeId),
-    InstallSkill { aipe: AipeId, skill: String },
-    UninstallSkill { aipe: AipeId, skill: String },
+    InstallSkill {
+        aipe: AipeId,
+        skill: String,
+    },
+    UninstallSkill {
+        aipe: AipeId,
+        skill: String,
+    },
     ListTasks(AipeId),
-    AssignTask { aipe: AipeId, task: CreateTask },
+    AssignTask {
+        aipe: AipeId,
+        task: CreateTask,
+    },
 
     // Metadata
-    SetMeta { aipe: AipeId, key: String, value: String },
+    SetMeta {
+        aipe: AipeId,
+        key: String,
+        value: String,
+    },
 
     // Subscriptions
     Subscribe(String),

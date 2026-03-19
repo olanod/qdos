@@ -179,19 +179,17 @@ pub(super) fn card_html(
             .render()
             .expect("card_tasks template render failed")
         }
-        PanelTab::Machine => {
-            CardMachineTemplate {
-                width,
-                height,
-                glyph,
-                name,
-                status_label,
-                status_color,
-                status_bg,
-            }
-            .render()
-            .expect("card_machine template render failed")
+        PanelTab::Machine => CardMachineTemplate {
+            width,
+            height,
+            glyph,
+            name,
+            status_label,
+            status_color,
+            status_bg,
         }
+        .render()
+        .expect("card_machine template render failed"),
     }
 }
 

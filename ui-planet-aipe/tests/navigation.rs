@@ -196,7 +196,6 @@ fn panel_nav_captures_input_from_navigation() {
     assert_eq!(app.res::<InputFocus>().layer, InputLayer::PanelNav);
 }
 
-
 // ── Multiple spaces and cells ───────────────────────────────────────────────
 
 #[test]

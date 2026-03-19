@@ -104,8 +104,24 @@ pub(crate) fn draw_focus_ring(
                 && let Some(origin) = world_origin.cell
             {
                 let z = tf.translation.z + theme::SPACE_FILL_HEIGHT + 1.0;
-                draw_h3_cell_ring(&mut gizmos, space.h3_cell, origin, world_origin.scale, z, color, 4.0);
-                draw_h3_cell_ring(&mut gizmos, space.h3_cell, origin, world_origin.scale, z, color, 5.5);
+                draw_h3_cell_ring(
+                    &mut gizmos,
+                    space.h3_cell,
+                    origin,
+                    world_origin.scale,
+                    z,
+                    color,
+                    4.0,
+                );
+                draw_h3_cell_ring(
+                    &mut gizmos,
+                    space.h3_cell,
+                    origin,
+                    world_origin.scale,
+                    z,
+                    color,
+                    5.5,
+                );
             }
         }
         NavLevel::Space | NavLevel::Cell | NavLevel::Panel => {
@@ -115,7 +131,15 @@ pub(crate) fn draw_focus_ring(
             {
                 let z = tf.translation.z + theme::SPACE_FILL_HEIGHT + 1.0;
                 let dim = theme::with_alpha(theme::FOCUS_RING, 0.3);
-                draw_h3_cell_ring(&mut gizmos, space.h3_cell, origin, world_origin.scale, z, dim, 4.0);
+                draw_h3_cell_ring(
+                    &mut gizmos,
+                    space.h3_cell,
+                    origin,
+                    world_origin.scale,
+                    z,
+                    dim,
+                    4.0,
+                );
 
                 // Draw the res14 sub-grid inside the focused space.
                 let sub_grid_color = theme::with_alpha(theme::GRID_COLOR, 0.35);
@@ -137,8 +161,24 @@ pub(crate) fn draw_focus_ring(
                 && let Some(origin) = world_origin.cell
             {
                 let z = tf.translation.z + theme::CELL_FILL_HEIGHT + 1.0;
-                draw_h3_cell_ring(&mut gizmos, h3_cell, origin, world_origin.scale, z, color, 4.0);
-                draw_h3_cell_ring(&mut gizmos, h3_cell, origin, world_origin.scale, z, color, 5.5);
+                draw_h3_cell_ring(
+                    &mut gizmos,
+                    h3_cell,
+                    origin,
+                    world_origin.scale,
+                    z,
+                    color,
+                    4.0,
+                );
+                draw_h3_cell_ring(
+                    &mut gizmos,
+                    h3_cell,
+                    origin,
+                    world_origin.scale,
+                    z,
+                    color,
+                    5.5,
+                );
             }
         }
     }
@@ -194,7 +234,15 @@ pub(crate) fn draw_placement_cursor(
     };
 
     for offset in [-2.0_f32, 0.0, 2.0] {
-        draw_h3_cell_ring(&mut gizmos, cursor_cell, origin, world_origin.scale, z, color, offset);
+        draw_h3_cell_ring(
+            &mut gizmos,
+            cursor_cell,
+            origin,
+            world_origin.scale,
+            z,
+            color,
+            offset,
+        );
     }
 }
 

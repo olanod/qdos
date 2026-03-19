@@ -19,8 +19,8 @@ use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::ui::panel::{LogEntry, LogKind, PanelState, SkillInfo, TaskInfo, TaskPriority};
 use crate::world::space::{
-    AipeModels, AipeStatus, ApiAipeId, CellConfig, InSpace, Space, SpaceConfig, SpaceIndex,
-    WorldOrigin, AIPE_MODEL_FILES,
+    AIPE_MODEL_FILES, AipeModels, AipeStatus, ApiAipeId, CellConfig, InSpace, Space, SpaceConfig,
+    SpaceIndex, WorldOrigin,
 };
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
@@ -158,7 +158,9 @@ fn handle_aipe_data(
     existing_aipes: Query<(&ApiAipeId, &InSpace)>,
 ) {
     let Some(paper) = paper else { return };
-    let Some(origin) = world_origin.cell else { return };
+    let Some(origin) = world_origin.cell else {
+        return;
+    };
 
     for AipeDataReady(aipes) in events.read() {
         info!("AipeDataReady: {} aipe(s) in batch", aipes.len());
@@ -203,8 +205,7 @@ fn handle_aipe_data(
                         .iter()
                         .filter(|(_, in_space)| in_space.0 == space_entity)
                         .count();
-                    let agent_h3_cells =
-                        h3_grid::children(space_cell, h3_grid::AGENT_RESOLUTION);
+                    let agent_h3_cells = h3_grid::children(space_cell, h3_grid::AGENT_RESOLUTION);
                     agent_h3_cells.get(cell_index).copied()
                 });
 
@@ -241,7 +242,10 @@ fn handle_aipe_data(
                     .as_ref()
                     .map(|m| m.next % m.variants.len())
                     .unwrap_or(0);
-                let chosen = AIPE_MODEL_FILES.get(idx).copied().unwrap_or(AIPE_MODEL_FILES[0]);
+                let chosen = AIPE_MODEL_FILES
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(AIPE_MODEL_FILES[0]);
                 if let Some(ref backend) = backend {
                     backend.send(Cmd::SetMeta {
                         aipe: info.id,

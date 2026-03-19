@@ -208,8 +208,7 @@ fn auto_play_aipe_animation(
     let Some(models) = models else { return };
     for (entity, mut player) in &mut q {
         // Find the AipeModel ancestor to get the variant index.
-        let variant_idx = find_ancestor_variant(&child_of, &aipe_model_q, entity)
-            .unwrap_or(0);
+        let variant_idx = find_ancestor_variant(&child_of, &aipe_model_q, entity).unwrap_or(0);
         let variant = &models.variants[variant_idx % models.variants.len()];
 
         let mut transitions = AnimationTransitions::new();
@@ -358,7 +357,10 @@ pub fn build_space_core(
         .collect();
 
     // ── Space fill ───────────────────────────────────────────────────────
-    let fill_mesh = meshes.add(hex_mesh::polygon_prism(&local_verts, theme::SPACE_FILL_HEIGHT));
+    let fill_mesh = meshes.add(hex_mesh::polygon_prism(
+        &local_verts,
+        theme::SPACE_FILL_HEIGHT,
+    ));
     let fill_mat = materials.add(StandardMaterial {
         base_color: tint,
         base_color_texture: Some(paper.paper_diffuse.clone()),
@@ -593,8 +595,7 @@ pub fn spawn_aipe_cell(
 ) -> Entity {
     // Use H3 cell boundary for shape if available, else fall back to regular hex.
     let (local_verts, r) = if let Some(cell) = h3_cell {
-        let boundary =
-            h3_grid::cell_boundary_canvas(cell, space_cfg.origin, space_cfg.scale);
+        let boundary = h3_grid::cell_boundary_canvas(cell, space_cfg.origin, space_cfg.scale);
         let r = h3_grid::cell_circumradius_canvas(cell, space_cfg.origin, space_cfg.scale);
         let verts: Vec<Vec2> = boundary
             .iter()
@@ -664,7 +665,10 @@ pub fn spawn_aipe_cell(
         cardboard.green * (1.0 - mix) + zt.green * mix,
         cardboard.blue * (1.0 - mix) + zt.blue * mix,
     );
-    let fill_mesh = meshes.add(hex_mesh::polygon_prism(&local_verts, theme::CELL_FILL_HEIGHT));
+    let fill_mesh = meshes.add(hex_mesh::polygon_prism(
+        &local_verts,
+        theme::CELL_FILL_HEIGHT,
+    ));
     let fill_mat = materials.add(StandardMaterial {
         base_color: fill_color,
         base_color_texture: Some(paper.paper_diffuse.clone()),

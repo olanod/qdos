@@ -174,6 +174,65 @@ fn suggest_create_aipe(state: &mut CommandBarState, input: &str) {
     );
 }
 
+/// Describes a single command that can be suggested for the focused aipe.
+struct AipeCommand {
+    /// Prefixes that trigger this command (e.g. `&["exec", "run"]`).
+    prefixes: &'static [&'static str],
+    icon: &'static str,
+    /// Placeholder shown when the argument is empty: `"{verb} <{param}>  — {relation} {cell_name}"`.
+    verb: &'static str,
+    param: &'static str,
+    relation: &'static str,
+    /// Label shown when the argument is filled: `"{Verb} \"{arg}\" {filled_relation} {cell_name}"`.
+    filled_verb: &'static str,
+    filled_relation: &'static str,
+    /// Builds the action from the parsed argument string.
+    action: fn(String) -> CommandAction,
+}
+
+const AIPE_COMMANDS: &[AipeCommand] = &[
+    AipeCommand {
+        prefixes: &["exec", "run"],
+        icon: ">",
+        verb: "exec",
+        param: "script",
+        relation: "run on",
+        filled_verb: "Run",
+        filled_relation: "on",
+        action: |s| CommandAction::Exec { script: s },
+    },
+    AipeCommand {
+        prefixes: &["install"],
+        icon: "v",
+        verb: "install",
+        param: "skill",
+        relation: "add to",
+        filled_verb: "Install",
+        filled_relation: "on",
+        action: |s| CommandAction::InstallSkill { skill: s },
+    },
+    AipeCommand {
+        prefixes: &["uninstall"],
+        icon: "x",
+        verb: "uninstall",
+        param: "skill",
+        relation: "remove from",
+        filled_verb: "Uninstall",
+        filled_relation: "from",
+        action: |s| CommandAction::UninstallSkill { skill: s },
+    },
+    AipeCommand {
+        prefixes: &["assign", "task"],
+        icon: "!",
+        verb: "assign",
+        param: "goal",
+        relation: "task for",
+        filled_verb: "Assign",
+        filled_relation: "to",
+        action: |s| CommandAction::AssignTask { goal: s },
+    },
+];
+
 fn suggest_aipe_operations(
     state: &mut CommandBarState,
     input: &str,
@@ -186,120 +245,42 @@ fn suggest_aipe_operations(
         .map(|(_, c, _)| c.name.as_str())
         .unwrap_or("aipe");
 
-    // Execute script.
-    if matches_prefix(input, "exec") || matches_prefix(input, "run") {
-        let script = strip_command_prefix(&state.input, "exec")
-            .or_else(|| strip_command_prefix(&state.input, "run"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or("")
-            .to_string();
-        if script.is_empty() {
-            state.suggestions.push(
-                Suggestion::new(
-                    ">",
-                    format!("exec <script>  — run on {cell_name}"),
-                    CommandAction::Exec {
-                        script: String::new(),
-                    },
-                )
-                .with_completion("exec "),
-            );
-        } else {
-            state.suggestions.push(
-                Suggestion::new(
-                    ">",
-                    format!("Run \"{script}\" on {cell_name}"),
-                    CommandAction::Exec { script },
-                )
-                .with_completion("exec "),
-            );
+    for cmd in AIPE_COMMANDS {
+        if !cmd.prefixes.iter().any(|p| matches_prefix(input, p)) {
+            continue;
         }
-    }
-
-    // Install skill.
-    if matches_prefix(input, "install") {
-        let skill = strip_command_prefix(&state.input, "install")
+        let arg = cmd
+            .prefixes
+            .iter()
+            .find_map(|p| strip_command_prefix(&state.input, p))
             .filter(|s| !s.is_empty())
             .unwrap_or("")
             .to_string();
-        if skill.is_empty() {
+
+        let completion = format!("{} ", cmd.prefixes[0]);
+        if arg.is_empty() {
             state.suggestions.push(
                 Suggestion::new(
-                    "v",
-                    format!("install <skill>  — add to {cell_name}"),
-                    CommandAction::InstallSkill {
-                        skill: String::new(),
-                    },
+                    cmd.icon,
+                    format!(
+                        "{} <{}>  — {} {cell_name}",
+                        cmd.verb, cmd.param, cmd.relation
+                    ),
+                    (cmd.action)(String::new()),
                 )
-                .with_completion("install "),
+                .with_completion(completion),
             );
         } else {
             state.suggestions.push(
                 Suggestion::new(
-                    "v",
-                    format!("Install \"{skill}\" on {cell_name}"),
-                    CommandAction::InstallSkill { skill },
+                    cmd.icon,
+                    format!(
+                        "{} \"{arg}\" {} {cell_name}",
+                        cmd.filled_verb, cmd.filled_relation
+                    ),
+                    (cmd.action)(arg),
                 )
-                .with_completion("install "),
-            );
-        }
-    }
-
-    // Uninstall skill.
-    if matches_prefix(input, "uninstall") {
-        let skill = strip_command_prefix(&state.input, "uninstall")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("")
-            .to_string();
-        if skill.is_empty() {
-            state.suggestions.push(
-                Suggestion::new(
-                    "x",
-                    format!("uninstall <skill>  — remove from {cell_name}"),
-                    CommandAction::UninstallSkill {
-                        skill: String::new(),
-                    },
-                )
-                .with_completion("uninstall "),
-            );
-        } else {
-            state.suggestions.push(
-                Suggestion::new(
-                    "x",
-                    format!("Uninstall \"{skill}\" from {cell_name}"),
-                    CommandAction::UninstallSkill { skill },
-                )
-                .with_completion("uninstall "),
-            );
-        }
-    }
-
-    // Assign task.
-    if matches_prefix(input, "assign") || matches_prefix(input, "task") {
-        let goal = strip_command_prefix(&state.input, "assign")
-            .or_else(|| strip_command_prefix(&state.input, "task"))
-            .filter(|s| !s.is_empty())
-            .unwrap_or("")
-            .to_string();
-        if goal.is_empty() {
-            state.suggestions.push(
-                Suggestion::new(
-                    "!",
-                    format!("assign <goal>  — task for {cell_name}"),
-                    CommandAction::AssignTask {
-                        goal: String::new(),
-                    },
-                )
-                .with_completion("assign "),
-            );
-        } else {
-            state.suggestions.push(
-                Suggestion::new(
-                    "!",
-                    format!("Assign \"{goal}\" to {cell_name}"),
-                    CommandAction::AssignTask { goal },
-                )
-                .with_completion("assign "),
+                .with_completion(completion),
             );
         }
     }

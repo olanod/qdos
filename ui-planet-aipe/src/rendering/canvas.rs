@@ -11,7 +11,6 @@ use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::world::space::WorldOrigin;
 
-
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
 pub struct CanvasPlugin;
@@ -200,8 +199,12 @@ fn draw_hex_grid(
     let grid_z = 0.1;
 
     // Find the H3 res12 cell under the camera center, then expand outward.
-    let center_cell =
-        h3_grid::canvas_pos_to_cell(cam_center, origin, world_origin.scale, h3_grid::SPACE_RESOLUTION);
+    let center_cell = h3_grid::canvas_pos_to_cell(
+        cam_center,
+        origin,
+        world_origin.scale,
+        h3_grid::SPACE_RESOLUTION,
+    );
 
     // grid_disk with radius 3 gives enough cells to overdraw the viewport.
     let cells = center_cell.grid_disk::<Vec<_>>(3);

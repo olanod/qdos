@@ -341,8 +341,7 @@ pub(crate) fn placement_input(
     // Build the candidate set and occupied set based on placement kind.
     let (candidates, occupied) = match kind {
         PlacementKind::Space => {
-            let occupied: Vec<h3o::CellIndex> =
-                crate::world::space::occupied_h3_cells(&spaces);
+            let occupied: Vec<h3o::CellIndex> = crate::world::space::occupied_h3_cells(&spaces);
 
             // Init cursor at origin if needed.
             if placement.cursor_cell.is_none() {
@@ -391,7 +390,12 @@ pub(crate) fn placement_input(
 
         let positioned: Vec<(h3o::CellIndex, Vec2)> = candidates
             .iter()
-            .map(|c| (*c, h3_grid::cell_to_canvas_pos(*c, origin, world_origin.scale)))
+            .map(|c| {
+                (
+                    *c,
+                    h3_grid::cell_to_canvas_pos(*c, origin, world_origin.scale),
+                )
+            })
             .collect();
 
         if let Some((next_cell, _)) = positioned
@@ -428,32 +432,26 @@ pub(crate) fn placement_input(
                             .parent(h3o::Resolution::Seven)
                             .unwrap_or(cursor_cell),
                     ));
-                    backend.send(Cmd::CreateSpace(
-                        qdos_system_api::msg::space::CreateSpace {
-                            cell,
-                            region,
-                            parent: None,
-                            kind: qdos_system_api::msg::space::SpaceKind::Other(
-                                placement.name.clone(),
-                            ),
-                        },
-                    ));
+                    backend.send(Cmd::CreateSpace(qdos_system_api::msg::space::CreateSpace {
+                        cell,
+                        region,
+                        parent: None,
+                        kind: qdos_system_api::msg::space::SpaceKind::Other(placement.name.clone()),
+                    }));
                     nav.level = NavLevel::Home;
                     info!("Placement confirmed — CreateSpace \"{}\"", placement.name);
                 }
                 PlacementKind::Aipe { space_cell } => {
                     let space = qdos_system_api::H3Cell(u64::from(*space_cell));
                     let cell = qdos_system_api::H3Cell(u64::from(cursor_cell));
-                    backend.send(Cmd::CreateAipe(
-                        qdos_system_api::msg::aipe::CreateAipe {
-                            username: placement.name.clone(),
-                            bio: String::new(),
-                            space,
-                            cell: Some(cell),
-                            skills: vec![],
-                            spawned_by: None,
-                        },
-                    ));
+                    backend.send(Cmd::CreateAipe(qdos_system_api::msg::aipe::CreateAipe {
+                        username: placement.name.clone(),
+                        bio: String::new(),
+                        space,
+                        cell: Some(cell),
+                        skills: vec![],
+                        spawned_by: None,
+                    }));
                     info!(
                         "Placement confirmed — CreateAipe \"{}\" at {:#x}",
                         placement.name,
