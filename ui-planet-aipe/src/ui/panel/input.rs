@@ -1,9 +1,10 @@
-//! Panel input handling — nav-level tab switching and close.
+//! Panel input handling — nav-level tab switching, aipe cycling, and close.
 
 use bevy::prelude::*;
 
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::input_focus::{InputFocus, InputLayer};
+use crate::world::space::{AipeCell, InSpace};
 
 use super::state::*;
 
@@ -14,21 +15,30 @@ pub fn panel_nav_input(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut panel: ResMut<PanelState>,
     mut nav: ResMut<NavState>,
+    cells: Query<(Entity, &InSpace), With<AipeCell>>,
 ) {
     if focus.layer != InputLayer::PanelNav {
         return;
     }
 
-    // Tab / Shift+Tab: cycle tabs.
-    if keyboard.just_pressed(KeyCode::Tab) {
-        let shift = keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight);
+    // N / E (Colemak-DH: physical J/K) cycle tabs. Tab / Shift+Tab also works.
+    let shift = keyboard.pressed(KeyCode::ShiftLeft) || keyboard.pressed(KeyCode::ShiftRight);
+    let tab_pressed = keyboard.just_pressed(KeyCode::Tab);
+    let cycle_tab = if keyboard.just_pressed(KeyCode::KeyJ) || (tab_pressed && !shift) {
+        Some(false) // forward
+    } else if keyboard.just_pressed(KeyCode::KeyK) || (tab_pressed && shift) {
+        Some(true) // backward
+    } else {
+        None
+    };
+
+    if let Some(reverse) = cycle_tab {
         let old = panel.active_tab;
-        panel.active_tab = if shift {
+        panel.active_tab = if reverse {
             panel.active_tab.prev()
         } else {
             panel.active_tab.next()
         };
-        // Mark both old and new tabs dirty, plus pills.
         if let Some(idx) = old.index() {
             panel.dirty_tabs[idx] = true;
         }
@@ -36,6 +46,32 @@ pub fn panel_nav_input(
             panel.dirty_tabs[idx] = true;
         }
         panel.dirty_pills = true;
+    }
+
+    // M / I (Colemak-DH: physical H/L): cycle to prev/next aipe.
+    if keyboard.just_pressed(KeyCode::KeyH) || keyboard.just_pressed(KeyCode::KeyL) {
+        let reverse = keyboard.just_pressed(KeyCode::KeyH);
+        if let Some(space_e) = nav.focused_space {
+            let mut siblings: Vec<Entity> = cells
+                .iter()
+                .filter(|(_, in_s)| in_s.0 == space_e)
+                .map(|(e, _)| e)
+                .collect();
+            siblings.sort();
+            if siblings.len() > 1 {
+                let cur_pos = nav
+                    .focused_cell
+                    .and_then(|c| siblings.iter().position(|e| *e == c));
+                let next = match (cur_pos, reverse) {
+                    (Some(pos), false) => (pos + 1) % siblings.len(),
+                    (Some(0), true) | (None, true) => siblings.len() - 1,
+                    (Some(pos), true) => pos - 1,
+                    (None, false) => 0,
+                };
+                nav.focused_cell = Some(siblings[next]);
+                panel.mark_all_dirty();
+            }
+        }
     }
 
     // Number keys 1-4: jump to tab.

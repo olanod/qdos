@@ -180,6 +180,7 @@ fn activate_command_bar(
 
 fn command_bar_input(
     mut events: MessageReader<KeyboardInput>,
+    keyboard: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<CommandBarState>,
     mut run_events: MessageWriter<RunCommandEvent>,
 ) {
@@ -199,7 +200,17 @@ fn command_bar_input(
             continue;
         }
 
+        let alt = keyboard.pressed(KeyCode::AltLeft) || keyboard.pressed(KeyCode::AltRight);
+
         match &event.logical_key {
+            // Alt+N / Alt+E: cycle suggestions (Colemak-DH down/up).
+            Key::Character(c) if alt && !state.suggestions.is_empty() => {
+                match c.as_str() {
+                    "n" => state.selected = (state.selected + 1) % state.suggestions.len(),
+                    "e" => state.selected = if state.selected == 0 { state.suggestions.len() - 1 } else { state.selected - 1 },
+                    _ => {}
+                }
+            }
             Key::Character(c) => {
                 state.input.push_str(c.as_str());
                 state.selected = 0;
