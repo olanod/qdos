@@ -308,6 +308,8 @@ pub struct SpaceConfig<'a> {
     pub index: usize,
     pub cells: &'a [CellConfig<'a>],
     pub with_pop: bool,
+    /// Font for 3D text labels. Uses default when `None`.
+    pub label_font: Option<Handle<Font>>,
 }
 
 /// Per-cell config (matches the old `DemoCell`).
@@ -421,17 +423,17 @@ pub fn build_space_core(
         border_cmd.insert(PopAnimation::new());
     }
 
-    // ── Space name label ─────────────────────────────────────────────────
-    let label_offset_y = space_radius * 0.62;
+    // ── Space name label (below the space hex) ────────────────────────
+    let label_offset_y = space_radius * 0.72;
     let label_z = gz + theme::SPACE_BORDER_HEIGHT + theme::SPACE_FILL_HEIGHT + 1.0;
     let mut label_cmd = commands.spawn((
         Text2d::new(cfg.name.to_uppercase()),
         TextFont {
-            font_size: 15.0,
+            font_size: 16.0,
             ..default()
         },
         TextColor(theme::darken(border_color, 0.25)),
-        Transform::from_xyz(pos.x, pos.y + label_offset_y, label_z).with_scale(initial_scale),
+        Transform::from_xyz(pos.x, pos.y - label_offset_y, label_z).with_scale(initial_scale),
     ));
     if cfg.with_pop {
         label_cmd.insert(PopAnimation::new());
@@ -792,15 +794,15 @@ pub fn spawn_aipe_cell(
             ));
         }
 
-        // ── Name label ──────────────────────────────────────────────
+        // ── Name label (below the cell hex) ──────────────────────
         parent.spawn((
             Text2d::new(cfg.name),
             TextFont {
-                font_size: 10.0,
+                font_size: 11.0,
                 ..default()
             },
             TextColor(theme::TEXT_SECONDARY),
-            Transform::from_xyz(0.0, -12.0, glyph_local_z),
+            Transform::from_xyz(0.0, -r - 8.0, glyph_local_z),
         ));
 
         // ── Queue badge ─────────────────────────────────────────────

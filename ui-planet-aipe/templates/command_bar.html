@@ -4,7 +4,7 @@
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body {
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: "JetBrains Mono", monospace;
     background: transparent;
     -webkit-font-smoothing: antialiased;
 }
@@ -25,6 +25,21 @@ body {
 .suggestion {
     padding: 6px 12px;
     font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.sug-icon {
+    font-family: "Phosphor", sans-serif;
+    font-size: 15px;
+    color: #6B6560;
+    width: 18px;
+    text-align: center;
+}
+.sug-indicator {
+    color: #6B6560;
+    font-size: 12px;
+    width: 10px;
 }
 .divider {
     width: 100%;
@@ -65,9 +80,8 @@ body {
     <div class="suggestions">
         {% for sug in suggestions %}
         <div class="suggestion"{% if sug.selected %} style="background: rgba(200, 124, 42, 0.12);"{% endif %}>
-            <span style="color: #6B6560;">{% if sug.selected %}&gt;{% else %}&nbsp;{% endif %}</span>
-            <span style="color: #6B6560;">{{ sug.icon }}</span>
-            <span style="color: #1A1714;">{{ sug.label }}</span>
+            <span class="sug-indicator">{% if sug.selected %}&gt;{% else %}&nbsp;{% endif %}</span>
+            <span class="sug-icon">{{ sug.icon }}</span>{% if !sug.path.is_empty() %}<span style="color: #B0A99F;">{{ sug.path }}</span>{% endif %}<span style="color: #1A1714;">{{ sug.action }}</span>
         </div>
         {% endfor %}
     </div>

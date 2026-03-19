@@ -11,6 +11,29 @@ use crate::world::space::{AipeCell, InSpace, Space, SpaceIndex};
 
 use super::{CommandAction, CommandBarState, MAX_SUGGESTIONS, Suggestion};
 
+// ── Phosphor icon codepoints (PUA) ──────────────────────────────────────
+
+/// Phosphor: plus-circle
+const ICO_PLUS: &str = "\u{E3D6}";
+/// Phosphor: trash-simple
+const ICO_TRASH: &str = "\u{E4A8}";
+/// Phosphor: terminal
+const ICO_TERMINAL: &str = "\u{E47E}";
+/// Phosphor: gear
+const ICO_GEAR: &str = "\u{E270}";
+/// Phosphor: lightning
+const ICO_LIGHTNING: &str = "\u{E2DE}";
+/// Phosphor: brain
+#[allow(dead_code)]
+const ICO_BRAIN: &str = "\u{E74E}";
+/// Phosphor: cube
+const ICO_CUBE: &str = "\u{E1DA}";
+/// Phosphor: folder-simple
+const ICO_FOLDER: &str = "\u{E25A}";
+/// Phosphor: house
+#[allow(dead_code)]
+const ICO_HOUSE: &str = "\u{E2C2}";
+
 // ── Context ────────────────────────────────────────────────────────────────
 
 /// Provides entity references for the currently focused space/cell so
@@ -70,21 +93,19 @@ pub(super) fn generate_suggestions(state: ResMut<CommandBarState>, ctx: Suggesti
     if state.suggestions.is_empty() && !input.is_empty() {
         let raw = state.input.trim().to_string();
         if matches!(level, NavLevel::Cell | NavLevel::Panel) {
-            // At cell/panel level: treat unknown input as a script to exec.
             state.suggestions.push(
                 Suggestion::new(
-                    ">",
-                    format!("Run \"{raw}\""),
+                    ICO_TERMINAL,
+                    format!("Aipe  ›  Run \"{raw}\""),
                     CommandAction::Exec { script: raw },
                 )
                 .with_completion("exec "),
             );
         } else if inside_space {
-            // Inside a space: treat unknown input as an aipe name.
             state.suggestions.push(
                 Suggestion::new(
-                    "+",
-                    format!("Create aipe \"{raw}\""),
+                    ICO_PLUS,
+                    format!("Aipe  ›  Create \"{raw}\""),
                     CommandAction::CreateAipe { name: raw },
                 )
                 .with_completion("new aipe "),
@@ -92,8 +113,8 @@ pub(super) fn generate_suggestions(state: ResMut<CommandBarState>, ctx: Suggesti
         } else {
             state.suggestions.push(
                 Suggestion::new(
-                    "+",
-                    format!("Create space \"{raw}\""),
+                    ICO_PLUS,
+                    format!("Space  ›  Create \"{raw}\""),
                     CommandAction::CreateSpace { name: raw },
                 )
                 .with_completion("new space "),
@@ -144,8 +165,8 @@ fn suggest_create_space(state: &mut CommandBarState, input: &str) {
     };
     state.suggestions.push(
         Suggestion::new(
-            "+",
-            format!("Create space \"{name}\""),
+            ICO_PLUS,
+            format!("Space  ›  Create \"{name}\""),
             CommandAction::CreateSpace { name },
         )
         .with_completion("new space "),
@@ -166,8 +187,8 @@ fn suggest_create_aipe(state: &mut CommandBarState, input: &str) {
         .to_string();
     state.suggestions.push(
         Suggestion::new(
-            "+",
-            format!("Create aipe \"{name}\""),
+            ICO_PLUS,
+            format!("Aipe  ›  Create \"{name}\""),
             CommandAction::CreateAipe { name },
         )
         .with_completion("new aipe "),
@@ -179,13 +200,11 @@ struct AipeCommand {
     /// Prefixes that trigger this command (e.g. `&["exec", "run"]`).
     prefixes: &'static [&'static str],
     icon: &'static str,
-    /// Placeholder shown when the argument is empty: `"{verb} <{param}>  — {relation} {cell_name}"`.
+    /// Placeholder shown when the argument is empty.
     verb: &'static str,
     param: &'static str,
-    relation: &'static str,
-    /// Label shown when the argument is filled: `"{Verb} \"{arg}\" {filled_relation} {cell_name}"`.
+    /// Label shown when the argument is filled.
     filled_verb: &'static str,
-    filled_relation: &'static str,
     /// Builds the action from the parsed argument string.
     action: fn(String) -> CommandAction,
 }
@@ -193,42 +212,34 @@ struct AipeCommand {
 const AIPE_COMMANDS: &[AipeCommand] = &[
     AipeCommand {
         prefixes: &["exec", "run"],
-        icon: ">",
+        icon: ICO_TERMINAL,
         verb: "exec",
         param: "script",
-        relation: "run on",
         filled_verb: "Run",
-        filled_relation: "on",
         action: |s| CommandAction::Exec { script: s },
     },
     AipeCommand {
         prefixes: &["install"],
-        icon: "v",
+        icon: ICO_GEAR,
         verb: "install",
         param: "skill",
-        relation: "add to",
         filled_verb: "Install",
-        filled_relation: "on",
         action: |s| CommandAction::InstallSkill { skill: s },
     },
     AipeCommand {
         prefixes: &["uninstall"],
-        icon: "x",
+        icon: ICO_GEAR,
         verb: "uninstall",
         param: "skill",
-        relation: "remove from",
         filled_verb: "Uninstall",
-        filled_relation: "from",
         action: |s| CommandAction::UninstallSkill { skill: s },
     },
     AipeCommand {
         prefixes: &["assign", "task"],
-        icon: "!",
+        icon: ICO_LIGHTNING,
         verb: "assign",
         param: "goal",
-        relation: "task for",
         filled_verb: "Assign",
-        filled_relation: "to",
         action: |s| CommandAction::AssignTask { goal: s },
     },
 ];
@@ -262,10 +273,7 @@ fn suggest_aipe_operations(
             state.suggestions.push(
                 Suggestion::new(
                     cmd.icon,
-                    format!(
-                        "{} <{}>  — {} {cell_name}",
-                        cmd.verb, cmd.param, cmd.relation
-                    ),
+                    format!("Aipe  ›  {cell_name}  ›  {} <{}>", cmd.verb, cmd.param),
                     (cmd.action)(String::new()),
                 )
                 .with_completion(completion),
@@ -274,10 +282,7 @@ fn suggest_aipe_operations(
             state.suggestions.push(
                 Suggestion::new(
                     cmd.icon,
-                    format!(
-                        "{} \"{arg}\" {} {cell_name}",
-                        cmd.filled_verb, cmd.filled_relation
-                    ),
+                    format!("Aipe  ›  {cell_name}  ›  {} \"{arg}\"", cmd.filled_verb),
                     (cmd.action)(arg),
                 )
                 .with_completion(completion),
@@ -289,8 +294,8 @@ fn suggest_aipe_operations(
     if matches_prefix(input, "delete aipe") || matches_prefix(input, "remove aipe") {
         state.suggestions.push(
             Suggestion::new(
-                "x",
-                format!("Delete aipe \"{cell_name}\""),
+                ICO_TRASH,
+                format!("Aipe  ›  Delete \"{cell_name}\""),
                 CommandAction::DeleteAipe { entity: cell_e },
             )
             .with_completion("delete aipe"),
@@ -314,8 +319,8 @@ fn suggest_delete_space(
         .unwrap_or("space");
     state.suggestions.push(
         Suggestion::new(
-            "x",
-            format!("Delete space \"{name}\""),
+            ICO_TRASH,
+            format!("Space  ›  Delete \"{name}\""),
             CommandAction::DeleteSpace { entity: space_e },
         )
         .with_completion("delete space"),
@@ -329,17 +334,22 @@ fn suggest_navigation(state: &mut CommandBarState, input: &str, ctx: &Suggestion
     for (entity, space, idx) in ctx.spaces.iter() {
         if space.name.to_lowercase().contains(input) {
             state.suggestions.push(Suggestion::new(
-                ">",
-                format!("Go to space \"{}\"  ({})", space.name, idx.0 + 1),
+                ICO_FOLDER,
+                format!("Navigate  ›  Space \"{}\"  ({})", space.name, idx.0 + 1),
                 CommandAction::FocusSpace { entity },
             ));
         }
     }
-    for (entity, cell, _) in ctx.cells.iter() {
+    for (entity, cell, in_space) in ctx.cells.iter() {
         if cell.name.to_lowercase().contains(input) {
+            let space_name = ctx
+                .spaces
+                .get(in_space.0)
+                .map(|(_, s, _)| s.name.as_str())
+                .unwrap_or("?");
             state.suggestions.push(Suggestion::new(
-                ">",
-                format!("Focus aipe \"{}\"", cell.name),
+                ICO_CUBE,
+                format!("Navigate  ›  {space_name}  ›  {}", cell.name),
                 CommandAction::FocusAipe { entity },
             ));
         }

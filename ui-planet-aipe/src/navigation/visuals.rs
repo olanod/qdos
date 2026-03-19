@@ -15,9 +15,16 @@ use super::state::{NavLevel, NavState, PlanetTransition};
 #[derive(Component)]
 pub(super) struct TransitionFade;
 
-/// Marker on the small HUD text that shows current nav level.
+/// Marker on the breadcrumb text.
 #[derive(Component)]
 pub(super) struct LevelHint;
+
+/// Marker on the globe icon entity.
+#[derive(Component)]
+pub(super) struct LevelHintIcon;
+
+/// Phosphor: globe (U+E288).
+const ICON_GLOBE: &str = "\u{E288}";
 
 // ── Startup ─────────────────────────────────────────────────────────────────
 
@@ -35,8 +42,19 @@ pub(crate) fn spawn_level_hint(mut commands: Commands) {
             GlobalZIndex(999),
         ))
         .with_children(|parent| {
+            // Globe icon — font handle is set later once AppFonts is ready.
             parent.spawn((
-                Text::new("HOME"),
+                Text::new(ICON_GLOBE),
+                TextFont {
+                    font_size: 14.0,
+                    ..default()
+                },
+                TextColor(theme::TEXT_SECONDARY),
+                LevelHintIcon,
+            ));
+            // Breadcrumb text.
+            parent.spawn((
+                Text::new(""),
                 TextFont {
                     font_size: 12.0,
                     ..default()
@@ -366,6 +384,8 @@ pub(crate) fn update_level_hint(
     nav: Res<NavState>,
     placement: Res<Placement>,
     mut query: Query<&mut Text, With<LevelHint>>,
+    spaces: Query<&Space>,
+    cells: Query<&AipeCell>,
 ) {
     if !nav.is_changed() && !placement.is_changed() {
         return;
@@ -384,12 +404,50 @@ pub(crate) fn update_level_hint(
             return;
         }
 
-        **text = match nav.level {
-            NavLevel::Home => nav.level.label().to_string(),
-            _ => {
-                let idx = nav.focused_space.map(|_| "").unwrap_or("");
-                format!("{}{}", nav.level.label(), idx)
-            }
+        let space_name = nav
+            .focused_space
+            .and_then(|e| spaces.get(e).ok())
+            .map(|s| s.name.as_str());
+
+        let cell_name = nav
+            .focused_cell
+            .and_then(|e| cells.get(e).ok())
+            .map(|c| c.name.as_str());
+
+        let mut parts = Vec::new();
+        if let Some(name) = space_name {
+            parts.push(name.to_string());
+        }
+        if let Some(cell) = cell_name {
+            parts.push(cell.to_string());
+        }
+        **text = if parts.is_empty() {
+            String::new()
+        } else {
+            format!("  {}", parts.join("  \u{203A}  "))
         };
     }
+}
+
+// ── Deferred font patching ──────────────────────────────────────────────────
+
+/// Once AppFonts is available, patch the icon entity's font handle.
+/// Runs every frame but exits early once the font is set.
+pub(crate) fn patch_level_hint_fonts(
+    fonts: Option<Res<crate::rendering::fonts::AppFonts>>,
+    mut icon_q: Query<&mut TextFont, With<LevelHintIcon>>,
+    mut hint_q: Query<&mut TextFont, (With<LevelHint>, Without<LevelHintIcon>)>,
+    mut done: Local<bool>,
+) {
+    if *done {
+        return;
+    }
+    let Some(fonts) = fonts else { return };
+    for mut tf in &mut icon_q {
+        tf.font = fonts.icons.clone();
+    }
+    for mut tf in &mut hint_q {
+        tf.font = fonts.mono.clone();
+    }
+    *done = true;
 }

@@ -11,7 +11,10 @@ use super::CommandBarState;
 struct SuggestionView<'a> {
     selected: bool,
     icon: &'static str,
-    label: &'a str,
+    /// Category path before the final action (e.g. "Space  ›  "), empty if none.
+    path: &'a str,
+    /// The actionable part of the label (e.g. "Create \"name\"").
+    action: &'a str,
 }
 
 // ── Askama template ─────────────────────────────────────────────────────────
@@ -64,10 +67,17 @@ pub(super) fn command_bar_html(
         .suggestions
         .iter()
         .enumerate()
-        .map(|(i, sug)| SuggestionView {
-            selected: i == state.selected,
-            icon: sug.icon,
-            label: &sug.label,
+        .map(|(i, sug)| {
+            let (path, action) = match sug.label.rfind('\u{203A}') {
+                Some(pos) => (&sug.label[..pos + '\u{203A}'.len_utf8() + 1], sug.label[pos + '\u{203A}'.len_utf8() + 1..].trim_start()),
+                None => ("", sug.label.as_str()),
+            };
+            SuggestionView {
+                selected: i == state.selected,
+                icon: sug.icon,
+                path,
+                action,
+            }
         })
         .collect();
 

@@ -99,7 +99,18 @@ impl BlitzAsync {
     }
 
     fn layout_thread(req_rx: mpsc::Receiver<RenderRequest>, res_tx: mpsc::Sender<SceneResult>) {
-        let font_ctx = FontContext::default();
+        let mut font_ctx = FontContext::default();
+        // Register custom fonts so Blitz/Parley can resolve them by family name.
+        for path in [
+            "assets/fonts/jetbrains_mono.ttf",
+            "assets/fonts/phosphor.ttf",
+        ] {
+            if let Ok(data) = std::fs::read(path) {
+                font_ctx
+                    .collection
+                    .register_fonts(parley::fontique::Blob::new(std::sync::Arc::new(data)), None);
+            }
+        }
         let mut scene = Scene::new();
 
         for req in req_rx.iter() {

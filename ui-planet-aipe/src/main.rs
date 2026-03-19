@@ -28,6 +28,7 @@ fn main() {
         .insert_resource(backend)
         .add_plugins((
             rendering::canvas::CanvasPlugin,
+            rendering::fonts::FontsPlugin,
             rendering::globe::GlobePlugin,
             rendering::textures::TexturesPlugin,
             world::space::SpacePlugin,

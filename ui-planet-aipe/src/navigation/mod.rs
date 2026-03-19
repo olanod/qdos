@@ -34,6 +34,7 @@ impl Plugin for NavigationPlugin {
                     visuals::dim_inactive_spaces,
                     visuals::update_transition_fade,
                     visuals::update_level_hint,
+                    visuals::patch_level_hint_fonts,
                 )
                     .chain(),
             )

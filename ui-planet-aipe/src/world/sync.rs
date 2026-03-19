@@ -15,6 +15,7 @@ use crate::backend::{
 };
 use crate::core::h3_grid;
 use crate::navigation::NavState;
+use crate::rendering::fonts::AppFonts;
 use crate::rendering::textures::PaperTextures;
 use crate::rendering::theme;
 use crate::ui::panel::{LogEntry, LogKind, PanelState, SkillInfo, TaskInfo, TaskPriority};
@@ -65,6 +66,7 @@ fn handle_space_data(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Option<Res<PaperTextures>>,
+    fonts: Option<Res<AppFonts>>,
     mut aipe_models: Option<ResMut<AipeModels>>,
     mut world_origin: ResMut<WorldOrigin>,
     existing_spaces: Query<&Space>,
@@ -119,6 +121,7 @@ fn handle_space_data(
                     index: next_idx,
                     cells: &[],
                     with_pop: true,
+                    label_font: fonts.as_ref().map(|f| f.label.clone()),
                 },
                 aipe_models.as_deref_mut(),
             );
@@ -152,6 +155,7 @@ fn handle_aipe_data(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     paper: Option<Res<PaperTextures>>,
+    fonts: Option<Res<AppFonts>>,
     mut aipe_models: Option<ResMut<AipeModels>>,
     world_origin: Res<WorldOrigin>,
     spaces: Query<(Entity, &Space, &Transform)>,
@@ -267,6 +271,7 @@ fn handle_aipe_data(
                 index: 0,
                 cells: &[],
                 with_pop: false,
+                label_font: fonts.as_ref().map(|f| f.label.clone()),
             };
 
             let cell_entity = super::space::spawn_aipe_cell(
