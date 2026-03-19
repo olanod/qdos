@@ -521,6 +521,16 @@ impl AipeStatus {
             AipeStatus::Error => theme::AIPE_ERROR,
         }
     }
+
+    /// Status label, text color, and background color for panel card headers.
+    pub fn status_info(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            AipeStatus::Idle => ("idle", "#6B6560", "rgba(107, 101, 96, 0.08)"),
+            AipeStatus::Active => ("active", "#4A8", "rgba(68, 170, 136, 0.12)"),
+            AipeStatus::Waiting => ("waiting", "#C87C2A", "rgba(200, 124, 42, 0.12)"),
+            AipeStatus::Error => ("error", "#C44", "rgba(204, 68, 68, 0.12)"),
+        }
+    }
 }
 
 /// An individual aipe cell that lives inside a space.

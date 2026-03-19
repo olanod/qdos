@@ -1,6 +1,8 @@
+mod animation;
 mod input;
 mod render;
 mod state;
+mod template;
 
 use bevy::prelude::*;
 
@@ -9,7 +11,8 @@ use crate::navigation::{NavLevel, NavState};
 pub use input::panel_nav_input;
 pub use state::*;
 
-use render::{ActiveCardHeight, CardRenderState, card_stack_animation, spawn_card_stack, sync_card_renders};
+use animation::{card_stack_animation, spawn_card_stack};
+use render::{CardRenderState, sync_card_renders};
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
@@ -19,7 +22,6 @@ impl Plugin for PanelPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PanelState::default())
             .insert_resource(CardRenderState::default())
-            .insert_resource(ActiveCardHeight(260))
             .add_systems(Startup, spawn_card_stack)
             .add_systems(
                 Update,

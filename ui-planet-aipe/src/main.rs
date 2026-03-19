@@ -35,6 +35,7 @@ fn main() {
             navigation::NavigationPlugin,
             ui::input_focus::InputFocusPlugin,
             ui::blitz_render::BlitzPlugin,
+            ui::layout::UiLayoutPlugin,
             ui::command_bar::CommandBarPlugin,
             ui::panel::PanelPlugin,
             backend::BackendPlugin,

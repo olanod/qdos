@@ -10,6 +10,7 @@ use crate::backend::Backend;
 use crate::navigation::{NavLevel, NavState};
 use crate::ui::blitz_render;
 use crate::ui::input_focus::{InputFocus, InputLayer};
+use crate::ui::layout::{UiLayout, BAR_HEIGHT, SUGGESTION_ROW_HEIGHT, UI_MAX_WIDTH};
 
 
 // ── Plugin ──────────────────────────────────────────────────────────────────
@@ -121,11 +122,6 @@ struct CommandBarRoot;
 struct CommandBarImageNode;
 
 const MAX_SUGGESTIONS: usize = 6;
-/// Height of the input row alone (no suggestions).
-pub(crate) const BAR_HEIGHT: u32 = 44;
-/// Default bar width when docked bottom-left.
-pub(crate) const BAR_DEFAULT_WIDTH: u32 = 500;
-const SUGGESTION_ROW_HEIGHT: u32 = 32;
 
 // ── Spawn UI ────────────────────────────────────────────────────────────────
 
@@ -135,7 +131,7 @@ fn spawn_command_bar_ui(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(16.0),
-                width: Val::Px(BAR_DEFAULT_WIDTH as f32),
+                width: Val::Px(UI_MAX_WIDTH as f32),
                 height: Val::Px(BAR_HEIGHT as f32),
                 // Centered — left is computed in sync_command_bar_ui.
                 left: Val::Px(150.0),
@@ -318,7 +314,6 @@ struct CommandBarRenderer<'w, 's> {
     blitz: ResMut<'w, blitz_render::BlitzAsync>,
     root_q: Query<'w, 's, &'static mut Node, With<CommandBarRoot>>,
     img_q: Query<'w, 's, &'static mut ImageNode, With<CommandBarImageNode>>,
-    windows: Query<'w, 's, &'static Window>,
 }
 
 #[derive(SystemParam)]
@@ -349,6 +344,7 @@ impl ContextInfo<'_> {
 
 fn sync_command_bar_ui(
     state: Res<CommandBarState>,
+    layout: Res<UiLayout>,
     ctx: ContextInfo,
     mut renderer: CommandBarRenderer,
 ) {
@@ -356,14 +352,7 @@ fn sync_command_bar_ui(
         return;
     }
 
-    let window_width = renderer
-        .windows
-        .single()
-        .map(|w| w.resolution.width() as u32)
-        .unwrap_or(800);
-
-    // Center the bar in the full window width — cards float above, not beside.
-    let bar_width = BAR_DEFAULT_WIDTH.min(window_width.saturating_sub(32));
+    let bar_width = layout.width;
 
     // Compute dynamic height: base 44px + suggestions when active.
     let suggestion_count = if state.input_active {
@@ -378,12 +367,10 @@ fn sync_command_bar_ui(
             0
         };
 
-    let center_left = ((window_width.saturating_sub(bar_width)) / 2) as f32;
-
     // Update the root node position and size.
     for mut node in renderer.root_q.iter_mut() {
         node.height = Val::Px(dynamic_height as f32);
-        node.left = Val::Px(center_left);
+        node.left = Val::Px(layout.center_left);
         node.bottom = Val::Px(16.0);
         node.width = Val::Px(bar_width as f32);
     }
@@ -392,16 +379,11 @@ fn sync_command_bar_ui(
     let placeholder = ctx.placeholder();
     let html = command_bar_html(&state, nav_icon, true, bar_width, placeholder);
 
-    let scale = renderer
-        .windows
-        .single()
-        .map(|w| w.scale_factor())
-        .unwrap_or(1.0);
     let handle = renderer.blitz.request_render(
         html,
         bar_width,
         dynamic_height,
-        scale,
+        layout.scale_factor,
         &mut renderer.images,
         renderer.render_state.handle.as_ref(),
     );

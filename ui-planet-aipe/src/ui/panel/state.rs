@@ -4,14 +4,6 @@ use bevy::prelude::*;
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
-/// Max card width — matches command bar default width.
-pub(crate) const CARD_MAX_WIDTH: u32 = 500;
-/// Card dimensions computed from viewport.
-pub(crate) fn card_dimensions(window_width: u32, window_height: u32) -> (u32, u32) {
-    let width = CARD_MAX_WIDTH.min(window_width.saturating_sub(32));
-    let height = (window_height / 4).clamp(160, 420);
-    (width, height)
-}
 /// Card open/close spring speed (inverse seconds).
 pub(super) const CARD_SPRING_SPEED: f32 = 10.0;
 
@@ -23,9 +15,6 @@ pub(super) const PILLS_CHANNEL: u8 = 5;
 
 /// Minimum seconds between Blitz re-renders (debounce).
 pub(super) const RENDER_DEBOUNCE_SECS: f32 = 0.05;
-
-/// Height of the tab pills row.
-pub(super) const PILLS_HEIGHT: u32 = 28;
 
 // ── Resources ───────────────────────────────────────────────────────────────
 
