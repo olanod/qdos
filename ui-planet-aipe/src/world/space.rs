@@ -27,6 +27,8 @@ impl Plugin for SpacePlugin {
                     animate_pop,
                     auto_play_aipe_animation,
                     paperify_aipe_materials,
+                    materialize_labels,
+                    scale_labels_to_camera,
                 ),
             );
     }
@@ -291,6 +293,198 @@ pub fn occupied_h3_cells(spaces: &Query<&Space>) -> Vec<CellIndex> {
     spaces.iter().map(|z| z.h3_cell).collect()
 }
 
+// ── 3D text labels ──────────────────────────────────────────────────────────
+
+/// Pending 3D label — replaced by a textured quad on the next frame.
+#[derive(Component)]
+pub struct Label3d {
+    pub text: String,
+    pub font_size: f32,
+}
+
+/// Marker on materialized label quads for dynamic scaling.
+#[derive(Component)]
+struct Label3dQuad;
+
+/// Scale factor for label rasterization (higher = sharper).
+const LABEL_RENDER_SCALE: f32 = 8.0;
+
+/// Rasterize white text to an RGBA image.
+/// Returns `(Image, logical_width, logical_height)`.
+fn rasterize_label(
+    font_system: &mut cosmic_text::FontSystem,
+    swash_cache: &mut cosmic_text::SwashCache,
+    text: &str,
+    font_size: f32,
+) -> (Image, f32, f32) {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
+    use cosmic_text::{Attrs, Buffer, Metrics, Shaping};
+
+    let scaled_size = font_size * LABEL_RENDER_SCALE;
+    let metrics = Metrics::new(scaled_size, scaled_size * 1.2);
+    let mut buffer = Buffer::new(font_system, metrics);
+    buffer.set_size(font_system, Some(2048.0), None);
+    buffer.set_text(font_system, text, &Attrs::new(), Shaping::Advanced);
+    buffer.shape_until_scroll(font_system, false);
+
+    // Measure bounds (with small padding for anti-aliasing).
+    let pad = 4u32;
+    let (w, h) = {
+        let mut max_x = 0.0_f32;
+        let mut max_y = 0.0_f32;
+        for run in buffer.layout_runs() {
+            for glyph in run.glyphs.iter() {
+                let right = glyph.x + glyph.w;
+                if right > max_x {
+                    max_x = right;
+                }
+            }
+            let bottom = run.line_y + metrics.line_height;
+            if bottom > max_y {
+                max_y = bottom;
+            }
+        }
+        (
+            (max_x.ceil() as u32 + pad * 2).max(1),
+            (max_y.ceil() as u32 + pad * 2).max(1),
+        )
+    };
+
+    let center = pad as i32;
+
+    // Just white text, no shadow/glow.
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    let raster_color = cosmic_text::Color::rgba(255, 255, 255, 255);
+    buffer.draw(font_system, swash_cache, raster_color, |x: i32, y: i32, _w: u32, _h: u32, gc: cosmic_text::Color| {
+        let px = (x + center) as u32;
+        let py = (y + center) as u32;
+        if px < w && py < h {
+            let idx = ((py * w + px) * 4) as usize;
+            let a = gc.a();
+            if a > 0 {
+                pixels[idx] = 255;
+                pixels[idx + 1] = 255;
+                pixels[idx + 2] = 255;
+                pixels[idx + 3] = a;
+            }
+        }
+    });
+
+    let mut img = Image::new(
+        Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    );
+    img.texture_descriptor.usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    let logical_w = w as f32 / LABEL_RENDER_SCALE;
+    let logical_h = h as f32 / LABEL_RENDER_SCALE;
+    (img, logical_w, logical_h)
+}
+
+/// Shared cosmic-text resources for label rasterization (loaded once).
+struct LabelFontSystem {
+    font_system: cosmic_text::FontSystem,
+    swash_cache: cosmic_text::SwashCache,
+}
+
+impl Default for LabelFontSystem {
+    fn default() -> Self {
+        let mut font_system = cosmic_text::FontSystem::new();
+        if let Ok(data) = std::fs::read("assets/fonts/jetbrains_mono.ttf") {
+            font_system.db_mut().load_font_data(data);
+        }
+        Self {
+            font_system,
+            swash_cache: cosmic_text::SwashCache::new(),
+        }
+    }
+}
+
+/// Convert pending `Label3d` entities into textured 3D quads.
+fn materialize_labels(
+    mut commands: Commands,
+    labels: Query<(Entity, &Label3d)>,
+    mut label_fonts: Local<Option<LabelFontSystem>>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if labels.is_empty() {
+        return;
+    }
+    let fonts = label_fonts.get_or_insert_with(LabelFontSystem::default);
+    for (entity, label) in &labels {
+        let (img, lw, lh) = rasterize_label(
+            &mut fonts.font_system,
+            &mut fonts.swash_cache,
+            &label.text,
+            label.font_size,
+        );
+        let tex = images.add(img);
+        let mat = materials.add(StandardMaterial {
+            base_color_texture: Some(tex.clone()),
+            // High emissive overcomes TonyMcMapface tonemapping.
+            emissive: LinearRgba::new(5.0, 5.0, 5.0, 1.0),
+            emissive_texture: Some(tex),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        });
+        let half = Vec2::new(lw * 0.5, lh * 0.5);
+        let quad = meshes.add(Plane3d::new(Vec3::Z, half));
+
+        commands.entity(entity).remove::<Label3d>().insert((
+            Mesh3d(quad),
+            MeshMaterial3d(mat),
+            Label3dQuad,
+        ));
+    }
+}
+
+/// Scale label quads inversely with camera distance so they appear constant
+/// size, and rotate them to face the camera as the user zooms in.
+fn scale_labels_to_camera(
+    camera_q: Query<&Transform, With<crate::rendering::canvas::MainCamera>>,
+    mut labels: Query<(Entity, &mut Transform, &GlobalTransform), (With<Label3dQuad>, Without<crate::rendering::canvas::MainCamera>)>,
+    parent_globals: Query<&GlobalTransform, Without<Label3dQuad>>,
+    child_of: Query<&ChildOf>,
+) {
+    let Ok(cam_tf) = camera_q.single() else {
+        return;
+    };
+    let ref_dist = theme::CAMERA_DISTANCE;
+    let cam_dist = cam_tf.translation.length();
+    let scale_factor = (cam_dist / ref_dist).max(0.1);
+
+    // How much to billboard: 0 at reference distance (top-down), 1 when close.
+    let billboard_t = (1.0 - cam_dist / ref_dist).clamp(0.0, 1.0);
+
+    for (entity, mut tf, global_tf) in &mut labels {
+        tf.scale = Vec3::new(scale_factor, scale_factor, 1.0);
+
+        if billboard_t > 0.01 {
+            let label_pos = global_tf.translation();
+            let to_cam = (cam_tf.translation - label_pos).normalize_or_zero();
+            if to_cam.length_squared() > 0.5 {
+                let world_rot = Quat::from_rotation_arc(Vec3::Z, to_cam);
+                // Get parent's world rotation to convert to local space.
+                let parent_rot = child_of
+                    .get(entity)
+                    .ok()
+                    .and_then(|c| parent_globals.get(c.0).ok())
+                    .map(|g| g.to_isometry().rotation)
+                    .unwrap_or(Quat::IDENTITY);
+                let local_billboard = parent_rot.inverse() * world_rot;
+                tf.rotation = Quat::IDENTITY.slerp(local_billboard, billboard_t);
+            }
+        } else {
+            tf.rotation = Quat::IDENTITY;
+        }
+    }
+}
+
 // ── Shared space-building config ─────────────────────────────────────────────
 
 /// All the data needed to spawn a space.  Replaces the 8–10 positional
@@ -421,22 +615,6 @@ pub fn build_space_core(
     ));
     if cfg.with_pop {
         border_cmd.insert(PopAnimation::new());
-    }
-
-    // ── Space name label (below the space hex) ────────────────────────
-    let label_offset_y = space_radius * 0.72;
-    let label_z = gz + theme::SPACE_BORDER_HEIGHT + theme::SPACE_FILL_HEIGHT + 1.0;
-    let mut label_cmd = commands.spawn((
-        Text2d::new(cfg.name.to_uppercase()),
-        TextFont {
-            font_size: 16.0,
-            ..default()
-        },
-        TextColor(theme::darken(border_color, 0.25)),
-        Transform::from_xyz(pos.x, pos.y - label_offset_y, label_z).with_scale(initial_scale),
-    ));
-    if cfg.with_pop {
-        label_cmd.insert(PopAnimation::new());
     }
 
     // ── Aipe cells — positioned at H3 res14 child cell centers ──────────
@@ -796,13 +974,12 @@ pub fn spawn_aipe_cell(
 
         // ── Name label (below the cell hex) ──────────────────────
         parent.spawn((
-            Text2d::new(cfg.name),
-            TextFont {
+            Label3d {
+                text: cfg.name.to_string(),
                 font_size: 11.0,
-                ..default()
             },
-            TextColor(theme::TEXT_SECONDARY),
             Transform::from_xyz(0.0, -r - 8.0, glyph_local_z),
+            Visibility::default(),
         ));
 
         // ── Queue badge ─────────────────────────────────────────────

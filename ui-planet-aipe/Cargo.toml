@@ -8,6 +8,7 @@ mock-backend = ["qdos-system-api/transport-mock"]
 
 [dependencies]
 bevy = { version = "0.17.3", features = ["jpeg"] }
+cosmic-text = "0.14"
 h3o = "0.9.4"
 
 # HTML/CSS rendering (Blitz engine)
