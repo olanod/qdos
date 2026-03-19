@@ -7,17 +7,20 @@ body {
     font-family: "Berkeley Mono", "SF Mono", "Fira Code", monospace;
     background: transparent;
     -webkit-font-smoothing: antialiased;
+    width: {{ width }}px;
+    overflow: hidden;
 }
 .pills {
     display: flex;
-    justify-content: center;
     gap: 3px;
     padding: 4px 0;
+    margin-left: {{ scroll_offset }}px;
 }
 .pill {
     padding: 4px 14px;
     font-size: 11px;
     color: #9A9590;
+    white-space: nowrap;
 }
 .pill-active {
     padding: 4px 14px;
@@ -27,6 +30,7 @@ body {
     background: rgba(250, 248, 243, 0.85);
     border: 1px solid #D6D0C8;
     box-shadow: 0 1px 4px rgba(26, 23, 20, 0.08);
+    white-space: nowrap;
 }
 </style>
 </head>

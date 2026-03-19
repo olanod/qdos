@@ -254,5 +254,6 @@ pub(super) fn card_stack_animation(
         };
         node.left = Val::Px(layout.center_left);
         node.bottom = Val::Px(layout.pills_bottom);
+        node.width = Val::Px(layout.width as f32);
     }
 }

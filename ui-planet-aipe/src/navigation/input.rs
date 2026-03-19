@@ -87,6 +87,13 @@ pub fn nav_input(
         target.center += d;
     }
 
+    // Auto-focus the first space when arriving at Home with nothing focused.
+    if nav.level == NavLevel::Home && nav.focused_space.is_none() {
+        if let Some((entity, _, _)) = spaces.iter().min_by_key(|(_, idx, _)| idx.0) {
+            nav.focused_space = Some(entity);
+        }
+    }
+
     match nav.level {
         NavLevel::Planet => {
             handle_planet_input(&keyboard, &mut nav, &mut transition, &space_data, &globe_q)

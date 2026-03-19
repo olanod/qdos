@@ -20,6 +20,7 @@ struct SuggestionView<'a> {
 #[template(path = "command_bar.html")]
 struct CommandBarTemplate<'a> {
     width: u32,
+    height: u32,
     input_with_cursor: &'a str,
     suggestions: Vec<SuggestionView<'a>>,
     nav_icon: &'a str,
@@ -53,6 +54,7 @@ pub(super) fn command_bar_html(
     nav_icon: &str,
     blink: bool,
     width: u32,
+    height: u32,
     placeholder: &str,
 ) -> String {
     let cursor_char = if blink { "|" } else { "" };
@@ -71,6 +73,7 @@ pub(super) fn command_bar_html(
 
     CommandBarTemplate {
         width,
+        height,
         input_with_cursor: &input_with_cursor,
         suggestions,
         nav_icon,

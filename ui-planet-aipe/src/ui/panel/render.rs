@@ -52,6 +52,11 @@ pub(super) fn sync_card_renders(
         panel.render_cooldown -= time.delta_secs();
     }
 
+    // Re-render all cards when the layout changes (e.g. window resize).
+    if layout.is_changed() {
+        panel.mark_all_dirty();
+    }
+
     let any_dirty = panel.dirty_tabs.iter().any(|&d| d) || panel.dirty_pills;
     if !any_dirty && !panel.is_changed() {
         return;
@@ -106,7 +111,7 @@ pub(super) fn sync_card_renders(
     if panel.dirty_pills {
         panel.dirty_pills = false;
 
-        let html = pills_html(panel.active_tab);
+        let html = pills_html(panel.active_tab, card_w);
         let handle = renderer.blitz.request_render_ch(
             html,
             card_w,

@@ -55,6 +55,7 @@ pub struct CommandBarState {
 #[derive(Resource, Default)]
 struct CommandBarRenderState {
     handle: Option<Handle<Image>>,
+    last_height: u32,
 }
 
 // ── Data types ──────────────────────────────────────────────────────────────
@@ -270,7 +271,7 @@ fn sync_command_bar_ui(
     nav: Res<NavState>,
     mut renderer: CommandBarRenderer,
 ) {
-    if !state.is_changed() {
+    if !state.is_changed() && !layout.is_changed() {
         return;
     }
 
@@ -299,16 +300,31 @@ fn sync_command_bar_ui(
 
     let nav_icon = template::nav_icon(&nav);
     let placeholder = template::placeholder(&nav);
-    let html = template::command_bar_html(&state, nav_icon, true, bar_width, placeholder);
+    let html = template::command_bar_html(
+        &state,
+        nav_icon,
+        true,
+        bar_width,
+        dynamic_height,
+        placeholder,
+    );
 
+    // If the bar height changed, discard the old handle to avoid stretching
+    // the previous texture into the new dimensions while the render is in flight.
+    let existing = renderer
+        .render_state
+        .handle
+        .as_ref()
+        .filter(|_| renderer.render_state.last_height == dynamic_height);
     let handle = renderer.blitz.request_render(
         html,
         bar_width,
         dynamic_height,
         layout.scale_factor,
         &mut renderer.images,
-        renderer.render_state.handle.as_ref(),
+        existing,
     );
+    renderer.render_state.last_height = dynamic_height;
 
     renderer.render_state.handle = Some(handle.clone());
     for mut img_node in renderer.img_q.iter_mut() {

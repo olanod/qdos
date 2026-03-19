@@ -10,10 +10,14 @@ body {
 }
 .bar {
     width: {{ width }}px;
+    height: {{ height }}px;
     background: #FAF8F3;
     border-top: 1px solid #D6D0C8;
     box-shadow: 0 -2px 12px rgba(26, 23, 20, 0.10);
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
 }
 .suggestions {
     padding: 4px;

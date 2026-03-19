@@ -89,7 +89,15 @@ struct CardMachineTemplate<'a> {
 #[derive(Template)]
 #[template(path = "tab_pills.html")]
 struct TabPillsTemplate {
+    width: u32,
+    scroll_offset: i32,
     tabs: Vec<TabPillView>,
+}
+
+/// Approximate rendered width of a single pill in pixels.
+/// Each character ~7px at 11px font + 28px horizontal padding + 2px border + 3px gap.
+fn pill_width(label: &str) -> i32 {
+    label.len() as i32 * 7 + 28 + 2 + 3
 }
 
 // ── Public API ──────────────────────────────────────────────────────────────
@@ -193,15 +201,48 @@ pub(super) fn card_html(
     }
 }
 
-pub(super) fn pills_html(active: PanelTab) -> String {
-    let tabs: Vec<TabPillView> = PanelTab::all()
+pub(super) fn pills_html(active: PanelTab, width: u32) -> String {
+    let all = PanelTab::all();
+    let tabs: Vec<TabPillView> = all
         .iter()
         .map(|&tab| TabPillView {
             label: tab.label(),
             active: tab == active,
         })
         .collect();
-    TabPillsTemplate { tabs }
-        .render()
-        .expect("tab_pills template render failed")
+
+    // Compute total width of all pills and the offset to the active pill.
+    let active_idx = active.index().unwrap_or(0);
+    let mut offset_to_active: i32 = 0;
+    let mut active_w: i32 = 0;
+    let mut total_w: i32 = 0;
+    for (i, tab) in all.iter().enumerate() {
+        let w = pill_width(tab.label());
+        if i < active_idx {
+            offset_to_active += w;
+        }
+        if i == active_idx {
+            active_w = w;
+        }
+        total_w += w;
+    }
+
+    // If everything fits, center the row; otherwise scroll to show the active pill.
+    let scroll_offset = if total_w <= width as i32 {
+        (width as i32 - total_w) / 2
+    } else {
+        // Center the active pill in the available width.
+        let centered = (width as i32 / 2) - offset_to_active - (active_w / 2);
+        // Clamp so we don't scroll past the edges.
+        let min_offset = width as i32 - total_w;
+        centered.clamp(min_offset, 0)
+    };
+
+    TabPillsTemplate {
+        width,
+        scroll_offset,
+        tabs,
+    }
+    .render()
+    .expect("tab_pills template render failed")
 }
