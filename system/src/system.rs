@@ -1,9 +1,11 @@
+use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish};
-use qdos_system_api::{Envelope, system as sys_msg};
+use kameo_actors::broker::{Broker, Publish, Subscribe};
+use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
 use tracing::info;
 
+use crate::compositor::{Compositor, StartModeset};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -16,10 +18,12 @@ pub struct System {
     containers: ActorRef<ContainerManager>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
+    compositor: ActorRef<Compositor>,
 }
 
 pub enum Cmd {
     Init,
+    LaunchUi,
     Stop,
 }
 
@@ -27,13 +31,16 @@ impl Message<Cmd> for System {
     type Reply = io::Result<()>;
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
-            Cmd::Init => self.boot().await?,
+            Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
+            Cmd::LaunchUi => {} // Reserved for Phase 2 (launch planet-aipe as Wayland client)
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
                     .broker
                     .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
                     .await;
+                let _ = self.compositor.stop_gracefully().await;
+                self.compositor.wait_for_shutdown().await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
                 let _ = self.containers.stop_gracefully().await;
@@ -51,6 +58,30 @@ impl Message<Cmd> for System {
     }
 }
 
+/// Handle display events delivered by the broker.
+impl Message<Envelope> for System {
+    type Reply = ();
+
+    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+        let WireMsg::Display(display::Msg::Event(event)) = envelope.msg else {
+            return;
+        };
+        match event {
+            display::Event::Ready(info) => {
+                if info.connectors.iter().any(|c| c.connected) {
+                    let _ = self
+                        .compositor
+                        .tell(StartModeset { card: info.card })
+                        .await;
+                }
+            }
+            display::Event::ConnectorChanged(_)
+            | display::Event::Modesetting { .. }
+            | display::Event::Lost { .. } => {}
+        }
+    }
+}
+
 impl System {
     pub fn new(
         broker: ActorRef<Broker<Envelope>>,
@@ -58,6 +89,7 @@ impl System {
         net: ActorRef<NetworkManager>,
         containers: ActorRef<ContainerManager>,
         ipc: ActorRef<IpcBridge>,
+        compositor: ActorRef<Compositor>,
     ) -> Self {
         System {
             hw,
@@ -65,12 +97,23 @@ impl System {
             containers,
             broker,
             ipc,
+            compositor,
         }
     }
 
-    async fn boot(&mut self) -> io::Result<()> {
+    async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
         self.hw.wait_for_startup().await;
         self.ipc.wait_for_startup().await;
+
+        // Subscribe to display events so we can start the compositor when a GPU appears.
+        let _ = self
+            .broker
+            .tell(Subscribe {
+                topic: Pattern::new("display/*").expect("valid pattern"),
+                recipient: actor_ref.recipient(),
+            })
+            .await;
+
         let _ = self
             .broker
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))

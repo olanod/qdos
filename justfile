@@ -23,10 +23,8 @@ run_qemu:
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
-        -nographic \
-        -append "quiet console=ttyAMA0"
-
-# -display gtk,gl=on \
+        -display gtk,gl=on \
+        -append "quiet console=tty0 console=ttyAMA0"
 
 run_container:
     RUSTFLAGS="-C target-feature=+crt-static" cargo build \

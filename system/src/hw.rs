@@ -29,6 +29,7 @@ use tokio::{
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, trace, warn};
 
+pub(crate) mod display;
 mod modules_db;
 pub(crate) mod network;
 pub(crate) mod storage;
@@ -48,6 +49,7 @@ pub struct Devices {
     broker: ActorRef<Broker<Envelope>>,
     devices: HashMap<String, device::Info>,
     disks: HashMap<String, ActorRef<storage::Storage>>,
+    displays: HashMap<String, ActorRef<display::Display>>,
     ifaces: HashMap<String, ActorRef<network::NetIface>>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
@@ -145,6 +147,10 @@ impl Message<DeviceDetected> for Devices {
                 if subsystem.as_deref() == Some("net") {
                     self.handle_net_event(&event).await;
                 }
+                // React to DRM GPU hotplug
+                if subsystem.as_deref() == Some("drm") {
+                    self.handle_drm_event(&event).await;
+                }
 
                 let _ = self
                     .broker
@@ -174,6 +180,7 @@ impl Devices {
             broker,
             devices: HashMap::new(),
             disks: HashMap::new(),
+            displays: HashMap::new(),
             ifaces: HashMap::new(),
             mod_db,
             modules: HashSet::new(),
@@ -269,6 +276,9 @@ impl Actor for Devices {
         for (_, iface) in self.ifaces.drain() {
             let _ = iface.stop_gracefully().await;
         }
+        for (_, disp) in self.displays.drain() {
+            let _ = disp.stop_gracefully().await;
+        }
         for (_, disk) in self.disks.drain() {
             let _ = disk.stop_gracefully().await;
         }
@@ -313,6 +323,45 @@ impl Devices {
                 }
             }
             _ => {}
+        }
+    }
+
+    async fn handle_drm_event(&mut self, event: &device::Event) {
+        let info = match &event {
+            device::Event::Added(i) => i,
+            device::Event::Removed(i) => i,
+            device::Event::Changed(i) => i,
+        };
+
+        let Some(card_name) = display::extract_card_name(info.devname.as_deref(), &info.path)
+        else {
+            return;
+        };
+
+        match &event {
+            device::Event::Added(_) => {
+                if self.displays.contains_key(card_name) {
+                    return;
+                }
+                debug!("DRM device added: {card_name}");
+                let actor = display::Display::spawn(display::Display::new(
+                    self.broker.clone(),
+                    card_name.to_owned(),
+                ));
+                actor.wait_for_startup().await;
+                self.displays.insert(card_name.to_owned(), actor);
+            }
+            device::Event::Removed(_) => {
+                if let Some(actor) = self.displays.remove(card_name) {
+                    debug!("DRM device removed: {card_name}");
+                    let _ = actor.stop_gracefully().await;
+                }
+            }
+            device::Event::Changed(_) => {
+                if let Some(actor) = self.displays.get(card_name) {
+                    let _ = actor.tell(display::ConnectorChanged).await;
+                }
+            }
         }
     }
 

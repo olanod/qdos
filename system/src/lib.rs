@@ -15,6 +15,7 @@ use signal_hook::{
 use tokio::{runtime::Builder, signal::unix};
 use tracing::{trace, warn};
 
+use crate::compositor::Compositor;
 use crate::system::{Cmd, System};
 
 #[cfg(not(feature = "distro"))]
@@ -22,6 +23,7 @@ use crate::system::{Cmd, System};
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;
+mod compositor;
 pub mod container;
 mod ipc;
 mod network;
@@ -104,7 +106,8 @@ fn run_system() {
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn(broker.clone());
 
-        let sys = System::spawn(System::new(broker, hw, net, containers, ipc));
+        let compositor = Compositor::spawn(Compositor::new(broker.clone()));
+        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, compositor));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.

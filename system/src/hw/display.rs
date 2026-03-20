@@ -1,0 +1,302 @@
+use kameo::prelude::*;
+use kameo_actors::broker::{Broker, Publish};
+use qdos_system_api::{Envelope, display};
+use tokio::{fs, io};
+use tracing::{debug, trace, warn};
+
+/// Manages a single DRM GPU card. Probes connectors via sysfs on startup
+/// and publishes display events to the broker. Does not own the UI process —
+/// that is the responsibility of the System actor.
+pub struct Display {
+    broker: ActorRef<Broker<Envelope>>,
+    card: String,
+    connectors: Vec<display::ConnectorInfo>,
+}
+
+impl Display {
+    pub fn new(broker: ActorRef<Broker<Envelope>>, card: String) -> Self {
+        Display {
+            broker,
+            card,
+            connectors: Vec::new(),
+        }
+    }
+
+    async fn publish(&self, topic: &str, event: display::Event) {
+        let _ = self
+            .broker
+            .tell(Publish {
+                topic: topic.into(),
+                message: Envelope::new(topic, display::Msg::Event(event)),
+            })
+            .await
+            .inspect_err(|e| warn!("broker publish: {e}"));
+    }
+
+    /// Probe all connectors for a card under /sys/class/drm/{card}-*
+    async fn probe_connectors(card: &str) -> Vec<display::ConnectorInfo> {
+        let mut connectors = Vec::new();
+        let drm_class = "/sys/class/drm";
+
+        let Ok(mut entries) = fs::read_dir(drm_class).await else {
+            return connectors;
+        };
+
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some(connector_name) = parse_connector_name(name_str, card) else {
+                continue;
+            };
+
+            let base = entry.path();
+            let status = read_sysfs_trimmed(&base.join("status").to_string_lossy()).await;
+            let connected = parse_connector_status(&status);
+
+            let preferred_mode = if connected {
+                read_preferred_mode_from_file(&base.join("modes").to_string_lossy()).await
+            } else {
+                None
+            };
+
+            connectors.push(display::ConnectorInfo {
+                name: connector_name.to_owned(),
+                connected,
+                preferred_mode,
+            });
+        }
+
+        connectors
+    }
+
+    fn make_display_info(&self) -> display::DisplayInfo {
+        display::DisplayInfo {
+            card: self.card.clone(),
+            dev_path: format!("/dev/dri/{}", self.card),
+            connectors: self.connectors.clone(),
+        }
+    }
+}
+
+#[messages]
+impl Display {
+    #[message]
+    pub fn display_info(&self) -> Option<display::DisplayInfo> {
+        Some(self.make_display_info())
+    }
+
+    /// Called on uevent "change" for any connector on this card.
+    #[message]
+    pub async fn connector_changed(&mut self) {
+        self.connectors = Self::probe_connectors(&self.card).await;
+
+        for conn in &self.connectors {
+            self.publish(
+                "display/connector_changed",
+                display::Event::ConnectorChanged(conn.clone()),
+            )
+            .await;
+        }
+    }
+}
+
+impl Actor for Display {
+    type Args = Self;
+    type Error = io::Error;
+
+    async fn on_start(
+        mut this: Self::Args,
+        _actor_ref: ActorRef<Self>,
+    ) -> Result<Self, Self::Error> {
+        trace!("Probing DRM card {}", this.card);
+        this.connectors = Self::probe_connectors(&this.card).await;
+
+        let info = this.make_display_info();
+        debug!(
+            "DRM {}: {} connector(s), {} connected",
+            this.card,
+            info.connectors.len(),
+            info.connectors.iter().filter(|c| c.connected).count(),
+        );
+
+        this.publish("display/ready", display::Event::Ready(info))
+            .await;
+
+        Ok(this)
+    }
+
+    async fn on_stop(
+        &mut self,
+        _actor_ref: WeakActorRef<Self>,
+        _reason: ActorStopReason,
+    ) -> Result<(), Self::Error> {
+        if self.broker.is_alive() {
+            self.publish(
+                "display/lost",
+                display::Event::Lost {
+                    card: self.card.clone(),
+                },
+            )
+            .await;
+        }
+        Ok(())
+    }
+}
+
+/// Extract the connector name from a sysfs directory name given the card prefix.
+/// e.g. "card0-HDMI-A-1" with card "card0" → Some("HDMI-A-1")
+fn parse_connector_name<'a>(dir_name: &'a str, card: &str) -> Option<&'a str> {
+    let suffix = dir_name.strip_prefix(card)?.strip_prefix('-')?;
+    if suffix.is_empty() { None } else { Some(suffix) }
+}
+
+/// Parse a sysfs status value into a connected boolean.
+fn parse_connector_status(status: &str) -> bool {
+    status.trim() == "connected"
+}
+
+/// Parse the preferred (first) mode from sysfs modes file content.
+fn parse_preferred_mode(content: &str) -> Option<&str> {
+    let line = content.lines().next()?.trim();
+    if line.is_empty() { None } else { Some(line) }
+}
+
+/// Extract a DRM card name from a uevent's devname or sysfs path.
+/// Returns None for render nodes (renderD*) or unparseable inputs.
+pub(crate) fn extract_card_name<'a>(devname: Option<&'a str>, path: &'a str) -> Option<&'a str> {
+    let name = devname
+        .and_then(|d| d.strip_prefix("dri/"))
+        .or_else(|| std::path::Path::new(path).file_name()?.to_str())?;
+    if name.starts_with("card") { Some(name) } else { None }
+}
+
+/// Read the first mode from a sysfs modes file as the "preferred" mode.
+async fn read_preferred_mode_from_file(path: &str) -> Option<String> {
+    let content = fs::read_to_string(path).await.ok()?;
+    parse_preferred_mode(&content).map(|s| s.to_owned())
+}
+
+async fn read_sysfs_trimmed(path: &str) -> String {
+    fs::read_to_string(path)
+        .await
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // -- connector name parsing --
+
+    #[test]
+    fn connector_name_from_hdmi() {
+        assert_eq!(parse_connector_name("card0-HDMI-A-1", "card0"), Some("HDMI-A-1"));
+    }
+
+    #[test]
+    fn connector_name_from_virtual() {
+        assert_eq!(parse_connector_name("card0-Virtual-1", "card0"), Some("Virtual-1"));
+    }
+
+    #[test]
+    fn connector_name_from_dp() {
+        assert_eq!(parse_connector_name("card1-DP-2", "card1"), Some("DP-2"));
+    }
+
+    #[test]
+    fn connector_name_skips_card_dir_itself() {
+        assert_eq!(parse_connector_name("card0", "card0"), None);
+    }
+
+    #[test]
+    fn connector_name_skips_wrong_card() {
+        assert_eq!(parse_connector_name("card1-HDMI-A-1", "card0"), None);
+    }
+
+    // -- connector status parsing --
+
+    #[test]
+    fn status_connected() {
+        assert!(parse_connector_status("connected"));
+        assert!(parse_connector_status("connected\n"));
+    }
+
+    #[test]
+    fn status_disconnected() {
+        assert!(!parse_connector_status("disconnected"));
+        assert!(!parse_connector_status("disconnected\n"));
+    }
+
+    #[test]
+    fn status_unknown() {
+        assert!(!parse_connector_status("unknown"));
+        assert!(!parse_connector_status(""));
+    }
+
+    // -- preferred mode parsing --
+
+    #[test]
+    fn preferred_mode_single() {
+        assert_eq!(parse_preferred_mode("1920x1080\n"), Some("1920x1080"));
+    }
+
+    #[test]
+    fn preferred_mode_multiple_picks_first() {
+        let modes = "2560x1440\n1920x1080\n1280x720\n";
+        assert_eq!(parse_preferred_mode(modes), Some("2560x1440"));
+    }
+
+    #[test]
+    fn preferred_mode_empty() {
+        assert_eq!(parse_preferred_mode(""), None);
+        assert_eq!(parse_preferred_mode("\n"), None);
+    }
+
+    // -- card name extraction --
+
+    #[test]
+    fn card_name_from_devname() {
+        assert_eq!(extract_card_name(Some("dri/card0"), ""), Some("card0"));
+    }
+
+    #[test]
+    fn card_name_from_path() {
+        assert_eq!(
+            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/card0"),
+            Some("card0"),
+        );
+    }
+
+    #[test]
+    fn card_name_filters_render_node() {
+        assert_eq!(extract_card_name(Some("dri/renderD128"), ""), None);
+    }
+
+    #[test]
+    fn card_name_from_path_render_node() {
+        assert_eq!(
+            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/renderD128"),
+            None,
+        );
+    }
+
+    #[test]
+    fn card_name_prefers_devname_over_path() {
+        assert_eq!(
+            extract_card_name(Some("dri/card1"), "/sys/devices/.../drm/card0"),
+            Some("card1"),
+        );
+    }
+
+    #[test]
+    fn card_name_empty_devname_falls_through() {
+        // devname present but no "dri/" prefix — falls through to path
+        assert_eq!(
+            extract_card_name(Some("card0"), "/sys/devices/.../drm/card1"),
+            Some("card1"),
+        );
+    }
+}
