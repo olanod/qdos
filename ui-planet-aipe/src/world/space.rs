@@ -455,17 +455,17 @@ fn scale_labels_to_camera(
         return;
     };
     let ref_dist = theme::CAMERA_DISTANCE;
-    let cam_dist = cam_tf.translation.length();
-    let scale_factor = (cam_dist / ref_dist).max(0.1);
-
-    // How much to billboard: 0 at reference distance (top-down), 1 when close.
-    let billboard_t = (1.0 - cam_dist / ref_dist).clamp(0.0, 1.0);
 
     for (entity, mut tf, global_tf) in &mut labels {
+        let label_pos = global_tf.translation();
+        let cam_dist = (cam_tf.translation - label_pos).length();
+        let scale_factor = (cam_dist / ref_dist).max(0.1);
         tf.scale = Vec3::new(scale_factor, scale_factor, 1.0);
 
+        // How much to billboard: 0 at reference distance (top-down), 1 when close.
+        let billboard_t = (1.0 - cam_dist / ref_dist).clamp(0.0, 1.0);
+
         if billboard_t > 0.01 {
-            let label_pos = global_tf.translation();
             let to_cam = (cam_tf.translation - label_pos).normalize_or_zero();
             if to_cam.length_squared() > 0.5 {
                 let world_rot = Quat::from_rotation_arc(Vec3::Z, to_cam);
