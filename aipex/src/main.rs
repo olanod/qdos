@@ -11,6 +11,7 @@ mod scheduler;
 mod store;
 
 use store::Store;
+use store::spawn_store_worker;
 
 struct Args {
     id: u32,
@@ -80,14 +81,6 @@ fn main() {
     let (pvm_tx, pvm_rx) = mpsc::channel();
     let (evt_tx, evt_rx) = mpsc::channel();
 
-    // Spawn PVM thread
-    let pvm_handle = std::thread::Builder::new()
-        .name("pvm".into())
-        .spawn(move || {
-            scheduler::run_scheduler(pvm_rx, evt_tx);
-        })
-        .expect("failed to spawn PVM thread");
-
     // Run tokio runtime for IPC on main thread
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -104,9 +97,33 @@ fn main() {
             }
         };
 
+        // Spawn store worker — handles DB ops from the scheduler thread
+        let (store_tx, store_rx) = spawn_store_worker(store);
+
+        // Spawn PVM thread with store worker handles
+        let pvm_handle = std::thread::Builder::new()
+            .name("pvm".into())
+            .spawn(move || {
+                scheduler::run_scheduler_with_store(
+                    pvm_rx,
+                    evt_tx,
+                    Some(store_tx),
+                    Some(store_rx),
+                );
+            })
+            .expect("failed to spawn PVM thread");
+
+        // Open a second Store connection for IPC state persistence fallback
+        let ipc_store = match Store::open(&args.db).await {
+            Ok(s) => s,
+            Err(e) => {
+                error!("failed to open IPC database: {e}");
+                return 1;
+            }
+        };
+
         // IPC over stdin/stdout — the sandbox maps a socketpair to these FDs.
-        // litebox passes stdio through directly to the host kernel.
-        match ipc::run_ipc_stdio(store, pvm_tx, evt_rx).await {
+        let result = match ipc::run_ipc_stdio(ipc_store, pvm_tx, evt_rx, None).await {
             Ok(()) => {
                 info!("IPC loop exited cleanly");
                 0
@@ -115,11 +132,13 @@ fn main() {
                 error!("IPC error: {e}");
                 1
             }
-        }
-    });
+        };
 
-    info!("Waiting for PVM thread...");
-    let _ = pvm_handle.join();
+        info!("Waiting for PVM thread...");
+        let _ = pvm_handle.join();
+
+        result
+    });
 
     info!("aipex exiting (code={exit_code})");
     std::process::exit(exit_code);

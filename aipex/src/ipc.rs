@@ -1,36 +1,27 @@
-use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 
 use qdos_system_api::aipex::{AipexEvt, DaemonCmd};
 use qdos_system_api::frame;
-use qdos_system_api::msg::skill::SkillSource;
 use tokio::io;
 use tokio::net::unix::OwnedReadHalf;
 use tokio::net::unix::OwnedWriteHalf;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
-use crate::pipeline;
 use crate::scheduler::{PvmCmd, PvmEvt, ResolvedStage};
-use crate::store::Store;
-
-/// A pipeline waiting for skill sources to be resolved by the daemon.
-struct PendingPipeline {
-    stages: Vec<pipeline::Stage>,
-    gas: u64,
-    /// Skill sources received from the daemon.
-    resolved: HashMap<String, SkillSource>,
-    /// Skills we're still waiting on.
-    pending_skills: HashSet<String>,
-}
+use crate::store::{Store, StoreTx, StoreOp, StoreRequest};
 
 /// Run the IPC bridge over stdin/stdout.
 ///
 /// The sandbox maps a socketpair to stdin+stdout, so we reconstruct a
 /// tokio `UnixStream` from stdin's FD (which is the same socket as stdout).
+///
+/// When `store_tx` is provided, state persistence is routed through the store
+/// worker instead of being handled inline in the writer loop.
 pub async fn run_ipc_stdio(
     store: Store,
     pvm_tx: mpsc::Sender<PvmCmd>,
     evt_rx: mpsc::Receiver<PvmEvt>,
+    store_tx: Option<StoreTx>,
 ) -> io::Result<()> {
     // stdin and stdout are both ends of the same socketpair FD.
     // Reconstruct as a UnixStream from stdin's raw FD.
@@ -57,10 +48,10 @@ pub async fn run_ipc_stdio(
         }
     });
 
-    // Writer task: sends both IPC events (FetchSkill, Ready, etc.) and PVM results
-    let writer_handle = tokio::spawn(writer_loop(writer, store, send_rx, relay_rx));
+    // Writer task: sends both IPC events and PVM results
+    let writer_handle = tokio::spawn(writer_loop(writer, store, send_rx, relay_rx, store_tx));
 
-    // Reader task: processes commands, resolves skills, forwards to PVM
+    // Reader task: forwards resolved pipelines directly to PVM
     let result = reader_loop(reader, pvm_tx, send_tx).await;
 
     writer_handle.abort();
@@ -73,6 +64,7 @@ async fn writer_loop(
     store: Store,
     mut send_rx: tokio::sync::mpsc::UnboundedReceiver<AipexEvt>,
     mut relay_rx: tokio::sync::mpsc::UnboundedReceiver<PvmEvt>,
+    store_tx: Option<StoreTx>,
 ) {
     loop {
         tokio::select! {
@@ -83,21 +75,56 @@ async fn writer_loop(
                 }
             }
             Some(pvm_evt) = relay_rx.recv() => {
-                let aipex_evt = match pvm_evt {
-                    PvmEvt::PipelineResult { output, gas_used, state_updates } => {
-                        for (skill, state) in &state_updates {
-                            if let Err(e) = store.save_state(skill, state).await {
+                match pvm_evt {
+                    PvmEvt::PipelineResult { exec_id, output, gas_used, state_updates } => {
+                        // Persist state updates via store worker or inline fallback
+                        for (skill, state) in state_updates {
+                            if let Some(ref stx) = store_tx {
+                                stx.send(StoreRequest {
+                                    exec_id,
+                                    op_id: 0,
+                                    op: StoreOp::SaveState { skill, state },
+                                });
+                            } else if let Err(e) = store.save_state(&skill, &state).await {
                                 error!("failed to persist state for {skill}: {e}");
                             }
                         }
-                        AipexEvt::ScriptResult { output, gas_used }
+                        let evt = AipexEvt::ScriptResult { id: exec_id, output, gas_used };
+                        if let Err(e) = frame::write(&mut writer, &evt).await {
+                            warn!("IPC write error: {e}");
+                            break;
+                        }
                     }
-                    PvmEvt::PipelineError { error } => AipexEvt::ScriptError { error },
-                    PvmEvt::Log { source, content } => AipexEvt::Log { source, content },
-                };
-                if let Err(e) = frame::write(&mut writer, &aipex_evt).await {
-                    warn!("IPC write error: {e}");
-                    break;
+                    PvmEvt::PipelineError { exec_id, error } => {
+                        let evt = AipexEvt::ScriptError { id: exec_id, error };
+                        if let Err(e) = frame::write(&mut writer, &evt).await {
+                            warn!("IPC write error: {e}");
+                            break;
+                        }
+                    }
+                    PvmEvt::Log { exec_id, source, content } => {
+                        let evt = AipexEvt::Log { id: exec_id, source, content };
+                        if let Err(e) = frame::write(&mut writer, &evt).await {
+                            warn!("IPC write error: {e}");
+                            break;
+                        }
+                    }
+                    PvmEvt::Emit { exec_id, source, data } => {
+                        let evt = AipexEvt::Emit { id: exec_id, source, data };
+                        if let Err(e) = frame::write(&mut writer, &evt).await {
+                            warn!("IPC write error: {e}");
+                            break;
+                        }
+                    }
+                    PvmEvt::AsyncRequest { exec_id, op_id, op } => {
+                        // Only SkillCall ops should reach here — DB ops are
+                        // routed directly to the store worker by the scheduler.
+                        let evt = AipexEvt::AsyncRequest { exec_id, op_id, op };
+                        if let Err(e) = frame::write(&mut writer, &evt).await {
+                            warn!("IPC write error: {e}");
+                            break;
+                        }
+                    }
                 }
             }
             else => break,
@@ -105,16 +132,15 @@ async fn writer_loop(
     }
 }
 
-/// Reads daemon commands, manages skill resolution, forwards pipelines to PVM.
+/// Reads daemon commands and forwards resolved pipelines directly to PVM.
+///
+/// Since the daemon now pre-resolves skills, there's no PendingPipeline state
+/// machine — pipelines are forwarded immediately.
 async fn reader_loop(
     mut reader: OwnedReadHalf,
     pvm_tx: mpsc::Sender<PvmCmd>,
     send_tx: tokio::sync::mpsc::UnboundedSender<AipexEvt>,
 ) -> io::Result<()> {
-    // Only one pipeline can be pending at a time (MVP).
-    // Future: support multiple concurrent pipelines with IDs.
-    let mut pending: Option<PendingPipeline> = None;
-
     loop {
         let cmd: Option<DaemonCmd> = frame::read(&mut reader).await?;
         let Some(cmd) = cmd else {
@@ -124,87 +150,55 @@ async fn reader_loop(
         };
 
         match cmd {
-            DaemonCmd::ExecScript { script, gas } => {
-                debug!("Received ExecScript: {script}");
-
-                let stages = match pipeline::parse(&script) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        warn!("Pipeline parse error: {e}");
-                        let _ = send_tx.send(AipexEvt::ScriptError {
-                            error: format!("parse error: {e}"),
-                        });
-                        continue;
-                    }
-                };
+            DaemonCmd::ExecPipeline { id, stages, gas } => {
+                let exec_id = id;
+                info!("Received ExecPipeline (exec_id={exec_id}, {} stages)", stages.len());
 
                 if stages.is_empty() {
                     let _ = send_tx.send(AipexEvt::ScriptError {
+                        id: exec_id,
                         error: "empty pipeline".into(),
                     });
                     continue;
                 }
 
-                // Collect unique skill names and request their sources
-                let skill_names: HashSet<String> =
-                    stages.iter().map(|s| s.skill.clone()).collect();
+                let resolved: Vec<ResolvedStage> = stages
+                    .into_iter()
+                    .map(|s| ResolvedStage {
+                        skill_name: s.name,
+                        args: s.args,
+                        source: s.source,
+                    })
+                    .collect();
 
-                for name in &skill_names {
-                    debug!("Requesting skill: {name}");
-                    let _ = send_tx.send(AipexEvt::FetchSkill { name: name.clone() });
-                }
-
-                pending = Some(PendingPipeline {
-                    stages,
-                    gas,
-                    resolved: HashMap::new(),
-                    pending_skills: skill_names,
-                });
-            }
-
-            DaemonCmd::SkillData {
-                name,
-                source,
-                dependencies,
-            } => {
-                debug!(
-                    "Received SkillData: {name} ({} deps)",
-                    dependencies.len()
-                );
-
-                let Some(ref mut pp) = pending else {
-                    warn!("SkillData received but no pending pipeline");
-                    continue;
-                };
-
-                pp.resolved.insert(name.clone(), source);
-                pp.pending_skills.remove(&name);
-
-                // TODO: also fetch dependency skills if not already resolved.
-                for dep in &dependencies {
-                    if !pp.resolved.contains_key(dep) && !pp.pending_skills.contains(dep) {
-                        debug!("Requesting dependency skill: {dep}");
-                        let _ = send_tx.send(AipexEvt::FetchSkill { name: dep.clone() });
-                        pp.pending_skills.insert(dep.clone());
-                    }
-                }
-
-                // If all skills resolved, dispatch to PVM thread
-                if pp.pending_skills.is_empty() {
-                    let pp = pending.take().unwrap();
-                    dispatch_pipeline(pp, &pvm_tx, &send_tx);
-                }
-            }
-
-            DaemonCmd::SkillNotFound { name } => {
-                warn!("Skill not found: {name}");
-
-                if let Some(pp) = pending.take() {
+                if pvm_tx
+                    .send(PvmCmd::ExecPipeline {
+                        exec_id,
+                        stages: resolved,
+                        gas,
+                        states: Vec::new(),
+                    })
+                    .is_err()
+                {
+                    error!("PVM thread gone");
                     let _ = send_tx.send(AipexEvt::ScriptError {
-                        error: format!("skill not found: {name}"),
+                        id: exec_id,
+                        error: "PVM thread exited".into(),
                     });
-                    drop(pp);
                 }
+            }
+
+            DaemonCmd::AsyncResult {
+                exec_id,
+                op_id,
+                result,
+            } => {
+                info!("Received AsyncResult (exec_id={exec_id}, op_id={op_id})");
+                let _ = pvm_tx.send(PvmCmd::AsyncResponse {
+                    exec_id,
+                    op_id,
+                    result,
+                });
             }
 
             DaemonCmd::Shutdown => {
@@ -217,43 +211,5 @@ async fn reader_loop(
                 let _ = send_tx.send(AipexEvt::Pong);
             }
         }
-    }
-}
-
-/// All skills resolved — build ResolvedStages and send to PVM thread.
-fn dispatch_pipeline(
-    pp: PendingPipeline,
-    pvm_tx: &mpsc::Sender<PvmCmd>,
-    send_tx: &tokio::sync::mpsc::UnboundedSender<AipexEvt>,
-) {
-    let stages: Vec<ResolvedStage> = pp
-        .stages
-        .into_iter()
-        .map(|s| {
-            let source = pp
-                .resolved
-                .get(&s.skill)
-                .cloned()
-                .unwrap_or(SkillSource::Inline(String::new()));
-            ResolvedStage {
-                skill_name: s.skill,
-                args: s.args,
-                source,
-            }
-        })
-        .collect();
-
-    if pvm_tx
-        .send(PvmCmd::ExecPipeline {
-            stages,
-            gas: pp.gas,
-            states: Vec::new(),
-        })
-        .is_err()
-    {
-        error!("PVM thread gone");
-        let _ = send_tx.send(AipexEvt::ScriptError {
-            error: "PVM thread exited".into(),
-        });
     }
 }
