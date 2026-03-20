@@ -7,6 +7,10 @@ edition = "2024"
 name = "aipex"
 path = "src/main.rs"
 
+[[bin]]
+name = "aipex-cli"
+path = "src/bin/aipex-cli.rs"
+
 [lib]
 path = "src/lib.rs"
 
@@ -16,6 +20,6 @@ qdos-system-api = { path = "../system-api", default-features = false, features =
 rkyv = { version = "0.8", default-features = true }
 rancor = "0.1"
 turso = "0.6.0-pre.3"
-tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "signal"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "signal", "process"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
