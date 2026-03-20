@@ -17,6 +17,21 @@ use super::Backend;
 
 /// Counter for generating unique aipe IDs across create requests.
 static NEXT_AIPE_ID: AtomicU32 = AtomicU32::new(100);
+/// Counter for cycling through space colors.
+static NEXT_SPACE_COLOR: AtomicU32 = AtomicU32::new(0);
+
+/// Muted, warm palette for demo space tints — subtle enough to let the
+/// cardboard grain show through while giving each space its own feel.
+const SPACE_COLORS: &[&str] = &[
+    "#E8D5C0", // warm sand
+    "#C9D4C5", // sage mist
+    "#D4C5D9", // lavender haze
+    "#C5D4E0", // sky wash
+    "#E0D4C0", // wheat
+    "#D9C5C5", // dusty rose
+    "#C5D9D4", // seafoam
+    "#E0D9C5", // parchment
+];
 
 /// Well-known cell used by the demo Home space.
 pub const HOME_CELL: H3Cell = H3Cell(0x8c2830828d4d3ff);
@@ -43,6 +58,7 @@ pub fn mock_transport() -> MockTransport {
         .on_publish(move |envelope| match &envelope.msg {
             // ── Spaces ───────────────────────────────────────────────────
             Msg::Space(space::Msg::Request(space::Request::List(_))) => {
+                let color = next_space_color();
                 Some(ServerMsg::Delivery(Envelope::new(
                     "space.list",
                     Msg::Space(space::Msg::Response(space::Response::Listed(vec![
@@ -52,11 +68,13 @@ pub fn mock_transport() -> MockTransport {
                             parent: None,
                             kind: SpaceKind::Home,
                             layers: BTreeMap::new(),
+                            meta: BTreeMap::from([("ui.space.color".into(), color)]),
                         },
                     ]))),
                 )))
             }
             Msg::Space(space::Msg::Request(space::Request::Create(req))) => {
+                let color = next_space_color();
                 Some(ServerMsg::Delivery(Envelope::new(
                     "space.create",
                     Msg::Space(space::Msg::Response(space::Response::Info(SpaceInfo {
@@ -65,6 +83,7 @@ pub fn mock_transport() -> MockTransport {
                         parent: req.parent,
                         kind: req.kind.clone(),
                         layers: BTreeMap::new(),
+                        meta: BTreeMap::from([("ui.space.color".into(), color)]),
                     }))),
                 )))
             }
@@ -258,6 +277,12 @@ pub fn mock_transport() -> MockTransport {
             _ => None,
         })
         .build()
+}
+
+/// Pick the next color from the palette, cycling round-robin.
+fn next_space_color() -> String {
+    let idx = NEXT_SPACE_COLOR.fetch_add(1, Ordering::Relaxed) as usize % SPACE_COLORS.len();
+    SPACE_COLORS[idx].to_string()
 }
 
 /// Build a [`Backend`] backed by [`mock_transport()`].

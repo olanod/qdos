@@ -169,6 +169,7 @@ fn create_space_via_backend() {
                         parent: req.parent,
                         kind: req.kind.clone(),
                         layers: BTreeMap::new(),
+                        meta: BTreeMap::new(),
                     }))),
                 )))
             }

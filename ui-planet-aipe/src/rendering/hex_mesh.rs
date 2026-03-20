@@ -275,6 +275,14 @@ pub fn hex_ring_prism(inner_radius: f32, outer_radius: f32, thickness: f32) -> M
 /// `vertices` are 2D points (x, z in 3D) defining the polygon outline in order.
 /// The prism extends from y=0 to y=thickness.
 pub fn polygon_prism(vertices: &[Vec2], thickness: f32) -> Mesh {
+    polygon_prism_uv(vertices, thickness, 1.0)
+}
+
+/// Like [`polygon_prism`] but with a UV tiling factor.
+///
+/// `uv_scale` > 1 repeats the texture across the top/bottom faces (e.g. 6.0
+/// tiles the texture ~6 times across the polygon diameter).
+pub fn polygon_prism_uv(vertices: &[Vec2], thickness: f32, uv_scale: f32) -> Mesh {
     let n = vertices.len();
     assert!(n >= 3, "polygon must have at least 3 vertices");
 
@@ -295,14 +303,14 @@ pub fn polygon_prism(vertices: &[Vec2], thickness: f32) -> Mesh {
     let base_idx = positions.len() as u32;
     positions.push([center.x, thickness, center.y]);
     normals.push([0.0, 1.0, 0.0]);
-    uvs.push([0.5, 0.5]);
+    uvs.push([0.5 * uv_scale, 0.5 * uv_scale]);
 
     for v in vertices {
         positions.push([v.x, thickness, v.y]);
         normals.push([0.0, 1.0, 0.0]);
         uvs.push([
-            ((v.x - center.x) / max_r + 1.0) * 0.5,
-            ((v.y - center.y) / max_r + 1.0) * 0.5,
+            ((v.x - center.x) / max_r + 1.0) * 0.5 * uv_scale,
+            ((v.y - center.y) / max_r + 1.0) * 0.5 * uv_scale,
         ]);
     }
 
@@ -317,14 +325,14 @@ pub fn polygon_prism(vertices: &[Vec2], thickness: f32) -> Mesh {
     let base_idx = positions.len() as u32;
     positions.push([center.x, 0.0, center.y]);
     normals.push([0.0, -1.0, 0.0]);
-    uvs.push([0.5, 0.5]);
+    uvs.push([0.5 * uv_scale, 0.5 * uv_scale]);
 
     for v in vertices {
         positions.push([v.x, 0.0, v.y]);
         normals.push([0.0, -1.0, 0.0]);
         uvs.push([
-            ((v.x - center.x) / max_r + 1.0) * 0.5,
-            ((v.y - center.y) / max_r + 1.0) * 0.5,
+            ((v.x - center.x) / max_r + 1.0) * 0.5 * uv_scale,
+            ((v.y - center.y) / max_r + 1.0) * 0.5 * uv_scale,
         ]);
     }
 
@@ -378,6 +386,16 @@ pub fn polygon_prism(vertices: &[Vec2], thickness: f32) -> Mesh {
 /// Both `outer` and `inner` must have the same number of vertices and be
 /// in corresponding order.  The ring extends from y=0 to y=thickness.
 pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mesh {
+    polygon_ring_prism_uv(outer, inner, thickness, 1.0)
+}
+
+/// Like [`polygon_ring_prism`] but with a UV tiling factor for the top/bottom faces.
+pub fn polygon_ring_prism_uv(
+    outer: &[Vec2],
+    inner: &[Vec2],
+    thickness: f32,
+    uv_scale: f32,
+) -> Mesh {
     let n = outer.len();
     assert_eq!(
         n,
@@ -391,6 +409,21 @@ pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mes
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
 
+    // Compute center and max radius for UV mapping.
+    let center = outer.iter().copied().sum::<Vec2>() / n as f32;
+    let max_r = outer
+        .iter()
+        .map(|v| (*v - center).length())
+        .fold(0.0_f32, f32::max)
+        .max(1.0);
+
+    let uv_of = |v: Vec2| -> [f32; 2] {
+        [
+            ((v.x - center.x) / max_r + 1.0) * 0.5 * uv_scale,
+            ((v.y - center.y) / max_r + 1.0) * 0.5 * uv_scale,
+        ]
+    };
+
     // ── Top face (annular ring at y = thickness) ────────────────────────
     for i in 0..n {
         let next = (i + 1) % n;
@@ -401,10 +434,14 @@ pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mes
         positions.push([inner[next].x, thickness, inner[next].y]);
         positions.push([inner[i].x, thickness, inner[i].y]);
 
-        for _ in 0..4 {
-            normals.push([0.0, 1.0, 0.0]);
-            uvs.push([0.5, 0.5]);
-        }
+        normals.push([0.0, 1.0, 0.0]);
+        normals.push([0.0, 1.0, 0.0]);
+        normals.push([0.0, 1.0, 0.0]);
+        normals.push([0.0, 1.0, 0.0]);
+        uvs.push(uv_of(outer[i]));
+        uvs.push(uv_of(outer[next]));
+        uvs.push(uv_of(inner[next]));
+        uvs.push(uv_of(inner[i]));
 
         indices.push(base_idx);
         indices.push(base_idx + 1);
@@ -424,10 +461,14 @@ pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mes
         positions.push([inner[next].x, 0.0, inner[next].y]);
         positions.push([outer[next].x, 0.0, outer[next].y]);
 
-        for _ in 0..4 {
-            normals.push([0.0, -1.0, 0.0]);
-            uvs.push([0.5, 0.5]);
-        }
+        normals.push([0.0, -1.0, 0.0]);
+        normals.push([0.0, -1.0, 0.0]);
+        normals.push([0.0, -1.0, 0.0]);
+        normals.push([0.0, -1.0, 0.0]);
+        uvs.push(uv_of(outer[i]));
+        uvs.push(uv_of(inner[i]));
+        uvs.push(uv_of(inner[next]));
+        uvs.push(uv_of(outer[next]));
 
         indices.push(base_idx);
         indices.push(base_idx + 1);
@@ -436,9 +477,6 @@ pub fn polygon_ring_prism(outer: &[Vec2], inner: &[Vec2], thickness: f32) -> Mes
         indices.push(base_idx + 2);
         indices.push(base_idx + 3);
     }
-
-    // Compute center for normal direction.
-    let center = outer.iter().copied().sum::<Vec2>() / n as f32;
 
     // ── Outer side faces ────────────────────────────────────────────────
     for i in 0..n {

@@ -504,6 +504,9 @@ pub struct SpaceConfig<'a> {
     pub with_pop: bool,
     /// Font for 3D text labels. Uses default when `None`.
     pub label_font: Option<Handle<Font>>,
+    /// Override tint color from backend metadata (`ui.space.color`).
+    /// When set, used instead of the tint_index palette.
+    pub color_override: Option<Color>,
 }
 
 /// Per-cell config (matches the old `DemoCell`).
@@ -528,7 +531,7 @@ pub fn build_space_core(
     let boundary = h3_grid::cell_boundary_canvas(cfg.h3_cell, cfg.origin, cfg.scale);
     let space_radius = h3_grid::cell_circumradius_canvas(cfg.h3_cell, cfg.origin, cfg.scale);
 
-    let tint = theme::space_tint(cfg.tint_index);
+    let tint = cfg.color_override.unwrap_or_else(|| theme::space_tint(cfg.tint_index));
     let border_color = theme::space_border_color(cfg.tint_index);
     let pos = h3_grid::cell_to_canvas_pos(cfg.h3_cell, cfg.origin, cfg.scale);
     let gz = hex_mesh::globe_z(pos.x, pos.y, theme::GLOBE_RADIUS);
@@ -553,16 +556,18 @@ pub fn build_space_core(
         .collect();
 
     // ── Space fill ───────────────────────────────────────────────────────
-    let fill_mesh = meshes.add(hex_mesh::polygon_prism(
+    let fill_mesh = meshes.add(hex_mesh::polygon_prism_uv(
         &local_verts,
         theme::SPACE_FILL_HEIGHT,
+        theme::SPACE_UV_TILE,
     ));
     let fill_mat = materials.add(StandardMaterial {
         base_color: tint,
-        base_color_texture: Some(paper.paper_diffuse.clone()),
-        normal_map_texture: Some(paper.paper_normal.clone()),
-        perceptual_roughness: theme::MAT_SPACE_ROUGHNESS,
+        base_color_texture: Some(paper.cardboard_grain.clone()),
+        normal_map_texture: Some(paper.cardboard_normal.clone()),
+        metallic_roughness_texture: Some(paper.cardboard_metallic_roughness.clone()),
         metallic: 0.0,
+        perceptual_roughness: theme::MAT_SPACE_ROUGHNESS,
         reflectance: 0.2,
         ..default()
     });
@@ -587,22 +592,24 @@ pub fn build_space_core(
 
     // ── Space border ─────────────────────────────────────────────────────
     let outer_verts = hex_mesh::scale_polygon(&local_verts, theme::SPACE_BORDER_THICKNESS);
-    let border_mesh = meshes.add(hex_mesh::polygon_ring_prism(
+    let border_mesh = meshes.add(hex_mesh::polygon_ring_prism_uv(
         &outer_verts,
         &local_verts,
         theme::SPACE_BORDER_HEIGHT,
+        theme::SPACE_UV_TILE,
     ));
     let border_mat = materials.add(StandardMaterial {
         base_color: border_color,
-        base_color_texture: Some(paper.paper_diffuse.clone()),
-        normal_map_texture: Some(paper.paper_normal.clone()),
+        base_color_texture: Some(paper.cardboard_grain.clone()),
+        normal_map_texture: Some(paper.cardboard_normal.clone()),
+        metallic_roughness_texture: Some(paper.cardboard_metallic_roughness.clone()),
         emissive: {
             let bc = border_color.to_srgba();
             let s = theme::SPACE_BORDER_EMISSIVE;
             LinearRgba::new(bc.red * s, bc.green * s, bc.blue * s, 1.0)
         },
-        perceptual_roughness: theme::MAT_SPACE_ROUGHNESS * 0.85,
         metallic: 0.0,
+        perceptual_roughness: theme::MAT_SPACE_ROUGHNESS * 0.85,
         reflectance: 0.25,
         ..default()
     });

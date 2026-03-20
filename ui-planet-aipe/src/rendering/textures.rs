@@ -1,3 +1,4 @@
+use bevy::image::{ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -13,7 +14,7 @@ impl Plugin for TexturesPlugin {
 
 // ── Resource holding generated texture handles ──────────────────────────────
 
-/// Shared procedural textures available to all material-spawning systems.
+/// Shared textures available to all material-spawning systems.
 #[derive(Resource)]
 pub struct PaperTextures {
     /// Subtle fiber/grain pattern — use as `base_color_texture` on paper materials.
@@ -23,6 +24,13 @@ pub struct PaperTextures {
     pub paper_normal: Handle<Image>,
     /// Coarser canvas/linen weave for the globe background surface.
     pub canvas_diffuse: Handle<Image>,
+    /// Cardboard fiber grain overlay — desaturated + brightened from Paper005
+    /// color map so it adds visible fiber detail without overpowering space tints.
+    pub cardboard_grain: Handle<Image>,
+    /// Photo-scanned cardboard normal map (OpenGL convention).
+    pub cardboard_normal: Handle<Image>,
+    /// Packed metallic-roughness (G=roughness, B=metallic=0) for `StandardMaterial`.
+    pub cardboard_metallic_roughness: Handle<Image>,
 }
 
 // ── Constants ───────────────────────────────────────────────────────────────
@@ -43,7 +51,11 @@ const NORMAL_STRENGTH: f32 = 0.9;
 
 // ── System ──────────────────────────────────────────────────────────────────
 
-fn generate_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+fn generate_textures(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    asset_server: Res<AssetServer>,
+) {
     let paper_pixels = generate_paper_grain(PAPER_SIZE, PAPER_GRAIN_STRENGTH, 42);
     let paper_diffuse = images.add(pixels_to_image(&paper_pixels, PAPER_SIZE));
 
@@ -56,10 +68,47 @@ fn generate_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>) 
     let canvas_pixels = generate_canvas_weave(CANVAS_SIZE, CANVAS_GRAIN_STRENGTH, 137);
     let canvas_diffuse = images.add(pixels_to_image(&canvas_pixels, CANVAS_SIZE));
 
+    // Photo-scanned cardboard PBR set (Paper005, ambientCG CC0).
+    // All three textures tile across the space platform, so use Repeat wrapping.
+    let repeat_sampler = ImageSamplerDescriptor {
+        address_mode_u: bevy::image::ImageAddressMode::Repeat,
+        address_mode_v: bevy::image::ImageAddressMode::Repeat,
+        ..default()
+    };
+    let rs = repeat_sampler.clone();
+    let cardboard_grain = asset_server.load_with_settings(
+        "textures/paper003_grain.jpg",
+        move |s: &mut ImageLoaderSettings| {
+            s.sampler = ImageSampler::Descriptor(rs.clone());
+        },
+    );
+    // Normal map must be loaded as linear (not sRGB) so normals aren't
+    // gamma-warped to near-flat.
+    let rs = repeat_sampler.clone();
+    let cardboard_normal = asset_server.load_with_settings(
+        "textures/paper003_normal.jpg",
+        move |s: &mut ImageLoaderSettings| {
+            s.sampler = ImageSampler::Descriptor(rs.clone());
+            s.is_srgb = false;
+        },
+    );
+    // Metallic-roughness is also linear data.
+    let rs = repeat_sampler.clone();
+    let cardboard_metallic_roughness = asset_server.load_with_settings(
+        "textures/paper003_metallic_roughness.png",
+        move |s: &mut ImageLoaderSettings| {
+            s.sampler = ImageSampler::Descriptor(rs.clone());
+            s.is_srgb = false;
+        },
+    );
+
     commands.insert_resource(PaperTextures {
         paper_diffuse,
         paper_normal,
         canvas_diffuse,
+        cardboard_grain,
+        cardboard_normal,
+        cardboard_metallic_roughness,
     });
 }
 

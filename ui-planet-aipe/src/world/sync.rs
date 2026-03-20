@@ -104,6 +104,10 @@ fn handle_space_data(
             let rotation_deg = tilt_options[(cell_u64 % tilt_options.len() as u64) as usize];
 
             let name = space_kind_name(&info.kind);
+            let color_override = info
+                .meta
+                .get("ui.space.color")
+                .and_then(|s| parse_hex_color(s));
 
             let origin = world_origin.cell.unwrap();
             super::space::build_space_core(
@@ -122,6 +126,7 @@ fn handle_space_data(
                     cells: &[],
                     with_pop: true,
                     label_font: fonts.as_ref().map(|f| f.label.clone()),
+                    color_override,
                 },
                 aipe_models.as_deref_mut(),
             );
@@ -272,6 +277,7 @@ fn handle_aipe_data(
                 cells: &[],
                 with_pop: false,
                 label_font: fonts.as_ref().map(|f| f.label.clone()),
+                color_override: None,
             };
 
             let cell_entity = super::space::spawn_aipe_cell(
@@ -473,4 +479,16 @@ fn handle_errors(mut events: MessageReader<BackendError>, mut panel: ResMut<Pane
         });
         panel.set_dirty();
     }
+}
+
+/// Parse a hex color string like "#D4B896" or "D4B896" into a Bevy Color.
+fn parse_hex_color(s: &str) -> Option<Color> {
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(Color::srgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0))
 }

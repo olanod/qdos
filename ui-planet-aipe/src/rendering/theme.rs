@@ -276,13 +276,16 @@ pub const LIGHT_COLOR: Color = Color::srgb(1.0, 0.97, 0.92);
 /// compensation is ~128× larger at EV100 = 0 vs 7.
 pub const LIGHT_INTENSITY: f32 = 20.0;
 /// Ambient light brightness — proportionally low.  The directional /
-/// ambient ratio is ≈ 4:1, keeping shadows soft and paper-friendly.
-pub const AMBIENT_BRIGHTNESS: f32 = 5.0;
+/// ambient ratio is ≈ 10:1, low enough for normal maps to read as
+/// corrugated depth while keeping the scene bright and papery.
+pub const AMBIENT_BRIGHTNESS: f32 = 2.0;
 
 // ── PBR material tuning ────────────────────────────────────────────────────
 
 /// Space card roughness (matte cardstock — very high = flat paper).
 pub const MAT_SPACE_ROUGHNESS: f32 = 0.92;
+/// How many times the cardboard texture tiles across a space platform.
+pub const SPACE_UV_TILE: f32 = 3.0;
 /// Cell card roughness (slightly smoother game card).
 pub const MAT_CELL_ROUGHNESS: f32 = 0.82;
 /// Status ring roughness — lowered for a shinier, more vivid look that

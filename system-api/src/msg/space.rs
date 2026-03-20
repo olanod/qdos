@@ -55,6 +55,9 @@ pub struct SpaceInfo {
     /// Each `u8` encodes a local res14 child index:
     /// bits `[5:3]` = res13 offset (0–6), bits `[2:0]` = res14 offset (0–6).
     pub layers: BTreeMap<String, Vec<u8>>,
+    /// Arbitrary key-value metadata.
+    /// UI keys: `ui.space.color` (hex RGB e.g. "#D4B896").
+    pub meta: BTreeMap<String, String>,
 }
 
 /// What a space specializes in.

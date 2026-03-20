@@ -61,6 +61,7 @@ async fn main() -> std::io::Result<()> {
                         parent: req.parent,
                         kind: req.kind.clone(),
                         layers: BTreeMap::new(),
+                        meta: BTreeMap::new(),
                     }))),
                 )))
             }
