@@ -1,5 +1,6 @@
 pub mod api;
 pub mod msg;
+pub mod pipeline;
 pub mod transport;
 
 #[cfg(feature = "transport-unix")]
