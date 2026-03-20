@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
-use qdos_system_api::aipex::{AipexEvt, DaemonCmd};
+use qdos_system_api::aipex::{AipexEvt, DaemonCmd, ResolvedWireStage};
+use qdos_system_api::msg::skill::SkillSource;
 use qdos_system_api::frame;
 use qdos_system_api::msg::{AipeId, H3Cell};
 use qdos_system_api::{Envelope, Msg, aipe};
@@ -292,10 +293,36 @@ impl AipeManager {
             state.aipex = Some(cmd_tx);
         }
 
+        // Parse the script and resolve skill sources before sending to aipex
+        let stages = qdos_system_api::pipeline::parse(&script)
+            .map_err(|e| io::Error::other(format!("parse error: {e}")))?;
+
+        let resolved: Vec<ResolvedWireStage> = stages
+            .into_iter()
+            .map(|s| {
+                // Check if skill is installed. For MVP, installed skills are
+                // inline scripts. CID-based PVM blobs come from the OS registry (future).
+                let source = if state.info.skills.contains(&s.skill) {
+                    SkillSource::Inline(s.skill.clone())
+                } else {
+                    return Err(io::Error::other(format!("skill not found: {}", s.skill)));
+                };
+                Ok(ResolvedWireStage {
+                    name: s.skill,
+                    source,
+                    args: s.args,
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+
+        let exec_id = state.next_seq;
+        state.next_seq += 1;
+
         let cmd_tx = state.aipex.as_ref().unwrap();
         cmd_tx
-            .send(DaemonCmd::ExecScript {
-                script: script.clone(),
+            .send(DaemonCmd::ExecPipeline {
+                id: exec_id,
+                stages: resolved,
                 gas: 10_000_000,
             })
             .map_err(|_| io::Error::other("aipex relay task exited"))?;
@@ -465,13 +492,13 @@ impl Actor for AipeManager {
 
 /// Background task that relays commands/events between AipeManager and a sandboxed aipex.
 ///
-/// Handles the FetchSkill/SkillData resolution loop: when aipex requests a skill,
-/// this task looks it up in the installed skills list and responds.
+/// Skills are pre-resolved by the daemon before sending ExecPipeline, so this
+/// relay is a simple bidirectional forwarder.
 async fn aipex_relay(
     id: AipeId,
     handle: sandbox::SandboxHandle,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DaemonCmd>,
-    installed_skills: Vec<String>,
+    _installed_skills: Vec<String>,
     broker: ActorRef<Broker<Envelope>>,
 ) {
     let sandbox::SandboxHandle {
@@ -505,31 +532,7 @@ async fn aipex_relay(
                 };
 
                 match evt {
-                    AipexEvt::FetchSkill { name } => {
-                        debug!("aipex {} requests skill: {name}", id.0);
-
-                        // Check installed skills. For MVP, installed skills are
-                        // available as inline (nushell) scripts. CID-based PVM blobs
-                        // come from the OS skill registry (future).
-                        let response = if installed_skills.contains(&name) {
-                            DaemonCmd::SkillData {
-                                name: name.clone(),
-                                source: qdos_system_api::msg::skill::SkillSource::Inline(
-                                    name.clone(),
-                                ),
-                                dependencies: Vec::new(),
-                            }
-                        } else {
-                            DaemonCmd::SkillNotFound { name: name.clone() }
-                        };
-
-                        if let Err(e) = frame::write(&mut writer, &response).await {
-                            warn!("aipex {}: failed to send SkillData: {e}", id.0);
-                            break;
-                        }
-                    }
-
-                    AipexEvt::Log { source, content } => {
+                    AipexEvt::Log { id: _exec_id, source, content } => {
                         debug!("aipex {} log [{source}]: {content}", id.0);
                         let _ = broker
                             .tell(Publish {
@@ -550,7 +553,7 @@ async fn aipex_relay(
                             .await;
                     }
 
-                    AipexEvt::ScriptResult { output, gas_used } => {
+                    AipexEvt::ScriptResult { id: _exec_id, output, gas_used } => {
                         info!("aipex {} script done ({gas_used} gas, {} bytes output)", id.0, output.len());
                         let _ = broker
                             .tell(Publish {
@@ -567,7 +570,7 @@ async fn aipex_relay(
                             .await;
                     }
 
-                    AipexEvt::ScriptError { error } => {
+                    AipexEvt::ScriptError { id: _exec_id, error } => {
                         warn!("aipex {} script error: {error}", id.0);
                         let _ = broker
                             .tell(Publish {
@@ -581,6 +584,40 @@ async fn aipex_relay(
                                 ),
                             })
                             .await;
+                    }
+
+                    AipexEvt::Emit { id: _exec_id, source, data } => {
+                        debug!("aipex {} emit [{source}] ({} bytes)", id.0, data.len());
+                        let _ = broker
+                            .tell(Publish {
+                                topic: format!("aipe/{}/emit", id.0),
+                                message: Envelope::new(
+                                    &format!("aipe/{}/emit", id.0),
+                                    aipe::Msg::Event(aipe::Event::ExecDone {
+                                        aipe: id,
+                                        output: data,
+                                        gas_used: 0,
+                                    }),
+                                ),
+                            })
+                            .await;
+                    }
+
+                    AipexEvt::AsyncRequest { exec_id, op_id, op: _ } => {
+                        debug!("aipex {} async request (exec={exec_id}, op={op_id})", id.0);
+                        // Relay back as AsyncResult — DB ops are handled locally by aipex.
+                        // This arm handles future daemon-side ops (e.g. cross-aipe skill calls).
+                        let response = DaemonCmd::AsyncResult {
+                            exec_id,
+                            op_id,
+                            result: qdos_system_api::aipex::AsyncOpResult::Error(
+                                "daemon-side async not yet implemented".into(),
+                            ),
+                        };
+                        if let Err(e) = frame::write(&mut writer, &response).await {
+                            warn!("aipex {}: failed to send AsyncResult: {e}", id.0);
+                            break;
+                        }
                     }
 
                     AipexEvt::StatusChanged(status) => {
