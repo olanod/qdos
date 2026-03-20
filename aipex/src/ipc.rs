@@ -8,20 +8,18 @@ use tokio::net::unix::OwnedWriteHalf;
 use tracing::{error, info, warn};
 
 use crate::scheduler::{PvmCmd, PvmEvt, ResolvedStage};
-use crate::store::{Store, StoreTx, StoreOp, StoreRequest};
+use crate::store::{StoreTx, StoreOp, StoreRequest};
 
 /// Run the IPC bridge over stdin/stdout.
 ///
 /// The sandbox maps a socketpair to stdin+stdout, so we reconstruct a
 /// tokio `UnixStream` from stdin's FD (which is the same socket as stdout).
 ///
-/// When `store_tx` is provided, state persistence is routed through the store
-/// worker instead of being handled inline in the writer loop.
+/// State persistence is routed through the store worker via `store_tx`.
 pub async fn run_ipc_stdio(
-    store: Store,
     pvm_tx: mpsc::Sender<PvmCmd>,
     evt_rx: mpsc::Receiver<PvmEvt>,
-    store_tx: Option<StoreTx>,
+    store_tx: StoreTx,
 ) -> io::Result<()> {
     // stdin and stdout are both ends of the same socketpair FD.
     // Reconstruct as a UnixStream from stdin's raw FD.
@@ -49,7 +47,7 @@ pub async fn run_ipc_stdio(
     });
 
     // Writer task: sends both IPC events and PVM results
-    let writer_handle = tokio::spawn(writer_loop(writer, store, send_rx, relay_rx, store_tx));
+    let writer_handle = tokio::spawn(writer_loop(writer, send_rx, relay_rx, store_tx));
 
     // Reader task: forwards resolved pipelines directly to PVM
     let result = reader_loop(reader, pvm_tx, send_tx).await;
@@ -61,10 +59,9 @@ pub async fn run_ipc_stdio(
 /// Drains outgoing events (from IPC logic + PVM results) and writes to daemon.
 async fn writer_loop(
     mut writer: OwnedWriteHalf,
-    store: Store,
     mut send_rx: tokio::sync::mpsc::UnboundedReceiver<AipexEvt>,
     mut relay_rx: tokio::sync::mpsc::UnboundedReceiver<PvmEvt>,
-    store_tx: Option<StoreTx>,
+    store_tx: StoreTx,
 ) {
     loop {
         tokio::select! {
@@ -77,17 +74,12 @@ async fn writer_loop(
             Some(pvm_evt) = relay_rx.recv() => {
                 match pvm_evt {
                     PvmEvt::PipelineResult { exec_id, output, gas_used, state_updates } => {
-                        // Persist state updates via store worker or inline fallback
                         for (skill, state) in state_updates {
-                            if let Some(ref stx) = store_tx {
-                                stx.send(StoreRequest {
-                                    exec_id,
-                                    op_id: 0,
-                                    op: StoreOp::SaveState { skill, state },
-                                });
-                            } else if let Err(e) = store.save_state(&skill, &state).await {
-                                error!("failed to persist state for {skill}: {e}");
-                            }
+                            store_tx.send(StoreRequest {
+                                exec_id,
+                                op_id: 0,
+                                op: StoreOp::SaveState { skill, state },
+                            });
                         }
                         let evt = AipexEvt::ScriptResult { id: exec_id, output, gas_used };
                         if let Err(e) = frame::write(&mut writer, &evt).await {

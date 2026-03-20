@@ -170,8 +170,6 @@ version = "0.1.0"
 dependencies = [
  "javm",
  "qdos-system-api",
- "rancor",
- "rkyv",
  "tokio",
  "tracing",
  "tracing-subscriber",

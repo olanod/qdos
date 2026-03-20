@@ -286,9 +286,8 @@ impl AipeManager {
 
             // Spawn the relay task that handles bidirectional IPC
             let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
-            let installed_skills: Vec<String> = state.info.skills.clone();
             let broker = self.broker.clone();
-            tokio::spawn(aipex_relay(id, handle, cmd_rx, installed_skills, broker));
+            tokio::spawn(aipex_relay(id, handle, cmd_rx, broker));
 
             state.aipex = Some(cmd_tx);
         }
@@ -498,7 +497,6 @@ async fn aipex_relay(
     id: AipeId,
     handle: sandbox::SandboxHandle,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DaemonCmd>,
-    _installed_skills: Vec<String>,
     broker: ActorRef<Broker<Envelope>>,
 ) {
     let sandbox::SandboxHandle {

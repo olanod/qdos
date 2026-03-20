@@ -6,12 +6,10 @@ use tracing::{error, info};
 mod host_abi;
 mod ipc;
 mod loader;
-mod pipeline;
 mod scheduler;
 mod store;
 
-use store::Store;
-use store::spawn_store_worker;
+use store::{Store, spawn_store_worker};
 
 struct Args {
     id: u32,
@@ -97,8 +95,9 @@ fn main() {
             }
         };
 
-        // Spawn store worker — handles DB ops from the scheduler thread
+        // Spawn store worker — handles DB ops from both scheduler and IPC
         let (store_tx, store_rx) = spawn_store_worker(store);
+        let ipc_store_tx = store_tx.clone();
 
         // Spawn PVM thread with store worker handles
         let pvm_handle = std::thread::Builder::new()
@@ -113,17 +112,8 @@ fn main() {
             })
             .expect("failed to spawn PVM thread");
 
-        // Open a second Store connection for IPC state persistence fallback
-        let ipc_store = match Store::open(&args.db).await {
-            Ok(s) => s,
-            Err(e) => {
-                error!("failed to open IPC database: {e}");
-                return 1;
-            }
-        };
-
         // IPC over stdin/stdout — the sandbox maps a socketpair to these FDs.
-        let result = match ipc::run_ipc_stdio(ipc_store, pvm_tx, evt_rx, None).await {
+        let result = match ipc::run_ipc_stdio(pvm_tx, evt_rx, ipc_store_tx).await {
             Ok(()) => {
                 info!("IPC loop exited cleanly");
                 0
