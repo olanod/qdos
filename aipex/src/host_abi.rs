@@ -1,4 +1,4 @@
-use javm::vm::{ExitReason, Pvm};
+use javm::vm::Pvm;
 use javm::PVM_PAGE_SIZE;
 
 /// Ecalli identifiers for the bonzo host ABI.
@@ -27,7 +27,9 @@ pub enum HostAction {
     Log(String),
     /// Yield — reschedule this fiber.
     Yield,
-    /// Unknown or async ecalli — caller must handle.
+    /// Async ecalli (4-7) — caller must block fiber and handle.
+    Async(u32),
+    /// Unknown ecalli — caller must handle.
     Unknown(u32),
 }
 
@@ -98,44 +100,9 @@ pub fn handle_host_call(pvm: &mut Pvm, call_id: u32, input_data: &[u8]) -> HostA
 
         ecalli::YIELD => HostAction::Yield,
 
+        4..=7 => HostAction::Async(call_id),
+
         id => HostAction::Unknown(id),
     }
 }
 
-/// Run a PVM to the next exit point, handling synchronous host calls inline.
-///
-/// Returns the exit reason and accumulated logs/emits.
-/// Stops on: Halt, Panic, OutOfGas, PageFault, Output, Yield, or unknown ecalli.
-pub fn run_until_exit(
-    pvm: &mut Pvm,
-    input_data: &[u8],
-) -> (ExitReason, Vec<String>, Vec<Vec<u8>>, Option<(u32, u32)>) {
-    let mut logs = Vec::new();
-    let mut emits = Vec::new();
-    let mut output = None;
-
-    loop {
-        let (reason, _gas_used) = pvm.run();
-        match reason {
-            ExitReason::HostCall(id) => match handle_host_call(pvm, id, input_data) {
-                HostAction::Continue => continue,
-                HostAction::Log(msg) => {
-                    logs.push(msg);
-                    continue;
-                }
-                HostAction::Emit(data) => {
-                    emits.push(data);
-                    continue;
-                }
-                HostAction::Output { ptr, len } => {
-                    output = Some((ptr, len));
-                    // Continue running — skill should Halt after host_output
-                    continue;
-                }
-                HostAction::Yield => return (ExitReason::HostCall(ecalli::YIELD), logs, emits, output),
-                HostAction::Unknown(id) => return (ExitReason::HostCall(id), logs, emits, output),
-            },
-            other => return (other, logs, emits, output),
-        }
-    }
-}
