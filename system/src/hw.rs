@@ -259,7 +259,10 @@ impl Devices {
         // Rootfs is the initramfs — remount read-only now that the
         // directories for mount points have been created. Everything
         // mutable lives on devtmpfs, tmpfs, or btrfs volumes.
-        mount("", "/", "", MountFlags::REMOUNT | MountFlags::RDONLY, c"")?;
+        // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain
+        const MS_REMOUNT: u32 = 0x20;
+        let flags = MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY;
+        mount("", "/", "", flags, c"")?;
         debug!("rootfs remounted read-only");
         Ok(())
     }

@@ -10,12 +10,14 @@ use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
 use crate::network::NetworkManager;
+use crate::space::SpaceManager;
 
 #[derive(Actor)]
 pub struct System {
     hw: ActorRef<Devices>,
     net: ActorRef<NetworkManager>,
     containers: ActorRef<ContainerManager>,
+    spaces: ActorRef<SpaceManager>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
     compositor: ActorRef<Compositor>,
@@ -43,6 +45,8 @@ impl Message<Cmd> for System {
                 self.compositor.wait_for_shutdown().await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
+                let _ = self.spaces.stop_gracefully().await;
+                self.spaces.wait_for_shutdown().await;
                 let _ = self.containers.stop_gracefully().await;
                 self.containers.wait_for_shutdown().await;
                 let _ = self.net.stop_gracefully().await;
@@ -90,11 +94,13 @@ impl System {
         containers: ActorRef<ContainerManager>,
         ipc: ActorRef<IpcBridge>,
         compositor: ActorRef<Compositor>,
+        spaces: ActorRef<SpaceManager>,
     ) -> Self {
         System {
             hw,
             net,
             containers,
+            spaces,
             broker,
             ipc,
             compositor,

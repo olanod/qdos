@@ -230,11 +230,12 @@ impl ClientProxy {
 fn is_allowed_publish_topic(topic: &str) -> bool {
     // Allow request-style topics where the daemon is the handler
     topic.ends_with("/request")
-        || topic.starts_with("machine/")
+        || (topic.starts_with("machine/")
             && matches!(
                 topic,
                 "machine/allocate" | "machine/release" | "machine/status"
-            )
+            ))
+        || topic == "space/request"
 }
 
 fn benign(e: &io::Error) -> bool {

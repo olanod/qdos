@@ -29,6 +29,7 @@ pub mod container;
 mod libc_shim;
 mod ipc;
 mod network;
+mod space;
 mod system;
 
 unsafe extern "C" {
@@ -109,7 +110,8 @@ fn run_system() {
         let ipc = ipc::IpcBridge::spawn(broker.clone());
 
         let compositor = Compositor::spawn(Compositor::new(broker.clone()));
-        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, compositor));
+        let spaces = space::space_manager(broker.clone());
+        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, compositor, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.
