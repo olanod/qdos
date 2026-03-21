@@ -246,10 +246,21 @@ impl Devices {
         trace!("mounting essential");
         fs::create_dir("/proc").await?;
         fs::create_dir("/sys").await?;
+        fs::create_dir("/run").await?;
+        fs::create_dir("/qdos").await?;
+        fs::create_dir("/data").await?;
         mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
         mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
         mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
-        debug!("mounted /dev /proc /sys");
+        mount("tmpfs", "/run", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=8m,mode=755")?;
+        mount("tmpfs", "/data", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=1m,mode=755")?;
+        debug!("mounted /dev /proc /sys /run /data");
+
+        // Rootfs is the initramfs — remount read-only now that the
+        // directories for mount points have been created. Everything
+        // mutable lives on devtmpfs, tmpfs, or btrfs volumes.
+        mount("", "/", "", MountFlags::REMOUNT | MountFlags::RDONLY, c"")?;
+        debug!("rootfs remounted read-only");
         Ok(())
     }
 }

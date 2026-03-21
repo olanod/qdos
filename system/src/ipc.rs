@@ -11,6 +11,7 @@ use tokio::{
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
 };
+use std::os::unix::fs::PermissionsExt;
 use tracing::{debug, trace, warn};
 
 /// The bridge allows clients in different processes to publish/subscribe
@@ -18,6 +19,8 @@ use tracing::{debug, trace, warn};
 ///
 /// Each connected client gets its own ClientProxy that forwards messages
 /// to/from the external process using the ipc API.
+const MAX_IPC_CLIENTS: usize = 64;
+
 pub struct IpcBridge {
     broker: ActorRef<Broker<Envelope>>,
     clients: HashMap<ActorId, ActorRef<ClientProxy>>,
@@ -37,6 +40,11 @@ impl Actor for IpcBridge {
         fs::remove_file(sock_path).await.ok();
 
         let listener = UnixListener::bind(sock_path)?;
+
+        // Restrict socket to owner+group only (0660). Processes must be in the
+        // owning group to connect. Prevents unauthorized IPC access.
+        let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o660));
+
         debug!("IPC listening on {SOCKET_PATH}");
 
         tokio::spawn(async move {
@@ -88,6 +96,11 @@ impl Message<Connected> for IpcBridge {
     type Reply = ();
 
     async fn handle(&mut self, Connected(stream): Connected, cx: &mut Context<Self, Self::Reply>) {
+        if self.clients.len() >= MAX_IPC_CLIENTS {
+            warn!("IPC connection rejected: max clients ({MAX_IPC_CLIENTS}) reached");
+            drop(stream);
+            return;
+        }
         let proxy = ClientProxy::spawn((stream, self.broker.clone()));
         cx.actor_ref().link(&proxy).await;
         let proxy_id = proxy.id();
@@ -186,11 +199,23 @@ impl ClientProxy {
                             .await;
                     }
                 },
-                ClientMsg::Publish(envelop) => {
+                ClientMsg::Publish(envelope) => {
+                    // Only allow clients to publish to request topics.
+                    // System-internal topics (events, status) are reserved
+                    // for the daemon to prevent spoofing.
+                    if !is_allowed_publish_topic(&envelope.topic) {
+                        let _ = proxy_ref
+                            .tell(ServerMsg::Error(format!(
+                                "publish denied: topic {:?}",
+                                envelope.topic
+                            )))
+                            .await;
+                        continue;
+                    }
                     let _ = broker
                         .tell(Publish {
-                            topic: envelop.topic.clone(),
-                            message: envelop,
+                            topic: envelope.topic.clone(),
+                            message: envelope,
                         })
                         .await;
                 }
@@ -198,6 +223,18 @@ impl ClientProxy {
         }
         Ok(())
     }
+}
+
+/// Topics that IPC clients are allowed to publish to.
+/// Clients may only send *requests*; event/status topics are daemon-internal.
+fn is_allowed_publish_topic(topic: &str) -> bool {
+    // Allow request-style topics where the daemon is the handler
+    topic.ends_with("/request")
+        || topic.starts_with("machine/")
+            && matches!(
+                topic,
+                "machine/allocate" | "machine/release" | "machine/status"
+            )
 }
 
 fn benign(e: &io::Error) -> bool {

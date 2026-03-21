@@ -197,6 +197,11 @@ pub unsafe extern "C" fn clone(
         }
     };
 
+    if child_stack.is_null() {
+        set_errno(22); // EINVAL
+        return -1;
+    }
+
     // Place fn pointer and arg on the child stack (grows downward).
     let stack = child_stack as *mut c_long;
     let stack = unsafe { stack.offset(-2) };

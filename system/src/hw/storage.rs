@@ -47,6 +47,8 @@ impl Storage {
     }
 
     fn dev_path(&self) -> PathBuf {
+        // name comes from uevent DEVNAME — must be a simple filename
+        debug_assert!(!self.name.contains('/') && !self.name.contains(".."));
         Path::new("/dev").join(&self.name)
     }
 
@@ -104,7 +106,7 @@ impl Actor for Storage {
                     "btrfs on {} label={:?} uuid={}",
                     &this.name, &btrfs.label, &btrfs.uuid
                 );
-                match do_mount(&this.dev_path(), &mount_point).await {
+                match do_mount(&this.dev_path(), &mount_point, is_root).await {
                     Ok(()) => {
                         let mount = mount_point.to_string_lossy().into_owned();
                         debug!("Mounted {} at {}", this.name, mount);
@@ -195,12 +197,20 @@ async fn probe_btrfs(dev_path: &Path) -> io::Result<Option<BtrfsInfo>> {
     Ok(Some(BtrfsInfo { uuid, label }))
 }
 
-async fn do_mount(dev_path: &Path, mount_point: &Path) -> io::Result<()> {
+async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Result<()> {
     fs::create_dir_all(mount_point).await?;
     let dev_path = dev_path.to_owned();
     let mount_point = mount_point.to_owned();
     tokio::task::spawn_blocking(move || {
-        mount(&dev_path, &mount_point, "btrfs", MountFlags::empty(), c"").map_err(|e| {
+        // Data volumes get nosuid+nodev to prevent privilege escalation
+        // via setuid binaries or device nodes on untrusted media.
+        // The root volume needs device nodes for /dev bind-mounts.
+        let flags = if is_root {
+            MountFlags::NOSUID
+        } else {
+            MountFlags::NOSUID | MountFlags::NODEV
+        };
+        mount(&dev_path, &mount_point, "btrfs", flags, c"").map_err(|e| {
             warn!("mount: {e}");
             io::Error::from(e)
         })

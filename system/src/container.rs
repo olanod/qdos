@@ -93,6 +93,12 @@ impl ContainerManager {
 
         let container_id = format!("aipe-{}", aipe.0);
         let bundle_name = bundle.unwrap_or_else(|| "aipe".into());
+
+        // Reject path traversal attempts in bundle names.
+        if bundle_name.contains('/') || bundle_name.contains('\\') || bundle_name.contains("..") {
+            return Err(io::Error::other("invalid bundle name"));
+        }
+
         let root = self.root.clone();
         let bundle_path = self.bundles.join(&bundle_name);
 
