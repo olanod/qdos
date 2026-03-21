@@ -25,6 +25,8 @@ mod hw;
 mod hw;
 mod compositor;
 pub mod container;
+#[cfg(feature = "eyra")]
+mod libc_shim;
 mod ipc;
 mod network;
 mod system;

@@ -164,7 +164,7 @@ pub mod installer {
                 trailer(out)?;
             }
 
-            if matches!(target, Target::Qemu) {
+            if matches!(target, Target::Qemu | Target::QemuX86) {
                 Self::create_disk_image(&out_dir, &self.updater)?;
             }
 
@@ -299,6 +299,8 @@ mod target {
         Container,
         #[strum(props(arch = "aarch64"))]
         Qemu,
+        #[strum(props(arch = "x86_64"))]
+        QemuX86,
     }
 
     impl Target {
@@ -309,7 +311,7 @@ mod target {
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
             let (base_pkgs, ui): (&[&str], &[&str]) = match self {
                 Target::Container => (&[], &[]),
-                Target::Qemu => (&["linux-virt"], &[]),
+                Target::Qemu | Target::QemuX86 => (&["linux-virt"], &[]),
             };
 
             Self::COMMON
