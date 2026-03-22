@@ -16,6 +16,7 @@ pub enum Msg {
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Request {
     Create(CreateSpace),
+    Update(UpdateSpace),
     Get(H3Cell),
     /// List spaces in a region. None = list all.
     List(Option<H3Cell>),
@@ -33,6 +34,23 @@ pub struct CreateSpace {
     pub kind: SpaceKind,
 }
 
+/// Partial update — only provided fields are applied.
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub struct UpdateSpace {
+    /// Which space to update.
+    pub cell: H3Cell,
+    /// Replace the space kind.
+    pub kind: Option<SpaceKind>,
+    /// Merge into existing layers (add/replace named groups).
+    pub layers: BTreeMap<String, Vec<u8>>,
+    /// Merge into existing metadata (add/replace keys).
+    pub meta: BTreeMap<String, String>,
+    /// Keys to remove from metadata.
+    pub remove_meta: Vec<String>,
+    /// Layer names to remove.
+    pub remove_layers: Vec<String>,
+}
+
 // -- Responses (system → client) --
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -40,6 +58,7 @@ pub enum Response {
     Info(SpaceInfo),
     Listed(Vec<SpaceInfo>),
     Deleted,
+    Error(String),
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -78,6 +97,7 @@ pub enum SpaceKind {
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Event {
     Created(SpaceInfo),
+    Updated(SpaceInfo),
     Removed(H3Cell),
     Resized(SpaceInfo),
 }

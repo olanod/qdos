@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use glob::Pattern;
 use kameo::prelude::*;
@@ -14,6 +15,8 @@ const SPACES_FILE: &str = "/qdos/spaces.bin";
 pub struct SpaceManager {
     broker: ActorRef<Broker<Envelope>>,
     spaces: HashMap<H3Cell, space::SpaceInfo>,
+    /// The Home space cell — protected from deletion.
+    home_cell: H3Cell,
     persist_path: PathBuf,
 }
 
@@ -26,6 +29,7 @@ impl SpaceManager {
         SpaceManager {
             broker,
             spaces: HashMap::new(),
+            home_cell: random_res12_cell(),
             persist_path: PathBuf::from(SPACES_FILE),
         }
     }
@@ -42,7 +46,7 @@ impl SpaceManager {
         }
     }
 
-    async fn publish(&self, topic: &str, event: space::Event) {
+    async fn publish_event(&self, topic: &str, event: space::Event) {
         let _ = self
             .broker
             .tell(Publish {
@@ -53,10 +57,21 @@ impl SpaceManager {
             .inspect_err(|e| warn!("broker publish: {e}"));
     }
 
-    fn default_system_space() -> space::SpaceInfo {
+    async fn publish_response(&self, topic: &str, response: space::Response) {
+        let _ = self
+            .broker
+            .tell(Publish {
+                topic: topic.into(),
+                message: Envelope::new(topic, space::Msg::Response(response)),
+            })
+            .await
+            .inspect_err(|e| warn!("broker publish: {e}"));
+    }
+
+    fn default_home_space(&self) -> space::SpaceInfo {
         space::SpaceInfo {
-            cell: H3Cell(0),
-            region: H3Cell(0),
+            cell: self.home_cell,
+            region: parent_res7(self.home_cell),
             parent: None,
             kind: space::SpaceKind::Home,
             layers: Default::default(),
@@ -95,10 +110,15 @@ impl Actor for SpaceManager {
             Err(e) => warn!("Failed to read spaces file: {e}"),
         }
 
-        if this.spaces.is_empty() {
-            let system_space = Self::default_system_space();
-            info!("First boot: creating system space");
-            this.spaces.insert(system_space.cell, system_space);
+        // Restore home_cell from persisted state if present.
+        if let Some(home) = this.spaces.values().find(|s| matches!(s.kind, space::SpaceKind::Home))
+        {
+            this.home_cell = home.cell;
+        } else {
+            let home = this.default_home_space();
+            info!("First boot: creating home space at cell {:x}", home.cell.0);
+            this.home_cell = home.cell;
+            this.spaces.insert(home.cell, home);
             this.persist().await;
         }
 
@@ -127,6 +147,7 @@ impl Message<Envelope> for SpaceManager {
         };
         match req {
             space::Request::Create(create) => self.handle_create(create).await,
+            space::Request::Update(update) => self.handle_update(update).await,
             space::Request::Get(cell) => self.handle_get(cell).await,
             space::Request::List(region) => self.handle_list(region).await,
             space::Request::Delete(cell) => self.handle_delete(cell).await,
@@ -136,8 +157,23 @@ impl Message<Envelope> for SpaceManager {
 
 impl SpaceManager {
     async fn handle_create(&mut self, req: space::CreateSpace) {
+        if !req.cell.is_resolution(12) {
+            self.publish_response(
+                "space/error",
+                space::Response::Error(format!(
+                    "cell {} is not a valid res12 H3 cell",
+                    req.cell.0
+                )),
+            )
+            .await;
+            return;
+        }
         if self.spaces.contains_key(&req.cell) {
-            warn!("Space already exists at cell {}", req.cell.0);
+            self.publish_response(
+                "space/error",
+                space::Response::Error(format!("space already exists at cell {}", req.cell.0)),
+            )
+            .await;
             return;
         }
         let info = space::SpaceInfo {
@@ -150,23 +186,57 @@ impl SpaceManager {
         };
         self.spaces.insert(req.cell, info.clone());
         self.persist().await;
-        self.publish("space/created", space::Event::Created(info))
+        self.publish_event("space/created", space::Event::Created(info))
             .await;
         info!("Space created at cell {}", req.cell.0);
     }
 
+    async fn handle_update(&mut self, req: space::UpdateSpace) {
+        let Some(info) = self.spaces.get_mut(&req.cell) else {
+            self.publish_response(
+                "space/error",
+                space::Response::Error(format!("space not found at cell {}", req.cell.0)),
+            )
+            .await;
+            return;
+        };
+
+        if let Some(kind) = req.kind {
+            info.kind = kind;
+        }
+        for (name, cells) in req.layers {
+            info.layers.insert(name, cells);
+        }
+        for name in req.remove_layers {
+            info.layers.remove(&name);
+        }
+        for (key, value) in req.meta {
+            info.meta.insert(key, value);
+        }
+        for key in req.remove_meta {
+            info.meta.remove(&key);
+        }
+
+        let updated = info.clone();
+        self.persist().await;
+        self.publish_event("space/updated", space::Event::Updated(updated))
+            .await;
+        debug!("Space updated at cell {}", req.cell.0);
+    }
+
     async fn handle_get(&self, cell: H3Cell) {
-        if let Some(info) = self.spaces.get(&cell) {
-            let _ = self
-                .broker
-                .tell(Publish {
-                    topic: "space/info".into(),
-                    message: Envelope::new(
-                        "space/info",
-                        space::Msg::Response(space::Response::Info(info.clone())),
-                    ),
-                })
+        match self.spaces.get(&cell) {
+            Some(info) => {
+                self.publish_response("space/info", space::Response::Info(info.clone()))
+                    .await;
+            }
+            None => {
+                self.publish_response(
+                    "space/error",
+                    space::Response::Error(format!("space not found at cell {}", cell.0)),
+                )
                 .await;
+            }
         }
     }
 
@@ -180,28 +250,85 @@ impl SpaceManager {
                 .collect(),
             None => self.spaces.values().cloned().collect(),
         };
-        let _ = self
-            .broker
-            .tell(Publish {
-                topic: "space/listed".into(),
-                message: Envelope::new(
-                    "space/listed",
-                    space::Msg::Response(space::Response::Listed(spaces)),
-                ),
-            })
+        self.publish_response("space/listed", space::Response::Listed(spaces))
             .await;
     }
 
     async fn handle_delete(&mut self, cell: H3Cell) {
-        if cell == H3Cell(0) {
-            warn!("Cannot delete the system space");
+        if cell == self.home_cell {
+            self.publish_response(
+                "space/error",
+                space::Response::Error("cannot delete the home space".into()),
+            )
+            .await;
             return;
         }
         if self.spaces.remove(&cell).is_some() {
             self.persist().await;
-            self.publish("space/removed", space::Event::Removed(cell))
+            self.publish_response("space/deleted", space::Response::Deleted)
+                .await;
+            self.publish_event("space/removed", space::Event::Removed(cell))
                 .await;
             info!("Space deleted at cell {}", cell.0);
+        } else {
+            self.publish_response(
+                "space/error",
+                space::Response::Error(format!("space not found at cell {}", cell.0)),
+            )
+            .await;
         }
     }
+}
+
+/// Generate a random valid H3 resolution-12 cell index.
+///
+/// H3 cell layout (64 bits):
+///   bit 63      = 1 (reserved)
+///   bits 62:59  = mode (1 = cell)
+///   bits 58:56  = 0 (reserved)
+///   bits 55:52  = resolution (12)
+///   bits 51:45  = base cell (0–121)
+///   bits 44:0   = 15 child digits × 3 bits (0–6 each; 7 = unused)
+///
+/// For res12: digits 1–12 are active (0–6), digits 13–15 are set to 7.
+fn random_res12_cell() -> H3Cell {
+    let seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+
+    // bit 63=1, bits 62:59=0001, bits 58:56=000, bits 55:52=1100
+    let header: u64 = 0b1_0001_000_1100u64 << 52;
+
+    let base_cell = seed % 122; // 0–121
+    let mut h = header | (base_cell << 45);
+
+    // Fill digits 1–12 with pseudo-random values 0–6.
+    let mut s = seed;
+    for i in 0..12u32 {
+        s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let digit = (s >> 33) % 7;
+        h |= digit << (44 - i * 3);
+    }
+
+    // Digits 13–15 = 7 (unused).
+    for i in 12..15u32 {
+        h |= 7u64 << (44 - i * 3);
+    }
+
+    H3Cell(h)
+}
+
+/// Derive the parent resolution-7 cell from a res12 cell by truncating
+/// digits 8–15 to 7 (unused) and setting resolution to 7.
+fn parent_res7(cell: H3Cell) -> H3Cell {
+    // Clear resolution, set to 7.
+    let mut h = cell.0 & !(0xFu64 << 52);
+    h |= 7u64 << 52;
+    // Clear digits 8–15 (bits 23:0 = 24 bits), then fill with 7s.
+    h &= !((1u64 << 24) - 1);
+    for i in 7..15u32 {
+        h |= 7u64 << (44 - i * 3);
+    }
+    H3Cell(h)
 }
