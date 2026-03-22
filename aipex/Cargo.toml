@@ -16,8 +16,12 @@ path = "src/lib.rs"
 
 [dependencies]
 javm = { path = "/home/daniel/src/gh/grey/crates/javm" }
+grey-transpiler = { path = "/home/daniel/src/gh/grey/crates/grey-transpiler" }
 qdos-system-api = { path = "../system-api", default-features = false, features = ["aipex", "transport-unix"] }
 turso = "0.6.0-pre.3"
 tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "sync", "signal", "process"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rkyv = { version = "0.8", default-features = true }

@@ -31,6 +31,9 @@ pub struct ResolvedWireStage {
     pub name: String,
     pub source: SkillSource,
     pub args: Vec<String>,
+    /// Pre-serialized message bytes (rkyv). When present, the scheduler uses
+    /// these directly instead of building a message from `args`.
+    pub message: Option<Vec<u8>>,
 }
 
 /// Commands sent from the daemon (AipeManager) to an aipex process.

@@ -160,6 +160,7 @@ async fn reader_loop(
                         skill_name: s.name,
                         args: s.args,
                         source: s.source,
+                        message: s.message,
                     })
                     .collect();
 

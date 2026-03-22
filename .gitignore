@@ -1,3 +1,6 @@
 target/
 out/
 .wt_*
+*.db
+*.db-wal
+*.db-shm

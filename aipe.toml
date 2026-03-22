@@ -1,0 +1,6 @@
+[store]
+path = "./aipex-state.db"
+
+[skills]
+counter = "skills/counter/target/riscv32em-unknown-none-elf/release/skill-counter"
+echo = "skills/echo/target/riscv32em-unknown-none-elf/release/skill-echo"

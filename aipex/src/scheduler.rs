@@ -19,6 +19,8 @@ pub struct ResolvedStage {
     pub skill_name: String,
     pub args: Vec<String>,
     pub source: SkillSource,
+    /// Pre-serialized message bytes (rkyv). When set, used instead of `args`.
+    pub message: Option<Vec<u8>>,
 }
 
 /// Messages from the IPC thread to the PVM thread.
@@ -268,18 +270,33 @@ impl Scheduler {
                     .and_then(|(_, s)| s.as_deref())
             });
 
-        // Build input
-        let args_str = stage.args.join(" ");
-        let mut message = args_str.into_bytes();
-        if !ctx.pipe_data.is_empty() {
-            message.push(0);
-            message.extend_from_slice(&ctx.pipe_data);
-        }
+        // Build input: use pre-serialized message if available, otherwise
+        // fall back to joining args as raw bytes.
+        let message = if let Some(msg) = &stage.message {
+            let mut m = msg.clone();
+            if !ctx.pipe_data.is_empty() {
+                m.push(0);
+                m.extend_from_slice(&ctx.pipe_data);
+            }
+            m
+        } else {
+            let args_str = stage.args.join(" ");
+            let mut m = args_str.into_bytes();
+            if !ctx.pipe_data.is_empty() {
+                m.push(0);
+                m.extend_from_slice(&ctx.pipe_data);
+            }
+            m
+        };
         let input_data = loader::assemble_input(prior_state, &message);
 
         let gas_budget = ctx.remaining_gas;
 
         let pvm = match &stage.source {
+            SkillSource::Pvm(blob) => {
+                debug!("Executing PVM skill {skill_name} ({} bytes)", blob.len());
+                loader::load_skill(blob, &input_data, gas_budget)
+            }
             SkillSource::Cid(cid) => {
                 debug!("Executing PVM skill {skill_name} (cid={cid})");
                 loader::load_skill(cid.as_bytes(), &input_data, gas_budget)
@@ -343,6 +360,7 @@ impl Scheduler {
             let (reason, _) = fiber.pvm.run();
             match reason {
                 ExitReason::HostCall(id) => {
+                    debug!("ecalli {id} at pc={:#x}", fiber.pvm.pc);
                     match host_abi::handle_host_call(&mut fiber.pvm, id, &fiber.input_data) {
                         HostAction::Continue => continue,
                         HostAction::Log(msg) => {
@@ -401,6 +419,7 @@ impl Scheduler {
                     fiber.gas_budget = fiber.gas_budget.saturating_sub(consumed);
                     if fiber.gas_budget > 0 {
                         // Preempted — re-queue
+                        debug!("fiber preempted at pc={:#x}, remaining gas={}", fiber.pvm.pc, fiber.gas_budget);
                         self.fibers.insert(fiber_id, fiber);
                         self.ready_queue.push_back(fiber_id);
                     } else {
@@ -408,7 +427,7 @@ impl Scheduler {
                         let exec_id = fiber.exec_id;
                         self.send_pipeline_error(
                             exec_id,
-                            format!("out of gas (budget: {})", time_slice),
+                            format!("out of gas (total budget exhausted, last pc={:#x})", fiber.pvm.pc),
                         );
                         self.cleanup_pipeline(exec_id);
                     }
@@ -418,6 +437,12 @@ impl Scheduler {
                 ExitReason::Panic => {
                     let exec_id = fiber.exec_id;
                     let pc = fiber.pvm.pc;
+                    let opcode_byte = fiber.pvm.code.get(pc as usize).copied();
+                    let regs = &fiber.pvm.registers;
+                    warn!(
+                        "PVM panic: pc={pc:#x}, opcode={opcode_byte:?}, regs=[RA={:#x}, SP={:#x}, φ7={:#x}, φ8={:#x}]",
+                        regs[0], regs[1], regs[7], regs[8]
+                    );
                     self.send_pipeline_error(exec_id, format!("PVM panic at pc={pc:#x}"));
                     self.cleanup_pipeline(exec_id);
                     return;
@@ -451,25 +476,28 @@ impl Scheduler {
 
         if let Some((ptr, len)) = fiber.output {
             match loader::extract_output(&fiber.pvm, ptr, len) {
-                Some(raw) => match loader::split_output(&raw) {
-                    Some((state, reply)) => {
-                        let new_state = if state.is_empty() {
-                            None
-                        } else {
-                            Some(state.to_vec())
-                        };
-                        self.advance_pipeline(
-                            exec_id,
-                            reply.to_vec(),
-                            new_state,
-                            gas_consumed_by_fiber,
-                        );
+                Some(raw) => {
+                    debug!("raw output ({} bytes): {:02x?}", raw.len(), &raw);
+                    match loader::split_output(&raw) {
+                        Some((state, reply)) => {
+                            let new_state = if state.is_empty() {
+                                None
+                            } else {
+                                Some(state.to_vec())
+                            };
+                            self.advance_pipeline(
+                                exec_id,
+                                reply.to_vec(),
+                                new_state,
+                                gas_consumed_by_fiber,
+                            );
+                        }
+                        None => {
+                            self.send_pipeline_error(exec_id, "malformed output buffer".into());
+                            self.cleanup_pipeline(exec_id);
+                        }
                     }
-                    None => {
-                        self.send_pipeline_error(exec_id, "malformed output buffer".into());
-                        self.cleanup_pipeline(exec_id);
-                    }
-                },
+                }
                 None => {
                     self.send_pipeline_error(
                         exec_id,
@@ -804,11 +832,13 @@ mod tests {
                         skill_name: "step1".into(),
                         args: vec!["a".into()],
                         source: SkillSource::Inline("step1".into()),
+                        message: None,
                     },
                     ResolvedStage {
                         skill_name: "step2".into(),
                         args: vec!["b".into()],
                         source: SkillSource::Inline("step2".into()),
+                        message: None,
                     },
                 ],
                 gas: 1_000_000,
@@ -851,6 +881,7 @@ mod tests {
                     skill_name: "echo".into(),
                     args: vec!["hello".into()],
                     source: SkillSource::Inline("echo".into()),
+                    message: None,
                 }],
                 gas: 1_000_000,
                 states: vec![],

@@ -1,0 +1,6 @@
+[build]
+target = "riscv32em-unknown-none-elf"
+
+[unstable]
+build-std = ["core", "alloc"]
+build-std-features = ["compiler-builtins-mem"]

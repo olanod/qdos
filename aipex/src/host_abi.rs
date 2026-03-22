@@ -1,5 +1,6 @@
 use javm::vm::Pvm;
 use javm::PVM_PAGE_SIZE;
+use tracing::{debug, warn};
 
 /// Ecalli identifiers for the bonzo host ABI.
 pub mod ecalli {
@@ -41,14 +42,18 @@ pub fn handle_host_call(pvm: &mut Pvm, call_id: u32, input_data: &[u8]) -> HostA
     match call_id {
         ecalli::HOST_INPUT => {
             // φ7 = buf ptr, φ8 = buf capacity
-            // Returns: φ7 = bytes written
+            // Returns: φ7 = actual input length
+            //
+            // When called with cap=0, returns the total input size without
+            // writing anything (size query). The skill uses this to allocate
+            // a buffer, then calls again with the real pointer and capacity.
             let buf = pvm.registers[7] as u32;
             let cap = pvm.registers[8] as u32;
             let to_write = input_data.len().min(cap as usize);
             if to_write > 0 {
                 pvm.memory.write_bytes(buf, &input_data[..to_write]);
             }
-            pvm.registers[7] = to_write as u64;
+            pvm.registers[7] = input_data.len() as u64;
             HostAction::Continue
         }
 
@@ -79,11 +84,20 @@ pub fn handle_host_call(pvm: &mut Pvm, call_id: u32, input_data: &[u8]) -> HostA
         ecalli::SBRK => {
             // φ7 = pages requested → φ7 = new base (or u64::MAX on failure)
             let pages = pvm.registers[7] as u32;
+            debug!("sbrk: pages={pages}, heap_top={:#x}", pvm.heap_top);
             let new_base = pvm.heap_top;
-            let new_top = new_base.saturating_add(pages * PVM_PAGE_SIZE);
+
+            // Cap sbrk at 256 pages (1MB) per call
+            if pages > 256 {
+                warn!("sbrk: refusing {pages} pages (max 256)");
+                pvm.registers[7] = u64::MAX;
+                return HostAction::Continue;
+            }
+
+            let new_top = new_base + pages * PVM_PAGE_SIZE;
 
             // Check 32-bit overflow
-            if new_top < new_base {
+            if new_top < new_base || new_top > 0x8000_0000 {
                 pvm.registers[7] = u64::MAX;
             } else {
                 // Map new pages as ReadWrite

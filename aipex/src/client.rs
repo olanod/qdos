@@ -95,28 +95,47 @@ impl AipexClient {
 
     /// Spawn a new aipex process directly (no sandbox, for CLI/testing).
     pub async fn spawn(config: AipexConfig) -> io::Result<Self> {
-        use std::os::unix::io::{FromRawFd, IntoRawFd};
+        use std::os::unix::io::{IntoRawFd, FromRawFd, OwnedFd};
 
-        let aipex_bin = std::env::var("AIPEX_BIN")
-            .unwrap_or_else(|_| "aipex".into());
+        let aipex_bin = std::env::var("AIPEX_BIN").unwrap_or_else(|_| {
+            // Try to find the aipex binary next to the current executable.
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("aipex")))
+                .filter(|p| p.exists())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "aipex".into())
+        });
 
-        // Create a Unix socketpair for IPC
+        // Create a Unix socketpair for IPC.
         let (ours, theirs) = UnixStream::pair()?;
 
+        // The child's end needs to be passed as both stdin and stdout.
+        // `try_clone()` dups the fd so each Stdio gets its own owned fd.
         let theirs_std: std::os::unix::net::UnixStream = theirs.into_std()?;
-        let theirs_fd = theirs_std.into_raw_fd();
+        let theirs_clone = theirs_std.try_clone()?;
 
-        let mut child = Command::new(&aipex_bin)
-            .arg("--id")
+        // Convert to OwnedFd → Stdio (UnixStream doesn't impl Into<Stdio> directly).
+        let stdin_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(theirs_std.into_raw_fd()) };
+        let stdout_fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(theirs_clone.into_raw_fd()) };
+
+        let mut cmd = Command::new(&aipex_bin);
+        cmd.arg("--id")
             .arg(config.id.to_string())
             .arg("--db")
             .arg(config.db_path.to_str().unwrap_or("state.db"))
-            .stdin(unsafe { std::process::Stdio::from_raw_fd(theirs_fd) })
-            .stdout(unsafe { std::process::Stdio::from_raw_fd(theirs_fd) })
-            .stderr(std::process::Stdio::inherit())
-            .spawn()?;
+            .stdin(std::process::Stdio::from(stdin_fd))
+            .stdout(std::process::Stdio::from(stdout_fd))
+            .stderr(std::process::Stdio::inherit());
 
-        // Keep child alive in background
+        // Forward RUST_LOG if set, otherwise default to warn to avoid noise.
+        if std::env::var_os("RUST_LOG").is_none() {
+            cmd.env("RUST_LOG", "warn");
+        }
+
+        let mut child = cmd.spawn()?;
+
+        // Keep child alive in background.
         tokio::spawn(async move {
             let _ = child.wait().await;
         });

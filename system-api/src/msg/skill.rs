@@ -40,8 +40,10 @@ pub struct PublishSkill {
 pub enum SkillSource {
     /// Inline nushell script.
     Inline(String),
-    /// URL to fetch the skill from.
+    /// Content-addressed reference (registry fetch).
     Cid(String),
+    /// Pre-transpiled PVM bytecode blob, ready to execute.
+    Pvm(Vec<u8>),
 }
 
 // -- Responses (system → client) --

@@ -4,9 +4,16 @@ extern crate alloc;
 
 pub mod actor;
 pub mod context;
-pub mod host;
 pub mod message;
 pub mod schema;
+
+/// Host ABI — only available on PVM (riscv32) targets.
+#[cfg(target_arch = "riscv32")]
+pub mod host;
+
+/// Runtime support (panic handler, allocator) — only compiled for PVM targets.
+#[cfg(target_arch = "riscv32")]
+pub mod runtime;
 
 pub use actor::Actor;
 pub use context::Context;
@@ -20,19 +27,26 @@ pub use bonzo_macros::skill;
 // Re-export rkyv for generated code.
 pub use rkyv;
 
+#[cfg(target_arch = "riscv32")]
 use rkyv::api::high::{HighDeserializer, HighSerializer, HighValidator};
+#[cfg(target_arch = "riscv32")]
 use rkyv::ser::allocator::ArenaHandle;
+#[cfg(target_arch = "riscv32")]
 use rkyv::util::AlignedVec;
+#[cfg(target_arch = "riscv32")]
 use rkyv::{Archive, Deserialize, Serialize};
 
+#[cfg(target_arch = "riscv32")]
 type E = rkyv::rancor::Error;
 
 /// Called by generated entry point code.
 ///
 /// Reads state+message from host, dispatches to the handler, writes state+reply back.
-pub fn run_dispatch<A, M, R>(dispatch_fn: fn(&mut A, M, &mut Context) -> R)
+#[cfg(target_arch = "riscv32")]
+pub fn run_dispatch<A, M, R>()
 where
     A: Actor
+        + Message<M, Reply = R>
         + for<'a> Serialize<HighSerializer<AlignedVec<16>, ArenaHandle<'a>, E>>,
     A::Archived: Deserialize<A, HighDeserializer<E>>
         + for<'a> rkyv::bytecheck::CheckBytes<HighValidator<'a, E>>,
@@ -73,7 +87,7 @@ where
 
     // Dispatch
     let mut ctx = Context::new();
-    let reply = dispatch_fn(&mut actor, msg, &mut ctx);
+    let reply = <A as Message<M>>::handle(&mut actor, msg, &mut ctx);
 
     // Serialize state + reply
     let state_out: AlignedVec<16> =
@@ -90,3 +104,4 @@ where
 
     unsafe { host::host_output(output.as_ptr(), output.len() as u32) };
 }
+

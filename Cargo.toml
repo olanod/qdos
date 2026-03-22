@@ -12,6 +12,7 @@ members = [
   "bonzo-sdk",
   "bonzo-macros", "aipex",
 ]
+exclude = ["skills/counter"]
 
 [workspace.dependencies]
 flate2 = "1.1.5"

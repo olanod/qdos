@@ -1,6 +1,10 @@
 pub mod client;
+pub mod config;
 pub mod host_abi;
 pub mod ipc;
 pub mod loader;
+pub mod message;
 pub mod scheduler;
+pub mod schema;
 pub mod store;
+pub mod transpile;

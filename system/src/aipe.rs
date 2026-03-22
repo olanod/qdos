@@ -310,6 +310,7 @@ impl AipeManager {
                     name: s.skill,
                     source,
                     args: s.args,
+                    message: None,
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;

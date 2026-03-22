@@ -1,5 +1,6 @@
 /// Metadata describing a skill's API surface.
 /// Embedded in the `.bonzo_schema` ELF section by the `#[messages]` macro.
+#[repr(C)]
 pub struct SkillSchema {
     pub name: &'static str,
     pub version: &'static str,
@@ -7,6 +8,7 @@ pub struct SkillSchema {
 }
 
 /// Describes a single message a skill can handle.
+#[repr(C)]
 pub struct MessageSchema {
     pub name: &'static str,
     pub fields: &'static [FieldSchema],
@@ -14,6 +16,7 @@ pub struct MessageSchema {
 }
 
 /// Describes a single field in a message.
+#[repr(C)]
 pub struct FieldSchema {
     pub name: &'static str,
     pub ty: &'static str,

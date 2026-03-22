@@ -321,12 +321,10 @@ fn expand_skill(input: ItemStruct) -> syn::Result<proc_macro2::TokenStream> {
         #rkyv_derives
         #input
 
+        #[cfg(target_arch = "riscv32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn _start() {
-            fn dispatch(actor: &mut #name, msg: #msg_enum_name, ctx: &mut bonzo::Context) -> #reply_enum_name {
-                <#name as bonzo::Message<#msg_enum_name>>::handle(actor, msg, ctx)
-            }
-            bonzo::run_dispatch::<#name, #msg_enum_name, #reply_enum_name>(dispatch);
+            bonzo::run_dispatch::<#name, #msg_enum_name, #reply_enum_name>();
         }
     })
 }
