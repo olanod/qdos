@@ -12,20 +12,34 @@ const CHANNEL: &str = "latest-stable";
 
 pub type File<'a> = tar::Entry<'a, MultiGzDecoder<BodyReader<'a>>>;
 
+/// An entry from an Alpine package — either a regular file or a symlink.
+pub enum Entry<'a> {
+    File(File<'a>),
+    Symlink { target: PathBuf },
+}
+
 pub struct Package(ureq::Body);
 
 impl Package {
-    pub fn process_files<F>(&mut self, mut callback: F) -> Result<(), io::Error>
+    pub fn process_entries<F>(&mut self, mut callback: F) -> Result<(), io::Error>
     where
-        F: FnMut(PathBuf, File<'_>) -> Result<(), io::Error>,
+        F: FnMut(PathBuf, Entry<'_>) -> Result<(), io::Error>,
     {
         let mut tar = tar::Archive::new(MultiGzDecoder::new(self.0.as_reader()));
 
         for entry in tar.entries()? {
             let entry = entry?;
-            if entry.header().entry_type().is_file() {
+            let etype = entry.header().entry_type();
+            if etype.is_file() {
                 let path = entry.path()?.to_path_buf();
-                callback(path, entry)?;
+                callback(path, Entry::File(entry))?;
+            } else if etype.is_symlink() {
+                let path = entry.path()?.to_path_buf();
+                let target = entry
+                    .link_name()?
+                    .map(|l| l.to_path_buf())
+                    .unwrap_or_default();
+                callback(path, Entry::Symlink { target })?;
             }
         }
         Ok(())

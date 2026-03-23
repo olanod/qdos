@@ -160,27 +160,45 @@ pub mod installer {
             let arch = target.get_str("arch").expect("target arch");
             for pkg in target.packages() {
                 let mut package = apk::fetch_package(arch, pkg)?;
-                package.process_files(|path, mut file| {
+                package.process_entries(|path, entry| {
                     if let Some(fname) = path.file_name()
                         && fname.to_str().unwrap().starts_with('.')
                     {
                         let _ = self.updater.send(Update::Ignored(path));
                         return Ok(());
                     }
-                    if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
-                        if let Ok(boot_file) = path.strip_prefix("boot/") {
-                            Self::copy_to_dir(&out_dir, boot_file, &mut file)?;
-                            let _ = self.updater.send(Update::BootFile(boot_file.into()));
-                        } else {
-                            let mode = file.header().mode()?;
-                            let size = file.size();
-                            Self::create_parent_dirs(out, &path, ino, mode, parents)?;
-                            Self::save_file_to_archive(out, &path, ino, mode, &mut file, size)?;
-                            let _ = self.updater.send(Update::File(path));
+                    match entry {
+                        apk::Entry::File(mut file) => {
+                            if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
+                                if let Ok(boot_file) = path.strip_prefix("boot/") {
+                                    Self::copy_to_dir(&out_dir, boot_file, &mut file)?;
+                                    let _ = self.updater.send(Update::BootFile(boot_file.into()));
+                                } else {
+                                    let mode = file.header().mode()?;
+                                    let size = file.size();
+                                    Self::create_parent_dirs(out, &path, ino, mode, parents)?;
+                                    Self::save_file_to_archive(out, &path, ino, mode, &mut file, size)?;
+                                    let _ = self.updater.send(Update::File(path));
+                                }
+                            } else {
+                                Self::copy_to_dir(&out_dir, &path, &mut file)?;
+                                let _ = self.updater.send(Update::File(path));
+                            }
                         }
-                    } else {
-                        Self::copy_to_dir(&out_dir, &path, &mut file)?;
-                        let _ = self.updater.send(Update::File(path));
+                        apk::Entry::Symlink { target } => {
+                            if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
+                                Self::create_parent_dirs(out, &path, ino, 0o40755, parents)?;
+                                Self::save_symlink_to_archive(out, &path, &target, ino)?;
+                                let _ = self.updater.send(Update::File(path));
+                            } else {
+                                let dest = out_dir.join(&path);
+                                if let Some(parent) = dest.parent() {
+                                    fs::create_dir_all(parent)?;
+                                }
+                                std::os::unix::fs::symlink(&target, &dest)?;
+                                let _ = self.updater.send(Update::File(path));
+                            }
+                        }
                     }
                     Ok(())
                 })?;
@@ -194,6 +212,27 @@ pub mod installer {
                 Self::create_disk_image(&out_dir, &self.updater)?;
             }
 
+            Ok(())
+        }
+
+        fn save_symlink_to_archive(
+            output: &mut impl Write,
+            path: &Path,
+            target: &Path,
+            ino: &mut u32,
+        ) -> Result<(), io::Error> {
+            let target_bytes = target.to_string_lossy();
+            let builder = NewcBuilder::new(&path.to_string_lossy())
+                .ino(*ino)
+                .uid(0)
+                .gid(0)
+                .mode(0o120777)
+                .set_mode_file_type(ModeFileType::Symlink);
+            *ino += 1;
+
+            let mut writer = builder.write(output, target_bytes.len() as u32);
+            writer.write_all(target_bytes.as_bytes())?;
+            writer.finish()?;
             Ok(())
         }
 
@@ -342,8 +381,15 @@ mod target {
             "fontconfig",         // font discovery
             "freetype",           // font rendering
             "libxkbcommon",       // keyboard maps
-            "libinput",           // input devices
+            "libinput-libs",      // input devices
             "eudev-libs",         // libudev
+            "libevdev",           // evdev (libinput dep)
+            "mtdev",              // multitouch (libinput dep)
+            "libexpat",           // XML parsing (fontconfig dep)
+            "zlib",               // compression
+            "bzip2",              // compression (freetype dep)
+            "libpng",             // PNG (freetype dep)
+            "brotli-libs",        // brotli decompression (freetype dep)
             "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)
             "vulkan-loader",      // libvulkan.so
         ];
