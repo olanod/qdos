@@ -107,7 +107,8 @@ fn run_system() {
         .expect("tokio runtime");
     rt.block_on(async {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
-        let (swarm_tx, _swarm_rx) = p2p::spawn_swarm().await;
+        let (swarm_tx, swarm_rx) = p2p::spawn_swarm().await;
+        p2p::drain_swarm_events(swarm_rx, broker.clone());
 
         let hw = hw::device_manager(broker.clone()).await;
         let net = network::network_manager(broker.clone());

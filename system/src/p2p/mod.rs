@@ -12,7 +12,10 @@ use libp2p::{
     tcp, yamux,
 };
 use libp2p::futures::StreamExt;
+use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::msg::H3Cell;
+use qdos_system_api::msg::p2p as p2p_msg;
+use qdos_system_api::Envelope;
 use tokio::sync::mpsc;
 use tracing::{debug, info, trace, warn};
 
@@ -102,6 +105,57 @@ pub async fn spawn_swarm() -> (
 
     tokio::spawn(run_swarm(swarm, cmd_rx, event_tx));
     (cmd_tx, event_rx)
+}
+
+/// Spawn a background task that drains SwarmEvent_ and publishes p2p events to the broker.
+pub fn drain_swarm_events(
+    mut rx: mpsc::UnboundedReceiver<SwarmEvent_>,
+    broker: kameo::prelude::ActorRef<Broker<Envelope>>,
+) {
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            let (topic, msg) = match event {
+                SwarmEvent_::PeerDiscovered { peer, addrs } => {
+                    info!("P2P peer discovered: {peer} at {}", addrs.first().map(|a| a.to_string()).unwrap_or_default());
+                    (
+                        "p2p/peer_discovered",
+                        p2p_msg::Msg::Event(p2p_msg::Event::PeerJoined {
+                            space: H3Cell(0),
+                            peer,
+                        }),
+                    )
+                }
+                SwarmEvent_::PeerExpired { peer } => {
+                    info!("P2P peer expired: {peer}");
+                    (
+                        "p2p/peer_expired",
+                        p2p_msg::Msg::Event(p2p_msg::Event::PeerLeft {
+                            space: H3Cell(0),
+                            peer,
+                        }),
+                    )
+                }
+                SwarmEvent_::Received { cell, peer, data } => {
+                    debug!("P2P received {} bytes from {peer} on space {:016x}", data.len(), cell.0);
+                    (
+                        "p2p/received",
+                        p2p_msg::Msg::Event(p2p_msg::Event::Received {
+                            space: cell,
+                            peer,
+                            payload: data,
+                        }),
+                    )
+                }
+            };
+            let _ = broker
+                .tell(Publish {
+                    topic: topic.into(),
+                    message: Envelope::new(topic, msg),
+                })
+                .await;
+        }
+        debug!("Swarm event drain task exiting");
+    });
 }
 
 async fn run_swarm(

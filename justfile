@@ -54,3 +54,49 @@ run_container:
         --rm -it \
         --rootfs {{ source_directory() / "out" }} \
         /init
+
+# Build a container rootfs for p2p testing
+_p2p_build:
+    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build \
+        -p qdos-system --release --target x86_64-unknown-linux-gnu
+    cargo run -p qdboot --release -- --target Container \
+        target/x86_64-unknown-linux-gnu/release/qdos-system
+
+# Create the shared podman network for p2p tests (idempotent)
+_p2p_network:
+    try { podman network create qdos-p2p }
+
+# Prepare per-peer rootfs copies from out/
+_p2p_rootfs: _p2p_build
+    rm -rf out-peer1 out-peer2
+    cp -r out out-peer1
+    cp -r out out-peer2
+    mkdir out-peer1/qdos out-peer2/qdos
+
+# Run two qdos containers on a shared network and test mDNS peer discovery.
+# Both instances get separate rootfs (and therefore separate p2p keys).
+# Success: both logs show "mDNS discovered peer".
+p2p_test: _p2p_network _p2p_rootfs
+    print "Starting two qdos peers on shared network..."; \
+    podman run -d --rm --name qdos-peer1 --network qdos-p2p --rootfs {{ source_directory() / "out-peer1" }} /init | ignore; \
+    podman run -d --rm --name qdos-peer2 --network qdos-p2p --rootfs {{ source_directory() / "out-peer2" }} /init | ignore; \
+    print "Waiting 10s for mDNS discovery..."; \
+    sleep 10sec; \
+    print "--- peer1 logs ---"; \
+    try { podman logs qdos-peer1 | lines | where { |l| $l =~ "P2P|mDNS|peer" } | each { |l| print $l } }; \
+    print "--- peer2 logs ---"; \
+    try { podman logs qdos-peer2 | lines | where { |l| $l =~ "P2P|mDNS|peer" } | each { |l| print $l } }; \
+    let ok1 = (try { podman logs qdos-peer1 | str contains "mDNS discovered peer" } catch { false }); \
+    let ok2 = (try { podman logs qdos-peer2 | str contains "mDNS discovered peer" } catch { false }); \
+    podman stop -t 2 qdos-peer1 qdos-peer2 | ignore; \
+    if $ok1 and $ok2 { print "PASS: both peers discovered each other" } else { print "FAIL: peer discovery incomplete"; exit 1 }
+
+# Stop any running p2p test containers
+p2p_stop:
+    try { podman stop -t 2 qdos-peer1 qdos-peer2 }
+    try { podman rm -f qdos-peer1 qdos-peer2 }
+
+# Clean up p2p test artifacts
+p2p_clean: p2p_stop
+    try { podman network rm qdos-p2p }
+    rm -rf out-peer1 out-peer2
