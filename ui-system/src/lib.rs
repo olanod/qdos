@@ -20,7 +20,7 @@ slint::slint! {
         // Logo centered via absolute positioning
         Image {
             source: logo;
-            width: root.height * 0.45;
+            width: root.height * 0.3;
             height: self.width;
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;

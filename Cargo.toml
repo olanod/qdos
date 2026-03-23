@@ -10,7 +10,9 @@ members = [
   "system-tests",
   "ui-planet-aipe",
   "bonzo-sdk",
-  "bonzo-macros", "aipex",
+  "bonzo-macros",
+  "aipex",
+  "ui-system",
 ]
 exclude = ["skills/counter"]
 
