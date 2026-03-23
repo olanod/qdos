@@ -244,11 +244,11 @@ impl Devices {
 
     async fn mount_essential() -> io::Result<()> {
         trace!("mounting essential");
-        fs::create_dir("/proc").await?;
-        fs::create_dir("/sys").await?;
-        fs::create_dir("/run").await?;
-        fs::create_dir("/qdos").await?;
-        fs::create_dir("/data").await?;
+        for dir in ["/proc", "/sys", "/run", "/qdos", "/data"] {
+            fs::create_dir(dir).await.or_else(|e| {
+                if e.kind() == io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }
+            })?;
+        }
         mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
         mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
         mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
