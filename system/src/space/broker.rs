@@ -44,7 +44,9 @@ impl SpaceBroker {
         tokio::spawn(async move {
             let _ = local_ref
                 .tell(Subscribe {
-                    topic: Pattern::new("*").expect("valid pattern"),
+                    // kameo Broker uses require_literal_separator=true,
+                    // so `*` won't match `/`. Use `**` to match all topics.
+                    topic: Pattern::new("**").expect("valid pattern"),
                     recipient: echo_ref.recipient(),
                 })
                 .await;

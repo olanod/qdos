@@ -2,7 +2,7 @@ pub mod broker;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use glob::Pattern;
 use kameo::prelude::*;
@@ -179,6 +179,52 @@ impl Actor for SpaceRegistry {
             this.spaces.insert(info.cell, handle);
             this.persist().await;
         }
+
+        // If QDOS_SHARED_SPACE is set, create an additional space with that cell
+        // (for testing gossipsub message exchange between peers).
+        if let Ok(hex) = std::env::var("QDOS_SHARED_SPACE") {
+            let cell_val = u64::from_str_radix(hex.trim_start_matches("0x"), 16)
+                .unwrap_or(0);
+            let cell = H3Cell(cell_val);
+            if cell_val != 0 && !this.spaces.contains_key(&cell) {
+                let shared_info = space::SpaceInfo {
+                    cell,
+                    region: parent_res7(cell),
+                    parent: None,
+                    kind: space::SpaceKind::Shared,
+                    layers: Default::default(),
+                    meta: Default::default(),
+                };
+                info!("Creating shared test space at cell {:016x}", cell.0);
+                let handle = this.create_handle(shared_info.clone());
+                this.spaces.insert(cell, handle);
+                this.persist().await;
+            }
+        }
+
+        // After startup, publish an announce to each space's local broker.
+        // This lets remote peers know we joined and exercises the gossipsub path.
+        // Delayed slightly so mDNS discovery + gossipsub mesh can form first.
+        let spaces_for_announce: Vec<(H3Cell, ActorRef<Broker<Envelope>>)> = this
+            .spaces
+            .iter()
+            .map(|(&cell, h)| (cell, h.broker.local().clone()))
+            .collect();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            for (cell, local_broker) in spaces_for_announce {
+                let _ = local_broker
+                    .tell(Publish {
+                        topic: "space/announce".into(),
+                        message: Envelope::new(
+                            "space/announce",
+                            space::Msg::Event(space::Event::Announced(cell)),
+                        ),
+                    })
+                    .await;
+                debug!("Published space announce for {:016x}", cell.0);
+            }
+        });
 
         debug!(
             "Space registry started, {} spaces",

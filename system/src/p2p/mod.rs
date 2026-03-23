@@ -17,7 +17,7 @@ use qdos_system_api::msg::H3Cell;
 use qdos_system_api::msg::p2p as p2p_msg;
 use qdos_system_api::Envelope;
 use tokio::sync::mpsc;
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, info, warn};
 
 /// Commands sent from SpaceBrokers to the swarm task.
 pub enum SwarmCmd {
@@ -107,52 +107,74 @@ pub async fn spawn_swarm() -> (
     (cmd_tx, event_rx)
 }
 
-/// Spawn a background task that drains SwarmEvent_ and publishes p2p events to the broker.
+/// Spawn a background task that drains SwarmEvent_ and publishes to the broker.
+///
+/// Gossipsub messages are deserialized back to their original `Envelope` and
+/// published on the global broker with the original topic, so IPC clients and
+/// actors see remote events transparently.
 pub fn drain_swarm_events(
     mut rx: mpsc::UnboundedReceiver<SwarmEvent_>,
     broker: kameo::prelude::ActorRef<Broker<Envelope>>,
 ) {
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
-            let (topic, msg) = match event {
+            match event {
                 SwarmEvent_::PeerDiscovered { peer, addrs } => {
                     info!("P2P peer discovered: {peer} at {}", addrs.first().map(|a| a.to_string()).unwrap_or_default());
-                    (
-                        "p2p/peer_discovered",
-                        p2p_msg::Msg::Event(p2p_msg::Event::PeerJoined {
-                            space: H3Cell(0),
-                            peer,
-                        }),
-                    )
+                    let _ = broker
+                        .tell(Publish {
+                            topic: "p2p/peer_discovered".into(),
+                            message: Envelope::new(
+                                "p2p/peer_discovered",
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerJoined {
+                                    space: H3Cell(0),
+                                    peer,
+                                }),
+                            ),
+                        })
+                        .await;
                 }
                 SwarmEvent_::PeerExpired { peer } => {
                     info!("P2P peer expired: {peer}");
-                    (
-                        "p2p/peer_expired",
-                        p2p_msg::Msg::Event(p2p_msg::Event::PeerLeft {
-                            space: H3Cell(0),
-                            peer,
-                        }),
-                    )
+                    let _ = broker
+                        .tell(Publish {
+                            topic: "p2p/peer_expired".into(),
+                            message: Envelope::new(
+                                "p2p/peer_expired",
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerLeft {
+                                    space: H3Cell(0),
+                                    peer,
+                                }),
+                            ),
+                        })
+                        .await;
                 }
                 SwarmEvent_::Received { cell, peer, data } => {
-                    debug!("P2P received {} bytes from {peer} on space {:016x}", data.len(), cell.0);
-                    (
-                        "p2p/received",
-                        p2p_msg::Msg::Event(p2p_msg::Event::Received {
-                            space: cell,
-                            peer,
-                            payload: data,
-                        }),
-                    )
+                    // Deserialize the original Envelope from gossipsub payload
+                    // and re-publish on the global broker with its original topic.
+                    match rkyv::from_bytes::<Envelope, rancor::Error>(&data) {
+                        Ok(envelope) => {
+                            info!(
+                                "gossipsub: received {:?} on space {:016x} from {peer}",
+                                envelope.topic, cell.0
+                            );
+                            let topic = envelope.topic.clone();
+                            let _ = broker
+                                .tell(Publish {
+                                    topic,
+                                    message: envelope,
+                                })
+                                .await;
+                        }
+                        Err(e) => {
+                            warn!(
+                                "gossipsub: failed to deserialize {} bytes from {peer} on space {:016x}: {e}",
+                                data.len(), cell.0
+                            );
+                        }
+                    }
                 }
-            };
-            let _ = broker
-                .tell(Publish {
-                    topic: topic.into(),
-                    message: Envelope::new(topic, msg),
-                })
-                .await;
+            }
         }
         debug!("Swarm event drain task exiting");
     });
@@ -185,7 +207,7 @@ async fn run_swarm(
                         if let Err(e) = swarm.behaviour_mut().gossipsub.subscribe(&t) {
                             warn!("gossipsub subscribe error: {e}");
                         } else {
-                            debug!("Subscribed to space topic {:016x}", cell.0);
+                            debug!("gossipsub: subscribed to {:016x}", cell.0);
                         }
                     }
                     SwarmCmd::Unsubscribe(cell) => {
@@ -198,7 +220,7 @@ async fn run_swarm(
                     SwarmCmd::Publish { cell, data } => {
                         let t = topic::space_topic(cell);
                         if let Err(e) = swarm.behaviour_mut().gossipsub.publish(t, data) {
-                            trace!("gossipsub publish (no peers?): {e}");
+                            debug!("gossipsub publish to {:016x}: {e}", cell.0);
                         }
                     }
                 }
@@ -226,6 +248,10 @@ async fn run_swarm(
                             if known_peers.insert(peer_id) {
                                 info!("mDNS discovered peer: {peer_id} at {addr}");
                                 swarm.behaviour_mut().gossipsub.add_explicit_peer(&peer_id);
+                                // Dial the peer to establish a connection for gossipsub.
+                                if let Err(e) = swarm.dial(addr.clone()) {
+                                    warn!("Failed to dial {peer_id}: {e}");
+                                }
                                 let _ = event_tx.send(SwarmEvent_::PeerDiscovered {
                                     peer: peer_id.to_string(),
                                     addrs: vec![addr],

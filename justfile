@@ -73,23 +73,27 @@ _p2p_rootfs: _p2p_build
     cp -r out out-peer2
     mkdir out-peer1/qdos out-peer2/qdos
 
-# Run two qdos containers on a shared network and test mDNS peer discovery.
+# Run two qdos containers on a shared network and test mDNS + gossipsub.
 # Both instances get separate rootfs (and therefore separate p2p keys).
-# Success: both logs show "mDNS discovered peer".
+# QDOS_SHARED_SPACE gives both a common space → same gossipsub topic.
+# Success: both logs show mDNS discovery AND gossipsub message receipt.
 p2p_test: _p2p_network _p2p_rootfs
     print "Starting two qdos peers on shared network..."; \
-    podman run -d --rm --name qdos-peer1 --network qdos-p2p --rootfs {{ source_directory() / "out-peer1" }} /init | ignore; \
-    podman run -d --rm --name qdos-peer2 --network qdos-p2p --rootfs {{ source_directory() / "out-peer2" }} /init | ignore; \
-    print "Waiting 10s for mDNS discovery..."; \
+    podman run -d --rm --name qdos-peer1 --network qdos-p2p -e QDOS_SHARED_SPACE=8a2a1072b59ffff --rootfs {{ source_directory() / "out-peer1" }} /init | ignore; \
+    podman run -d --rm --name qdos-peer2 --network qdos-p2p -e QDOS_SHARED_SPACE=8a2a1072b59ffff --rootfs {{ source_directory() / "out-peer2" }} /init | ignore; \
+    print "Waiting 10s for mDNS + gossipsub..."; \
     sleep 10sec; \
     print "--- peer1 logs ---"; \
-    try { podman logs qdos-peer1 | lines | where { |l| $l =~ "P2P|mDNS|peer" } | each { |l| print $l } }; \
+    try { podman logs qdos-peer1 | lines | where { |l| $l =~ "P2P|mDNS|peer|gossipsub|announce" } | each { |l| print $l } }; \
     print "--- peer2 logs ---"; \
-    try { podman logs qdos-peer2 | lines | where { |l| $l =~ "P2P|mDNS|peer" } | each { |l| print $l } }; \
-    let ok1 = (try { podman logs qdos-peer1 | str contains "mDNS discovered peer" } catch { false }); \
-    let ok2 = (try { podman logs qdos-peer2 | str contains "mDNS discovered peer" } catch { false }); \
+    try { podman logs qdos-peer2 | lines | where { |l| $l =~ "P2P|mDNS|peer|gossipsub|announce" } | each { |l| print $l } }; \
+    let mdns1 = (try { podman logs qdos-peer1 | str contains "mDNS discovered peer" } catch { false }); \
+    let mdns2 = (try { podman logs qdos-peer2 | str contains "mDNS discovered peer" } catch { false }); \
+    let gs1 = (try { podman logs qdos-peer1 | str contains "gossipsub: received" } catch { false }); \
+    let gs2 = (try { podman logs qdos-peer2 | str contains "gossipsub: received" } catch { false }); \
     podman stop -t 2 qdos-peer1 qdos-peer2 | ignore; \
-    if $ok1 and $ok2 { print "PASS: both peers discovered each other" } else { print "FAIL: peer discovery incomplete"; exit 1 }
+    if $mdns1 and $mdns2 { print "PASS: mDNS discovery" } else { print "FAIL: mDNS discovery"; exit 1 }; \
+    if $gs1 and $gs2 { print "PASS: gossipsub message exchange" } else { print "FAIL: gossipsub message exchange"; exit 1 }
 
 # Stop any running p2p test containers
 p2p_stop:
