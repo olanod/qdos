@@ -9,18 +9,21 @@ fn main() -> Result<()> {
     let mut args = pico_args::Arguments::from_env();
 
     let target: Option<String> = args.opt_value_from_str("--target")?;
+    let extra_bins: Vec<PathBuf> = args
+        .values_from_str("--bin")
+        .unwrap_or_default();
     let init_path: PathBuf = args
         .free_from_str()
-        .expect("Usage: qdboot [--target <Target>] <init-binary>");
+        .expect("Usage: qdboot [--target <Target>] [--bin <path>]... <init-binary>");
 
     if let Some(target_name) = target {
-        run_headless(init_path, &target_name)
+        run_headless(init_path, &target_name, extra_bins)
     } else {
-        run_interactive(init_path)
+        run_interactive(init_path, extra_bins)
     }
 }
 
-fn run_headless(init_path: PathBuf, target_name: &str) -> Result<()> {
+fn run_headless(init_path: PathBuf, target_name: &str, extra_bins: Vec<PathBuf>) -> Result<()> {
     use tui::Field;
     let target = target::Target::from_str(target_name)
         .unwrap_or_else(|_| panic!("Unknown target: {target_name}"));
@@ -31,12 +34,12 @@ fn run_headless(init_path: PathBuf, target_name: &str) -> Result<()> {
         (Field::User, "user".into()),
     ]);
 
-    let (qboot, _) = installer::QDboot::new(init_path)?;
+    let (qboot, _) = installer::QDboot::new(init_path, extra_bins)?;
     qboot.install(&config)
 }
 
-fn run_interactive(init_path: PathBuf) -> Result<()> {
-    let (qboot, updates) = installer::QDboot::new(init_path)?;
+fn run_interactive(init_path: PathBuf, extra_bins: Vec<PathBuf>) -> Result<()> {
+    let (qboot, updates) = installer::QDboot::new(init_path, extra_bins)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
@@ -77,15 +80,17 @@ pub mod installer {
 
     pub struct QDboot {
         init_binary: PathBuf,
+        extra_bins: Vec<PathBuf>,
         updater: Sender<Update>,
     }
 
     impl QDboot {
-        pub fn new(init_binary: PathBuf) -> io::Result<(Self, Receiver<Update>)> {
+        pub fn new(init_binary: PathBuf, extra_bins: Vec<PathBuf>) -> io::Result<(Self, Receiver<Update>)> {
             let (tx, rx) = mpsc::channel();
             Ok((
                 Self {
                     init_binary,
+                    extra_bins,
                     updater: tx,
                 },
                 rx,
@@ -129,6 +134,27 @@ pub mod installer {
                 let _ = self.updater.send(Update::File("init".into()));
                 Some((out, ino, HashSet::new()))
             };
+
+            // Install extra binaries at /bin/<name>
+            for bin_path in &self.extra_bins {
+                let name = bin_path
+                    .file_name()
+                    .expect("extra bin must have a filename");
+                let archive_path = Path::new("bin").join(name);
+                if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
+                    let mut file = File::open(bin_path)?;
+                    let size = file.metadata()?.size();
+                    Self::create_parent_dirs(out, &archive_path, ino, 0o40755, parents)?;
+                    Self::save_file_to_archive(out, &archive_path, ino, 0o100755, &mut file, size)?;
+                } else {
+                    let dest = out_dir.join(&archive_path);
+                    if let Some(parent) = dest.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::copy(bin_path, &dest)?;
+                }
+                let _ = self.updater.send(Update::File(archive_path));
+            }
 
             // Process packages
             let arch = target.get_str("arch").expect("target arch");
@@ -308,10 +334,24 @@ mod target {
             // "alpine-baselayout-data",
         ];
 
+        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + skia-vulkan)
+        const UI_RUNTIME: &[&str] = &[
+            "musl",               // dynamic linker
+            "libstdc++",          // C++ runtime (Skia)
+            "libgcc",             // GCC runtime
+            "fontconfig",         // font discovery
+            "freetype",           // font rendering
+            "libxkbcommon",       // keyboard maps
+            "libinput",           // input devices
+            "eudev-libs",         // libudev
+            "mesa-vulkan-virtio", // Vulkan ICD for virtio-gpu
+            "vulkan-loader",      // libvulkan.so
+        ];
+
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
             let (base_pkgs, ui): (&[&str], &[&str]) = match self {
                 Target::Container => (&[], &[]),
-                Target::Qemu | Target::QemuX86 => (&["linux-virt"], &[]),
+                Target::Qemu | Target::QemuX86 => (&["linux-virt"], Self::UI_RUNTIME),
             };
 
             Self::COMMON

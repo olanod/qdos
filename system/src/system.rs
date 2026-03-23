@@ -87,7 +87,7 @@ impl Message<Envelope> for System {
             }
             display::Event::CompositorReady { socket } => {
                 info!("Compositor ready, launching planet-aipe");
-                match std::process::Command::new("planet-aipe")
+                match std::process::Command::new("/bin/planet-aipe")
                     .env("WAYLAND_DISPLAY", &socket)
                     .env("XDG_RUNTIME_DIR", "/run/qdos")
                     .spawn()

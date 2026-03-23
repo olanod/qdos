@@ -52,7 +52,7 @@ impl Message<GpuReady> for Compositor {
         }
 
         info!("Launching qdos-ui-system");
-        match std::process::Command::new("qdos-ui-system").spawn() {
+        match std::process::Command::new("/bin/qdos-ui-system").spawn() {
             Ok(child) => {
                 info!("Launched qdos-ui-system (pid {})", child.id());
                 self.ui_process = Some(child);
@@ -79,7 +79,7 @@ impl Message<LaunchCompositor> for Compositor {
 
         // Spawn the Wayland compositor
         info!("Launching qdos-compositor");
-        match std::process::Command::new("qdos-compositor").spawn() {
+        match std::process::Command::new("/bin/qdos-compositor").spawn() {
             Ok(child) => {
                 info!("Launched qdos-compositor (pid {})", child.id());
                 self.compositor_process = Some(child);
