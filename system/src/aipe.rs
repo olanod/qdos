@@ -133,6 +133,7 @@ impl AipeManager {
             skills: req.skills,
             spawned_by: req.spawned_by,
             spawned: Vec::new(),
+            meta: Default::default(),
         };
 
         // If spawned by another aipe, record in parent's spawned list.
@@ -442,6 +443,16 @@ impl Message<Envelope> for AipeManager {
             aipe::Request::ReadLog { aipe: id, after } => {
                 if let Ok(entries) = self.read_log(id, after) {
                     self.respond(topic, aipe::Response::Log(entries)).await;
+                }
+            }
+            aipe::Request::SetMeta { aipe: id, key, value } => {
+                if let Some(state) = self.aipes.get_mut(&id) {
+                    state.info.meta.insert(key, value);
+                }
+            }
+            aipe::Request::DeleteMeta { aipe: id, key } => {
+                if let Some(state) = self.aipes.get_mut(&id) {
+                    state.info.meta.remove(&key);
                 }
             }
         }
