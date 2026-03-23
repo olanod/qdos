@@ -387,7 +387,7 @@ mod target {
             "mtdev",              // multitouch (libinput dep)
             "libexpat",           // XML parsing (fontconfig dep)
             "zlib",               // compression
-            "bzip2",              // compression (freetype dep)
+            "libbz2",             // compression (freetype dep)
             "libpng",             // PNG (freetype dep)
             "brotli-libs",        // brotli decompression (freetype dep)
             "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)

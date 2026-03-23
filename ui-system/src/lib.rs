@@ -7,7 +7,6 @@ slint::slint! {
         preferred-height: 1080px;
 
         in-out property <image> paper-texture;
-        in-out property <image> logo;
 
         // Paper texture fills the entire window
         Image {
@@ -19,7 +18,7 @@ slint::slint! {
 
         // Logo centered via absolute positioning
         Image {
-            source: logo;
+            source: @image-url("../assets/logo.png");
             width: root.height * 0.3;
             height: self.width;
             x: (root.width - self.width) / 2;
@@ -46,12 +45,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     let texture = paper::generate(1920, 1080, 42);
     splash.set_paper_texture(texture);
-
-    let logo = slint::Image::load_from_path(std::path::Path::new(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/assets/logo.png"),
-    ))
-    .expect("failed to load logo");
-    splash.set_logo(logo);
 
     splash.run()
 }

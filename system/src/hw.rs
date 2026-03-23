@@ -27,7 +27,7 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use tokio_stream::{Stream, wrappers::ReceiverStream};
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 pub(crate) mod display;
 mod modules_db;
@@ -80,7 +80,8 @@ impl Devices {
     pub async fn load_modules(&mut self, modules: HashSet<String>) -> io::Result<()> {
         for module in modules.into_iter() {
             let Some(mod_paths) = self.mod_db.resolve(&module) else {
-                return Err(io::ErrorKind::NotFound.into());
+                warn!("Module not found: {module}");
+                continue;
             };
             let mut set = JoinSet::<io::Result<_>>::new();
             let semaphore = Arc::new(Semaphore::new(1));
@@ -110,7 +111,37 @@ impl Devices {
                 }
             }
         }
+        info!("Module loading complete ({} loaded)", self.modules.len());
+
+        // Rescan for DRM devices that appeared during module loading
+        // (uevents may have been missed if they arrived while loading)
+        self.scan_drm_devices().await;
+
         Ok(())
+    }
+
+    async fn scan_drm_devices(&mut self) {
+        let Ok(mut entries) = fs::read_dir("/sys/class/drm").await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            // Only look at card devices (card0, card1, ...) not connectors (card0-HDMI-A-1)
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            if self.displays.contains_key(name_str) {
+                continue;
+            }
+            info!("DRM rescan: found {name_str}");
+            let actor = display::Display::spawn(display::Display::new(
+                self.broker.clone(),
+                name_str.to_owned(),
+            ));
+            actor.wait_for_startup().await;
+            self.displays.insert(name_str.to_owned(), actor);
+        }
     }
 }
 
@@ -124,16 +155,17 @@ impl Message<DeviceDetected> for Devices {
     ) -> Self::Reply {
         match msg {
             StreamMessage::Started(initial) => {
+                info!("Initial scan: {} devices", initial.len());
                 let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
                 let mut modules = self.mod_db.find_all_modules(modalias_list);
                 modules.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
+                info!("Loading {} modules", modules.len());
                 ctx.actor_ref()
                     .tell(LoadModules { modules })
                     .await
                     .map_err(io::Error::other)?;
             }
             StreamMessage::Next(event) => {
-                trace!("uevent: {:?}", &event);
                 let (topic, subsystem) = match &event {
                     device::Event::Added(i) => ("device/added", &i.subsystem),
                     device::Event::Removed(i) => ("device/removed", &i.subsystem),
@@ -149,6 +181,7 @@ impl Message<DeviceDetected> for Devices {
                 }
                 // React to DRM GPU hotplug
                 if subsystem.as_deref() == Some("drm") {
+                    info!("DRM uevent: {topic}");
                     self.handle_drm_event(&event).await;
                 }
 
@@ -349,15 +382,17 @@ impl Devices {
 
         let Some(card_name) = display::extract_card_name(info.devname.as_deref(), &info.path)
         else {
+            info!("DRM event ignored: devname={:?} path={}", info.devname, info.path);
             return;
         };
 
         match &event {
             device::Event::Added(_) => {
                 if self.displays.contains_key(card_name) {
+                    info!("DRM device already tracked: {card_name}");
                     return;
                 }
-                debug!("DRM device added: {card_name}");
+                info!("DRM device added: {card_name}");
                 let actor = display::Display::spawn(display::Display::new(
                     self.broker.clone(),
                     card_name.to_owned(),
