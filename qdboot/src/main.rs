@@ -344,7 +344,7 @@ mod target {
             "libxkbcommon",       // keyboard maps
             "libinput",           // input devices
             "eudev-libs",         // libudev
-            "mesa-vulkan-virtio", // Vulkan ICD for virtio-gpu
+            "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)
             "vulkan-loader",      // libvulkan.so
         ];
 

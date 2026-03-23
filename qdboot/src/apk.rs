@@ -32,24 +32,31 @@ impl Package {
     }
 }
 
+const REPOS: &[&str] = &["main", "community"];
+
 pub fn fetch_package(arch: &str, pkg: &str) -> Result<Package, ureq::Error> {
-    let apkindex = get_index(arch)?;
-    let PackageInfo { version, .. } = apkindex
-        .find(pkg)
-        .ok_or_else(|| ureq::Error::StatusCode(404))?;
-    let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/{pkg}-{version}.apk");
-    let (_head, body) = ureq::get(url).call()?.into_parts();
-    Ok(Package(body))
+    for repo in REPOS {
+        let Ok(index) = get_index(arch, repo) else {
+            continue;
+        };
+        let Some(PackageInfo { version, .. }) = index.find(pkg) else {
+            continue;
+        };
+        let url = format!("{MIRROR}/{CHANNEL}/{repo}/{arch}/{pkg}-{version}.apk");
+        let (_head, body) = ureq::get(url).call()?.into_parts();
+        return Ok(Package(body));
+    }
+    Err(ureq::Error::StatusCode(404))
 }
 
-fn get_index(arch: &str) -> Result<Index, ureq::Error> {
+fn get_index(arch: &str, repo: &str) -> Result<Index, ureq::Error> {
     let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
     let cache_dir = dirs.cache_dir();
     fs::create_dir_all(cache_dir)?;
-    let last_index_path = cache_dir.join("last_index");
-    let cached_archive_path = cache_dir.join("APKINDEX.tar.gz");
+    let last_index_path = cache_dir.join(format!("last_index_{repo}"));
+    let cached_archive_path = cache_dir.join(format!("APKINDEX_{repo}.tar.gz"));
 
-    let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/APKINDEX.tar.gz");
+    let url = format!("{MIRROR}/{CHANNEL}/{repo}/{arch}/APKINDEX.tar.gz");
     let index = ureq::head(&url).call()?;
     let modified = index.headers().get("last-modified").expect("header");
 
