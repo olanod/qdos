@@ -32,12 +32,10 @@ impl SpaceBroker {
     ) -> Self {
         let local = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
 
-        // Echo all local events to the global broker for IPC backward compat.
-        let echo = BrokerEcho::spawn(BrokerEcho {
-            target: global,
-            swarm_tx: swarm_tx.clone(),
-            cell,
-        });
+        // Echo local events to the global broker (non-request topics only).
+        // Gossipsub forwarding is done in SpaceBroker::publish() to avoid
+        // re-broadcast loops from gossipsub-injected messages.
+        let echo = BrokerEcho::spawn(BrokerEcho { target: global });
         // Subscribe echo to all topics on the local broker.
         let echo_ref = echo.clone();
         let local_ref = local.clone();
@@ -63,9 +61,22 @@ impl SpaceBroker {
         }
     }
 
-    /// Publish to this space's local broker.
-    /// Events are automatically echoed to the global broker and gossipsub.
+    /// Publish to this space's local broker and gossipsub.
+    ///
+    /// BrokerEcho handles the local→global echo for non-request topics.
+    /// Gossipsub forwarding is done here (not in BrokerEcho) so that
+    /// messages injected from remote gossipsub peers don't re-broadcast.
     pub async fn publish(&self, topic: &str, msg: Envelope) {
+        // Forward to gossipsub first (before local publish, to avoid cloning after move)
+        if let Some(tx) = &self.swarm_tx {
+            if let Ok(bytes) = rkyv::to_bytes::<rancor::Error>(&msg) {
+                let _ = tx.send(SwarmCmd::Publish {
+                    cell: self.cell,
+                    data: bytes.to_vec(),
+                });
+            }
+        }
+
         let _ = self
             .local
             .tell(Publish {
@@ -201,13 +212,15 @@ impl Drop for SpaceBroker {
     }
 }
 
-/// Forwards all messages from a space's local broker to the global broker
-/// (for IPC backward compatibility) and to gossipsub.
+/// Forwards events from a space's local broker to the global broker.
+///
+/// Only non-request topics are echoed — request topics stay local to avoid
+/// O(n) fan-out. Gossipsub forwarding is NOT done here (it's in
+/// SpaceBroker::publish) to prevent re-broadcast loops when messages arrive
+/// from remote peers via gossipsub and get injected into the local broker.
 #[derive(Actor)]
 struct BrokerEcho {
     target: ActorRef<Broker<Envelope>>,
-    swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
-    cell: H3Cell,
 }
 
 impl Message<Envelope> for BrokerEcho {
@@ -221,19 +234,9 @@ impl Message<Envelope> for BrokerEcho {
                 .target
                 .tell(Publish {
                     topic: msg.topic.clone(),
-                    message: msg.clone(),
+                    message: msg,
                 })
                 .await;
-        }
-
-        // Forward to gossipsub
-        if let Some(tx) = &self.swarm_tx {
-            if let Ok(bytes) = rkyv::to_bytes::<rancor::Error>(&msg) {
-                let _ = tx.send(SwarmCmd::Publish {
-                    cell: self.cell,
-                    data: bytes.to_vec(),
-                });
-            }
         }
     }
 }

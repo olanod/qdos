@@ -142,6 +142,17 @@ Each SpaceBroker maps to a gossipsub topic: `qdos/space/{cell:016x}`.
 - **Discovery**: mDNS discovers peers on the LAN; peers sharing a space cell
   subscribe to the same gossipsub topic
 
+## MachineAdapter
+
+Bridges machine-domain events from the global broker into the home space's
+local broker. Subscribes to `device/**`, `display/**`, `network/**`,
+`storage/**`, `machine/**`, and `system/**` on the global broker. When an
+event matches, it's republished to the home space's local broker so UI clients
+see hardware state through a single space subscription.
+
+Defined in `system/src/machine_adapter.rs`, not in the space module, since it
+belongs to the machine domain side of the bridge.
+
 ## Testing
 
 Unit tests cover the core integration points:

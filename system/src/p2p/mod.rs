@@ -107,14 +107,16 @@ pub async fn spawn_swarm() -> (
     (cmd_tx, event_rx)
 }
 
-/// Spawn a background task that drains SwarmEvent_ and publishes to the broker.
+/// Spawn a background task that drains SwarmEvent_ and publishes to brokers.
 ///
 /// Gossipsub messages are deserialized back to their original `Envelope` and
-/// published on the global broker with the original topic, so IPC clients and
-/// actors see remote events transparently.
+/// published on the space's local broker (via BrokerTable lookup) so per-space
+/// actors (AipeManager) see remote messages. Peer discovery/expiry events go
+/// to the global broker.
 pub fn drain_swarm_events(
     mut rx: mpsc::UnboundedReceiver<SwarmEvent_>,
     broker: kameo::prelude::ActorRef<Broker<Envelope>>,
+    broker_table: crate::space::BrokerTable,
 ) {
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
@@ -150,16 +152,19 @@ pub fn drain_swarm_events(
                         .await;
                 }
                 SwarmEvent_::Received { cell, peer, data } => {
-                    // Deserialize the original Envelope from gossipsub payload
-                    // and re-publish on the global broker with its original topic.
                     match rkyv::from_bytes::<Envelope, rancor::Error>(&data) {
                         Ok(envelope) => {
                             info!(
                                 "gossipsub: received {:?} on space {:016x} from {peer}",
                                 envelope.topic, cell.0
                             );
+                            // Route to the space's local broker so per-space
+                            // actors (AipeManager) see remote messages directly.
+                            let target = broker_table
+                                .get(&cell)
+                                .unwrap_or_else(|| broker.clone());
                             let topic = envelope.topic.clone();
-                            let _ = broker
+                            let _ = target
                                 .tell(Publish {
                                     topic,
                                     message: envelope,

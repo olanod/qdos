@@ -260,9 +260,10 @@ impl Actor for SpaceRegistry {
             }
         }
 
-        // After startup, publish an announce to each space's local broker.
-        // This lets remote peers know we joined and exercises the gossipsub path.
+        // After startup, publish an announce to each space via SpaceBroker::publish
+        // so the message reaches both the local broker and gossipsub.
         // Delayed slightly so mDNS discovery + gossipsub mesh can form first.
+        let swarm_tx = this.swarm_tx.clone();
         let spaces_for_announce: Vec<(H3Cell, ActorRef<Broker<Envelope>>)> = this
             .spaces
             .iter()
@@ -271,13 +272,25 @@ impl Actor for SpaceRegistry {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
             for (cell, local_broker) in spaces_for_announce {
+                let envelope = Envelope::new(
+                    "space/announce",
+                    space::Msg::Event(space::Event::Announced(cell)),
+                );
+
+                // Forward to gossipsub
+                if let Some(tx) = &swarm_tx {
+                    if let Ok(bytes) = rkyv::to_bytes::<rancor::Error>(&envelope) {
+                        let _ = tx.send(SwarmCmd::Publish {
+                            cell,
+                            data: bytes.to_vec(),
+                        });
+                    }
+                }
+
                 let _ = local_broker
                     .tell(Publish {
                         topic: "space/announce".into(),
-                        message: Envelope::new(
-                            "space/announce",
-                            space::Msg::Event(space::Event::Announced(cell)),
-                        ),
+                        message: envelope,
                     })
                     .await;
                 debug!("Published space announce for {:016x}", cell.0);
