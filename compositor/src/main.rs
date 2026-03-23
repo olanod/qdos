@@ -1,5 +1,6 @@
-mod state;
 mod handlers;
+mod input;
+mod state;
 
 use tracing::info;
 

@@ -229,6 +229,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     info!("Wayland socket: {socket_path}");
 
+    // -- Input --
+    crate::input::init_libinput(&mut event_loop)?;
+
     // Render initial frame
     render_frame(&mut data);
 

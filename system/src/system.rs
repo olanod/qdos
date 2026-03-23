@@ -3,10 +3,10 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::aipe::AipeManager;
-use crate::compositor::{Compositor, StartModeset};
+use crate::compositor::{Compositor, LaunchCompositor, StartModeset};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -36,7 +36,9 @@ impl Message<Cmd> for System {
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
             Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
-            Cmd::LaunchUi => {} // Reserved for future use (launch planet-aipe as Wayland client)
+            Cmd::LaunchUi => {
+                let _ = self.compositor.tell(LaunchCompositor).await;
+            }
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
@@ -83,9 +85,19 @@ impl Message<Envelope> for System {
                         .await;
                 }
             }
+            display::Event::CompositorReady { socket } => {
+                info!("Compositor ready, launching planet-aipe");
+                match std::process::Command::new("planet-aipe")
+                    .env("WAYLAND_DISPLAY", &socket)
+                    .env("XDG_RUNTIME_DIR", "/run/qdos")
+                    .spawn()
+                {
+                    Ok(child) => info!("Launched planet-aipe (pid {})", child.id()),
+                    Err(e) => warn!("Failed to launch planet-aipe: {e}"),
+                }
+            }
             display::Event::ConnectorChanged(_)
             | display::Event::Modesetting { .. }
-            | display::Event::CompositorReady { .. }
             | display::Event::Lost { .. } => {}
         }
     }
