@@ -3483,21 +3483,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "drm"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a41816e58f47f49acfd956651055ddcf137c4882c2098c30c448817af21183a"
-dependencies = [
- "bitflags 2.11.0",
- "bytemuck",
- "bytemuck_derive",
- "drm-ffi",
- "drm-fourcc",
- "libc",
- "rustix 1.1.4",
-]
-
-[[package]]
 name = "drm-ffi"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4147,7 +4132,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce852e998d3ca5e4a97014fb31c940dc5ef344ec7d364984525fd11e8a547e6a"
 dependencies = [
  "bitflags 2.11.0",
- "drm 0.14.1",
+ "drm",
  "drm-fourcc",
  "gbm-sys",
  "libc",
@@ -4772,7 +4757,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b8827952ecfbbf76c8cb5bc3388ca9124c34f2b4fe5dffcfe57800d2a484885"
 dependencies = [
  "calloop 0.14.4",
- "drm 0.14.1",
+ "drm",
  "gbm",
  "glutin",
  "i-slint-common",
@@ -7646,8 +7631,6 @@ name = "qdos-system"
 version = "0.1.0"
 dependencies = [
  "dhcparse",
- "drm 0.15.0",
- "drm-fourcc",
  "etherparse",
  "eyra",
  "flate2",
@@ -8826,7 +8809,7 @@ dependencies = [
  "cgmath",
  "cursor-icon",
  "downcast-rs 1.2.1",
- "drm 0.14.1",
+ "drm",
  "drm-ffi",
  "drm-fourcc",
  "errno",
@@ -8923,7 +8906,7 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fa68109eb23955c216dadb780b0a82e5b0d1dd4b649d4a52b59100eb83a30e96"
 dependencies = [
- "drm 0.14.1",
+ "drm",
 ]
 
 [[package]]
@@ -8984,7 +8967,7 @@ checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
 dependencies = [
  "as-raw-xcb-connection",
  "bytemuck",
- "drm 0.14.1",
+ "drm",
  "fastrand",
  "js-sys",
  "memmap2",

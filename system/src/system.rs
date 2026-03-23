@@ -6,7 +6,7 @@ use tokio::io;
 use tracing::{info, warn};
 
 use crate::aipe::AipeManager;
-use crate::compositor::{Compositor, LaunchCompositor, StartModeset};
+use crate::compositor::{Compositor, GpuReady, LaunchCompositor};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -81,7 +81,7 @@ impl Message<Envelope> for System {
                 if info.connectors.iter().any(|c| c.connected) {
                     let _ = self
                         .compositor
-                        .tell(StartModeset { card: info.card })
+                        .tell(GpuReady { card: info.card })
                         .await;
                 }
             }
