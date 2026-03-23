@@ -101,6 +101,97 @@ impl SpaceBroker {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn;
+    use kameo_actors::DeliveryStrategy;
+    use qdos_system_api::msg::AipeId;
+    use qdos_system_api::aipe;
+    use tokio::time::{timeout, Duration};
+
+    const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
+
+    #[derive(Actor)]
+    struct Sink(tokio::sync::mpsc::UnboundedSender<Envelope>);
+
+    impl Message<Envelope> for Sink {
+        type Reply = ();
+        async fn handle(&mut self, msg: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+            let _ = self.0.send(msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn echo_forwards_events_to_global() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Sink::spawn(Sink(tx));
+
+        let _ = global
+            .tell(Subscribe {
+                topic: Pattern::new("**").unwrap(),
+                recipient: sink.recipient(),
+            })
+            .await;
+
+        let sb = SpaceBroker::new(TEST_CELL, global, None);
+        // Wait for the echo subscription (spawned in a tokio task)
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let envelope = Envelope::new(
+            "aipe/created",
+            aipe::Msg::Event(aipe::Event::Removed(AipeId(1))),
+        );
+        sb.publish("aipe/created", envelope).await;
+
+        let msg = timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("timed out waiting for global delivery")
+            .expect("channel closed");
+        assert_eq!(msg.topic, "aipe/created");
+    }
+
+    #[tokio::test]
+    async fn echo_skips_request_topics() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Sink::spawn(Sink(tx));
+
+        let _ = global
+            .tell(Subscribe {
+                topic: Pattern::new("**").unwrap(),
+                recipient: sink.recipient(),
+            })
+            .await;
+
+        let sb = SpaceBroker::new(TEST_CELL, global, None);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Request topics should NOT be echoed to global
+        let envelope = Envelope::new(
+            "aipe/request",
+            aipe::Msg::Request(aipe::Request::List(None)),
+        );
+        sb.publish("aipe/request", envelope).await;
+
+        // Also publish a non-request event after, to prove the broker is working
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let marker = Envelope::new(
+            "test/marker",
+            aipe::Msg::Event(aipe::Event::Removed(AipeId(99))),
+        );
+        sb.publish("test/marker", marker).await;
+
+        // We should only see the marker, not the request
+        let msg = timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        assert_eq!(msg.topic, "test/marker");
+    }
+}
+
 impl Drop for SpaceBroker {
     fn drop(&mut self) {
         if let Some(tx) = &self.swarm_tx {
@@ -123,14 +214,17 @@ impl Message<Envelope> for BrokerEcho {
     type Reply = ();
 
     async fn handle(&mut self, msg: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
-        // Forward to global broker for IPC clients
-        let _ = self
-            .target
-            .tell(Publish {
-                topic: msg.topic.clone(),
-                message: msg.clone(),
-            })
-            .await;
+        // Skip echoing request topics to global — they're handled directly by
+        // per-space actors subscribed to the local broker, avoiding O(n) fan-out.
+        if !msg.topic.ends_with("/request") {
+            let _ = self
+                .target
+                .tell(Publish {
+                    topic: msg.topic.clone(),
+                    message: msg.clone(),
+                })
+                .await;
+        }
 
         // Forward to gossipsub
         if let Some(tx) = &self.swarm_tx {

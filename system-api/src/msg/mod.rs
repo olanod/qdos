@@ -64,6 +64,9 @@ pub enum ClientMsg {
     Subscribe { pattern: String },
     Unsubscribe { pattern: String },
     Publish(Envelope),
+    /// Set the space context for this IPC session.
+    /// Subsequent Subscribe/Publish are routed to the space's local broker.
+    SetContext { space: H3Cell },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -71,6 +74,8 @@ pub enum ServerMsg {
     Delivery(Envelope),
     Ack,
     Error(String),
+    /// Confirms context was set, returns the resolved cell.
+    ContextSet(H3Cell),
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]

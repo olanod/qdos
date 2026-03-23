@@ -35,8 +35,6 @@ pub struct AipeManager {
     space_cell: H3Cell,
     /// Space-local broker — events published here are echoed to global + gossipsub.
     broker: ActorRef<Broker<Envelope>>,
-    /// Global broker — subscribed to for incoming IPC requests.
-    global_broker: ActorRef<Broker<Envelope>>,
     containers: ActorRef<ContainerManager>,
     aipes: HashMap<AipeId, AipeState>,
     next_id: u32,
@@ -56,14 +54,12 @@ impl AipeManager {
     pub fn new(
         space_cell: H3Cell,
         broker: ActorRef<Broker<Envelope>>,
-        global_broker: ActorRef<Broker<Envelope>>,
         containers: ActorRef<ContainerManager>,
     ) -> Self {
         AipeManager {
             self_ref: None,
             space_cell,
             broker,
-            global_broker,
             containers,
             aipes: HashMap::new(),
             next_id: 1,
@@ -488,13 +484,12 @@ impl Actor for AipeManager {
     ) -> Result<Self, Self::Error> {
         this.self_ref = Some(actor_ref.clone());
 
-        // Subscribe to aipe requests on the global broker (for IPC compatibility).
-        // Each per-space AipeManager receives all aipe/* messages but only handles
-        // requests for aipes it owns (or Create requests targeting its space).
+        // Subscribe to aipe requests on the space's local broker.
+        // IPC clients must SetContext before publishing aipe requests.
         let _ = this
-            .global_broker
+            .broker
             .tell(Subscribe {
-                topic: Pattern::new("aipe/*").expect("valid pattern"),
+                topic: Pattern::new("aipe/**").expect("valid pattern"),
                 recipient: actor_ref.recipient(),
             })
             .await;
@@ -683,7 +678,7 @@ mod tests {
     const TEST_SPACE: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
     fn test_mgr(broker: ActorRef<Broker<Envelope>>, containers: ActorRef<ContainerManager>) -> ActorRef<AipeManager> {
-        AipeManager::spawn(AipeManager::new(TEST_SPACE, broker.clone(), broker, containers))
+        AipeManager::spawn(AipeManager::new(TEST_SPACE, broker, containers))
     }
 
     fn test_create_req() -> aipe::CreateAipe {

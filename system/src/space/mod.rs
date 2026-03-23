@@ -2,6 +2,7 @@ pub mod broker;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
 use glob::Pattern;
@@ -20,6 +21,56 @@ use broker::SpaceBroker;
 
 const SPACES_FILE: &str = "/qdos/spaces.bin";
 
+/// Shared lookup table: H3Cell → local broker ref.
+/// Updated by SpaceRegistry on create/delete. Read by IpcBridge/ClientProxy.
+#[derive(Clone)]
+pub struct BrokerTable {
+    inner: Arc<RwLock<BrokerTableInner>>,
+}
+
+struct BrokerTableInner {
+    home_cell: Option<H3Cell>,
+    brokers: HashMap<H3Cell, ActorRef<Broker<Envelope>>>,
+}
+
+impl BrokerTable {
+    pub fn new() -> Self {
+        BrokerTable {
+            inner: Arc::new(RwLock::new(BrokerTableInner {
+                home_cell: None,
+                brokers: HashMap::new(),
+            })),
+        }
+    }
+
+    /// Look up a space's local broker.
+    pub fn get(&self, cell: &H3Cell) -> Option<ActorRef<Broker<Envelope>>> {
+        self.inner.read().unwrap().brokers.get(cell).cloned()
+    }
+
+    /// Get the home space's local broker.
+    pub fn home(&self) -> Option<ActorRef<Broker<Envelope>>> {
+        let inner = self.inner.read().unwrap();
+        inner.home_cell.and_then(|c| inner.brokers.get(&c).cloned())
+    }
+
+    pub fn home_cell(&self) -> Option<H3Cell> {
+        self.inner.read().unwrap().home_cell
+    }
+
+    pub(crate) fn set_home(&self, cell: H3Cell) {
+        self.inner.write().unwrap().home_cell = Some(cell);
+    }
+
+    pub(crate) fn insert(&self, cell: H3Cell, broker: ActorRef<Broker<Envelope>>) {
+        self.inner.write().unwrap().brokers.insert(cell, broker);
+    }
+
+    pub(crate) fn remove(&self, cell: &H3Cell) {
+        self.inner.write().unwrap().brokers.remove(cell);
+    }
+}
+
 /// Per-space handle holding the broker, aipe manager, and metadata.
 pub struct SpaceHandle {
     pub info: space::SpaceInfo,
@@ -35,6 +86,7 @@ pub struct SpaceRegistry {
     home_cell: H3Cell,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
     persist_path: PathBuf,
+    broker_table: BrokerTable,
 }
 
 // Re-export for system.rs compatibility
@@ -44,8 +96,9 @@ pub fn space_manager(
     broker: ActorRef<Broker<Envelope>>,
     containers: ActorRef<ContainerManager>,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
+    broker_table: BrokerTable,
 ) -> ActorRef<SpaceRegistry> {
-    SpaceRegistry::spawn(SpaceRegistry::new(broker, containers, swarm_tx))
+    SpaceRegistry::spawn(SpaceRegistry::new(broker, containers, swarm_tx, broker_table))
 }
 
 impl SpaceRegistry {
@@ -53,6 +106,7 @@ impl SpaceRegistry {
         broker: ActorRef<Broker<Envelope>>,
         containers: ActorRef<ContainerManager>,
         swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
+        broker_table: BrokerTable,
     ) -> Self {
         SpaceRegistry {
             global_broker: broker,
@@ -61,6 +115,7 @@ impl SpaceRegistry {
             home_cell: random_res12_cell(),
             swarm_tx,
             persist_path: PathBuf::from(SPACES_FILE),
+            broker_table,
         }
     }
 
@@ -75,9 +130,10 @@ impl SpaceRegistry {
         let aipes = AipeManager::spawn(AipeManager::new(
             info.cell,
             broker.local().clone(),
-            self.global_broker.clone(),
             self.containers.clone(),
         ));
+
+        self.broker_table.insert(info.cell, broker.local().clone());
 
         SpaceHandle {
             info,
@@ -179,6 +235,8 @@ impl Actor for SpaceRegistry {
             this.spaces.insert(info.cell, handle);
             this.persist().await;
         }
+
+        this.broker_table.set_home(this.home_cell);
 
         // If QDOS_SHARED_SPACE is set, create an additional space with that cell
         // (for testing gossipsub message exchange between peers).
@@ -378,6 +436,8 @@ impl SpaceRegistry {
             return;
         }
         if let Some(handle) = self.spaces.remove(&cell) {
+            self.broker_table.remove(&cell);
+
             // Stop the space's aipe manager.
             let _ = handle.aipes.stop_gracefully().await;
             handle.aipes.wait_for_shutdown().await;
@@ -432,4 +492,109 @@ fn parent_res7(cell: H3Cell) -> H3Cell {
         h |= 7u64 << (44 - i * 3);
     }
     H3Cell(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn;
+    use kameo_actors::DeliveryStrategy;
+    use qdos_system_api::aipe;
+    use tokio::time::Duration;
+
+    const CELL_A: H3Cell = H3Cell(0x8a2a1072b59ffff);
+    const CELL_B: H3Cell = H3Cell(0x8a2a1072b5bffff);
+
+    #[tokio::test]
+    async fn broker_table_crud() {
+        let table = BrokerTable::new();
+        let broker_a = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker_b = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+
+        assert!(table.get(&CELL_A).is_none());
+
+        table.insert(CELL_A, broker_a.clone());
+        table.insert(CELL_B, broker_b.clone());
+
+        assert!(table.get(&CELL_A).is_some());
+        assert!(table.get(&CELL_B).is_some());
+        assert_eq!(table.get(&CELL_A).unwrap().id(), broker_a.id());
+
+        table.remove(&CELL_A);
+        assert!(table.get(&CELL_A).is_none());
+        assert!(table.get(&CELL_B).is_some());
+    }
+
+    #[tokio::test]
+    async fn broker_table_home() {
+        let table = BrokerTable::new();
+        assert!(table.home().is_none());
+        assert!(table.home_cell().is_none());
+
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        table.insert(CELL_A, broker.clone());
+        table.set_home(CELL_A);
+
+        assert_eq!(table.home_cell(), Some(CELL_A));
+        assert_eq!(table.home().unwrap().id(), broker.id());
+    }
+
+    #[tokio::test]
+    async fn scoped_aipe_routing() {
+        use crate::aipe::{AipeManager, ListAipes};
+
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(global.clone());
+
+        // Two spaces with separate local brokers
+        let sb_a = broker::SpaceBroker::new(CELL_A, global.clone(), None);
+        let sb_b = broker::SpaceBroker::new(CELL_B, global.clone(), None);
+
+        // Per-space AipeManagers (subscribe to their local broker in on_start)
+        let mgr_a = AipeManager::spawn(AipeManager::new(
+            CELL_A,
+            sb_a.local().clone(),
+            containers.clone(),
+        ));
+        let mgr_b = AipeManager::spawn(AipeManager::new(
+            CELL_B,
+            sb_b.local().clone(),
+            containers.clone(),
+        ));
+
+        // Wait for subscriptions
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Publish Create targeting space A on space A's local broker
+        let create = aipe::CreateAipe {
+            username: "alice".into(),
+            bio: "test".into(),
+            space: CELL_A,
+            cell: None,
+            skills: vec![],
+            spawned_by: None,
+        };
+        let _ = sb_a
+            .local()
+            .tell(Publish {
+                topic: "aipe/request".into(),
+                message: Envelope::new(
+                    "aipe/request",
+                    aipe::Msg::Request(aipe::Request::Create(create)),
+                ),
+            })
+            .await;
+
+        // Wait for processing
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Space A has the aipe
+        let list_a = mgr_a.ask(ListAipes { space: None }).await.unwrap();
+        assert_eq!(list_a.len(), 1, "space A should have 1 aipe");
+        assert_eq!(list_a[0].username, "alice");
+
+        // Space B has none
+        let list_b = mgr_b.ask(ListAipes { space: None }).await.unwrap();
+        assert_eq!(list_b.len(), 0, "space B should have 0 aipes");
+    }
 }

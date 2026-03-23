@@ -77,7 +77,7 @@ _p2p_rootfs: _p2p_build
 # Both instances get separate rootfs (and therefore separate p2p keys).
 # QDOS_SHARED_SPACE gives both a common space → same gossipsub topic.
 # Success: both logs show mDNS discovery AND gossipsub message receipt.
-p2p_test: _p2p_network _p2p_rootfs
+@p2p_test: _p2p_network _p2p_rootfs
     print "Starting two qdos peers on shared network..."; \
     podman run -d --rm --name qdos-peer1 --network qdos-p2p -e QDOS_SHARED_SPACE=8a2a1072b59ffff --rootfs {{ source_directory() / "out-peer1" }} /init | ignore; \
     podman run -d --rm --name qdos-peer2 --network qdos-p2p -e QDOS_SHARED_SPACE=8a2a1072b59ffff --rootfs {{ source_directory() / "out-peer2" }} /init | ignore; \
