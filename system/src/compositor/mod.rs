@@ -73,11 +73,9 @@ impl Message<StartModeset> for Compositor {
                     ))
                     .await;
 
-                // Launch the system UI (Slint with linuxkms backend)
-                let dev_path = format!("/dev/dri/{}", msg.card);
-                match std::process::Command::new("qdos-ui-system")
-                    .env("SLINT_KMS_DEVICE", &dev_path)
-                    .spawn()
+                // Launch the system UI (Slint with linuxkms backend).
+                // Slint auto-discovers /dev/dri/card* devices.
+                match std::process::Command::new("qdos-ui-system").spawn()
                 {
                     Ok(child) => info!("Launched qdos-ui-system (pid {})", child.id()),
                     Err(e) => warn!("Failed to launch qdos-ui-system: {e}"),

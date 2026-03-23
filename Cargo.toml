@@ -13,6 +13,7 @@ members = [
   "bonzo-macros",
   "aipex",
   "ui-system",
+  "compositor",
 ]
 exclude = ["skills/counter"]
 
