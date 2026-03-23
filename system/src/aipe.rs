@@ -24,13 +24,19 @@ const AIPEX_STATE_DIR: &str = "/qdos/aipes";
 /// Channel for sending commands to a running aipex relay task.
 type AipexSender = tokio::sync::mpsc::UnboundedSender<DaemonCmd>;
 
-/// Manages all aipe lifecycle: CRUD, skills, tasks, logs, and exec.
+/// Per-space aipe lifecycle manager: CRUD, skills, tasks, logs, and exec.
 ///
-/// Subscribes to `aipe/*` on the broker for request handling.
-/// Delegates machine allocation to `ContainerManager` via direct messages.
+/// Each space gets its own AipeManager. Subscribes to `aipe/*` on the
+/// global broker (for IPC requests) and publishes events to the space's
+/// local broker (echoed to global via BrokerEcho).
 pub struct AipeManager {
     self_ref: Option<ActorRef<AipeManager>>,
+    /// The space this manager belongs to.
+    space_cell: H3Cell,
+    /// Space-local broker — events published here are echoed to global + gossipsub.
     broker: ActorRef<Broker<Envelope>>,
+    /// Global broker — subscribed to for incoming IPC requests.
+    global_broker: ActorRef<Broker<Envelope>>,
     containers: ActorRef<ContainerManager>,
     aipes: HashMap<AipeId, AipeState>,
     next_id: u32,
@@ -46,21 +52,18 @@ struct AipeState {
     aipex: Option<AipexSender>,
 }
 
-pub fn aipe_manager(
-    broker: ActorRef<Broker<Envelope>>,
-    containers: ActorRef<ContainerManager>,
-) -> ActorRef<AipeManager> {
-    AipeManager::spawn(AipeManager::new(broker, containers))
-}
-
 impl AipeManager {
     pub fn new(
+        space_cell: H3Cell,
         broker: ActorRef<Broker<Envelope>>,
+        global_broker: ActorRef<Broker<Envelope>>,
         containers: ActorRef<ContainerManager>,
     ) -> Self {
         AipeManager {
             self_ref: None,
+            space_cell,
             broker,
+            global_broker,
             containers,
             aipes: HashMap::new(),
             next_id: 1,
@@ -355,6 +358,10 @@ impl Message<Envelope> for AipeManager {
 
         match req {
             aipe::Request::Create(create) => {
+                // Only handle creates targeting this space.
+                if create.space != self.space_cell {
+                    return;
+                }
                 match self.create_aipe(create) {
                     Ok(info) => {
                         self.publish("aipe/created", aipe::Event::Created(info.clone()))
@@ -481,15 +488,18 @@ impl Actor for AipeManager {
     ) -> Result<Self, Self::Error> {
         this.self_ref = Some(actor_ref.clone());
 
+        // Subscribe to aipe requests on the global broker (for IPC compatibility).
+        // Each per-space AipeManager receives all aipe/* messages but only handles
+        // requests for aipes it owns (or Create requests targeting its space).
         let _ = this
-            .broker
+            .global_broker
             .tell(Subscribe {
                 topic: Pattern::new("aipe/*").expect("valid pattern"),
                 recipient: actor_ref.recipient(),
             })
             .await;
 
-        debug!("Aipe manager started");
+        debug!("Aipe manager started for space {:016x}", this.space_cell.0);
         Ok(this)
     }
 
@@ -670,11 +680,17 @@ mod tests {
     use kameo::actor::Spawn;
     use kameo_actors::DeliveryStrategy;
 
+    const TEST_SPACE: H3Cell = H3Cell(0x8a2a1072b59ffff);
+
+    fn test_mgr(broker: ActorRef<Broker<Envelope>>, containers: ActorRef<ContainerManager>) -> ActorRef<AipeManager> {
+        AipeManager::spawn(AipeManager::new(TEST_SPACE, broker.clone(), broker, containers))
+    }
+
     fn test_create_req() -> aipe::CreateAipe {
         aipe::CreateAipe {
             username: "test-aipe".into(),
             bio: "a test aipe".into(),
-            space: H3Cell(0x8a2a1072b59ffff),
+            space: TEST_SPACE,
             cell: None,
             skills: vec!["echo".into()],
             spawned_by: None,
@@ -685,7 +701,7 @@ mod tests {
     async fn create_and_get() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let containers = crate::container::container_manager(broker.clone());
-        let mgr = aipe_manager(broker, containers);
+        let mgr = test_mgr(broker, containers);
 
         let info = mgr
             .ask(CreateAipe {
@@ -704,7 +720,7 @@ mod tests {
     async fn list_and_delete() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let containers = crate::container::container_manager(broker.clone());
-        let mgr = aipe_manager(broker, containers);
+        let mgr = test_mgr(broker, containers);
 
         let a = mgr
             .ask(CreateAipe {
@@ -725,7 +741,7 @@ mod tests {
     async fn skills() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let containers = crate::container::container_manager(broker.clone());
-        let mgr = aipe_manager(broker, containers);
+        let mgr = test_mgr(broker, containers);
 
         let info = mgr
             .ask(CreateAipe {
@@ -764,7 +780,7 @@ mod tests {
     async fn log_entries() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let containers = crate::container::container_manager(broker.clone());
-        let mgr = aipe_manager(broker, containers);
+        let mgr = test_mgr(broker, containers);
 
         let info = mgr
             .ask(CreateAipe {
@@ -798,7 +814,7 @@ mod tests {
     async fn tasks() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let containers = crate::container::container_manager(broker.clone());
-        let mgr = aipe_manager(broker, containers);
+        let mgr = test_mgr(broker, containers);
 
         let info = mgr
             .ask(CreateAipe {

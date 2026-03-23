@@ -13,23 +13,24 @@ use tokio::io;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::aipe::AipeManager;
+use crate::container::ContainerManager;
 use crate::p2p::SwarmCmd;
 use broker::SpaceBroker;
 
 const SPACES_FILE: &str = "/qdos/spaces.bin";
 
-/// Per-space handle holding the broker and metadata.
+/// Per-space handle holding the broker, aipe manager, and metadata.
 pub struct SpaceHandle {
     pub info: space::SpaceInfo,
     pub broker: SpaceBroker,
+    pub aipes: ActorRef<AipeManager>,
 }
 
-/// Manages all spaces and their per-space brokers.
-///
-/// Replaces the old flat SpaceManager. Each space gets a SpaceBroker
-/// that wraps the global broker (Phase 1) and optionally bridges to gossipsub.
+/// Manages all spaces, their per-space brokers, and per-space aipe managers.
 pub struct SpaceRegistry {
     global_broker: ActorRef<Broker<Envelope>>,
+    containers: ActorRef<ContainerManager>,
     spaces: HashMap<H3Cell, SpaceHandle>,
     home_cell: H3Cell,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
@@ -41,18 +42,21 @@ pub type SpaceManager = SpaceRegistry;
 
 pub fn space_manager(
     broker: ActorRef<Broker<Envelope>>,
+    containers: ActorRef<ContainerManager>,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
 ) -> ActorRef<SpaceRegistry> {
-    SpaceRegistry::spawn(SpaceRegistry::new(broker, swarm_tx))
+    SpaceRegistry::spawn(SpaceRegistry::new(broker, containers, swarm_tx))
 }
 
 impl SpaceRegistry {
     pub fn new(
         broker: ActorRef<Broker<Envelope>>,
+        containers: ActorRef<ContainerManager>,
         swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
     ) -> Self {
         SpaceRegistry {
             global_broker: broker,
+            containers,
             spaces: HashMap::new(),
             home_cell: random_res12_cell(),
             swarm_tx,
@@ -66,7 +70,20 @@ impl SpaceRegistry {
             self.global_broker.clone(),
             self.swarm_tx.clone(),
         );
-        SpaceHandle { info, broker }
+
+        // Each space gets its own AipeManager scoped to its local broker.
+        let aipes = AipeManager::spawn(AipeManager::new(
+            info.cell,
+            broker.local().clone(),
+            self.global_broker.clone(),
+            self.containers.clone(),
+        ));
+
+        SpaceHandle {
+            info,
+            broker,
+            aipes,
+        }
     }
 
     async fn persist(&self) {
@@ -175,6 +192,11 @@ impl Actor for SpaceRegistry {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
+        // Stop all per-space aipe managers.
+        for handle in self.spaces.values() {
+            let _ = handle.aipes.stop_gracefully().await;
+            handle.aipes.wait_for_shutdown().await;
+        }
         self.persist().await;
         debug!("Space registry stopped");
         Ok(())
@@ -309,7 +331,11 @@ impl SpaceRegistry {
             .await;
             return;
         }
-        if self.spaces.remove(&cell).is_some() {
+        if let Some(handle) = self.spaces.remove(&cell) {
+            // Stop the space's aipe manager.
+            let _ = handle.aipes.stop_gracefully().await;
+            handle.aipes.wait_for_shutdown().await;
+
             self.persist().await;
             self.publish_response("space/deleted", space::Response::Deleted)
                 .await;
