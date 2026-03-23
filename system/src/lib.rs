@@ -30,6 +30,7 @@ pub mod container;
 mod libc_shim;
 mod ipc;
 mod network;
+mod p2p;
 mod sandbox;
 mod space;
 mod system;
@@ -106,6 +107,8 @@ fn run_system() {
         .expect("tokio runtime");
     rt.block_on(async {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let (swarm_tx, _swarm_rx) = p2p::spawn_swarm().await;
+
         let hw = hw::device_manager(broker.clone()).await;
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
@@ -113,7 +116,7 @@ fn run_system() {
         let ipc = ipc::IpcBridge::spawn(broker.clone());
 
         let compositor = Compositor::spawn(Compositor::new(broker.clone()));
-        let spaces = space::space_manager(broker.clone());
+        let spaces = space::space_manager(broker.clone(), Some(swarm_tx));
         let sys = System::spawn(System::new(broker, hw, net, containers, aipes, ipc, compositor, spaces));
         let _ = sys.tell(Cmd::Init).await;
 

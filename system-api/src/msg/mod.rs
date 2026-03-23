@@ -5,6 +5,7 @@ pub mod device;
 pub mod display;
 pub mod machine;
 pub mod network;
+pub mod p2p;
 pub mod region;
 pub mod skill;
 pub mod space;
@@ -99,4 +100,5 @@ pub enum Msg {
     Network(network::Msg),
     Display(display::Msg),
     Skill(skill::Msg),
+    P2p(p2p::Msg),
 }

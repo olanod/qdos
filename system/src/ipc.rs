@@ -236,6 +236,7 @@ fn is_allowed_publish_topic(topic: &str) -> bool {
                 "machine/allocate" | "machine/release" | "machine/status"
             ))
         || topic == "space/request"
+        || topic == "p2p/request"
 }
 
 fn benign(e: &io::Error) -> bool {

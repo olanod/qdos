@@ -1,3 +1,5 @@
+pub mod broker;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -8,34 +10,68 @@ use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::msg::H3Cell;
 use qdos_system_api::{Envelope, Msg, space};
 use tokio::io;
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
+
+use crate::p2p::SwarmCmd;
+use broker::SpaceBroker;
 
 const SPACES_FILE: &str = "/qdos/spaces.bin";
 
-pub struct SpaceManager {
-    broker: ActorRef<Broker<Envelope>>,
-    spaces: HashMap<H3Cell, space::SpaceInfo>,
-    /// The Home space cell — protected from deletion.
+/// Per-space handle holding the broker and metadata.
+pub struct SpaceHandle {
+    pub info: space::SpaceInfo,
+    pub broker: SpaceBroker,
+}
+
+/// Manages all spaces and their per-space brokers.
+///
+/// Replaces the old flat SpaceManager. Each space gets a SpaceBroker
+/// that wraps the global broker (Phase 1) and optionally bridges to gossipsub.
+pub struct SpaceRegistry {
+    global_broker: ActorRef<Broker<Envelope>>,
+    spaces: HashMap<H3Cell, SpaceHandle>,
     home_cell: H3Cell,
+    swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
     persist_path: PathBuf,
 }
 
-pub fn space_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<SpaceManager> {
-    SpaceManager::spawn(SpaceManager::new(broker))
+// Re-export for system.rs compatibility
+pub type SpaceManager = SpaceRegistry;
+
+pub fn space_manager(
+    broker: ActorRef<Broker<Envelope>>,
+    swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
+) -> ActorRef<SpaceRegistry> {
+    SpaceRegistry::spawn(SpaceRegistry::new(broker, swarm_tx))
 }
 
-impl SpaceManager {
-    pub fn new(broker: ActorRef<Broker<Envelope>>) -> Self {
-        SpaceManager {
-            broker,
+impl SpaceRegistry {
+    pub fn new(
+        broker: ActorRef<Broker<Envelope>>,
+        swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
+    ) -> Self {
+        SpaceRegistry {
+            global_broker: broker,
             spaces: HashMap::new(),
             home_cell: random_res12_cell(),
+            swarm_tx,
             persist_path: PathBuf::from(SPACES_FILE),
         }
     }
 
+    fn create_handle(&self, info: space::SpaceInfo) -> SpaceHandle {
+        let broker = SpaceBroker::new(
+            info.cell,
+            self.global_broker.clone(),
+            self.swarm_tx.clone(),
+        );
+        SpaceHandle { info, broker }
+    }
+
     async fn persist(&self) {
-        let spaces: Vec<space::SpaceInfo> = self.spaces.values().cloned().collect();
+        let spaces: Vec<space::SpaceInfo> =
+            self.spaces.values().map(|h| h.info.clone()).collect();
         match rkyv::to_bytes::<rancor::Error>(&spaces) {
             Ok(bytes) => {
                 if let Err(e) = tokio::fs::write(&self.persist_path, &bytes).await {
@@ -48,7 +84,7 @@ impl SpaceManager {
 
     async fn publish_event(&self, topic: &str, event: space::Event) {
         let _ = self
-            .broker
+            .global_broker
             .tell(Publish {
                 topic: topic.into(),
                 message: Envelope::new(topic, space::Msg::Event(event)),
@@ -59,7 +95,7 @@ impl SpaceManager {
 
     async fn publish_response(&self, topic: &str, response: space::Response) {
         let _ = self
-            .broker
+            .global_broker
             .tell(Publish {
                 topic: topic.into(),
                 message: Envelope::new(topic, space::Msg::Response(response)),
@@ -80,7 +116,7 @@ impl SpaceManager {
     }
 }
 
-impl Actor for SpaceManager {
+impl Actor for SpaceRegistry {
     type Args = Self;
     type Error = io::Error;
 
@@ -89,19 +125,20 @@ impl Actor for SpaceManager {
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let _ = this
-            .broker
+            .global_broker
             .tell(Subscribe {
                 topic: Pattern::new("space/*").expect("valid pattern"),
                 recipient: actor_ref.recipient(),
             })
             .await;
 
-        // Load persisted state (gracefully handle missing /qdos mount)
+        // Load persisted state
         match tokio::fs::read(&this.persist_path).await {
             Ok(bytes) => match rkyv::from_bytes::<Vec<space::SpaceInfo>, rancor::Error>(&bytes) {
                 Ok(spaces) => {
-                    for s in spaces {
-                        this.spaces.insert(s.cell, s);
+                    for info in spaces {
+                        let handle = this.create_handle(info.clone());
+                        this.spaces.insert(info.cell, handle);
                     }
                 }
                 Err(e) => warn!("Failed to deserialize spaces: {e}"),
@@ -111,18 +148,25 @@ impl Actor for SpaceManager {
         }
 
         // Restore home_cell from persisted state if present.
-        if let Some(home) = this.spaces.values().find(|s| matches!(s.kind, space::SpaceKind::Home))
+        if let Some(home) = this
+            .spaces
+            .values()
+            .find(|h| matches!(h.info.kind, space::SpaceKind::Home))
         {
-            this.home_cell = home.cell;
+            this.home_cell = home.info.cell;
         } else {
-            let home = this.default_home_space();
-            info!("First boot: creating home space at cell {:x}", home.cell.0);
-            this.home_cell = home.cell;
-            this.spaces.insert(home.cell, home);
+            let info = this.default_home_space();
+            info!("First boot: creating home space at cell {:x}", info.cell.0);
+            this.home_cell = info.cell;
+            let handle = this.create_handle(info.clone());
+            this.spaces.insert(info.cell, handle);
             this.persist().await;
         }
 
-        debug!("Space manager started, {} spaces", this.spaces.len());
+        debug!(
+            "Space registry started, {} spaces",
+            this.spaces.len()
+        );
         Ok(this)
     }
 
@@ -132,13 +176,13 @@ impl Actor for SpaceManager {
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
         self.persist().await;
-        debug!("Space manager stopped");
+        debug!("Space registry stopped");
         Ok(())
     }
 }
 
 /// Handle broker-delivered space requests.
-impl Message<Envelope> for SpaceManager {
+impl Message<Envelope> for SpaceRegistry {
     type Reply = ();
 
     async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
@@ -155,7 +199,7 @@ impl Message<Envelope> for SpaceManager {
     }
 }
 
-impl SpaceManager {
+impl SpaceRegistry {
     async fn handle_create(&mut self, req: space::CreateSpace) {
         if !req.cell.is_resolution(12) {
             self.publish_response(
@@ -184,7 +228,8 @@ impl SpaceManager {
             layers: Default::default(),
             meta: Default::default(),
         };
-        self.spaces.insert(req.cell, info.clone());
+        let handle = self.create_handle(info.clone());
+        self.spaces.insert(req.cell, handle);
         self.persist().await;
         self.publish_event("space/created", space::Event::Created(info))
             .await;
@@ -192,7 +237,7 @@ impl SpaceManager {
     }
 
     async fn handle_update(&mut self, req: space::UpdateSpace) {
-        let Some(info) = self.spaces.get_mut(&req.cell) else {
+        let Some(handle) = self.spaces.get_mut(&req.cell) else {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("space not found at cell {}", req.cell.0)),
@@ -201,6 +246,7 @@ impl SpaceManager {
             return;
         };
 
+        let info = &mut handle.info;
         if let Some(kind) = req.kind {
             info.kind = kind;
         }
@@ -226,8 +272,8 @@ impl SpaceManager {
 
     async fn handle_get(&self, cell: H3Cell) {
         match self.spaces.get(&cell) {
-            Some(info) => {
-                self.publish_response("space/info", space::Response::Info(info.clone()))
+            Some(handle) => {
+                self.publish_response("space/info", space::Response::Info(handle.info.clone()))
                     .await;
             }
             None => {
@@ -245,10 +291,10 @@ impl SpaceManager {
             Some(r) => self
                 .spaces
                 .values()
-                .filter(|s| s.region == r)
-                .cloned()
+                .filter(|h| h.info.region == r)
+                .map(|h| h.info.clone())
                 .collect(),
-            None => self.spaces.values().cloned().collect(),
+            None => self.spaces.values().map(|h| h.info.clone()).collect(),
         };
         self.publish_response("space/listed", space::Response::Listed(spaces))
             .await;
@@ -281,29 +327,16 @@ impl SpaceManager {
 }
 
 /// Generate a random valid H3 resolution-12 cell index.
-///
-/// H3 cell layout (64 bits):
-///   bit 63      = 1 (reserved)
-///   bits 62:59  = mode (1 = cell)
-///   bits 58:56  = 0 (reserved)
-///   bits 55:52  = resolution (12)
-///   bits 51:45  = base cell (0–121)
-///   bits 44:0   = 15 child digits × 3 bits (0–6 each; 7 = unused)
-///
-/// For res12: digits 1–12 are active (0–6), digits 13–15 are set to 7.
 fn random_res12_cell() -> H3Cell {
     let seed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
 
-    // bit 63=1, bits 62:59=0001, bits 58:56=000, bits 55:52=1100
     let header: u64 = 0b1_0001_000_1100u64 << 52;
-
-    let base_cell = seed % 122; // 0–121
+    let base_cell = seed % 122;
     let mut h = header | (base_cell << 45);
 
-    // Fill digits 1–12 with pseudo-random values 0–6.
     let mut s = seed;
     for i in 0..12u32 {
         s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -311,7 +344,6 @@ fn random_res12_cell() -> H3Cell {
         h |= digit << (44 - i * 3);
     }
 
-    // Digits 13–15 = 7 (unused).
     for i in 12..15u32 {
         h |= 7u64 << (44 - i * 3);
     }
@@ -319,13 +351,10 @@ fn random_res12_cell() -> H3Cell {
     H3Cell(h)
 }
 
-/// Derive the parent resolution-7 cell from a res12 cell by truncating
-/// digits 8–15 to 7 (unused) and setting resolution to 7.
+/// Derive the parent resolution-7 cell from a res12 cell.
 fn parent_res7(cell: H3Cell) -> H3Cell {
-    // Clear resolution, set to 7.
     let mut h = cell.0 & !(0xFu64 << 52);
     h |= 7u64 << 52;
-    // Clear digits 8–15 (bits 23:0 = 24 bits), then fill with 7s.
     h &= !((1u64 << 24) - 1);
     for i in 7..15u32 {
         h |= 7u64 << (44 - i * 3);
