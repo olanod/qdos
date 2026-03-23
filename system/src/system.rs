@@ -36,7 +36,7 @@ impl Message<Cmd> for System {
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
             Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
-            Cmd::LaunchUi => {} // Reserved for Phase 2 (launch planet-aipe as Wayland client)
+            Cmd::LaunchUi => {} // Reserved for future use (launch planet-aipe as Wayland client)
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
@@ -85,6 +85,7 @@ impl Message<Envelope> for System {
             }
             display::Event::ConnectorChanged(_)
             | display::Event::Modesetting { .. }
+            | display::Event::CompositorReady { .. }
             | display::Event::Lost { .. } => {}
         }
     }

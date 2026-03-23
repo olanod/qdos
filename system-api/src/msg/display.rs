@@ -17,6 +17,8 @@ pub enum Event {
         connector: String,
         mode: String,
     },
+    /// The Wayland compositor is ready and listening on a socket.
+    CompositorReady { socket: String },
     /// The DRM device was removed.
     Lost { card: String },
 }

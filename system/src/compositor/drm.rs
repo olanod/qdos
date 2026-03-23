@@ -42,6 +42,11 @@ impl DrmCard {
         Ok(card)
     }
 
+    /// Release DRM master so another process can acquire it.
+    pub fn release_master(&self) {
+        let _ = self.release_master_lock();
+    }
+
     /// Find the first connected output with a valid CRTC pipeline.
     pub fn find_connected_output(&self) -> io::Result<Output> {
         let resources = self

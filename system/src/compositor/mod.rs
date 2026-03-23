@@ -7,8 +7,8 @@ use tokio::io;
 use tracing::{info, warn};
 
 /// Compositor actor — owns the DRM master fd and performs modesetting.
-/// Phase 1: paints a solid color on the first connected output.
-/// Phase 2 will add a Smithay Wayland compositor inside this module.
+/// Paints a solid boot splash color, then spawns qdos-ui-system which
+/// takes over the display via Slint's linuxkms backend.
 #[derive(Actor)]
 pub struct Compositor {
     broker: ActorRef<Broker<Envelope>>,
@@ -58,18 +58,30 @@ impl Message<StartModeset> for Compositor {
 
         match result {
             Ok(Ok((card, connector, mode))) => {
+                // Release DRM master so qdos-ui-system can acquire it
+                card.release_master();
                 self.drm = Some(card);
                 let _ = self
                     .broker
                     .tell(self.publish(
                         "display/modesetting",
                         display::Event::Modesetting {
-                            card: msg.card,
+                            card: msg.card.clone(),
                             connector,
                             mode,
                         },
                     ))
                     .await;
+
+                // Launch the system UI (Slint with linuxkms backend)
+                let dev_path = format!("/dev/dri/{}", msg.card);
+                match std::process::Command::new("qdos-ui-system")
+                    .env("SLINT_KMS_DEVICE", &dev_path)
+                    .spawn()
+                {
+                    Ok(child) => info!("Launched qdos-ui-system (pid {})", child.id()),
+                    Err(e) => warn!("Failed to launch qdos-ui-system: {e}"),
+                }
             }
             Ok(Err(e)) => warn!("Compositor: modesetting failed: {e}"),
             Err(e) => warn!("Compositor: task panicked: {e}"),
