@@ -110,11 +110,11 @@ impl Actor for Display {
         mut this: Self::Args,
         _actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        info!("Probing DRM card {}", this.card);
+        trace!("Probing DRM card {}", this.card);
         this.connectors = Self::probe_connectors(&this.card).await;
 
         let info = this.make_display_info();
-        info!(
+        debug!(
             "DRM {}: {} connector(s), {} connected",
             this.card,
             info.connectors.len(),

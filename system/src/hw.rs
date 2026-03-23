@@ -111,7 +111,7 @@ impl Devices {
                 }
             }
         }
-        info!("Module loading complete ({} loaded)", self.modules.len());
+        debug!("Module loading complete ({} loaded)", self.modules.len());
 
         // Rescan for DRM devices that appeared during module loading
         // (uevents may have been missed if they arrived while loading)
@@ -134,7 +134,7 @@ impl Devices {
             if self.displays.contains_key(name_str) {
                 continue;
             }
-            info!("DRM rescan: found {name_str}");
+            debug!("DRM rescan: found {name_str}");
             let actor = display::Display::spawn(display::Display::new(
                 self.broker.clone(),
                 name_str.to_owned(),
@@ -155,11 +155,11 @@ impl Message<DeviceDetected> for Devices {
     ) -> Self::Reply {
         match msg {
             StreamMessage::Started(initial) => {
-                info!("Initial scan: {} devices", initial.len());
+                debug!("Initial scan: {} devices", initial.len());
                 let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
                 let mut modules = self.mod_db.find_all_modules(modalias_list);
                 modules.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
-                info!("Loading {} modules", modules.len());
+                debug!("Loading {} modules", modules.len());
                 ctx.actor_ref()
                     .tell(LoadModules { modules })
                     .await
@@ -181,7 +181,6 @@ impl Message<DeviceDetected> for Devices {
                 }
                 // React to DRM GPU hotplug
                 if subsystem.as_deref() == Some("drm") {
-                    info!("DRM uevent: {topic}");
                     self.handle_drm_event(&event).await;
                 }
 
@@ -382,17 +381,15 @@ impl Devices {
 
         let Some(card_name) = display::extract_card_name(info.devname.as_deref(), &info.path)
         else {
-            info!("DRM event ignored: devname={:?} path={}", info.devname, info.path);
             return;
         };
 
         match &event {
             device::Event::Added(_) => {
                 if self.displays.contains_key(card_name) {
-                    info!("DRM device already tracked: {card_name}");
                     return;
                 }
-                info!("DRM device added: {card_name}");
+                debug!("DRM device added: {card_name}");
                 let actor = display::Display::spawn(display::Display::new(
                     self.broker.clone(),
                     card_name.to_owned(),

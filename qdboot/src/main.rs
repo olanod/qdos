@@ -390,6 +390,7 @@ mod target {
             "libbz2",             // compression (freetype dep)
             "libpng",             // PNG (freetype dep)
             "brotli-libs",        // brotli decompression (freetype dep)
+            "font-dejavu",        // fonts (fontconfig needs at least one)
             "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)
             "vulkan-loader",      // libvulkan.so
         ];
