@@ -52,7 +52,11 @@ impl Message<GpuReady> for Compositor {
         }
 
         info!("Launching qdos-ui-system");
-        match std::process::Command::new("/bin/qdos-ui-system").spawn() {
+        match std::process::Command::new("/bin/qdos-ui-system")
+            .env("XDG_RUNTIME_DIR", "/run/qdos")
+            .env("FONTCONFIG_CACHE", "/run/qdos/fontconfig")
+            .spawn()
+        {
             Ok(child) => {
                 info!("Launched qdos-ui-system (pid {})", child.id());
                 self.ui_process = Some(child);

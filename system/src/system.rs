@@ -127,9 +127,6 @@ impl System {
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        self.hw.wait_for_startup().await;
-        // IPC may fail (e.g. /run/qdos not yet available), don't block boot on it
-        let _ = self.ipc.wait_for_startup().await;
 
         // Subscribe to display events so we can start the compositor when a GPU appears.
         let _ = self

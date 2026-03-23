@@ -286,6 +286,7 @@ impl Devices {
         mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
         mount("tmpfs", "/run", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=8m,mode=755")?;
         mount("tmpfs", "/data", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=1m,mode=755")?;
+        mount("tmpfs", "/qdos", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=32m,mode=755")?;
         debug!("mounted /dev /proc /sys /run /data");
 
         // Rootfs is the initramfs — remount read-only now that the
@@ -296,6 +297,10 @@ impl Devices {
         let flags = MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY;
         mount("", "/", "", flags, c"")?;
         debug!("rootfs remounted read-only");
+
+        // Writable directories on tmpfs for runtime state
+        fs::create_dir_all("/run/qdos").await.ok();
+
         Ok(())
     }
 }

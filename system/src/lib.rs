@@ -106,7 +106,11 @@ fn run_system() {
         .expect("tokio runtime");
     rt.block_on(async {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        // hw must start first — it mounts /dev, /proc, /sys, /run, /data
         let hw = hw::device_manager(broker.clone()).await;
+        hw.wait_for_startup().await;
+
+        // These actors need /run and /data to be mounted
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
         let aipes = aipe::aipe_manager(broker.clone(), containers.clone());
