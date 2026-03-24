@@ -51,27 +51,33 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let texture = paper::generate(1920, 1080, 42);
     ui.set_paper_texture(texture);
 
-    // Start the embedded Wayland compositor after the first frame renders
+    // Start the embedded Wayland compositor in the background (linuxkms builds only).
+    // Don't block the UI thread — the splash renders immediately.
     #[cfg(feature = "compositor")]
     {
         let ui_handle = ui.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(100), move || {
-            let (width, height) = (1280, 800);
-            match compositor::start(width, height) {
-                Ok(socket) => {
-                    eprintln!("Wayland compositor started: {socket}");
+        std::thread::Builder::new()
+            .name("compositor-init".into())
+            .spawn(move || {
+                let (width, height) = (1280, 800);
+                let result = compositor::start(width, height);
+                // Notify the Slint UI thread of the result
+                let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_handle.upgrade() {
-                        ui.set_status("ready".into());
+                        match result {
+                            Ok(socket) => {
+                                eprintln!("Wayland compositor started: {socket}");
+                                ui.set_status("ready".into());
+                            }
+                            Err(e) => {
+                                eprintln!("Compositor failed: {e}");
+                                ui.set_status(format!("compositor error: {e}").into());
+                            }
+                        }
                     }
-                }
-                Err(e) => {
-                    eprintln!("Compositor failed: {e}");
-                    if let Some(ui) = ui_handle.upgrade() {
-                        ui.set_status(format!("compositor error: {e}").into());
-                    }
-                }
-            }
-        });
+                });
+            })
+            .ok();
     }
 
     ui.run()
