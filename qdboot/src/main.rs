@@ -418,6 +418,8 @@ mod target {
             "hwdata-pci",         // PCI IDs
             "libxshmfence",       // X shared memory fence
             "libdrm",             // DRM userspace library
+            "wayland-libs-client", // libwayland-client (EGL dep)
+            "wayland-libs-server", // libwayland-server (compositor)
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
