@@ -39,6 +39,24 @@ type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 /// Modules required by the OS that aren't discoverable via hardware modalias.
 const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs"];
 
+/// Board-specific modules loaded before hardware scanning for fast boot.
+/// These are the critical drivers (GPU, storage, input) for each board.
+const BOARD_MODULES: &[&str] = {
+    #[cfg(feature = "hw-qemu-x86")]
+    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
+    #[cfg(feature = "hw-qemu-aarch64")]
+    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
+    #[cfg(feature = "hw-rpi4")]
+    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
+    #[cfg(feature = "hw-rpi5")]
+    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
+    #[cfg(not(any(
+        feature = "hw-qemu-x86", feature = "hw-qemu-aarch64",
+        feature = "hw-rpi4", feature = "hw-rpi5",
+    )))]
+    { &[] }
+};
+
 pub async fn device_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<Devices> {
     let kernel_ver = crate::kernel::release().await;
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
@@ -311,6 +329,13 @@ impl Actor for Devices {
 
     async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         Self::mount_essential().await?;
+
+        // Load board-specific modules first for fast GPU/storage availability
+        if !BOARD_MODULES.is_empty() {
+            let board_mods: HashSet<String> = BOARD_MODULES.iter().map(|s| s.to_string()).collect();
+            let _ = hw.load_modules(board_mods).await;
+        }
+
         net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;
         let initial = hw.scan_devices().await?;
         let (stream, mon_handle) = Self::device_monitor(hw.mon_socket.try_clone()?)?;
