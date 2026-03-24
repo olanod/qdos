@@ -45,29 +45,29 @@ impl BrokerTable {
 
     /// Look up a space's local broker.
     pub fn get(&self, cell: &H3Cell) -> Option<ActorRef<Broker<Envelope>>> {
-        self.inner.read().unwrap().brokers.get(cell).cloned()
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).brokers.get(cell).cloned()
     }
 
     /// Get the home space's local broker.
     pub fn home(&self) -> Option<ActorRef<Broker<Envelope>>> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         inner.home_cell.and_then(|c| inner.brokers.get(&c).cloned())
     }
 
     pub fn home_cell(&self) -> Option<H3Cell> {
-        self.inner.read().unwrap().home_cell
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).home_cell
     }
 
     pub(crate) fn set_home(&self, cell: H3Cell) {
-        self.inner.write().unwrap().home_cell = Some(cell);
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).home_cell = Some(cell);
     }
 
     pub(crate) fn insert(&self, cell: H3Cell, broker: ActorRef<Broker<Envelope>>) {
-        self.inner.write().unwrap().brokers.insert(cell, broker);
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).brokers.insert(cell, broker);
     }
 
     pub(crate) fn remove(&self, cell: &H3Cell) {
-        self.inner.write().unwrap().brokers.remove(cell);
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).brokers.remove(cell);
     }
 }
 
