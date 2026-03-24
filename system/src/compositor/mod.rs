@@ -83,7 +83,10 @@ impl Message<LaunchCompositor> for Compositor {
 
         // Spawn the Wayland compositor
         info!("Launching qdos-compositor");
-        match std::process::Command::new("/bin/qdos-compositor").spawn() {
+        match std::process::Command::new("/bin/qdos-compositor")
+            .env("XDG_RUNTIME_DIR", "/run/qdos")
+            .spawn()
+        {
             Ok(child) => {
                 info!("Launched qdos-compositor (pid {})", child.id());
                 self.compositor_process = Some(child);

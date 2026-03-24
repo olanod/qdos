@@ -420,6 +420,7 @@ mod target {
             "libdrm",             // DRM userspace library
             "wayland-libs-client", // libwayland-client (EGL dep)
             "wayland-libs-server", // libwayland-server (compositor)
+            "xkeyboard-config",   // XKB keyboard layouts
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
