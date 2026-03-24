@@ -40,3 +40,8 @@ south-linux = []
 south-snp = []
 distro = []
 distro-linux = ["distro"]
+# Board profiles — preload critical modules for fast boot
+hw-qemu-x86 = []
+hw-qemu-aarch64 = []
+hw-rpi4 = []
+hw-rpi5 = []

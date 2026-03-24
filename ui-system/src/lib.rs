@@ -1,12 +1,15 @@
+#[cfg(feature = "compositor")]
+mod compositor;
 mod paper;
 
 slint::slint! {
-    export component Splash inherits Window {
+    export component SystemUi inherits Window {
         background: #e8dcc8;
         preferred-width: 1920px;
         preferred-height: 1080px;
 
         in-out property <image> paper-texture;
+        in-out property <string> status: "starting...";
 
         // Paper texture fills the entire window
         Image {
@@ -29,7 +32,7 @@ slint::slint! {
 
         // Status text at the bottom
         Text {
-            text: "starting...";
+            text: status;
             font-size: 14px;
             color: #8a7e6e;
             horizontal-alignment: center;
@@ -41,10 +44,41 @@ slint::slint! {
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
-    let splash = Splash::new()?;
+    tracing_subscriber::fmt().init();
+
+    let ui = SystemUi::new()?;
 
     let texture = paper::generate(1920, 1080, 42);
-    splash.set_paper_texture(texture);
+    ui.set_paper_texture(texture);
 
-    splash.run()
+    // Start the embedded Wayland compositor in the background (linuxkms builds only).
+    // Don't block the UI thread — the splash renders immediately.
+    #[cfg(feature = "compositor")]
+    {
+        let ui_handle = ui.as_weak();
+        std::thread::Builder::new()
+            .name("compositor-init".into())
+            .spawn(move || {
+                let (width, height) = (1280, 800);
+                let result = compositor::start(width, height);
+                // Notify the Slint UI thread of the result
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_handle.upgrade() {
+                        match result {
+                            Ok(socket) => {
+                                eprintln!("Wayland compositor started: {socket}");
+                                ui.set_status("ready".into());
+                            }
+                            Err(e) => {
+                                eprintln!("Compositor failed: {e}");
+                                ui.set_status(format!("compositor error: {e}").into());
+                            }
+                        }
+                    }
+                });
+            })
+            .ok();
+    }
+
+    ui.run()
 }

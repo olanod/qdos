@@ -15,11 +15,9 @@ use signal_hook::{
 use tokio::{runtime::Builder, signal::unix};
 use tracing::{trace, warn};
 
-use crate::compositor::Compositor;
 use crate::system::{Cmd, System};
 
 pub mod aipe;
-mod compositor;
 pub mod container;
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
@@ -101,6 +99,40 @@ pub fn boot() {
     let _ = reboot(RebootCommand::Halt);
 }
 
+/// Poll for a DRM device to appear (GPU module loaded).
+async fn wait_for_drm() {
+    use tokio::fs;
+    for _ in 0..100 {
+        if let Ok(mut entries) = fs::read_dir("/dev/dri").await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with("card") {
+                        return;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tracing::warn!("No DRM device found after 5s, launching UI anyway");
+}
+
+/// Launch the system UI process immediately after filesystems are ready.
+/// It owns the display and shows the boot splash while the system initializes.
+fn launch_ui() {
+    use tracing::info;
+    match std::process::Command::new("/bin/qdos-ui-system")
+        .env("HOME", "/run/qdos")
+        .env("XDG_RUNTIME_DIR", "/run/qdos")
+        .env("XDG_CACHE_HOME", "/run/qdos/cache")
+        .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
+        .spawn()
+    {
+        Ok(child) => info!("Launched qdos-ui-system (pid {})", child.id()),
+        Err(e) => tracing::warn!("Failed to launch qdos-ui-system: {e}"),
+    }
+}
+
 fn run_system() {
     let rt = Builder::new_multi_thread()
         .enable_all()
@@ -113,27 +145,27 @@ fn run_system() {
         p2p::drain_swarm_events(swarm_rx, broker.clone(), broker_table.clone());
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
+        // and loads kernel modules (including GPU drivers).
         let hw = hw::device_manager(broker.clone()).await;
         hw.wait_for_startup().await;
+
+        // Wait for a DRM device to appear (GPU module loaded), then launch UI.
+        // Runs in background so system init continues in parallel.
+        tokio::spawn(async {
+            wait_for_drm().await;
+            launch_ui();
+        });
 
         // These actors need /run and /data to be mounted
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 
-        let compositor = Compositor::spawn(Compositor::new(broker.clone()));
-        let spaces = space::space_manager(
-            broker.clone(),
-            containers.clone(),
-            Some(swarm_tx),
-            broker_table.clone(),
-        );
+        let spaces = space::space_manager(broker.clone(), containers.clone(), Some(swarm_tx), broker_table.clone());
         let _machine_adapter = machine_adapter::MachineAdapter::spawn(
             machine_adapter::MachineAdapter::new(broker.clone(), broker_table),
         );
-        let sys = System::spawn(System::new(
-            broker, hw, net, containers, ipc, compositor, spaces,
-        ));
+        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.

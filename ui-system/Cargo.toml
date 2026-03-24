@@ -9,10 +9,32 @@ path = "src/main.rs"
 
 [dependencies]
 slint = { version = "1.15", default-features = false, features = ["std", "compat-1-2"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+# Compositor deps (only for linuxkms builds)
+smithay = { version = "0.7", default-features = false, features = [
+    "wayland_frontend", "desktop",
+], optional = true }
+smithay-drm-extras = { version = "0.1", default-features = false, optional = true }
 
 [features]
 default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
-# Direct KMS output with Vulkan — boot splash, no display server needed
-linuxkms = ["slint/backend-linuxkms-noseat", "slint/renderer-skia-vulkan"]
+compositor = ["dep:smithay", "dep:smithay-drm-extras"]
+# Direct KMS output with software renderer — fastest boot, no GPU needed
+linuxkms-sw = [
+    "slint/backend-linuxkms-noseat", "slint/renderer-software",
+    "compositor",
+]
+# Direct KMS output with OpenGL (Skia) — slower init but works with virtio-gpu
+linuxkms = [
+    "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
+    "compositor",
+]
+# Direct KMS output with OpenGL (Skia) — hardware accelerated, slower init
+linuxkms-gl = [
+    "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
+    "compositor",
+]

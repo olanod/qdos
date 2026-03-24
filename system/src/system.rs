@@ -3,9 +3,8 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
-use tracing::{info, warn};
+use tracing::info;
 
-use crate::compositor::{Compositor, GpuReady, LaunchCompositor};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -20,12 +19,10 @@ pub struct System {
     spaces: ActorRef<SpaceRegistry>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
-    compositor: ActorRef<Compositor>,
 }
 
 pub enum Cmd {
     Init,
-    LaunchUi,
     Stop,
 }
 
@@ -34,17 +31,12 @@ impl Message<Cmd> for System {
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
             Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
-            Cmd::LaunchUi => {
-                let _ = self.compositor.tell(LaunchCompositor).await;
-            }
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
                     .broker
                     .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
                     .await;
-                let _ = self.compositor.stop_gracefully().await;
-                self.compositor.wait_for_shutdown().await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
                 let _ = self.spaces.stop_gracefully().await;
@@ -73,23 +65,9 @@ impl Message<Envelope> for System {
             return;
         };
         match event {
-            display::Event::Ready(info) => {
-                if info.connectors.iter().any(|c| c.connected) {
-                    let _ = self.compositor.tell(GpuReady { card: info.card }).await;
-                }
-            }
-            display::Event::CompositorReady { socket } => {
-                info!("Compositor ready, launching planet-aipe");
-                match std::process::Command::new("/bin/planet-aipe")
-                    .env("WAYLAND_DISPLAY", &socket)
-                    .env("XDG_RUNTIME_DIR", "/run/qdos")
-                    .spawn()
-                {
-                    Ok(child) => info!("Launched planet-aipe (pid {})", child.id()),
-                    Err(e) => warn!("Failed to launch planet-aipe: {e}"),
-                }
-            }
-            display::Event::ConnectorChanged(_)
+            display::Event::Ready(_)
+            | display::Event::ConnectorChanged(_)
+            | display::Event::CompositorReady { .. }
             | display::Event::Modesetting { .. }
             | display::Event::Lost { .. } => {}
         }
@@ -103,7 +81,6 @@ impl System {
         net: ActorRef<NetworkManager>,
         containers: ActorRef<ContainerManager>,
         ipc: ActorRef<IpcBridge>,
-        compositor: ActorRef<Compositor>,
         spaces: ActorRef<SpaceRegistry>,
     ) -> Self {
         System {
@@ -113,12 +90,11 @@ impl System {
             spaces,
             broker,
             ipc,
-            compositor,
         }
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        // Subscribe to display events so we can start the compositor when a GPU appears.
+        // Subscribe to display events
         let _ = self
             .broker
             .tell(Subscribe {
