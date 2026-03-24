@@ -373,9 +373,10 @@ mod target {
             // "alpine-baselayout-data",
         ];
 
-        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + software renderer)
+        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + skia-opengl)
         const UI_RUNTIME: &[&str] = &[
             "musl",               // dynamic linker
+            "libstdc++",          // C++ runtime (Skia)
             "libgcc",             // GCC runtime
             "fontconfig",         // font discovery
             "freetype",           // font rendering
@@ -390,9 +391,33 @@ mod target {
             "libpng",             // PNG (freetype dep)
             "brotli-libs",        // brotli decompression (freetype dep)
             "font-dejavu",        // fonts (fontconfig needs at least one)
-            "xkeyboard-config",   // XKB keyboard layouts (compositor)
-            "wayland-libs-server", // libwayland-server (compositor protocol)
-            "wayland-libs-client", // libwayland-client (wayland-server dep)
+            // Mesa (Skia OpenGL needs EGL/GBM)
+            "mesa",               // base mesa (dri_gbm.so)
+            "mesa-gbm",           // GBM buffer management
+            "mesa-dri-gallium",   // DRI drivers
+            "mesa-egl",           // EGL
+            "mesa-gl",            // OpenGL ES
+            "llvm21-libs",        // LLVM (gallium backend)
+            "spirv-tools",        // SPIR-V
+            "libelf",             // ELF (LLVM dep)
+            "libxml2",            // XML (mesa dep)
+            "xz-libs",            // LZMA
+            "zstd-libs",          // Zstd
+            "libffi",             // FFI
+            "libxcb",             // X11 protocol (mesa dep)
+            "libx11",             // X11 (mesa dep)
+            "libxau",             // X11 auth
+            "libxdmcp",           // X11 display manager
+            "libmd",              // message digest
+            "libbsd",             // BSD compat
+            "libpciaccess",       // PCI access
+            "hwdata-pci",         // PCI IDs
+            "libxshmfence",       // X shared memory fence
+            "libdrm",             // DRM userspace
+            // Compositor + keyboard
+            "xkeyboard-config",   // XKB keyboard layouts
+            "wayland-libs-server", // libwayland-server
+            "wayland-libs-client", // libwayland-client
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
