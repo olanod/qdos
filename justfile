@@ -49,10 +49,10 @@ run_qemu:
 run_qemu_x86:
     qemu-system-x86_64 -M q35 \
         -cpu qemu64 \
-        -m 1024 \
+        -m 2048 \
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
-        -device virtio-gpu-pci \
+        -device virtio-gpu-gl-pci \
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \

@@ -14,5 +14,7 @@ slint = { version = "1.15", default-features = false, features = ["std", "compat
 default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
-# Direct KMS output with Vulkan — boot splash, no display server needed
-linuxkms = ["slint/backend-linuxkms-noseat", "slint/renderer-skia-vulkan"]
+# Direct KMS output with OpenGL — works with virgl and most GPUs
+linuxkms = ["slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl"]
+# Direct KMS output with Vulkan — for GPUs with native Vulkan support
+linuxkms-vulkan = ["slint/backend-linuxkms-noseat", "slint/renderer-skia-vulkan"]
