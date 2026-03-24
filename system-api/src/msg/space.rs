@@ -21,6 +21,9 @@ pub enum Request {
     /// List spaces in a region. None = list all.
     List(Option<H3Cell>),
     Delete(H3Cell),
+    /// Join a remote space discovered via gossipsub.
+    /// Creates a local SpaceHandle so we can participate in the space.
+    Join(H3Cell),
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -58,6 +61,7 @@ pub enum Response {
     Info(SpaceInfo),
     Listed(Vec<SpaceInfo>),
     Deleted,
+    Joined(SpaceInfo),
     Error(String),
 }
 

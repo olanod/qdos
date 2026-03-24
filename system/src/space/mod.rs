@@ -334,6 +334,7 @@ impl Message<Envelope> for SpaceRegistry {
             space::Request::Get(cell) => self.handle_get(cell).await,
             space::Request::List(region) => self.handle_list(region).await,
             space::Request::Delete(cell) => self.handle_delete(cell).await,
+            space::Request::Join(cell) => self.handle_join(cell).await,
         }
     }
 }
@@ -437,6 +438,34 @@ impl SpaceRegistry {
         };
         self.publish_response("space/listed", space::Response::Listed(spaces))
             .await;
+    }
+
+    async fn handle_join(&mut self, cell: H3Cell) {
+        if self.spaces.contains_key(&cell) {
+            self.publish_response(
+                "space/error",
+                space::Response::Error(format!("space already exists at cell {}", cell.0)),
+            )
+            .await;
+            return;
+        }
+
+        let info = space::SpaceInfo {
+            cell,
+            region: parent_res7(cell),
+            parent: None,
+            kind: space::SpaceKind::Shared,
+            layers: Default::default(),
+            meta: Default::default(),
+        };
+        let handle = self.create_handle(info.clone());
+        self.spaces.insert(cell, handle);
+        self.persist().await;
+        self.publish_response("space/joined", space::Response::Joined(info.clone()))
+            .await;
+        self.publish_event("space/created", space::Event::Created(info))
+            .await;
+        info!("Joined remote space at cell {:016x}", cell.0);
     }
 
     async fn handle_delete(&mut self, cell: H3Cell) {
@@ -609,5 +638,80 @@ mod tests {
         // Space B has none
         let list_b = mgr_b.ask(ListAipes { space: None }).await.unwrap();
         assert_eq!(list_b.len(), 0, "space B should have 0 aipes");
+    }
+
+    #[tokio::test]
+    async fn join_creates_space_and_registers_in_broker_table() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let containers = crate::container::container_manager(global.clone());
+        let broker_table = BrokerTable::new();
+
+        let registry = space_manager(
+            global.clone(),
+            containers,
+            None,
+            broker_table.clone(),
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Subscribe to space events on global broker
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+        #[derive(kameo::Actor)]
+        struct Sink(tokio::sync::mpsc::UnboundedSender<Envelope>);
+        impl Message<Envelope> for Sink {
+            type Reply = ();
+            async fn handle(&mut self, msg: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+                let _ = self.0.send(msg);
+            }
+        }
+        let sink = Sink::spawn(Sink(tx));
+        let _ = global
+            .tell(Subscribe {
+                topic: Pattern::new("space/**").unwrap(),
+                recipient: sink.recipient(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Join a remote space
+        let remote_cell = CELL_B;
+        let _ = global
+            .tell(Publish {
+                topic: "space/request".into(),
+                message: Envelope::new(
+                    "space/request",
+                    space::Msg::Request(space::Request::Join(remote_cell)),
+                ),
+            })
+            .await;
+
+        // Wait for processing
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // Should have a broker registered for the remote cell
+        assert!(
+            broker_table.get(&remote_cell).is_some(),
+            "joined space should be in broker table"
+        );
+
+        // Should receive Joined response + Created event
+        let mut got_joined = false;
+        let mut got_created = false;
+        while let Ok(msg) = rx.try_recv() {
+            if let Msg::Space(space::Msg::Response(space::Response::Joined(info))) = &msg.msg {
+                assert_eq!(info.cell, remote_cell);
+                got_joined = true;
+            }
+            if let Msg::Space(space::Msg::Event(space::Event::Created(info))) = &msg.msg {
+                if info.cell == remote_cell {
+                    got_created = true;
+                }
+            }
+        }
+        assert!(got_joined, "should receive Joined response");
+        assert!(got_created, "should receive Created event");
+
+        let _ = registry.stop_gracefully().await;
     }
 }
