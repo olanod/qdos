@@ -176,10 +176,4 @@ async fn read_operstate(sys_path: &str) -> network::LinkState {
     }
 }
 
-/// Read a sysfs file and trim whitespace. Returns empty string on failure.
-async fn read_sysfs_trimmed(path: &str) -> String {
-    fs::read_to_string(path)
-        .await
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
+use super::read_sysfs_trimmed;

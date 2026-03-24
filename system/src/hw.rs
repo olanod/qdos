@@ -34,6 +34,14 @@ mod modules_db;
 pub(crate) mod network;
 pub(crate) mod storage;
 
+/// Read a sysfs file and trim whitespace. Returns empty string on failure.
+pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
+    fs::read_to_string(path)
+        .await
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
 /// Modules required by the OS that aren't discoverable via hardware modalias.

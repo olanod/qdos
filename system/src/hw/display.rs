@@ -178,12 +178,7 @@ async fn read_preferred_mode_from_file(path: &str) -> Option<String> {
     parse_preferred_mode(&content).map(|s| s.to_owned())
 }
 
-async fn read_sysfs_trimmed(path: &str) -> String {
-    fs::read_to_string(path)
-        .await
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
+use super::read_sysfs_trimmed;
 
 #[cfg(test)]
 mod tests {

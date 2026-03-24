@@ -103,15 +103,7 @@ mod tests {
 
     const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
-    #[derive(Actor)]
-    struct Sink(tokio::sync::mpsc::UnboundedSender<Envelope>);
-
-    impl Message<Envelope> for Sink {
-        type Reply = ();
-        async fn handle(&mut self, msg: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
-            let _ = self.0.send(msg);
-        }
-    }
+    use crate::test_util::Sink;
 
     #[tokio::test]
     async fn echo_forwards_events_to_global() {

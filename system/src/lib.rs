@@ -145,6 +145,23 @@ fn run_system() {
     })
 }
 
+#[cfg(test)]
+pub(crate) mod test_util {
+    use kameo::prelude::*;
+    use qdos_system_api::Envelope;
+
+    /// Test actor that forwards received envelopes to an unbounded channel.
+    #[derive(Actor)]
+    pub struct Sink(pub tokio::sync::mpsc::UnboundedSender<Envelope>);
+
+    impl Message<Envelope> for Sink {
+        type Reply = ();
+        async fn handle(&mut self, msg: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+            let _ = self.0.send(msg);
+        }
+    }
+}
+
 #[cfg(feature = "distro-linux")]
 mod kernel {
     use tokio::{fs, sync::OnceCell};

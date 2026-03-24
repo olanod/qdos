@@ -376,18 +376,7 @@ mod tests {
         let broker_table = crate::space::BrokerTable::new();
 
         // Subscribe a sink on the global broker
-        #[derive(Actor)]
-        struct Sink(tokio::sync::mpsc::UnboundedSender<Envelope>);
-        impl Message<Envelope> for Sink {
-            type Reply = ();
-            async fn handle(
-                &mut self,
-                msg: Envelope,
-                _ctx: &mut Context<Self, Self::Reply>,
-            ) {
-                let _ = self.0.send(msg);
-            }
-        }
+        use crate::test_util::Sink;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sink = Sink::spawn(Sink(tx));
         let _ = global
