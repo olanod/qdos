@@ -49,7 +49,7 @@ pub struct WaylandState {
 
 /// Start the Wayland compositor on a dedicated thread.
 /// Returns the socket path for clients to connect to.
-pub fn start(width: u32, height: u32) -> Result<String, Box<dyn std::error::Error + Send>> {
+pub fn start(width: u32, height: u32) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let socket_path = format!("{SOCKET_DIR}/{SOCKET_NAME}");
     let socket_path_clone = socket_path.clone();
 

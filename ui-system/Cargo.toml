@@ -22,13 +22,14 @@ smithay-drm-extras = { version = "0.1", default-features = false, optional = tru
 default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
+compositor = ["dep:smithay", "dep:smithay-drm-extras"]
 # Direct KMS output with OpenGL + embedded Wayland compositor
 linuxkms = [
     "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
-    "dep:smithay", "dep:smithay-drm-extras",
+    "compositor",
 ]
 # Direct KMS output with Vulkan + embedded Wayland compositor
 linuxkms-vulkan = [
     "slint/backend-linuxkms-noseat", "slint/renderer-skia-vulkan",
-    "dep:smithay", "dep:smithay-drm-extras",
+    "compositor",
 ]

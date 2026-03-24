@@ -1,4 +1,4 @@
-#[cfg(feature = "smithay")]
+#[cfg(feature = "compositor")]
 mod compositor;
 mod paper;
 
@@ -52,10 +52,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_paper_texture(texture);
 
     // Start the embedded Wayland compositor after the first frame renders
-    #[cfg(feature = "smithay")]
+    #[cfg(feature = "compositor")]
     {
         let ui_handle = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(100), move || {
+            eprintln!("Starting embedded compositor...");
             let (width, height) = (1280, 800);
             match compositor::start(width, height) {
                 Ok(socket) => {
