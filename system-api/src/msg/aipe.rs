@@ -54,8 +54,15 @@ pub enum Request {
     },
 
     // Metadata
-    SetMeta { aipe: AipeId, key: String, value: String },
-    DeleteMeta { aipe: AipeId, key: String },
+    SetMeta {
+        aipe: AipeId,
+        key: String,
+        value: String,
+    },
+    DeleteMeta {
+        aipe: AipeId,
+        key: String,
+    },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -164,13 +171,42 @@ pub struct LogEntry {
 pub enum Event {
     Created(AipeInfo),
     Removed(AipeId),
-    StatusChanged { aipe: AipeId, status: AipeStatus },
-    SkillInstalled { aipe: AipeId, skill: String },
-    SkillUninstalled { aipe: AipeId, skill: String },
-    TaskAssigned { aipe: AipeId, task: Task },
-    TaskUpdated { aipe: AipeId, task: Task },
-    LogAppended { aipe: AipeId, entry: LogEntry },
-    MetaChanged { aipe: AipeId, key: String, value: Option<String> },
-    ExecDone { aipe: AipeId, output: Vec<u8>, gas_used: u64 },
-    ExecError { aipe: AipeId, error: String },
+    StatusChanged {
+        aipe: AipeId,
+        status: AipeStatus,
+    },
+    SkillInstalled {
+        aipe: AipeId,
+        skill: String,
+    },
+    SkillUninstalled {
+        aipe: AipeId,
+        skill: String,
+    },
+    TaskAssigned {
+        aipe: AipeId,
+        task: Task,
+    },
+    TaskUpdated {
+        aipe: AipeId,
+        task: Task,
+    },
+    LogAppended {
+        aipe: AipeId,
+        entry: LogEntry,
+    },
+    MetaChanged {
+        aipe: AipeId,
+        key: String,
+        value: Option<String>,
+    },
+    ExecDone {
+        aipe: AipeId,
+        output: Vec<u8>,
+        gas_used: u64,
+    },
+    ExecError {
+        aipe: AipeId,
+        error: String,
+    },
 }

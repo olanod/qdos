@@ -2,8 +2,7 @@ use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 
 use rustix::net::{
-    self, AddressFamily, SendFlags, SocketFlags, SocketType,
-    netlink::SocketAddrNetlink,
+    self, AddressFamily, SendFlags, SocketFlags, SocketType, netlink::SocketAddrNetlink,
 };
 use tokio::io;
 use tracing::debug;
@@ -99,13 +98,7 @@ pub async fn get_addr(index: u32) -> io::Result<Option<(Ipv4Addr, u8)>> {
         ifaddr[0] = AF_INET;
         ifaddr[4..8].copy_from_slice(&index.to_ne_bytes());
 
-        let msg = nl_msg(
-            RTM_GETADDR,
-            NLM_F_REQUEST | NLM_F_DUMP,
-            10,
-            &ifaddr,
-            &[],
-        );
+        let msg = nl_msg(RTM_GETADDR, NLM_F_REQUEST | NLM_F_DUMP, 10, &ifaddr, &[]);
         let addr = SocketAddrNetlink::new(0, 0);
         net::sendto(&fd, &msg, SendFlags::empty(), &addr)?;
 
@@ -115,7 +108,10 @@ pub async fn get_addr(index: u32) -> io::Result<Option<(Ipv4Addr, u8)>> {
             let mut offset = 0;
             while offset + 16 <= n {
                 let msg_len = u32::from_ne_bytes([
-                    buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3],
+                    buf[offset],
+                    buf[offset + 1],
+                    buf[offset + 2],
+                    buf[offset + 3],
                 ]) as usize;
                 let msg_type = u16::from_ne_bytes([buf[offset + 4], buf[offset + 5]]);
 
@@ -124,8 +120,10 @@ pub async fn get_addr(index: u32) -> io::Result<Option<(Ipv4Addr, u8)>> {
                 }
                 if msg_type == NLMSG_ERROR {
                     let error = i32::from_ne_bytes([
-                        buf[offset + 16], buf[offset + 17],
-                        buf[offset + 18], buf[offset + 19],
+                        buf[offset + 16],
+                        buf[offset + 17],
+                        buf[offset + 18],
+                        buf[offset + 19],
                     ]);
                     if error < 0 {
                         return Err(io::Error::from_raw_os_error(-error));
@@ -137,7 +135,10 @@ pub async fn get_addr(index: u32) -> io::Result<Option<(Ipv4Addr, u8)>> {
                     let hdr = offset + 16; // start of ifaddrmsg
                     let prefix = buf[hdr + 1];
                     let ifidx = u32::from_ne_bytes([
-                        buf[hdr + 4], buf[hdr + 5], buf[hdr + 6], buf[hdr + 7],
+                        buf[hdr + 4],
+                        buf[hdr + 5],
+                        buf[hdr + 6],
+                        buf[hdr + 7],
                     ]);
                     if ifidx == index {
                         // Parse NLAs for IFA_LOCAL
@@ -170,8 +171,11 @@ pub async fn add_default_route(gateway: Ipv4Addr, index: u32) -> io::Result<()> 
         // scope = 0 (RT_SCOPE_UNIVERSE)
         rtm[7] = RTN_UNICAST;
 
-        let attrs =
-            [nla(RTA_GATEWAY, &gateway.octets()), nla(RTA_OIF, &index.to_ne_bytes())].concat();
+        let attrs = [
+            nla(RTA_GATEWAY, &gateway.octets()),
+            nla(RTA_OIF, &index.to_ne_bytes()),
+        ]
+        .concat();
 
         let msg = nl_msg(
             RTM_NEWROUTE,
@@ -187,7 +191,6 @@ pub async fn add_default_route(gateway: Ipv4Addr, index: u32) -> io::Result<()> 
     .await
     .map_err(io::Error::other)?
 }
-
 
 // --- netlink helpers ---
 

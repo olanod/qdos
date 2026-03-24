@@ -15,10 +15,7 @@ pub struct MachineAdapter {
 }
 
 impl MachineAdapter {
-    pub fn new(
-        global: ActorRef<Broker<Envelope>>,
-        broker_table: BrokerTable,
-    ) -> Self {
+    pub fn new(global: ActorRef<Broker<Envelope>>, broker_table: BrokerTable) -> Self {
         Self {
             global,
             broker_table,
@@ -40,10 +37,7 @@ impl Actor for MachineAdapter {
     type Args = Self;
     type Error = io::Error;
 
-    async fn on_start(
-        this: Self::Args,
-        actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
+    async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         for pattern in MACHINE_PATTERNS {
             let _ = this
                 .global
@@ -80,7 +74,7 @@ mod tests {
     use kameo_actors::DeliveryStrategy;
     use qdos_system_api::msg::H3Cell;
     use qdos_system_api::system;
-    use tokio::time::{timeout, Duration};
+    use tokio::time::{Duration, timeout};
 
     const HOME_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
@@ -106,10 +100,7 @@ mod tests {
             .await;
 
         // Start the adapter
-        let _adapter = MachineAdapter::spawn(MachineAdapter::new(
-            global.clone(),
-            broker_table,
-        ));
+        let _adapter = MachineAdapter::spawn(MachineAdapter::new(global.clone(), broker_table));
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         // Publish a machine-domain event on global
@@ -146,10 +137,7 @@ mod tests {
             })
             .await;
 
-        let _adapter = MachineAdapter::spawn(MachineAdapter::new(
-            global.clone(),
-            broker_table,
-        ));
+        let _adapter = MachineAdapter::spawn(MachineAdapter::new(global.clone(), broker_table));
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         // Publish a space-domain event on global (should NOT be bridged)
@@ -158,9 +146,9 @@ mod tests {
                 topic: "aipe/created".into(),
                 message: Envelope::new(
                     "aipe/created",
-                    qdos_system_api::aipe::Msg::Event(
-                        qdos_system_api::aipe::Event::Removed(qdos_system_api::msg::AipeId(1)),
-                    ),
+                    qdos_system_api::aipe::Msg::Event(qdos_system_api::aipe::Event::Removed(
+                        qdos_system_api::msg::AipeId(1),
+                    )),
                 ),
             })
             .await;

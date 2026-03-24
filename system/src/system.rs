@@ -75,10 +75,7 @@ impl Message<Envelope> for System {
         match event {
             display::Event::Ready(info) => {
                 if info.connectors.iter().any(|c| c.connected) {
-                    let _ = self
-                        .compositor
-                        .tell(GpuReady { card: info.card })
-                        .await;
+                    let _ = self.compositor.tell(GpuReady { card: info.card }).await;
                 }
             }
             display::Event::CompositorReady { socket } => {

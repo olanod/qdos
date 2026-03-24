@@ -194,10 +194,7 @@ impl Actor for NetworkManager {
     type Args = Self;
     type Error = io::Error;
 
-    async fn on_start(
-        this: Self::Args,
-        actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
+    async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         let _ = this
             .broker
             .tell(Subscribe {
@@ -276,8 +273,7 @@ fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {
     }
     let mut bytes = [0u8; 6];
     for (i, part) in parts.iter().enumerate() {
-        bytes[i] =
-            u8::from_str_radix(part, 16).map_err(|_| io::Error::other("invalid MAC hex"))?;
+        bytes[i] = u8::from_str_radix(part, 16).map_err(|_| io::Error::other("invalid MAC hex"))?;
     }
     Ok(bytes)
 }

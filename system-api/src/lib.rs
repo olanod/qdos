@@ -11,12 +11,12 @@ pub mod unix;
 #[cfg(feature = "transport-mock")]
 pub mod mock;
 
+#[cfg(feature = "aipex")]
+pub use msg::aipex;
 pub use msg::{
     AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, device, display, machine, network,
     region, skill, space, storage, system,
 };
-#[cfg(feature = "aipex")]
-pub use msg::aipex;
 pub use transport::Transport;
 
 #[cfg(feature = "transport-mock")]

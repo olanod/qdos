@@ -1,9 +1,9 @@
 use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
 use kameo_actors::DeliveryStrategy;
-use qdos_system_api::msg::H3Cell;
+use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::Envelope;
+use qdos_system_api::msg::H3Cell;
 use tokio::sync::mpsc;
 use tracing::trace;
 
@@ -97,9 +97,9 @@ mod tests {
     use super::*;
     use kameo::actor::Spawn;
     use kameo_actors::DeliveryStrategy;
-    use qdos_system_api::msg::AipeId;
     use qdos_system_api::aipe;
-    use tokio::time::{timeout, Duration};
+    use qdos_system_api::msg::AipeId;
+    use tokio::time::{Duration, timeout};
 
     const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
 

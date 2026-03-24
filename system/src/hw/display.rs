@@ -149,7 +149,11 @@ impl Actor for Display {
 /// e.g. "card0-HDMI-A-1" with card "card0" → Some("HDMI-A-1")
 fn parse_connector_name<'a>(dir_name: &'a str, card: &str) -> Option<&'a str> {
     let suffix = dir_name.strip_prefix(card)?.strip_prefix('-')?;
-    if suffix.is_empty() { None } else { Some(suffix) }
+    if suffix.is_empty() {
+        None
+    } else {
+        Some(suffix)
+    }
 }
 
 /// Parse a sysfs status value into a connected boolean.
@@ -169,7 +173,11 @@ pub(crate) fn extract_card_name<'a>(devname: Option<&'a str>, path: &'a str) -> 
     let name = devname
         .and_then(|d| d.strip_prefix("dri/"))
         .or_else(|| std::path::Path::new(path).file_name()?.to_str())?;
-    if name.starts_with("card") { Some(name) } else { None }
+    if name.starts_with("card") {
+        Some(name)
+    } else {
+        None
+    }
 }
 
 /// Read the first mode from a sysfs modes file as the "preferred" mode.
@@ -188,12 +196,18 @@ mod tests {
 
     #[test]
     fn connector_name_from_hdmi() {
-        assert_eq!(parse_connector_name("card0-HDMI-A-1", "card0"), Some("HDMI-A-1"));
+        assert_eq!(
+            parse_connector_name("card0-HDMI-A-1", "card0"),
+            Some("HDMI-A-1")
+        );
     }
 
     #[test]
     fn connector_name_from_virtual() {
-        assert_eq!(parse_connector_name("card0-Virtual-1", "card0"), Some("Virtual-1"));
+        assert_eq!(
+            parse_connector_name("card0-Virtual-1", "card0"),
+            Some("Virtual-1")
+        );
     }
 
     #[test]

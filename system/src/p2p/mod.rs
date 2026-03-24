@@ -4,6 +4,8 @@ pub mod topic;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use kameo_actors::broker::{Broker, Publish};
+use libp2p::futures::StreamExt;
 use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder,
     gossipsub::{self, MessageAuthenticity},
@@ -11,11 +13,9 @@ use libp2p::{
     swarm::SwarmEvent,
     tcp, yamux,
 };
-use libp2p::futures::StreamExt;
-use kameo_actors::broker::{Broker, Publish};
+use qdos_system_api::Envelope;
 use qdos_system_api::msg::H3Cell;
 use qdos_system_api::msg::p2p as p2p_msg;
-use qdos_system_api::Envelope;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -93,16 +93,12 @@ pub async fn spawn_swarm() -> (
             )
             .expect("gossipsub behaviour");
 
-            let mdns = mdns::tokio::Behaviour::new(
-                mdns::Config::default(),
-                key.public().to_peer_id(),
-            )
-            .expect("mdns behaviour");
+            let mdns =
+                mdns::tokio::Behaviour::new(mdns::Config::default(), key.public().to_peer_id())
+                    .expect("mdns behaviour");
 
-            let identify = identify::Behaviour::new(identify::Config::new(
-                "/qdos/0.1.0".into(),
-                key.public(),
-            ));
+            let identify =
+                identify::Behaviour::new(identify::Config::new("/qdos/0.1.0".into(), key.public()));
 
             QdosBehaviour {
                 gossipsub,
@@ -132,15 +128,16 @@ pub fn drain_swarm_events(
         while let Some(event) = rx.recv().await {
             match event {
                 P2pEvent::PeerDiscovered { peer, addrs } => {
-                    info!("P2P peer discovered: {peer} at {}", addrs.first().map(|a| a.to_string()).unwrap_or_default());
+                    info!(
+                        "P2P peer discovered: {peer} at {}",
+                        addrs.first().map(|a| a.to_string()).unwrap_or_default()
+                    );
                     let _ = broker
                         .tell(Publish {
                             topic: "p2p/peer_discovered".into(),
                             message: Envelope::new(
                                 "p2p/peer_discovered",
-                                p2p_msg::Msg::Event(p2p_msg::Event::PeerDiscovered {
-                                    peer,
-                                }),
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerDiscovered { peer }),
                             ),
                         })
                         .await;
@@ -152,9 +149,7 @@ pub fn drain_swarm_events(
                             topic: "p2p/peer_expired".into(),
                             message: Envelope::new(
                                 "p2p/peer_expired",
-                                p2p_msg::Msg::Event(p2p_msg::Event::PeerExpired {
-                                    peer,
-                                }),
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerExpired { peer }),
                             ),
                         })
                         .await;
@@ -198,9 +193,7 @@ pub fn drain_swarm_events(
                             );
                             // Route to the space's local broker so per-space
                             // actors (AipeManager) see remote messages directly.
-                            let target = broker_table
-                                .get(&cell)
-                                .unwrap_or_else(|| broker.clone());
+                            let target = broker_table.get(&cell).unwrap_or_else(|| broker.clone());
                             let topic = envelope.topic.clone();
                             let _ = target
                                 .tell(Publish {
@@ -212,7 +205,8 @@ pub fn drain_swarm_events(
                         Err(e) => {
                             warn!(
                                 "gossipsub: failed to deserialize {} bytes from {peer} on space {:016x}: {e}",
-                                data.len(), cell.0
+                                data.len(),
+                                cell.0
                             );
                         }
                     }

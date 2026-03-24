@@ -100,8 +100,11 @@ impl Actor for NetIface {
             info.name, info.kind, info.link_state, info.mac
         );
 
-        this.publish("network/interface_up", network::Event::InterfaceUp(info.clone()))
-            .await;
+        this.publish(
+            "network/interface_up",
+            network::Event::InterfaceUp(info.clone()),
+        )
+        .await;
         this.info = Some(info);
         Ok(this)
     }
@@ -140,13 +143,8 @@ async fn read_iface_kind(sys_path: &str) -> network::InterfaceKind {
                 return network::InterfaceKind::Wifi;
             }
             // Check device/subsystem for bluetooth
-            if let Ok(subsys) =
-                fs::read_link(format!("{sys_path}/device/subsystem")).await
-            {
-                let subsys_name = subsys
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("");
+            if let Ok(subsys) = fs::read_link(format!("{sys_path}/device/subsystem")).await {
+                let subsys_name = subsys.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if subsys_name == "bluetooth" {
                     return network::InterfaceKind::Bluetooth;
                 }
@@ -168,7 +166,10 @@ async fn read_iface_kind(sys_path: &str) -> network::InterfaceKind {
 
 /// Read the operational state of an interface.
 async fn read_operstate(sys_path: &str) -> network::LinkState {
-    match read_sysfs_trimmed(&format!("{sys_path}/operstate")).await.as_str() {
+    match read_sysfs_trimmed(&format!("{sys_path}/operstate"))
+        .await
+        .as_str()
+    {
         "up" => network::LinkState::Up,
         "down" => network::LinkState::Down,
         "dormant" => network::LinkState::Dormant,

@@ -45,7 +45,12 @@ impl BrokerTable {
 
     /// Look up a space's local broker.
     pub fn get(&self, cell: &H3Cell) -> Option<ActorRef<Broker<Envelope>>> {
-        self.inner.read().unwrap_or_else(|e| e.into_inner()).brokers.get(cell).cloned()
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .brokers
+            .get(cell)
+            .cloned()
     }
 
     /// Get the home space's local broker.
@@ -55,19 +60,33 @@ impl BrokerTable {
     }
 
     pub fn home_cell(&self) -> Option<H3Cell> {
-        self.inner.read().unwrap_or_else(|e| e.into_inner()).home_cell
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .home_cell
     }
 
     pub(crate) fn set_home(&self, cell: H3Cell) {
-        self.inner.write().unwrap_or_else(|e| e.into_inner()).home_cell = Some(cell);
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .home_cell = Some(cell);
     }
 
     pub(crate) fn insert(&self, cell: H3Cell, broker: ActorRef<Broker<Envelope>>) {
-        self.inner.write().unwrap_or_else(|e| e.into_inner()).brokers.insert(cell, broker);
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .brokers
+            .insert(cell, broker);
     }
 
     pub(crate) fn remove(&self, cell: &H3Cell) {
-        self.inner.write().unwrap_or_else(|e| e.into_inner()).brokers.remove(cell);
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .brokers
+            .remove(cell);
     }
 }
 
@@ -95,7 +114,12 @@ pub fn space_manager(
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
     broker_table: BrokerTable,
 ) -> ActorRef<SpaceRegistry> {
-    SpaceRegistry::spawn(SpaceRegistry::new(broker, containers, swarm_tx, broker_table))
+    SpaceRegistry::spawn(SpaceRegistry::new(
+        broker,
+        containers,
+        swarm_tx,
+        broker_table,
+    ))
 }
 
 impl SpaceRegistry {
@@ -117,11 +141,7 @@ impl SpaceRegistry {
     }
 
     fn create_handle(&self, info: space::SpaceInfo) -> SpaceHandle {
-        let broker = SpaceBroker::new(
-            info.cell,
-            self.global_broker.clone(),
-            self.swarm_tx.clone(),
-        );
+        let broker = SpaceBroker::new(info.cell, self.global_broker.clone(), self.swarm_tx.clone());
 
         // Each space gets its own AipeManager scoped to its local broker.
         let aipes = AipeManager::spawn(AipeManager::new(
@@ -140,8 +160,7 @@ impl SpaceRegistry {
     }
 
     async fn persist(&self) {
-        let spaces: Vec<space::SpaceInfo> =
-            self.spaces.values().map(|h| h.info.clone()).collect();
+        let spaces: Vec<space::SpaceInfo> = self.spaces.values().map(|h| h.info.clone()).collect();
         match rkyv::to_bytes::<rancor::Error>(&spaces) {
             Ok(bytes) => {
                 if let Err(e) = tokio::fs::write(&self.persist_path, &bytes).await {
@@ -238,8 +257,7 @@ impl Actor for SpaceRegistry {
         // If QDOS_SHARED_SPACE is set, create an additional space with that cell
         // (for testing gossipsub message exchange between peers).
         if let Ok(hex) = std::env::var("QDOS_SHARED_SPACE") {
-            let cell_val = u64::from_str_radix(hex.trim_start_matches("0x"), 16)
-                .unwrap_or(0);
+            let cell_val = u64::from_str_radix(hex.trim_start_matches("0x"), 16).unwrap_or(0);
             let cell = H3Cell(cell_val);
             if cell_val != 0 && !this.spaces.contains_key(&cell) {
                 let shared_info = space::SpaceInfo {
@@ -294,10 +312,7 @@ impl Actor for SpaceRegistry {
             }
         });
 
-        debug!(
-            "Space registry started, {} spaces",
-            this.spaces.len()
-        );
+        debug!("Space registry started, {} spaces", this.spaces.len());
         Ok(this)
     }
 
@@ -341,10 +356,7 @@ impl SpaceRegistry {
         if !req.cell.is_resolution(12) {
             self.publish_response(
                 "space/error",
-                space::Response::Error(format!(
-                    "cell {} is not a valid res12 H3 cell",
-                    req.cell.0
-                )),
+                space::Response::Error(format!("cell {} is not a valid res12 H3 cell", req.cell.0)),
             )
             .await;
             return;
@@ -643,12 +655,7 @@ mod tests {
         let containers = crate::container::container_manager(global.clone());
         let broker_table = BrokerTable::new();
 
-        let registry = space_manager(
-            global.clone(),
-            containers,
-            None,
-            broker_table.clone(),
-        );
+        let registry = space_manager(global.clone(), containers, None, broker_table.clone());
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Subscribe to space events on global broker

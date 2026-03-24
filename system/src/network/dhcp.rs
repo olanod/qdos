@@ -3,15 +3,13 @@ use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use dhcparse::dhcpv4::{
-    Addr, DhcpOption, Encode, Encoder, Flags, Message, MessageType, OpCode,
-};
+use dhcparse::dhcpv4::{Addr, DhcpOption, Encode, Encoder, Flags, Message, MessageType, OpCode};
 use etherparse::{PacketBuilder, SlicedPacket, TransportSlice};
+use rustix::net::addr::SocketAddrStorage;
 use rustix::net::{
     self, AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType,
     sockopt::Timeout,
 };
-use rustix::net::addr::SocketAddrStorage;
 use tokio::io;
 use tracing::{debug, trace};
 
@@ -38,9 +36,7 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
         let xid = random_xid()?;
 
         // DISCOVER → OFFER
-        let discover = build_dhcp(xid, &mac, &[
-            DhcpOption::MessageType(MessageType::DISCOVER),
-        ])?;
+        let discover = build_dhcp(xid, &mac, &[DhcpOption::MessageType(MessageType::DISCOVER)])?;
         let offer = exchange(&fd, &wrap_udp(&discover), &dest, xid, MessageType::OFFER)?;
         let offered_ip = Ipv4Addr::from(*offer.yiaddr());
         let server_id = find_option(&offer, |o| match o {
@@ -62,7 +58,10 @@ pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Resu
         let request = build_dhcp(xid, &mac, &opts)?;
         let ack = exchange(&fd, &wrap_udp(&request), &dest, xid, MessageType::ACK)?;
         let lease = parse_lease(&ack);
-        debug!("DHCP ack on {iface}: {} lease={}s", lease.client_ip, lease.lease_secs);
+        debug!(
+            "DHCP ack on {iface}: {} lease={}s",
+            lease.client_ip, lease.lease_secs
+        );
 
         Ok(lease)
     })
@@ -143,8 +142,7 @@ fn parse_lease(msg: &Message<impl AsRef<[u8]>>) -> Lease {
 /// Create an AF_PACKET SOCK_DGRAM socket bound to the given interface.
 /// SOCK_DGRAM means the kernel handles ethernet framing — we send/receive IP packets.
 fn bind_packet_socket(ifindex: u32) -> io::Result<OwnedFd> {
-    let protocol =
-        net::Protocol::from_raw(core::num::NonZeroU32::new(ETH_P_IP_BE as u32).unwrap());
+    let protocol = net::Protocol::from_raw(core::num::NonZeroU32::new(ETH_P_IP_BE as u32).unwrap());
     let fd = net::socket_with(
         AddressFamily::PACKET,
         SocketType::DGRAM,
@@ -174,11 +172,7 @@ fn sockaddr_ll(ifindex: u32, dest_mac: &[u8; 6]) -> SocketAddrAny {
 
     let mut storage = MaybeUninit::<SocketAddrStorage>::uninit();
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            buf.as_ptr(),
-            storage.as_mut_ptr().cast::<u8>(),
-            buf.len(),
-        );
+        core::ptr::copy_nonoverlapping(buf.as_ptr(), storage.as_mut_ptr().cast::<u8>(), buf.len());
         SocketAddrAny::new(storage, buf.len() as u32)
     }
 }
@@ -295,11 +289,15 @@ mod tests {
     fn build_request_includes_server_id() {
         let req_addr = Addr::from(Ipv4Addr::new(10, 0, 0, 50));
         let srv_addr = Addr::from(Ipv4Addr::new(10, 0, 0, 1));
-        let raw = build_dhcp(XID, &MAC, &[
-            DhcpOption::MessageType(MessageType::REQUEST),
-            DhcpOption::RequestedIpAddress(&req_addr),
-            DhcpOption::ServerIdentifier(&srv_addr),
-        ])
+        let raw = build_dhcp(
+            XID,
+            &MAC,
+            &[
+                DhcpOption::MessageType(MessageType::REQUEST),
+                DhcpOption::RequestedIpAddress(&req_addr),
+                DhcpOption::ServerIdentifier(&srv_addr),
+            ],
+        )
         .unwrap();
         let msg = Message::new(&raw[..]).unwrap();
 
@@ -333,12 +331,17 @@ mod tests {
     #[test]
     fn parse_lease_extracts_all_fields() {
         let server = Addr([10, 0, 0, 1]);
-        let raw = fake_reply(XID, MessageType::ACK, [10, 0, 0, 50], &[
-            DhcpOption::ServerIdentifier(&server),
-            DhcpOption::SubnetMask(&Addr([255, 255, 0, 0])),
-            DhcpOption::Router(&[Addr([10, 0, 0, 1])]),
-            DhcpOption::AddressLeaseTime(7200),
-        ]);
+        let raw = fake_reply(
+            XID,
+            MessageType::ACK,
+            [10, 0, 0, 50],
+            &[
+                DhcpOption::ServerIdentifier(&server),
+                DhcpOption::SubnetMask(&Addr([255, 255, 0, 0])),
+                DhcpOption::Router(&[Addr([10, 0, 0, 1])]),
+                DhcpOption::AddressLeaseTime(7200),
+            ],
+        );
         let msg = Message::new(&raw[..]).unwrap();
         let lease = parse_lease(&msg);
 
@@ -378,12 +381,14 @@ mod tests {
         assert_eq!(addr.address_family(), AddressFamily::PACKET);
         assert_eq!(addr.addr_len(), 20);
 
-        let bytes: &[u8] =
-            unsafe { core::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), 20) };
+        let bytes: &[u8] = unsafe { core::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), 20) };
         // protocol = ETH_P_IP big-endian
         assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), ETH_P_IP_BE);
         // ifindex = 42
-        assert_eq!(i32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]), 42);
+        assert_eq!(
+            i32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            42
+        );
         // hatype = ARPHRD_ETHER (1)
         assert_eq!(u16::from_ne_bytes([bytes[8], bytes[9]]), 1);
         // halen = 6

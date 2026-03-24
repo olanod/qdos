@@ -3,15 +3,13 @@ use std::io;
 use futures_core::Stream;
 
 use super::{no_response, unexpected};
-use crate::msg::{Envelope, Msg};
 use crate::msg::network::{self, Event, Request, Response};
+use crate::msg::{Envelope, Msg};
 use crate::transport::Transport;
 
 #[allow(async_fn_in_trait)]
 pub trait NetworkApi: Transport {
-    fn network_events(
-        &mut self,
-    ) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
+    fn network_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
             self.subscribe("network.*").await?;
             loop {
@@ -31,7 +29,10 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Interfaces(list))), .. }) => Ok(list),
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Interfaces(list))),
+                ..
+            }) => Ok(list),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -44,7 +45,10 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Connections(list))), .. }) => Ok(list),
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Connections(list))),
+                ..
+            }) => Ok(list),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -59,10 +63,14 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Ok)), .. }) => Ok(()),
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Error(e))), .. }) => {
-                Err(io::Error::other(e))
-            }
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Ok)),
+                ..
+            }) => Ok(()),
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Error(e))),
+                ..
+            }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -84,10 +92,14 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Ok)), .. }) => Ok(()),
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Error(e))), .. }) => {
-                Err(io::Error::other(e))
-            }
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Ok)),
+                ..
+            }) => Ok(()),
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Error(e))),
+                ..
+            }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -102,10 +114,14 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Ok)), .. }) => Ok(()),
-            Some(Envelope { msg: Msg::Network(network::Msg::Response(Response::Error(e))), .. }) => {
-                Err(io::Error::other(e))
-            }
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Ok)),
+                ..
+            }) => Ok(()),
+            Some(Envelope {
+                msg: Msg::Network(network::Msg::Response(Response::Error(e))),
+                ..
+            }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }

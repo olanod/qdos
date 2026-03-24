@@ -18,17 +18,17 @@ use tracing::{trace, warn};
 use crate::compositor::Compositor;
 use crate::system::{Cmd, System};
 
+pub mod aipe;
+mod compositor;
+pub mod container;
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;
-mod compositor;
-pub mod aipe;
-pub mod container;
+mod ipc;
 #[cfg(feature = "eyra")]
 mod libc_shim;
-mod ipc;
 mod machine_adapter;
 mod network;
 mod p2p;
@@ -122,11 +122,18 @@ fn run_system() {
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 
         let compositor = Compositor::spawn(Compositor::new(broker.clone()));
-        let spaces = space::space_manager(broker.clone(), containers.clone(), Some(swarm_tx), broker_table.clone());
+        let spaces = space::space_manager(
+            broker.clone(),
+            containers.clone(),
+            Some(swarm_tx),
+            broker_table.clone(),
+        );
         let _machine_adapter = machine_adapter::MachineAdapter::spawn(
             machine_adapter::MachineAdapter::new(broker.clone(), broker_table),
         );
-        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, compositor, spaces));
+        let sys = System::spawn(System::new(
+            broker, hw, net, containers, ipc, compositor, spaces,
+        ));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.

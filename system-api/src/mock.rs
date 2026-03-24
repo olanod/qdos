@@ -329,9 +329,14 @@ mod tests {
             })
             .build();
 
-        mock.publish("aipe/request", Msg::Aipe(crate::msg::aipe::Msg::Request(
-            crate::msg::aipe::Request::List(None),
-        ))).await.unwrap();
+        mock.publish(
+            "aipe/request",
+            Msg::Aipe(crate::msg::aipe::Msg::Request(
+                crate::msg::aipe::Request::List(None),
+            )),
+        )
+        .await
+        .unwrap();
 
         let resp = mock.recv().await.unwrap().unwrap();
         assert_eq!(resp.topic, "aipe/response");

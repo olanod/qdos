@@ -61,12 +61,18 @@ impl From<u32> for AipeId {
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum ClientMsg {
-    Subscribe { pattern: String },
-    Unsubscribe { pattern: String },
+    Subscribe {
+        pattern: String,
+    },
+    Unsubscribe {
+        pattern: String,
+    },
     Publish(Envelope),
     /// Set the space context for this IPC session.
     /// Subsequent Subscribe/Publish are routed to the space's local broker.
-    SetContext { space: H3Cell },
+    SetContext {
+        space: H3Cell,
+    },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]

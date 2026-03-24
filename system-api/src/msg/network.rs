@@ -48,15 +48,9 @@ pub enum Event {
     /// A higher-level connection was established (e.g. wifi associated, DHCP lease obtained).
     Connected(ConnectionInfo),
     /// A connection was lost or torn down.
-    Disconnected {
-        interface: String,
-        reason: String,
-    },
+    Disconnected { interface: String, reason: String },
     /// A connection attempt failed.
-    ConnectionFailed {
-        interface: String,
-        reason: String,
-    },
+    ConnectionFailed { interface: String, reason: String },
 }
 
 /// The kind of network interface.

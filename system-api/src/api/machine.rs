@@ -10,7 +10,10 @@ use crate::transport::Transport;
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         match $self.recv().await? {
-            Some(Envelope { msg: Msg::Machine(machine::Msg::Response($pat)), .. }) => Ok($val),
+            Some(Envelope {
+                msg: Msg::Machine(machine::Msg::Response($pat)),
+                ..
+            }) => Ok($val),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -23,8 +26,12 @@ pub trait MachineApi: Transport {
     async fn allocate_machine(&mut self, aipe: AipeId) -> io::Result<MachineInfo> {
         self.publish(
             "machine.allocate",
-            Msg::Machine(machine::Msg::Request(Request::Allocate { aipe, bundle: None })),
-        ).await?;
+            Msg::Machine(machine::Msg::Request(Request::Allocate {
+                aipe,
+                bundle: None,
+            })),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
@@ -33,7 +40,8 @@ pub trait MachineApi: Transport {
         self.publish(
             "machine.release",
             Msg::Machine(machine::Msg::Request(Request::Release { aipe })),
-        ).await?;
+        )
+        .await?;
         expect!(self, Response::Released => ())
     }
 
@@ -42,7 +50,8 @@ pub trait MachineApi: Transport {
         self.publish(
             "machine.status",
             Msg::Machine(machine::Msg::Request(Request::Status { aipe })),
-        ).await?;
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 

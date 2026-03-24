@@ -134,7 +134,9 @@ impl Devices {
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name();
-            let Some(name_str) = name.to_str() else { continue };
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
             // Only look at card devices (card0, card1, ...) not connectors (card0-HDMI-A-1)
             if !name_str.starts_with("card") || name_str.contains('-') {
                 continue;
@@ -286,15 +288,37 @@ impl Devices {
         trace!("mounting essential");
         for dir in ["/proc", "/sys", "/run", "/qdos", "/data"] {
             fs::create_dir(dir).await.or_else(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists { Ok(()) } else { Err(e) }
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
             })?;
         }
         mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
         mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
         mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
-        mount("tmpfs", "/run", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=8m,mode=755")?;
-        mount("tmpfs", "/data", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=1m,mode=755")?;
-        mount("tmpfs", "/qdos", "tmpfs", MountFlags::NOSUID | MountFlags::NODEV, c"size=32m,mode=755")?;
+        mount(
+            "tmpfs",
+            "/run",
+            "tmpfs",
+            MountFlags::NOSUID | MountFlags::NODEV,
+            c"size=8m,mode=755",
+        )?;
+        mount(
+            "tmpfs",
+            "/data",
+            "tmpfs",
+            MountFlags::NOSUID | MountFlags::NODEV,
+            c"size=1m,mode=755",
+        )?;
+        mount(
+            "tmpfs",
+            "/qdos",
+            "tmpfs",
+            MountFlags::NOSUID | MountFlags::NODEV,
+            c"size=32m,mode=755",
+        )?;
         debug!("mounted /dev /proc /sys /run /data");
 
         // Rootfs is the initramfs — remount read-only now that the

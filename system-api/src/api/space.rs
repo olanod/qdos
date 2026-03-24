@@ -10,8 +10,14 @@ use crate::transport::Transport;
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         match $self.recv().await? {
-            Some(Envelope { msg: Msg::Space(space::Msg::Response($pat)), .. }) => Ok($val),
-            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Error(e))), .. }) => Err(io::Error::other(e)),
+            Some(Envelope {
+                msg: Msg::Space(space::Msg::Response($pat)),
+                ..
+            }) => Ok($val),
+            Some(Envelope {
+                msg: Msg::Space(space::Msg::Response(Response::Error(e))),
+                ..
+            }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -21,23 +27,39 @@ macro_rules! expect {
 #[allow(async_fn_in_trait)]
 pub trait SpaceApi: Transport {
     async fn create_space(&mut self, req: CreateSpace) -> io::Result<SpaceInfo> {
-        self.publish("space.create", Msg::Space(space::Msg::Request(Request::Create(req)))).await?;
+        self.publish(
+            "space.create",
+            Msg::Space(space::Msg::Request(Request::Create(req))),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
     async fn get_space(&mut self, cell: H3Cell) -> io::Result<SpaceInfo> {
-        self.publish("space.get", Msg::Space(space::Msg::Request(Request::Get(cell)))).await?;
+        self.publish(
+            "space.get",
+            Msg::Space(space::Msg::Request(Request::Get(cell))),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
     /// List spaces, optionally filtered by parent region.
     async fn list_spaces(&mut self, region: Option<H3Cell>) -> io::Result<Vec<SpaceInfo>> {
-        self.publish("space.list", Msg::Space(space::Msg::Request(Request::List(region)))).await?;
+        self.publish(
+            "space.list",
+            Msg::Space(space::Msg::Request(Request::List(region))),
+        )
+        .await?;
         expect!(self, Response::Listed(list) => list)
     }
 
     async fn delete_space(&mut self, cell: H3Cell) -> io::Result<()> {
-        self.publish("space.delete", Msg::Space(space::Msg::Request(Request::Delete(cell)))).await?;
+        self.publish(
+            "space.delete",
+            Msg::Space(space::Msg::Request(Request::Delete(cell))),
+        )
+        .await?;
         expect!(self, Response::Deleted => ())
     }
 

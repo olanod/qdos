@@ -47,7 +47,10 @@ impl Actor for ContainerHw {
                 index: sysfs(&sys, "ifindex").await.parse().unwrap_or(0),
                 mtu: sysfs(&sys, "mtu").await.parse().unwrap_or(1500),
             };
-            debug!("{} ({:?}) link={:?} mac={}", info.name, info.kind, info.link_state, info.mac);
+            debug!(
+                "{} ({:?}) link={:?} mac={}",
+                info.name, info.kind, info.link_state, info.mac
+            );
             let topic = "network/interface_up";
             let _ = this
                 .broker

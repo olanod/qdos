@@ -6,8 +6,8 @@ use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::aipex::{AipexEvt, DaemonCmd, ResolvedWireStage};
-use qdos_system_api::msg::skill::SkillSource;
 use qdos_system_api::frame;
+use qdos_system_api::msg::skill::SkillSource;
 use qdos_system_api::msg::{AipeId, H3Cell};
 use qdos_system_api::{Envelope, Msg, aipe};
 use tokio::io;
@@ -178,10 +178,7 @@ impl AipeManager {
 
     #[message]
     pub async fn delete_aipe(&mut self, id: AipeId) -> io::Result<()> {
-        let state = self
-            .aipes
-            .remove(&id)
-            .ok_or_else(|| Self::not_found(id))?;
+        let state = self.aipes.remove(&id).ok_or_else(|| Self::not_found(id))?;
 
         // Remove from parent's spawned list.
         if let Some(parent_id) = state.info.spawned_by {
@@ -389,10 +386,7 @@ impl Message<Envelope> for AipeManager {
                 if self.install_skill(id, skill.clone()).is_ok() {
                     self.publish(
                         "aipe/skill-installed",
-                        aipe::Event::SkillInstalled {
-                            aipe: id,
-                            skill,
-                        },
+                        aipe::Event::SkillInstalled { aipe: id, skill },
                     )
                     .await;
                     if let Ok(skills) = self.list_skills(id) {
@@ -404,10 +398,7 @@ impl Message<Envelope> for AipeManager {
                 if self.uninstall_skill(id, skill.clone()).is_ok() {
                     self.publish(
                         "aipe/skill-uninstalled",
-                        aipe::Event::SkillUninstalled {
-                            aipe: id,
-                            skill,
-                        },
+                        aipe::Event::SkillUninstalled { aipe: id, skill },
                     )
                     .await;
                     if let Ok(skills) = self.list_skills(id) {
@@ -415,22 +406,20 @@ impl Message<Envelope> for AipeManager {
                     }
                 }
             }
-            aipe::Request::Assign { aipe: id, task } => {
-                match self.assign_task(id, task) {
-                    Ok(t) => {
-                        self.publish(
-                            "aipe/task-assigned",
-                            aipe::Event::TaskAssigned {
-                                aipe: id,
-                                task: t.clone(),
-                            },
-                        )
-                        .await;
-                        self.respond(topic, aipe::Response::TaskInfo(t)).await;
-                    }
-                    Err(e) => warn!("assign task: {e}"),
+            aipe::Request::Assign { aipe: id, task } => match self.assign_task(id, task) {
+                Ok(t) => {
+                    self.publish(
+                        "aipe/task-assigned",
+                        aipe::Event::TaskAssigned {
+                            aipe: id,
+                            task: t.clone(),
+                        },
+                    )
+                    .await;
+                    self.respond(topic, aipe::Response::TaskInfo(t)).await;
                 }
-            }
+                Err(e) => warn!("assign task: {e}"),
+            },
             aipe::Request::ListTasks(id) => {
                 if let Ok(tasks) = self.list_tasks(id) {
                     self.respond(topic, aipe::Response::Tasks(tasks)).await;
@@ -446,14 +435,23 @@ impl Message<Envelope> for AipeManager {
                     self.respond(topic, aipe::Response::Log(entries)).await;
                 }
             }
-            aipe::Request::SetMeta { aipe: id, key, value } => {
+            aipe::Request::SetMeta {
+                aipe: id,
+                key,
+                value,
+            } => {
                 if let Some(state) = self.aipes.get_mut(&id) {
                     state.info.meta.insert(key.clone(), value.clone());
                     let info = state.info.clone();
                     self.publish(
                         "aipe/meta-changed",
-                        aipe::Event::MetaChanged { aipe: id, key, value: Some(value) },
-                    ).await;
+                        aipe::Event::MetaChanged {
+                            aipe: id,
+                            key,
+                            value: Some(value),
+                        },
+                    )
+                    .await;
                     self.respond(topic, aipe::Response::MetaUpdated(info)).await;
                 }
             }
@@ -463,8 +461,13 @@ impl Message<Envelope> for AipeManager {
                     let info = state.info.clone();
                     self.publish(
                         "aipe/meta-changed",
-                        aipe::Event::MetaChanged { aipe: id, key, value: None },
-                    ).await;
+                        aipe::Event::MetaChanged {
+                            aipe: id,
+                            key,
+                            value: None,
+                        },
+                    )
+                    .await;
                     self.respond(topic, aipe::Response::MetaUpdated(info)).await;
                 }
             }
@@ -476,10 +479,7 @@ impl Actor for AipeManager {
     type Args = Self;
     type Error = io::Error;
 
-    async fn on_start(
-        this: Self::Args,
-        actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
+    async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         // Subscribe to aipe requests on the space's local broker.
         // IPC clients must SetContext before publishing aipe requests.
         let _ = this
@@ -673,7 +673,10 @@ mod tests {
 
     const TEST_SPACE: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
-    fn test_mgr(broker: ActorRef<Broker<Envelope>>, containers: ActorRef<ContainerManager>) -> ActorRef<AipeManager> {
+    fn test_mgr(
+        broker: ActorRef<Broker<Envelope>>,
+        containers: ActorRef<ContainerManager>,
+    ) -> ActorRef<AipeManager> {
         AipeManager::spawn(AipeManager::new(TEST_SPACE, broker, containers))
     }
 

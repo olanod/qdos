@@ -11,9 +11,20 @@ pub type ExecId = u64;
 /// An async operation requested by a PVM skill.
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum AsyncOp {
-    DbGet { skill: String, key: String },
-    DbPut { skill: String, key: String, value: Vec<u8> },
-    SkillCall { skill: String, input: Vec<u8>, gas: u64 },
+    DbGet {
+        skill: String,
+        key: String,
+    },
+    DbPut {
+        skill: String,
+        key: String,
+        value: Vec<u8>,
+    },
+    SkillCall {
+        skill: String,
+        input: Vec<u8>,
+        gas: u64,
+    },
 }
 
 /// Result of an async operation, sent back to unblock the requesting fiber.

@@ -3,6 +3,7 @@ use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe, Unsubscribe};
 use qdos_system_api::{ClientMsg, Envelope, SOCKET_PATH, ServerMsg, frame};
+use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, io, path::Path};
 use tokio::{
     fs,
@@ -11,7 +12,6 @@ use tokio::{
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
 };
-use std::os::unix::fs::PermissionsExt;
 use tracing::{debug, trace, warn};
 
 /// The bridge allows clients in different processes to publish/subscribe
@@ -119,7 +119,11 @@ struct ClientProxy {
 }
 
 impl Actor for ClientProxy {
-    type Args = (UnixStream, ActorRef<Broker<Envelope>>, crate::space::BrokerTable);
+    type Args = (
+        UnixStream,
+        ActorRef<Broker<Envelope>>,
+        crate::space::BrokerTable,
+    );
     type Error = io::Error;
 
     async fn on_start(
@@ -285,7 +289,7 @@ mod tests {
     use qdos_system_api::msg::{AipeId, H3Cell};
     use qdos_system_api::{aipe, frame};
     use tokio::net::UnixStream;
-    use tokio::time::{timeout, Duration};
+    use tokio::time::{Duration, timeout};
 
     const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
@@ -338,11 +342,14 @@ mod tests {
             })
             .await;
 
-        let resp = timeout(Duration::from_millis(500), frame::read::<_, ServerMsg>(&mut reader))
-            .await
-            .expect("timed out")
-            .unwrap()
-            .unwrap();
+        let resp = timeout(
+            Duration::from_millis(500),
+            frame::read::<_, ServerMsg>(&mut reader),
+        )
+        .await
+        .expect("timed out")
+        .unwrap()
+        .unwrap();
         match resp {
             ServerMsg::Delivery(env) => assert_eq!(env.topic, "test/hello"),
             other => panic!("expected Delivery, got {other:?}"),
@@ -473,9 +480,11 @@ mod tests {
         let mut got_created = false;
         let mut got_info = false;
         for _ in 0..5 {
-            let resp =
-                timeout(Duration::from_millis(500), frame::read::<_, ServerMsg>(&mut reader))
-                    .await;
+            let resp = timeout(
+                Duration::from_millis(500),
+                frame::read::<_, ServerMsg>(&mut reader),
+            )
+            .await;
             let Ok(Ok(Some(ServerMsg::Delivery(env)))) = resp else {
                 break;
             };

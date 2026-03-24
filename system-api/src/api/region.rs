@@ -10,7 +10,10 @@ use crate::transport::Transport;
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         match $self.recv().await? {
-            Some(Envelope { msg: Msg::Region(region::Msg::Response($pat)), .. }) => Ok($val),
+            Some(Envelope {
+                msg: Msg::Region(region::Msg::Response($pat)),
+                ..
+            }) => Ok($val),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -20,22 +23,38 @@ macro_rules! expect {
 #[allow(async_fn_in_trait)]
 pub trait RegionApi: Transport {
     async fn create_region(&mut self, req: CreateRegion) -> io::Result<RegionInfo> {
-        self.publish("region.create", Msg::Region(region::Msg::Request(Request::Create(req)))).await?;
+        self.publish(
+            "region.create",
+            Msg::Region(region::Msg::Request(Request::Create(req))),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
     async fn get_region(&mut self, cell: H3Cell) -> io::Result<RegionInfo> {
-        self.publish("region.get", Msg::Region(region::Msg::Request(Request::Get(cell)))).await?;
+        self.publish(
+            "region.get",
+            Msg::Region(region::Msg::Request(Request::Get(cell))),
+        )
+        .await?;
         expect!(self, Response::Info(info) => info)
     }
 
     async fn list_regions(&mut self) -> io::Result<Vec<RegionInfo>> {
-        self.publish("region.list", Msg::Region(region::Msg::Request(Request::List))).await?;
+        self.publish(
+            "region.list",
+            Msg::Region(region::Msg::Request(Request::List)),
+        )
+        .await?;
         expect!(self, Response::Listed(list) => list)
     }
 
     async fn delete_region(&mut self, cell: H3Cell) -> io::Result<()> {
-        self.publish("region.delete", Msg::Region(region::Msg::Request(Request::Delete(cell)))).await?;
+        self.publish(
+            "region.delete",
+            Msg::Region(region::Msg::Request(Request::Delete(cell))),
+        )
+        .await?;
         expect!(self, Response::Deleted => ())
     }
 

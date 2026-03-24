@@ -174,9 +174,7 @@ impl ContainerManager {
                     let _ = actor_ref.tell(ContainerDestroyed { aipe }).await;
                 }
                 Some(error) => {
-                    let _ = actor_ref
-                        .tell(ContainerDestroyFailed { aipe, error })
-                        .await;
+                    let _ = actor_ref.tell(ContainerDestroyFailed { aipe, error }).await;
                 }
             }
         });
