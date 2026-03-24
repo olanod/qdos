@@ -99,6 +99,24 @@ pub fn boot() {
     let _ = reboot(RebootCommand::Halt);
 }
 
+/// Poll for a DRM device to appear (GPU module loaded).
+async fn wait_for_drm() {
+    use tokio::fs;
+    for _ in 0..100 {
+        if let Ok(mut entries) = fs::read_dir("/dev/dri").await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with("card") {
+                        return;
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tracing::warn!("No DRM device found after 5s, launching UI anyway");
+}
+
 /// Launch the system UI process immediately after filesystems are ready.
 /// It owns the display and shows the boot splash while the system initializes.
 fn launch_ui() {
@@ -127,12 +145,16 @@ fn run_system() {
         p2p::drain_swarm_events(swarm_rx, broker.clone(), broker_table.clone());
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
+        // and loads kernel modules (including GPU drivers).
         let hw = hw::device_manager(broker.clone()).await;
         hw.wait_for_startup().await;
 
-        // Launch the system UI as early as possible — it owns the display
-        // and runs the boot splash while the rest of the system initializes.
-        launch_ui();
+        // Wait for a DRM device to appear (GPU module loaded), then launch UI.
+        // Runs in background so system init continues in parallel.
+        tokio::spawn(async {
+            wait_for_drm().await;
+            launch_ui();
+        });
 
         // These actors need /run and /data to be mounted
         let net = network::network_manager(broker.clone());
