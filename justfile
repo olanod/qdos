@@ -53,6 +53,7 @@ run_qemu_x86:
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
         -device virtio-gpu-gl-pci \
+        -vga none \
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \

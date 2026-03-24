@@ -81,9 +81,8 @@ impl Message<Envelope> for System {
                         .await;
                 }
             }
-            display::Event::CompositorReady { socket } => {
-                info!("Compositor ready at {socket}");
-                // TODO: launch planet-aipe when it's available
+            display::Event::CompositorReady { .. } => {
+                // Handled once by the Compositor actor; ignore broker duplicates
             }
             display::Event::ConnectorChanged(_)
             | display::Event::Modesetting { .. }
