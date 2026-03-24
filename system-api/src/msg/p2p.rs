@@ -41,4 +41,10 @@ pub enum Event {
     SpaceDiscovered { space: H3Cell, peer: String },
     /// A remote peer unsubscribed from a space topic.
     SpaceLost { space: H3Cell, peer: String },
+    /// Identify protocol received peer info.
+    PeerIdentified {
+        peer: String,
+        agent_version: String,
+        observed_addr: String,
+    },
 }

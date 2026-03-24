@@ -1,3 +1,4 @@
+pub mod handler;
 pub mod identity;
 pub mod topic;
 
@@ -50,6 +51,12 @@ pub enum P2pEvent {
         cell: H3Cell,
         peer: String,
     },
+    /// Identify protocol received peer info.
+    PeerIdentified {
+        peer: String,
+        agent_version: String,
+        observed_addr: String,
+    },
 }
 
 #[derive(libp2p::swarm::NetworkBehaviour)]
@@ -97,8 +104,10 @@ pub async fn spawn_swarm() -> (
                 mdns::tokio::Behaviour::new(mdns::Config::default(), key.public().to_peer_id())
                     .expect("mdns behaviour");
 
-            let identify =
-                identify::Behaviour::new(identify::Config::new("/qdos/0.1.0".into(), key.public()));
+            let identify = identify::Behaviour::new(
+                identify::Config::new("/qdos/0.1.0".into(), key.public())
+                    .with_agent_version("qdos/0.1.0".into()),
+            );
 
             QdosBehaviour {
                 gossipsub,
@@ -179,6 +188,26 @@ pub fn drain_swarm_events(
                                 p2p_msg::Msg::Event(p2p_msg::Event::SpaceLost {
                                     space: cell,
                                     peer,
+                                }),
+                            ),
+                        })
+                        .await;
+                }
+                P2pEvent::PeerIdentified {
+                    peer,
+                    agent_version,
+                    observed_addr,
+                } => {
+                    info!("P2P peer identified: {peer} agent={agent_version}");
+                    let _ = broker
+                        .tell(Publish {
+                            topic: "p2p/peer_identified".into(),
+                            message: Envelope::new(
+                                "p2p/peer_identified",
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerIdentified {
+                                    peer,
+                                    agent_version,
+                                    observed_addr,
                                 }),
                             ),
                         })
@@ -330,6 +359,16 @@ async fn run_swarm(
                                 });
                             }
                         }
+                    }
+                    SwarmEvent::Behaviour(QdosBehaviourEvent::Identify(
+                        identify::Event::Received { peer_id, info, .. }
+                    )) => {
+                        info!("identify: {peer_id} agent={}", info.agent_version);
+                        let _ = event_tx.send(P2pEvent::PeerIdentified {
+                            peer: peer_id.to_string(),
+                            agent_version: info.agent_version,
+                            observed_addr: info.observed_addr.to_string(),
+                        });
                     }
                     SwarmEvent::NewListenAddr { address, .. } => {
                         info!("P2P listening on {address}");

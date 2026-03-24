@@ -31,6 +31,7 @@ const MACHINE_PATTERNS: &[&str] = &[
     "storage/**",
     "machine/**",
     "system/**",
+    "p2p/**",
 ];
 
 impl Actor for MachineAdapter {

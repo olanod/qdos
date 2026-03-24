@@ -161,10 +161,17 @@ fn run_system() {
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 
+        let swarm_tx_p2p = swarm_tx.clone();
+        let broker_table_p2p = broker_table.clone();
         let spaces = space::space_manager(broker.clone(), containers.clone(), Some(swarm_tx), broker_table.clone());
         let _machine_adapter = machine_adapter::MachineAdapter::spawn(
             machine_adapter::MachineAdapter::new(broker.clone(), broker_table),
         );
+        let _p2p_handler = p2p::handler::P2pHandler::spawn(p2p::handler::P2pHandler::new(
+            broker.clone(),
+            swarm_tx_p2p,
+            broker_table_p2p,
+        ));
         let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
