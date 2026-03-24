@@ -82,15 +82,8 @@ impl Message<Envelope> for System {
                 }
             }
             display::Event::CompositorReady { socket } => {
-                info!("Compositor ready, launching planet-aipe");
-                match std::process::Command::new("/bin/planet-aipe")
-                    .env("WAYLAND_DISPLAY", &socket)
-                    .env("XDG_RUNTIME_DIR", "/run/qdos")
-                    .spawn()
-                {
-                    Ok(child) => info!("Launched planet-aipe (pid {})", child.id()),
-                    Err(e) => warn!("Failed to launch planet-aipe: {e}"),
-                }
+                info!("Compositor ready at {socket}");
+                // TODO: launch planet-aipe when it's available
             }
             display::Event::ConnectorChanged(_)
             | display::Event::Modesetting { .. }
