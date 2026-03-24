@@ -394,10 +394,30 @@ mod target {
             "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)
             "vulkan-loader",      // libvulkan.so
             // Compositor deps (smithay)
-            "mesa-gbm",          // GBM buffer management
-            "libdrm",            // DRM userspace library
-            "mesa-egl",          // EGL (for GlesRenderer)
-            "mesa-gl",           // OpenGL ES
+            // Mesa stack (compositor needs EGL/GBM/DRI)
+            "mesa",               // base mesa (dri_gbm.so, libgallium)
+            "mesa-gbm",           // GBM buffer management
+            "mesa-dri-gallium",   // DRI drivers (virtio, swrast, etc.)
+            "mesa-egl",           // EGL
+            "mesa-gl",            // OpenGL ES
+            // Mesa transitive deps
+            "llvm21-libs",        // LLVM (gallium backend)
+            "spirv-tools",        // SPIR-V (shader compilation)
+            "libelf",             // ELF parsing (LLVM dep)
+            "libxml2",            // XML (mesa dep)
+            "xz-libs",            // LZMA (libxml2 dep)
+            "zstd-libs",          // Zstd (LLVM dep)
+            "libffi",             // FFI (LLVM dep)
+            "libxcb",             // X11 protocol (mesa dep)
+            "libx11",             // X11 (mesa dep)
+            "libxau",             // X11 auth
+            "libxdmcp",           // X11 display manager
+            "libmd",              // message digest (libbsd dep)
+            "libbsd",             // BSD compat (libxdmcp dep)
+            "libpciaccess",       // PCI access (libdrm dep)
+            "hwdata-pci",         // PCI IDs
+            "libxshmfence",       // X shared memory fence
+            "libdrm",             // DRM userspace library
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
