@@ -23,16 +23,20 @@ const MAX_IPC_CLIENTS: usize = 64;
 
 pub struct IpcBridge {
     broker: ActorRef<Broker<Envelope>>,
+    broker_table: crate::space::BrokerTable,
     clients: HashMap<ActorId, ActorRef<ClientProxy>>,
 }
 
 struct Connected(UnixStream);
 
 impl Actor for IpcBridge {
-    type Args = ActorRef<Broker<Envelope>>;
+    type Args = (ActorRef<Broker<Envelope>>, crate::space::BrokerTable);
     type Error = io::Error;
 
-    async fn on_start(broker: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
+    async fn on_start(
+        (broker, broker_table): Self::Args,
+        actor_ref: ActorRef<Self>,
+    ) -> Result<Self, Self::Error> {
         let sock_path = Path::new(SOCKET_PATH);
         if let Some(parent) = sock_path.parent() {
             fs::create_dir_all(parent).await.ok();
@@ -62,6 +66,7 @@ impl Actor for IpcBridge {
 
         Ok(Self {
             broker,
+            broker_table,
             clients: HashMap::new(),
         })
     }
@@ -101,7 +106,7 @@ impl Message<Connected> for IpcBridge {
             drop(stream);
             return;
         }
-        let proxy = ClientProxy::spawn((stream, self.broker.clone()));
+        let proxy = ClientProxy::spawn((stream, self.broker.clone(), self.broker_table.clone()));
         cx.actor_ref().link(&proxy).await;
         let proxy_id = proxy.id();
         self.clients.insert(proxy_id, proxy.clone());
@@ -114,16 +119,18 @@ struct ClientProxy {
 }
 
 impl Actor for ClientProxy {
-    type Args = (UnixStream, ActorRef<Broker<Envelope>>);
+    type Args = (UnixStream, ActorRef<Broker<Envelope>>, crate::space::BrokerTable);
     type Error = io::Error;
 
     async fn on_start(
-        (stream, broker): Self::Args,
+        (stream, broker, broker_table): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let (reader, writer) = stream.into_split();
         tokio::spawn(async move {
-            if let Err(e) = Self::read_client_messages(actor_ref.clone(), reader, broker).await {
+            if let Err(e) =
+                Self::read_client_messages(actor_ref.clone(), reader, broker, broker_table).await
+            {
                 if !benign(&e) {
                     warn!("IPC connection error: {e}");
                 }
@@ -160,16 +167,43 @@ impl ClientProxy {
     async fn read_client_messages(
         proxy_ref: ActorRef<Self>,
         mut reader: OwnedReadHalf,
-        broker: ActorRef<Broker<Envelope>>,
+        global_broker: ActorRef<Broker<Envelope>>,
+        broker_table: crate::space::BrokerTable,
     ) -> io::Result<()> {
+        // Default: use global broker (backward compat for clients that never SetContext).
+        let mut active_broker = global_broker;
+
         loop {
             let Some(msg) = frame::read(&mut reader).await? else {
                 break;
             };
             match msg {
+                ClientMsg::SetContext { space } => {
+                    match broker_table.get(&space) {
+                        Some(broker) => {
+                            // Unsubscribe from the old broker.
+                            let _ = active_broker
+                                .tell(Unsubscribe {
+                                    topic: None,
+                                    actor_id: proxy_ref.id(),
+                                })
+                                .await;
+                            active_broker = broker;
+                            let _ = proxy_ref.tell(ServerMsg::ContextSet(space)).await;
+                        }
+                        None => {
+                            let _ = proxy_ref
+                                .tell(ServerMsg::Error(format!(
+                                    "space {:016x} not found",
+                                    space.0
+                                )))
+                                .await;
+                        }
+                    }
+                }
                 ClientMsg::Subscribe { pattern } => match Pattern::new(&pattern) {
                     Ok(pat) => {
-                        let _ = broker
+                        let _ = active_broker
                             .tell(Subscribe {
                                 topic: pat,
                                 recipient: proxy_ref.clone().recipient(),
@@ -185,7 +219,7 @@ impl ClientProxy {
                 },
                 ClientMsg::Unsubscribe { pattern } => match Pattern::new(&pattern) {
                     Ok(pat) => {
-                        let _ = broker
+                        let _ = active_broker
                             .tell(Unsubscribe {
                                 topic: Some(pat),
                                 actor_id: proxy_ref.id(),
@@ -200,9 +234,6 @@ impl ClientProxy {
                     }
                 },
                 ClientMsg::Publish(envelope) => {
-                    // Only allow clients to publish to request topics.
-                    // System-internal topics (events, status) are reserved
-                    // for the daemon to prevent spoofing.
                     if !is_allowed_publish_topic(&envelope.topic) {
                         let _ = proxy_ref
                             .tell(ServerMsg::Error(format!(
@@ -212,7 +243,7 @@ impl ClientProxy {
                             .await;
                         continue;
                     }
-                    let _ = broker
+                    let _ = active_broker
                         .tell(Publish {
                             topic: envelope.topic.clone(),
                             message: envelope,
@@ -236,6 +267,7 @@ fn is_allowed_publish_topic(topic: &str) -> bool {
                 "machine/allocate" | "machine/release" | "machine/status"
             ))
         || topic == "space/request"
+        || topic == "p2p/request"
 }
 
 fn benign(e: &io::Error) -> bool {
@@ -243,4 +275,237 @@ fn benign(e: &io::Error) -> bool {
         e.kind(),
         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kameo::actor::Spawn;
+    use kameo_actors::DeliveryStrategy;
+    use qdos_system_api::msg::{AipeId, H3Cell};
+    use qdos_system_api::{aipe, frame};
+    use tokio::net::UnixStream;
+    use tokio::time::{timeout, Duration};
+
+    const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
+
+    #[tokio::test]
+    async fn set_context_routes_to_space_broker() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker_table = crate::space::BrokerTable::new();
+
+        // Create a space broker and register it in the table
+        let sb = crate::space::broker::SpaceBroker::new(TEST_CELL, global.clone(), None);
+        broker_table.insert(TEST_CELL, sb.local().clone());
+
+        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
+        let _proxy = ClientProxy::spawn((proxy_stream, global.clone(), broker_table.clone()));
+
+        let (mut reader, mut writer) = client_stream.into_split();
+
+        // SetContext to the test space
+        frame::write(&mut writer, &ClientMsg::SetContext { space: TEST_CELL })
+            .await
+            .unwrap();
+        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
+        assert!(
+            matches!(resp, ServerMsg::ContextSet(cell) if cell == TEST_CELL),
+            "expected ContextSet, got {resp:?}"
+        );
+
+        // Subscribe — should go to space's local broker
+        frame::write(
+            &mut writer,
+            &ClientMsg::Subscribe {
+                pattern: "test/**".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
+        assert!(matches!(resp, ServerMsg::Ack), "expected Ack, got {resp:?}");
+
+        // Publish on the space's local broker → client should receive it
+        let envelope = Envelope::new(
+            "test/hello",
+            aipe::Msg::Event(aipe::Event::Removed(AipeId(1))),
+        );
+        let _ = sb
+            .local()
+            .tell(kameo_actors::broker::Publish {
+                topic: "test/hello".into(),
+                message: envelope,
+            })
+            .await;
+
+        let resp = timeout(Duration::from_millis(500), frame::read::<_, ServerMsg>(&mut reader))
+            .await
+            .expect("timed out")
+            .unwrap()
+            .unwrap();
+        match resp {
+            ServerMsg::Delivery(env) => assert_eq!(env.topic, "test/hello"),
+            other => panic!("expected Delivery, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn set_context_unknown_space_errors() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker_table = crate::space::BrokerTable::new();
+
+        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
+        let _proxy = ClientProxy::spawn((proxy_stream, global, broker_table));
+
+        let (mut reader, mut writer) = client_stream.into_split();
+
+        let unknown = H3Cell(0xdeadbeef);
+        frame::write(&mut writer, &ClientMsg::SetContext { space: unknown })
+            .await
+            .unwrap();
+        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
+        assert!(
+            matches!(resp, ServerMsg::Error(_)),
+            "expected Error, got {resp:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_without_context_goes_to_global() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker_table = crate::space::BrokerTable::new();
+
+        // Subscribe a sink on the global broker
+        #[derive(Actor)]
+        struct Sink(tokio::sync::mpsc::UnboundedSender<Envelope>);
+        impl Message<Envelope> for Sink {
+            type Reply = ();
+            async fn handle(
+                &mut self,
+                msg: Envelope,
+                _ctx: &mut Context<Self, Self::Reply>,
+            ) {
+                let _ = self.0.send(msg);
+            }
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Sink::spawn(Sink(tx));
+        let _ = global
+            .tell(kameo_actors::broker::Subscribe {
+                topic: Pattern::new("**").unwrap(),
+                recipient: sink.recipient(),
+            })
+            .await;
+
+        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
+        let _proxy = ClientProxy::spawn((proxy_stream, global, broker_table));
+
+        let (_reader, mut writer) = client_stream.into_split();
+
+        // Publish without SetContext — goes to global broker
+        let envelope = Envelope::new(
+            "aipe/request",
+            aipe::Msg::Request(aipe::Request::List(None)),
+        );
+        frame::write(&mut writer, &ClientMsg::Publish(envelope))
+            .await
+            .unwrap();
+
+        let msg = timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("channel closed");
+        assert_eq!(msg.topic, "aipe/request");
+    }
+
+    /// Full vertical: IPC client → SetContext → publish aipe Create → AipeManager
+    /// handles it → response delivered back to the IPC client.
+    #[tokio::test]
+    async fn full_vertical_ipc_create_aipe() {
+        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker_table = crate::space::BrokerTable::new();
+
+        // Set up a space with its own broker and AipeManager
+        let sb = crate::space::broker::SpaceBroker::new(TEST_CELL, global.clone(), None);
+        broker_table.insert(TEST_CELL, sb.local().clone());
+
+        let containers = crate::container::container_manager(global.clone());
+        let _mgr = crate::aipe::AipeManager::spawn(crate::aipe::AipeManager::new(
+            TEST_CELL,
+            sb.local().clone(),
+            containers,
+        ));
+
+        // Wait for AipeManager's subscription on the local broker
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Connect an IPC client
+        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
+        let _proxy = ClientProxy::spawn((proxy_stream, global.clone(), broker_table.clone()));
+        let (mut reader, mut writer) = client_stream.into_split();
+
+        // SetContext
+        frame::write(&mut writer, &ClientMsg::SetContext { space: TEST_CELL })
+            .await
+            .unwrap();
+        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
+        assert!(matches!(resp, ServerMsg::ContextSet(_)));
+
+        // Subscribe to aipe responses
+        frame::write(
+            &mut writer,
+            &ClientMsg::Subscribe {
+                pattern: "aipe/**".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
+        assert!(matches!(resp, ServerMsg::Ack));
+
+        // Publish a Create request
+        let create = aipe::CreateAipe {
+            username: "vertical-test".into(),
+            bio: "end-to-end".into(),
+            space: TEST_CELL,
+            cell: None,
+            skills: vec![],
+            spawned_by: None,
+        };
+        let envelope = Envelope::new(
+            "aipe/request",
+            aipe::Msg::Request(aipe::Request::Create(create)),
+        );
+        frame::write(&mut writer, &ClientMsg::Publish(envelope))
+            .await
+            .unwrap();
+
+        // Collect responses — we expect Created event and Info response
+        let mut got_created = false;
+        let mut got_info = false;
+        for _ in 0..5 {
+            let resp =
+                timeout(Duration::from_millis(500), frame::read::<_, ServerMsg>(&mut reader))
+                    .await;
+            let Ok(Ok(Some(ServerMsg::Delivery(env)))) = resp else {
+                break;
+            };
+            match &env.msg {
+                qdos_system_api::Msg::Aipe(aipe::Msg::Event(aipe::Event::Created(info))) => {
+                    assert_eq!(info.username, "vertical-test");
+                    got_created = true;
+                }
+                qdos_system_api::Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(info))) => {
+                    assert_eq!(info.username, "vertical-test");
+                    got_info = true;
+                }
+                _ => {}
+            }
+            if got_created && got_info {
+                break;
+            }
+        }
+        assert!(got_created, "should receive aipe/created event");
+        assert!(got_info, "should receive aipe info response");
+    }
 }

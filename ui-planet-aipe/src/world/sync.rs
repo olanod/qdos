@@ -147,6 +147,7 @@ fn space_kind_name(kind: &SpaceKind) -> String {
         SpaceKind::Garden => "Garden".into(),
         SpaceKind::Store => "Store".into(),
         SpaceKind::ArtGallery => "Art Gallery".into(),
+        SpaceKind::Shared => "Shared".into(),
         SpaceKind::Other(s) => s.clone(),
     }
 }

@@ -46,6 +46,8 @@ struct Interval {
 ///     .event("device.added", device::Event::Added(device::Info {
 ///         path: "/dev/sda".into(),
 ///         modalias: None,
+///         subsystem: None,
+///         devname: None,
 ///     }))
 ///     .on_interval(3, |ctx| {
 ///         Some(Envelope::new(
@@ -53,6 +55,8 @@ struct Interval {
 ///             device::Event::Changed(device::Info {
 ///                 path: format!("/dev/sensor{}", ctx.tick),
 ///                 modalias: None,
+///                 subsystem: None,
+///                 devname: None,
 ///             }),
 ///         ))
 ///     })
@@ -164,6 +168,9 @@ impl Transport for MockTransport {
                     }
                 }
             }
+            ClientMsg::SetContext { space } if self.auto_ack => {
+                self.pending.push_back(ServerMsg::ContextSet(*space));
+            }
             _ => {}
         }
 
@@ -268,5 +275,65 @@ impl MockBuilder {
             pending: VecDeque::new(),
             sent: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Transport;
+    use crate::msg::H3Cell;
+
+    #[tokio::test]
+    async fn set_context_auto_ack() {
+        let mut mock = MockTransport::builder().build();
+        let cell = H3Cell(0x8a2a1072b59ffff);
+        let result = mock.set_context(cell).await.unwrap();
+        assert_eq!(result, cell);
+    }
+
+    #[tokio::test]
+    async fn set_context_no_auto_ack_requires_manual() {
+        let mut mock = MockTransport::builder().no_auto_ack().build();
+        let cell = H3Cell(0x8a2a1072b59ffff);
+
+        // Manually queue the ContextSet response
+        mock.push_raw(ServerMsg::ContextSet(cell));
+
+        let result = mock.set_context(cell).await.unwrap();
+        assert_eq!(result, cell);
+    }
+
+    #[tokio::test]
+    async fn subscribe_tracks_pattern() {
+        let mut mock = MockTransport::builder().build();
+        mock.subscribe("aipe/**").await.unwrap();
+        assert!(mock.subscriptions.contains("aipe/**"));
+
+        mock.unsubscribe("aipe/**").await.unwrap();
+        assert!(!mock.subscriptions.contains("aipe/**"));
+    }
+
+    #[tokio::test]
+    async fn publish_handler_fires() {
+        let mut mock = MockTransport::builder()
+            .on_publish(|env| {
+                if env.topic == "aipe/request" {
+                    Some(ServerMsg::Delivery(Envelope::new(
+                        "aipe/response",
+                        crate::msg::aipe::Msg::Response(crate::msg::aipe::Response::Deleted),
+                    )))
+                } else {
+                    None
+                }
+            })
+            .build();
+
+        mock.publish("aipe/request", Msg::Aipe(crate::msg::aipe::Msg::Request(
+            crate::msg::aipe::Request::List(None),
+        ))).await.unwrap();
+
+        let resp = mock.recv().await.unwrap().unwrap();
+        assert_eq!(resp.topic, "aipe/response");
     }
 }

@@ -88,6 +88,8 @@ pub enum SpaceKind {
     Store,
     Workshop,
     Garden,
+    /// Multi-device shared space.
+    Shared,
     /// Catch-all for unlisted kinds.
     Other(String),
 }
@@ -100,4 +102,6 @@ pub enum Event {
     Updated(SpaceInfo),
     Removed(H3Cell),
     Resized(SpaceInfo),
+    /// Peer announced presence in a space.
+    Announced(H3Cell),
 }

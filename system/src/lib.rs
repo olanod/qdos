@@ -29,7 +29,9 @@ pub mod container;
 #[cfg(feature = "eyra")]
 mod libc_shim;
 mod ipc;
+mod machine_adapter;
 mod network;
+mod p2p;
 mod sandbox;
 mod space;
 mod system;
@@ -106,6 +108,10 @@ fn run_system() {
         .expect("tokio runtime");
     rt.block_on(async {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let (swarm_tx, swarm_rx) = p2p::spawn_swarm().await;
+        let broker_table = space::BrokerTable::new();
+        p2p::drain_swarm_events(swarm_rx, broker.clone(), broker_table.clone());
+
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
         let hw = hw::device_manager(broker.clone()).await;
         hw.wait_for_startup().await;
@@ -113,12 +119,14 @@ fn run_system() {
         // These actors need /run and /data to be mounted
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
-        let aipes = aipe::aipe_manager(broker.clone(), containers.clone());
-        let ipc = ipc::IpcBridge::spawn(broker.clone());
+        let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 
         let compositor = Compositor::spawn(Compositor::new(broker.clone()));
-        let spaces = space::space_manager(broker.clone());
-        let sys = System::spawn(System::new(broker, hw, net, containers, aipes, ipc, compositor, spaces));
+        let spaces = space::space_manager(broker.clone(), containers.clone(), Some(swarm_tx), broker_table.clone());
+        let _machine_adapter = machine_adapter::MachineAdapter::spawn(
+            machine_adapter::MachineAdapter::new(broker.clone(), broker_table),
+        );
+        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, compositor, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.

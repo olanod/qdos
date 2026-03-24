@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::msg::{ClientMsg, Envelope, Msg, ServerMsg};
+use crate::msg::{ClientMsg, Envelope, H3Cell, Msg, ServerMsg};
 
 #[allow(async_fn_in_trait)]
 pub trait Transport {
@@ -31,11 +31,23 @@ pub trait Transport {
             .await
     }
 
+    async fn set_context(&mut self, space: H3Cell) -> io::Result<H3Cell> {
+        self.send_raw(&ClientMsg::SetContext { space }).await?;
+        match self.recv_raw().await? {
+            Some(ServerMsg::ContextSet(cell)) => Ok(cell),
+            Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("expected ContextSet, got {other:?}"),
+            )),
+        }
+    }
+
     async fn recv(&mut self) -> io::Result<Option<Envelope>> {
         match self.recv_raw().await? {
             Some(ServerMsg::Delivery(envelope)) => Ok(Some(envelope)),
             Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
-            Some(ServerMsg::Ack) | None => Ok(None),
+            Some(ServerMsg::Ack) | Some(ServerMsg::ContextSet(_)) | None => Ok(None),
         }
     }
 

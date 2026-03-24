@@ -5,6 +5,7 @@ pub mod device;
 pub mod display;
 pub mod machine;
 pub mod network;
+pub mod p2p;
 pub mod region;
 pub mod skill;
 pub mod space;
@@ -63,6 +64,9 @@ pub enum ClientMsg {
     Subscribe { pattern: String },
     Unsubscribe { pattern: String },
     Publish(Envelope),
+    /// Set the space context for this IPC session.
+    /// Subsequent Subscribe/Publish are routed to the space's local broker.
+    SetContext { space: H3Cell },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -70,6 +74,8 @@ pub enum ServerMsg {
     Delivery(Envelope),
     Ack,
     Error(String),
+    /// Confirms context was set, returns the resolved cell.
+    ContextSet(H3Cell),
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
@@ -99,4 +105,5 @@ pub enum Msg {
     Network(network::Msg),
     Display(display::Msg),
     Skill(skill::Msg),
+    P2p(p2p::Msg),
 }
