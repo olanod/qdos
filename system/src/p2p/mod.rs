@@ -40,6 +40,16 @@ pub enum SwarmEvent_ {
     PeerExpired {
         peer: String,
     },
+    /// A remote peer subscribed to a space topic.
+    SpaceDiscovered {
+        cell: H3Cell,
+        peer: String,
+    },
+    /// A remote peer unsubscribed from a space topic.
+    SpaceLost {
+        cell: H3Cell,
+        peer: String,
+    },
 }
 
 #[derive(libp2p::swarm::NetworkBehaviour)]
@@ -151,6 +161,36 @@ pub fn drain_swarm_events(
                         })
                         .await;
                 }
+                SwarmEvent_::SpaceDiscovered { cell, peer } => {
+                    info!("Space discovered: {:016x} via peer {peer}", cell.0);
+                    let _ = broker
+                        .tell(Publish {
+                            topic: "p2p/space_discovered".into(),
+                            message: Envelope::new(
+                                "p2p/space_discovered",
+                                p2p_msg::Msg::Event(p2p_msg::Event::SpaceDiscovered {
+                                    space: cell,
+                                    peer,
+                                }),
+                            ),
+                        })
+                        .await;
+                }
+                SwarmEvent_::SpaceLost { cell, peer } => {
+                    debug!("Space lost: {:016x} via peer {peer}", cell.0);
+                    let _ = broker
+                        .tell(Publish {
+                            topic: "p2p/space_lost".into(),
+                            message: Envelope::new(
+                                "p2p/space_lost",
+                                p2p_msg::Msg::Event(p2p_msg::Event::SpaceLost {
+                                    space: cell,
+                                    peer,
+                                }),
+                            ),
+                        })
+                        .await;
+                }
                 SwarmEvent_::Received { cell, peer, data } => {
                     match rkyv::from_bytes::<Envelope, rancor::Error>(&data) {
                         Ok(envelope) => {
@@ -243,6 +283,28 @@ async fn run_swarm(
                                 cell,
                                 peer,
                                 data: message.data,
+                            });
+                        }
+                    }
+                    SwarmEvent::Behaviour(QdosBehaviourEvent::Gossipsub(
+                        gossipsub::Event::Subscribed { peer_id, topic }
+                    )) => {
+                        if let Some(cell) = topic::cell_from_topic(&topic) {
+                            info!("gossipsub: peer {peer_id} subscribed to space {:016x}", cell.0);
+                            let _ = event_tx.send(SwarmEvent_::SpaceDiscovered {
+                                cell,
+                                peer: peer_id.to_string(),
+                            });
+                        }
+                    }
+                    SwarmEvent::Behaviour(QdosBehaviourEvent::Gossipsub(
+                        gossipsub::Event::Unsubscribed { peer_id, topic }
+                    )) => {
+                        if let Some(cell) = topic::cell_from_topic(&topic) {
+                            debug!("gossipsub: peer {peer_id} unsubscribed from space {:016x}", cell.0);
+                            let _ = event_tx.send(SwarmEvent_::SpaceLost {
+                                cell,
+                                peer: peer_id.to_string(),
                             });
                         }
                     }

@@ -30,4 +30,6 @@ pub enum Event {
     PeerJoined { space: H3Cell, peer: String },
     PeerLeft { space: H3Cell, peer: String },
     Received { space: H3Cell, peer: String, payload: Vec<u8> },
+    SpaceDiscovered { space: H3Cell, peer: String },
+    SpaceLost { space: H3Cell, peer: String },
 }
