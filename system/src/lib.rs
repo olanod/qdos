@@ -15,7 +15,6 @@ use signal_hook::{
 use tokio::{runtime::Builder, signal::unix};
 use tracing::{trace, warn};
 
-use crate::compositor::Compositor;
 use crate::system::{Cmd, System};
 
 #[cfg(not(feature = "distro"))]
@@ -23,7 +22,6 @@ use crate::system::{Cmd, System};
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;
-mod compositor;
 pub mod aipe;
 pub mod container;
 #[cfg(feature = "eyra")]
@@ -101,6 +99,22 @@ pub fn boot() {
     let _ = reboot(RebootCommand::Halt);
 }
 
+/// Launch the system UI process immediately after filesystems are ready.
+/// It owns the display and shows the boot splash while the system initializes.
+fn launch_ui() {
+    use tracing::info;
+    match std::process::Command::new("/bin/qdos-ui-system")
+        .env("HOME", "/run/qdos")
+        .env("XDG_RUNTIME_DIR", "/run/qdos")
+        .env("XDG_CACHE_HOME", "/run/qdos/cache")
+        .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
+        .spawn()
+    {
+        Ok(child) => info!("Launched qdos-ui-system (pid {})", child.id()),
+        Err(e) => tracing::warn!("Failed to launch qdos-ui-system: {e}"),
+    }
+}
+
 fn run_system() {
     let rt = Builder::new_multi_thread()
         .enable_all()
@@ -116,17 +130,20 @@ fn run_system() {
         let hw = hw::device_manager(broker.clone()).await;
         hw.wait_for_startup().await;
 
+        // Launch the system UI as early as possible — it owns the display
+        // and runs the boot splash while the rest of the system initializes.
+        launch_ui();
+
         // These actors need /run and /data to be mounted
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 
-        let compositor = Compositor::spawn(Compositor::new(broker.clone()));
         let spaces = space::space_manager(broker.clone(), containers.clone(), Some(swarm_tx), broker_table.clone());
         let _machine_adapter = machine_adapter::MachineAdapter::spawn(
             machine_adapter::MachineAdapter::new(broker.clone(), broker_table),
         );
-        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, compositor, spaces));
+        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.
