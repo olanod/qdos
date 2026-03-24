@@ -45,8 +45,10 @@ impl Message<GpuReady> for Compositor {
 
         info!("Launching qdos-ui-system");
         match std::process::Command::new("/bin/qdos-ui-system")
+            .env("HOME", "/run/qdos")
             .env("XDG_RUNTIME_DIR", "/run/qdos")
-            .env("FONTCONFIG_CACHE", "/run/qdos/fontconfig")
+            .env("XDG_CACHE_HOME", "/run/qdos/cache")
+            .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
             .spawn()
         {
             Ok(child) => {

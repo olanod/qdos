@@ -50,13 +50,13 @@ run_qemu_x86:
         -m 2048 \
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
-        -device virtio-gpu-gl-pci \
+        -device virtio-gpu-pci \
         -vga none \
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
         -display gtk,gl=on \
-        -append "quiet console=tty0 console=ttyS0"
+        -append "quiet console=ttyS0 vt.global_cursor_default=0"
 
 run_container:
     RUSTFLAGS="-C target-feature=+crt-static" cargo build \
