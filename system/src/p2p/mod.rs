@@ -138,8 +138,7 @@ pub fn drain_swarm_events(
                             topic: "p2p/peer_discovered".into(),
                             message: Envelope::new(
                                 "p2p/peer_discovered",
-                                p2p_msg::Msg::Event(p2p_msg::Event::PeerJoined {
-                                    space: H3Cell(0),
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerDiscovered {
                                     peer,
                                 }),
                             ),
@@ -153,8 +152,7 @@ pub fn drain_swarm_events(
                             topic: "p2p/peer_expired".into(),
                             message: Envelope::new(
                                 "p2p/peer_expired",
-                                p2p_msg::Msg::Event(p2p_msg::Event::PeerLeft {
-                                    space: H3Cell(0),
+                                p2p_msg::Msg::Event(p2p_msg::Event::PeerExpired {
                                     peer,
                                 }),
                             ),

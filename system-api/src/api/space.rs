@@ -16,10 +16,8 @@ pub trait SpaceApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Space(space::Msg::Response(Response::Info(info))),
-                ..
-            }) => Ok(info),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Info(info))), .. }) => Ok(info),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Error(e))), .. }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -32,10 +30,8 @@ pub trait SpaceApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Space(space::Msg::Response(Response::Info(info))),
-                ..
-            }) => Ok(info),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Info(info))), .. }) => Ok(info),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Error(e))), .. }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -49,10 +45,8 @@ pub trait SpaceApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Space(space::Msg::Response(Response::Listed(list))),
-                ..
-            }) => Ok(list),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Listed(list))), .. }) => Ok(list),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Error(e))), .. }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }
@@ -65,10 +59,8 @@ pub trait SpaceApi: Transport {
         )
         .await?;
         match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Space(space::Msg::Response(Response::Deleted)),
-                ..
-            }) => Ok(()),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Deleted)), .. }) => Ok(()),
+            Some(Envelope { msg: Msg::Space(space::Msg::Response(Response::Error(e))), .. }) => Err(io::Error::other(e)),
             Some(ref e) => Err(unexpected(e)),
             None => Err(no_response()),
         }

@@ -27,9 +27,14 @@ pub enum Response {
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Event {
-    PeerJoined { space: H3Cell, peer: String },
-    PeerLeft { space: H3Cell, peer: String },
+    /// A peer was discovered on the LAN (mDNS).
+    PeerDiscovered { peer: String },
+    /// A previously discovered peer expired.
+    PeerExpired { peer: String },
+    /// Data received on a space's gossipsub topic.
     Received { space: H3Cell, peer: String, payload: Vec<u8> },
+    /// A remote peer subscribed to a space topic.
     SpaceDiscovered { space: H3Cell, peer: String },
+    /// A remote peer unsubscribed from a space topic.
     SpaceLost { space: H3Cell, peer: String },
 }
