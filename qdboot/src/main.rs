@@ -393,6 +393,11 @@ mod target {
             "font-dejavu",        // fonts (fontconfig needs at least one)
             "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)
             "vulkan-loader",      // libvulkan.so
+            // Compositor deps (smithay)
+            "mesa-gbm",          // GBM buffer management
+            "libdrm",            // DRM userspace library
+            "mesa-egl",          // EGL (for GlesRenderer)
+            "mesa-gl",           // OpenGL ES
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {

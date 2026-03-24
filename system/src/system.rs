@@ -123,6 +123,7 @@ impl System {
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
 
         // Subscribe to display events so we can start the compositor when a GPU appears.
+        let sys = actor_ref.clone();
         let _ = self
             .broker
             .tell(Subscribe {
@@ -136,6 +137,13 @@ impl System {
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
         info!("System ready");
+
+        // After boot, schedule compositor launch (transitions from splash to Wayland)
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let _ = sys.tell(Cmd::LaunchUi).await;
+        });
+
         Ok(())
     }
 }

@@ -12,13 +12,13 @@ build target=rust_target:
         --features distro-linux \
         --release --target {{ target }}
 
-# Build qdos-ui-system inside Alpine container (musl + skia-vulkan deps)
-build_ui:
+# Build musl binaries inside Alpine container (skia, mesa, libinput deps)
+build_musl +packages="ui-system --no-default-features --features linuxkms":
     podman run --rm \
         -v {{ source_directory() }}:/build:Z \
         -v /home/daniel/src/gh/grey:/home/daniel/src/gh/grey:ro \
         qdos-build sh -c \
-        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system --no-default-features --features linuxkms --release'
+        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p {{ packages }} --release'
 
 install target="" rust_target=rust_target:
     just build {{ rust_target }}
@@ -26,9 +26,11 @@ install target="" rust_target=rust_target:
 
 install_x86:
     just build x86_64-unknown-linux-gnu
-    just build_ui
+    just build_musl "ui-system --no-default-features --features linuxkms"
+    just build_musl qdos-compositor
     cargo run -p qdboot --release -- --target QemuX86 \
         --bin target/release/qdos-ui-system \
+        --bin target/release/qdos-compositor \
         target/x86_64-unknown-linux-gnu/release/qdos-system
 
 run_qemu:
