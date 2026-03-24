@@ -7,70 +7,36 @@ use crate::msg::region::{self, CreateRegion, Event, RegionInfo, Request, Respons
 use crate::msg::{Envelope, H3Cell, Msg};
 use crate::transport::Transport;
 
+macro_rules! expect {
+    ($self:ident, $pat:pat => $val:expr) => {
+        match $self.recv().await? {
+            Some(Envelope { msg: Msg::Region(region::Msg::Response($pat)), .. }) => Ok($val),
+            Some(ref e) => Err(unexpected(e)),
+            None => Err(no_response()),
+        }
+    };
+}
+
 #[allow(async_fn_in_trait)]
 pub trait RegionApi: Transport {
     async fn create_region(&mut self, req: CreateRegion) -> io::Result<RegionInfo> {
-        self.publish(
-            "region.create",
-            Msg::Region(region::Msg::Request(Request::Create(req))),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Region(region::Msg::Response(Response::Info(info))),
-                ..
-            }) => Ok(info),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+        self.publish("region.create", Msg::Region(region::Msg::Request(Request::Create(req)))).await?;
+        expect!(self, Response::Info(info) => info)
     }
 
     async fn get_region(&mut self, cell: H3Cell) -> io::Result<RegionInfo> {
-        self.publish(
-            "region.get",
-            Msg::Region(region::Msg::Request(Request::Get(cell))),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Region(region::Msg::Response(Response::Info(info))),
-                ..
-            }) => Ok(info),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+        self.publish("region.get", Msg::Region(region::Msg::Request(Request::Get(cell)))).await?;
+        expect!(self, Response::Info(info) => info)
     }
 
     async fn list_regions(&mut self) -> io::Result<Vec<RegionInfo>> {
-        self.publish(
-            "region.list",
-            Msg::Region(region::Msg::Request(Request::List)),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Region(region::Msg::Response(Response::Listed(list))),
-                ..
-            }) => Ok(list),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+        self.publish("region.list", Msg::Region(region::Msg::Request(Request::List))).await?;
+        expect!(self, Response::Listed(list) => list)
     }
 
     async fn delete_region(&mut self, cell: H3Cell) -> io::Result<()> {
-        self.publish(
-            "region.delete",
-            Msg::Region(region::Msg::Request(Request::Delete(cell))),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Region(region::Msg::Response(Response::Deleted)),
-                ..
-            }) => Ok(()),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+        self.publish("region.delete", Msg::Region(region::Msg::Request(Request::Delete(cell)))).await?;
+        expect!(self, Response::Deleted => ())
     }
 
     fn region_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
@@ -78,9 +44,7 @@ pub trait RegionApi: Transport {
             self.subscribe("region.*").await?;
             loop {
                 match self.recv().await? {
-                    Some(Envelope { topic, msg: Msg::Region(region::Msg::Event(event)) }) => {
-                        yield (topic, event);
-                    }
+                    Some(Envelope { topic, msg: Msg::Region(region::Msg::Event(event)) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,
                 }

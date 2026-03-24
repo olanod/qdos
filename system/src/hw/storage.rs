@@ -65,7 +65,7 @@ impl Storage {
             .broker
             .tell(Publish {
                 topic: topic.into(),
-                message: Envelope::new(topic, storage::Msg::Event(event)),
+                message: Envelope::new(topic, event),
             })
             .await
             .inspect_err(|e| warn!("broker publish: {e}"));

@@ -38,7 +38,7 @@ impl Compositor {
     fn publish(&self, topic: &str, event: display::Event) -> Publish<Envelope> {
         Publish {
             topic: topic.into(),
-            message: Envelope::new(topic, display::Msg::Event(event)),
+            message: Envelope::new(topic, event),
         }
     }
 }

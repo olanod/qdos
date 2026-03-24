@@ -27,7 +27,7 @@ impl Display {
             .broker
             .tell(Publish {
                 topic: topic.into(),
-                message: Envelope::new(topic, display::Msg::Event(event)),
+                message: Envelope::new(topic, event),
             })
             .await
             .inspect_err(|e| warn!("broker publish: {e}"));

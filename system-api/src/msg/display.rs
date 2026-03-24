@@ -1,11 +1,6 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-pub enum Msg {
-    Event(Event),
-}
-
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Event {
     /// A GPU was probed and its connectors identified.
     Ready(DisplayInfo),

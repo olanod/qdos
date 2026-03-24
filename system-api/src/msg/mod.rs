@@ -97,13 +97,13 @@ impl Envelope {
 pub enum Msg {
     Device(device::Event),
     System(system::Event),
-    Storage(storage::Msg),
+    Storage(storage::Event),
     Region(region::Msg),
     Space(space::Msg),
     Aipe(aipe::Msg),
     Machine(machine::Msg),
     Network(network::Msg),
-    Display(display::Msg),
+    Display(display::Event),
     Skill(skill::Msg),
     P2p(p2p::Msg),
 }

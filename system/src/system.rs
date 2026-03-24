@@ -69,7 +69,7 @@ impl Message<Envelope> for System {
     type Reply = ();
 
     async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
-        let WireMsg::Display(display::Msg::Event(event)) = envelope.msg else {
+        let WireMsg::Display(event) = envelope.msg else {
             return;
         };
         match event {

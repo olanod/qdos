@@ -12,7 +12,7 @@ pub trait StorageApi: Transport {
             self.subscribe("storage.*").await?;
             loop {
                 match self.recv().await? {
-                    Some(Envelope { topic, msg: Msg::Storage(storage::Msg::Event(event)) }) => yield (topic, event),
+                    Some(Envelope { topic, msg: Msg::Storage(event) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,
                 }

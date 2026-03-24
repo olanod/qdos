@@ -7,26 +7,25 @@ use crate::msg::machine::{self, Event, MachineInfo, Request, Response};
 use crate::msg::{AipeId, Envelope, Msg};
 use crate::transport::Transport;
 
+macro_rules! expect {
+    ($self:ident, $pat:pat => $val:expr) => {
+        match $self.recv().await? {
+            Some(Envelope { msg: Msg::Machine(machine::Msg::Response($pat)), .. }) => Ok($val),
+            Some(ref e) => Err(unexpected(e)),
+            None => Err(no_response()),
+        }
+    };
+}
+
 #[allow(async_fn_in_trait)]
 pub trait MachineApi: Transport {
     /// Allocate a linux container for an aipe.
     async fn allocate_machine(&mut self, aipe: AipeId) -> io::Result<MachineInfo> {
         self.publish(
             "machine.allocate",
-            Msg::Machine(machine::Msg::Request(Request::Allocate {
-                aipe,
-                bundle: None,
-            })),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Machine(machine::Msg::Response(Response::Info(info))),
-                ..
-            }) => Ok(info),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+            Msg::Machine(machine::Msg::Request(Request::Allocate { aipe, bundle: None })),
+        ).await?;
+        expect!(self, Response::Info(info) => info)
     }
 
     /// Release an aipe's machine.
@@ -34,16 +33,8 @@ pub trait MachineApi: Transport {
         self.publish(
             "machine.release",
             Msg::Machine(machine::Msg::Request(Request::Release { aipe })),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Machine(machine::Msg::Response(Response::Released)),
-                ..
-            }) => Ok(()),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+        ).await?;
+        expect!(self, Response::Released => ())
     }
 
     /// Query machine status for an aipe.
@@ -51,16 +42,8 @@ pub trait MachineApi: Transport {
         self.publish(
             "machine.status",
             Msg::Machine(machine::Msg::Request(Request::Status { aipe })),
-        )
-        .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Machine(machine::Msg::Response(Response::Info(info))),
-                ..
-            }) => Ok(info),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
-        }
+        ).await?;
+        expect!(self, Response::Info(info) => info)
     }
 
     fn machine_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
@@ -68,9 +51,7 @@ pub trait MachineApi: Transport {
             self.subscribe("machine.*").await?;
             loop {
                 match self.recv().await? {
-                    Some(Envelope { topic, msg: Msg::Machine(machine::Msg::Event(event)) }) => {
-                        yield (topic, event);
-                    }
+                    Some(Envelope { topic, msg: Msg::Machine(machine::Msg::Event(event)) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,
                 }
