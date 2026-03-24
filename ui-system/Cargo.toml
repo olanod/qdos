@@ -23,13 +23,13 @@ default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
 compositor = ["dep:smithay", "dep:smithay-drm-extras"]
-# Direct KMS output with OpenGL + embedded Wayland compositor
+# Direct KMS output with software renderer — fastest boot, no GPU needed
 linuxkms = [
-    "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
+    "slint/backend-linuxkms-noseat", "slint/renderer-software",
     "compositor",
 ]
-# Direct KMS output with Vulkan + embedded Wayland compositor
-linuxkms-vulkan = [
-    "slint/backend-linuxkms-noseat", "slint/renderer-skia-vulkan",
+# Direct KMS output with OpenGL (Skia) — hardware accelerated, slower init
+linuxkms-gl = [
+    "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
     "compositor",
 ]

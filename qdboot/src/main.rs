@@ -373,10 +373,9 @@ mod target {
             // "alpine-baselayout-data",
         ];
 
-        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + skia-vulkan)
+        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + software renderer)
         const UI_RUNTIME: &[&str] = &[
             "musl",               // dynamic linker
-            "libstdc++",          // C++ runtime (Skia)
             "libgcc",             // GCC runtime
             "fontconfig",         // font discovery
             "freetype",           // font rendering
@@ -391,36 +390,9 @@ mod target {
             "libpng",             // PNG (freetype dep)
             "brotli-libs",        // brotli decompression (freetype dep)
             "font-dejavu",        // fonts (fontconfig needs at least one)
-            "mesa-vulkan-swrast", // software Vulkan (works in QEMU without GPU passthrough)
-            "vulkan-loader",      // libvulkan.so
-            // Compositor deps (smithay)
-            // Mesa stack (compositor needs EGL/GBM/DRI)
-            "mesa",               // base mesa (dri_gbm.so, libgallium)
-            "mesa-gbm",           // GBM buffer management
-            "mesa-dri-gallium",   // DRI drivers (virtio, swrast, etc.)
-            "mesa-egl",           // EGL
-            "mesa-gl",            // OpenGL ES
-            // Mesa transitive deps
-            "llvm21-libs",        // LLVM (gallium backend)
-            "spirv-tools",        // SPIR-V (shader compilation)
-            "libelf",             // ELF parsing (LLVM dep)
-            "libxml2",            // XML (mesa dep)
-            "xz-libs",            // LZMA (libxml2 dep)
-            "zstd-libs",          // Zstd (LLVM dep)
-            "libffi",             // FFI (LLVM dep)
-            "libxcb",             // X11 protocol (mesa dep)
-            "libx11",             // X11 (mesa dep)
-            "libxau",             // X11 auth
-            "libxdmcp",           // X11 display manager
-            "libmd",              // message digest (libbsd dep)
-            "libbsd",             // BSD compat (libxdmcp dep)
-            "libpciaccess",       // PCI access (libdrm dep)
-            "hwdata-pci",         // PCI IDs
-            "libxshmfence",       // X shared memory fence
-            "libdrm",             // DRM userspace library
-            "wayland-libs-client", // libwayland-client (EGL dep)
-            "wayland-libs-server", // libwayland-server (compositor)
-            "xkeyboard-config",   // XKB keyboard layouts
+            "xkeyboard-config",   // XKB keyboard layouts (compositor)
+            "wayland-libs-server", // libwayland-server (compositor protocol)
+            "wayland-libs-client", // libwayland-client (wayland-server dep)
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
