@@ -3,9 +3,9 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
-use tracing::{info, warn};
+use tracing::info;
 
-use crate::compositor::{Compositor, GpuReady, LaunchCompositor};
+use crate::compositor::{Compositor, GpuReady};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -25,7 +25,6 @@ pub struct System {
 
 pub enum Cmd {
     Init,
-    LaunchUi,
     Stop,
 }
 
@@ -34,9 +33,6 @@ impl Message<Cmd> for System {
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
             Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
-            Cmd::LaunchUi => {
-                let _ = self.compositor.tell(LaunchCompositor).await;
-            }
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
@@ -81,10 +77,8 @@ impl Message<Envelope> for System {
                         .await;
                 }
             }
-            display::Event::CompositorReady { .. } => {
-                // Handled once by the Compositor actor; ignore broker duplicates
-            }
             display::Event::ConnectorChanged(_)
+            | display::Event::CompositorReady { .. }
             | display::Event::Modesetting { .. }
             | display::Event::Lost { .. } => {}
         }
@@ -113,9 +107,7 @@ impl System {
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-
-        // Subscribe to display events so we can start the compositor when a GPU appears.
-        let sys = actor_ref.clone();
+        // Subscribe to display events so we can launch the UI when a GPU appears.
         let _ = self
             .broker
             .tell(Subscribe {
@@ -129,13 +121,6 @@ impl System {
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
         info!("System ready");
-
-        // After boot, schedule compositor launch (transitions from splash to Wayland)
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            let _ = sys.tell(Cmd::LaunchUi).await;
-        });
-
         Ok(())
     }
 }

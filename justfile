@@ -27,10 +27,8 @@ install target="" rust_target=rust_target:
 install_x86:
     just build x86_64-unknown-linux-gnu
     just build_musl "ui-system --no-default-features --features linuxkms"
-    just build_musl qdos-compositor
     cargo run -p qdboot --release -- --target QemuX86 \
         --bin target/release/qdos-ui-system \
-        --bin target/release/qdos-compositor \
         target/x86_64-unknown-linux-gnu/release/qdos-system
 
 run_qemu:
