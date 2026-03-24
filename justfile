@@ -46,7 +46,7 @@ run_qemu:
 
 run_qemu_x86:
     qemu-system-x86_64 -M q35 \
-        -cpu qemu64 \
+        -cpu host -enable-kvm \
         -m 2048 \
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
