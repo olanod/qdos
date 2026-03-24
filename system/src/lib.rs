@@ -19,7 +19,7 @@ use crate::compositor::Compositor;
 use crate::system::{Cmd, System};
 
 #[cfg(not(feature = "distro"))]
-#[cfg_attr(not(feature = "distro"), path = "hw/container.rs")]
+#[path = "hw/container.rs"]
 mod hw;
 #[cfg(feature = "distro")]
 mod hw;

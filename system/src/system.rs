@@ -10,14 +10,14 @@ use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
 use crate::network::NetworkManager;
-use crate::space::SpaceManager;
+use crate::space::SpaceRegistry;
 
 #[derive(Actor)]
 pub struct System {
     hw: ActorRef<Devices>,
     net: ActorRef<NetworkManager>,
     containers: ActorRef<ContainerManager>,
-    spaces: ActorRef<SpaceManager>,
+    spaces: ActorRef<SpaceRegistry>,
     broker: ActorRef<Broker<Envelope>>,
     ipc: ActorRef<IpcBridge>,
     compositor: ActorRef<Compositor>,
@@ -107,7 +107,7 @@ impl System {
         containers: ActorRef<ContainerManager>,
         ipc: ActorRef<IpcBridge>,
         compositor: ActorRef<Compositor>,
-        spaces: ActorRef<SpaceManager>,
+        spaces: ActorRef<SpaceRegistry>,
     ) -> Self {
         System {
             hw,
@@ -121,7 +121,6 @@ impl System {
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-
         // Subscribe to display events so we can start the compositor when a GPU appears.
         let _ = self
             .broker

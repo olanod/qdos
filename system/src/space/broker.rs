@@ -86,29 +86,9 @@ impl SpaceBroker {
             .await;
     }
 
-    /// Subscribe a local actor to this space's broker.
-    pub async fn subscribe(
-        &self,
-        pattern: Pattern,
-        recipient: Recipient<Envelope>,
-    ) {
-        let _ = self
-            .local
-            .tell(Subscribe {
-                topic: pattern,
-                recipient,
-            })
-            .await;
-    }
-
     /// Get the underlying local broker ref (for actors that need direct access).
     pub fn local(&self) -> &ActorRef<Broker<Envelope>> {
         &self.local
-    }
-
-    /// Cell identifier for this space.
-    pub fn cell(&self) -> H3Cell {
-        self.cell
     }
 }
 

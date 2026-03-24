@@ -158,7 +158,7 @@ impl ModulesDb {
 
 impl Debug for ModulesDb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModaliasDb")
+        f.debug_struct("ModulesDb")
             .field("stats", &self.stats())
             .finish()
     }

@@ -89,9 +89,6 @@ pub struct SpaceRegistry {
     broker_table: BrokerTable,
 }
 
-// Re-export for system.rs compatibility
-pub type SpaceManager = SpaceRegistry;
-
 pub fn space_manager(
     broker: ActorRef<Broker<Envelope>>,
     containers: ActorRef<ContainerManager>,

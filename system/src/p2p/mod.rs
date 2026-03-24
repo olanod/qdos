@@ -27,7 +27,7 @@ pub enum SwarmCmd {
 }
 
 /// Events sent from the swarm task back to the system.
-pub enum SwarmEvent_ {
+pub enum P2pEvent {
     Received {
         cell: H3Cell,
         peer: String,
@@ -63,7 +63,7 @@ struct QdosBehaviour {
 /// Returns a channel pair for commands and events.
 pub async fn spawn_swarm() -> (
     mpsc::UnboundedSender<SwarmCmd>,
-    mpsc::UnboundedReceiver<SwarmEvent_>,
+    mpsc::UnboundedReceiver<P2pEvent>,
 ) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
@@ -117,21 +117,21 @@ pub async fn spawn_swarm() -> (
     (cmd_tx, event_rx)
 }
 
-/// Spawn a background task that drains SwarmEvent_ and publishes to brokers.
+/// Spawn a background task that drains P2pEvent and publishes to brokers.
 ///
 /// Gossipsub messages are deserialized back to their original `Envelope` and
 /// published on the space's local broker (via BrokerTable lookup) so per-space
 /// actors (AipeManager) see remote messages. Peer discovery/expiry events go
 /// to the global broker.
 pub fn drain_swarm_events(
-    mut rx: mpsc::UnboundedReceiver<SwarmEvent_>,
+    mut rx: mpsc::UnboundedReceiver<P2pEvent>,
     broker: kameo::prelude::ActorRef<Broker<Envelope>>,
     broker_table: crate::space::BrokerTable,
 ) {
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             match event {
-                SwarmEvent_::PeerDiscovered { peer, addrs } => {
+                P2pEvent::PeerDiscovered { peer, addrs } => {
                     info!("P2P peer discovered: {peer} at {}", addrs.first().map(|a| a.to_string()).unwrap_or_default());
                     let _ = broker
                         .tell(Publish {
@@ -145,7 +145,7 @@ pub fn drain_swarm_events(
                         })
                         .await;
                 }
-                SwarmEvent_::PeerExpired { peer } => {
+                P2pEvent::PeerExpired { peer } => {
                     info!("P2P peer expired: {peer}");
                     let _ = broker
                         .tell(Publish {
@@ -159,7 +159,7 @@ pub fn drain_swarm_events(
                         })
                         .await;
                 }
-                SwarmEvent_::SpaceDiscovered { cell, peer } => {
+                P2pEvent::SpaceDiscovered { cell, peer } => {
                     info!("Space discovered: {:016x} via peer {peer}", cell.0);
                     let _ = broker
                         .tell(Publish {
@@ -174,7 +174,7 @@ pub fn drain_swarm_events(
                         })
                         .await;
                 }
-                SwarmEvent_::SpaceLost { cell, peer } => {
+                P2pEvent::SpaceLost { cell, peer } => {
                     debug!("Space lost: {:016x} via peer {peer}", cell.0);
                     let _ = broker
                         .tell(Publish {
@@ -189,7 +189,7 @@ pub fn drain_swarm_events(
                         })
                         .await;
                 }
-                SwarmEvent_::Received { cell, peer, data } => {
+                P2pEvent::Received { cell, peer, data } => {
                     match rkyv::from_bytes::<Envelope, rancor::Error>(&data) {
                         Ok(envelope) => {
                             info!(
@@ -226,7 +226,7 @@ pub fn drain_swarm_events(
 async fn run_swarm(
     mut swarm: Swarm<QdosBehaviour>,
     mut cmd_rx: mpsc::UnboundedReceiver<SwarmCmd>,
-    event_tx: mpsc::UnboundedSender<SwarmEvent_>,
+    event_tx: mpsc::UnboundedSender<P2pEvent>,
 ) {
     // Listen on all interfaces, OS-assigned port
     if let Err(e) = swarm.listen_on("/ip4/0.0.0.0/tcp/0".parse().unwrap()) {
@@ -277,7 +277,7 @@ async fn run_swarm(
                             .map(|p| p.to_string())
                             .unwrap_or_default();
                         if let Some(&cell) = topic_cells.get(&message.topic) {
-                            let _ = event_tx.send(SwarmEvent_::Received {
+                            let _ = event_tx.send(P2pEvent::Received {
                                 cell,
                                 peer,
                                 data: message.data,
@@ -289,7 +289,7 @@ async fn run_swarm(
                     )) => {
                         if let Some(cell) = topic::cell_from_topic(&topic) {
                             info!("gossipsub: peer {peer_id} subscribed to space {:016x}", cell.0);
-                            let _ = event_tx.send(SwarmEvent_::SpaceDiscovered {
+                            let _ = event_tx.send(P2pEvent::SpaceDiscovered {
                                 cell,
                                 peer: peer_id.to_string(),
                             });
@@ -300,7 +300,7 @@ async fn run_swarm(
                     )) => {
                         if let Some(cell) = topic::cell_from_topic(&topic) {
                             debug!("gossipsub: peer {peer_id} unsubscribed from space {:016x}", cell.0);
-                            let _ = event_tx.send(SwarmEvent_::SpaceLost {
+                            let _ = event_tx.send(P2pEvent::SpaceLost {
                                 cell,
                                 peer: peer_id.to_string(),
                             });
@@ -317,7 +317,7 @@ async fn run_swarm(
                                 if let Err(e) = swarm.dial(addr.clone()) {
                                     warn!("Failed to dial {peer_id}: {e}");
                                 }
-                                let _ = event_tx.send(SwarmEvent_::PeerDiscovered {
+                                let _ = event_tx.send(P2pEvent::PeerDiscovered {
                                     peer: peer_id.to_string(),
                                     addrs: vec![addr],
                                 });
@@ -331,7 +331,7 @@ async fn run_swarm(
                             if known_peers.remove(&peer_id) {
                                 debug!("mDNS peer expired: {peer_id}");
                                 swarm.behaviour_mut().gossipsub.remove_explicit_peer(&peer_id);
-                                let _ = event_tx.send(SwarmEvent_::PeerExpired {
+                                let _ = event_tx.send(P2pEvent::PeerExpired {
                                     peer: peer_id.to_string(),
                                 });
                             }

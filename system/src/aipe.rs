@@ -30,7 +30,6 @@ type AipexSender = tokio::sync::mpsc::UnboundedSender<DaemonCmd>;
 /// global broker (for IPC requests) and publishes events to the space's
 /// local broker (echoed to global via BrokerEcho).
 pub struct AipeManager {
-    self_ref: Option<ActorRef<AipeManager>>,
     /// The space this manager belongs to.
     space_cell: H3Cell,
     /// Space-local broker — events published here are echoed to global + gossipsub.
@@ -57,7 +56,6 @@ impl AipeManager {
         containers: ActorRef<ContainerManager>,
     ) -> Self {
         AipeManager {
-            self_ref: None,
             space_cell,
             broker,
             containers,
@@ -479,11 +477,9 @@ impl Actor for AipeManager {
     type Error = io::Error;
 
     async fn on_start(
-        mut this: Self::Args,
+        this: Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        this.self_ref = Some(actor_ref.clone());
-
         // Subscribe to aipe requests on the space's local broker.
         // IPC clients must SetContext before publishing aipe requests.
         let _ = this
