@@ -28,8 +28,6 @@ rkyv = "0.8"
 rancor = "0.1"
 litebox = { git = "https://github.com/microsoft/litebox" }
 etherparse = "0.19"
-drm = "0.15"
-drm-fourcc = "2.2"
 libp2p = { version = "0.54", features = [
     "tokio", "gossipsub", "mdns", "identify",
     "noise", "yamux", "tcp", "ed25519", "macros"

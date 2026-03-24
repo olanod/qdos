@@ -2,7 +2,7 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, display};
 use tokio::{fs, io};
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 /// Manages a single DRM GPU card. Probes connectors via sysfs on startup
 /// and publishes display events to the broker. Does not own the UI process —

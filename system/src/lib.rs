@@ -112,7 +112,11 @@ fn run_system() {
         let broker_table = space::BrokerTable::new();
         p2p::drain_swarm_events(swarm_rx, broker.clone(), broker_table.clone());
 
+        // hw must start first — it mounts /dev, /proc, /sys, /run, /data
         let hw = hw::device_manager(broker.clone()).await;
+        hw.wait_for_startup().await;
+
+        // These actors need /run and /data to be mounted
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));

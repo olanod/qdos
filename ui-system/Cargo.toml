@@ -1,0 +1,18 @@
+[package]
+name = "ui-system"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "qdos-ui-system"
+path = "src/main.rs"
+
+[dependencies]
+slint = { version = "1.15", default-features = false, features = ["std", "compat-1-2"] }
+
+[features]
+default = ["winit"]
+# Desktop development — renders in a window via Wayland or X11
+winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
+# Direct KMS output with Vulkan — boot splash, no display server needed
+linuxkms = ["slint/backend-linuxkms-noseat", "slint/renderer-skia-vulkan"]

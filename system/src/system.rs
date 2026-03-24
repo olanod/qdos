@@ -3,9 +3,9 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
-use tracing::info;
+use tracing::{info, warn};
 
-use crate::compositor::{Compositor, StartModeset};
+use crate::compositor::{Compositor, GpuReady, LaunchCompositor};
 use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
@@ -34,7 +34,9 @@ impl Message<Cmd> for System {
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
             Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
-            Cmd::LaunchUi => {} // Reserved for Phase 2 (launch planet-aipe as Wayland client)
+            Cmd::LaunchUi => {
+                let _ = self.compositor.tell(LaunchCompositor).await;
+            }
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
@@ -75,8 +77,19 @@ impl Message<Envelope> for System {
                 if info.connectors.iter().any(|c| c.connected) {
                     let _ = self
                         .compositor
-                        .tell(StartModeset { card: info.card })
+                        .tell(GpuReady { card: info.card })
                         .await;
+                }
+            }
+            display::Event::CompositorReady { socket } => {
+                info!("Compositor ready, launching planet-aipe");
+                match std::process::Command::new("/bin/planet-aipe")
+                    .env("WAYLAND_DISPLAY", &socket)
+                    .env("XDG_RUNTIME_DIR", "/run/qdos")
+                    .spawn()
+                {
+                    Ok(child) => info!("Launched planet-aipe (pid {})", child.id()),
+                    Err(e) => warn!("Failed to launch planet-aipe: {e}"),
                 }
             }
             display::Event::ConnectorChanged(_)
@@ -108,8 +121,6 @@ impl System {
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        self.hw.wait_for_startup().await;
-        self.ipc.wait_for_startup().await;
 
         // Subscribe to display events so we can start the compositor when a GPU appears.
         let _ = self

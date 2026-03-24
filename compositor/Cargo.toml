@@ -1,0 +1,19 @@
+[package]
+name = "qdos-compositor"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "qdos-compositor"
+path = "src/main.rs"
+
+[dependencies]
+smithay = { version = "0.7", default-features = false, features = [
+    "backend_drm", "backend_gbm", "backend_egl",
+    "backend_libinput", "backend_udev",
+    "renderer_glow",
+    "wayland_frontend", "desktop",
+] }
+smithay-drm-extras = { version = "0.1", default-features = false }
+tracing = "0.1"
+tracing-subscriber = "0.3"

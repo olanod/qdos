@@ -12,44 +12,65 @@ const CHANNEL: &str = "latest-stable";
 
 pub type File<'a> = tar::Entry<'a, MultiGzDecoder<BodyReader<'a>>>;
 
+/// An entry from an Alpine package — either a regular file or a symlink.
+pub enum Entry<'a> {
+    File(File<'a>),
+    Symlink { target: PathBuf },
+}
+
 pub struct Package(ureq::Body);
 
 impl Package {
-    pub fn process_files<F>(&mut self, mut callback: F) -> Result<(), io::Error>
+    pub fn process_entries<F>(&mut self, mut callback: F) -> Result<(), io::Error>
     where
-        F: FnMut(PathBuf, File<'_>) -> Result<(), io::Error>,
+        F: FnMut(PathBuf, Entry<'_>) -> Result<(), io::Error>,
     {
         let mut tar = tar::Archive::new(MultiGzDecoder::new(self.0.as_reader()));
 
         for entry in tar.entries()? {
             let entry = entry?;
-            if entry.header().entry_type().is_file() {
+            let etype = entry.header().entry_type();
+            if etype.is_file() {
                 let path = entry.path()?.to_path_buf();
-                callback(path, entry)?;
+                callback(path, Entry::File(entry))?;
+            } else if etype.is_symlink() {
+                let path = entry.path()?.to_path_buf();
+                let target = entry
+                    .link_name()?
+                    .map(|l| l.to_path_buf())
+                    .unwrap_or_default();
+                callback(path, Entry::Symlink { target })?;
             }
         }
         Ok(())
     }
 }
 
+const REPOS: &[&str] = &["main", "community"];
+
 pub fn fetch_package(arch: &str, pkg: &str) -> Result<Package, ureq::Error> {
-    let apkindex = get_index(arch)?;
-    let PackageInfo { version, .. } = apkindex
-        .find(pkg)
-        .ok_or_else(|| ureq::Error::StatusCode(404))?;
-    let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/{pkg}-{version}.apk");
-    let (_head, body) = ureq::get(url).call()?.into_parts();
-    Ok(Package(body))
+    for repo in REPOS {
+        let Ok(index) = get_index(arch, repo) else {
+            continue;
+        };
+        let Some(PackageInfo { version, .. }) = index.find(pkg) else {
+            continue;
+        };
+        let url = format!("{MIRROR}/{CHANNEL}/{repo}/{arch}/{pkg}-{version}.apk");
+        let (_head, body) = ureq::get(url).call()?.into_parts();
+        return Ok(Package(body));
+    }
+    Err(ureq::Error::StatusCode(404))
 }
 
-fn get_index(arch: &str) -> Result<Index, ureq::Error> {
+fn get_index(arch: &str, repo: &str) -> Result<Index, ureq::Error> {
     let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
     let cache_dir = dirs.cache_dir();
     fs::create_dir_all(cache_dir)?;
-    let last_index_path = cache_dir.join("last_index");
-    let cached_archive_path = cache_dir.join("APKINDEX.tar.gz");
+    let last_index_path = cache_dir.join(format!("last_index_{repo}"));
+    let cached_archive_path = cache_dir.join(format!("APKINDEX_{repo}.tar.gz"));
 
-    let url = format!("{MIRROR}/{CHANNEL}/main/{arch}/APKINDEX.tar.gz");
+    let url = format!("{MIRROR}/{CHANNEL}/{repo}/{arch}/APKINDEX.tar.gz");
     let index = ureq::head(&url).call()?;
     let modified = index.headers().get("last-modified").expect("header");
 
