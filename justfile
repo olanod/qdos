@@ -13,35 +13,41 @@ build target="x86_64-unknown-linux-gnu" features="distro-linux":
         --features {{ features }} \
         --release --target {{ target }}
 
-# Build ui-system for a musl target using an Alpine sysroot
-build_ui target="x86_64-unknown-linux-musl":
-    let arch = if ("{{ target }}" | str starts-with "aarch64") { "aarch64" } else { "x86_64" }; \
-    let sysroot = $"{{ sysroot_dir }}-($arch)"; \
-    if not ($sysroot | path exists) { sh scripts/alpine-sysroot.sh $arch $sysroot }; \
+# Build ui-system natively in Alpine container (for x86 QEMU testing)
+build_ui_x86:
+    podman run --rm \
+        -v {{ source_directory() }}:/build:Z \
+        -v /home/daniel/src/gh/grey:/home/daniel/src/gh/grey:ro \
+        qdos-build sh -c \
+        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system --no-default-features --features linuxkms --release'
+
+# Cross-compile ui-system for aarch64 (no container needed)
+build_ui_aarch64:
+    let sysroot = $"{{ sysroot_dir }}-aarch64"; \
+    if not ($sysroot | path exists) { sh scripts/alpine-sysroot.sh aarch64 $sysroot }; \
     $env.PKG_CONFIG_SYSROOT_DIR = $sysroot; \
     $env.PKG_CONFIG_PATH = $"($sysroot)/usr/lib/pkgconfig"; \
     $env.PKG_CONFIG_ALLOW_CROSS = "1"; \
-    let target_env = ("{{ target }}" | str replace "-" "_" --all); \
     load-env { \
-        $"CARGO_TARGET_($target_env | str upcase)_RUSTFLAGS": $"-C link-arg=--target={{ target }} -C link-arg=--sysroot=($sysroot) -C link-arg=-L($sysroot)/usr/lib -C link-arg=-fuse-ld=lld -C target-feature=-crt-static", \
-        $"CARGO_TARGET_($target_env | str upcase)_LINKER": "clang", \
-        $"CC_($target_env)": "clang", \
-        $"CFLAGS_($target_env)": $"--target={{ target }} --sysroot=($sysroot)", \
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: $"-C link-arg=--target=aarch64-unknown-linux-musl -C link-arg=--sysroot=($sysroot) -C link-arg=-L($sysroot)/usr/lib -C link-arg=-fuse-ld=lld -C target-feature=-crt-static", \
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: "clang", \
+        CC_aarch64_unknown_linux_musl: "clang", \
+        CFLAGS_aarch64_unknown_linux_musl: $"--target=aarch64-unknown-linux-musl --sysroot=($sysroot)", \
     }; \
-    cargo build -p ui-system --no-default-features --features linuxkms --target {{ target }} --release
+    cargo build -p ui-system --no-default-features --features linuxkms --target aarch64-unknown-linux-musl --release
 
 # Install for QEMU x86_64 testing
 install_x86:
     just build x86_64-unknown-linux-gnu "distro-linux,hw-qemu-x86"
-    just build_ui x86_64-unknown-linux-musl
+    just build_ui_x86
     cargo run -p qdboot --release -- --target QemuX86 \
-        --bin target/x86_64-unknown-linux-musl/release/qdos-ui-system \
+        --bin target/release/qdos-ui-system \
         target/x86_64-unknown-linux-gnu/release/qdos-system
 
 # Install for QEMU aarch64 testing
 install_aarch64:
     just build aarch64-unknown-linux-gnu "distro-linux,hw-qemu-aarch64"
-    just build_ui aarch64-unknown-linux-musl
+    just build_ui_aarch64
     cargo run -p qdboot --release -- --target Qemu \
         --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
         target/aarch64-unknown-linux-gnu/release/qdos-system

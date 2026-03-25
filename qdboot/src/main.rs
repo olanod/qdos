@@ -384,6 +384,8 @@ mod target {
             "libevdev",           // evdev (libinput dep)
             "mtdev",              // multitouch (libinput dep)
             "libexpat",           // XML parsing
+            "zlib",               // compression (mesa dep)
+            "libdrm",             // DRM userspace
             // fonts embedded in binary, no fontconfig/freetype packages needed
             // Mesa (FemtoVG OpenGL needs EGL/GBM)
             "mesa",               // base mesa (dri_gbm.so)
