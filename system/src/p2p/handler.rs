@@ -16,6 +16,7 @@ use crate::space::BrokerTable;
 pub struct P2pHandler {
     broker: ActorRef<Broker<Envelope>>,
     swarm_tx: mpsc::UnboundedSender<SwarmCmd>,
+    #[allow(dead_code)] // used by ListPeers once peer tracking is implemented
     broker_table: BrokerTable,
 }
 
