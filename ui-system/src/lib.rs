@@ -51,6 +51,30 @@ fn register_fonts() {
         .register_fonts(DEJAVU_SANS.to_vec().into(), None);
 }
 
+/// Launch planet-aipe as a Wayland client of the embedded compositor.
+#[cfg(feature = "compositor")]
+fn launch_main_ui(socket: &str) {
+    use std::process::Command;
+    match Command::new("/bin/planet-aipe")
+        .env("WAYLAND_DISPLAY", socket)
+        .env("XDG_RUNTIME_DIR", "/run/qdos")
+        .spawn()
+    {
+        Ok(mut child) => {
+            tracing::info!("Launched planet-aipe (pid {})", child.id());
+            // Monitor in background
+            std::thread::spawn(move || {
+                if let Ok(status) = child.wait() {
+                    if !status.success() {
+                        tracing::warn!("planet-aipe exited: {status}");
+                    }
+                }
+            });
+        }
+        Err(e) => tracing::warn!("Failed to launch planet-aipe: {e}"),
+    }
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
     tracing_subscriber::fmt().init();
     register_fonts();
@@ -61,7 +85,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_paper_texture(texture);
 
     // Start the embedded Wayland compositor in the background (linuxkms builds only).
-    // Don't block the UI thread — the splash renders immediately.
+    // When ready, launch planet-aipe as a Wayland client.
     #[cfg(feature = "compositor")]
     {
         let ui_handle = ui.as_weak();
@@ -74,11 +98,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     if let Some(ui) = ui_handle.upgrade() {
                         match result {
                             Ok(socket) => {
-                                eprintln!("Wayland compositor started: {socket}");
+                                tracing::info!("Compositor ready: {socket}");
+                                launch_main_ui(&socket);
                                 ui.set_status("ready".into());
                             }
                             Err(e) => {
-                                eprintln!("Compositor failed: {e}");
+                                tracing::warn!("Compositor failed: {e}");
                                 ui.set_status(format!("compositor error: {e}").into());
                             }
                         }
