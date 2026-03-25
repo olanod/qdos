@@ -1,6 +1,8 @@
 #[cfg(feature = "compositor")]
 mod compositor;
 mod paper;
+#[cfg(feature = "test-client")]
+pub mod test_client;
 
 slint::slint! {
     export component SystemUi inherits Window {
@@ -61,27 +63,47 @@ fn register_fonts() {
         .register_fonts(DEJAVU_SANS.to_vec().into(), None);
 }
 
-/// Launch planet-aipe as a Wayland client of the embedded compositor.
+/// Launch the main UI as a Wayland client of the embedded compositor.
 #[cfg(feature = "compositor")]
 fn launch_main_ui(socket: &str) {
-    use std::process::Command;
-    match Command::new("/bin/planet-aipe")
-        .env("WAYLAND_DISPLAY", socket)
-        .env("XDG_RUNTIME_DIR", "/run/qdos")
-        .spawn()
-    {
-        Ok(mut child) => {
-            tracing::info!("Launched planet-aipe (pid {})", child.id());
-            std::thread::spawn(move || {
-                if let Ok(status) = child.wait() {
-                    if !status.success() {
-                        tracing::warn!("planet-aipe exited: {status}");
+    let socket = socket.to_string();
+    std::thread::Builder::new()
+        .name("main-ui".into())
+        .spawn(move || {
+            // SAFETY: called from a dedicated thread before any Wayland client init
+            unsafe {
+                std::env::set_var("WAYLAND_DISPLAY", &socket);
+                std::env::set_var("XDG_RUNTIME_DIR", "/run/qdos");
+            }
+
+            #[cfg(feature = "test-client")]
+            {
+                tracing::info!("Starting test client on {socket}");
+                test_client::run_test_client();
+                return;
+            }
+
+            #[cfg(not(feature = "test-client"))]
+            {
+                use std::process::Command;
+                match Command::new("/bin/planet-aipe")
+                    .env("WAYLAND_DISPLAY", &socket)
+                    .env("XDG_RUNTIME_DIR", "/run/qdos")
+                    .spawn()
+                {
+                    Ok(mut child) => {
+                        tracing::info!("Launched planet-aipe (pid {})", child.id());
+                        if let Ok(status) = child.wait() {
+                            if !status.success() {
+                                tracing::warn!("planet-aipe exited: {status}");
+                            }
+                        }
                     }
+                    Err(e) => tracing::warn!("Failed to launch planet-aipe: {e}"),
                 }
-            });
-        }
-        Err(e) => tracing::warn!("Failed to launch planet-aipe: {e}"),
-    }
+            }
+        })
+        .ok();
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
