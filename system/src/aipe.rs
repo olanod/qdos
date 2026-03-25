@@ -18,8 +18,8 @@ use crate::sandbox;
 
 /// Path to the aipex binary.
 pub(crate) const AIPEX_BIN: &str = "/usr/bin/aipex";
-/// Base directory for aipe state databases.
-const AIPEX_STATE_DIR: &str = "/qdos/aipes";
+/// Base directory for aipe volumes (each aipe gets its own subvolume).
+const AIPE_VOLUMES_DIR: &str = "/qdos/aipes";
 
 /// Channel for sending commands to a running aipex relay task.
 type AipexSender = tokio::sync::mpsc::UnboundedSender<DaemonCmd>;
@@ -260,11 +260,12 @@ impl AipeManager {
 
         // Ensure aipex process is running (lazily spawned on first exec)
         if state.aipex.is_none() {
-            let state_dir = format!("{AIPEX_STATE_DIR}/{}", id.0);
-            std::fs::create_dir_all(&state_dir)?;
-            let db_path = PathBuf::from(format!("{state_dir}/state.db"));
+            // Each aipe gets its own volume directory (future: btrfs subvolume).
+            // The aipex process manages its own storage within it.
+            let volume = PathBuf::from(format!("{AIPE_VOLUMES_DIR}/{}", id.0));
+            std::fs::create_dir_all(&volume)?;
 
-            let mut handle = sandbox::spawn(id.0, &db_path)?;
+            let mut handle = sandbox::spawn(id.0, &volume)?;
 
             // Wait for Ready event from the sandboxed aipex process
             match frame::read::<_, AipexEvt>(&mut handle.reader).await? {

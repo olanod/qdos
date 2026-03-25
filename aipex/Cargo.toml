@@ -25,3 +25,7 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rkyv = { version = "0.8", default-features = true }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+litebox_runner_linux_userland = { git = "https://github.com/microsoft/litebox" }
+clap = { version = "4", features = ["derive"] }
