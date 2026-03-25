@@ -31,6 +31,24 @@ install_x86:
         --bin target/release/qdos-ui-system \
         target/x86_64-unknown-linux-gnu/release/qdos-system
 
+install_aarch64:
+    just build aarch64-unknown-linux-gnu "distro-linux,hw-qemu-aarch64"
+    just build_ui_aarch64
+    cargo run -p qdboot --release -- --target Qemu \
+        --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
+        target/aarch64-unknown-linux-gnu/release/qdos-system
+
+# Cross-compile ui-system for aarch64 (no container needed with femtovg)
+build_ui_aarch64:
+    PKG_CONFIG_SYSROOT_DIR=/tmp/alpine-sysroot-aarch64 \
+    PKG_CONFIG_PATH=/tmp/alpine-sysroot-aarch64/usr/lib/pkgconfig \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C link-arg=--target=aarch64-unknown-linux-musl -C link-arg=--sysroot=/tmp/alpine-sysroot-aarch64 -C link-arg=-L/tmp/alpine-sysroot-aarch64/usr/lib -C link-arg=-fuse-ld=lld -C target-feature=-crt-static" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=clang \
+    CC_aarch64_unknown_linux_musl=clang \
+    CFLAGS_aarch64_unknown_linux_musl="--target=aarch64-unknown-linux-musl --sysroot=/tmp/alpine-sysroot-aarch64" \
+    cargo build -p ui-system --no-default-features --features linuxkms --target aarch64-unknown-linux-musl --release
+
 run_qemu:
     qemu-system-aarch64 -M virt \
         -cpu cortex-a57 \
