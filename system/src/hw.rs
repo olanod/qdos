@@ -58,9 +58,14 @@ const BOARD_MODULES: &[&str] = {
     { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
     #[cfg(feature = "hw-rpi5")]
     { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
+    #[cfg(feature = "hw-rpi-zero2w")]
+    { &["vc4", "bcm2835_dma", "sdhci_iproc", "brcmfmac"] }
+    #[cfg(feature = "hw-librem5")]
+    { &["etnaviv", "imx_dcss", "dwc3_imx8mp", "brcmfmac"] }
     #[cfg(not(any(
         feature = "hw-qemu-x86", feature = "hw-qemu-aarch64",
         feature = "hw-rpi4", feature = "hw-rpi5",
+        feature = "hw-rpi-zero2w", feature = "hw-librem5",
     )))]
     { &[] }
 };

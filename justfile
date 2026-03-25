@@ -52,6 +52,22 @@ install_aarch64:
         --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
         target/aarch64-unknown-linux-gnu/release/qdos-system
 
+# Install for RPi Zero 2 W (aarch64, real hardware)
+install_rpi_zero2w:
+    just build aarch64-unknown-linux-gnu "distro-linux,hw-rpi-zero2w"
+    just build_ui_aarch64
+    cargo run -p qdboot --release -- --target RpiZero2W \
+        --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
+        target/aarch64-unknown-linux-gnu/release/qdos-system
+
+# Install for Librem 5 (aarch64, real hardware)
+install_librem5:
+    just build aarch64-unknown-linux-gnu "distro-linux,hw-librem5"
+    just build_ui_aarch64
+    cargo run -p qdboot --release -- --target Librem5 \
+        --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
+        target/aarch64-unknown-linux-gnu/release/qdos-system
+
 # Create Alpine sysroot for cross-compilation
 sysroot arch="x86_64":
     sh scripts/alpine-sysroot.sh {{ arch }} {{ sysroot_dir }}-{{ arch }}

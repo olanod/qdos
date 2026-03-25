@@ -12081,11 +12081,14 @@ dependencies = [
 name = "ui-system"
 version = "0.1.0"
 dependencies = [
+ "rustix 0.38.44",
  "slint",
  "smithay",
  "smithay-drm-extras",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

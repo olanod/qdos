@@ -204,12 +204,25 @@ pub mod installer {
                 })?;
             }
 
+            // Fetch postmarketOS packages (e.g. u-boot firmware)
+            for pkg in target.pmos_packages() {
+                let mut package = apk::fetch_pmos_package(arch, pkg)?;
+                package.process_entries(|path, entry| {
+                    if let apk::Entry::File(mut file) = entry {
+                        // Extract firmware files directly to out_dir
+                        Self::copy_to_dir(&out_dir, &path, &mut file)?;
+                        let _ = self.updater.send(Update::File(path));
+                    }
+                    Ok(())
+                })?;
+            }
+
             if let Some((out, _, _)) = archive {
                 trailer(out)?;
             }
 
-            if matches!(target, Target::Qemu | Target::QemuX86) {
-                Self::create_disk_image(&out_dir, &self.updater)?;
+            if !container {
+                Self::create_disk_image(&out_dir, target, &self.updater)?;
             }
 
             Ok(())
@@ -300,48 +313,181 @@ pub mod installer {
     }
 
     impl QDboot {
-        fn create_disk_image(out_dir: &Path, updater: &Sender<Update>) -> Result<()> {
+        fn create_disk_image(out_dir: &Path, target: Target, updater: &Sender<Update>) -> Result<()> {
             use std::process::{Command, Stdio};
 
-            let disk_path = out_dir.join("qdos.qcow2");
             let raw_path = out_dir.join("qdos.raw");
 
-            let _ = updater.send(Update::File("qdos.qcow2".into()));
-
-            let quiet = || Stdio::null();
-
-            let status = Command::new("truncate")
-                .args(["-s", "512M"])
-                .arg(&raw_path)
-                .stdout(quiet())
-                .stderr(quiet())
-                .status()?;
-            if !status.success() {
-                return Err(io::Error::other("truncate failed").into());
+            fn run(cmd: &mut Command) -> Result<()> {
+                let status = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+                if !status.success() {
+                    return Err(io::Error::other(format!("{cmd:?} failed")).into());
+                }
+                Ok(())
             }
 
-            let status = Command::new("mkfs.btrfs")
-                .args(["-f", "-L", "qdos"])
-                .arg(&raw_path)
-                .stdout(quiet())
-                .stderr(quiet())
-                .status()?;
-            if !status.success() {
-                return Err(io::Error::other("mkfs.btrfs failed").into());
+            if target.is_qemu() {
+                // Simple raw btrfs image converted to qcow2
+                let disk_path = out_dir.join("qdos.qcow2");
+                let _ = updater.send(Update::File("qdos.qcow2".into()));
+
+                run(Command::new("truncate").args(["-s", "512M"]).arg(&raw_path))?;
+                run(Command::new("mkfs.btrfs").args(["-f", "-L", "qdos"]).arg(&raw_path))?;
+                run(Command::new("qemu-img")
+                    .args(["convert", "-f", "raw", "-O", "qcow2"])
+                    .arg(&raw_path)
+                    .arg(&disk_path))?;
+                fs::remove_file(&raw_path)?;
+            } else {
+                // Real hardware: GPT-partitioned raw image
+                // Layout: [firmware gap] [boot partition (fat32)] [data partition (btrfs)]
+                let disk_path = out_dir.join("qdos.img");
+                let _ = updater.send(Update::File("qdos.img".into()));
+
+                let boot_start = target.boot_part_start(); // sectors
+                let boot_size_mb = 128u64;
+                let boot_sectors = boot_size_mb * 1024 * 1024 / 512;
+                let data_start = boot_start + boot_sectors;
+                let total_mb = boot_size_mb + 512 + (boot_start * 512 / 1024 / 1024) + 1;
+
+                // Create the raw image
+                run(Command::new("truncate")
+                    .args(["-s", &format!("{total_mb}M")])
+                    .arg(&disk_path))?;
+
+                // Embed firmware before partitioning (writes to gap before first partition)
+                if let Some((firmware_path, offset)) = target.embed_firmware() {
+                    let src = out_dir.join(firmware_path);
+                    if src.exists() {
+                        run(Command::new("dd")
+                            .args([
+                                &format!("if={}", src.display()),
+                                &format!("of={}", disk_path.display()),
+                                &format!("seek={offset}"),
+                                "bs=1",
+                                "conv=notrunc",
+                            ]))?;
+                    }
+                }
+
+                // Create GPT partition table with boot + data partitions
+                let sgdisk_args = [
+                    format!("-n1:{boot_start}:+{boot_size_mb}M"),
+                    "-t1:EF00".into(), // EFI System / boot
+                    "-c1:boot".into(),
+                    format!("-n2:{data_start}:0"),
+                    "-t2:8300".into(), // Linux filesystem
+                    "-c2:qdos".into(),
+                ];
+                run(Command::new("sgdisk")
+                    .args(sgdisk_args.iter().map(|s| s.as_str()))
+                    .arg(&disk_path))?;
+
+                // Format partitions via loop device
+                let loop_out = std::process::Command::new("losetup")
+                    .args(["--find", "--show", "--partscan"])
+                    .arg(&disk_path)
+                    .output()?;
+                if !loop_out.status.success() {
+                    return Err(io::Error::other("losetup failed").into());
+                }
+                let loop_dev = String::from_utf8_lossy(&loop_out.stdout).trim().to_string();
+
+                let boot_part = format!("{loop_dev}p1");
+                let data_part = format!("{loop_dev}p2");
+
+                let cleanup = |loop_dev: &str| -> Result<()> {
+                    run(Command::new("losetup").args(["-d", loop_dev]))?;
+                    Ok(())
+                };
+
+                // Format boot as FAT32 and copy kernel + DTBs
+                if let Err(e) = run(Command::new("mkfs.fat").args(["-F32", "-n", "BOOT", &boot_part])) {
+                    let _ = cleanup(&loop_dev);
+                    return Err(e);
+                }
+
+                // Mount boot partition, copy kernel + DTBs
+                let boot_mount = out_dir.join("_boot_mount");
+                fs::create_dir_all(&boot_mount)?;
+                if let Err(e) = (|| -> Result<()> {
+                    run(Command::new("mount").arg(&boot_part).arg(&boot_mount))?;
+
+                    // Copy vmlinuz
+                    for entry in fs::read_dir(out_dir)? {
+                        let entry = entry?;
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if name_str.starts_with("vmlinuz") {
+                            fs::copy(entry.path(), boot_mount.join(&name))?;
+                        }
+                    }
+                    // Copy DTBs directory if present
+                    let dtbs_dir = out_dir.join("dtbs-lts");
+                    if !dtbs_dir.exists() {
+                        // Try dtbs-virt, dtbs-rpi etc.
+                        for entry in fs::read_dir(out_dir)? {
+                            let entry = entry?;
+                            let name = entry.file_name();
+                            if name.to_string_lossy().starts_with("dtbs") && entry.path().is_dir() {
+                                Self::copy_dir_recursive(&entry.path(), &boot_mount.join(&name))?;
+                                break;
+                            }
+                        }
+                    } else {
+                        Self::copy_dir_recursive(&dtbs_dir, &boot_mount.join("dtbs-lts"))?;
+                    }
+                    // Copy initrd
+                    let initrd = out_dir.join("initrd.cpio");
+                    if initrd.exists() {
+                        fs::copy(&initrd, boot_mount.join("initrd.cpio"))?;
+                    }
+                    // Generate extlinux.conf for u-boot
+                    let extlinux_dir = boot_mount.join("extlinux");
+                    fs::create_dir_all(&extlinux_dir)?;
+                    let mut conf = format!(
+                        "DEFAULT qdos\nLABEL qdos\n  KERNEL /{}\n  INITRD /initrd.cpio\n  APPEND {}\n",
+                        target.kernel_filename(),
+                        target.cmdline(),
+                    );
+                    if let Some(dtb) = target.dtb_path() {
+                        conf.push_str(&format!("  FDT /{dtb}\n"));
+                    }
+                    fs::write(extlinux_dir.join("extlinux.conf"), conf)?;
+
+                    run(Command::new("umount").arg(&boot_mount))?;
+                    Ok(())
+                })() {
+                    let _ = run(Command::new("umount").arg(&boot_mount));
+                    let _ = cleanup(&loop_dev);
+                    fs::remove_dir_all(&boot_mount).ok();
+                    return Err(e);
+                }
+                fs::remove_dir_all(&boot_mount).ok();
+
+                // Format data partition as btrfs
+                if let Err(e) = run(Command::new("mkfs.btrfs").args(["-f", "-L", "qdos", &data_part])) {
+                    let _ = cleanup(&loop_dev);
+                    return Err(e);
+                }
+
+                cleanup(&loop_dev)?;
             }
 
-            let status = Command::new("qemu-img")
-                .args(["convert", "-f", "raw", "-O", "qcow2"])
-                .arg(&raw_path)
-                .arg(&disk_path)
-                .stdout(quiet())
-                .stderr(quiet())
-                .status()?;
-            if !status.success() {
-                return Err(io::Error::other("qemu-img convert failed").into());
-            }
+            Ok(())
+        }
 
-            fs::remove_file(&raw_path)?;
+        fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), io::Error> {
+            fs::create_dir_all(dst)?;
+            for entry in fs::read_dir(src)? {
+                let entry = entry?;
+                let dest = dst.join(entry.file_name());
+                if entry.path().is_dir() {
+                    Self::copy_dir_recursive(&entry.path(), &dest)?;
+                } else {
+                    fs::copy(entry.path(), dest)?;
+                }
+            }
             Ok(())
         }
     }
@@ -366,9 +512,74 @@ mod target {
         Qemu,
         #[strum(props(arch = "x86_64"))]
         QemuX86,
+        #[strum(props(arch = "aarch64"))]
+        RpiZero2W,
+        #[strum(props(arch = "aarch64"))]
+        Librem5,
     }
 
     impl Target {
+        pub fn is_qemu(self) -> bool {
+            matches!(self, Target::Qemu | Target::QemuX86)
+        }
+
+        /// postmarketOS packages needed for this target (u-boot, device firmware).
+        pub fn pmos_packages(&self) -> &'static [&'static str] {
+            match self {
+                Target::Librem5 => &["u-boot-librem5"],
+                _ => &[],
+            }
+        }
+
+        /// Firmware to embed raw into the disk image before the first partition.
+        /// Returns (file_path_inside_package, offset_in_bytes).
+        /// Based on postmarketOS deviceinfo `sd_embed_firmware` field.
+        pub fn embed_firmware(&self) -> Option<(&'static str, u64)> {
+            match self {
+                // phone-boot.img at sector 33, step size 1024 bytes
+                Target::Librem5 => Some(("usr/share/u-boot/librem5/phone-boot.img", 33 * 1024)),
+                _ => None,
+            }
+        }
+
+        /// Sector offset where the boot partition starts (512-byte sectors).
+        /// postmarketOS deviceinfo `boot_part_start` field.
+        pub fn boot_part_start(&self) -> u64 {
+            match self {
+                Target::Librem5 => 4096,  // 2MB
+                _ => 2048,                // 1MB (default)
+            }
+        }
+
+        /// Kernel filename as installed by the Alpine package.
+        pub fn kernel_filename(&self) -> &'static str {
+            match self {
+                Target::RpiZero2W => "vmlinuz-rpi",
+                Target::Librem5 => "vmlinuz-lts",
+                _ => "vmlinuz-virt",
+            }
+        }
+
+        /// DTB path relative to the boot partition root.
+        pub fn dtb_path(&self) -> Option<&'static str> {
+            match self {
+                Target::Librem5 => Some("dtbs-lts/freescale/imx8mq-librem5-r4.dtb"),
+                Target::RpiZero2W => Some("dtbs-rpi/broadcom/bcm2710-rpi-zero-2-w.dtb"),
+                _ => None,
+            }
+        }
+
+        /// Kernel command line arguments.
+        pub fn cmdline(&self) -> &'static str {
+            match self {
+                Target::Librem5 => "quiet console=ttymxc0,115200 vt.global_cursor_default=0",
+                Target::RpiZero2W => "quiet console=ttyS1,115200 vt.global_cursor_default=0",
+                Target::Qemu => "quiet console=ttyAMA0 vt.global_cursor_default=0",
+                Target::QemuX86 => "quiet console=ttyS0 vt.global_cursor_default=0",
+                Target::Container => "",
+            }
+        }
+
         const COMMON: &[&str] = &[
             // "alpine-baselayout-data",
         ];
@@ -409,7 +620,6 @@ mod target {
             "libpciaccess",       // PCI access
             "hwdata-pci",         // PCI IDs
             "libxshmfence",       // X shared memory fence
-            "libdrm",             // DRM userspace
             // Compositor + keyboard
             "xkeyboard-config",   // XKB keyboard layouts
             "wayland-libs-server", // libwayland-server
@@ -420,6 +630,16 @@ mod target {
             let (base_pkgs, ui): (&[&str], &[&str]) = match self {
                 Target::Container => (&[], &[]),
                 Target::Qemu | Target::QemuX86 => (&["linux-virt"], Self::UI_RUNTIME),
+                Target::RpiZero2W => (&[
+                    "linux-rpi",
+                    "linux-firmware-brcm",
+                ], Self::UI_RUNTIME),
+                Target::Librem5 => (&[
+                    "linux-lts",
+                    "linux-firmware-imx",
+                    "linux-firmware-brcm",
+                    "linux-firmware-nxp",
+                ], Self::UI_RUNTIME),
             };
 
             Self::COMMON
