@@ -19,7 +19,7 @@ build_ui_x86:
         -v {{ source_directory() }}:/build:Z \
         -v /home/daniel/src/gh/grey:/home/daniel/src/gh/grey:ro \
         qdos-build sh -c \
-        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system --no-default-features --features linuxkms --release'
+        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system --no-default-features --features linuxkms,test-client --release'
 
 # Cross-compile ui-system for aarch64 (no container needed)
 build_ui_aarch64:
@@ -34,7 +34,7 @@ build_ui_aarch64:
         CC_aarch64_unknown_linux_musl: "clang", \
         CFLAGS_aarch64_unknown_linux_musl: $"--target=aarch64-unknown-linux-musl --sysroot=($sysroot)", \
     }; \
-    cargo build -p ui-system --no-default-features --features linuxkms --target aarch64-unknown-linux-musl --release
+    cargo build -p ui-system --no-default-features --features linuxkms,test-client --target aarch64-unknown-linux-musl --release
 
 # Install for QEMU x86_64 testing
 install_x86:

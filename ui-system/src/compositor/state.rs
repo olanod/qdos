@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use smithay::desktop::{Space, Window};
@@ -6,12 +6,13 @@ use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::Transform;
-use smithay::wayland::compositor::CompositorState;
+use smithay::wayland::compositor::{self, CompositorState};
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::XdgShellState;
-use smithay::wayland::shm::ShmState;
+use smithay::wayland::shm::{self, ShmState};
 use smithay::wayland::socket::ListeningSocketSource;
 use tracing::info;
 
@@ -20,14 +21,35 @@ use super::handlers::ClientState;
 const SOCKET_NAME: &str = "wayland-0";
 const SOCKET_DIR: &str = "/run/qdos";
 
+/// Shared frame buffer between compositor thread and Slint UI thread.
+/// The compositor writes RGBA pixels here; Slint reads them.
+pub struct FrameBuffer {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub dirty: bool,
+}
+
+impl FrameBuffer {
+    pub fn new(width: u32, height: u32) -> Self {
+        let size = (width * height * 4) as usize;
+        FrameBuffer {
+            pixels: vec![0u8; size],
+            width,
+            height,
+            dirty: false,
+        }
+    }
+}
+
 /// Calloop shared state.
 pub struct CalloopData {
     pub state: WaylandState,
     pub display_handle: DisplayHandle,
+    pub frame_buffer: Arc<Mutex<FrameBuffer>>,
 }
 
 /// Wayland protocol state — headless, no DRM.
-/// Client surfaces are tracked in the Space and read by the Slint UI thread.
 pub struct WaylandState {
     pub start_time: Instant,
     pub display_handle: DisplayHandle,
@@ -47,18 +69,25 @@ pub struct WaylandState {
     pub output_mode: Option<WlMode>,
 }
 
+/// Start result — socket path + shared frame buffer handle.
+pub struct CompositorHandle {
+    pub socket: String,
+    pub frame_buffer: Arc<Mutex<FrameBuffer>>,
+}
+
 /// Start the Wayland compositor on a dedicated thread.
-/// Returns the socket path for clients to connect to.
-pub fn start(width: u32, height: u32) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+pub fn start(width: u32, height: u32) -> Result<CompositorHandle, Box<dyn std::error::Error + Send + Sync>> {
     let socket_path = format!("{SOCKET_DIR}/{SOCKET_NAME}");
     let socket_path_clone = socket_path.clone();
+    let frame_buffer = Arc::new(Mutex::new(FrameBuffer::new(width, height)));
+    let fb_clone = frame_buffer.clone();
 
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
     std::thread::Builder::new()
         .name("compositor".into())
         .spawn(move || {
-            if let Err(e) = run(width, height, &socket_path_clone, &ready_tx) {
+            if let Err(e) = run(width, height, &socket_path_clone, fb_clone, &ready_tx) {
                 let _ = ready_tx.send(Err(format!("{e}")));
             }
         })
@@ -69,19 +98,22 @@ pub fn start(width: u32, height: u32) -> Result<String, Box<dyn std::error::Erro
         .map_err(|_| "compositor thread died")?
         .map_err(|e| e)?;
 
-    Ok(socket_path)
+    Ok(CompositorHandle {
+        socket: socket_path,
+        frame_buffer,
+    })
 }
 
 fn run(
     width: u32,
     height: u32,
     socket_path: &str,
+    frame_buffer: Arc<Mutex<FrameBuffer>>,
     ready_tx: &std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
 
-    // -- Wayland display --
     let display: Display<WaylandState> = Display::new()?;
     let dh = display.handle();
 
@@ -97,7 +129,6 @@ fn run(
     seat.add_keyboard(Default::default(), 200, 25)?;
     seat.add_pointer();
 
-    // Virtual output matching the Slint viewport size
     let wl_output = Output::new(
         "slint".to_string(),
         PhysicalProperties {
@@ -123,7 +154,6 @@ fn run(
     let mut space = Space::default();
     space.map_output(&wl_output, (0, 0));
 
-    // -- Wayland socket --
     std::fs::create_dir_all(SOCKET_DIR).ok();
     let _ = std::fs::remove_file(socket_path);
 
@@ -135,7 +165,6 @@ fn run(
         info!("Wayland client connected");
     })?;
 
-    // Display dispatch
     loop_handle.insert_source(
         Generic::new(display, Interest::READ, Mode::Level),
         |_, display, data| {
@@ -169,21 +198,20 @@ fn run(
     let mut data = CalloopData {
         state,
         display_handle: dh,
+        frame_buffer,
     };
 
     info!("Wayland compositor ready: {socket_path}");
     let _ = ready_tx.send(Ok(()));
 
-    // -- Main loop --
     event_loop.run(None, &mut data, |data| {
         let elapsed = data.state.start_time.elapsed();
-        let output = data
-            .state
-            .space
-            .outputs()
-            .next()
-            .cloned();
+        let output = data.state.space.outputs().next().cloned();
+
         if let Some(output) = &output {
+            // Read client surface pixels into the shared frame buffer
+            read_surfaces_to_framebuffer(&data.state.space, &data.frame_buffer);
+
             data.state.space.elements().for_each(|window| {
                 window.send_frame(
                     output,
@@ -198,4 +226,61 @@ fn run(
     })?;
 
     Ok(())
+}
+
+/// Read the topmost client surface's shm buffer into the shared frame buffer.
+fn read_surfaces_to_framebuffer(space: &Space<Window>, fb: &Arc<Mutex<FrameBuffer>>) {
+    use smithay::wayland::compositor::BufferAssignment;
+
+    let Some(window) = space.elements().last() else {
+        return;
+    };
+    let surface = window.toplevel().unwrap().wl_surface().clone();
+
+    compositor::with_states(&surface, |states| {
+        let mut guard = states
+            .cached_state
+            .get::<smithay::wayland::compositor::SurfaceAttributes>();
+        let attrs = guard.current();
+        let Some(BufferAssignment::NewBuffer(ref buffer)) = attrs.buffer else {
+            return;
+        };
+
+        let _ = shm::with_buffer_contents(buffer, |ptr, len, data| {
+            let src = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let mut fb = fb.lock().unwrap();
+            let src_stride = data.stride as usize;
+            let dst_stride = (fb.width * 4) as usize;
+            let h = fb.height.min(data.height as u32) as usize;
+            let w = fb.width.min((data.stride / 4) as u32) as usize;
+
+            for y in 0..h {
+                let src_off = y * src_stride;
+                let dst_off = y * dst_stride;
+                if src_off + w * 4 > src.len() || dst_off + w * 4 > fb.pixels.len() {
+                    break;
+                }
+                let src_row = &src[src_off..src_off + w * 4];
+                let dst_row = &mut fb.pixels[dst_off..dst_off + w * 4];
+
+                match data.format {
+                    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
+                        // BGRA → RGBA
+                        for x in 0..w {
+                            let si = x * 4;
+                            dst_row[si] = src_row[si + 2];     // R
+                            dst_row[si + 1] = src_row[si + 1]; // G
+                            dst_row[si + 2] = src_row[si];     // B
+                            dst_row[si + 3] = 255;              // A
+                        }
+                    }
+                    _ => {
+                        dst_row[..w * 4].copy_from_slice(&src_row[..w * 4]);
+                    }
+                }
+            }
+            fb.dirty = true;
+        })
+        .ok();
+    });
 }

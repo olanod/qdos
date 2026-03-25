@@ -18,11 +18,17 @@ smithay = { version = "0.7", default-features = false, features = [
 ], optional = true }
 smithay-drm-extras = { version = "0.1", default-features = false, optional = true }
 
+# Test client deps
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging"], optional = true }
+rustix = { version = "0.38", features = ["mm", "fs", "shm"], optional = true }
+
 [features]
 default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
 compositor = ["dep:smithay", "dep:smithay-drm-extras"]
+test-client = ["dep:wayland-client", "dep:wayland-protocols", "dep:rustix"]
 # Direct KMS output with FemtoVG (OpenGL) — fast build, GPU accelerated
 linuxkms = [
     "slint/backend-linuxkms-noseat", "slint/renderer-femtovg",
