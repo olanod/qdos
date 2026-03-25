@@ -128,7 +128,16 @@ fn launch_ui() {
         .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
         .spawn()
     {
-        Ok(child) => info!("Launched qdos-ui-system (pid {})", child.id()),
+        Ok(mut child) => {
+            info!("Launched qdos-ui-system (pid {})", child.id());
+            std::thread::spawn(move || {
+                if let Ok(status) = child.wait() {
+                    if !status.success() {
+                        tracing::warn!("qdos-ui-system exited: {status}");
+                    }
+                }
+            });
+        }
         Err(e) => tracing::warn!("Failed to launch qdos-ui-system: {e}"),
     }
 }

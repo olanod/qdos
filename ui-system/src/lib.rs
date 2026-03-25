@@ -7,6 +7,7 @@ slint::slint! {
         background: #e8dcc8;
         preferred-width: 1920px;
         preferred-height: 1080px;
+        default-font-family: "DejaVu Sans";
 
         in-out property <image> paper-texture;
         in-out property <string> status: "starting...";
@@ -43,8 +44,16 @@ slint::slint! {
     }
 }
 
+/// Embed and register fonts so fontconfig/system fonts are not needed.
+fn register_fonts() {
+    static DEJAVU_SANS: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+    slint::fontique_07::shared_collection()
+        .register_fonts(DEJAVU_SANS.to_vec().into(), None);
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
     tracing_subscriber::fmt().init();
+    register_fonts();
 
     let ui = SystemUi::new()?;
 
@@ -61,7 +70,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
             .spawn(move || {
                 let (width, height) = (1280, 800);
                 let result = compositor::start(width, height);
-                // Notify the Slint UI thread of the result
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_handle.upgrade() {
                         match result {

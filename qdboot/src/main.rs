@@ -373,25 +373,21 @@ mod target {
             // "alpine-baselayout-data",
         ];
 
-        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + skia-opengl)
+        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + femtovg)
         const UI_RUNTIME: &[&str] = &[
             "musl",               // dynamic linker
-            "libstdc++",          // C++ runtime (Skia)
+            "libstdc++",          // C++ runtime (mesa gallium)
             "libgcc",             // GCC runtime
-            "fontconfig",         // font discovery
-            "freetype",           // font rendering
             "libxkbcommon",       // keyboard maps
             "libinput-libs",      // input devices
             "eudev-libs",         // libudev
             "libevdev",           // evdev (libinput dep)
             "mtdev",              // multitouch (libinput dep)
-            "libexpat",           // XML parsing (fontconfig dep)
-            "zlib",               // compression
-            "libbz2",             // compression (freetype dep)
-            "libpng",             // PNG (freetype dep)
-            "brotli-libs",        // brotli decompression (freetype dep)
-            "font-dejavu",        // fonts (fontconfig needs at least one)
-            // Mesa (Skia OpenGL needs EGL/GBM)
+            "libexpat",           // XML parsing
+            "zlib",               // compression (mesa dep)
+            "libdrm",             // DRM userspace
+            // fonts embedded in binary, no fontconfig/freetype packages needed
+            // Mesa (FemtoVG OpenGL needs EGL/GBM)
             "mesa",               // base mesa (dri_gbm.so)
             "mesa-gbm",           // GBM buffer management
             "mesa-dri-gallium",   // DRI drivers

@@ -8,7 +8,7 @@ name = "qdos-ui-system"
 path = "src/main.rs"
 
 [dependencies]
-slint = { version = "1.15", default-features = false, features = ["std", "compat-1-2"] }
+slint = { version = "1.15", default-features = false, features = ["std", "compat-1-2", "unstable-fontique-07"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
@@ -23,13 +23,18 @@ default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
 compositor = ["dep:smithay", "dep:smithay-drm-extras"]
-# Direct KMS output with software renderer — fastest boot, no GPU needed
+# Direct KMS output with FemtoVG (OpenGL) — fast build, GPU accelerated
+linuxkms = [
+    "slint/backend-linuxkms-noseat", "slint/renderer-femtovg",
+    "compositor",
+]
+# Direct KMS output with software renderer — no GPU needed
 linuxkms-sw = [
     "slint/backend-linuxkms-noseat", "slint/renderer-software",
     "compositor",
 ]
-# Direct KMS output with OpenGL (Skia) — slower init but works with virtio-gpu
-linuxkms = [
+# Direct KMS output with Skia OpenGL — heavy build, full GPU features
+linuxkms-skia = [
     "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
     "compositor",
 ]
