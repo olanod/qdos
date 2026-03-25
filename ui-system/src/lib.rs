@@ -10,18 +10,20 @@ slint::slint! {
         default-font-family: "DejaVu Sans";
 
         in-out property <image> paper-texture;
+        in-out property <image> viewport;
         in-out property <string> status: "starting...";
+        in-out property <bool> show-viewport: false;
 
-        // Paper texture fills the entire window
-        Image {
+        // Paper texture / splash (hidden when viewport is active)
+        if !show-viewport: Image {
             source: paper-texture;
             width: root.width;
             height: root.height;
             image-fit: cover;
         }
 
-        // Logo centered via absolute positioning
-        Image {
+        // Logo (hidden when viewport is active)
+        if !show-viewport: Image {
             source: @image-url("../assets/logo.png");
             width: root.height * 0.3;
             height: self.width;
@@ -31,8 +33,16 @@ slint::slint! {
             image-rendering: smooth;
         }
 
-        // Status text at the bottom
-        Text {
+        // Main UI viewport — fullscreen, shows client surface
+        if show-viewport: Image {
+            source: viewport;
+            width: root.width;
+            height: root.height;
+            image-fit: contain;
+        }
+
+        // Status text at the bottom (always visible during splash)
+        if !show-viewport: Text {
             text: status;
             font-size: 14px;
             color: #8a7e6e;
@@ -62,7 +72,6 @@ fn launch_main_ui(socket: &str) {
     {
         Ok(mut child) => {
             tracing::info!("Launched planet-aipe (pid {})", child.id());
-            // Monitor in background
             std::thread::spawn(move || {
                 if let Ok(status) = child.wait() {
                     if !status.success() {
@@ -84,8 +93,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let texture = paper::generate(1920, 1080, 42);
     ui.set_paper_texture(texture);
 
-    // Start the embedded Wayland compositor in the background (linuxkms builds only).
-    // When ready, launch planet-aipe as a Wayland client.
     #[cfg(feature = "compositor")]
     {
         let ui_handle = ui.as_weak();
@@ -97,9 +104,35 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_handle.upgrade() {
                         match result {
-                            Ok(socket) => {
-                                tracing::info!("Compositor ready: {socket}");
-                                launch_main_ui(&socket);
+                            Ok(handle) => {
+                                tracing::info!("Compositor ready: {}", handle.socket);
+                                launch_main_ui(&handle.socket);
+
+                                // Poll frame buffer and update the Slint viewport image
+                                let fb = handle.frame_buffer;
+                                let ui_weak = ui.as_weak();
+                                slint::Timer::default().start(
+                                    slint::TimerMode::Repeated,
+                                    std::time::Duration::from_millis(16), // ~60fps
+                                    move || {
+                                        let Some(ui) = ui_weak.upgrade() else { return };
+                                        let mut fb = fb.lock().unwrap();
+                                        if !fb.dirty {
+                                            return;
+                                        }
+                                        fb.dirty = false;
+
+                                        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+                                            fb.width, fb.height,
+                                        );
+                                        buf.make_mut_bytes().copy_from_slice(&fb.pixels);
+                                        ui.set_viewport(slint::Image::from_rgba8(buf));
+                                        if !ui.get_show_viewport() {
+                                            ui.set_show_viewport(true);
+                                        }
+                                    },
+                                );
+
                                 ui.set_status("ready".into());
                             }
                             Err(e) => {
