@@ -32,7 +32,7 @@ test-client = ["dep:wayland-client", "dep:wayland-protocols", "dep:rustix"]
 # Direct KMS output with FemtoVG (OpenGL) — fast build, GPU accelerated
 linuxkms = [
     "slint/backend-linuxkms-noseat", "slint/renderer-femtovg",
-    "compositor", "test-client",
+    "compositor",
 ]
 # Direct KMS output with software renderer — no GPU needed
 linuxkms-sw = [

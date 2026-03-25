@@ -1,14 +1,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use smithay::desktop::{Space, Window, WindowSurfaceType};
+use smithay::desktop::{Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
-use smithay::utils::{Physical, Rectangle, Transform};
+use smithay::utils::Transform;
 use smithay::wayland::compositor::{self, CompositorState};
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::XdgShellState;
