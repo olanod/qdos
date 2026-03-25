@@ -225,23 +225,22 @@ dependencies = [
 
 [[package]]
 name = "android-activity"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef6978589202a00cd7e118380c448a08b6ed394c3a8df3a430d0898e3a42d046"
+checksum = "0f2a1bb052857d5dd49572219344a7332b31b76405648eabac5bc68978251bcd"
 dependencies = [
  "android-properties",
  "bitflags 2.11.0",
  "cc",
- "cesu8",
- "jni",
- "jni-sys 0.3.1",
+ "jni 0.22.4",
  "libc",
  "log",
  "ndk 0.9.0",
  "ndk-context",
  "ndk-sys 0.6.0+11769913",
  "num_enum",
- "thiserror 1.0.69",
+ "simd_cesu8",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -3054,7 +3053,7 @@ dependencies = [
  "core-foundation-sys",
  "coreaudio-rs",
  "dasp_sample",
- "jni",
+ "jni 0.21.1",
  "js-sys",
  "libc",
  "mach2",
@@ -4012,6 +4011,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "femtovg"
+version = "0.20.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35695993a8264f5dfa8facc135c003965cea40d83705b49e0f8c3a3b632a2171"
+dependencies = [
+ "bitflags 2.11.0",
+ "bytemuck",
+ "fnv",
+ "glow",
+ "image",
+ "imgref",
+ "itertools 0.14.0",
+ "log",
+ "rgb",
+ "slotmap",
+ "ttf-parser 0.25.1",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -5200,6 +5220,7 @@ dependencies = [
  "glutin",
  "i-slint-common",
  "i-slint-core",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-skia",
  "i-slint-renderer-software",
  "input",
@@ -5221,6 +5242,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-skia",
 ]
 
@@ -5242,6 +5264,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-skia",
  "i-slint-renderer-software",
  "imgref",
@@ -5358,6 +5381,29 @@ dependencies = [
  "quote",
  "serde_json",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "i-slint-renderer-femtovg"
+version = "1.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb6eccda447999bc6222988500b841b64c953988986af182334e7ba9a30f0edd"
+dependencies = [
+ "cfg-if",
+ "const-field-offset",
+ "derive_more 2.1.1",
+ "femtovg",
+ "glow",
+ "i-slint-common",
+ "i-slint-core",
+ "i-slint-core-macros",
+ "imgref",
+ "lyon_path",
+ "pin-weak",
+ "rgb",
+ "ttf-parser 0.25.1",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -5861,14 +5907,15 @@ dependencies = [
 
 [[package]]
 name = "ipconfig"
-version = "0.3.2"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b58db92f96b720de98181bbbe63c831e87005ab460c1bf306eb2622b4707997f"
+checksum = "4d40460c0ce33d6ce4b0630ad68ff63d6661961c48b6dba35e5a4d81cfb48222"
 dependencies = [
- "socket2 0.5.10",
+ "socket2 0.6.3",
  "widestring",
- "windows-sys 0.48.0",
- "winreg",
+ "windows-registry",
+ "windows-result 0.4.1",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5933,6 +5980,36 @@ dependencies = [
  "thiserror 1.0.69",
  "walkdir",
  "windows-sys 0.45.0",
+]
+
+[[package]]
+name = "jni"
+version = "0.22.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498"
+dependencies = [
+ "cfg-if",
+ "combine",
+ "jni-macros",
+ "jni-sys 0.4.1",
+ "log",
+ "simd_cesu8",
+ "thiserror 2.0.18",
+ "walkdir",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "jni-macros"
+version = "0.22.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "simd_cesu8",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -6580,9 +6657,9 @@ dependencies = [
 
 [[package]]
 name = "libredox"
-version = "0.1.14"
+version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1744e39d1d6a9948f4f388969627434e31128196de472883b39f148769bfe30a"
+checksum = "7ddbf48fd451246b1f8c2610bd3b4ac0cc6e149d89832867093ab69a17194f08"
 dependencies = [
  "bitflags 2.11.0",
  "libc",
@@ -7849,7 +7926,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8b61bebd49e5d43f5f8cc7ee2891c16e0f41ec7954d36bcb6c14c5e0de867fb"
 dependencies = [
- "jni",
+ "jni 0.21.1",
  "ndk 0.8.0",
  "ndk-context",
  "num-derive",
@@ -9980,6 +10057,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e320a6c5ad31d271ad523dcf3ad13e2767ad8b1cb8f047f75a8aeaf8da139da2"
 
 [[package]]
+name = "simd_cesu8"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94f90157bb87cddf702797c5dadfa0be7d266cdf49e22da2fcaa32eff75b2c33"
+dependencies = [
+ "rustc_version",
+ "simdutf8",
+]
+
+[[package]]
 name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10072,6 +10159,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-software",
  "num-traits",
  "once_cell",
@@ -11460,9 +11548,9 @@ dependencies = [
 
 [[package]]
 name = "turso"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0df5e3b4003a7411fb8f4acc5cf4c7f9a93767d0db7be032dcc279e842701bae"
+checksum = "5de3b37b0e425539d48ec18c393617b7e851703c6b66ae83a1fabc5718bdacfa"
 dependencies = [
  "mimalloc",
  "thiserror 2.0.18",
@@ -11474,9 +11562,9 @@ dependencies = [
 
 [[package]]
 name = "turso_core"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "307c82f732c37db94891a95adc4f5faa2c7910f3310573b43eb7261594b1f9ab"
+checksum = "3756e2b7f5e0881127f162dc400f47ca9677c9f0894eb751e2dd89712092c1b1"
 dependencies = [
  "aegis",
  "aes",
@@ -11539,9 +11627,9 @@ dependencies = [
 
 [[package]]
 name = "turso_ext"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41e18725c7f9dd3fbb1c6a4a4ebe255fb1654d5b1d9a97bf63aaaf43f994100f"
+checksum = "759d2d269ff064e8dca3ff03896bc6ef15aefdfacbcde50acf2ea240807dcc79"
 dependencies = [
  "chrono",
  "getrandom 0.3.4",
@@ -11550,9 +11638,9 @@ dependencies = [
 
 [[package]]
 name = "turso_macros"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75bffeb44d4fc4d6ada6b7cb9fc9e9e64fe7af45dee2ade6a8140ba8e2079f47"
+checksum = "7ac163a2712f3a5f6b13d939c27d14a1f8dc07f6cb1a224d68aa1b626081b43d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -11561,9 +11649,9 @@ dependencies = [
 
 [[package]]
 name = "turso_parser"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "169805a992269c24cb2905eaac10101072ef90b93596a6065dc6bc72f3f4ec1d"
+checksum = "1715ed2609df7a974a84ed722ec064aaf9f0d0fc836c9259ed7e71d62363827b"
 dependencies = [
  "bitflags 2.11.0",
  "memchr",
@@ -11576,9 +11664,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sdk_kit"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f863d0ed6386d61f5894d044de4a0b6053bdac8e953c81995c5b1b533ec91ca"
+checksum = "5f8f4740d4e4062b91867428d383f5342c3ba7b40e455fbd41c40c9f19de968f"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
@@ -11592,9 +11680,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sdk_kit_macros"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "942e7cecaebdd15048301d3d33963d2526474aa09567466144acfb82a9cb4b54"
+checksum = "5f4be15176c052af9c7eb34de3dea940dbe4e3b3ba0b9c2fb201b527bd8b1024"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -11603,9 +11691,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sync_engine"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a6855e4cfa5bf79bdf75ba1c4bb82fe9f31bfc92fbb008d61b8dd6644838161"
+checksum = "7bbaee6ed16d5fd5f92f8dc05301b8c43b3e9a7fbd753d89f268e0281e2b74d1"
 dependencies = [
  "base64",
  "bytes",
@@ -11625,9 +11713,9 @@ dependencies = [
 
 [[package]]
 name = "turso_sync_sdk_kit"
-version = "0.6.0-pre.5"
+version = "0.6.0-pre.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39ed27f22f8b427a06403da7c28dcdcfb1ef500c2a2a57724b96a924ac1caf25"
+checksum = "4fd0158a125105d0d4b19592fdc5b98d016206c1ad2dc7d34c85fd227b7dfc3c"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
@@ -11805,9 +11893,9 @@ checksum = "383ad40bb927465ec0ce7720e033cb4ca06912855fc35db31b5755d0de75b1ee"
 
 [[package]]
 name = "unicode-segmentation"
-version = "1.12.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6ccf251212114b54433ec949fd6a7841275f9ada20dddd2f29e9ceea4501493"
+checksum = "da36089a805484bcccfffe0739803392c8298778a2d2f09febf76fac5ad9025b"
 
 [[package]]
 name = "unicode-truncate"
@@ -12969,6 +13057,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link 0.2.1",
+ "windows-result 0.4.1",
+ "windows-strings 0.5.1",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13415,16 +13514,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a90e88e4667264a994d34e6d1ab2d26d398dcdca8b7f52bec8668957517fc7d8"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "winreg"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "524e57b2c537c0f9b1e69f1965311ec12182b4122e45035b1508cd24d2adadb1"
-dependencies = [
- "cfg-if",
- "windows-sys 0.48.0",
 ]
 
 [[package]]
