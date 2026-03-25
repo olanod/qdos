@@ -26,15 +26,11 @@ impl H3Cell {
         ((self.0 >> 52) & 0xF) as u8
     }
 
-    /// True when the stored value looks like a valid H3 cell index:
-    /// high nibble is 0x8 (cell mode) and the reserved bit (bit 56) is set.
+    /// True when the stored value looks like a valid H3 cell index.
+    /// H3 cells have mode = 1 in bits [59:56].
     pub fn is_valid(self) -> bool {
-        // Mode bits [59:56] == 0b0001 (cell) with leading 1-bit at bit 63..59 = 0b1000
-        // Combined: top byte should be 0x8x where x encodes mode=1
-        // Canonical check: high bit set, mode = 1
         let mode = (self.0 >> 59) & 0xF;
-        let high = (self.0 >> 63) & 1;
-        high == 1 && mode == 1
+        mode == 1
     }
 
     /// True when this is a valid H3 cell at the given resolution.

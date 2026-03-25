@@ -209,4 +209,9 @@ pub enum Event {
         aipe: AipeId,
         error: String,
     },
+    Emitted {
+        aipe: AipeId,
+        source: String,
+        data: Vec<u8>,
+    },
 }

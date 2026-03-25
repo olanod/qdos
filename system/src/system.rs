@@ -41,6 +41,7 @@ impl Message<Cmd> for System {
                 self.ipc.wait_for_shutdown().await;
                 let _ = self.spaces.stop_gracefully().await;
                 self.spaces.wait_for_shutdown().await;
+                // Containers after spaces: spaces release machines during their shutdown.
                 let _ = self.containers.stop_gracefully().await;
                 self.containers.wait_for_shutdown().await;
                 let _ = self.net.stop_gracefully().await;

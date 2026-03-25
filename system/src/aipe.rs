@@ -272,7 +272,10 @@ impl AipeManager {
                     info!("aipex {} ready", id.0);
                 }
                 Some(other) => {
-                    warn!("aipex {}: unexpected first event: {other:?}", id.0);
+                    return Err(io::Error::other(format!(
+                        "aipex {}: unexpected first event: {other:?}",
+                        id.0
+                    )));
                 }
                 None => {
                     return Err(io::Error::other("aipex closed before Ready"));
@@ -313,7 +316,10 @@ impl AipeManager {
         let exec_id = state.next_seq;
         state.next_seq += 1;
 
-        let cmd_tx = state.aipex.as_ref().unwrap();
+        let cmd_tx = state
+            .aipex
+            .as_ref()
+            .ok_or_else(|| io::Error::other("aipex not running"))?;
         cmd_tx
             .send(DaemonCmd::ExecPipeline {
                 id: exec_id,
@@ -453,6 +459,8 @@ impl Message<Envelope> for AipeManager {
                     )
                     .await;
                     self.respond(topic, aipe::Response::MetaUpdated(info)).await;
+                } else {
+                    warn!("SetMeta: aipe {} not found", id.0);
                 }
             }
             aipe::Request::DeleteMeta { aipe: id, key } => {
@@ -469,6 +477,8 @@ impl Message<Envelope> for AipeManager {
                     )
                     .await;
                     self.respond(topic, aipe::Response::MetaUpdated(info)).await;
+                } else {
+                    warn!("DeleteMeta: aipe {} not found", id.0);
                 }
             }
         }
@@ -525,10 +535,12 @@ async fn aipex_relay(
     broker: ActorRef<Broker<Envelope>>,
 ) {
     let sandbox::SandboxHandle {
-        child: _child,
+        mut child,
         mut reader,
         mut writer,
     } = handle;
+
+    let mut log_seq: u64 = 0;
 
     loop {
         tokio::select! {
@@ -557,15 +569,17 @@ async fn aipex_relay(
                 match evt {
                     AipexEvt::Log { id: _exec_id, source, content } => {
                         debug!("aipex {} log [{source}]: {content}", id.0);
+                        let seq = log_seq;
+                        log_seq += 1;
                         let _ = broker
                             .tell(Publish {
                                 topic: format!("aipe/{}/log", id.0),
                                 message: Envelope::new(
-                                    &format!("aipe/{}/log", id.0),
+                                    format!("aipe/{}/log", id.0),
                                     aipe::Msg::Event(aipe::Event::LogAppended {
                                         aipe: id,
                                         entry: aipe::LogEntry {
-                                            seq: 0, // relay doesn't track seq
+                                            seq,
                                             timestamp: AipeManager::now_ms(),
                                             source,
                                             content,
@@ -582,7 +596,7 @@ async fn aipex_relay(
                             .tell(Publish {
                                 topic: format!("aipe/{}/exec", id.0),
                                 message: Envelope::new(
-                                    &format!("aipe/{}/exec", id.0),
+                                    format!("aipe/{}/exec", id.0),
                                     aipe::Msg::Event(aipe::Event::ExecDone {
                                         aipe: id,
                                         output,
@@ -599,7 +613,7 @@ async fn aipex_relay(
                             .tell(Publish {
                                 topic: format!("aipe/{}/exec", id.0),
                                 message: Envelope::new(
-                                    &format!("aipe/{}/exec", id.0),
+                                    format!("aipe/{}/exec", id.0),
                                     aipe::Msg::Event(aipe::Event::ExecError {
                                         aipe: id,
                                         error,
@@ -615,11 +629,11 @@ async fn aipex_relay(
                             .tell(Publish {
                                 topic: format!("aipe/{}/emit", id.0),
                                 message: Envelope::new(
-                                    &format!("aipe/{}/emit", id.0),
-                                    aipe::Msg::Event(aipe::Event::ExecDone {
+                                    format!("aipe/{}/emit", id.0),
+                                    aipe::Msg::Event(aipe::Event::Emitted {
                                         aipe: id,
-                                        output: data,
-                                        gas_used: 0,
+                                        source,
+                                        data,
                                     }),
                                 ),
                             })
@@ -660,6 +674,14 @@ async fn aipex_relay(
                     }
                 }
             }
+        }
+    }
+    // Ensure the child process is cleaned up (avoid zombies).
+    match child.try_wait() {
+        Ok(Some(_)) => {}
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
     info!("aipex relay for aipe {} exited", id.0);

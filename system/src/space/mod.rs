@@ -450,6 +450,14 @@ impl SpaceRegistry {
     }
 
     async fn handle_join(&mut self, cell: H3Cell) {
+        if !cell.is_valid() {
+            self.publish_response(
+                "space/error",
+                space::Response::Error(format!("cell {:016x} is not a valid H3 cell", cell.0)),
+            )
+            .await;
+            return;
+        }
         if self.spaces.contains_key(&cell) {
             self.publish_response(
                 "space/error",

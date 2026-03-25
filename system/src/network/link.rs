@@ -131,7 +131,7 @@ pub async fn get_addr(index: u32) -> io::Result<Option<(Ipv4Addr, u8)>> {
                     return Ok(None);
                 }
 
-                if msg_type == RTM_NEWADDR && offset + 16 + 8 <= n {
+                if msg_type == RTM_NEWADDR && msg_len >= 24 && offset + msg_len <= n {
                     let hdr = offset + 16; // start of ifaddrmsg
                     let prefix = buf[hdr + 1];
                     let ifidx = u32::from_ne_bytes([

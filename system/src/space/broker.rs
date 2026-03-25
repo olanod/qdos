@@ -17,6 +17,7 @@ pub struct SpaceBroker {
     cell: H3Cell,
     /// This space's own broker instance.
     local: ActorRef<Broker<Envelope>>,
+    echo: ActorRef<BrokerEcho>,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
 }
 
@@ -57,6 +58,7 @@ impl SpaceBroker {
         SpaceBroker {
             cell,
             local,
+            echo,
             swarm_tx,
         }
     }
@@ -177,10 +179,14 @@ mod tests {
 
 impl Drop for SpaceBroker {
     fn drop(&mut self) {
+        let echo = self.echo.clone();
+        tokio::spawn(async move {
+            let _ = echo.stop_gracefully().await;
+        });
         if let Some(tx) = &self.swarm_tx {
             let _ = tx.send(SwarmCmd::Unsubscribe(self.cell));
-            trace!("SpaceBroker for {:016x} unsubscribed", self.cell.0);
         }
+        trace!("SpaceBroker for {:016x} dropped", self.cell.0);
     }
 }
 
