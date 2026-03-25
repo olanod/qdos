@@ -376,6 +376,7 @@ mod target {
         /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + femtovg)
         const UI_RUNTIME: &[&str] = &[
             "musl",               // dynamic linker
+            "libstdc++",          // C++ runtime (mesa gallium)
             "libgcc",             // GCC runtime
             "fontconfig",         // font discovery
             "freetype",           // font rendering
