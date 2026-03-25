@@ -4224,22 +4224,15 @@ dependencies = [
 [[package]]
 name = "fontique"
 version = "0.7.0"
+source = "git+https://github.com/olanod/fontique.git#ba2ee0e900cdf1f0a0e2f2bf7e1809793586ce0b"
 dependencies = [
  "bytemuck",
  "hashbrown 0.16.1",
  "icu_locale_core",
  "linebender_resource_handle",
  "memmap2",
- "objc2 0.6.4",
- "objc2-core-foundation",
- "objc2-core-text",
- "objc2-foundation 0.3.2",
  "read-fonts",
- "roxmltree 0.21.1",
  "smallvec",
- "windows 0.58.0",
- "windows-core 0.58.0",
- "yeslogic-fontconfig-sys",
 ]
 
 [[package]]
@@ -7439,9 +7432,9 @@ dependencies = [
 
 [[package]]
 name = "num-conv"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf97ec579c3c42f953ef76dbf8d55ac91fb219dde70e49aa4a6b7d74e9919050"
+checksum = "c6673768db2d862beb9b39a78fdcb1a69439615d5794a1be50caa9bc92c81967"
 
 [[package]]
 name = "num-derive"
@@ -8136,8 +8129,7 @@ dependencies = [
 [[package]]
 name = "parley"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ada5338c3a9794af7342e6f765b6e78740db37378aced034d7bf72c96b94ed94"
+source = "git+https://github.com/olanod/parley-lite.git#a0a7196b9739e02fff245c1ad61788c0e9f153e6"
 dependencies = [
  "fontique 0.7.0",
  "harfrust",

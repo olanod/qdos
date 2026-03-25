@@ -33,11 +33,11 @@ get_url() {
 # Dev packages (headers + pkg-config) and runtime libraries
 PACKAGES="
     musl-dev linux-headers
-    libinput-dev libxkbcommon-dev eudev-dev freetype-dev fontconfig-dev
+    libinput-dev libxkbcommon-dev eudev-dev
     mesa-dev libdrm-dev
     libstdc++ libgcc
     libinput-libs eudev-libs libevdev mtdev
-    libxkbcommon fontconfig freetype
+    libxkbcommon
     mesa mesa-gbm mesa-dri-gallium mesa-egl mesa-gl libdrm
     llvm21-libs spirv-tools libelf libxml2 xz-libs zstd-libs libffi
     libxcb libx11 libxau libxdmcp libmd libbsd

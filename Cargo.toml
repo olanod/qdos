@@ -19,9 +19,10 @@ exclude = ["skills/counter"]
 [workspace.dependencies]
 flate2 = "1.1.5"
 
-# Disable fontconfig-sys C dependency — font discovery via directory scanning
+# Disable system font discovery (fontconfig C dependency) — fonts are embedded.
 [patch.crates-io]
-fontique = { path = "patches/fontique" }
+fontique = { git = "https://github.com/olanod/fontique.git" }
+parley = { git = "https://github.com/olanod/parley-lite.git" }
 
 [profile.release]
 strip = "symbols"
