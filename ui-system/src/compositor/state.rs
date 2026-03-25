@@ -246,7 +246,7 @@ fn read_surfaces_to_framebuffer(space: &Space<Window>, fb: &Arc<Mutex<FrameBuffe
             return;
         };
 
-        shm::with_buffer_contents(buffer, |ptr, len, data| {
+        let _ = shm::with_buffer_contents(buffer, |ptr, len, data| {
             let src = unsafe { std::slice::from_raw_parts(ptr, len) };
             let mut fb = fb.lock().unwrap();
             let src_stride = data.stride as usize;

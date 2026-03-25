@@ -130,10 +130,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 tracing::info!("Compositor ready: {}", handle.socket);
                                 launch_main_ui(&handle.socket);
 
-                                // Poll frame buffer and update the Slint viewport image
+                                // Poll frame buffer and update the Slint viewport image.
+                                // The timer must be stored to prevent it being dropped.
                                 let fb = handle.frame_buffer;
                                 let ui_weak = ui.as_weak();
-                                slint::Timer::default().start(
+                                let timer = slint::Timer::default();
+                                timer.start(
                                     slint::TimerMode::Repeated,
                                     std::time::Duration::from_millis(16), // ~60fps
                                     move || {
@@ -154,6 +156,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                         }
                                     },
                                 );
+                                // Leak the timer so it lives forever
+                                std::mem::forget(timer);
 
                                 ui.set_status("ready".into());
                             }
