@@ -4,16 +4,15 @@ cargo-features = ["trim-paths"]
 resolver = "3"
 members = [
   "system",
-  "qdboot",
-  "terminape",
   "system-api",
   "system-tests",
-  "ui-planet-aipe",
+  "qdboot",
+  "aipex",
   "bonzo-sdk",
   "bonzo-macros",
-  "aipex",
-  "ui-system",
-  "rusty-alsa",
+  "ui/planet-aipe",
+  "ui/system",
+  "support/rusty-alsa",
 ]
 exclude = ["skills/counter"]
 

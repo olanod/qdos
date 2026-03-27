@@ -36,12 +36,12 @@ wgpu = "26"
 askama = "0.13"
 
 # System API
-qdos-system-api = { path = "../system-api", default-features = false, features = ["space", "aipe", "skill", "machine"] }
+qdos-system-api = { path = "../../system-api", default-features = false, features = ["space", "aipe", "skill", "machine"] }
 pollster = "0.4"
 
 [dev-dependencies]
 planet-aipe = { path = ".", features = ["mock-backend"] }
-qdos-system-api = { path = "../system-api", features = ["transport-mock"] }
+qdos-system-api = { path = "../../system-api", features = ["transport-mock"] }
 
 [build-dependencies]
 serde_json = "1"
