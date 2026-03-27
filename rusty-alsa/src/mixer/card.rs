@@ -5,10 +5,9 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 
 use rustix::fd::{AsFd, OwnedFd};
-use rustix::ioctl::{self, Updater};
 
 use crate::error::{Error, Result};
-use crate::sys::{ioctl as cmd, ctl_abi::*};
+use crate::sys::{self, ioctl as cmd, ioctl_update, ctl_abi::*};
 use super::element::{Element, ElemType};
 
 /// An opened mixer for an audio card.
@@ -39,13 +38,7 @@ impl Mixer {
     #[cfg(feature = "alloc")]
     pub fn card_name(&self) -> Result<alloc::string::String> {
         let mut info = SndCtlCardInfo::zeroed();
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_CARD_INFO }, SndCtlCardInfo>::new(&mut info),
-            )
-        }
-        .map_err(Error::from)?;
+        unsafe { ioctl_update::<{ cmd::CTL_CARD_INFO }, _>(&self.fd, &mut info) }?;
         let len = info.name.iter().position(|&b| b == 0).unwrap_or(32);
         Ok(alloc::string::String::from(
             core::str::from_utf8(&info.name[..len]).unwrap_or(""),
@@ -56,107 +49,39 @@ impl Mixer {
     ///
     /// Returned elements borrow this mixer's fd and cannot outlive it.
     pub fn elements(&self) -> Result<Vec<Element<'_>>> {
-        // First call: get count
-        let mut list = SndCtlElemList::zeroed();
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_ELEM_LIST }, SndCtlElemList>::new(&mut list),
-            )
-        }
-        .map_err(Error::from)?;
-        let count = list.count;
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-
-        // Second call: fetch IDs
-        let mut ids = alloc::vec![SndCtlElemId::zeroed(); count as usize];
-        list.offset = 0;
-        list.space = count;
-        list.pids = ids.as_mut_ptr();
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_ELEM_LIST }, SndCtlElemList>::new(&mut list),
-            )
-        }
-        .map_err(Error::from)?;
-
-        // Query each element's type and range
-        let mut elements = Vec::with_capacity(count as usize);
-        for id in &ids[..list.used as usize] {
-            let mut info = SndCtlElemInfo::zeroed();
-            info.id = *id;
-            if unsafe {
-                ioctl::ioctl(
-                    &self.fd,
-                    Updater::<{ cmd::CTL_ELEM_INFO }, SndCtlElemInfo>::new(&mut info),
-                )
+        let ids = self.fetch_ids()?;
+        let mut elements = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if let Some(elem) = self.query_element(*id)? {
+                elements.push(elem);
             }
-            .is_err()
-            {
-                continue;
-            }
-
-            let elem_type = match info.elem_type {
-                ELEM_TYPE_BOOLEAN => ElemType::Boolean,
-                ELEM_TYPE_INTEGER => {
-                    let (min, max, step) = info.integer_range();
-                    ElemType::Integer { min, max, step }
-                }
-                ELEM_TYPE_INTEGER64 => {
-                    let (min, max, step) = info.integer64_range();
-                    ElemType::Integer64 { min, max, step }
-                }
-                ELEM_TYPE_ENUMERATED => ElemType::Enumerated {
-                    items: info.enum_items(),
-                },
-                ELEM_TYPE_BYTES => ElemType::Bytes,
-                _ => continue, // skip IEC958, unknown types
-            };
-
-            elements.push(Element {
-                fd: self.fd.as_fd(),
-                id: *id,
-                elem_type,
-                count: info.count,
-                access: info.access,
-            });
         }
-
         Ok(elements)
     }
 
     /// Find a control element by name.
+    ///
+    /// More efficient than `elements()` — only queries info for the matching element.
     pub fn element_by_name(&self, name: &str) -> Result<Element<'_>> {
-        self.elements()?
-            .into_iter()
-            .find(|e| e.name() == name)
+        let ids = self.fetch_ids()?;
+        let id = ids.iter()
+            .find(|id| id.name_str() == name)
+            .ok_or(Error::DeviceNotFound)?;
+        self.query_element(*id)?
             .ok_or(Error::DeviceNotFound)
     }
 
     /// Subscribe to control change events.
     pub fn subscribe_events(&self, enabled: bool) -> Result<()> {
-        let mut val: i32 = if enabled { 1 } else { 0 };
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_SUBSCRIBE_EVENTS }, i32>::new(&mut val),
-            )
-        }
-        .map_err(Error::from)?;
-        Ok(())
+        let mut val: i32 = i32::from(enabled);
+        unsafe { ioctl_update::<{ cmd::CTL_SUBSCRIBE_EVENTS }, _>(&self.fd, &mut val) }
     }
 
     /// Wait for a control change event.
     pub fn wait_event(&self, timeout_ms: u32) -> Result<bool> {
-        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        use rustix::event::{poll, PollFd, PollFlags};
         let mut pfds = [PollFd::new(&self.fd, PollFlags::IN)];
-        let ts = Timespec {
-            tv_sec: (timeout_ms / 1000) as i64,
-            tv_nsec: ((timeout_ms % 1000) as i64) * 1_000_000,
-        };
+        let ts = sys::ms_to_timespec(timeout_ms);
         let n = poll(&mut pfds, Some(&ts)).map_err(Error::from)?;
         Ok(n > 0)
     }
@@ -165,35 +90,71 @@ impl Mixer {
     pub fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
         self.fd.as_fd()
     }
+
+    // -- Internal --
+
+    /// Fetch all element IDs from the kernel in two ioctl calls.
+    fn fetch_ids(&self) -> Result<Vec<SndCtlElemId>> {
+        let mut list = SndCtlElemList::zeroed();
+        unsafe { ioctl_update::<{ cmd::CTL_ELEM_LIST }, _>(&self.fd, &mut list) }?;
+        let count = list.count;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut ids = alloc::vec![SndCtlElemId::zeroed(); count as usize];
+        list.offset = 0;
+        list.space = count;
+        list.pids = ids.as_mut_ptr();
+        unsafe { ioctl_update::<{ cmd::CTL_ELEM_LIST }, _>(&self.fd, &mut list) }?;
+        ids.truncate(list.used as usize);
+        Ok(ids)
+    }
+
+    /// Query a single element's type and range by its ID.
+    fn query_element(&self, id: SndCtlElemId) -> Result<Option<Element<'_>>> {
+        let mut info = SndCtlElemInfo::zeroed();
+        info.id = id;
+        unsafe { ioctl_update::<{ cmd::CTL_ELEM_INFO }, _>(&self.fd, &mut info) }?;
+
+        let elem_type = match resolve_elem_type(&info) {
+            Some(t) => t,
+            None => return Ok(None),
+        };
+
+        Ok(Some(Element {
+            fd: self.fd.as_fd(),
+            id,
+            elem_type,
+            count: info.count,
+            access: info.access,
+        }))
+    }
 }
 
-// No custom Drop — OwnedFd handles fd cleanup automatically.
+/// Map kernel element type to our `ElemType` enum.
+fn resolve_elem_type(info: &SndCtlElemInfo) -> Option<ElemType> {
+    match info.elem_type {
+        ELEM_TYPE_BOOLEAN => Some(ElemType::Boolean),
+        ELEM_TYPE_INTEGER => {
+            let (min, max, step) = info.integer_range();
+            Some(ElemType::Integer { min, max, step })
+        }
+        ELEM_TYPE_INTEGER64 => {
+            let (min, max, step) = info.integer64_range();
+            Some(ElemType::Integer64 { min, max, step })
+        }
+        ELEM_TYPE_ENUMERATED => Some(ElemType::Enumerated { items: info.enum_items() }),
+        ELEM_TYPE_BYTES => Some(ElemType::Bytes),
+        _ => None, // IEC958, unknown types
+    }
+}
 
 /// Format `/dev/snd/controlC{card}\0` into a stack buffer.
 fn ctl_path<'a>(buf: &'a mut [u8; 32], card: u32) -> &'a CStr {
-    let prefix = b"/dev/snd/controlC";
     let mut i = 0;
-    for &b in prefix {
-        buf[i] = b;
-        i += 1;
-    }
-    if card == 0 {
-        buf[i] = b'0';
-        i += 1;
-    } else {
-        let mut tmp = [0u8; 10];
-        let mut n = card;
-        let mut len = 0;
-        while n > 0 {
-            tmp[len] = b'0' + (n % 10) as u8;
-            n /= 10;
-            len += 1;
-        }
-        for j in 0..len {
-            buf[i] = tmp[len - 1 - j];
-            i += 1;
-        }
-    }
+    for &b in b"/dev/snd/controlC" { buf[i] = b; i += 1; }
+    i += sys::fmt_u32(&mut buf[i..], card);
     buf[i] = 0;
     CStr::from_bytes_with_nul(&buf[..i + 1]).unwrap()
 }

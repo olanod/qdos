@@ -1,10 +1,9 @@
 //! Mixer control elements with typed access.
 
 use rustix::fd::BorrowedFd;
-use rustix::ioctl::{self, Updater};
 
 use crate::error::{Error, Result};
-use crate::sys::{ioctl as cmd, ctl_abi::*};
+use crate::sys::{ioctl as cmd, ioctl_update, ctl_abi::*};
 
 /// Type of a mixer control element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +31,7 @@ impl core::fmt::Debug for Element<'_> {
         f.debug_struct("Element")
             .field("name", &self.name())
             .field("type", &self.elem_type)
-            .field("count", &self.count)
+            .field("channels", &self.count)
             .finish()
     }
 }
@@ -44,7 +43,7 @@ impl<'a> Element<'a> {
     }
 
     /// Number of channels/values in this control.
-    pub fn count(&self) -> u32 {
+    pub fn channel_count(&self) -> u32 {
         self.count
     }
 
@@ -69,21 +68,19 @@ impl<'a> Element<'a> {
 
     pub fn get_bool(&self, channel: u32) -> Result<bool> {
         self.check_channel(channel)?;
-        let val = self.read_value()?;
-        Ok(val.get_integer(channel) != 0)
+        Ok(self.read_value()?.get_integer(channel) != 0)
     }
 
     pub fn set_bool(&self, channel: u32, on: bool) -> Result<()> {
         self.check_channel(channel)?;
-        self.write_single(channel, if on { 1 } else { 0 })
+        self.write_single(channel, i64::from(on))
     }
 
     // -- Integer --
 
     pub fn get_int(&self, channel: u32) -> Result<i64> {
         self.check_channel(channel)?;
-        let val = self.read_value()?;
-        Ok(val.get_integer(channel))
+        Ok(self.read_value()?.get_integer(channel))
     }
 
     pub fn set_int(&self, channel: u32, val: i64) -> Result<()> {
@@ -102,38 +99,37 @@ impl<'a> Element<'a> {
 
     // -- Percent (convenience for integer controls) --
 
-    /// Get value as percentage (0–100). Only valid for integer types.
-    pub fn get_percent(&self, channel: u32) -> Result<u32> {
-        self.check_channel(channel)?;
+    fn int_range(&self) -> Result<(i64, i64)> {
         let ElemType::Integer { min, max, .. } = self.elem_type else {
             return Err(Error::WrongType);
         };
-        let val = self.get_int(channel)?;
-        if max == min {
-            return Ok(0);
-        }
+        Ok((min, max))
+    }
+
+    fn pct_to_val(&self, pct: u32) -> Result<i64> {
+        let (min, max) = self.int_range()?;
+        let pct = pct.min(100) as i64;
+        Ok(min + (max - min) * pct / 100)
+    }
+
+    /// Get value as percentage (0–100). Only valid for integer types.
+    pub fn get_percent(&self, channel: u32) -> Result<u32> {
+        self.check_channel(channel)?;
+        let (min, max) = self.int_range()?;
+        let val = self.read_value()?.get_integer(channel);
+        if max == min { return Ok(0); }
         Ok(((val - min) * 100 / (max - min)) as u32)
     }
 
     /// Set value as percentage (0–100). Only valid for integer types.
     pub fn set_percent(&self, channel: u32, pct: u32) -> Result<()> {
         self.check_channel(channel)?;
-        let ElemType::Integer { min, max, .. } = self.elem_type else {
-            return Err(Error::WrongType);
-        };
-        let pct = pct.min(100);
-        let val = min + (max - min) * pct as i64 / 100;
-        self.set_int(channel, val)
+        self.set_int(channel, self.pct_to_val(pct)?)
     }
 
     /// Set all channels to the same percentage.
     pub fn set_all_percent(&self, pct: u32) -> Result<()> {
-        let ElemType::Integer { min, max, .. } = self.elem_type else {
-            return Err(Error::WrongType);
-        };
-        let pct = pct.min(100);
-        let val = min + (max - min) * pct as i64 / 100;
-        self.set_all_int(val)
+        self.set_all_int(self.pct_to_val(pct)?)
     }
 
     // -- Enumerated --
@@ -141,8 +137,7 @@ impl<'a> Element<'a> {
     /// Get current enum item index at channel.
     pub fn get_enum(&self, channel: u32) -> Result<u32> {
         self.check_channel(channel)?;
-        let val = self.read_value()?;
-        Ok(val.get_enum(channel))
+        Ok(self.read_value()?.get_enum(channel))
     }
 
     /// Set enum item index at channel.
@@ -159,13 +154,7 @@ impl<'a> Element<'a> {
         let mut info = SndCtlElemInfo::zeroed();
         info.id = self.id;
         info.set_enum_item(item);
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_ELEM_INFO }, SndCtlElemInfo>::new(&mut info),
-            )
-        }
-        .map_err(Error::from)?;
+        unsafe { ioctl_update::<{ cmd::CTL_ELEM_INFO }, _>(&self.fd, &mut info) }?;
         Ok(alloc::string::String::from(info.enum_item_name()))
     }
 
@@ -174,26 +163,13 @@ impl<'a> Element<'a> {
     fn read_value(&self) -> Result<SndCtlElemValue> {
         let mut val = SndCtlElemValue::zeroed();
         val.id = self.id;
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_ELEM_READ }, SndCtlElemValue>::new(&mut val),
-            )
-        }
-        .map_err(Error::from)?;
+        unsafe { ioctl_update::<{ cmd::CTL_ELEM_READ }, _>(&self.fd, &mut val) }?;
         Ok(val)
     }
 
     fn write_value(&self, val: &mut SndCtlElemValue) -> Result<()> {
         val.id = self.id;
-        unsafe {
-            ioctl::ioctl(
-                &self.fd,
-                Updater::<{ cmd::CTL_ELEM_WRITE }, SndCtlElemValue>::new(val),
-            )
-        }
-        .map_err(Error::from)?;
-        Ok(())
+        unsafe { ioctl_update::<{ cmd::CTL_ELEM_WRITE }, _>(&self.fd, val) }
     }
 
     fn write_single(&self, channel: u32, val: i64) -> Result<()> {
