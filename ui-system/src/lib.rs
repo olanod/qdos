@@ -117,63 +117,66 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     #[cfg(feature = "compositor")]
     {
+        // Start compositor after the first frame, when the window size is known.
         let ui_handle = ui.as_weak();
-        std::thread::Builder::new()
-            .name("compositor-init".into())
-            .spawn(move || {
-                let (width, height) = (1280, 800);
-                let result = compositor::start(width, height);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_handle.upgrade() {
-                        match result {
-                            Ok(handle) => {
-                                tracing::info!("Compositor ready: {}", handle.socket);
-                                launch_main_ui(&handle.socket);
+        let init_timer = slint::Timer::default();
+        init_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(0), move || {
+            let Some(ui) = ui_handle.upgrade() else { return };
+            let width = ui.window().size().width;
+            let height = ui.window().size().height;
+            tracing::info!("Starting compositor at {width}x{height}");
 
-                                // Poll frame buffer and update the Slint viewport image.
-                                // The timer must be stored to prevent it being dropped.
-                                let fb = handle.frame_buffer;
-                                let ui_weak = ui.as_weak();
-                                let timer = slint::Timer::default();
-                                timer.start(
-                                    slint::TimerMode::Repeated,
-                                    std::time::Duration::from_millis(16), // ~60fps
-                                    move || {
-                                        let Some(ui) = ui_weak.upgrade() else { return };
-                                        let mut fb = fb.lock().unwrap();
-                                        if !fb.dirty {
-                                            return;
-                                        }
-                                        fb.dirty = false;
+            let ui_handle = ui.as_weak();
+            std::thread::Builder::new()
+                .name("compositor-init".into())
+                .spawn(move || {
+                    let result = compositor::start(width, height);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_handle.upgrade() {
+                            match result {
+                                Ok(handle) => {
+                                    tracing::info!("Compositor ready: {}", handle.socket);
+                                    launch_main_ui(&handle.socket);
 
-                                        let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
-                                            fb.width, fb.height,
-                                        );
-                                        buf.make_mut_bytes().copy_from_slice(&fb.pixels);
-                                        ui.set_viewport(slint::Image::from_rgba8(buf));
+                                    let fb = handle.frame_buffer;
+                                    let ui_weak = ui.as_weak();
+                                    let timer = slint::Timer::default();
+                                    timer.start(
+                                        slint::TimerMode::Repeated,
+                                        std::time::Duration::from_millis(16),
+                                        move || {
+                                            let Some(ui) = ui_weak.upgrade() else { return };
+                                            let mut fb = fb.lock().unwrap();
+                                            if !fb.dirty {
+                                                return;
+                                            }
+                                            fb.dirty = false;
 
-                                        // Wait for a few frames before showing the viewport,
-                                        // so the main UI has finished loading assets and is
-                                        // actually rendering the globe (not just a blank frame).
-                                        if !ui.get_show_viewport() && fb.frame_count >= 5 {
-                                            ui.set_show_viewport(true);
-                                        }
-                                    },
-                                );
-                                // Leak the timer so it lives forever
-                                std::mem::forget(timer);
+                                            let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+                                                fb.width, fb.height,
+                                            );
+                                            buf.make_mut_bytes().copy_from_slice(&fb.pixels);
+                                            ui.set_viewport(slint::Image::from_rgba8(buf));
 
-                                ui.set_status("ready".into());
-                            }
-                            Err(e) => {
-                                tracing::warn!("Compositor failed: {e}");
-                                ui.set_status(format!("compositor error: {e}").into());
+                                            if !ui.get_show_viewport() && fb.frame_count >= 5 {
+                                                ui.set_show_viewport(true);
+                                            }
+                                        },
+                                    );
+                                    std::mem::forget(timer);
+                                    ui.set_status("ready".into());
+                                }
+                                Err(e) => {
+                                    tracing::warn!("Compositor failed: {e}");
+                                    ui.set_status(format!("compositor error: {e}").into());
+                                }
                             }
                         }
-                    }
-                });
-            })
-            .ok();
+                    });
+                })
+                .ok();
+        });
+        std::mem::forget(init_timer);
     }
 
     ui.run()
