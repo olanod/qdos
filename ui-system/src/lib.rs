@@ -6,7 +6,7 @@ pub mod test_client;
 
 slint::slint! {
     export component SystemUi inherits Window {
-        background: #e8dcc8;
+        background: #F5F1EC;
         preferred-width: 1920px;
         preferred-height: 1080px;
         default-font-family: "DejaVu Sans";
@@ -151,7 +151,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                         );
                                         buf.make_mut_bytes().copy_from_slice(&fb.pixels);
                                         ui.set_viewport(slint::Image::from_rgba8(buf));
-                                        if !ui.get_show_viewport() {
+
+                                        // Wait for a few frames before showing the viewport,
+                                        // so the main UI has finished loading assets and is
+                                        // actually rendering the globe (not just a blank frame).
+                                        if !ui.get_show_viewport() && fb.frame_count >= 5 {
                                             ui.set_show_viewport(true);
                                         }
                                     },

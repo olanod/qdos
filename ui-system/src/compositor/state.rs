@@ -43,6 +43,8 @@ pub struct FrameBuffer {
     pub width: u32,
     pub height: u32,
     pub dirty: bool,
+    /// Number of frames committed by the client.
+    pub frame_count: u32,
 }
 
 impl FrameBuffer {
@@ -53,6 +55,7 @@ impl FrameBuffer {
             width,
             height,
             dirty: false,
+            frame_count: 0,
         }
     }
 }
@@ -313,6 +316,7 @@ fn read_surfaces_to_framebuffer(space: &Space<Window>, fb: &Arc<Mutex<FrameBuffe
                 }
             }
             fb.dirty = true;
+            fb.frame_count += 1;
         })
         .ok();
     });

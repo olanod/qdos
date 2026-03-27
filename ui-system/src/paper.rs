@@ -5,8 +5,8 @@
 
 use slint::{Image, SharedPixelBuffer, Rgba8Pixel};
 
-/// Base parchment color (warm beige from the logo background).
-const BASE: [f32; 3] = [0.91, 0.86, 0.78]; // ~#E8DCC8
+/// Base color matching planet-aipe's CANVAS_BG (#F5F1EC).
+const BASE: [f32; 3] = [0.961, 0.945, 0.925]; // #F5F1EC
 
 /// Generate a paper texture as a Slint Image.
 pub fn generate(width: u32, height: u32, seed: u32) -> Image {
