@@ -1,4 +1,4 @@
-//! PCM device with typestate lifecycle.
+//! PCM device with typestate lifecycle and direction safety.
 //!
 //! ```text
 //! Open → configure() → Configured → prepare() → Prepared → start() → Running
@@ -6,75 +6,125 @@
 //!                                                              └─ stop() ┘
 //! ```
 
+use core::ffi::CStr;
 use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
+
+use rustix::fd::{AsFd, OwnedFd};
+use rustix::ioctl::{self, NoArg, Updater};
+
 use crate::error::{Error, Result};
-use crate::sys::{ioctl as cmd, pcm_abi::*, syscall};
-use super::config::{Config, Direction};
+use crate::sys::{ioctl as cmd, pcm_abi::*};
+use super::config::Config;
 use super::format::Sample;
 
-// -- Typestate markers --
+// -- Direction --
+
+mod sealed { pub trait Sealed {} }
+
+/// Sealed trait for PCM direction. Implemented by [`Playback`] and [`Capture`].
+pub trait Dir: sealed::Sealed {
+    #[doc(hidden)]
+    const SUFFIX: u8;
+    #[doc(hidden)]
+    const IS_PLAYBACK: bool;
+}
+
+/// Audio playback (write samples to device).
+pub struct Playback;
+impl sealed::Sealed for Playback {}
+impl Dir for Playback {
+    const SUFFIX: u8 = b'p';
+    const IS_PLAYBACK: bool = true;
+}
+
+/// Audio capture (read samples from device).
+pub struct Capture;
+impl sealed::Sealed for Capture {}
+impl Dir for Capture {
+    const SUFFIX: u8 = b'c';
+    const IS_PLAYBACK: bool = false;
+}
+
+// -- State markers --
 
 /// Device opened, not yet configured.
-pub struct Open(());
+pub struct Open;
 /// Hardware parameters negotiated.
-pub struct Configured(());
+pub struct Configured;
 /// Device prepared for I/O.
-pub struct Prepared(());
+pub struct Prepared;
 /// Actively streaming audio.
-pub struct Running(());
+pub struct Running;
 
-/// A PCM audio device.
+// -- Pcm device --
+
+/// A PCM audio device with compile-time state and direction tracking.
 ///
-/// The type parameter `S` tracks the device state at compile time.
-/// Only operations valid for the current state are available.
-pub struct Pcm<S> {
-    fd: i32,
-    dir: Direction,
+/// `S` tracks the device lifecycle state. `D` tracks playback vs capture.
+/// Only operations valid for the current state and direction are available.
+pub struct Pcm<S, D: Dir> {
+    fd: OwnedFd,
     period_size: usize,
     buffer_size: usize,
     channels: u32,
-    _state: PhantomData<S>,
+    _marker: PhantomData<(S, D)>,
 }
 
-impl Pcm<Open> {
-    /// Open a PCM device by card and device number.
-    ///
-    /// `card`: sound card index (usually 0).
-    /// `device`: PCM device index (usually 0).
-    /// `dir`: playback or capture.
-    pub fn open(card: u32, device: u32, dir: Direction) -> Result<Pcm<Open>> {
-        let suffix = match dir {
-            Direction::Playback => b'p',
-            Direction::Capture => b'c',
-        };
-        let mut path = [0u8; 32];
-        let n = fmt_path(&mut path, b"/dev/snd/pcmC", card, b"D", device, suffix);
-        let fd = syscall::open_rdwr(&path[..n + 1]).map_err(Error::from_errno)?;
-        Ok(Pcm {
-            fd,
-            dir,
-            period_size: 0,
-            buffer_size: 0,
-            channels: 0,
-            _state: PhantomData,
-        })
+impl<S, D: Dir> core::fmt::Debug for Pcm<S, D> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Pcm")
+            .field("period_size", &self.period_size)
+            .field("buffer_size", &self.buffer_size)
+            .field("channels", &self.channels)
+            .finish()
     }
+}
 
+// -- Open --
+
+impl Pcm<Open, Playback> {
+    /// Open a PCM device for playback.
+    pub fn playback(card: u32, device: u32) -> Result<Self> {
+        open_pcm(card, device)
+    }
+}
+
+impl Pcm<Open, Capture> {
+    /// Open a PCM device for capture.
+    pub fn capture(card: u32, device: u32) -> Result<Self> {
+        open_pcm(card, device)
+    }
+}
+
+fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
+    use rustix::fs::{open, OFlags, Mode};
+    let mut buf = [0u8; 40];
+    let path = pcm_path(&mut buf, card, device, D::SUFFIX);
+    let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
+        .map_err(Error::from)?;
+    Ok(Pcm {
+        fd,
+        period_size: 0,
+        buffer_size: 0,
+        channels: 0,
+        _marker: PhantomData,
+    })
+}
+
+// -- Configure --
+
+impl<D: Dir> Pcm<Open, D> {
     /// Configure hardware parameters and transition to `Configured` state.
-    pub fn configure(self, cfg: Config) -> Result<Pcm<Configured>> {
+    pub fn configure(self, cfg: Config) -> Result<Pcm<Configured, D>> {
         let mut hw = SndPcmHwParams::any();
 
         // Constrain access to RW interleaved
         hw.masks[HW_PARAM_ACCESS].set_only(ACCESS_RW_INTERLEAVED);
-
-        // Constrain format
         hw.masks[HW_PARAM_FORMAT].set_only(cfg.format as u32);
-
-        // Constrain channels and rate
         hw.intervals[HW_PARAM_CHANNELS] = SndInterval::exact(cfg.channels);
         hw.intervals[HW_PARAM_RATE] = SndInterval::exact(cfg.rate);
 
-        // Optional constraints
         if let Some(ps) = cfg.period_size {
             hw.intervals[HW_PARAM_PERIOD_SIZE] = SndInterval::exact(ps);
         }
@@ -86,7 +136,13 @@ impl Pcm<Open> {
         }
 
         // Negotiate with kernel
-        Error::from_raw(unsafe { syscall::ioctl_ref(self.fd, cmd::PCM_HW_PARAMS, &mut hw) })?;
+        unsafe {
+            ioctl::ioctl(
+                &self.fd,
+                Updater::<{ cmd::PCM_HW_PARAMS }, SndPcmHwParams>::new(&mut hw),
+            )
+        }
+        .map_err(Error::from)?;
 
         // Read back actual values
         let period_size = hw.intervals[HW_PARAM_PERIOD_SIZE].min as usize;
@@ -97,147 +153,206 @@ impl Pcm<Open> {
         sw.avail_min = period_size;
         sw.start_threshold = period_size;
         sw.stop_threshold = buffer_size;
-        // boundary = buffer_size × (ULONG_MAX / buffer_size) — standard ALSA convention
         sw.boundary = if buffer_size > 0 {
-            let max = usize::MAX;
-            (max / buffer_size) * buffer_size
+            (usize::MAX / buffer_size) * buffer_size
         } else {
             0
         };
 
-        Error::from_raw(unsafe { syscall::ioctl_ref(self.fd, cmd::PCM_SW_PARAMS, &mut sw) })?;
+        unsafe {
+            ioctl::ioctl(
+                &self.fd,
+                Updater::<{ cmd::PCM_SW_PARAMS }, SndPcmSwParams>::new(&mut sw),
+            )
+        }
+        .map_err(Error::from)?;
 
+        let (fd, ..) = self.into_parts();
         Ok(Pcm {
-            fd: self.fd,
-            dir: self.dir,
+            fd,
             period_size,
             buffer_size,
             channels: cfg.channels,
-            _state: PhantomData,
+            _marker: PhantomData,
         })
     }
 }
 
-impl Pcm<Configured> {
+// -- Prepare --
+
+impl<D: Dir> Pcm<Configured, D> {
     /// Prepare the device for I/O.
-    pub fn prepare(self) -> Result<Pcm<Prepared>> {
-        Error::from_raw(unsafe {
-            syscall::ioctl_none(self.fd, cmd::PCM_PREPARE).map(|()| 0)
-        })?;
+    pub fn prepare(self) -> Result<Pcm<Prepared, D>> {
+        unsafe {
+            ioctl::ioctl(&self.fd, NoArg::<{ cmd::PCM_PREPARE }>::new())
+        }
+        .map_err(Error::from)?;
         Ok(self.transition())
     }
 }
 
-impl Pcm<Prepared> {
+// -- Start --
+
+impl<D: Dir> Pcm<Prepared, D> {
     /// Start the stream.
-    pub fn start(self) -> Result<Pcm<Running>> {
-        Error::from_raw(unsafe {
-            syscall::ioctl_none(self.fd, cmd::PCM_START).map(|()| 0)
-        })?;
+    pub fn start(self) -> Result<Pcm<Running, D>> {
+        unsafe {
+            ioctl::ioctl(&self.fd, NoArg::<{ cmd::PCM_START }>::new())
+        }
+        .map_err(Error::from)?;
         Ok(self.transition())
     }
 }
 
-impl Pcm<Running> {
-    /// Write interleaved audio samples. Returns number of frames written.
-    pub fn write<S: Sample>(&mut self, data: &[S]) -> Result<usize> {
-        let frames = data.len() / self.channels as usize;
-        let mut xfer = SndXferi {
-            result: 0,
-            buf: data.as_ptr() as *mut u8,
-            frames,
-        };
-        Error::from_raw(unsafe { syscall::ioctl_ref(self.fd, cmd::PCM_WRITEI_FRAMES, &mut xfer) })?;
-        Ok(xfer.result as usize)
-    }
+// -- Running (direction-agnostic) --
 
-    /// Read interleaved audio samples. Returns number of frames read.
-    pub fn read<S: Sample>(&mut self, data: &mut [S]) -> Result<usize> {
-        let frames = data.len() / self.channels as usize;
-        let mut xfer = SndXferi {
-            result: 0,
-            buf: data.as_mut_ptr() as *mut u8,
-            frames,
-        };
-        Error::from_raw(unsafe { syscall::ioctl_ref(self.fd, cmd::PCM_READI_FRAMES, &mut xfer) })?;
-        Ok(xfer.result as usize)
-    }
-
-    /// Drain — block until all pending frames are played.
-    pub fn drain(self) -> Result<Pcm<Configured>> {
-        Error::from_raw(unsafe {
-            syscall::ioctl_none(self.fd, cmd::PCM_DRAIN).map(|()| 0)
-        })?;
+impl<D: Dir> Pcm<Running, D> {
+    /// Drain — block until all pending frames are played/captured.
+    pub fn drain(self) -> Result<Pcm<Configured, D>> {
+        unsafe {
+            ioctl::ioctl(&self.fd, NoArg::<{ cmd::PCM_DRAIN }>::new())
+        }
+        .map_err(Error::from)?;
         Ok(self.transition())
     }
 
     /// Stop immediately, discarding pending frames.
-    pub fn stop(self) -> Result<Pcm<Prepared>> {
-        Error::from_raw(unsafe {
-            syscall::ioctl_none(self.fd, cmd::PCM_DROP).map(|()| 0)
-        })?;
+    pub fn stop(self) -> Result<Pcm<Prepared, D>> {
+        unsafe {
+            ioctl::ioctl(&self.fd, NoArg::<{ cmd::PCM_DROP }>::new())
+        }
+        .map_err(Error::from)?;
         Ok(self.transition())
     }
 
     /// Recover from an xrun (underrun/overrun). Re-prepares and restarts.
-    pub fn recover(&mut self) -> Result<()> {
-        unsafe { syscall::ioctl_none(self.fd, cmd::PCM_PREPARE).map_err(|e| Error::from_errno(e))?; }
-        unsafe { syscall::ioctl_none(self.fd, cmd::PCM_START).map_err(|e| Error::from_errno(e))?; }
-        Ok(())
+    ///
+    /// Consumes `self` — on failure, the device fd is closed.
+    pub fn recover(self) -> Result<Pcm<Running, D>> {
+        unsafe {
+            ioctl::ioctl(&self.fd, NoArg::<{ cmd::PCM_PREPARE }>::new())
+                .map_err(Error::from)?;
+            ioctl::ioctl(&self.fd, NoArg::<{ cmd::PCM_START }>::new())
+                .map_err(Error::from)?;
+        }
+        Ok(self.transition())
     }
 
     /// Available frames in the ring buffer.
     pub fn avail(&self) -> Result<usize> {
-        let mut sync = SndPcmSyncPtrFlat {
-            flags: 1, // SNDRV_PCM_SYNC_PTR_HWSYNC
-            s_reserved: [0; 64],
-            c_reserved: [0; 64],
-        };
-        Error::from_raw(unsafe { syscall::ioctl_ref(self.fd, cmd::PCM_SYNC_PTR, &mut sync) })?;
+        let mut sync = SndPcmSyncPtr::zeroed();
+        sync.flags = 1; // SNDRV_PCM_SYNC_PTR_HWSYNC
 
-        // Extract hw_ptr from status union (offset 8 in the 64-byte status block)
-        let hw_ptr = usize::from_ne_bytes(sync.s_reserved[8..8 + core::mem::size_of::<usize>()].try_into().unwrap());
-        let appl_ptr = usize::from_ne_bytes(sync.c_reserved[..core::mem::size_of::<usize>()].try_into().unwrap());
+        unsafe {
+            ioctl::ioctl(
+                &self.fd,
+                Updater::<{ cmd::PCM_SYNC_PTR }, SndPcmSyncPtr>::new(&mut sync),
+            )
+        }
+        .map_err(Error::from)?;
 
-        let avail = if self.dir == Direction::Playback {
+        let hw_ptr = sync.hw_ptr();
+        let appl_ptr = sync.appl_ptr();
+
+        let avail = if D::IS_PLAYBACK {
             self.buffer_size.wrapping_add(hw_ptr).wrapping_sub(appl_ptr)
         } else {
             hw_ptr.wrapping_sub(appl_ptr)
         };
-        Ok(avail % (self.buffer_size + 1))
+        Ok(avail.min(self.buffer_size))
     }
 
-    /// Get playback delay (latency) in frames.
+    /// Get playback/capture delay (latency) in frames.
     pub fn delay(&self) -> Result<usize> {
         let mut delay: i64 = 0;
-        Error::from_raw(unsafe { syscall::ioctl_ref(self.fd, cmd::PCM_DELAY, &mut delay) })?;
+        unsafe {
+            ioctl::ioctl(
+                &self.fd,
+                Updater::<{ cmd::PCM_DELAY }, i64>::new(&mut delay),
+            )
+        }
+        .map_err(Error::from)?;
         Ok(delay.unsigned_abs() as usize)
     }
-}
 
-/// Wait for the device to be ready for I/O.
-impl Pcm<Running> {
+    /// Wait for the device to be ready for I/O.
     pub fn wait(&self, timeout_ms: u32) -> Result<bool> {
-        let events = match self.dir {
-            Direction::Playback => syscall::POLLOUT,
-            Direction::Capture => syscall::POLLIN,
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        let events = if D::IS_PLAYBACK { PollFlags::OUT } else { PollFlags::IN };
+        let mut pfds = [PollFd::new(&self.fd, events)];
+        let ts = Timespec {
+            tv_sec: (timeout_ms / 1000) as i64,
+            tv_nsec: ((timeout_ms % 1000) as i64) * 1_000_000,
         };
-        let mut pfd = syscall::PollFd {
-            fd: self.fd,
-            events,
-            revents: 0,
-        };
-        let n = syscall::ppoll(&mut [pfd], Some(timeout_ms)).map_err(Error::from_errno)?;
+        let n = poll(&mut pfds, Some(&ts)).map_err(Error::from)?;
         Ok(n > 0)
     }
 }
 
-// -- Common impls --
+// -- Playback-only --
 
-impl<S> Pcm<S> {
-    /// Raw file descriptor, for integration with external event loops.
-    pub fn as_raw_fd(&self) -> i32 {
-        self.fd
+impl Pcm<Running, Playback> {
+    /// Write interleaved audio samples. Returns number of frames written.
+    ///
+    /// # Panics
+    /// Panics if `data.len()` is not a multiple of the channel count.
+    pub fn write<S: Sample>(&mut self, data: &[S]) -> Result<usize> {
+        assert!(
+            data.len() % self.channels as usize == 0,
+            "data length must be a multiple of channel count"
+        );
+        let frames = data.len() / self.channels as usize;
+        let mut xfer = SndXferi {
+            result: 0,
+            buf: data.as_ptr() as *const u8,
+            frames,
+        };
+        unsafe {
+            ioctl::ioctl(
+                &self.fd,
+                Updater::<{ cmd::PCM_WRITEI_FRAMES }, SndXferi>::new(&mut xfer),
+            )
+        }
+        .map_err(Error::from)?;
+        Ok(xfer.result as usize)
+    }
+}
+
+// -- Capture-only --
+
+impl Pcm<Running, Capture> {
+    /// Read interleaved audio samples. Returns number of frames read.
+    ///
+    /// # Panics
+    /// Panics if `data.len()` is not a multiple of the channel count.
+    pub fn read<S: Sample>(&mut self, data: &mut [S]) -> Result<usize> {
+        assert!(
+            data.len() % self.channels as usize == 0,
+            "data length must be a multiple of channel count"
+        );
+        let frames = data.len() / self.channels as usize;
+        let mut xfer = SndXferi {
+            result: 0,
+            buf: data.as_mut_ptr() as *const u8,
+            frames,
+        };
+        unsafe {
+            ioctl::ioctl(
+                &self.fd,
+                Updater::<{ cmd::PCM_READI_FRAMES }, SndXferi>::new(&mut xfer),
+            )
+        }
+        .map_err(Error::from)?;
+        Ok(xfer.result as usize)
+    }
+}
+
+// -- Common (all states, all directions) --
+
+impl<S, D: Dir> Pcm<S, D> {
+    /// Borrow the underlying file descriptor.
+    pub fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 
     /// Period size in frames (set after `configure`).
@@ -255,39 +370,50 @@ impl<S> Pcm<S> {
         self.channels
     }
 
-    fn transition<T>(self) -> Pcm<T> {
-        let pcm = Pcm {
-            fd: self.fd,
-            dir: self.dir,
-            period_size: self.period_size,
-            buffer_size: self.buffer_size,
-            channels: self.channels,
-            _state: PhantomData,
-        };
-        core::mem::forget(self); // prevent Drop from closing fd
-        pcm
+    fn transition<T>(self) -> Pcm<T, D> {
+        let (fd, period_size, buffer_size, channels) = self.into_parts();
+        Pcm {
+            fd,
+            period_size,
+            buffer_size,
+            channels,
+            _marker: PhantomData,
+        }
+    }
+
+    fn into_parts(self) -> (OwnedFd, usize, usize, u32) {
+        let me = ManuallyDrop::new(self);
+        unsafe {
+            (
+                core::ptr::read(&me.fd),
+                me.period_size,
+                me.buffer_size,
+                me.channels,
+            )
+        }
     }
 }
 
-impl<S> Drop for Pcm<S> {
-    fn drop(&mut self) {
-        let _ = syscall::close(self.fd);
-    }
-}
+// No custom Drop — OwnedFd handles fd cleanup automatically.
 
-// -- Helpers --
+// -- Path helpers --
 
-/// Format a /dev/snd/ path into a stack buffer. Returns index of the NUL byte.
-fn fmt_path(buf: &mut [u8; 32], prefix: &[u8], n1: u32, mid: &[u8], n2: u32, suffix: u8) -> usize {
+/// Format `/dev/snd/pcmC{card}D{device}{suffix}\0` into a stack buffer.
+fn pcm_path<'a>(buf: &'a mut [u8; 40], card: u32, device: u32, suffix: u8) -> &'a CStr {
+    let prefix = b"/dev/snd/pcmC";
     let mut i = 0;
-    for &b in prefix { buf[i] = b; i += 1; }
-    i += fmt_u32(&mut buf[i..], n1);
-    for &b in mid { buf[i] = b; i += 1; }
-    i += fmt_u32(&mut buf[i..], n2);
+    for &b in prefix {
+        buf[i] = b;
+        i += 1;
+    }
+    i += fmt_u32(&mut buf[i..], card);
+    buf[i] = b'D';
+    i += 1;
+    i += fmt_u32(&mut buf[i..], device);
     buf[i] = suffix;
     i += 1;
-    buf[i] = 0; // NUL terminator
-    i
+    buf[i] = 0;
+    CStr::from_bytes_with_nul(&buf[..i + 1]).unwrap()
 }
 
 fn fmt_u32(buf: &mut [u8], val: u32) -> usize {

@@ -25,22 +25,18 @@ pub enum Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-impl Error {
-    pub(crate) fn from_errno(errno: i32) -> Self {
-        match errno {
-            2 => Error::DeviceNotFound,   // ENOENT
+impl From<rustix::io::Errno> for Error {
+    fn from(e: rustix::io::Errno) -> Self {
+        match e.raw_os_error() {
+            2 => Error::DeviceNotFound,    // ENOENT
             13 => Error::PermissionDenied, // EACCES
             16 => Error::DeviceBusy,       // EBUSY
             22 => Error::InvalidParam,     // EINVAL
             32 => Error::Xrun,             // EPIPE
             86 => Error::Suspended,        // ESTRPIPE
             11 => Error::WouldBlock,       // EAGAIN
-            _ => Error::Os(errno),
+            _ => Error::Os(e.raw_os_error()),
         }
-    }
-
-    pub(crate) fn from_raw(ret: core::result::Result<i32, i32>) -> Result<i32> {
-        ret.map_err(Error::from_errno)
     }
 }
 
@@ -59,3 +55,6 @@ impl core::fmt::Display for Error {
         }
     }
 }
+
+#[cfg(feature = "std")]
+impl std::error::Error for Error {}

@@ -7,3 +7,6 @@ edition = "2024"
 default = ["alloc"]
 alloc = []
 std = ["alloc"]
+
+[dependencies]
+rustix = { workspace = true, features = ["fs", "event"] }

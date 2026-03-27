@@ -21,15 +21,21 @@ impl SndMask {
     }
 
     pub fn set(&mut self, bit: u32) {
-        self.bits[(bit / 32) as usize] |= 1 << (bit % 32);
+        let idx = (bit / 32) as usize;
+        assert!(idx < 8, "SndMask bit index out of range (max 255)");
+        self.bits[idx] |= 1 << (bit % 32);
     }
 
     pub fn clear(&mut self, bit: u32) {
-        self.bits[(bit / 32) as usize] &= !(1 << (bit % 32));
+        let idx = (bit / 32) as usize;
+        assert!(idx < 8, "SndMask bit index out of range (max 255)");
+        self.bits[idx] &= !(1 << (bit % 32));
     }
 
     pub fn test(&self, bit: u32) -> bool {
-        self.bits[(bit / 32) as usize] & (1 << (bit % 32)) != 0
+        let idx = (bit / 32) as usize;
+        if idx >= 8 { return false; }
+        self.bits[idx] & (1 << (bit % 32)) != 0
     }
 
     /// Set exactly one bit, clear all others.
@@ -40,10 +46,6 @@ impl SndMask {
 }
 
 /// Hardware parameter interval (min/max with open/integer/empty flags).
-///
-/// The kernel packs `openmin:1, openmax:1, integer:1, empty:1` into the
-/// high bits of a u32. We store them as a separate flags field for clarity
-/// and reconstruct on ioctl boundaries.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct SndInterval {
@@ -69,13 +71,10 @@ impl SndInterval {
 
 // -- Indices into hw_params masks and intervals --
 
-// Mask parameters (3 masks: access=0, format=1, subformat=2)
 pub const HW_PARAM_ACCESS: usize = 0;
 pub const HW_PARAM_FORMAT: usize = 1;
 pub const HW_PARAM_SUBFORMAT: usize = 2;
 
-// Interval parameters (12 intervals, index = param - FIRST_INTERVAL)
-// FIRST_INTERVAL = SAMPLE_BITS = 8
 pub const HW_PARAM_SAMPLE_BITS: usize = 0;
 pub const HW_PARAM_FRAME_BITS: usize = 1;
 pub const HW_PARAM_CHANNELS: usize = 2;
@@ -174,64 +173,46 @@ impl SndPcmSwParams {
 /// `struct snd_xferi` — interleaved transfer descriptor.
 #[repr(C)]
 pub struct SndXferi {
-    pub result: isize, // snd_pcm_sframes_t
-    pub buf: *mut u8,
-    pub frames: usize, // snd_pcm_uframes_t
+    pub result: isize,    // snd_pcm_sframes_t
+    pub buf: *const u8,   // kernel treats as void __user *
+    pub frames: usize,    // snd_pcm_uframes_t
 }
 
-/// `struct snd_pcm_mmap_status` (64-bit native layout).
-#[repr(C)]
-pub struct SndPcmMmapStatus {
-    pub state: i32,
-    pub pad1: i32,
-    pub hw_ptr: usize,
-    pub tstamp_sec: i64,
-    pub tstamp_nsec: i64,
-    pub suspended_state: i32,
-    pub audio_tstamp_sec: i64,
-    pub audio_tstamp_nsec: i64,
-}
-
-/// `struct snd_pcm_mmap_control` (64-bit native layout).
-#[repr(C)]
-pub struct SndPcmMmapControl {
-    pub appl_ptr: usize,
-    pub avail_min: usize,
-}
-
-/// `struct snd_pcm_sync_ptr` (64-bit native layout).
+/// `struct snd_pcm_sync_ptr` — flat representation with proper padding.
+///
+/// The kernel struct has two 64-byte unions (status + control).
+/// We represent them as raw byte arrays and provide typed accessors
+/// to avoid alignment UB from pointer casts.
 #[repr(C)]
 pub struct SndPcmSyncPtr {
     pub flags: u32,
-    pub _pad: [u8; 60], // union { status; reserved[64] }
-    pub status: SndPcmSyncPtrStatus,
-    pub control: SndPcmSyncPtrControl,
+    pub _pad: u32,
+    pub s: [u8; 64], // union { snd_pcm_mmap_status; reserved[64] }
+    pub c: [u8; 64], // union { snd_pcm_mmap_control; reserved[64] }
 }
 
-// Actually the kernel layout has overlapping unions. Simpler to use a flat struct:
-#[repr(C)]
-pub struct SndPcmSyncPtrFlat {
-    pub flags: u32,
-    pub s_reserved: [u8; 64], // union s
-    pub c_reserved: [u8; 64], // union c
-}
+impl SndPcmSyncPtr {
+    pub fn zeroed() -> Self {
+        Self {
+            flags: 0,
+            _pad: 0,
+            s: [0; 64],
+            c: [0; 64],
+        }
+    }
 
-#[repr(C)]
-pub struct SndPcmSyncPtrStatus {
-    pub state: i32,
-    pub pad1: i32,
-    pub hw_ptr: usize,
-    pub tstamp_sec: i64,
-    pub tstamp_nsec: i64,
-    pub suspended_state: i32,
-    pub audio_tstamp_sec: i64,
-    pub audio_tstamp_nsec: i64,
-}
+    /// Hardware pointer from the status union (offset 8: after state + pad1).
+    pub fn hw_ptr(&self) -> usize {
+        let start = 8;
+        let end = start + core::mem::size_of::<usize>();
+        usize::from_ne_bytes(self.s[start..end].try_into().unwrap())
+    }
 
-#[repr(C)]
-pub struct SndPcmSyncPtrControl {
-    pub appl_ptr: usize,
-    pub avail_min: usize,
+    /// Application pointer from the control union (offset 0).
+    pub fn appl_ptr(&self) -> usize {
+        let end = core::mem::size_of::<usize>();
+        usize::from_ne_bytes(self.c[..end].try_into().unwrap())
+    }
 }
 
 // -- Format constants matching SNDRV_PCM_FORMAT_* --
@@ -256,9 +237,4 @@ pub const ACCESS_RW_INTERLEAVED: u32 = 3;
 pub const ACCESS_RW_NONINTERLEAVED: u32 = 4;
 
 // Compile-time size checks
-const _: () = {
-    // snd_pcm_hw_params: masks(3*32=96) + mres(5*32=160) + intervals(12*12=144) +
-    // ires(9*12=108) + flags(4) + tail fields
-    // Expected: 608 bytes on 64-bit
-    // Let's verify at compile time once we're confident of layout
-};
+const _: () = assert!(core::mem::size_of::<SndPcmSyncPtr>() == 136);

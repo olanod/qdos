@@ -19,6 +19,7 @@ exclude = ["skills/counter"]
 
 [workspace.dependencies]
 flate2 = "1.1.5"
+rustix = "1.1"
 
 # Disable system font discovery (fontconfig C dependency) — fonts are embedded.
 [patch.crates-io]

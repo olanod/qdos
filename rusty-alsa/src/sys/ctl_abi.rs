@@ -1,4 +1,7 @@
 //! Kernel ABI structs for ALSA control interface (sound/asound.h).
+//!
+//! All value accessors use `from_ne_bytes`/`to_ne_bytes` instead of pointer
+//! casts to avoid alignment UB on byte-aligned union buffers.
 
 pub const ELEM_NAME_MAXLEN: usize = 44;
 
@@ -105,7 +108,7 @@ pub const ELEM_ACCESS_TLV_WRITE: u32 = 1 << 5;
 /// `struct snd_ctl_elem_info`
 ///
 /// The union is 128 bytes. We store it as raw bytes and provide
-/// typed accessors.
+/// typed accessors using `from_ne_bytes` to avoid alignment UB.
 #[repr(C)]
 pub struct SndCtlElemInfo {
     pub id: SndCtlElemId,
@@ -133,27 +136,28 @@ impl SndCtlElemInfo {
     /// For integer type: extract (min, max, step).
     /// Layout: 3 × `long` (i64 on 64-bit).
     pub fn integer_range(&self) -> (i64, i64, i64) {
-        let longs: &[i64; 3] = unsafe { &*(self.value.as_ptr() as *const [i64; 3]) };
-        (longs[0], longs[1], longs[2])
+        (
+            i64::from_ne_bytes(self.value[0..8].try_into().unwrap()),
+            i64::from_ne_bytes(self.value[8..16].try_into().unwrap()),
+            i64::from_ne_bytes(self.value[16..24].try_into().unwrap()),
+        )
     }
 
     /// For integer64 type: extract (min, max, step).
     /// Layout: 3 × `long long` (i64).
     pub fn integer64_range(&self) -> (i64, i64, i64) {
-        let vals: &[i64; 3] = unsafe { &*(self.value.as_ptr() as *const [i64; 3]) };
-        (vals[0], vals[1], vals[2])
+        self.integer_range()
     }
 
     /// For enumerated type: number of items.
     /// Layout: items: u32, item: u32, name: [u8; 64], ...
     pub fn enum_items(&self) -> u32 {
-        u32::from_ne_bytes([self.value[0], self.value[1], self.value[2], self.value[3]])
+        u32::from_ne_bytes(self.value[0..4].try_into().unwrap())
     }
 
     /// Set the item index for querying an enum item name.
     pub fn set_enum_item(&mut self, item: u32) {
-        let bytes = item.to_ne_bytes();
-        self.value[4..8].copy_from_slice(&bytes);
+        self.value[4..8].copy_from_slice(&item.to_ne_bytes());
     }
 
     /// For enumerated type: item name (after ELEM_INFO ioctl with item set).
@@ -166,7 +170,8 @@ impl SndCtlElemInfo {
 
 /// `struct snd_ctl_elem_value`
 ///
-/// The value union is 512+ bytes. We use raw bytes and typed accessors.
+/// The value union is 512+ bytes. We use raw bytes and typed accessors
+/// with `from_ne_bytes`/`to_ne_bytes` to avoid alignment UB.
 #[repr(C)]
 pub struct SndCtlElemValue {
     pub id: SndCtlElemId,
@@ -188,36 +193,36 @@ impl SndCtlElemValue {
     /// Get integer value at channel index.
     /// Layout: long value[128] → 128 × i64 on 64-bit.
     pub fn get_integer(&self, channel: u32) -> i64 {
-        let vals = unsafe { &*(self.value.as_ptr() as *const [i64; 128]) };
-        vals[channel as usize]
+        let offset = channel as usize * 8;
+        i64::from_ne_bytes(self.value[offset..offset + 8].try_into().unwrap())
     }
 
     /// Set integer value at channel index.
     pub fn set_integer(&mut self, channel: u32, val: i64) {
-        let vals = unsafe { &mut *(self.value.as_mut_ptr() as *mut [i64; 128]) };
-        vals[channel as usize] = val;
+        let offset = channel as usize * 8;
+        self.value[offset..offset + 8].copy_from_slice(&val.to_ne_bytes());
     }
 
     /// Get enumerated item index at channel.
     /// Layout: unsigned int item[128] → 128 × u32.
     pub fn get_enum(&self, channel: u32) -> u32 {
-        let vals = unsafe { &*(self.value.as_ptr() as *const [u32; 128]) };
-        vals[channel as usize]
+        let offset = channel as usize * 4;
+        u32::from_ne_bytes(self.value[offset..offset + 4].try_into().unwrap())
     }
 
     /// Set enumerated item index at channel.
     pub fn set_enum(&mut self, channel: u32, item: u32) {
-        let vals = unsafe { &mut *(self.value.as_mut_ptr() as *mut [u32; 128]) };
-        vals[channel as usize] = item;
+        let offset = channel as usize * 4;
+        self.value[offset..offset + 4].copy_from_slice(&item.to_ne_bytes());
     }
 
-    /// Get byte data slice.
-    pub fn bytes(&self) -> &[u8; 512] {
-        unsafe { &*(self.value.as_ptr() as *const [u8; 512]) }
+    /// Get byte data slice (first 512 bytes of the value union).
+    pub fn bytes(&self) -> &[u8] {
+        &self.value[..512]
     }
 
-    /// Get mutable byte data slice.
-    pub fn bytes_mut(&mut self) -> &mut [u8; 512] {
-        unsafe { &mut *(self.value.as_mut_ptr() as *mut [u8; 512]) }
+    /// Get mutable byte data slice (first 512 bytes of the value union).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.value[..512]
     }
 }

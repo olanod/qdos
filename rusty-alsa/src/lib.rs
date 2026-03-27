@@ -2,14 +2,14 @@
 //!
 //! A from-scratch port of [tinyalsa](https://github.com/tinyalsa/tinyalsa)
 //! with no libc dependency, typestate PCM lifecycle, typed sample formats,
-//! and proper error handling.
+//! compile-time direction safety, and proper error handling.
 //!
 //! # PCM — Audio playback & capture
 //!
 //! ```no_run
-//! use rusty_alsa::pcm::{Pcm, Config, Direction, Format};
+//! use rusty_alsa::pcm::{Pcm, Config, Format};
 //!
-//! let pcm = Pcm::open(0, 0, Direction::Playback)?
+//! let pcm = Pcm::playback(0, 0)?
 //!     .configure(Config::new(48000, 2, Format::S16Le).period_size(1024).periods(4))?
 //!     .prepare()?
 //!     .start()?;
@@ -35,7 +35,7 @@
 extern crate alloc;
 
 mod error;
-mod sys;
+pub(crate) mod sys;
 pub mod pcm;
 #[cfg(feature = "alloc")]
 pub mod mixer;

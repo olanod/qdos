@@ -2,20 +2,12 @@
 
 use super::format::Format;
 
-/// PCM stream direction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Direction {
-    /// Audio playback (write frames to device).
-    Playback,
-    /// Audio capture (read frames from device).
-    Capture,
-}
-
 /// Configuration for opening a PCM device.
 ///
 /// Required fields: `rate`, `channels`, `format`.
 /// Optional: `period_size`, `periods`, `buffer_size`.
 /// If omitted, the kernel picks sensible defaults.
+#[derive(Debug)]
 pub struct Config {
     pub(crate) rate: u32,
     pub(crate) channels: u32,
@@ -27,7 +19,12 @@ pub struct Config {
 
 impl Config {
     /// Create a minimal config with required parameters.
+    ///
+    /// # Panics
+    /// Panics if `rate` or `channels` is zero.
     pub fn new(rate: u32, channels: u32, format: Format) -> Self {
+        assert!(rate > 0, "sample rate must be > 0");
+        assert!(channels > 0, "channel count must be > 0");
         Self {
             rate,
             channels,
