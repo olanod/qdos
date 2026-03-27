@@ -1,0 +1,43 @@
+//! `rusty-alsa` — Safe Rust interface to Linux ALSA audio.
+//!
+//! A from-scratch port of [tinyalsa](https://github.com/tinyalsa/tinyalsa)
+//! with no libc dependency, typestate PCM lifecycle, typed sample formats,
+//! and proper error handling.
+//!
+//! # PCM — Audio playback & capture
+//!
+//! ```no_run
+//! use rusty_alsa::pcm::{Pcm, Config, Direction, Format};
+//!
+//! let pcm = Pcm::open(0, 0, Direction::Playback)?
+//!     .configure(Config::new(48000, 2, Format::S16Le).period_size(1024).periods(4))?
+//!     .prepare()?
+//!     .start()?;
+//! // pcm.write(&samples)?;
+//! # Ok::<(), rusty_alsa::Error>(())
+//! ```
+//!
+//! # Mixer — Audio controls
+//!
+//! ```no_run
+//! use rusty_alsa::mixer::Mixer;
+//!
+//! let mixer = Mixer::open(0)?;
+//! let vol = mixer.element_by_name("Master Playback Volume")?;
+//! vol.set_all_percent(75)?;
+//! # Ok::<(), rusty_alsa::Error>(())
+//! ```
+
+#![no_std]
+#![cfg_attr(not(feature = "std"), allow(unused_imports))]
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+mod error;
+mod sys;
+pub mod pcm;
+#[cfg(feature = "alloc")]
+pub mod mixer;
+
+pub use error::{Error, Result};
