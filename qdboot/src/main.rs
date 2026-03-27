@@ -9,21 +9,30 @@ fn main() -> Result<()> {
     let mut args = pico_args::Arguments::from_env();
 
     let target: Option<String> = args.opt_value_from_str("--target")?;
+    let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let extra_bins: Vec<PathBuf> = args
         .values_from_str("--bin")
         .unwrap_or_default();
+    let extra_dirs: Vec<String> = args
+        .values_from_str("--dir")
+        .unwrap_or_default();
+
+    if let Some(cpio_path) = patch_path {
+        return installer::patch_initrd(cpio_path, extra_bins, extra_dirs);
+    }
+
     let init_path: PathBuf = args
         .free_from_str()
-        .expect("Usage: qdboot [--target <Target>] [--bin <path>]... <init-binary>");
+        .expect("Usage: qdboot [--target <Target>] [--bin <path>]... [--dir <src>:<dest>]... <init-binary>");
 
     if let Some(target_name) = target {
-        run_headless(init_path, &target_name, extra_bins)
+        run_headless(init_path, &target_name, extra_bins, extra_dirs)
     } else {
-        run_interactive(init_path, extra_bins)
+        run_interactive(init_path, extra_bins, extra_dirs)
     }
 }
 
-fn run_headless(init_path: PathBuf, target_name: &str, extra_bins: Vec<PathBuf>) -> Result<()> {
+fn run_headless(init_path: PathBuf, target_name: &str, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
     use tui::Field;
     let target = target::Target::from_str(target_name)
         .unwrap_or_else(|_| panic!("Unknown target: {target_name}"));
@@ -34,12 +43,12 @@ fn run_headless(init_path: PathBuf, target_name: &str, extra_bins: Vec<PathBuf>)
         (Field::User, "user".into()),
     ]);
 
-    let (qboot, _) = installer::QDboot::new(init_path, extra_bins)?;
+    let (qboot, _) = installer::QDboot::new(init_path, extra_bins, extra_dirs)?;
     qboot.install(&config)
 }
 
-fn run_interactive(init_path: PathBuf, extra_bins: Vec<PathBuf>) -> Result<()> {
-    let (qboot, updates) = installer::QDboot::new(init_path, extra_bins)?;
+fn run_interactive(init_path: PathBuf, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
+    let (qboot, updates) = installer::QDboot::new(init_path, extra_bins, extra_dirs)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
@@ -81,16 +90,29 @@ pub mod installer {
     pub struct QDboot {
         init_binary: PathBuf,
         extra_bins: Vec<PathBuf>,
+        extra_dirs: Vec<(PathBuf, PathBuf)>,
         updater: Sender<Update>,
     }
 
     impl QDboot {
-        pub fn new(init_binary: PathBuf, extra_bins: Vec<PathBuf>) -> io::Result<(Self, Receiver<Update>)> {
+        pub fn new(
+            init_binary: PathBuf,
+            extra_bins: Vec<PathBuf>,
+            extra_dirs: Vec<String>,
+        ) -> io::Result<(Self, Receiver<Update>)> {
             let (tx, rx) = mpsc::channel();
+            let extra_dirs = extra_dirs
+                .into_iter()
+                .map(|s| {
+                    let (src, dest) = s.split_once(':').expect("--dir requires src:dest format");
+                    (PathBuf::from(src), PathBuf::from(dest))
+                })
+                .collect();
             Ok((
                 Self {
                     init_binary,
                     extra_bins,
+                    extra_dirs,
                     updater: tx,
                 },
                 rx,
@@ -154,6 +176,32 @@ pub mod installer {
                     fs::copy(bin_path, &dest)?;
                 }
                 let _ = self.updater.send(Update::File(archive_path));
+            }
+
+            // Install extra directories recursively
+            for (src, dest) in &self.extra_dirs {
+                for entry in walkdir::WalkDir::new(src) {
+                    let entry = entry?;
+                    let rel = entry.path().strip_prefix(src).unwrap();
+                    let archive_path = dest.join(rel);
+                    if entry.file_type().is_dir() {
+                        if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
+                            Self::create_parent_dirs(out, &archive_path.join("_"), ino, 0o40755, parents)?;
+                        } else {
+                            fs::create_dir_all(out_dir.join(&archive_path))?;
+                        }
+                    } else if entry.file_type().is_file() {
+                        let mut file = File::open(entry.path())?;
+                        let size = entry.metadata()?.len();
+                        if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
+                            Self::create_parent_dirs(out, &archive_path, ino, 0o40755, parents)?;
+                            Self::save_file_to_archive(out, &archive_path, ino, 0o100644, &mut file, size)?;
+                        } else {
+                            Self::copy_to_dir(&out_dir, &archive_path, &mut file)?;
+                        }
+                        let _ = self.updater.send(Update::File(archive_path));
+                    }
+                }
             }
 
             // Process packages
@@ -497,6 +545,72 @@ pub mod installer {
         File(PathBuf),
         Ignored(PathBuf),
     }
+
+    /// Append updated binaries/dirs to an existing initrd cpio.
+    /// The kernel uses the last entry for duplicate paths.
+    pub fn patch_initrd(
+        cpio_path: PathBuf,
+        extra_bins: Vec<PathBuf>,
+        extra_dirs: Vec<String>,
+    ) -> Result<()> {
+        let extra_dirs: Vec<(PathBuf, PathBuf)> = extra_dirs
+            .into_iter()
+            .map(|s| {
+                let (src, dest) = s.split_once(':').expect("--dir requires src:dest format");
+                (PathBuf::from(src), PathBuf::from(dest))
+            })
+            .collect();
+
+        // Read existing archive, strip its trailer (last 124+ bytes = TRAILER!!! entry)
+        let existing = fs::read(&cpio_path)?;
+        let trailer_marker = b"TRAILER!!!";
+        let trailer_pos = existing
+            .windows(trailer_marker.len())
+            .rposition(|w| w == trailer_marker)
+            .expect("no TRAILER found in existing cpio");
+        // The newc header is 110 bytes before the name field; search backwards for "070701"
+        let header_pos = existing[..trailer_pos]
+            .windows(6)
+            .rposition(|w| w == b"070701")
+            .expect("no newc header for trailer");
+
+        let mut out = BufWriter::new(File::create(&cpio_path)?);
+        out.write_all(&existing[..header_pos])?;
+
+        let mut ino = 10000u32; // high base to avoid collisions
+        let mut parents = HashSet::new();
+
+        for bin_path in &extra_bins {
+            let name = bin_path.file_name().expect("bin must have filename");
+            let archive_path = Path::new("bin").join(name);
+            let mut file = File::open(bin_path)?;
+            let size = file.metadata()?.size();
+            QDboot::create_parent_dirs(&mut out, &archive_path, &mut ino, 0o40755, &mut parents)?;
+            QDboot::save_file_to_archive(&mut out, &archive_path, &mut ino, 0o100755, &mut file, size)?;
+            eprintln!("  patched {}", archive_path.display());
+        }
+
+        for (src, dest) in &extra_dirs {
+            for entry in walkdir::WalkDir::new(src) {
+                let entry = entry?;
+                let rel = entry.path().strip_prefix(src).unwrap();
+                let archive_path = dest.join(rel);
+                if entry.file_type().is_dir() {
+                    QDboot::create_parent_dirs(&mut out, &archive_path.join("_"), &mut ino, 0o40755, &mut parents)?;
+                } else if entry.file_type().is_file() {
+                    let mut file = File::open(entry.path())?;
+                    let size = entry.metadata()?.len();
+                    QDboot::create_parent_dirs(&mut out, &archive_path, &mut ino, 0o40755, &mut parents)?;
+                    QDboot::save_file_to_archive(&mut out, &archive_path, &mut ino, 0o100644, &mut file, size)?;
+                }
+            }
+            eprintln!("  patched {}/", dest.display());
+        }
+
+        trailer(out)?;
+        eprintln!("initrd patched: {}", cpio_path.display());
+        Ok(())
+    }
 }
 
 // Supported targets and the alpine packages we need to install for each
@@ -624,22 +738,33 @@ mod target {
             "xkeyboard-config",   // XKB keyboard layouts
             "wayland-libs-server", // libwayland-server
             "wayland-libs-client", // libwayland-client
+            "wayland-libs-egl",   // libwayland-egl (EGL ↔ Wayland surface bridge)
+            "vulkan-loader",      // libvulkan.so.1
+        ];
+
+        /// QEMU-only: wgpu can't discover virgl (surfaceless EGL enumeration),
+        /// so we use lavapipe (software Vulkan) for client rendering.
+        /// Not installed on real hardware — native GPU Vulkan is used instead.
+        const QEMU_EXTRAS: &[&str] = &[
+            "mesa-vulkan-swrast", // lavapipe ICD
         ];
 
         pub fn packages(&self) -> impl Iterator<Item = &'static str> {
-            let (base_pkgs, ui): (&[&str], &[&str]) = match self {
-                Target::Container => (&[], &[]),
-                Target::Qemu | Target::QemuX86 => (&["linux-virt"], Self::UI_RUNTIME),
+            let (base_pkgs, ui, extras): (&[&str], &[&str], &[&str]) = match self {
+                Target::Container => (&[], &[], &[]),
+                Target::Qemu | Target::QemuX86 => (
+                    &["linux-virt"], Self::UI_RUNTIME, Self::QEMU_EXTRAS,
+                ),
                 Target::RpiZero2W => (&[
                     "linux-rpi",
                     "linux-firmware-brcm",
-                ], Self::UI_RUNTIME),
+                ], Self::UI_RUNTIME, &[]),
                 Target::Librem5 => (&[
                     "linux-lts",
                     "linux-firmware-imx",
                     "linux-firmware-brcm",
                     "linux-firmware-nxp",
-                ], Self::UI_RUNTIME),
+                ], Self::UI_RUNTIME, &[]),
             };
 
             Self::COMMON
@@ -647,6 +772,7 @@ mod target {
                 .copied()
                 .chain(base_pkgs.iter().copied())
                 .chain(ui.iter().copied())
+                .chain(extras.iter().copied())
         }
     }
 }

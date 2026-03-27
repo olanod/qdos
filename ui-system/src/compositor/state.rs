@@ -6,10 +6,12 @@ use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::backend::allocator::{Fourcc, Modifier};
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::Transform;
 use smithay::wayland::compositor::{self, CompositorState};
+use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::{self, ShmState};
@@ -18,8 +20,21 @@ use tracing::info;
 
 use super::handlers::ClientState;
 
+use std::os::unix::fs::MetadataExt;
+
 const SOCKET_NAME: &str = "wayland-0";
 const SOCKET_DIR: &str = "/run/qdos";
+
+/// Find a DRM render node and return its dev_t for dmabuf feedback.
+fn find_render_node() -> Option<u64> {
+    for i in 128..136 {
+        let path = format!("/dev/dri/renderD{i}");
+        if let Ok(meta) = std::fs::metadata(&path) {
+            return Some(meta.rdev());
+        }
+    }
+    None
+}
 
 /// Shared frame buffer between compositor thread and Slint UI thread.
 /// The compositor writes RGBA pixels here; Slint reads them.
@@ -28,6 +43,8 @@ pub struct FrameBuffer {
     pub width: u32,
     pub height: u32,
     pub dirty: bool,
+    /// Number of frames committed by the client.
+    pub frame_count: u32,
 }
 
 impl FrameBuffer {
@@ -38,6 +55,7 @@ impl FrameBuffer {
             width,
             height,
             dirty: false,
+            frame_count: 0,
         }
     }
 }
@@ -63,6 +81,7 @@ pub struct WaylandState {
     pub _output_manager_state: smithay::wayland::output::OutputManagerState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    pub dmabuf_state: DmabufState,
     #[allow(dead_code)]
     pub seat: Seat<Self>,
 
@@ -124,6 +143,22 @@ fn run(
         smithay::wayland::output::OutputManagerState::new_with_xdg_output::<WaylandState>(&dh);
     let mut seat_state = SeatState::new();
     let data_device_state = DataDeviceState::new::<WaylandState>(&dh);
+
+    // Advertise linux-dmabuf with render node so EGL clients can initialize.
+    let mut dmabuf_state = DmabufState::new();
+    if let Some(render_node) = find_render_node() {
+        let dmabuf_formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].into_iter().map(|code| {
+            smithay::backend::allocator::Format { code, modifier: Modifier::Linear }
+        });
+        let feedback = smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(render_node, dmabuf_formats)
+            .build()
+            .expect("dmabuf feedback");
+        let _dmabuf_global = dmabuf_state
+            .create_global_with_default_feedback::<WaylandState>(&dh, &feedback);
+        info!("DMA-BUF: advertising render node (dev {})", render_node);
+    } else {
+        info!("DMA-BUF: no render node found, EGL clients may fail");
+    }
 
     let mut seat: Seat<WaylandState> = seat_state.new_wl_seat(&dh, "qdos");
     seat.add_keyboard(Default::default(), 200, 25)?;
@@ -191,6 +226,7 @@ fn run(
         _output_manager_state: output_manager_state,
         seat_state,
         data_device_state,
+        dmabuf_state,
         seat,
         output_mode: Some(wl_mode),
     };
@@ -280,6 +316,7 @@ fn read_surfaces_to_framebuffer(space: &Space<Window>, fb: &Arc<Mutex<FrameBuffe
                 }
             }
             fb.dirty = true;
+            fb.frame_count += 1;
         })
         .ok();
     });

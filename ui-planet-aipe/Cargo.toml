@@ -7,7 +7,19 @@ edition = "2024"
 mock-backend = ["qdos-system-api/transport-mock"]
 
 [dependencies]
-bevy = { version = "0.17.3", features = ["jpeg"] }
+bevy = { version = "0.17.3", default-features = false, features = [
+    "bevy_asset", "bevy_color", "bevy_core_pipeline", "bevy_image",
+    "bevy_mesh", "bevy_camera", "bevy_light", "bevy_shader",
+    "bevy_render", "bevy_pbr", "bevy_sprite", "bevy_sprite_render",
+    "bevy_text", "bevy_ui", "bevy_ui_render", "bevy_window", "bevy_winit",
+    "bevy_picking", "bevy_mesh_picking_backend",
+    "bevy_input_focus", "bevy_state", "bevy_scene", "bevy_gizmos",
+    "bevy_log", "bevy_post_process", "bevy_anti_alias",
+    "animation", "bevy_gltf",
+    "default_font", "hdr", "png", "jpeg", "ktx2", "zstd_rust",
+    "multi_threaded", "x11", "wayland",
+    "tonemapping_luts", "smaa_luts",
+] }
 cosmic-text = "0.14"
 h3o = "0.9.4"
 

@@ -28,7 +28,10 @@ impl Plugin for BlitzPlugin {
     fn finish(&self, app: &mut App) {
         let render_device = app.world().resource::<RenderDevice>();
         let device = render_device.wgpu_device();
-        let vello_renderer = Renderer::new(device, RendererOptions::default())
+        let vello_renderer = Renderer::new(device, RendererOptions {
+                num_init_threads: std::num::NonZeroUsize::new(1),
+                ..Default::default()
+            })
             .expect("failed to create Vello GPU renderer");
         app.insert_non_send_resource(GpuRenderer {
             vello: vello_renderer,

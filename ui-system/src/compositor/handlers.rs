@@ -18,9 +18,11 @@ use smithay::wayland::shell::xdg::{
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::{
-    delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output, delegate_seat,
+    delegate_shm, delegate_xdg_shell,
 };
 
 use super::state::WaylandState;
@@ -210,6 +212,27 @@ impl ClientDndGrabHandler for WaylandState {}
 impl ServerDndGrabHandler for WaylandState {}
 
 delegate_data_device!(WaylandState);
+
+// -- DMA-BUF --
+// We advertise linux-dmabuf so EGL clients can initialize, but we don't
+// actually import the buffers — rendering goes through SHM.
+
+impl DmabufHandler for WaylandState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        _dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let _ = notifier.successful::<WaylandState>();
+    }
+}
+
+delegate_dmabuf!(WaylandState);
 
 // -- Output --
 
