@@ -7,22 +7,28 @@ alias rc := run_container
 
 sysroot_dir := "/tmp/alpine-sysroot"
 
+# Build the qdos-build container image
+container:
+    podman build -t qdos-build .
+
 # Build the system daemon (eyra, static)
 build target="x86_64-unknown-linux-gnu" features="distro-linux":
     $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p qdos-system \
         --features {{ features }} \
         --release --target {{ target }}
 
-# Build ui-system natively in Alpine container (for x86 QEMU testing)
-build_ui_x86:
+# Build ui-system + planet-aipe natively in Alpine container (for x86 QEMU testing)
+@build_ui_x86:
     podman run --rm \
         -v {{ source_directory() }}:/build:Z \
+        -v ~/.cargo/registry:/root/.cargo/registry:Z \
+        -v ~/.cargo/git:/root/.cargo/git:Z \
         -v /home/daniel/src/gh/grey:/home/daniel/src/gh/grey:ro \
         qdos-build sh -c \
-        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system --no-default-features --features linuxkms,test-client --release'
+        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system -p planet-aipe --no-default-features --features ui-system/linuxkms --release'
 
-# Cross-compile ui-system for aarch64 (no container needed)
-build_ui_aarch64:
+# Cross-compile ui-system + planet-aipe for aarch64 (no container needed)
+@build_ui_aarch64:
     let sysroot = $"{{ sysroot_dir }}-aarch64"; \
     if not ($sysroot | path exists) { sh scripts/alpine-sysroot.sh aarch64 $sysroot }; \
     $env.PKG_CONFIG_SYSROOT_DIR = $sysroot; \
@@ -34,15 +40,24 @@ build_ui_aarch64:
         CC_aarch64_unknown_linux_musl: "clang", \
         CFLAGS_aarch64_unknown_linux_musl: $"--target=aarch64-unknown-linux-musl --sysroot=($sysroot)", \
     }; \
-    cargo build -p ui-system --no-default-features --features linuxkms,test-client --target aarch64-unknown-linux-musl --release
+    cargo build -p ui-system -p planet-aipe --no-default-features --features ui-system/linuxkms --target aarch64-unknown-linux-musl --release
 
-# Install for QEMU x86_64 testing
+# Install for QEMU x86_64 testing (full — downloads packages, builds everything)
 install_x86:
     just build x86_64-unknown-linux-gnu "distro-linux,hw-qemu-x86"
     just build_ui_x86
     cargo run -p qdboot --release -- --target QemuX86 \
         --bin target/release/qdos-ui-system \
+        --bin target/release/planet-aipe \
+        --dir ui-planet-aipe/assets:bin/assets \
         target/x86_64-unknown-linux-gnu/release/qdos-system
+
+# Patch existing binaries into initrd (no rebuild — run build_ui_x86 first if sources changed)
+reinstall_x86:
+    cargo run -p qdboot --release -- --patch out/initrd.cpio \
+        --bin target/release/qdos-ui-system \
+        --bin target/release/planet-aipe \
+        --dir ui-planet-aipe/assets:bin/assets
 
 # Install for QEMU aarch64 testing
 install_aarch64:
@@ -50,6 +65,8 @@ install_aarch64:
     just build_ui_aarch64
     cargo run -p qdboot --release -- --target Qemu \
         --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
+        --bin target/aarch64-unknown-linux-musl/release/planet-aipe \
+        --dir ui-planet-aipe/assets:bin/assets \
         target/aarch64-unknown-linux-gnu/release/qdos-system
 
 # Create Alpine sysroot for cross-compilation
@@ -67,7 +84,7 @@ run_qemu:
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
-        -display gtk,gl=on \
+        -display gtk \
         -append "quiet console=ttyAMA0 vt.global_cursor_default=0"
 
 run_qemu_x86:
@@ -81,7 +98,7 @@ run_qemu_x86:
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
-        -display gtk,gl=on \
+        -display gtk \
         -append "quiet console=ttyS0 vt.global_cursor_default=0"
 
 run_container:

@@ -16,14 +16,21 @@ fn main() {
     let backend = Backend::disconnected();
 
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "AipeOS".into(),
-                resolution: (1280, 800).into(),
+        .add_plugins(DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "AipeOS".into(),
+                    resolution: (1280, 800).into(),
+                    ..default()
+                }),
                 ..default()
-            }),
-            ..default()
-        }))
+            })
+            .set(bevy::render::RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+        )
         .insert_resource(ClearColor(rendering::theme::CANVAS_BG))
         .insert_resource(backend)
         .add_plugins((

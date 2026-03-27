@@ -60,12 +60,7 @@ pub fn setup_camera(mut commands: Commands) {
         // ── Post-processing ─────────────────────────────────────────────
         Hdr,
         Msaa::Off,
-        // TonyMcMapface preserves colour saturation across luminance levels,
-        // so saturated borders / status rings keep their hue instead of
-        // washing to white.  Reinhard's per-channel curve was crushing all
-        // bright colours toward (1,1,1).
         Tonemapping::TonyMcMapface,
-        // Bloom — soft glow on emissive status rings and focused space borders.
         Exposure {
             ev100: theme::CAMERA_EV100,
         },
@@ -76,9 +71,6 @@ pub fn setup_camera(mut commands: Commands) {
             high_pass_frequency: 0.8,
             ..Bloom::NATURAL
         },
-        // SSAO removed — it was darkening crevices and fighting the light,
-        // airy paper aesthetic.  TAA also removed (it was only needed for
-        // SSAO denoising).
     ));
 }
 
