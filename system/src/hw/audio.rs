@@ -56,11 +56,12 @@ impl Audio {
         count
     }
 
-    /// Enumerate capture devices for this card.
-    async fn probe_captures(card: u32) -> Vec<audio::CaptureDevice> {
-        let mut captures = Vec::new();
+    /// Enumerate PCM devices for this card with the given direction suffix.
+    /// `suffix` is "c" for capture, "p" for playback.
+    async fn probe_pcm_devices(card: u32, suffix: &str) -> Vec<(u32, String)> {
+        let mut devices = Vec::new();
         let Ok(mut entries) = fs::read_dir("/sys/class/sound").await else {
-            return captures;
+            return devices;
         };
         let prefix = format!("pcmC{card}D");
         while let Ok(Some(entry)) = entries.next_entry().await {
@@ -68,38 +69,47 @@ impl Audio {
             let Some(name_str) = name.to_str() else {
                 continue;
             };
-            if !name_str.starts_with(&prefix) || !name_str.ends_with("c") {
+            if !name_str.starts_with(&prefix) || !name_str.ends_with(suffix) {
                 continue;
             }
-            // Extract device number from pcmC{card}D{device}c
-            let mid = &name_str[prefix.len()..name_str.len() - 1];
+            let mid = &name_str[prefix.len()..name_str.len() - suffix.len()];
             let Ok(device) = mid.parse::<u32>() else {
                 continue;
             };
             let dev_name =
-                read_sysfs_trimmed(&format!("/proc/asound/card{card}/pcm{device}c/info"))
+                read_sysfs_trimmed(&format!("/proc/asound/card{card}/pcm{device}{suffix}/info"))
                     .await;
-            // Fall back to the sysfs id file
             let dev_name = if dev_name.is_empty() {
-                read_sysfs_trimmed(
-                    &entry.path().join("id").to_string_lossy(),
-                )
-                .await
+                read_sysfs_trimmed(&entry.path().join("id").to_string_lossy())
+                    .await
             } else {
-                // Extract just the name field from the proc info
                 dev_name
                     .lines()
                     .find_map(|l| l.strip_prefix("name: "))
                     .unwrap_or("")
                     .to_owned()
             };
-            captures.push(audio::CaptureDevice {
-                card,
-                device,
-                name: dev_name,
-            });
+            devices.push((device, dev_name));
         }
-        captures
+        devices
+    }
+
+    /// Enumerate capture devices for this card.
+    pub(crate) async fn probe_captures(card: u32) -> Vec<audio::CaptureDevice> {
+        Self::probe_pcm_devices(card, "c")
+            .await
+            .into_iter()
+            .map(|(device, name)| audio::CaptureDevice { card, device, name })
+            .collect()
+    }
+
+    /// Enumerate playback devices for this card.
+    pub(crate) async fn probe_playbacks(card: u32) -> Vec<audio::PlaybackDevice> {
+        Self::probe_pcm_devices(card, "p")
+            .await
+            .into_iter()
+            .map(|(device, name)| audio::PlaybackDevice { card, device, name })
+            .collect()
     }
 }
 
@@ -113,6 +123,11 @@ impl Audio {
     #[message]
     pub async fn list_captures(&self) -> Vec<audio::CaptureDevice> {
         Self::probe_captures(self.card).await
+    }
+
+    #[message]
+    pub async fn list_playbacks(&self) -> Vec<audio::PlaybackDevice> {
+        Self::probe_playbacks(self.card).await
     }
 }
 
@@ -220,6 +235,14 @@ impl Message<Envelope> for AudioManager {
                     self.publish_response(
                         "audio/captures",
                         audio::Response::Captures(captures),
+                    )
+                    .await;
+                }
+                audio::Request::ListPlaybacks { card } => {
+                    let playbacks = Audio::probe_playbacks(card).await;
+                    self.publish_response(
+                        "audio/playbacks",
+                        audio::Response::Playbacks(playbacks),
                     )
                     .await;
                 }

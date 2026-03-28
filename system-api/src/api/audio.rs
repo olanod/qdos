@@ -24,7 +24,7 @@ pub trait AudioApi: Transport {
 
     async fn list_cards(&mut self) -> io::Result<Vec<audio::CardInfo>> {
         self.publish(
-            "audio.list_cards",
+            "audio/request",
             Msg::Audio(audio::Msg::Request(Request::ListCards)),
         )
         .await?;
@@ -40,13 +40,29 @@ pub trait AudioApi: Transport {
 
     async fn list_captures(&mut self, card: u32) -> io::Result<Vec<audio::CaptureDevice>> {
         self.publish(
-            "audio.list_captures",
+            "audio/request",
             Msg::Audio(audio::Msg::Request(Request::ListCaptures { card })),
         )
         .await?;
         match self.recv().await? {
             Some(Envelope {
                 msg: Msg::Audio(audio::Msg::Response(Response::Captures(list))),
+                ..
+            }) => Ok(list),
+            Some(ref e) => Err(unexpected(e)),
+            None => Err(no_response()),
+        }
+    }
+
+    async fn list_playbacks(&mut self, card: u32) -> io::Result<Vec<audio::PlaybackDevice>> {
+        self.publish(
+            "audio/request",
+            Msg::Audio(audio::Msg::Request(Request::ListPlaybacks { card })),
+        )
+        .await?;
+        match self.recv().await? {
+            Some(Envelope {
+                msg: Msg::Audio(audio::Msg::Response(Response::Playbacks(list))),
                 ..
             }) => Ok(list),
             Some(ref e) => Err(unexpected(e)),

@@ -13,12 +13,15 @@ pub enum Request {
     ListCards,
     /// List capture devices on a given card.
     ListCaptures { card: u32 },
+    /// List playback devices on a given card.
+    ListPlaybacks { card: u32 },
 }
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Response {
     Cards(Vec<CardInfo>),
     Captures(Vec<CaptureDevice>),
+    Playbacks(Vec<PlaybackDevice>),
     Ok,
     Error(String),
 }
@@ -47,6 +50,17 @@ pub struct CardInfo {
 /// A PCM capture device on a card.
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub struct CaptureDevice {
+    /// Card index
+    pub card: u32,
+    /// Device index within the card
+    pub device: u32,
+    /// Device name/id from sysfs
+    pub name: String,
+}
+
+/// A PCM playback device on a card.
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub struct PlaybackDevice {
     /// Card index
     pub card: u32,
     /// Device index within the card
