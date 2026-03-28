@@ -1,0 +1,13 @@
+[package]
+name = "rusty-v4l2"
+version = "0.1.0"
+edition = "2024"
+description = "Safe Rust V4L2 video capture, no libc"
+
+[features]
+default = ["alloc"]
+alloc = []
+std = ["alloc"]
+
+[dependencies]
+rustix = { workspace = true, features = ["fs", "event", "mm"] }

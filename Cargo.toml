@@ -14,6 +14,7 @@ members = [
   "ui/system",
   "support/conduits",
   "support/rusty-alsa",
+  "support/rusty-v4l2",
 ]
 exclude = ["skills/counter"]
 

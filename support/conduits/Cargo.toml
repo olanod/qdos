@@ -7,10 +7,11 @@ description = "I/O substrate for streaming data between processing nodes"
 [features]
 default = ["audio", "video"]
 audio = ["dep:rusty-alsa"]
-video = []
+video = ["dep:rusty-v4l2"]
 
 [dependencies]
 rusty-alsa = { path = "../rusty-alsa", features = ["std"], optional = true }
+rusty-v4l2 = { path = "../rusty-v4l2", features = ["std"], optional = true }
 rustix = { workspace = true, features = ["fs", "event", "mm"] }
 
 [dev-dependencies]
