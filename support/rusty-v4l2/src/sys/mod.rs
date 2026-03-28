@@ -30,8 +30,12 @@ pub(crate) unsafe fn ioctl_update<const CMD: Opcode, T>(
 }
 
 /// Format a u32 as decimal ASCII into `buf`. Returns bytes written.
+///
+/// # Panics
+/// Panics if `buf` is too small to hold the decimal representation (max 10 digits).
 pub(crate) fn fmt_u32(buf: &mut [u8], val: u32) -> usize {
     if val == 0 {
+        assert!(!buf.is_empty(), "fmt_u32: buffer too small");
         buf[0] = b'0';
         return 1;
     }
@@ -43,6 +47,7 @@ pub(crate) fn fmt_u32(buf: &mut [u8], val: u32) -> usize {
         n /= 10;
         len += 1;
     }
+    assert!(buf.len() >= len, "fmt_u32: buffer too small");
     for j in 0..len {
         buf[j] = tmp[len - 1 - j];
     }
