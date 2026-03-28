@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
+use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish};
-use qdos_system_api::{Envelope, audio};
+use kameo_actors::broker::{Broker, Publish, Subscribe};
+use qdos_system_api::{Envelope, Msg, audio};
 use tokio::{fs, io};
 use tracing::{debug, trace, warn};
 
@@ -156,5 +159,89 @@ impl Actor for Audio {
                 .await;
         }
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AudioManager — aggregates card state and handles client requests
+// ---------------------------------------------------------------------------
+
+/// Subscribes to `audio/*` on the broker, tracks card state from events,
+/// and responds to `ListCards` / `ListCaptures` requests.
+pub struct AudioManager {
+    broker: ActorRef<Broker<Envelope>>,
+    cards: HashMap<u32, audio::CardInfo>,
+}
+
+pub fn audio_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<AudioManager> {
+    AudioManager::spawn(AudioManager {
+        broker,
+        cards: HashMap::new(),
+    })
+}
+
+impl AudioManager {
+    async fn publish_response(&self, topic: &str, response: audio::Response) {
+        let _ = self
+            .broker
+            .tell(Publish {
+                topic: topic.into(),
+                message: Envelope::new(topic, audio::Msg::Response(response)),
+            })
+            .await
+            .inspect_err(|e| warn!("broker publish: {e}"));
+    }
+}
+
+/// Receive audio events and requests delivered by the broker.
+impl Message<Envelope> for AudioManager {
+    type Reply = ();
+
+    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+        match envelope.msg {
+            Msg::Audio(audio::Msg::Event(event)) => match event {
+                audio::Event::CardReady(info) => {
+                    debug!("AudioManager: card {} ready", info.index);
+                    self.cards.insert(info.index, info);
+                }
+                audio::Event::CardLost { card } => {
+                    debug!("AudioManager: card {card} lost");
+                    self.cards.remove(&card);
+                }
+            },
+            Msg::Audio(audio::Msg::Request(request)) => match request {
+                audio::Request::ListCards => {
+                    let cards: Vec<_> = self.cards.values().cloned().collect();
+                    self.publish_response("audio/cards", audio::Response::Cards(cards))
+                        .await;
+                }
+                audio::Request::ListCaptures { card } => {
+                    let captures = Audio::probe_captures(card).await;
+                    self.publish_response(
+                        "audio/captures",
+                        audio::Response::Captures(captures),
+                    )
+                    .await;
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
+impl Actor for AudioManager {
+    type Args = Self;
+    type Error = io::Error;
+
+    async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
+        let _ = this
+            .broker
+            .tell(Subscribe {
+                topic: Pattern::new("audio/*").expect("valid pattern"),
+                recipient: actor_ref.recipient(),
+            })
+            .await;
+        debug!("Audio manager started");
+        Ok(this)
     }
 }

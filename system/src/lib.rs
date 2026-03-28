@@ -166,6 +166,8 @@ fn run_system() {
         });
 
         // These actors need /run and /data to be mounted
+        #[cfg(feature = "distro")]
+        let _audio = hw::audio::audio_manager(broker.clone());
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
