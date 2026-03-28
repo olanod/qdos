@@ -148,7 +148,9 @@ fn v4l2_err(e: rusty_v4l2::Error) -> Error {
         rusty_v4l2::Error::DeviceBusy => Error::DeviceBusy,
         rusty_v4l2::Error::PermissionDenied => Error::PermissionDenied,
         rusty_v4l2::Error::InvalidParam => Error::InvalidConfig("v4l2 rejected parameters".into()),
-        rusty_v4l2::Error::NotSupported => Error::InvalidConfig("device does not support requested capability".into()),
+        rusty_v4l2::Error::NotSupported => {
+            Error::InvalidConfig("device does not support requested capability".into())
+        }
         rusty_v4l2::Error::Disconnected => Error::Disconnected,
         _ => Error::InvalidConfig(format!("{e}")),
     }

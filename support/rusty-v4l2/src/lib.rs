@@ -23,10 +23,10 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-pub(crate) mod sys;
-mod error;
 mod device;
+mod error;
+pub(crate) mod sys;
 
+pub use device::{Capabilities, Config, Device, Frame, Open, Streaming};
 pub use error::{Error, Result};
-pub use device::{Device, Open, Streaming, Config, Frame, Capabilities};
 pub use sys::abi::PixelFormat;

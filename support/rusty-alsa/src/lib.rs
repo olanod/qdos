@@ -35,9 +35,9 @@
 extern crate alloc;
 
 mod error;
-pub(crate) mod sys;
-pub mod pcm;
 #[cfg(feature = "alloc")]
 pub mod mixer;
+pub mod pcm;
+pub(crate) mod sys;
 
 pub use error::{Error, Result};

@@ -1,7 +1,7 @@
-mod format;
 mod config;
 mod device;
+mod format;
 
-pub use format::{Format, Sample};
 pub use config::Config;
-pub use device::{Pcm, Open, Configured, Prepared, Running, Playback, Capture, Dir};
+pub use device::{Capture, Configured, Dir, Open, Pcm, Playback, Prepared, Running};
+pub use format::{Format, Sample};

@@ -1,8 +1,8 @@
 //! ALSA ioctl opcodes computed via rustix.
 
-use rustix::ioctl::{Opcode, opcode};
-use super::pcm_abi::*;
 use super::ctl_abi::*;
+use super::pcm_abi::*;
+use rustix::ioctl::{Opcode, opcode};
 
 // -- PCM ioctls (type 'A') --
 

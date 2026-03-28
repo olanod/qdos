@@ -17,7 +17,9 @@ impl SndMask {
 
     /// All bits set — "any value acceptable".
     pub const fn any() -> Self {
-        Self { bits: [u32::MAX; 8] }
+        Self {
+            bits: [u32::MAX; 8],
+        }
     }
 
     pub fn set(&mut self, bit: u32) {
@@ -34,7 +36,9 @@ impl SndMask {
 
     pub fn test(&self, bit: u32) -> bool {
         let idx = (bit / 32) as usize;
-        if idx >= 8 { return false; }
+        if idx >= 8 {
+            return false;
+        }
         self.bits[idx] & (1 << (bit % 32)) != 0
     }
 
@@ -57,7 +61,11 @@ pub struct SndInterval {
 
 impl SndInterval {
     pub const fn any() -> Self {
-        Self { min: 0, max: u32::MAX, flags: 0 }
+        Self {
+            min: 0,
+            max: u32::MAX,
+            flags: 0,
+        }
     }
 
     pub const fn exact(val: u32) -> Self {
@@ -117,7 +125,11 @@ impl SndPcmHwParams {
             masks: [SndMask::any(); 3],
             mres: [SndMask::zero(); 5],
             intervals: [SndInterval::any(); 12],
-            ires: [SndInterval { min: 0, max: 0, flags: 0 }; 9],
+            ires: [SndInterval {
+                min: 0,
+                max: 0,
+                flags: 0,
+            }; 9],
             rmask: u32::MAX,
             cmask: 0,
             info: 0,
@@ -138,8 +150,8 @@ pub struct SndPcmSwParams {
     pub tstamp_mode: i32,
     pub period_step: u32,
     pub sleep_min: u32,
-    pub avail_min: usize,         // snd_pcm_uframes_t
-    pub xfer_align: usize,        // obsolete
+    pub avail_min: usize,  // snd_pcm_uframes_t
+    pub xfer_align: usize, // obsolete
     pub start_threshold: usize,
     pub stop_threshold: usize,
     pub silence_threshold: usize,
@@ -173,9 +185,9 @@ impl SndPcmSwParams {
 /// `struct snd_xferi` — interleaved transfer descriptor.
 #[repr(C)]
 pub struct SndXferi {
-    pub result: isize,    // snd_pcm_sframes_t
-    pub buf: *const u8,   // kernel treats as void __user *
-    pub frames: usize,    // snd_pcm_uframes_t
+    pub result: isize,  // snd_pcm_sframes_t
+    pub buf: *const u8, // kernel treats as void __user *
+    pub frames: usize,  // snd_pcm_uframes_t
 }
 
 /// `struct snd_pcm_sync_ptr` — flat representation with proper padding.

@@ -6,9 +6,9 @@ use core::ffi::CStr;
 
 use rustix::fd::{AsFd, OwnedFd};
 
+use super::element::{ElemType, Element};
 use crate::error::{Error, Result};
-use crate::sys::{self, ioctl as cmd, ioctl_update, ctl_abi::*};
-use super::element::{Element, ElemType};
+use crate::sys::{self, ctl_abi::*, ioctl as cmd, ioctl_update};
 
 /// An opened mixer for an audio card.
 ///
@@ -26,11 +26,10 @@ impl core::fmt::Debug for Mixer {
 impl Mixer {
     /// Open the mixer for a sound card.
     pub fn open(card: u32) -> Result<Self> {
-        use rustix::fs::{open, OFlags, Mode};
+        use rustix::fs::{Mode, OFlags, open};
         let mut buf = [0u8; 32];
         let path = ctl_path(&mut buf, card);
-        let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
-            .map_err(Error::from)?;
+        let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty()).map_err(Error::from)?;
         Ok(Mixer { fd })
     }
 
@@ -64,11 +63,11 @@ impl Mixer {
     /// More efficient than `elements()` — only queries info for the matching element.
     pub fn element_by_name(&self, name: &str) -> Result<Element<'_>> {
         let ids = self.fetch_ids()?;
-        let id = ids.iter()
+        let id = ids
+            .iter()
             .find(|id| id.name_str() == name)
             .ok_or(Error::DeviceNotFound)?;
-        self.query_element(*id)?
-            .ok_or(Error::DeviceNotFound)
+        self.query_element(*id)?.ok_or(Error::DeviceNotFound)
     }
 
     /// Subscribe to control change events.
@@ -79,7 +78,7 @@ impl Mixer {
 
     /// Wait for a control change event.
     pub fn wait_event(&self, timeout_ms: u32) -> Result<bool> {
-        use rustix::event::{poll, PollFd, PollFlags};
+        use rustix::event::{PollFd, PollFlags, poll};
         let mut pfds = [PollFd::new(&self.fd, PollFlags::IN)];
         let ts = sys::ms_to_timespec(timeout_ms);
         let n = poll(&mut pfds, Some(&ts)).map_err(Error::from)?;
@@ -144,16 +143,21 @@ fn resolve_elem_type(info: &SndCtlElemInfo) -> Option<ElemType> {
             let (min, max, step) = info.integer64_range();
             Some(ElemType::Integer64 { min, max, step })
         }
-        ELEM_TYPE_ENUMERATED => Some(ElemType::Enumerated { items: info.enum_items() }),
+        ELEM_TYPE_ENUMERATED => Some(ElemType::Enumerated {
+            items: info.enum_items(),
+        }),
         ELEM_TYPE_BYTES => Some(ElemType::Bytes),
         _ => None, // IEC958, unknown types
     }
 }
 
 /// Format `/dev/snd/controlC{card}\0` into a stack buffer.
-fn ctl_path<'a>(buf: &'a mut [u8; 32], card: u32) -> &'a CStr {
+fn ctl_path(buf: &mut [u8; 32], card: u32) -> &CStr {
     let mut i = 0;
-    for &b in b"/dev/snd/controlC" { buf[i] = b; i += 1; }
+    for &b in b"/dev/snd/controlC" {
+        buf[i] = b;
+        i += 1;
+    }
     i += sys::fmt_u32(&mut buf[i..], card);
     buf[i] = 0;
     CStr::from_bytes_with_nul(&buf[..i + 1]).unwrap()

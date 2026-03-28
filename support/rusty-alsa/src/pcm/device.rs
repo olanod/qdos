@@ -12,14 +12,16 @@ use core::mem::ManuallyDrop;
 
 use rustix::fd::{AsFd, OwnedFd};
 
-use crate::error::{Error, Result};
-use crate::sys::{self, ioctl as cmd, ioctl_none, ioctl_update, pcm_abi::*};
 use super::config::Config;
 use super::format::Sample;
+use crate::error::{Error, Result};
+use crate::sys::{self, ioctl as cmd, ioctl_none, ioctl_update, pcm_abi::*};
 
 // -- Direction --
 
-mod sealed { pub trait Sealed {} }
+mod sealed {
+    pub trait Sealed {}
+}
 
 /// Sealed trait for PCM direction. Implemented by [`Playback`] and [`Capture`].
 pub trait Dir: sealed::Sealed {
@@ -97,12 +99,17 @@ impl Pcm<Open, Capture> {
 }
 
 fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
-    use rustix::fs::{open, OFlags, Mode};
+    use rustix::fs::{Mode, OFlags, open};
     let mut buf = [0u8; 40];
     let path = pcm_path(&mut buf, card, device, D::SUFFIX);
-    let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
-        .map_err(Error::from)?;
-    Ok(Pcm { fd, period_size: 0, buffer_size: 0, channels: 0, _marker: PhantomData })
+    let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty()).map_err(Error::from)?;
+    Ok(Pcm {
+        fd,
+        period_size: 0,
+        buffer_size: 0,
+        channels: 0,
+        _marker: PhantomData,
+    })
 }
 
 // -- Configure --
@@ -136,16 +143,21 @@ impl<D: Dir> Pcm<Open, D> {
         sw.avail_min = period_size;
         sw.start_threshold = period_size;
         sw.stop_threshold = buffer_size;
-        sw.boundary = if buffer_size > 0 {
-            (usize::MAX / buffer_size) * buffer_size
-        } else {
-            0
-        };
+        sw.boundary = (usize::MAX)
+            .checked_div(buffer_size)
+            .map(|q| q * buffer_size)
+            .unwrap_or(0);
 
         unsafe { ioctl_update::<{ cmd::PCM_SW_PARAMS }, _>(&self.fd, &mut sw) }?;
 
         let (fd, ..) = self.into_parts();
-        Ok(Pcm { fd, period_size, buffer_size, channels: cfg.channels, _marker: PhantomData })
+        Ok(Pcm {
+            fd,
+            period_size,
+            buffer_size,
+            channels: cfg.channels,
+            _marker: PhantomData,
+        })
     }
 }
 
@@ -202,7 +214,9 @@ impl<D: Dir> Pcm<Running, D> {
         unsafe { ioctl_update::<{ cmd::PCM_SYNC_PTR }, _>(&self.fd, &mut sync) }?;
 
         let avail = if D::IS_PLAYBACK {
-            self.buffer_size.wrapping_add(sync.hw_ptr()).wrapping_sub(sync.appl_ptr())
+            self.buffer_size
+                .wrapping_add(sync.hw_ptr())
+                .wrapping_sub(sync.appl_ptr())
         } else {
             sync.hw_ptr().wrapping_sub(sync.appl_ptr())
         };
@@ -218,8 +232,12 @@ impl<D: Dir> Pcm<Running, D> {
 
     /// Wait for the device to be ready for I/O.
     pub fn wait(&self, timeout_ms: u32) -> Result<bool> {
-        use rustix::event::{poll, PollFd, PollFlags};
-        let events = if D::IS_PLAYBACK { PollFlags::OUT } else { PollFlags::IN };
+        use rustix::event::{PollFd, PollFlags, poll};
+        let events = if D::IS_PLAYBACK {
+            PollFlags::OUT
+        } else {
+            PollFlags::IN
+        };
         let mut pfds = [PollFd::new(&self.fd, events)];
         let ts = sys::ms_to_timespec(timeout_ms);
         let n = poll(&mut pfds, Some(&ts)).map_err(Error::from)?;
@@ -235,9 +253,16 @@ impl Pcm<Running, Playback> {
     /// # Panics
     /// Panics if `data.len()` is not a multiple of the channel count.
     pub fn write<S: Sample>(&mut self, data: &[S]) -> Result<usize> {
-        assert!(data.len() % self.channels as usize == 0, "data length must be a multiple of channel count");
+        assert!(
+            data.len().is_multiple_of(self.channels as usize),
+            "data length must be a multiple of channel count"
+        );
         let frames = data.len() / self.channels as usize;
-        let mut xfer = SndXferi { result: 0, buf: data.as_ptr() as *const u8, frames };
+        let mut xfer = SndXferi {
+            result: 0,
+            buf: data.as_ptr() as *const u8,
+            frames,
+        };
         unsafe { ioctl_update::<{ cmd::PCM_WRITEI_FRAMES }, _>(&self.fd, &mut xfer) }?;
         Ok(xfer.result as usize)
     }
@@ -251,9 +276,16 @@ impl Pcm<Running, Capture> {
     /// # Panics
     /// Panics if `data.len()` is not a multiple of the channel count.
     pub fn read<S: Sample>(&mut self, data: &mut [S]) -> Result<usize> {
-        assert!(data.len() % self.channels as usize == 0, "data length must be a multiple of channel count");
+        assert!(
+            data.len().is_multiple_of(self.channels as usize),
+            "data length must be a multiple of channel count"
+        );
         let frames = data.len() / self.channels as usize;
-        let mut xfer = SndXferi { result: 0, buf: data.as_mut_ptr() as *const u8, frames };
+        let mut xfer = SndXferi {
+            result: 0,
+            buf: data.as_mut_ptr() as *const u8,
+            frames,
+        };
         unsafe { ioctl_update::<{ cmd::PCM_READI_FRAMES }, _>(&self.fd, &mut xfer) }?;
         Ok(xfer.result as usize)
     }
@@ -268,36 +300,60 @@ impl<S, D: Dir> Pcm<S, D> {
     }
 
     /// Period size in frames (set after `configure`).
-    pub fn period_size(&self) -> usize { self.period_size }
+    pub fn period_size(&self) -> usize {
+        self.period_size
+    }
 
     /// Total ring buffer size in frames (set after `configure`).
-    pub fn buffer_size(&self) -> usize { self.buffer_size }
+    pub fn buffer_size(&self) -> usize {
+        self.buffer_size
+    }
 
     /// Number of channels.
-    pub fn channels(&self) -> u32 { self.channels }
+    pub fn channels(&self) -> u32 {
+        self.channels
+    }
 
     fn transition<T>(self) -> Pcm<T, D> {
         let (fd, period_size, buffer_size, channels) = self.into_parts();
-        Pcm { fd, period_size, buffer_size, channels, _marker: PhantomData }
+        Pcm {
+            fd,
+            period_size,
+            buffer_size,
+            channels,
+            _marker: PhantomData,
+        }
     }
 
     /// Deconstruct without running Drop (transfers OwnedFd ownership).
     fn into_parts(self) -> (OwnedFd, usize, usize, u32) {
         let me = ManuallyDrop::new(self);
-        unsafe { (core::ptr::read(&me.fd), me.period_size, me.buffer_size, me.channels) }
+        unsafe {
+            (
+                core::ptr::read(&me.fd),
+                me.period_size,
+                me.buffer_size,
+                me.channels,
+            )
+        }
     }
 }
 
 // -- Path helpers --
 
 /// Format `/dev/snd/pcmC{card}D{device}{suffix}\0` into a stack buffer.
-fn pcm_path<'a>(buf: &'a mut [u8; 40], card: u32, device: u32, suffix: u8) -> &'a CStr {
+fn pcm_path(buf: &mut [u8; 40], card: u32, device: u32, suffix: u8) -> &CStr {
     let mut i = 0;
-    for &b in b"/dev/snd/pcmC" { buf[i] = b; i += 1; }
+    for &b in b"/dev/snd/pcmC" {
+        buf[i] = b;
+        i += 1;
+    }
     i += sys::fmt_u32(&mut buf[i..], card);
-    buf[i] = b'D'; i += 1;
+    buf[i] = b'D';
+    i += 1;
     i += sys::fmt_u32(&mut buf[i..], device);
-    buf[i] = suffix; i += 1;
+    buf[i] = suffix;
+    i += 1;
     buf[i] = 0;
     CStr::from_bytes_with_nul(&buf[..i + 1]).unwrap()
 }

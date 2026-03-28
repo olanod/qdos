@@ -123,7 +123,11 @@ unsafe impl Send for RingConsumer {}
 
 impl RingConsumer {
     /// Map an existing ring buffer fd for reading.
-    pub fn from_fd(fd: rustix::fd::BorrowedFd<'_>, capacity: usize, frame_size: usize) -> Result<Self> {
+    pub fn from_fd(
+        fd: rustix::fd::BorrowedFd<'_>,
+        capacity: usize,
+        frame_size: usize,
+    ) -> Result<Self> {
         let header_size = core::mem::size_of::<RingHeader>();
         let total = header_size + capacity * frame_size;
 

@@ -124,9 +124,8 @@ async fn source_to_ring_buffer() {
     // Consumer gets the latest frame (the 4th block: values 30..40)
     let (frame_data, seq) = consumer.latest().unwrap();
     assert_eq!(seq, 4);
-    let samples: &[i16] = unsafe {
-        core::slice::from_raw_parts(frame_data.as_ptr() as *const i16, 10)
-    };
+    let samples: &[i16] =
+        unsafe { core::slice::from_raw_parts(frame_data.as_ptr() as *const i16, 10) };
     assert_eq!(samples[0], 30);
     assert_eq!(samples[9], 39);
 }

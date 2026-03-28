@@ -43,16 +43,12 @@ fn bench_push_latest(c: &mut Criterion) {
         let data = vec![0u8; frame_size];
 
         group.throughput(Throughput::Bytes(frame_size as u64));
-        group.bench_with_input(
-            BenchmarkId::new("roundtrip", name),
-            &frame_size,
-            |b, _| {
-                b.iter(|| {
-                    producer.push(&data);
-                    consumer.latest().unwrap();
-                });
-            },
-        );
+        group.bench_with_input(BenchmarkId::new("roundtrip", name), &frame_size, |b, _| {
+            b.iter(|| {
+                producer.push(&data);
+                consumer.latest().unwrap();
+            });
+        });
     }
 
     group.finish();

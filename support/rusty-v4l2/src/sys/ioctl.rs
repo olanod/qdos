@@ -1,7 +1,7 @@
 //! V4L2 ioctl opcodes.
 
-use rustix::ioctl::{Opcode, opcode};
 use super::abi::*;
+use rustix::ioctl::{Opcode, opcode};
 
 // V4L2 ioctl type letter
 const V: u8 = b'V';

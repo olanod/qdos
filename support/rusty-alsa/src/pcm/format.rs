@@ -27,9 +27,12 @@ impl Format {
             Format::S8 | Format::U8 => 1,
             Format::S16Le | Format::S16Be => 2,
             Format::S24_3Le | Format::S24_3Be => 3,
-            Format::S24Le | Format::S24Be |
-            Format::S32Le | Format::S32Be |
-            Format::FloatLe | Format::FloatBe => 4,
+            Format::S24Le
+            | Format::S24Be
+            | Format::S32Le
+            | Format::S32Be
+            | Format::FloatLe
+            | Format::FloatBe => 4,
         }
     }
 }
@@ -44,18 +47,34 @@ pub trait Sample: Copy + Send + Sync + 'static {
 #[cfg(target_endian = "little")]
 mod native {
     use super::*;
-    impl Sample for i16 { const FORMAT: Format = Format::S16Le; }
-    impl Sample for i32 { const FORMAT: Format = Format::S32Le; }
-    impl Sample for f32 { const FORMAT: Format = Format::FloatLe; }
+    impl Sample for i16 {
+        const FORMAT: Format = Format::S16Le;
+    }
+    impl Sample for i32 {
+        const FORMAT: Format = Format::S32Le;
+    }
+    impl Sample for f32 {
+        const FORMAT: Format = Format::FloatLe;
+    }
 }
 
 #[cfg(target_endian = "big")]
 mod native {
     use super::*;
-    impl Sample for i16 { const FORMAT: Format = Format::S16Be; }
-    impl Sample for i32 { const FORMAT: Format = Format::S32Be; }
-    impl Sample for f32 { const FORMAT: Format = Format::FloatBe; }
+    impl Sample for i16 {
+        const FORMAT: Format = Format::S16Be;
+    }
+    impl Sample for i32 {
+        const FORMAT: Format = Format::S32Be;
+    }
+    impl Sample for f32 {
+        const FORMAT: Format = Format::FloatBe;
+    }
 }
 
-impl Sample for u8 { const FORMAT: Format = Format::U8; }
-impl Sample for i8 { const FORMAT: Format = Format::S8; }
+impl Sample for u8 {
+    const FORMAT: Format = Format::U8;
+}
+impl Sample for i8 {
+    const FORMAT: Format = Format::S8;
+}

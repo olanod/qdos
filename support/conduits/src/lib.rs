@@ -24,9 +24,9 @@
 
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod buffer;
 #[cfg(feature = "video")]
 pub mod video;
-pub mod buffer;
 
 mod error;
 pub use error::{Error, Result};

@@ -61,7 +61,11 @@ impl SndCtlElemId {
 
     /// Extract name as a string slice (up to first NUL).
     pub fn name_str(&self) -> &str {
-        let len = self.name.iter().position(|&b| b == 0).unwrap_or(ELEM_NAME_MAXLEN);
+        let len = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(ELEM_NAME_MAXLEN);
         core::str::from_utf8(&self.name[..len]).unwrap_or("")
     }
 }
@@ -175,7 +179,7 @@ impl SndCtlElemInfo {
 #[repr(C)]
 pub struct SndCtlElemValue {
     pub id: SndCtlElemId,
-    pub indirect: u32, // bitfield: bit 0 = indirect (obsoleted)
+    pub indirect: u32,     // bitfield: bit 0 = indirect (obsoleted)
     pub value: [u8; 1024], // union { integer, integer64, enumerated, bytes }
     pub reserved: [u8; 128],
 }

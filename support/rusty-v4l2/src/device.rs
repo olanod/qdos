@@ -12,8 +12,8 @@ use core::marker::PhantomData;
 use rustix::fd::{AsFd, OwnedFd};
 
 use crate::error::{Error, Result};
-use crate::sys::{self, ioctl as cmd, ioctl_update};
 use crate::sys::abi::*;
+use crate::sys::{self, ioctl as cmd, ioctl_update};
 
 // -- State markers --
 
@@ -99,7 +99,12 @@ const MAX_BUFFERS: usize = 8;
 impl Default for BufferPool {
     fn default() -> Self {
         BufferPool {
-            maps: [const { MappedBuffer { ptr: core::ptr::null_mut(), len: 0 } }; MAX_BUFFERS],
+            maps: [const {
+                MappedBuffer {
+                    ptr: core::ptr::null_mut(),
+                    len: 0,
+                }
+            }; MAX_BUFFERS],
             count: 0,
         }
     }
@@ -110,7 +115,9 @@ impl Drop for BufferPool {
         for i in 0..self.count {
             let m = &self.maps[i];
             if !m.ptr.is_null() {
-                unsafe { let _ = rustix::mm::munmap(m.ptr as *mut _, m.len); }
+                unsafe {
+                    let _ = rustix::mm::munmap(m.ptr as *mut _, m.len);
+                }
             }
         }
     }
@@ -135,12 +142,11 @@ impl<S> core::fmt::Debug for Device<S> {
 impl Device<Open> {
     /// Open `/dev/video{index}` for capture.
     pub fn open(index: u32) -> Result<Self> {
-        use rustix::fs::{open, OFlags, Mode};
+        use rustix::fs::{Mode, OFlags, open};
 
         let mut buf = [0u8; 24];
         let path = video_path(&mut buf, index);
-        let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())
-            .map_err(Error::from)?;
+        let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty()).map_err(Error::from)?;
 
         // Verify device supports video capture + streaming
         let mut cap = V4l2Capability::zeroed();
@@ -213,7 +219,12 @@ impl Device<Open> {
     }
 
     fn start_inner(self, buf_count: u32) -> Result<Device<Streaming>> {
-        let Device { fd, config, mut buffers, _state } = self;
+        let Device {
+            fd,
+            config,
+            mut buffers,
+            _state,
+        } = self;
 
         // Request buffers
         let mut req = V4l2RequestBuffers::mmap_capture(buf_count);
@@ -305,7 +316,7 @@ impl Device<Streaming> {
 
     /// Wait for a frame to be ready, up to `timeout_ms`.
     pub fn wait(&self, timeout_ms: u32) -> Result<bool> {
-        use rustix::event::{poll, PollFd, PollFlags};
+        use rustix::event::{PollFd, PollFlags, poll};
         let mut pfds = [PollFd::new(&self.fd, PollFlags::IN)];
         let ts = rustix::event::Timespec {
             tv_sec: (timeout_ms / 1000) as i64,
@@ -322,7 +333,12 @@ impl Device<Streaming> {
 
     /// Stop streaming and return to Open state for reconfiguration.
     pub fn stop(self) -> Result<Device<Open>> {
-        let Device { fd, config, buffers, _state } = self;
+        let Device {
+            fd,
+            config,
+            buffers,
+            _state,
+        } = self;
 
         let mut type_ = BUF_TYPE_VIDEO_CAPTURE;
         unsafe { ioctl_update::<{ cmd::STREAMOFF }, _>(&fd, &mut type_) }?;
@@ -343,7 +359,7 @@ impl Device<Streaming> {
 
 // -- Path helper --
 
-fn video_path<'a>(buf: &'a mut [u8; 24], index: u32) -> &'a CStr {
+fn video_path(buf: &mut [u8; 24], index: u32) -> &CStr {
     let mut i = 0;
     for &b in b"/dev/video" {
         buf[i] = b;

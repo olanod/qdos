@@ -1,9 +1,9 @@
 #[allow(dead_code)]
+pub mod ctl_abi;
+#[allow(dead_code)]
 pub mod ioctl;
 #[allow(dead_code)]
 pub mod pcm_abi;
-#[allow(dead_code)]
-pub mod ctl_abi;
 
 use rustix::ioctl::Opcode;
 

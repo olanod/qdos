@@ -3,7 +3,7 @@
 use rustix::fd::BorrowedFd;
 
 use crate::error::{Error, Result};
-use crate::sys::{ioctl as cmd, ioctl_update, ctl_abi::*};
+use crate::sys::{ctl_abi::*, ioctl as cmd, ioctl_update};
 
 /// Type of a mixer control element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +117,9 @@ impl<'a> Element<'a> {
         self.check_channel(channel)?;
         let (min, max) = self.int_range()?;
         let val = self.read_value()?.get_integer(channel);
-        if max == min { return Ok(0); }
+        if max == min {
+            return Ok(0);
+        }
         Ok(((val - min) * 100 / (max - min)) as u32)
     }
 

@@ -12,9 +12,9 @@
 //! Press Ctrl+C to stop.
 
 use conduits::{
+    Source,
     audio::{AudioConfig, AudioSource},
     buffer::{RingConsumer, RingProducer},
-    Source,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -43,10 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Push raw bytes into ring buffer
         let bytes = unsafe {
-            std::slice::from_raw_parts(
-                buf.as_ptr() as *const u8,
-                n * std::mem::size_of::<i16>(),
-            )
+            std::slice::from_raw_parts(buf.as_ptr() as *const u8, n * std::mem::size_of::<i16>())
         };
         let seq = producer.push(bytes);
 
@@ -62,9 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bar: String = "█".repeat(bar_len);
 
             if seq % 30 == 0 {
-                println!(
-                    "seq={consumer_seq:>6} frames={total_frames:>8} peak={peak:>5} |{bar}"
-                );
+                println!("seq={consumer_seq:>6} frames={total_frames:>8} peak={peak:>5} |{bar}");
             }
         }
 
