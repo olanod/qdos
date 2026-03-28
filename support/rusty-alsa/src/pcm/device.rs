@@ -87,22 +87,44 @@ impl<S, D: Dir> core::fmt::Debug for Pcm<S, D> {
 impl Pcm<Open, Playback> {
     /// Open a PCM device for playback.
     pub fn playback(card: u32, device: u32) -> Result<Self> {
-        open_pcm(card, device)
+        open_pcm(card, device, false)
+    }
+
+    /// Open a PCM device for playback in nonblocking mode.
+    ///
+    /// When nonblocking, [`Pcm::write`] returns [`Error::WouldBlock`]
+    /// instead of blocking when the device is not ready. Use [`Pcm::as_fd`]
+    /// to register with an async reactor for readiness notifications.
+    pub fn playback_nonblock(card: u32, device: u32) -> Result<Self> {
+        open_pcm(card, device, true)
     }
 }
 
 impl Pcm<Open, Capture> {
     /// Open a PCM device for capture.
     pub fn capture(card: u32, device: u32) -> Result<Self> {
-        open_pcm(card, device)
+        open_pcm(card, device, false)
+    }
+
+    /// Open a PCM device for capture in nonblocking mode.
+    ///
+    /// When nonblocking, [`Pcm::read`] returns [`Error::WouldBlock`]
+    /// instead of blocking when no data is available. Use [`Pcm::as_fd`]
+    /// to register with an async reactor for readiness notifications.
+    pub fn capture_nonblock(card: u32, device: u32) -> Result<Self> {
+        open_pcm(card, device, true)
     }
 }
 
-fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
+fn open_pcm<D: Dir>(card: u32, device: u32, nonblock: bool) -> Result<Pcm<Open, D>> {
     use rustix::fs::{Mode, OFlags, open};
     let mut buf = [0u8; 40];
     let path = pcm_path(&mut buf, card, device, D::SUFFIX);
-    let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty()).map_err(Error::from)?;
+    let mut flags = OFlags::RDWR | OFlags::CLOEXEC;
+    if nonblock {
+        flags |= OFlags::NONBLOCK;
+    }
+    let fd = open(path, flags, Mode::empty()).map_err(Error::from)?;
     Ok(Pcm {
         fd,
         period_size: 0,
