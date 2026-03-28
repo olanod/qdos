@@ -206,7 +206,9 @@ impl Device<Open> {
 
     /// Request mmap buffers with a specific count and start streaming.
     pub fn start_with_buffers(self, count: u32) -> Result<Device<Streaming>> {
-        assert!(count as usize <= MAX_BUFFERS, "too many buffers (max {MAX_BUFFERS})");
+        if count as usize > MAX_BUFFERS {
+            return Err(Error::InvalidParam);
+        }
         self.start_inner(count)
     }
 
