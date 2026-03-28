@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["device", "network", "storage", "system", "region", "space", "aipe", "machine", "skill", "transport-unix"]
+default = ["audio", "device", "network", "storage", "system", "region", "space", "aipe", "machine", "skill", "transport-unix"]
+audio = []
 device = []
 network = []
 storage = []

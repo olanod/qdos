@@ -32,6 +32,11 @@ mod machine;
 #[cfg(feature = "machine")]
 pub use machine::MachineApi;
 
+#[cfg(feature = "audio")]
+mod audio;
+#[cfg(feature = "audio")]
+pub use audio::AudioApi;
+
 #[cfg(feature = "network")]
 mod network;
 #[cfg(feature = "network")]

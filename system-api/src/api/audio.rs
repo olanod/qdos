@@ -1,0 +1,58 @@
+use std::io;
+
+use futures_core::Stream;
+
+use super::{no_response, unexpected};
+use crate::msg::audio::{self, Event, Request, Response};
+use crate::msg::{Envelope, Msg};
+use crate::transport::Transport;
+
+#[allow(async_fn_in_trait)]
+pub trait AudioApi: Transport {
+    fn audio_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
+        async_stream::try_stream! {
+            self.subscribe("audio/*").await?;
+            loop {
+                match self.recv().await? {
+                    Some(Envelope { topic, msg: Msg::Audio(audio::Msg::Event(event)) }) => yield (topic, event),
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+        }
+    }
+
+    async fn list_cards(&mut self) -> io::Result<Vec<audio::CardInfo>> {
+        self.publish(
+            "audio.list_cards",
+            Msg::Audio(audio::Msg::Request(Request::ListCards)),
+        )
+        .await?;
+        match self.recv().await? {
+            Some(Envelope {
+                msg: Msg::Audio(audio::Msg::Response(Response::Cards(list))),
+                ..
+            }) => Ok(list),
+            Some(ref e) => Err(unexpected(e)),
+            None => Err(no_response()),
+        }
+    }
+
+    async fn list_captures(&mut self, card: u32) -> io::Result<Vec<audio::CaptureDevice>> {
+        self.publish(
+            "audio.list_captures",
+            Msg::Audio(audio::Msg::Request(Request::ListCaptures { card })),
+        )
+        .await?;
+        match self.recv().await? {
+            Some(Envelope {
+                msg: Msg::Audio(audio::Msg::Response(Response::Captures(list))),
+                ..
+            }) => Ok(list),
+            Some(ref e) => Err(unexpected(e)),
+            None => Err(no_response()),
+        }
+    }
+}
+
+impl<T: Transport> AudioApi for T {}

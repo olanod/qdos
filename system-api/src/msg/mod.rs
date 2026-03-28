@@ -1,6 +1,7 @@
 pub mod aipe;
 #[cfg(feature = "aipex")]
 pub mod aipex;
+pub mod audio;
 pub mod device;
 pub mod display;
 pub mod machine;
@@ -97,6 +98,7 @@ impl Envelope {
 
 #[derive(Clone, Debug, From, Archive, Serialize, Deserialize)]
 pub enum Msg {
+    Audio(audio::Msg),
     Device(device::Event),
     System(system::Event),
     Storage(storage::Event),
