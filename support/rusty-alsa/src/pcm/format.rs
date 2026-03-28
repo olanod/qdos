@@ -37,7 +37,7 @@ impl Format {
 /// Trait binding a Rust sample type to its kernel format constant.
 ///
 /// Enables typed read/write: `pcm.write(&[i16])` automatically uses S16 native.
-pub trait Sample: Copy + 'static {
+pub trait Sample: Copy + Send + Sync + 'static {
     const FORMAT: Format;
 }
 
