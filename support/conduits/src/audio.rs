@@ -58,19 +58,7 @@ pub struct AudioSource<S: Sample = i16> {
 impl<S: Sample> AudioSource<S> {
     /// Open a capture device and start streaming.
     pub fn open(card: u32, device: u32, cfg: AudioConfig) -> Result<Self> {
-        Self::open_inner(Pcm::capture(card, device)?, cfg)
-    }
-
-    /// Open a capture device in nonblocking mode and start streaming.
-    ///
-    /// The [`Source::read`] impl will yield when no data is available,
-    /// polling the fd with 1 ms granularity.
-    pub fn open_nonblock(card: u32, device: u32, cfg: AudioConfig) -> Result<Self> {
-        Self::open_inner(Pcm::capture_nonblock(card, device)?, cfg)
-    }
-
-    fn open_inner(pcm: Pcm<pcm::Open, pcm::Capture>, cfg: AudioConfig) -> Result<Self> {
-        let pcm = pcm
+        let pcm = Pcm::capture(card, device)?
             .configure(cfg.to_alsa_config::<S>())?
             .prepare()?
             .start()?;
@@ -136,19 +124,7 @@ pub struct AudioSink<S: Sample = i16> {
 impl<S: Sample> AudioSink<S> {
     /// Open a playback device and start streaming.
     pub fn open(card: u32, device: u32, cfg: AudioConfig) -> Result<Self> {
-        Self::open_inner(Pcm::playback(card, device)?, cfg)
-    }
-
-    /// Open a playback device in nonblocking mode and start streaming.
-    ///
-    /// The [`Sink::write`] impl will yield when the device is not ready,
-    /// polling the fd with 1 ms granularity.
-    pub fn open_nonblock(card: u32, device: u32, cfg: AudioConfig) -> Result<Self> {
-        Self::open_inner(Pcm::playback_nonblock(card, device)?, cfg)
-    }
-
-    fn open_inner(pcm: Pcm<pcm::Open, pcm::Playback>, cfg: AudioConfig) -> Result<Self> {
-        let pcm = pcm
+        let pcm = Pcm::playback(card, device)?
             .configure(cfg.to_alsa_config::<S>())?
             .prepare()?
             .start()?;

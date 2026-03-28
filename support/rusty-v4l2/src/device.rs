@@ -140,30 +140,22 @@ impl<S> core::fmt::Debug for Device<S> {
 // -- Open --
 
 impl Device<Open> {
-    /// Open `/dev/video{index}` for capture.
-    pub fn open(index: u32) -> Result<Self> {
-        Self::open_inner(index, false)
-    }
-
-    /// Open `/dev/video{index}` for capture in nonblocking mode.
+    /// Open `/dev/video{index}` for capture (nonblocking).
     ///
-    /// When nonblocking, [`Device::dequeue`] returns [`Error::WouldBlock`]
-    /// instead of blocking when no frame is ready. Use the [`AsFd`] impl
-    /// to register with an async reactor for readiness notifications.
-    pub fn open_nonblock(index: u32) -> Result<Self> {
-        Self::open_inner(index, true)
-    }
-
-    fn open_inner(index: u32, nonblock: bool) -> Result<Self> {
+    /// [`Device::dequeue`] returns [`Error::WouldBlock`] when no frame is
+    /// ready. Use the [`AsFd`] impl to register with an async reactor, or
+    /// call [`Device::wait`] for synchronous readiness polling.
+    pub fn open(index: u32) -> Result<Self> {
         use rustix::fs::{Mode, OFlags, open};
 
         let mut buf = [0u8; 24];
         let path = video_path(&mut buf, index);
-        let mut flags = OFlags::RDWR | OFlags::CLOEXEC;
-        if nonblock {
-            flags |= OFlags::NONBLOCK;
-        }
-        let fd = open(path, flags, Mode::empty()).map_err(Error::from)?;
+        let fd = open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(Error::from)?;
 
         // Verify device supports video capture + streaming
         let mut cap = V4l2Capability::zeroed();
