@@ -14,5 +14,10 @@ rusty-alsa = { path = "../rusty-alsa", features = ["std"], optional = true }
 rustix = { workspace = true, features = ["fs", "event", "mm"] }
 
 [dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 pollster = "0.4"
+
+[[bench]]
+name = "ring_buffer"
+harness = false
