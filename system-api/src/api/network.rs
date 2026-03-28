@@ -11,7 +11,7 @@ use crate::transport::Transport;
 pub trait NetworkApi: Transport {
     fn network_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("network.*").await?;
+            self.subscribe("network/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Network(network::Msg::Event(event)) }) => yield (topic, event),

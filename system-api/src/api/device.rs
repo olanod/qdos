@@ -8,7 +8,7 @@ use crate::transport::Transport;
 pub trait DeviceApi: Transport {
     fn device_events(&mut self) -> impl Stream<Item = std::io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("device.*").await?;
+            self.subscribe("device/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Device(event) }) => yield (topic, event),

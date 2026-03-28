@@ -153,7 +153,7 @@ pub trait AipeApi: Transport {
 
     fn aipe_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("aipe.*").await?;
+            self.subscribe("aipe/**").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Aipe(aipe::Msg::Event(event)) }) => {

@@ -62,7 +62,7 @@ pub trait SkillRegistry: Transport {
 
     fn skill_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("skill.*").await?;
+            self.subscribe("skill/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Skill(skill::Msg::Event(event)) }) => {

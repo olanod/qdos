@@ -8,7 +8,7 @@ use crate::transport::Transport;
 pub trait SystemApi: Transport {
     fn system_events(&mut self) -> impl Stream<Item = std::io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("system.*").await?;
+            self.subscribe("system/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::System(event) }) => yield (topic, event),

@@ -57,7 +57,7 @@ pub trait MachineApi: Transport {
 
     fn machine_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("machine.*").await?;
+            self.subscribe("machine/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Machine(machine::Msg::Event(event)) }) => yield (topic, event),

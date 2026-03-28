@@ -65,7 +65,7 @@ pub trait SpaceApi: Transport {
 
     fn space_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("space.*").await?;
+            self.subscribe("space/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Space(space::Msg::Event(event)) }) => yield (topic, event),

@@ -60,7 +60,7 @@ pub trait RegionApi: Transport {
 
     fn region_events(&mut self) -> impl Stream<Item = io::Result<(String, Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("region.*").await?;
+            self.subscribe("region/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Region(region::Msg::Event(event)) }) => yield (topic, event),

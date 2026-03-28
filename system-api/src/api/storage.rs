@@ -9,7 +9,7 @@ pub trait StorageApi: Transport {
         &mut self,
     ) -> impl Stream<Item = std::io::Result<(String, storage::Event)>> + '_ {
         async_stream::try_stream! {
-            self.subscribe("storage.*").await?;
+            self.subscribe("storage/*").await?;
             loop {
                 match self.recv().await? {
                     Some(Envelope { topic, msg: Msg::Storage(event) }) => yield (topic, event),
