@@ -1,0 +1,160 @@
+use kameo::prelude::*;
+use kameo_actors::broker::{Broker, Publish};
+use qdos_system_api::{Envelope, audio};
+use tokio::{fs, io};
+use tracing::{debug, trace, warn};
+
+use super::read_sysfs_trimmed;
+
+/// Manages a single ALSA sound card. Probes PCM devices via sysfs on startup
+/// and publishes audio events to the broker.
+pub struct Audio {
+    broker: ActorRef<Broker<Envelope>>,
+    card: u32,
+    info: Option<audio::CardInfo>,
+}
+
+impl Audio {
+    pub fn new(broker: ActorRef<Broker<Envelope>>, card: u32) -> Self {
+        Audio {
+            broker,
+            card,
+            info: None,
+        }
+    }
+
+    async fn publish(&self, topic: &str, event: audio::Event) {
+        let _ = self
+            .broker
+            .tell(Publish {
+                topic: topic.into(),
+                message: Envelope::new(topic, audio::Msg::Event(event)),
+            })
+            .await
+            .inspect_err(|e| warn!("broker publish: {e}"));
+    }
+
+    /// Count PCM subdevices by scanning /sys/class/sound/pcmC{card}D*{suffix}
+    async fn count_pcm_devices(card: u32, suffix: &str) -> u32 {
+        let mut count = 0;
+        let Ok(mut entries) = fs::read_dir("/sys/class/sound").await else {
+            return 0;
+        };
+        let prefix = format!("pcmC{card}D");
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with(&prefix) && name_str.ends_with(suffix) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Enumerate capture devices for this card.
+    async fn probe_captures(card: u32) -> Vec<audio::CaptureDevice> {
+        let mut captures = Vec::new();
+        let Ok(mut entries) = fs::read_dir("/sys/class/sound").await else {
+            return captures;
+        };
+        let prefix = format!("pcmC{card}D");
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !name_str.starts_with(&prefix) || !name_str.ends_with("c") {
+                continue;
+            }
+            // Extract device number from pcmC{card}D{device}c
+            let mid = &name_str[prefix.len()..name_str.len() - 1];
+            let Ok(device) = mid.parse::<u32>() else {
+                continue;
+            };
+            let dev_name =
+                read_sysfs_trimmed(&format!("/proc/asound/card{card}/pcm{device}c/info"))
+                    .await;
+            // Fall back to the sysfs id file
+            let dev_name = if dev_name.is_empty() {
+                read_sysfs_trimmed(
+                    &entry.path().join("id").to_string_lossy(),
+                )
+                .await
+            } else {
+                // Extract just the name field from the proc info
+                dev_name
+                    .lines()
+                    .find_map(|l| l.strip_prefix("name: "))
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            captures.push(audio::CaptureDevice {
+                card,
+                device,
+                name: dev_name,
+            });
+        }
+        captures
+    }
+}
+
+#[messages]
+impl Audio {
+    #[message]
+    pub fn card_info(&self) -> Option<audio::CardInfo> {
+        self.info.clone()
+    }
+
+    #[message]
+    pub async fn list_captures(&self) -> Vec<audio::CaptureDevice> {
+        Self::probe_captures(self.card).await
+    }
+}
+
+impl Actor for Audio {
+    type Args = Self;
+    type Error = io::Error;
+
+    async fn on_start(
+        mut this: Self::Args,
+        _actor_ref: ActorRef<Self>,
+    ) -> Result<Self, Self::Error> {
+        trace!("Probing sound card {}", this.card);
+
+        let sys_path = format!("/sys/class/sound/card{}", this.card);
+        let name = read_sysfs_trimmed(&format!("{sys_path}/id")).await;
+        let capture_count = Self::count_pcm_devices(this.card, "c").await;
+        let playback_count = Self::count_pcm_devices(this.card, "p").await;
+
+        let info = audio::CardInfo {
+            index: this.card,
+            name,
+            capture_count,
+            playback_count,
+        };
+
+        debug!(
+            "Sound card {}: \"{}\" — {}p/{}c",
+            this.card, info.name, info.playback_count, info.capture_count,
+        );
+
+        this.publish("audio/ready", audio::Event::CardReady(info.clone()))
+            .await;
+        this.info = Some(info);
+        Ok(this)
+    }
+
+    async fn on_stop(
+        &mut self,
+        _actor_ref: WeakActorRef<Self>,
+        _reason: ActorStopReason,
+    ) -> Result<(), Self::Error> {
+        if self.broker.is_alive() {
+            self.publish("audio/lost", audio::Event::CardLost { card: self.card })
+                .await;
+        }
+        Ok(())
+    }
+}
