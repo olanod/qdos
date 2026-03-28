@@ -2811,6 +2811,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "conduits"
+version = "0.1.0"
+dependencies = [
+ "pollster",
+ "rustix 1.1.4",
+ "rusty-alsa",
+ "tokio",
+]
+
+[[package]]
 name = "console_error_panic_hook"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

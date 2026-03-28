@@ -1,0 +1,18 @@
+[package]
+name = "conduits"
+version = "0.1.0"
+edition = "2024"
+description = "I/O substrate for streaming data between processing nodes"
+
+[features]
+default = ["audio", "video"]
+audio = ["dep:rusty-alsa"]
+video = []
+
+[dependencies]
+rusty-alsa = { path = "../rusty-alsa", features = ["std"], optional = true }
+rustix = { workspace = true, features = ["fs", "event", "mm"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+pollster = "0.4"
