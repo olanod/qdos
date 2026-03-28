@@ -327,8 +327,10 @@ impl Device<Streaming> {
         let mut type_ = BUF_TYPE_VIDEO_CAPTURE;
         unsafe { ioctl_update::<{ cmd::STREAMOFF }, _>(&fd, &mut type_) }?;
 
-        // Unmap buffers by dropping the pool
+        // Unmap buffers then release them in the driver
         drop(buffers);
+        let mut req = V4l2RequestBuffers::mmap_capture(0);
+        let _ = unsafe { ioctl_update::<{ cmd::REQBUFS }, _>(&fd, &mut req) };
 
         Ok(Device {
             fd,
