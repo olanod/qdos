@@ -274,8 +274,11 @@ impl Device<Streaming> {
         unsafe { ioctl_update::<{ cmd::DQBUF }, _>(&self.fd, &mut vbuf) }?;
 
         let idx = vbuf.index as usize;
+        if idx >= self.buffers.count {
+            return Err(Error::InvalidParam);
+        }
         let m = &self.buffers.maps[idx];
-        let used = vbuf.bytesused as usize;
+        let used = (vbuf.bytesused as usize).min(m.len);
 
         Ok(Frame {
             data: unsafe { core::slice::from_raw_parts(m.ptr, used) },
