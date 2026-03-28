@@ -221,6 +221,9 @@ impl Device<Open> {
         if count == 0 {
             return Err(Error::NotSupported);
         }
+        if count > MAX_BUFFERS {
+            return Err(Error::InvalidParam);
+        }
 
         // Map each buffer and enqueue it
         for i in 0..count {
