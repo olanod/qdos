@@ -4,9 +4,14 @@
 //! capture, video capture, and arbitrary data streams. Each backend
 //! handles device access, format negotiation, and buffer management.
 //!
-//! Traits are async but runtime-independent — backends that wrap blocking
-//! I/O (e.g. ALSA ioctls) expose their fd via [`std::os::unix::io::AsFd`]
-//! so callers can register with their own reactor for readiness.
+//! Backends opened in nonblocking mode use `poll_fn` + `rustix::event::poll`
+//! to yield when the device isn't ready, making them compatible with any
+//! async runtime. Backends opened in blocking mode work as before (the
+//! async fn completes in a single poll, never returning `Pending`).
+//!
+//! All device wrappers implement [`std::os::unix::io::AsFd`] so callers
+//! can optionally register the fd with their own reactor for zero-latency
+//! wakeups (e.g. tokio's `AsyncFd`).
 //!
 //! # Audio capture
 //!
@@ -29,6 +34,7 @@ pub mod buffer;
 pub mod video;
 
 mod error;
+mod poll;
 pub use error::{Error, Result};
 
 /// A source produces frames of type `F`.
@@ -41,10 +47,6 @@ pub trait Source {
     type Frame: Copy;
 
     /// Read frames into `buf`. Returns the number of frames read.
-    ///
-    /// May block internally waiting for hardware. Callers in async
-    /// contexts should await fd readiness first or use a blocking
-    /// task pool.
     async fn read(&mut self, buf: &mut [Self::Frame]) -> Result<usize>;
 
     /// Number of frames per logical block (period for audio, 1 for video).

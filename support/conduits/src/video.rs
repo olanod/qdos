@@ -86,11 +86,21 @@ impl<'a> VideoFrame<'a> {
 impl VideoSource {
     /// Open a V4L2 capture device and start streaming.
     pub fn open(device_index: u32, cfg: VideoConfig) -> Result<Self> {
+        Self::open_inner(Device::open(device_index).map_err(v4l2_err)?, cfg)
+    }
+
+    /// Open a V4L2 capture device in nonblocking mode and start streaming.
+    ///
+    /// The [`Source::read`] impl will yield when no frame is ready,
+    /// polling the fd with 1 ms granularity. For tighter wakeups,
+    /// register [`AsFd`] with your runtime's reactor.
+    pub fn open_nonblock(device_index: u32, cfg: VideoConfig) -> Result<Self> {
+        Self::open_inner(Device::open_nonblock(device_index).map_err(v4l2_err)?, cfg)
+    }
+
+    fn open_inner(dev: Device<rusty_v4l2::Open>, cfg: VideoConfig) -> Result<Self> {
         let v4l2_cfg = rusty_v4l2::Config::new(cfg.width, cfg.height, cfg.format);
-        let dev = Device::open(device_index)
-            .map_err(v4l2_err)?
-            .configure(v4l2_cfg)
-            .map_err(v4l2_err)?;
+        let dev = dev.configure(v4l2_cfg).map_err(v4l2_err)?;
 
         let sizeimage = dev.config().sizeimage as usize;
 
@@ -129,12 +139,21 @@ impl Source for VideoSource {
     type Frame = u8;
 
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        let frame = self.device.dequeue().map_err(v4l2_err)?;
-        let used = frame.bytesused as usize;
-        let n = buf.len().min(used);
-        buf[..n].copy_from_slice(&frame.data[..n]);
-        self.device.requeue(frame).map_err(v4l2_err)?;
-        Ok(n)
+        loop {
+            match self.device.dequeue() {
+                Ok(frame) => {
+                    let used = frame.bytesused as usize;
+                    let n = buf.len().min(used);
+                    buf[..n].copy_from_slice(&frame.data[..n]);
+                    self.device.requeue(frame).map_err(v4l2_err)?;
+                    return Ok(n);
+                }
+                Err(rusty_v4l2::Error::WouldBlock) => {
+                    crate::poll::wait_readable(self.device.as_fd()).await;
+                }
+                Err(e) => return Err(v4l2_err(e)),
+            }
+        }
     }
 
     fn block_size(&self) -> usize {
