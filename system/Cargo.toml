@@ -27,13 +27,14 @@ qdos-system-api = { path = "../system-api", features = ["aipex"] }
 rkyv = "0.8"
 rancor = "0.1"
 etherparse = "0.19"
-libp2p = { version = "0.54", features = [
+libp2p = { version = "0.54", optional = true, features = [
     "tokio", "gossipsub", "mdns", "identify",
     "noise", "yamux", "tcp", "ed25519", "macros"
 ] }
 
 [features]
-default = ["eyra", "south-linux"]
+default = ["eyra", "south-linux", "p2p"]
+p2p = ["dep:libp2p"]
 eyra = ["dep:std"]
 south-linux = []
 south-snp = []

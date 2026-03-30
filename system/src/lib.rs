@@ -29,7 +29,18 @@ mod ipc;
 mod libc_shim;
 mod machine_adapter;
 mod network;
+#[cfg(feature = "p2p")]
 mod p2p;
+#[cfg(not(feature = "p2p"))]
+mod p2p {
+    use qdos_system_api::msg::H3Cell;
+    /// Stub for space module compatibility when p2p is disabled.
+    pub enum SwarmCmd {
+        Subscribe(H3Cell),
+        Unsubscribe(H3Cell),
+        Publish { cell: H3Cell, data: Vec<u8> },
+    }
+}
 mod sandbox;
 mod space;
 mod system;
@@ -149,9 +160,16 @@ fn run_system() {
         .expect("tokio runtime");
     rt.block_on(async {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
-        let (swarm_tx, swarm_rx) = p2p::spawn_swarm().await;
         let broker_table = space::BrokerTable::new();
-        p2p::drain_swarm_events(swarm_rx, broker.clone(), broker_table.clone());
+
+        #[cfg(feature = "p2p")]
+        let swarm_tx = {
+            let (tx, rx) = p2p::spawn_swarm().await;
+            p2p::drain_swarm_events(rx, broker.clone(), broker_table.clone());
+            Some(tx)
+        };
+        #[cfg(not(feature = "p2p"))]
+        let swarm_tx: Option<tokio::sync::mpsc::UnboundedSender<p2p::SwarmCmd>> = None;
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
         // and loads kernel modules (including GPU drivers).
@@ -172,16 +190,15 @@ fn run_system() {
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 
-        let swarm_tx_p2p = swarm_tx.clone();
-        let broker_table_p2p = broker_table.clone();
-        let spaces = space::space_manager(broker.clone(), containers.clone(), Some(swarm_tx), broker_table.clone());
+        let spaces = space::space_manager(broker.clone(), containers.clone(), swarm_tx.clone(), broker_table.clone());
         let _machine_adapter = machine_adapter::MachineAdapter::spawn(
-            machine_adapter::MachineAdapter::new(broker.clone(), broker_table),
+            machine_adapter::MachineAdapter::new(broker.clone(), broker_table.clone()),
         );
+        #[cfg(feature = "p2p")]
         let _p2p_handler = p2p::handler::P2pHandler::spawn(p2p::handler::P2pHandler::new(
             broker.clone(),
-            swarm_tx_p2p,
-            broker_table_p2p,
+            swarm_tx.unwrap(),
+            broker_table,
         ));
         let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
