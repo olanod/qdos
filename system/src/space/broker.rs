@@ -68,6 +68,7 @@ impl SpaceBroker {
     /// BrokerEcho handles the local→global echo for non-request topics.
     /// Gossipsub forwarding is done here (not in BrokerEcho) so that
     /// messages injected from remote gossipsub peers don't re-broadcast.
+    #[cfg(test)]
     pub async fn publish(&self, topic: &str, msg: Envelope) {
         // Forward to gossipsub first (before local publish, to avoid cloning after move)
         if let Some(tx) = &self.swarm_tx {

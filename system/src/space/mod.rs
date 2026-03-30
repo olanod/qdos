@@ -59,6 +59,7 @@ impl BrokerTable {
         inner.home_cell.and_then(|c| inner.brokers.get(&c).cloned())
     }
 
+    #[cfg(test)]
     pub fn home_cell(&self) -> Option<H3Cell> {
         self.inner
             .read()
