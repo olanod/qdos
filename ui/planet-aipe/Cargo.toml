@@ -36,7 +36,8 @@ wgpu = "26"
 askama = "0.13"
 
 # System API
-qdos-system-api = { path = "../../system-api", default-features = false, features = ["space", "aipe", "skill", "machine"] }
+qdos-system-api = { path = "../../system-api", default-features = false, features = ["space", "aipe", "skill", "machine", "transport-unix"] }
+tokio = { version = "1", features = ["rt"] }
 pollster = "0.4"
 
 [dev-dependencies]

@@ -46,3 +46,8 @@ pub use api::StorageApi;
 pub use api::SystemApi;
 
 pub const SOCKET_PATH: &str = "/run/qdos/system.sock";
+
+/// Returns the IPC socket path, checking `QDOS_SOCKET` env var first.
+pub fn socket_path() -> String {
+    std::env::var("QDOS_SOCKET").unwrap_or_else(|_| SOCKET_PATH.into())
+}

@@ -2,7 +2,7 @@ use core::ops::ControlFlow;
 use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe, Unsubscribe};
-use qdos_system_api::{ClientMsg, Envelope, SOCKET_PATH, ServerMsg, frame};
+use qdos_system_api::{ClientMsg, Envelope, ServerMsg, frame};
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, io, path::Path};
 use tokio::{
@@ -37,7 +37,8 @@ impl Actor for IpcBridge {
         (broker, broker_table): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        let sock_path = Path::new(SOCKET_PATH);
+        let sock = qdos_system_api::socket_path();
+        let sock_path = Path::new(&sock);
         if let Some(parent) = sock_path.parent() {
             fs::create_dir_all(parent).await.ok();
         }
@@ -49,7 +50,7 @@ impl Actor for IpcBridge {
         // owning group to connect. Prevents unauthorized IPC access.
         let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o660));
 
-        debug!("IPC listening on {SOCKET_PATH}");
+        debug!("IPC listening on {sock}");
 
         tokio::spawn(async move {
             loop {
@@ -79,7 +80,7 @@ impl Actor for IpcBridge {
         for (_, proxy) in self.clients.drain() {
             let _ = proxy.stop_gracefully().await;
         }
-        fs::remove_file(SOCKET_PATH).await.ok();
+        fs::remove_file(qdos_system_api::socket_path()).await.ok();
         debug!("IpcBridge stopped");
         Ok(())
     }

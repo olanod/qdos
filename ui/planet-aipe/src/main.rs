@@ -13,7 +13,7 @@ fn main() {
     let backend = backend::mock::mock_backend();
 
     #[cfg(not(feature = "mock-backend"))]
-    let backend = Backend::disconnected();
+    let backend = Backend::connect();
 
     App::new()
         .add_plugins(DefaultPlugins

@@ -162,6 +162,42 @@ impl Backend {
         Self::new(cmd_tx, evt_rx)
     }
 
+    /// Connect to the qdos system daemon over a Unix socket.
+    ///
+    /// Spawns a backend thread with its own tokio runtime for async I/O.
+    /// Reads `QDOS_SOCKET` env var, falls back to the default socket path.
+    pub fn connect() -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (evt_tx, evt_rx) = mpsc::channel();
+
+        std::thread::Builder::new()
+            .name("backend".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_io()
+                    .build()
+                    .expect("backend tokio runtime");
+                rt.block_on(async {
+                    let path = qdos_system_api::socket_path();
+                    match qdos_system_api::UnixTransport::connect(&path).await {
+                        Ok(transport) => {
+                            info!("connected to daemon at {path}");
+                            run_transport(transport, cmd_rx, evt_tx).await;
+                        }
+                        Err(e) => {
+                            warn!("daemon not available at {path}: {e}");
+                            let _ = evt_tx.send(Evt::Error(format!(
+                                "daemon not available at {path}: {e}"
+                            )));
+                        }
+                    }
+                });
+            })
+            .expect("spawn backend thread");
+
+        Self::new(cmd_tx, evt_rx)
+    }
+
     /// Send a command to the backend.  Non-blocking, fire-and-forget.
     pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);

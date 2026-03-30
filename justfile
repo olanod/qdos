@@ -122,10 +122,16 @@ run_container:
         -p qdos-system --release --target x86_64-unknown-linux-gnu
     cargo run -p qdboot --release -- --target Container \
         target/x86_64-unknown-linux-gnu/release/qdos-system
+    mkdir /tmp/qdos
     podman run \
         --rm -it \
+        -v /tmp/qdos:/run/qdos:Z \
         --rootfs {{ source_directory() / "out" }} \
         /init
+
+# Run the UI against a daemon running in a container (start run_container first)
+run_ui:
+    QDOS_SOCKET=/tmp/qdos/system.sock cargo run -p planet-aipe
 
 # Build a container rootfs for p2p testing
 _p2p_build:
