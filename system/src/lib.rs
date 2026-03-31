@@ -110,7 +110,7 @@ pub fn boot() {
     let _ = reboot(RebootCommand::Halt);
 }
 
-/// Poll for a DRM device to appear (GPU module loaded).
+#[cfg(feature = "distro")]
 async fn wait_for_drm() {
     use tokio::fs;
     for _ in 0..100 {
@@ -128,8 +128,7 @@ async fn wait_for_drm() {
     tracing::warn!("No DRM device found after 5s, launching UI anyway");
 }
 
-/// Launch the system UI process immediately after filesystems are ready.
-/// It owns the display and shows the boot splash while the system initializes.
+#[cfg(feature = "distro")]
 fn launch_ui() {
     use tracing::info;
     match std::process::Command::new("/bin/qdos-ui-system")
@@ -177,7 +176,8 @@ fn run_system() {
         hw.wait_for_startup().await;
 
         // Wait for a DRM device to appear (GPU module loaded), then launch UI.
-        // Runs in background so system init continues in parallel.
+        // Only on real hardware — containers have no GPU or system UI.
+        #[cfg(feature = "distro")]
         tokio::spawn(async {
             wait_for_drm().await;
             launch_ui();
