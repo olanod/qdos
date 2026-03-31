@@ -1,7 +1,5 @@
 use std::io;
 
-use crate::msg::Envelope;
-
 #[cfg(feature = "device")]
 mod device;
 #[cfg(feature = "device")]
@@ -51,13 +49,6 @@ pub use skill::SkillRegistry;
 mod storage;
 #[cfg(feature = "storage")]
 pub use storage::StorageApi;
-
-pub(crate) fn unexpected(envelope: &Envelope) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        format!("unexpected response: {:?}", envelope.msg),
-    )
-}
 
 pub(crate) fn no_response() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "no response")

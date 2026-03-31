@@ -2,24 +2,27 @@ use std::io;
 
 use futures_core::Stream;
 
-use super::{no_response, unexpected};
+use super::no_response;
 use crate::msg::space::{self, CreateSpace, Event, Request, Response, SpaceInfo};
 use crate::msg::{Envelope, H3Cell, Msg};
 use crate::transport::Transport;
 
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
-        match $self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Space(space::Msg::Response($pat)),
-                ..
-            }) => Ok($val),
-            Some(Envelope {
-                msg: Msg::Space(space::Msg::Response(Response::Error(e))),
-                ..
-            }) => Err(io::Error::other(e)),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match $self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Space(space::Msg::Response($pat)),
+                    ..
+                }) => break Ok($val),
+                Some(Envelope {
+                    msg: Msg::Space(space::Msg::Response(Response::Error(e))),
+                    ..
+                }) => break Err(io::Error::other(e)),
+                // Skip non-response deliveries (e.g. echoed requests).
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     };
 }
@@ -28,7 +31,7 @@ macro_rules! expect {
 pub trait SpaceApi: Transport {
     async fn create_space(&mut self, req: CreateSpace) -> io::Result<SpaceInfo> {
         self.publish(
-            "space.create",
+            "space/request",
             Msg::Space(space::Msg::Request(Request::Create(req))),
         )
         .await?;
@@ -37,7 +40,7 @@ pub trait SpaceApi: Transport {
 
     async fn get_space(&mut self, cell: H3Cell) -> io::Result<SpaceInfo> {
         self.publish(
-            "space.get",
+            "space/request",
             Msg::Space(space::Msg::Request(Request::Get(cell))),
         )
         .await?;
@@ -47,7 +50,7 @@ pub trait SpaceApi: Transport {
     /// List spaces, optionally filtered by parent region.
     async fn list_spaces(&mut self, region: Option<H3Cell>) -> io::Result<Vec<SpaceInfo>> {
         self.publish(
-            "space.list",
+            "space/request",
             Msg::Space(space::Msg::Request(Request::List(region))),
         )
         .await?;
@@ -56,7 +59,7 @@ pub trait SpaceApi: Transport {
 
     async fn delete_space(&mut self, cell: H3Cell) -> io::Result<()> {
         self.publish(
-            "space.delete",
+            "space/request",
             Msg::Space(space::Msg::Request(Request::Delete(cell))),
         )
         .await?;

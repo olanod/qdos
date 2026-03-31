@@ -42,14 +42,8 @@ pub const HOME_REGION: H3Cell = H3Cell(0x872830828ffffff);
 /// with realistic demo data.
 ///
 /// The transport handles:
-/// - `space.list` — one Home space at [`HOME_CELL`]
-/// - `space.create` — echoes back the request as a SpaceInfo
-/// - `aipe.list` — one idle aipe "archie" with web-search skill
-/// - `aipe.create` — echoes back the request as an AipeInfo (id=42)
-/// - `aipe.log` — one "aipe started" log entry
-/// - `aipe.exec` — returns Queued
-/// - `aipe.skill.list` — one installed skill (web-search 0.1.0)
-/// - `aipe.task.list` — empty task list
+/// - `space/request` — one Home space at [`HOME_CELL`]
+/// - `aipe/request` — one idle aipe "archie" with web-search skill
 pub fn mock_transport() -> MockTransport {
     let space_cell = HOME_CELL;
     let region_cell = HOME_REGION;
@@ -60,7 +54,7 @@ pub fn mock_transport() -> MockTransport {
             Msg::Space(space::Msg::Request(space::Request::List(_))) => {
                 let color = next_space_color();
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "space.list",
+                    "space/listed",
                     Msg::Space(space::Msg::Response(space::Response::Listed(vec![
                         SpaceInfo {
                             cell: space_cell,
@@ -76,7 +70,7 @@ pub fn mock_transport() -> MockTransport {
             Msg::Space(space::Msg::Request(space::Request::Create(req))) => {
                 let color = next_space_color();
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "space.create",
+                    "space/created",
                     Msg::Space(space::Msg::Response(space::Response::Info(SpaceInfo {
                         cell: req.cell,
                         region: req.region,
@@ -91,7 +85,7 @@ pub fn mock_transport() -> MockTransport {
             // ── Aipes ────────────────────────────────────────────────────
             Msg::Aipe(aipe::Msg::Request(aipe::Request::List(_))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.list",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Listed(vec![
                         aipe::AipeInfo {
                             id: AipeId(1),
@@ -111,7 +105,7 @@ pub fn mock_transport() -> MockTransport {
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Create(req))) => {
                 let new_id = NEXT_AIPE_ID.fetch_add(1, Ordering::Relaxed);
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.create",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(aipe::AipeInfo {
                         id: AipeId(new_id),
                         username: req.username.clone(),
@@ -130,7 +124,7 @@ pub fn mock_transport() -> MockTransport {
             // ── Aipe operations ──────────────────────────────────────────
             Msg::Aipe(aipe::Msg::Request(aipe::Request::ReadLog { .. })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.log",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Log(vec![
                         aipe::LogEntry {
                             seq: 1,
@@ -143,13 +137,13 @@ pub fn mock_transport() -> MockTransport {
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Exec { .. })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.exec",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Queued)),
                 )))
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::ListSkills(_))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.skill.list",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Skills(vec![
                         aipe::InstalledSkill {
                             name: "web-search".into(),
@@ -160,7 +154,7 @@ pub fn mock_transport() -> MockTransport {
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::ListTasks(_))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.task.list",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Tasks(vec![]))),
                 )))
             }
@@ -168,13 +162,13 @@ pub fn mock_transport() -> MockTransport {
             // ── Delete operations ────────────────────────────────────────
             Msg::Space(space::Msg::Request(space::Request::Delete(_))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "space.delete",
+                    "space/request",
                     Msg::Space(space::Msg::Response(space::Response::Deleted)),
                 )))
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Delete(_))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.delete",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Deleted)),
                 )))
             }
@@ -182,7 +176,7 @@ pub fn mock_transport() -> MockTransport {
             // ── Skill install/uninstall ──────────────────────────────────
             Msg::Aipe(aipe::Msg::Request(aipe::Request::InstallSkill { aipe: id, skill })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.skill.install",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(aipe::AipeInfo {
                         id: *id,
                         username: "archie".into(),
@@ -199,7 +193,7 @@ pub fn mock_transport() -> MockTransport {
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::UninstallSkill { aipe: id, .. })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.skill.uninstall",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(aipe::AipeInfo {
                         id: *id,
                         username: "archie".into(),
@@ -224,7 +218,7 @@ pub fn mock_transport() -> MockTransport {
                 let mut meta = BTreeMap::new();
                 meta.insert(key.clone(), value.clone());
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.meta.set",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::MetaUpdated(
                         aipe::AipeInfo {
                             id: *id,
@@ -243,7 +237,7 @@ pub fn mock_transport() -> MockTransport {
             }
             Msg::Aipe(aipe::Msg::Request(aipe::Request::DeleteMeta { aipe: id, .. })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.meta.delete",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::MetaUpdated(
                         aipe::AipeInfo {
                             id: *id,
@@ -264,7 +258,7 @@ pub fn mock_transport() -> MockTransport {
             // ── Task assignment ──────────────────────────────────────────
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Assign { aipe: _id, task })) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.task.assign",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::TaskInfo(aipe::Task {
                         id: 1,
                         goal: task.goal.clone(),

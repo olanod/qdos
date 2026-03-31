@@ -176,7 +176,7 @@ impl ClientProxy {
         broker_table: crate::space::BrokerTable,
     ) -> io::Result<()> {
         // Default: use global broker (backward compat for clients that never SetContext).
-        let mut active_broker = global_broker;
+        let mut active_broker = global_broker.clone();
 
         loop {
             let Some(msg) = frame::read(&mut reader).await? else {
@@ -184,25 +184,37 @@ impl ClientProxy {
             };
             match msg {
                 ClientMsg::SetContext { space } => {
-                    match broker_table.get(&space) {
-                        Some(broker) => {
-                            // Unsubscribe from the old broker.
-                            let _ = active_broker
-                                .tell(Unsubscribe {
-                                    topic: None,
-                                    actor_id: proxy_ref.id(),
-                                })
-                                .await;
-                            active_broker = broker;
-                            let _ = proxy_ref.tell(ServerMsg::ContextSet(space)).await;
-                        }
-                        None => {
-                            let _ = proxy_ref
-                                .tell(ServerMsg::Error(format!(
-                                    "space {:016x} not found",
-                                    space.0
-                                )))
-                                .await;
+                    if space.0 == 0 {
+                        // Reset to global broker.
+                        let _ = active_broker
+                            .tell(Unsubscribe {
+                                topic: None,
+                                actor_id: proxy_ref.id(),
+                            })
+                            .await;
+                        active_broker = global_broker.clone();
+                        let _ = proxy_ref.tell(ServerMsg::ContextSet(space)).await;
+                    } else {
+                        match broker_table.get(&space) {
+                            Some(broker) => {
+                                // Unsubscribe from the old broker.
+                                let _ = active_broker
+                                    .tell(Unsubscribe {
+                                        topic: None,
+                                        actor_id: proxy_ref.id(),
+                                    })
+                                    .await;
+                                active_broker = broker;
+                                let _ = proxy_ref.tell(ServerMsg::ContextSet(space)).await;
+                            }
+                            None => {
+                                let _ = proxy_ref
+                                    .tell(ServerMsg::Error(format!(
+                                        "space {:016x} not found",
+                                        space.0
+                                    )))
+                                    .await;
+                            }
                         }
                     }
                 }

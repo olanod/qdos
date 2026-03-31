@@ -225,6 +225,9 @@ impl Backend {
 
 // ── Transport dispatch loop ─────────────────────────────────────────────────
 
+/// Sentinel cell: SetContext(H3Cell(0)) resets to the global broker.
+const GLOBAL_CONTEXT: H3Cell = H3Cell(0);
+
 /// Process commands by calling the appropriate API trait methods on the
 /// transport.  Each command maps directly to one high-level API call.
 async fn run_transport<T: Transport>(
@@ -232,11 +235,60 @@ async fn run_transport<T: Transport>(
     cmd_rx: mpsc::Receiver<Cmd>,
     evt_tx: mpsc::Sender<Evt>,
 ) {
+    // Subscribe to all topics so we receive responses and broadcast events.
+    if let Err(e) = transport.subscribe("**").await {
+        let _ = evt_tx.send(Evt::Error(format!("subscribe failed: {e}")));
+        return;
+    }
+
+    // Track which space context is active so we can switch as needed.
+    let mut current_context: Option<H3Cell> = None;
+
     for cmd in cmd_rx {
+        // Space operations need the global broker; aipe operations need
+        // the space-local broker.  Switch context as needed.
+        let target_ctx = cmd_context(&cmd, current_context);
+        if target_ctx != current_context {
+            let cell = target_ctx.unwrap_or(GLOBAL_CONTEXT);
+            match transport.set_context(cell).await {
+                Ok(_) => {
+                    current_context = target_ctx;
+                    // Re-subscribe on the new broker.
+                    let _ = transport.subscribe("**").await;
+                }
+                Err(e) => {
+                    let _ = evt_tx.send(Evt::Error(format!("set context failed: {e}")));
+                    continue;
+                }
+            }
+        }
+
         let evt = dispatch(&mut transport, cmd).await;
         if evt_tx.send(evt).is_err() {
             break; // App dropped its end.
         }
+    }
+}
+
+/// Return the space context a command needs, or None for global.
+fn cmd_context(cmd: &Cmd, current: Option<H3Cell>) -> Option<H3Cell> {
+    match cmd {
+        // Space CRUD operates on the global broker.
+        Cmd::ListSpaces | Cmd::CreateSpace(_) | Cmd::DeleteSpace(_) | Cmd::Subscribe(_) => None,
+        // Aipe operations that carry a space → set context to it.
+        Cmd::ListAipes { space } => Some(*space),
+        Cmd::CreateAipe(req) => Some(req.space),
+        // Other aipe operations — keep whatever context is already set.
+        Cmd::GetAipe(_)
+        | Cmd::DeleteAipe(_)
+        | Cmd::Exec { .. }
+        | Cmd::ReadLog { .. }
+        | Cmd::ListSkills(_)
+        | Cmd::InstallSkill { .. }
+        | Cmd::UninstallSkill { .. }
+        | Cmd::ListTasks(_)
+        | Cmd::AssignTask { .. }
+        | Cmd::SetMeta { .. } => current,
     }
 }
 

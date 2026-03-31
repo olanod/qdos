@@ -2,20 +2,22 @@ use std::io;
 
 use futures_core::Stream;
 
-use super::{no_response, unexpected};
+use super::no_response;
 use crate::msg::region::{self, CreateRegion, Event, RegionInfo, Request, Response};
 use crate::msg::{Envelope, H3Cell, Msg};
 use crate::transport::Transport;
 
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
-        match $self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Region(region::Msg::Response($pat)),
-                ..
-            }) => Ok($val),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match $self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Region(region::Msg::Response($pat)),
+                    ..
+                }) => break Ok($val),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     };
 }
@@ -24,7 +26,7 @@ macro_rules! expect {
 pub trait RegionApi: Transport {
     async fn create_region(&mut self, req: CreateRegion) -> io::Result<RegionInfo> {
         self.publish(
-            "region.create",
+            "region/request",
             Msg::Region(region::Msg::Request(Request::Create(req))),
         )
         .await?;
@@ -33,7 +35,7 @@ pub trait RegionApi: Transport {
 
     async fn get_region(&mut self, cell: H3Cell) -> io::Result<RegionInfo> {
         self.publish(
-            "region.get",
+            "region/request",
             Msg::Region(region::Msg::Request(Request::Get(cell))),
         )
         .await?;
@@ -42,7 +44,7 @@ pub trait RegionApi: Transport {
 
     async fn list_regions(&mut self) -> io::Result<Vec<RegionInfo>> {
         self.publish(
-            "region.list",
+            "region/request",
             Msg::Region(region::Msg::Request(Request::List)),
         )
         .await?;
@@ -51,7 +53,7 @@ pub trait RegionApi: Transport {
 
     async fn delete_region(&mut self, cell: H3Cell) -> io::Result<()> {
         self.publish(
-            "region.delete",
+            "region/request",
             Msg::Region(region::Msg::Request(Request::Delete(cell))),
         )
         .await?;

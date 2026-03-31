@@ -2,7 +2,7 @@ use std::io;
 
 use futures_core::Stream;
 
-use super::{no_response, unexpected};
+use super::no_response;
 use crate::msg::audio::{self, Event, Request, Response};
 use crate::msg::{Envelope, Msg};
 use crate::transport::Transport;
@@ -28,13 +28,15 @@ pub trait AudioApi: Transport {
             Msg::Audio(audio::Msg::Request(Request::ListCards)),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Audio(audio::Msg::Response(Response::Cards(list))),
-                ..
-            }) => Ok(list),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Audio(audio::Msg::Response(Response::Cards(list))),
+                    ..
+                }) => break Ok(list),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 
@@ -44,13 +46,15 @@ pub trait AudioApi: Transport {
             Msg::Audio(audio::Msg::Request(Request::ListCaptures { card })),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Audio(audio::Msg::Response(Response::Captures(list))),
-                ..
-            }) => Ok(list),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Audio(audio::Msg::Response(Response::Captures(list))),
+                    ..
+                }) => break Ok(list),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 
@@ -60,13 +64,15 @@ pub trait AudioApi: Transport {
             Msg::Audio(audio::Msg::Request(Request::ListPlaybacks { card })),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Audio(audio::Msg::Response(Response::Playbacks(list))),
-                ..
-            }) => Ok(list),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Audio(audio::Msg::Response(Response::Playbacks(list))),
+                    ..
+                }) => break Ok(list),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 }

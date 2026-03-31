@@ -162,7 +162,7 @@ fn create_space_via_backend() {
         .on_publish(move |envelope| match &envelope.msg {
             Msg::Space(space::Msg::Request(space::Request::Create(req))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "space.create",
+                    "space/request",
                     Msg::Space(space::Msg::Response(space::Response::Info(SpaceInfo {
                         cell: req.cell,
                         region: req.region,
@@ -210,7 +210,7 @@ fn create_aipe_via_backend() {
         .on_publish(move |envelope| match &envelope.msg {
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Create(req))) => {
                 Some(ServerMsg::Delivery(Envelope::new(
-                    "aipe.create",
+                    "aipe/request",
                     Msg::Aipe(aipe::Msg::Response(aipe::Response::Info(AipeInfo {
                         id: AipeId(42),
                         username: req.username.clone(),

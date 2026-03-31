@@ -2,7 +2,7 @@ use std::io;
 
 use futures_core::Stream;
 
-use super::{no_response, unexpected};
+use super::no_response;
 use crate::msg::network::{self, Event, Request, Response};
 use crate::msg::{Envelope, Msg};
 use crate::transport::Transport;
@@ -24,55 +24,61 @@ pub trait NetworkApi: Transport {
 
     async fn list_interfaces(&mut self) -> io::Result<Vec<network::InterfaceInfo>> {
         self.publish(
-            "network.list_interfaces",
+            "network/request",
             Msg::Network(network::Msg::Request(Request::ListInterfaces)),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Interfaces(list))),
-                ..
-            }) => Ok(list),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Interfaces(list))),
+                    ..
+                }) => break Ok(list),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 
     async fn list_connections(&mut self) -> io::Result<Vec<network::ConnectionInfo>> {
         self.publish(
-            "network.list_connections",
+            "network/request",
             Msg::Network(network::Msg::Request(Request::ListConnections)),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Connections(list))),
-                ..
-            }) => Ok(list),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Connections(list))),
+                    ..
+                }) => break Ok(list),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 
     async fn connect_wired(&mut self, interface: &str) -> io::Result<()> {
         self.publish(
-            "network.connect",
+            "network/request",
             Msg::Network(network::Msg::Request(Request::ConnectWired {
                 interface: interface.into(),
             })),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Ok)),
-                ..
-            }) => Ok(()),
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Error(e))),
-                ..
-            }) => Err(io::Error::other(e)),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Ok)),
+                    ..
+                }) => break Ok(()),
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Error(e))),
+                    ..
+                }) => break Err(io::Error::other(e)),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 
@@ -83,7 +89,7 @@ pub trait NetworkApi: Transport {
         passphrase: &str,
     ) -> io::Result<()> {
         self.publish(
-            "network.connect",
+            "network/request",
             Msg::Network(network::Msg::Request(Request::ConnectWifi {
                 interface: interface.into(),
                 ssid: ssid.into(),
@@ -91,39 +97,43 @@ pub trait NetworkApi: Transport {
             })),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Ok)),
-                ..
-            }) => Ok(()),
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Error(e))),
-                ..
-            }) => Err(io::Error::other(e)),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Ok)),
+                    ..
+                }) => break Ok(()),
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Error(e))),
+                    ..
+                }) => break Err(io::Error::other(e)),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 
     async fn disconnect_interface(&mut self, interface: &str) -> io::Result<()> {
         self.publish(
-            "network.disconnect",
+            "network/request",
             Msg::Network(network::Msg::Request(Request::Disconnect {
                 interface: interface.into(),
             })),
         )
         .await?;
-        match self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Ok)),
-                ..
-            }) => Ok(()),
-            Some(Envelope {
-                msg: Msg::Network(network::Msg::Response(Response::Error(e))),
-                ..
-            }) => Err(io::Error::other(e)),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Ok)),
+                    ..
+                }) => break Ok(()),
+                Some(Envelope {
+                    msg: Msg::Network(network::Msg::Response(Response::Error(e))),
+                    ..
+                }) => break Err(io::Error::other(e)),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     }
 }

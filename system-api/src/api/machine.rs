@@ -2,20 +2,22 @@ use std::io;
 
 use futures_core::Stream;
 
-use super::{no_response, unexpected};
+use super::no_response;
 use crate::msg::machine::{self, Event, MachineInfo, Request, Response};
 use crate::msg::{AipeId, Envelope, Msg};
 use crate::transport::Transport;
 
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
-        match $self.recv().await? {
-            Some(Envelope {
-                msg: Msg::Machine(machine::Msg::Response($pat)),
-                ..
-            }) => Ok($val),
-            Some(ref e) => Err(unexpected(e)),
-            None => Err(no_response()),
+        loop {
+            match $self.recv().await? {
+                Some(Envelope {
+                    msg: Msg::Machine(machine::Msg::Response($pat)),
+                    ..
+                }) => break Ok($val),
+                Some(_) => continue,
+                None => break Err(no_response()),
+            }
         }
     };
 }
@@ -25,7 +27,7 @@ pub trait MachineApi: Transport {
     /// Allocate a linux container for an aipe.
     async fn allocate_machine(&mut self, aipe: AipeId) -> io::Result<MachineInfo> {
         self.publish(
-            "machine.allocate",
+            "machine/allocate",
             Msg::Machine(machine::Msg::Request(Request::Allocate {
                 aipe,
                 bundle: None,
@@ -38,7 +40,7 @@ pub trait MachineApi: Transport {
     /// Release an aipe's machine.
     async fn release_machine(&mut self, aipe: AipeId) -> io::Result<()> {
         self.publish(
-            "machine.release",
+            "machine/release",
             Msg::Machine(machine::Msg::Request(Request::Release { aipe })),
         )
         .await?;
@@ -48,7 +50,7 @@ pub trait MachineApi: Transport {
     /// Query machine status for an aipe.
     async fn machine_status(&mut self, aipe: AipeId) -> io::Result<MachineInfo> {
         self.publish(
-            "machine.status",
+            "machine/status",
             Msg::Machine(machine::Msg::Request(Request::Status { aipe })),
         )
         .await?;
