@@ -16,16 +16,16 @@ aipe = []
 aipex = []
 machine = []
 skill = []
-transport-unix = ["dep:tokio"]
+transport-unix = ["conduits/channel"]
 transport-mock = []
 
 [dependencies]
 async-stream = "0.3"
+conduits = { path = "../support/conduits", default-features = false }
 derive_more = { version = "1", features = ["from"] }
 futures-core = "0.3"
 rkyv = { version = "0.8", default-features = true }
 rancor = "0.1"
-tokio = { version = "1", features = ["net", "io-util", "macros", "rt"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

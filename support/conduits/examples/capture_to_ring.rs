@@ -13,8 +13,8 @@
 
 use conduits::{
     Source,
-    audio::{AudioConfig, AudioSource},
-    buffer::{RingConsumer, RingProducer},
+    stream::audio::{AudioConfig, AudioSource},
+    stream::ring::{RingConsumer, RingProducer},
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

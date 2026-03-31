@@ -10,7 +10,7 @@ use crate::transport::Transport;
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         loop {
-            match $self.recv().await? {
+            match $self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Machine(machine::Msg::Response($pat)),
                     ..
@@ -61,7 +61,7 @@ pub trait MachineApi: Transport {
         async_stream::try_stream! {
             self.subscribe("machine/*").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::Machine(machine::Msg::Event(event)) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,

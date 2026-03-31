@@ -3,8 +3,9 @@ pub mod msg;
 pub mod pipeline;
 pub mod transport;
 
+/// Re-export conduits framing for direct use by the daemon.
 #[cfg(feature = "transport-unix")]
-pub mod frame;
+pub use conduits::channel::frame;
 #[cfg(feature = "transport-unix")]
 pub mod unix;
 

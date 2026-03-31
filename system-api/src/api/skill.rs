@@ -14,7 +14,7 @@ fn req(r: Request) -> Msg {
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         loop {
-            match $self.recv().await? {
+            match $self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Skill(skill::Msg::Response($pat)),
                     ..
@@ -66,7 +66,7 @@ pub trait SkillRegistry: Transport {
         async_stream::try_stream! {
             self.subscribe("skill/*").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::Skill(skill::Msg::Event(event)) }) => {
                         yield (topic, event);
                     }

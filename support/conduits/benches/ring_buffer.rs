@@ -1,6 +1,6 @@
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
-use conduits::buffer::{RingConsumer, RingProducer};
+use conduits::stream::ring::{RingConsumer, RingProducer};
 
 // Real-time audio/video frame sizes
 const AUDIO_SPEECH: usize = 512 * 2; // 16kHz mono i16, 512 samples = 1024 bytes

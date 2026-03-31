@@ -100,7 +100,7 @@ async fn source_block_size() {
 /// Tests the full Source → RingProducer → RingConsumer flow.
 #[tokio::test]
 async fn source_to_ring_buffer() {
-    use conduits::buffer::{RingConsumer, RingProducer};
+    use conduits::stream::ring::{RingConsumer, RingProducer};
 
     let data: Vec<i16> = (0..40).collect();
     let mut src = MemSource::new(data, 10);

@@ -1,4 +1,4 @@
-use conduits::buffer::{RingConsumer, RingProducer};
+use conduits::stream::ring::{RingConsumer, RingProducer};
 
 #[test]
 fn single_push_and_read() {

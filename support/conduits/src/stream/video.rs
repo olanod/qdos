@@ -4,7 +4,8 @@ use std::os::unix::io::{AsFd, BorrowedFd};
 
 use rusty_v4l2::{self, Device, Streaming};
 
-use crate::{Error, Result, Source};
+use super::Source;
+use crate::{Error, Result};
 
 pub use rusty_v4l2::PixelFormat;
 

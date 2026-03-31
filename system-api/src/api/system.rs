@@ -10,7 +10,7 @@ pub trait SystemApi: Transport {
         async_stream::try_stream! {
             self.subscribe("system/*").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::System(event) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,

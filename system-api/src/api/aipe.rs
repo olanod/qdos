@@ -18,7 +18,7 @@ fn req(r: Request) -> Msg {
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         loop {
-            match $self.recv().await? {
+            match $self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Aipe(aipe::Msg::Response($pat)),
                     ..
@@ -36,7 +36,8 @@ pub trait AipeApi: Transport {
     // -- CRUD --
 
     async fn create_aipe(&mut self, r: CreateAipe) -> io::Result<AipeInfo> {
-        self.publish("aipe/request", req(Request::Create(r))).await?;
+        self.publish("aipe/request", req(Request::Create(r)))
+            .await?;
         expect!(self, Response::Info(info) => info)
     }
 
@@ -46,7 +47,8 @@ pub trait AipeApi: Transport {
     }
 
     async fn list_aipes(&mut self, space: Option<H3Cell>) -> io::Result<Vec<AipeInfo>> {
-        self.publish("aipe/request", req(Request::List(space))).await?;
+        self.publish("aipe/request", req(Request::List(space)))
+            .await?;
         expect!(self, Response::Listed(list) => list)
     }
 
@@ -158,7 +160,7 @@ pub trait AipeApi: Transport {
         async_stream::try_stream! {
             self.subscribe("aipe/**").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::Aipe(aipe::Msg::Event(event)) }) => {
                         yield (topic, event);
                     }

@@ -1,3 +1,9 @@
+//! Length-prefixed rkyv framing over any async byte stream.
+//!
+//! Wire format: `[4 bytes: u32 BE length][rkyv payload]`
+//!
+//! Maximum frame size is 1 MB.
+
 use rancor::Strategy;
 use rkyv::{Archive, Deserialize, api::high::HighValidator, de::Pool, util::AlignedVec};
 use std::io;
@@ -5,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const MAX_FRAME: u32 = 1024 * 1024;
 
+/// Write a message as a length-prefixed rkyv frame.
 pub async fn write<W, T>(w: &mut W, msg: &T) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -24,6 +31,7 @@ where
     w.flush().await
 }
 
+/// Read a length-prefixed rkyv frame. Returns `None` on clean EOF.
 pub async fn read<R, T>(r: &mut R) -> io::Result<Option<T>>
 where
     R: AsyncRead + Unpin,

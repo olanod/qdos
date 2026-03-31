@@ -11,7 +11,7 @@ pub trait StorageApi: Transport {
         async_stream::try_stream! {
             self.subscribe("storage/*").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::Storage(event) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,

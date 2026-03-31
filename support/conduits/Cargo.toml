@@ -2,10 +2,11 @@
 name = "conduits"
 version = "0.1.0"
 edition = "2024"
-description = "I/O substrate for streaming data between processing nodes"
+description = "Streaming and messaging primitives for inter-process communication"
 
 [features]
-default = ["audio", "video"]
+default = ["channel"]
+channel = ["dep:rkyv", "dep:rancor", "dep:tokio"]
 audio = ["dep:rusty-alsa"]
 video = ["dep:rusty-v4l2"]
 
@@ -13,11 +14,18 @@ video = ["dep:rusty-v4l2"]
 rusty-alsa = { path = "../rusty-alsa", features = ["std"], optional = true }
 rusty-v4l2 = { path = "../rusty-v4l2", features = ["std"], optional = true }
 rustix = { workspace = true, features = ["fs", "event", "mm"] }
+rkyv = { version = "0.8", default-features = true, optional = true }
+rancor = { version = "0.1", optional = true }
+tokio = { version = "1", features = ["net", "io-util"], optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 pollster = "0.4"
+
+[[example]]
+name = "capture_to_ring"
+required-features = ["audio"]
 
 [[bench]]
 name = "ring_buffer"

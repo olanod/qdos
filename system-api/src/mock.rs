@@ -1,8 +1,9 @@
 use std::collections::{HashSet, VecDeque};
 use std::io;
 
+use conduits::Channel;
+
 use crate::msg::{ClientMsg, Envelope, Msg, ServerMsg};
-use crate::transport::Transport;
 
 /// Handler that produces a response for a given publish.
 type PublishHandler = Box<dyn FnMut(&Envelope) -> Option<ServerMsg> + Send>;
@@ -14,7 +15,7 @@ type IntervalHandler = Box<dyn FnMut(&IntervalContext) -> Option<Envelope> + Sen
 pub struct IntervalContext<'a> {
     /// How many times this specific interval has fired.
     pub tick: usize,
-    /// Total `recv_raw` calls since the mock was created.
+    /// Total `recv` calls since the mock was created.
     pub total_recv: usize,
     /// Currently active subscription patterns.
     pub subscriptions: &'a HashSet<String>,
@@ -81,7 +82,7 @@ pub struct MockTransport {
     publish_handlers: Vec<PublishHandler>,
     /// Interval-based event generators.
     intervals: Vec<Interval>,
-    /// Total recv_raw calls.
+    /// Total recv calls.
     total_recv: usize,
     /// Priority queue — pushed events and handler responses drain first.
     pending: VecDeque<ServerMsg>,
@@ -132,7 +133,7 @@ impl MockTransport {
         let total_recv = self.total_recv;
 
         for interval in &mut self.intervals {
-            if total_recv > 0 && total_recv % interval.every == 0 {
+            if total_recv > 0 && total_recv.is_multiple_of(interval.every) {
                 let ctx = IntervalContext {
                     tick: interval.fires,
                     total_recv,
@@ -148,8 +149,11 @@ impl MockTransport {
     }
 }
 
-impl Transport for MockTransport {
-    async fn send_raw(&mut self, msg: &ClientMsg) -> io::Result<()> {
+impl Channel for MockTransport {
+    type Send = ClientMsg;
+    type Recv = ServerMsg;
+
+    async fn send(&mut self, msg: &ClientMsg) -> io::Result<()> {
         self.sent.push(msg.clone());
 
         match msg {
@@ -177,7 +181,7 @@ impl Transport for MockTransport {
         Ok(())
     }
 
-    async fn recv_raw(&mut self) -> io::Result<Option<ServerMsg>> {
+    async fn recv(&mut self) -> io::Result<Option<ServerMsg>> {
         self.total_recv += 1;
 
         // Run interval handlers.
@@ -244,7 +248,7 @@ impl MockBuilder {
         self
     }
 
-    /// Register a callback that fires every `every_n_recv` calls to `recv_raw`.
+    /// Register a callback that fires every `every_n_recv` calls to `recv`.
     ///
     /// The callback receives an [`IntervalContext`] with the tick count,
     /// total recv calls, active subscriptions, and sent log.
@@ -338,7 +342,7 @@ mod tests {
         .await
         .unwrap();
 
-        let resp = mock.recv().await.unwrap().unwrap();
+        let resp = mock.recv_msg().await.unwrap().unwrap();
         assert_eq!(resp.topic, "aipe/response");
     }
 }

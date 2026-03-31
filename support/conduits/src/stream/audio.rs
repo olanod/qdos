@@ -4,7 +4,8 @@ use std::os::unix::io::{AsFd, BorrowedFd};
 
 use rusty_alsa::pcm::{self, Config, Pcm, Sample};
 
-use crate::{Error, Result, Sink, Source};
+use super::{Sink, Source};
+use crate::{Error, Result};
 
 /// Audio capture configuration.
 #[derive(Debug, Clone)]

@@ -1,17 +1,17 @@
 use std::io;
 
+use conduits::Channel;
+
 use crate::msg::{ClientMsg, Envelope, H3Cell, Msg, ServerMsg};
 
+/// qdos IPC protocol over a [`Channel`].
+///
+/// All higher-level methods have default implementations that delegate
+/// to [`Channel::send`] and [`Channel::recv`].
 #[allow(async_fn_in_trait)]
-pub trait Transport {
-    /// Send a raw client message. Backends must implement this.
-    async fn send_raw(&mut self, msg: &ClientMsg) -> io::Result<()>;
-
-    /// Receive a raw server message. Backends must implement this.
-    async fn recv_raw(&mut self) -> io::Result<Option<ServerMsg>>;
-
+pub trait Transport: Channel<Send = ClientMsg, Recv = ServerMsg> {
     async fn subscribe(&mut self, pattern: &str) -> io::Result<()> {
-        self.send_raw(&ClientMsg::Subscribe {
+        self.send(&ClientMsg::Subscribe {
             pattern: pattern.into(),
         })
         .await?;
@@ -19,7 +19,7 @@ pub trait Transport {
     }
 
     async fn unsubscribe(&mut self, pattern: &str) -> io::Result<()> {
-        self.send_raw(&ClientMsg::Unsubscribe {
+        self.send(&ClientMsg::Unsubscribe {
             pattern: pattern.into(),
         })
         .await?;
@@ -27,13 +27,13 @@ pub trait Transport {
     }
 
     async fn publish(&mut self, topic: &str, msg: Msg) -> io::Result<()> {
-        self.send_raw(&ClientMsg::Publish(Envelope::new(topic, msg)))
+        self.send(&ClientMsg::Publish(Envelope::new(topic, msg)))
             .await
     }
 
     async fn set_context(&mut self, space: H3Cell) -> io::Result<H3Cell> {
-        self.send_raw(&ClientMsg::SetContext { space }).await?;
-        match self.recv_raw().await? {
+        self.send(&ClientMsg::SetContext { space }).await?;
+        match self.recv().await? {
             Some(ServerMsg::ContextSet(cell)) => Ok(cell),
             Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
             other => Err(io::Error::new(
@@ -43,8 +43,8 @@ pub trait Transport {
         }
     }
 
-    async fn recv(&mut self) -> io::Result<Option<Envelope>> {
-        match self.recv_raw().await? {
+    async fn recv_msg(&mut self) -> io::Result<Option<Envelope>> {
+        match self.recv().await? {
             Some(ServerMsg::Delivery(envelope)) => Ok(Some(envelope)),
             Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
             Some(ServerMsg::Ack) | Some(ServerMsg::ContextSet(_)) | None => Ok(None),
@@ -52,7 +52,7 @@ pub trait Transport {
     }
 
     async fn expect_ack(&mut self) -> io::Result<()> {
-        match self.recv_raw().await? {
+        match self.recv().await? {
             Some(ServerMsg::Ack) => Ok(()),
             Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
             Some(other) => Err(io::Error::new(
@@ -66,3 +66,6 @@ pub trait Transport {
         }
     }
 }
+
+/// Blanket impl: any `Channel<Send=ClientMsg, Recv=ServerMsg>` is a `Transport`.
+impl<T: Channel<Send = ClientMsg, Recv = ServerMsg>> Transport for T {}

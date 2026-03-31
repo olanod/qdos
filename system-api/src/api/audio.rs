@@ -13,7 +13,7 @@ pub trait AudioApi: Transport {
         async_stream::try_stream! {
             self.subscribe("audio/*").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::Audio(audio::Msg::Event(event)) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,
@@ -29,7 +29,7 @@ pub trait AudioApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Audio(audio::Msg::Response(Response::Cards(list))),
                     ..
@@ -47,7 +47,7 @@ pub trait AudioApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Audio(audio::Msg::Response(Response::Captures(list))),
                     ..
@@ -65,7 +65,7 @@ pub trait AudioApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Audio(audio::Msg::Response(Response::Playbacks(list))),
                     ..

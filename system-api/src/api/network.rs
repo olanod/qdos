@@ -13,7 +13,7 @@ pub trait NetworkApi: Transport {
         async_stream::try_stream! {
             self.subscribe("network/*").await?;
             loop {
-                match self.recv().await? {
+                match self.recv_msg().await? {
                     Some(Envelope { topic, msg: Msg::Network(network::Msg::Event(event)) }) => yield (topic, event),
                     Some(_) => continue,
                     None => break,
@@ -29,7 +29,7 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Network(network::Msg::Response(Response::Interfaces(list))),
                     ..
@@ -47,7 +47,7 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Network(network::Msg::Response(Response::Connections(list))),
                     ..
@@ -67,7 +67,7 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Network(network::Msg::Response(Response::Ok)),
                     ..
@@ -98,7 +98,7 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Network(network::Msg::Response(Response::Ok)),
                     ..
@@ -122,7 +122,7 @@ pub trait NetworkApi: Transport {
         )
         .await?;
         loop {
-            match self.recv().await? {
+            match self.recv_msg().await? {
                 Some(Envelope {
                     msg: Msg::Network(network::Msg::Response(Response::Ok)),
                     ..

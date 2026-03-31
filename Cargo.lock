@@ -2855,6 +2855,8 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "pollster",
+ "rancor",
+ "rkyv",
  "rustix 1.1.4",
  "rusty-alsa",
  "rusty-v4l2",
@@ -8941,6 +8943,7 @@ name = "qdos-system-api"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "conduits",
  "derive_more 1.0.0",
  "futures-core",
  "rancor",
