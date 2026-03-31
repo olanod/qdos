@@ -78,7 +78,10 @@ fn handle_space_data(
         for info in spaces {
             let cell_index = match h3o::CellIndex::try_from(info.cell.0) {
                 Ok(c) => c,
-                Err(_) => continue,
+                Err(e) => {
+                    warn!("Skipping space with invalid H3 cell {:#x}: {e}", info.cell.0);
+                    continue;
+                }
             };
 
             // Skip if a space with this cell already exists.

@@ -222,11 +222,19 @@ impl Actor for SpaceRegistry {
             })
             .await;
 
-        // Load persisted state
+        // Load persisted state, skipping cells with invalid H3 indices
+        // (e.g. from a previous version with a bit-layout bug).
         match tokio::fs::read(&this.persist_path).await {
             Ok(bytes) => match rkyv::from_bytes::<Vec<space::SpaceInfo>, rancor::Error>(&bytes) {
                 Ok(spaces) => {
                     for info in spaces {
+                        if !info.cell.is_valid() {
+                            warn!(
+                                "Dropping persisted space with invalid cell {:016x}",
+                                info.cell.0
+                            );
+                            continue;
+                        }
                         let handle = this.create_handle(info.clone());
                         this.spaces.insert(info.cell, handle);
                     }
@@ -519,25 +527,42 @@ impl SpaceRegistry {
 }
 
 /// Generate a random valid H3 resolution-12 cell index.
+///
+/// Avoids the 12 pentagon base cells (which have only 5 children per
+/// resolution level, making digit 6 invalid and the cell rejected by
+/// strict H3 libraries like h3o).
 fn random_res12_cell() -> H3Cell {
+    // Pentagon base cells — these have 5 children, not 7, so digit 6 is
+    // invalid at child resolutions.  Easier to just skip them.
+    const PENTAGONS: [u64; 12] = [4, 14, 24, 38, 49, 58, 63, 72, 83, 97, 107, 117];
+
     let seed = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
 
-    let header: u64 = 0b1_0001_000_1100u64 << 52;
-    let base_cell = seed % 122;
+    // Bit 63 = 0, mode = 1 (Cell), reserved = 000, resolution = 12.
+    let header: u64 = 0b0001_000_1100u64 << 52;
+
+    // Pick a non-pentagon base cell (110 of 122 are hexagons).
+    let mut s = seed;
+    let base_cell = loop {
+        let candidate = s % 122;
+        if !PENTAGONS.contains(&candidate) {
+            break candidate;
+        }
+        s = s.wrapping_add(1);
+    };
     let mut h = header | (base_cell << 45);
 
-    let mut s = seed;
     for i in 0..12u32 {
         s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         let digit = (s >> 33) % 7;
-        h |= digit << (44 - i * 3);
+        h |= digit << (42 - i * 3);
     }
 
     for i in 12..15u32 {
-        h |= 7u64 << (44 - i * 3);
+        h |= 7u64 << (42 - i * 3);
     }
 
     H3Cell(h)
@@ -549,7 +574,7 @@ fn parent_res7(cell: H3Cell) -> H3Cell {
     h |= 7u64 << 52;
     h &= !((1u64 << 24) - 1);
     for i in 7..15u32 {
-        h |= 7u64 << (44 - i * 3);
+        h |= 7u64 << (42 - i * 3);
     }
     H3Cell(h)
 }
@@ -564,6 +589,36 @@ mod tests {
 
     const CELL_A: H3Cell = H3Cell(0x8a2a1072b59ffff);
     const CELL_B: H3Cell = H3Cell(0x8a2a1072b5bffff);
+
+    #[test]
+    fn random_cell_is_valid_h3() {
+        let cell = random_res12_cell();
+        assert!(cell.is_valid(), "cell {:#x} failed is_valid()", cell.0);
+        assert_eq!(cell.resolution(), 12);
+        assert_eq!(cell.0 >> 63, 0, "high bit must be 0");
+        // Digits at unused resolutions (13-15) must be 7.
+        for i in 12..15u32 {
+            let digit = (cell.0 >> (42 - i * 3)) & 0x7;
+            assert_eq!(digit, 7, "unused digit {i} should be 7");
+        }
+        // All used digits (res 1-12) must be 0-6.
+        for i in 0..12u32 {
+            let digit = (cell.0 >> (42 - i * 3)) & 0x7;
+            assert!(digit <= 6, "digit {i} = {digit}, expected 0-6");
+        }
+    }
+
+    #[test]
+    fn parent_res7_is_valid() {
+        let cell = random_res12_cell();
+        let parent = parent_res7(cell);
+        assert_eq!(parent.resolution(), 7);
+        // Digits 8-15 should be 7 (unused).
+        for i in 7..15u32 {
+            let digit = (parent.0 >> (42 - i * 3)) & 0x7;
+            assert_eq!(digit, 7, "unused digit {i} should be 7");
+        }
+    }
 
     #[tokio::test]
     async fn broker_table_crud() {

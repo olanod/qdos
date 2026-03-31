@@ -28,10 +28,19 @@ impl H3Cell {
     }
 
     /// True when the stored value looks like a valid H3 cell index.
-    /// H3 cells have mode = 1 in bits [59:56].
+    /// Checks high bit (must be 0), mode (must be 1), and reserved bits.
     pub fn is_valid(self) -> bool {
-        let mode = (self.0 >> 59) & 0xF;
-        mode == 1
+        let h = self.0;
+        // High bit must be 0.
+        if h >> 63 != 0 {
+            return false;
+        }
+        // Mode must be 1 (Cell).
+        if (h >> 59) & 0xF != 1 {
+            return false;
+        }
+        // Reserved bits (58-56) must be 0.
+        (h >> 56) & 0x7 == 0
     }
 
     /// True when this is a valid H3 cell at the given resolution.
