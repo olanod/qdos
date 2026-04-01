@@ -354,7 +354,7 @@ impl Devices {
             })?;
         }
         mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
-        mount("proc", "/proc", "proc", MountFlags::empty(), c"")?;
+        mount("proc", "/proc", "proc", MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC, c"hidepid=2")?;
         mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
         mount(
             "tmpfs",
