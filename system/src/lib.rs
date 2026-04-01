@@ -147,10 +147,12 @@ async fn wait_for_drm() {
 fn launch_ui() {
     use tracing::info;
     match std::process::Command::new("/bin/qdos-ui-system")
+        .env_clear()
         .env("HOME", "/run/qdos")
         .env("XDG_RUNTIME_DIR", "/run/qdos")
         .env("XDG_CACHE_HOME", "/run/qdos/cache")
         .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
+        .env("PATH", "/bin:/sbin")
         .spawn()
     {
         Ok(mut child) => {
