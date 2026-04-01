@@ -63,7 +63,14 @@ pub fn boot() {
 
     let mut signals = Signals::new([SIGINT, SIGTERM, SIGCHLD]).expect("install signal handle");
     // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
-    let Some(sys_pid) = Pid::from_raw(unsafe { fork() }) else {
+    let pid = unsafe { fork() };
+    if pid == -1 {
+        // Fork failed — run without supervisor rather than crashing.
+        warn!("fork() failed, running without supervisor");
+        return run_system();
+    }
+    let Some(sys_pid) = Pid::from_raw(pid) else {
+        // Child process (pid == 0)
         return run_system();
     };
 
