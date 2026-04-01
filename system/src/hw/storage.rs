@@ -96,9 +96,12 @@ impl Actor for Storage {
                 let is_root = btrfs.label == QDOS_LABEL;
                 let mount_point = if is_root {
                     Path::new(QDOS_MOUNT).into()
-                } else if !btrfs.label.is_empty() {
+                } else if !btrfs.label.is_empty() && is_safe_label(&btrfs.label) {
                     Path::new(DATA_MOUNT_BASE).join(&btrfs.label)
                 } else {
+                    if !btrfs.label.is_empty() {
+                        warn!("Unsafe btrfs label {:?} on {}, using device name", btrfs.label, this.name);
+                    }
                     Path::new(DATA_MOUNT_BASE).join(&this.name)
                 };
 
@@ -195,6 +198,16 @@ async fn probe_btrfs(dev_path: &Path) -> io::Result<Option<BtrfsInfo>> {
         .to_owned();
 
     Ok(Some(BtrfsInfo { uuid, label }))
+}
+
+/// Reject labels that could cause path traversal or mount confusion.
+fn is_safe_label(label: &str) -> bool {
+    !label.contains('/')
+        && !label.contains('\\')
+        && !label.contains('\0')
+        && label != "."
+        && label != ".."
+        && !label.starts_with('.')
 }
 
 async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Result<()> {
