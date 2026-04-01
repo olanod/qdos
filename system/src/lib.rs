@@ -168,6 +168,12 @@ fn run_system() {
         let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
         let broker_table = space::BrokerTable::new();
 
+        // hw must start first — it mounts /dev, /proc, /sys, /run, /data
+        // and loads kernel modules (including GPU drivers).
+        let hw = hw::device_manager(broker.clone()).await;
+        hw.wait_for_startup().await;
+
+        // P2P needs /proc and network interfaces, so it must start after HW.
         #[cfg(feature = "p2p")]
         let swarm_tx = {
             let (tx, rx) = p2p::spawn_swarm().await;
@@ -176,11 +182,6 @@ fn run_system() {
         };
         #[cfg(not(feature = "p2p"))]
         let swarm_tx: Option<tokio::sync::mpsc::UnboundedSender<p2p::SwarmCmd>> = None;
-
-        // hw must start first — it mounts /dev, /proc, /sys, /run, /data
-        // and loads kernel modules (including GPU drivers).
-        let hw = hw::device_manager(broker.clone()).await;
-        hw.wait_for_startup().await;
 
         // Wait for a DRM device to appear (GPU module loaded), then launch UI.
         // Only on real hardware — containers have no GPU or system UI.
