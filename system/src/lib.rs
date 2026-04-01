@@ -259,18 +259,29 @@ mod kernel {
     static RELEASE: OnceCell<String> = OnceCell::const_new();
     pub async fn release() -> &'static str {
         RELEASE
-            .get_or_init(async || read_release().await.expect("release file exists"))
+            .get_or_init(async || match read_release().await {
+                Ok(rel) => rel,
+                Err(e) => {
+                    tracing::error!("Failed to read kernel release: {e}");
+                    // Fall back to uname — always available after /proc is mounted.
+                    rustix::system::uname()
+                        .release()
+                        .to_str()
+                        .unwrap_or("unknown")
+                        .to_owned()
+                }
+            })
             .await
             .as_str()
     }
 
     async fn read_release() -> std::io::Result<String> {
-        let release = fs::read_dir("/usr/share/kernel")
+        let entry = fs::read_dir("/usr/share/kernel")
             .await?
             .next_entry()
             .await?
-            .expect("dir not empty");
-        fs::read_to_string(release.path().join("kernel.release"))
+            .ok_or_else(|| std::io::Error::other("/usr/share/kernel is empty"))?;
+        fs::read_to_string(entry.path().join("kernel.release"))
             .await
             .map(|s| s.trim().into())
     }
