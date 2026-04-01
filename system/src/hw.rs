@@ -360,14 +360,14 @@ impl Devices {
             "tmpfs",
             "/run",
             "tmpfs",
-            MountFlags::NOSUID | MountFlags::NODEV,
+            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
             c"size=8m,mode=755",
         )?;
         mount(
             "tmpfs",
             "/data",
             "tmpfs",
-            MountFlags::NOSUID | MountFlags::NODEV,
+            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
             c"size=1m,mode=755",
         )?;
         mount(
