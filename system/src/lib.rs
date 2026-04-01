@@ -171,7 +171,15 @@ fn run_system() {
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
         // and loads kernel modules (including GPU drivers).
         let hw = hw::device_manager(broker.clone()).await;
-        hw.wait_for_startup().await;
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            hw.wait_for_startup(),
+        )
+        .await
+        .is_err()
+        {
+            tracing::error!("Hardware init timed out after 30s — continuing with partial boot");
+        }
 
         // P2P needs /proc and network interfaces, so it must start after HW.
         #[cfg(feature = "p2p")]
