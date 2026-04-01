@@ -74,6 +74,7 @@ pub fn boot() {
         return run_system();
     };
 
+    let mut shutdown_started = false;
     for signal in signals.forever() {
         match Signal::from_named_raw(signal) {
             Some(Signal::CHILD) => {
@@ -98,6 +99,13 @@ pub fn boot() {
             }
             Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
                 trace!("got {sig:?}");
+                if shutdown_started {
+                    // Already shutting down — escalate immediately to SIGKILL.
+                    trace!("Repeated signal, forcing kill");
+                    let _ = kill_process(sys_pid, Signal::KILL);
+                    continue;
+                }
+                shutdown_started = true;
                 thread::spawn(move || {
                     const WAIT_TIMEOUT: u64 = 1;
                     if sig == Signal::INT {
