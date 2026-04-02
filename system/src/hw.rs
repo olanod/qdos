@@ -234,23 +234,13 @@ impl Message<DeviceDetected> for Devices {
                     device::Event::Removed(i) => ("device/removed", &i.subsystem),
                     device::Event::Changed(i) => ("device/changed", &i.subsystem),
                 };
-                // React to block device hotplug
-                if subsystem.as_deref() == Some("block") {
-                    self.handle_block_event(&event).await;
+                match subsystem.as_deref() {
+                    Some("block") => self.handle_block_event(&event).await,
+                    Some("net") => self.handle_net_event(&event).await,
+                    Some("drm") => self.handle_drm_event(&event).await,
+                    Some("sound") => self.handle_sound_event(&event).await,
+                    _ => {}
                 }
-                // React to network interface hotplug
-                if subsystem.as_deref() == Some("net") {
-                    self.handle_net_event(&event).await;
-                }
-                // React to DRM GPU hotplug
-                if subsystem.as_deref() == Some("drm") {
-                    self.handle_drm_event(&event).await;
-                }
-                // React to sound card hotplug
-                if subsystem.as_deref() == Some("sound") {
-                    self.handle_sound_event(&event).await;
-                }
-
                 let _ = self
                     .broker
                     .tell(Publish {
@@ -353,44 +343,34 @@ impl Devices {
                 }
             })?;
         }
-        mount("devtmpfs", "/dev", "devtmpfs", MountFlags::empty(), c"")?;
-        mount("proc", "/proc", "proc", MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC, c"hidepid=2")?;
-        mount("sysfs", "/sys", "sysfs", MountFlags::empty(), c"")?;
-        mount(
-            "tmpfs",
-            "/run",
-            "tmpfs",
-            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
-            c"size=8m,mode=755",
-        )?;
-        mount(
-            "tmpfs",
-            "/data",
-            "tmpfs",
-            MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
-            c"size=1m,mode=755",
-        )?;
-        mount(
-            "tmpfs",
-            "/qdos",
-            "tmpfs",
-            MountFlags::NOSUID | MountFlags::NODEV,
-            c"size=32m,mode=755",
-        )?;
-        debug!("mounted /dev /proc /sys /run /data");
+
+        const NSD: MountFlags = MountFlags::from_bits_truncate(
+            MountFlags::NOSUID.bits() | MountFlags::NODEV.bits(),
+        );
+        const NSDX: MountFlags =
+            MountFlags::from_bits_truncate(NSD.bits() | MountFlags::NOEXEC.bits());
+
+        let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
+            ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),
+            ("proc",     "/proc", "proc",     NSDX,                c"hidepid=2"),
+            ("sysfs",    "/sys",  "sysfs",    MountFlags::empty(), c""),
+            ("tmpfs",    "/run",  "tmpfs",    NSDX,                c"size=8m,mode=755"),
+            ("tmpfs",    "/data", "tmpfs",    NSDX,                c"size=1m,mode=755"),
+            ("tmpfs",    "/qdos", "tmpfs",    NSD,                 c"size=32m,mode=755"),
+        ];
+        for &(src, target, fstype, flags, data) in mounts {
+            mount(src, target, fstype, flags, data)?;
+        }
+        debug!("mounted /dev /proc /sys /run /data /qdos");
 
         // Rootfs is the initramfs — remount read-only now that the
-        // directories for mount points have been created. Everything
-        // mutable lives on devtmpfs, tmpfs, or btrfs volumes.
+        // directories for mount points have been created.
         // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain
         const MS_REMOUNT: u32 = 0x20;
-        let flags = MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY;
-        mount("", "/", "", flags, c"")?;
+        mount("", "/", "", MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY, c"")?;
         debug!("rootfs remounted read-only");
 
-        // Writable directories on tmpfs for runtime state
         fs::create_dir_all("/run/qdos").await.ok();
-
         Ok(())
     }
 }
@@ -421,18 +401,10 @@ impl Actor for Devices {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
-        for (_, card) in self.cards.drain() {
-            let _ = card.stop_gracefully().await;
-        }
-        for (_, iface) in self.ifaces.drain() {
-            let _ = iface.stop_gracefully().await;
-        }
-        for (_, disp) in self.displays.drain() {
-            let _ = disp.stop_gracefully().await;
-        }
-        for (_, disk) in self.disks.drain() {
-            let _ = disk.stop_gracefully().await;
-        }
+        stop_all(&mut self.cards).await;
+        stop_all(&mut self.ifaces).await;
+        stop_all(&mut self.displays).await;
+        stop_all(&mut self.disks).await;
         if let Some(task) = self.mon_abort.as_ref() {
             trace!("Stopping monitor stream");
             task.abort()
@@ -598,6 +570,12 @@ impl Devices {
                 }
             }
         }
+    }
+}
+
+async fn stop_all<A: Actor>(map: &mut HashMap<String, ActorRef<A>>) {
+    for (_, actor) in map.drain() {
+        let _ = actor.stop_gracefully().await;
     }
 }
 

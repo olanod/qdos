@@ -96,12 +96,12 @@ impl Actor for Storage {
                 let is_root = btrfs.label == QDOS_LABEL;
                 let mount_point = if is_root {
                     Path::new(QDOS_MOUNT).into()
-                } else if !btrfs.label.is_empty() && is_safe_label(&btrfs.label) {
+                } else if btrfs.label.is_empty() {
+                    Path::new(DATA_MOUNT_BASE).join(&this.name)
+                } else if is_safe_label(&btrfs.label) {
                     Path::new(DATA_MOUNT_BASE).join(&btrfs.label)
                 } else {
-                    if !btrfs.label.is_empty() {
-                        warn!("Unsafe btrfs label {:?} on {}, using device name", btrfs.label, this.name);
-                    }
+                    warn!("Unsafe btrfs label {:?} on {}, using device name", btrfs.label, this.name);
                     Path::new(DATA_MOUNT_BASE).join(&this.name)
                 };
 

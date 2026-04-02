@@ -49,7 +49,7 @@ unsafe extern "C" {
     fn fork() -> i32;
 }
 
-/// Entry point to do PID1 stuff and run system until it stops for some reason.
+/// Entry point: fork a supervisor (PID1) and run the system in the child.
 pub fn boot() {
     trace!("Booting qdos");
     std::panic::set_hook(Box::new(|info| {
@@ -61,19 +61,22 @@ pub fn boot() {
         tracing::error!("PANIC!!\n{payload}\n└─ at {location}");
     }));
 
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGCHLD]).expect("install signal handle");
+    let signals = Signals::new([SIGINT, SIGTERM, SIGCHLD]).expect("install signal handle");
     // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
     let pid = unsafe { fork() };
     if pid == -1 {
-        // Fork failed — run without supervisor rather than crashing.
         warn!("fork() failed, running without supervisor");
         return run_system();
     }
     let Some(sys_pid) = Pid::from_raw(pid) else {
-        // Child process (pid == 0)
-        return run_system();
+        return run_system(); // child (pid == 0)
     };
 
+    supervise(sys_pid, signals);
+}
+
+/// PID1 supervisor: reap the system child, relay signals with escalation.
+fn supervise(sys_pid: Pid, mut signals: Signals) {
     let mut shutdown_started = false;
     for signal in signals.forever() {
         match Signal::from_named_raw(signal) {
@@ -84,15 +87,16 @@ pub fn boot() {
                 };
                 trace!("Reaping child {pid}");
                 if pid == sys_pid {
-                    let mut exit_code = 0;
-                    if let Some(code) = status.exit_status() {
-                        trace!("System stopped with code {code}");
-                        exit_code = code;
-                    }
-                    if let Some(sig) = status.terminating_signal() {
-                        trace!("System stopped by signal {sig}");
-                        exit_code = 128 + sig;
-                    }
+                    let exit_code = status
+                        .exit_status()
+                        .inspect(|c| trace!("System stopped with code {c}"))
+                        .or_else(|| {
+                            status
+                                .terminating_signal()
+                                .inspect(|s| trace!("System stopped by signal {s}"))
+                                .map(|s| 128 + s)
+                        })
+                        .unwrap_or(0);
                     let _ = reboot(RebootCommand::PowerOff);
                     exit(exit_code);
                 }
@@ -100,20 +104,19 @@ pub fn boot() {
             Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
                 trace!("got {sig:?}");
                 if shutdown_started {
-                    // Already shutting down — escalate immediately to SIGKILL.
                     trace!("Repeated signal, forcing kill");
                     let _ = kill_process(sys_pid, Signal::KILL);
                     continue;
                 }
                 shutdown_started = true;
                 thread::spawn(move || {
-                    const WAIT_TIMEOUT: u64 = 1;
+                    const GRACE: Duration = Duration::from_secs(1);
                     if sig == Signal::INT {
                         let _ = kill_process(sys_pid, Signal::INT);
-                        std::thread::sleep(Duration::from_secs(WAIT_TIMEOUT));
+                        thread::sleep(GRACE);
                     }
                     let _ = kill_process(sys_pid, Signal::TERM);
-                    std::thread::sleep(Duration::from_secs(WAIT_TIMEOUT));
+                    thread::sleep(GRACE);
                     trace!("Timed out, DIE {sys_pid}!");
                     let _ = kill_process(sys_pid, Signal::KILL);
                 });
