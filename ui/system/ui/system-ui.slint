@@ -1,0 +1,63 @@
+import { Welcome } from "welcome.slint";
+import { ErrorScreen } from "error.slint";
+
+// Screen states:
+//   0 = Welcome (avatar + Start button, shown immediately on boot)
+//   2 = Main    (fullscreen viewport, faded in)
+//   3 = Overlay (maintenance panel) [Phase 2]
+//   4 = Error   (client crashed)
+//   5 = Installer [Phase 4]
+
+export component SystemUi inherits Window {
+    background: #F5F1EC;
+    preferred-width: 1920px;
+    preferred-height: 1080px;
+    default-font-family: "DejaVu Sans";
+    forward-focus: welcome;
+
+    in-out property <image> paper-texture;
+    in-out property <image> viewport;
+    in-out property <int> screen: 0;
+    in-out property <string> error-message;
+
+    // True once the main UI has produced its first frame.
+    in-out property <bool> main-ready: false;
+    // True after the user clicks Start.
+    in-out property <bool> start-requested: false;
+
+    callback start();
+    callback restart();
+
+    // --- Screen 0: Welcome (always rendered while screen == 0 OR fading) ---
+    welcome := Welcome {
+        paper-texture: root.paper-texture;
+        ready: root.main-ready;
+        starting: root.start-requested;
+        width: root.width;
+        height: root.height;
+        opacity: screen == 0 ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 600ms; easing: ease-in-out; }
+        start() => { root.start(); }
+    }
+
+    // --- Screen 2: Main viewport (faded in) ---
+    viewport-img := Image {
+        source: viewport;
+        width: root.width;
+        height: root.height;
+        image-fit: contain;
+        opacity: screen == 2 ? 1.0 : 0.0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 600ms; easing: ease-in-out; }
+    }
+
+    // --- Screen 4: Error ---
+    if screen == 4: ErrorScreen {
+        paper-texture: root.paper-texture;
+        error-message: root.error-message;
+        width: root.width;
+        height: root.height;
+        restart() => { root.restart(); }
+    }
+}

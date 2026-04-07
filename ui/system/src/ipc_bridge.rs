@@ -1,0 +1,172 @@
+//! Bridge between the system daemon (async IPC) and the Slint UI thread.
+//!
+//! Spawns a tokio runtime on a dedicated thread, connects to
+//! `/run/qdos/system.sock`, subscribes to events, and pushes updates
+//! to Slint via `invoke_from_event_loop`.
+
+use std::sync::mpsc;
+
+use qdos_system_api::msg::{self, Envelope, Msg};
+use qdos_system_api::Transport;
+
+use slint::ComponentHandle;
+
+use crate::SystemUi;
+
+/// Commands the UI can send to the daemon.
+pub enum Cmd {
+    Shutdown,
+    Reboot,
+}
+
+/// Start the IPC bridge. Returns a sender for UI -> daemon commands.
+/// If the daemon socket is unavailable, the bridge logs and returns normally
+/// (the UI continues in disconnected/demo mode).
+pub fn start(ui: slint::Weak<SystemUi>) -> mpsc::Sender<Cmd> {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+
+    std::thread::Builder::new()
+        .name("ipc".into())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+
+            rt.block_on(async move {
+                if let Err(e) = run(ui, cmd_rx).await {
+                    tracing::warn!("IPC bridge exited: {e}");
+                }
+            });
+        })
+        .expect("spawn ipc thread");
+
+    cmd_tx
+}
+
+async fn run(
+    ui: slint::Weak<SystemUi>,
+    cmd_rx: mpsc::Receiver<Cmd>,
+) -> std::io::Result<()> {
+    let socket = qdos_system_api::socket_path();
+
+    let mut transport = match qdos_system_api::UnixTransport::connect(&socket).await {
+        Ok(t) => {
+            tracing::info!("Connected to system daemon at {socket}");
+            t
+        }
+        Err(e) => {
+            tracing::info!("No system daemon at {socket}: {e} (running in demo mode)");
+            set_status(&ui, "demo mode");
+            return Ok(());
+        }
+    };
+
+    // Subscribe to system events
+    transport.subscribe("system/*").await?;
+    // Subscribe to input events from the daemon's InputManager
+    transport.subscribe("input/*").await?;
+
+    loop {
+        // Check for UI commands (non-blocking)
+        match cmd_rx.try_recv() {
+            Ok(Cmd::Shutdown) => {
+                transport
+                    .publish("system/shutdown", msg::system::Event::Stopping.into())
+                    .await?;
+            }
+            Ok(Cmd::Reboot) => {
+                transport
+                    .publish("system/reboot", msg::system::Event::Stopping.into())
+                    .await?;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => break,
+        }
+
+        // Receive next daemon event (with timeout so we can check commands)
+        let msg = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            transport.recv_msg(),
+        )
+        .await;
+
+        match msg {
+            Ok(Ok(Some(envelope))) => handle_event(&ui, envelope),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => {
+                tracing::warn!("IPC recv error: {e}");
+                break;
+            }
+            Err(_) => {} // timeout
+        }
+    }
+
+    Ok(())
+}
+
+fn handle_event(ui: &slint::Weak<SystemUi>, envelope: Envelope) {
+    match envelope.msg {
+        Msg::System(msg::system::Msg::Event(event)) => handle_system_event(ui, event),
+        Msg::Input(msg::input::Msg::Event(event)) => handle_input_event(ui, event),
+        _ => {
+            tracing::trace!("Unhandled IPC event: {:?}", envelope.topic);
+        }
+    }
+}
+
+fn handle_input_event(ui: &slint::Weak<SystemUi>, event: msg::input::Event) {
+    match event {
+        msg::input::Event::Key(key) => dispatch_key(ui, key),
+        msg::input::Event::DeviceAdded(info) => {
+            tracing::debug!("input device added: {} ({:?})", info.name, info.kind);
+        }
+        msg::input::Event::DeviceRemoved(id) => {
+            tracing::debug!("input device removed: {}", id.0);
+        }
+    }
+}
+
+fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
+    use slint::platform::WindowEvent;
+
+    // Skip non-text repeats and releases for now — only meaningful for the
+    // Welcome screen which only listens for press-with-text. Phase 2 (input
+    // forwarding to the compositor) will need to forward all events.
+    if key.text.is_empty() {
+        return;
+    }
+
+    let text = slint::SharedString::from(key.text.as_str());
+    let event = match key.state {
+        msg::input::KeyState::Pressed => WindowEvent::KeyPressed { text },
+        msg::input::KeyState::Repeat => WindowEvent::KeyPressRepeated { text },
+        msg::input::KeyState::Released => WindowEvent::KeyReleased { text },
+    };
+
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = handle.upgrade() {
+            ui.window().dispatch_event(event);
+        }
+    });
+}
+
+fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
+    match event {
+        msg::system::Event::Ready => set_status(ui, "system ready"),
+        msg::system::Event::Stopping => set_status(ui, "shutting down..."),
+        msg::system::Event::Status(status) => {
+            let text = format!(
+                "devices: {} | modules: {} | up {}s",
+                status.device_count, status.module_count, status.uptime_secs
+            );
+            set_status(ui, &text);
+        }
+    }
+}
+
+fn set_status(_ui: &slint::Weak<SystemUi>, text: &str) {
+    // No status UI yet — log only. Will be wired into the overlay panel in Phase 2.
+    tracing::info!("status: {text}");
+}

@@ -1,0 +1,56 @@
+export component ErrorScreen inherits Rectangle {
+    in property <image> paper-texture;
+    in property <string> error-message;
+
+    callback restart();
+
+    // Paper texture background
+    Image {
+        source: paper-texture;
+        width: root.width;
+        height: root.height;
+        image-fit: cover;
+    }
+
+    // Center column
+    VerticalLayout {
+        alignment: center;
+        x: (root.width - self.width) / 2;
+        width: 480px;
+        spacing: 20px;
+
+        // Title
+        Text {
+            text: "Main UI stopped";
+            font-size: 22px;
+            color: #5a4e3e;
+            horizontal-alignment: center;
+        }
+
+        // Error detail
+        if error-message != "": Text {
+            text: error-message;
+            font-size: 14px;
+            color: #8a7e6e;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        // Restart button
+        Rectangle {
+            height: 40px;
+            background: #5a4e3e;
+            border-radius: 4px;
+            TouchArea {
+                clicked => { root.restart(); }
+            }
+            Text {
+                text: "Restart";
+                font-size: 14px;
+                color: #F5F1EC;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

@@ -9,6 +9,10 @@ path = "src/main.rs"
 
 [dependencies]
 slint = { version = "1.15", default-features = false, features = ["std", "compat-1-2", "unstable-fontique-07"] }
+qdos-system-api = { path = "../../system-api", default-features = false, features = [
+    "system", "input", "transport-unix",
+] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "sync", "time", "macros"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
@@ -49,3 +53,6 @@ linuxkms-gl = [
     "slint/backend-linuxkms-noseat", "slint/renderer-skia-opengl",
     "compositor",
 ]
+
+[build-dependencies]
+slint-build = "1.15"

@@ -1,58 +1,26 @@
 #[cfg(feature = "compositor")]
 mod compositor;
+mod ipc_bridge;
 mod paper;
 #[cfg(feature = "test-client")]
 pub mod test_client;
 
-slint::slint! {
-    export component SystemUi inherits Window {
-        background: #F5F1EC;
-        preferred-width: 1920px;
-        preferred-height: 1080px;
-        default-font-family: "DejaVu Sans";
+slint::include_modules!();
 
-        in-out property <image> paper-texture;
-        in-out property <image> viewport;
-        in-out property <string> status: "starting...";
-        in-out property <bool> show-viewport: false;
+/// Screen state constants matching system-ui.slint.
+mod screen {
+    pub const WELCOME: i32 = 0;
+    pub const MAIN: i32 = 2;
+    // pub const OVERLAY: i32 = 3;
+    pub const ERROR: i32 = 4;
+    // pub const INSTALLER: i32 = 5;
+}
 
-        // Paper texture / splash (hidden when viewport is active)
-        if !show-viewport: Image {
-            source: paper-texture;
-            width: root.width;
-            height: root.height;
-            image-fit: cover;
-        }
-
-        // Logo (hidden when viewport is active)
-        if !show-viewport: Image {
-            source: @image-url("../assets/logo.png");
-            width: root.height * 0.3;
-            height: self.width;
-            x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
-            image-fit: contain;
-            image-rendering: smooth;
-        }
-
-        // Main UI viewport — fullscreen, shows client surface
-        if show-viewport: Image {
-            source: viewport;
-            width: root.width;
-            height: root.height;
-            image-fit: contain;
-        }
-
-        // Status text at the bottom (always visible during splash)
-        if !show-viewport: Text {
-            text: status;
-            font-size: 14px;
-            color: #8a7e6e;
-            horizontal-alignment: center;
-            x: 0;
-            y: root.height - 56px;
-            width: root.width;
-        }
+/// Try to transition into the main UI: only proceeds if the user has clicked
+/// Start AND the main UI has produced its first frame.
+fn try_enter_main(ui: &SystemUi) {
+    if ui.get_start_requested() && ui.get_main_ready() && ui.get_screen() == screen::WELCOME {
+        ui.set_screen(screen::MAIN);
     }
 }
 
@@ -65,7 +33,7 @@ fn register_fonts() {
 
 /// Launch the main UI as a Wayland client of the embedded compositor.
 #[cfg(feature = "compositor")]
-fn launch_main_ui(socket: &str) {
+fn launch_main_ui(socket: &str, ui_handle: slint::Weak<SystemUi>) {
     let socket = socket.to_string();
     std::thread::Builder::new()
         .name("main-ui".into())
@@ -86,24 +54,52 @@ fn launch_main_ui(socket: &str) {
             #[cfg(not(feature = "test-client"))]
             {
                 use std::process::Command;
-                match Command::new("/bin/planet-aipe")
+                let result = Command::new("/bin/planet-aipe")
                     .env("WAYLAND_DISPLAY", &socket)
                     .env("XDG_RUNTIME_DIR", "/run/qdos")
-                    .spawn()
-                {
+                    .spawn();
+
+                match result {
                     Ok(mut child) => {
                         tracing::info!("Launched planet-aipe (pid {})", child.id());
-                        if let Ok(status) = child.wait() {
-                            if !status.success() {
-                                tracing::warn!("planet-aipe exited: {status}");
+                        match child.wait() {
+                            Ok(status) if status.success() => {
+                                tracing::info!("planet-aipe exited cleanly");
+                            }
+                            Ok(status) => {
+                                let msg = format!("planet-aipe exited: {status}");
+                                tracing::warn!("{msg}");
+                                show_error(&ui_handle, &msg);
+                            }
+                            Err(e) => {
+                                let msg = format!("waiting for planet-aipe: {e}");
+                                tracing::warn!("{msg}");
+                                show_error(&ui_handle, &msg);
                             }
                         }
                     }
-                    Err(e) => tracing::warn!("Failed to launch planet-aipe: {e}"),
+                    Err(e) => {
+                        let msg = format!("failed to launch planet-aipe: {e}");
+                        tracing::warn!("{msg}");
+                        show_error(&ui_handle, &msg);
+                    }
                 }
             }
         })
         .ok();
+}
+
+/// Transition to the error screen from any thread.
+#[cfg(feature = "compositor")]
+fn show_error(ui_handle: &slint::Weak<SystemUi>, msg: &str) {
+    let msg = msg.to_string();
+    let handle = ui_handle.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = handle.upgrade() {
+            ui.set_error_message(msg.into());
+            ui.set_screen(screen::ERROR);
+        }
+    });
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
@@ -114,6 +110,17 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     let texture = paper::generate(1920, 1080, 42);
     ui.set_paper_texture(texture);
+
+    // Start IPC bridge to system daemon
+    let _ipc = ipc_bridge::start(ui.as_weak());
+
+    // Start callback — user clicked the Welcome screen Start button
+    let ui_start = ui.as_weak();
+    ui.on_start(move || {
+        let Some(ui) = ui_start.upgrade() else { return };
+        ui.set_start_requested(true);
+        try_enter_main(&ui);
+    });
 
     #[cfg(feature = "compositor")]
     {
@@ -131,12 +138,30 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 .name("compositor-init".into())
                 .spawn(move || {
                     let result = compositor::start(width, height);
+                    let ui_handle2 = ui_handle.clone();
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_handle.upgrade() {
+                        if let Some(ui) = ui_handle2.upgrade() {
                             match result {
                                 Ok(handle) => {
                                     tracing::info!("Compositor ready: {}", handle.socket);
-                                    launch_main_ui(&handle.socket);
+
+                                    // Stay on Welcome screen — main UI loads in the background.
+                                    let socket = handle.socket.clone();
+                                    let ui_launch = ui.as_weak();
+
+                                    // Restart callback — re-launches planet-aipe from the error screen.
+                                    let socket_restart = socket.clone();
+                                    let ui_restart = ui.as_weak();
+                                    ui.on_restart(move || {
+                                        if let Some(ui) = ui_restart.upgrade() {
+                                            ui.set_main_ready(false);
+                                            ui.set_error_message(Default::default());
+                                            ui.set_screen(screen::MAIN);
+                                        }
+                                        launch_main_ui(&socket_restart, ui_restart.clone());
+                                    });
+
+                                    launch_main_ui(&socket, ui_launch);
 
                                     let fb = handle.frame_buffer;
                                     let ui_weak = ui.as_weak();
@@ -158,17 +183,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                             buf.make_mut_bytes().copy_from_slice(&fb.pixels);
                                             ui.set_viewport(slint::Image::from_rgba8(buf));
 
-                                            if !ui.get_show_viewport() && fb.frame_count >= 5 {
-                                                ui.set_show_viewport(true);
+                                            // Mark main UI ready after enough frames have arrived.
+                                            if !ui.get_main_ready() && fb.frame_count >= 5 {
+                                                ui.set_main_ready(true);
+                                                try_enter_main(&ui);
                                             }
                                         },
                                     );
                                     std::mem::forget(timer);
-                                    ui.set_status("ready".into());
                                 }
                                 Err(e) => {
                                     tracing::warn!("Compositor failed: {e}");
-                                    ui.set_status(format!("compositor error: {e}").into());
+                                    ui.set_error_message(format!("compositor error: {e}").into());
+                                    ui.set_screen(screen::ERROR);
                                 }
                             }
                         }
