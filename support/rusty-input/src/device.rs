@@ -1,0 +1,177 @@
+//! evdev device: opens `/dev/input/eventN`, queries capabilities, classifies.
+
+use alloc::string::String;
+use core::fmt;
+
+use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
+use rustix::fs::{Mode, OFlags};
+
+use crate::codes;
+use crate::error::{Error, Result};
+use crate::sys::{self, ReadBytes, read_bytes};
+
+/// Stable identifier for an open device. Currently the kernel `eventN` index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DeviceId(pub u32);
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "event{}", self.0)
+    }
+}
+
+/// Coarse classification used to decide what events a device emits and
+/// where they should be routed (keyboard input vs pointer vs touch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKind {
+    Keyboard,
+    Mouse,
+    Touchpad,
+    Touchscreen,
+    Gamepad,
+    /// Has EV_KEY but doesn't fit any narrower category — power button,
+    /// lid switch, etc.
+    Buttons,
+    /// Nothing recognizable.
+    Other,
+}
+
+/// Static metadata about a device. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct DeviceInfo {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+}
+
+/// An opened evdev device.
+pub struct Device {
+    info: DeviceInfo,
+    fd: OwnedFd,
+}
+
+impl Device {
+    /// Open `/dev/input/eventN` non-blocking.
+    pub fn open(id: DeviceId) -> Result<Self> {
+        let mut path_buf = [0u8; 32];
+        let path = format_event_path(&mut path_buf, id.0);
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(Error::from)?;
+
+        let name = read_name(fd.as_fd())?;
+        let kind = classify(fd.as_fd())?;
+
+        Ok(Self {
+            info: DeviceInfo { id, name, kind },
+            fd,
+        })
+    }
+
+    pub fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    /// Borrow the underlying fd. Use with an async reactor (e.g.
+    /// `tokio::io::unix::AsyncFd`) to get readiness notifications.
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+
+    /// Drain pending events. Returns the events read in this call; an empty
+    /// slice means the device is currently quiet (EAGAIN).
+    pub fn read_pending(&self, out: &mut [sys::InputEvent]) -> Result<usize> {
+        let mut n = 0;
+        while n < out.len() {
+            match sys::read_event(&self.fd)? {
+                Some(ev) => {
+                    out[n] = ev;
+                    n += 1;
+                }
+                None => break,
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// Format `"/dev/input/eventN\0"` into a fixed buffer; returns the path slice
+/// (without the trailing NUL, which `rustix::fs::open` doesn't need).
+fn format_event_path(buf: &mut [u8; 32], idx: u32) -> &str {
+    const PREFIX: &[u8] = b"/dev/input/event";
+    buf[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut tmp = [0u8; 10];
+    let mut n = idx;
+    let mut len = 0;
+    if n == 0 {
+        tmp[0] = b'0';
+        len = 1;
+    } else {
+        while n > 0 {
+            tmp[len] = b'0' + (n % 10) as u8;
+            n /= 10;
+            len += 1;
+        }
+    }
+    for i in 0..len {
+        buf[PREFIX.len() + i] = tmp[len - 1 - i];
+    }
+    let total = PREFIX.len() + len;
+    // Safety: all bytes are ASCII.
+    unsafe { core::str::from_utf8_unchecked(&buf[..total]) }
+}
+
+fn read_name(fd: BorrowedFd<'_>) -> Result<String> {
+    let mut buf = [0u8; 256];
+    let n = read_bytes(fd, ReadBytes::name(&mut buf))?;
+    // The kernel includes a trailing NUL — strip it and any trailing zeroes.
+    let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
+    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+}
+
+fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
+    // Supported event types
+    let mut ev_bits = [0u8; 4]; // EV_MAX = 0x1f, fits in 4 bytes
+    read_bytes(fd, ReadBytes::supported_event_types(&mut ev_bits))?;
+
+    let has_key = sys::bit_set(&ev_bits, codes::EV_KEY as usize);
+    let has_rel = sys::bit_set(&ev_bits, codes::EV_REL as usize);
+    let has_abs = sys::bit_set(&ev_bits, codes::EV_ABS as usize);
+
+    // Read EV_KEY bitmap if present
+    if has_key {
+        let mut key_bits = [0u8; (codes::KEY_CNT + 7) / 8];
+        read_bytes(fd, ReadBytes::supported_codes(codes::EV_KEY as u8, &mut key_bits))?;
+
+        let has_letters = sys::bit_set(&key_bits, codes::KEY_A as usize)
+            && sys::bit_set(&key_bits, codes::KEY_Z as usize);
+        let has_btn_left = sys::bit_set(&key_bits, codes::BTN_LEFT as usize);
+        let has_btn_touch = sys::bit_set(&key_bits, codes::BTN_TOUCH as usize);
+        let has_btn_finger = sys::bit_set(&key_bits, codes::BTN_TOOL_FINGER as usize);
+        let has_btn_gamepad = sys::bit_set(&key_bits, codes::BTN_GAMEPAD as usize);
+
+        if has_btn_gamepad {
+            return Ok(DeviceKind::Gamepad);
+        }
+        if has_letters {
+            return Ok(DeviceKind::Keyboard);
+        }
+        if has_btn_touch && has_abs {
+            // Distinguish touchpad (has BTN_TOOL_FINGER) from touchscreen
+            return Ok(if has_btn_finger {
+                DeviceKind::Touchpad
+            } else {
+                DeviceKind::Touchscreen
+            });
+        }
+        if has_btn_left && has_rel {
+            return Ok(DeviceKind::Mouse);
+        }
+        return Ok(DeviceKind::Buttons);
+    }
+
+    Ok(DeviceKind::Other)
+}
