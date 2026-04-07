@@ -1,4 +1,7 @@
 //! evdev kernel ABI: `struct input_event`, ioctls, helpers.
+//!
+//! Everything in this module is crate-internal. The only types we re-export
+//! are [`InputEvent`] and [`INPUT_EVENT_SIZE`] (via `lib.rs`).
 
 use core::ffi::c_void;
 
@@ -13,6 +16,9 @@ use crate::error::{Error, Result};
 /// On 64-bit Linux this is 24 bytes total. The kernel always uses
 /// `__kernel_long_t` for the timeval fields, which is `i64` on x86_64
 /// and aarch64 (the platforms we target).
+///
+/// All fields are integer-typed, so the struct has no padding bytes and no
+/// uninitialized memory — [`as_bytes_mut`] is therefore sound.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct InputEvent {
@@ -25,23 +31,28 @@ pub struct InputEvent {
 
 pub const INPUT_EVENT_SIZE: usize = core::mem::size_of::<InputEvent>();
 
-const E: u8 = b'E';
-
-// EVIOCGVERSION  _IOR('E', 0x01, int)
-pub const EVIOCGVERSION: Opcode =
-    rustix::ioctl::opcode::read::<i32>(E, 0x01);
-
-// EVIOCGID       _IOR('E', 0x02, struct input_id)
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct InputId {
-    pub bustype: u16,
-    pub vendor: u16,
-    pub product: u16,
-    pub version: u16,
+/// Reinterpret an [`InputEvent`] as a mutable byte array for raw I/O.
+///
+/// # Safety argument
+///
+/// [`InputEvent`] is `#[repr(C)]` with only integer-typed fields and no
+/// implicit padding (24 bytes = 8 + 8 + 2 + 2 + 4 on 64-bit). Every byte
+/// of the value is meaningful, and initializing an `InputEvent` via
+/// `Default` zero-initializes the whole struct. Converting to `&mut [u8]`
+/// therefore never exposes uninitialized memory and any byte pattern the
+/// kernel writes back is a valid `InputEvent`.
+pub(crate) fn as_bytes_mut(ev: &mut InputEvent) -> &mut [u8; INPUT_EVENT_SIZE] {
+    // Safety: see the safety argument above.
+    unsafe { &mut *(ev as *mut InputEvent as *mut [u8; INPUT_EVENT_SIZE]) }
 }
 
-pub const EVIOCGID: Opcode = rustix::ioctl::opcode::read::<InputId>(E, 0x02);
+/// Reinterpret an [`InputEvent`] as a shared byte slice for raw I/O.
+pub(crate) fn as_bytes(ev: &InputEvent) -> &[u8; INPUT_EVENT_SIZE] {
+    // Safety: see `as_bytes_mut`.
+    unsafe { &*(ev as *const InputEvent as *const [u8; INPUT_EVENT_SIZE]) }
+}
+
+const E: u8 = b'E';
 
 // EVIOCGNAME(len) _IOC(_IOC_READ, 'E', 0x06, len)
 // EVIOCGBIT(ev, len) _IOC(_IOC_READ, 'E', 0x20 + ev, len)
@@ -50,14 +61,14 @@ pub const EVIOCGID: Opcode = rustix::ioctl::opcode::read::<InputId>(E, 0x02);
 // helpers — we implement `Ioctl` directly with a runtime opcode.
 
 /// Variable-length read ioctl that fills a `&mut [u8]` from the kernel.
-pub struct ReadBytes<'a> {
+pub(crate) struct ReadBytes<'a> {
     opcode: Opcode,
     buf: &'a mut [u8],
 }
 
 impl<'a> ReadBytes<'a> {
     /// `EVIOCGNAME(len)` — fetches the device name string.
-    pub fn name(buf: &'a mut [u8]) -> Self {
+    pub(crate) fn name(buf: &'a mut [u8]) -> Self {
         Self {
             opcode: opcode::from_components(Direction::Read, E, 0x06, buf.len()),
             buf,
@@ -65,7 +76,7 @@ impl<'a> ReadBytes<'a> {
     }
 
     /// `EVIOCGBIT(0, len)` — fetches the supported event-type bitmap.
-    pub fn supported_event_types(buf: &'a mut [u8]) -> Self {
+    pub(crate) fn supported_event_types(buf: &'a mut [u8]) -> Self {
         Self {
             opcode: opcode::from_components(Direction::Read, E, 0x20, buf.len()),
             buf,
@@ -74,7 +85,7 @@ impl<'a> ReadBytes<'a> {
 
     /// `EVIOCGBIT(ev_type, len)` — fetches the supported codes bitmap for a
     /// given event type (e.g. `EV_KEY`, `EV_ABS`).
-    pub fn supported_codes(ev_type: u8, buf: &'a mut [u8]) -> Self {
+    pub(crate) fn supported_codes(ev_type: u8, buf: &'a mut [u8]) -> Self {
         debug_assert!(ev_type <= 0x1f);
         Self {
             opcode: opcode::from_components(
@@ -113,13 +124,13 @@ unsafe impl<'a> Ioctl for ReadBytes<'a> {
 }
 
 /// Run a `ReadBytes` ioctl and return the number of bytes the kernel wrote.
-pub fn read_bytes(fd: BorrowedFd<'_>, ioc: ReadBytes<'_>) -> Result<usize> {
+pub(crate) fn read_bytes(fd: BorrowedFd<'_>, ioc: ReadBytes<'_>) -> Result<usize> {
     unsafe { rustix::ioctl::ioctl(fd, ioc) }.map_err(Error::from)
 }
 
 /// Test whether bit `n` is set in a little-endian byte bitmap.
 #[inline]
-pub fn bit_set(bits: &[u8], n: usize) -> bool {
+pub(crate) fn bit_set(bits: &[u8], n: usize) -> bool {
     let byte = n / 8;
     let mask = 1u8 << (n % 8);
     bits.get(byte).is_some_and(|b| (b & mask) != 0)
@@ -130,15 +141,9 @@ pub fn bit_set(bits: &[u8], n: usize) -> bool {
 ///
 /// A read of 0 bytes is treated as [`Error::Disconnected`] — the device file
 /// was closed or the device went away mid-loop.
-pub fn read_event(fd: &impl AsFd) -> Result<Option<InputEvent>> {
+pub(crate) fn read_event(fd: &impl AsFd) -> Result<Option<InputEvent>> {
     let mut ev = InputEvent::default();
-    let buf = unsafe {
-        core::slice::from_raw_parts_mut(
-            (&mut ev as *mut InputEvent).cast::<u8>(),
-            INPUT_EVENT_SIZE,
-        )
-    };
-    match rustix::io::read(fd, buf) {
+    match rustix::io::read(fd, as_bytes_mut(&mut ev)) {
         Ok(n) if n == INPUT_EVENT_SIZE => Ok(Some(ev)),
         Ok(0) => Err(Error::Disconnected),
         Ok(_) => Err(Error::ShortRead),

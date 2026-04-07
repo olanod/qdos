@@ -58,7 +58,7 @@ impl Device {
     /// an attacker replacing a device node with a symlink or regular file
     /// to get us to read arbitrary content.
     pub fn open(id: DeviceId) -> Result<Self> {
-        let mut path_buf = [0u8; 32];
+        let mut path_buf = [0u8; EVENT_PATH_BUF];
         let path = format_event_path(&mut path_buf, id.0);
         let fd = rustix::fs::open(
             path,
@@ -121,12 +121,23 @@ impl AsRawFd for Device {
     }
 }
 
-/// Format `"/dev/input/eventN\0"` into a fixed buffer; returns the path slice
-/// (without the trailing NUL, which `rustix::fs::open` doesn't need).
-fn format_event_path(buf: &mut [u8; 32], idx: u32) -> &str {
-    const PREFIX: &[u8] = b"/dev/input/event";
-    buf[..PREFIX.len()].copy_from_slice(PREFIX);
-    let mut tmp = [0u8; 10];
+/// Prefix of every `/dev/input/eventN` path.
+const EVENT_PATH_PREFIX: &[u8] = b"/dev/input/event";
+
+/// Maximum decimal digits required for a `u32` (u32::MAX = 4294967295 → 10).
+const U32_MAX_DIGITS: usize = 10;
+
+/// Fixed buffer size sufficient for `EVENT_PATH_PREFIX` + the longest
+/// decimal representation of a `u32`.
+const EVENT_PATH_BUF: usize = EVENT_PATH_PREFIX.len() + U32_MAX_DIGITS;
+
+/// Format `"/dev/input/eventN"` into a fixed-size buffer. The buffer is
+/// sized exactly to the worst case, so the assert never fires in practice
+/// but guards against future widening of [`DeviceId`]'s inner type.
+fn format_event_path(buf: &mut [u8; EVENT_PATH_BUF], idx: u32) -> &str {
+    buf[..EVENT_PATH_PREFIX.len()].copy_from_slice(EVENT_PATH_PREFIX);
+
+    let mut tmp = [0u8; U32_MAX_DIGITS];
     let mut n = idx;
     let mut len = 0;
     if n == 0 {
@@ -140,10 +151,11 @@ fn format_event_path(buf: &mut [u8; 32], idx: u32) -> &str {
         }
     }
     for i in 0..len {
-        buf[PREFIX.len() + i] = tmp[len - 1 - i];
+        buf[EVENT_PATH_PREFIX.len() + i] = tmp[len - 1 - i];
     }
-    let total = PREFIX.len() + len;
-    // Safety: all bytes are ASCII.
+    let total = EVENT_PATH_PREFIX.len() + len;
+    // Safety: bytes written are ASCII (the prefix is ASCII, `tmp` contains
+    // only `'0'..='9'`), so the slice is valid UTF-8.
     unsafe { core::str::from_utf8_unchecked(&buf[..total]) }
 }
 

@@ -15,7 +15,7 @@ use rustix::ioctl::{Direction, Ioctl, IoctlOutput, Opcode, opcode};
 
 use crate::codes;
 use crate::error::{Error, Result};
-use crate::sys::{INPUT_EVENT_SIZE, InputEvent};
+use crate::sys::{self, InputEvent};
 
 const U: u8 = b'U';
 const UINPUT_MAX_NAME_SIZE: usize = 80;
@@ -57,25 +57,41 @@ const UI_DEV_DESTROY: Opcode = opcode::none(U, 2);
 const UI_DEV_SETUP: Opcode = opcode::write::<UinputSetup>(U, 3);
 // UI_SET_EVBIT  _IOW('U', 100, int)
 //
-// *Despite* the _IOW declaration, the uinput driver reads the value directly
-// from the ioctl arg register (not via pointer indirection). We have to emit
-// the opcode with the correct encoding but pass the int inline.
+// Despite the `_IOW` declaration, the uinput driver reads the value directly
+// from the ioctl `arg` register (not via pointer indirection). We still
+// encode the opcode as "writes an i32" so the encoded size matches what
+// the kernel expects, but pass the integer value inline rather than via a
+// pointer-to-int. See [`UinputIntArg`].
 const UI_SET_EVBIT: Opcode = opcode::write::<i32>(U, 100);
 const UI_SET_KEYBIT: Opcode = opcode::write::<i32>(U, 101);
 
-/// Ioctl wrapper that passes a 32-bit value by register (the kernel reads
-/// it directly from `arg`, not via pointer indirection).
-struct IoctlSetIntByArg<const OPCODE: Opcode> {
+/// Pass an `i32` as the raw ioctl `arg` value instead of via pointer.
+///
+/// # Safety
+///
+/// This is **only** valid for a very small set of uinput ioctls whose
+/// kernel implementation reads the arg as an immediate integer rather than
+/// dereferencing it as a pointer:
+///
+/// - `UI_SET_EVBIT`
+/// - `UI_SET_KEYBIT`
+/// - (other `UI_SET_*BIT` variants, if ever needed)
+///
+/// Using this wrapper with **any other opcode** is undefined behavior, so
+/// it is crate-private and only reachable through
+/// [`VirtualKeyboard::create`], which hard-codes the two allowed opcodes
+/// above.
+struct UinputIntArg<const OPCODE: Opcode> {
     value: i32,
 }
 
-impl<const OPCODE: Opcode> IoctlSetIntByArg<OPCODE> {
+impl<const OPCODE: Opcode> UinputIntArg<OPCODE> {
     fn new(value: i32) -> Self {
         Self { value }
     }
 }
 
-unsafe impl<const OPCODE: Opcode> Ioctl for IoctlSetIntByArg<OPCODE> {
+unsafe impl<const OPCODE: Opcode> Ioctl for UinputIntArg<OPCODE> {
     type Output = ();
     const IS_MUTATING: bool = false;
 
@@ -84,8 +100,9 @@ unsafe impl<const OPCODE: Opcode> Ioctl for IoctlSetIntByArg<OPCODE> {
     }
 
     fn as_ptr(&mut self) -> *mut c_void {
-        // Pass the integer value as the raw arg. The kernel interprets the
-        // "pointer" as a plain integer, which is what uinput expects here.
+        // Smuggle the integer value through the pointer slot — the kernel
+        // reads it as an immediate for the opcodes listed in this type's
+        // safety contract.
         self.value as usize as *mut c_void
     }
 
@@ -169,7 +186,7 @@ impl VirtualKeyboard {
         unsafe {
             rustix::ioctl::ioctl(
                 &fd,
-                IoctlSetIntByArg::<{ UI_SET_EVBIT }>::new(codes::EV_KEY as i32),
+                UinputIntArg::<{ UI_SET_EVBIT }>::new(codes::EV_KEY as i32),
             )
             .map_err(Error::from)?;
         }
@@ -205,7 +222,7 @@ impl VirtualKeyboard {
             unsafe {
                 rustix::ioctl::ioctl(
                     &fd,
-                    IoctlSetIntByArg::<{ UI_SET_KEYBIT }>::new(key as i32),
+                    UinputIntArg::<{ UI_SET_KEYBIT }>::new(key as i32),
                 )
                 .map_err(Error::from)?;
             }
@@ -271,13 +288,7 @@ impl VirtualKeyboard {
             code,
             value,
         };
-        let buf = unsafe {
-            core::slice::from_raw_parts(
-                (&ev as *const InputEvent).cast::<u8>(),
-                INPUT_EVENT_SIZE,
-            )
-        };
-        rustix::io::write(self.fd.as_fd(), buf)
+        rustix::io::write(self.fd.as_fd(), sys::as_bytes(&ev))
             .map(|_| ())
             .map_err(Error::from)
     }
