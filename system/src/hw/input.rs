@@ -82,9 +82,36 @@ impl Actor for InputManager {
     }
 }
 
+/// Open a `/dev/input/eventN` with short retries.
+///
+/// On systems where udev is running (e.g. dev hosts running the test suite),
+/// there's a brief window after the device node appears during which
+/// ownership/mode are still being set by udev rules — opening in that window
+/// returns EACCES. In qdos production there's no udev, but devtmpfs can also
+/// lag a few ms between the uevent and the node being mknod'd. Either way, a
+/// tight retry loop with a small backoff is much more robust than a single
+/// fixed sleep.
+async fn open_with_retry(id: DeviceId) -> rusty_input::Result<Device> {
+    const MAX_ATTEMPTS: usize = 20;
+    const BACKOFF: std::time::Duration = std::time::Duration::from_millis(25);
+
+    let mut last_err = rusty_input::Error::DeviceNotFound;
+    for _ in 0..MAX_ATTEMPTS {
+        match Device::open(id) {
+            Ok(d) => return Ok(d),
+            Err(e @ (rusty_input::Error::PermissionDenied | rusty_input::Error::DeviceNotFound)) => {
+                last_err = e;
+                tokio::time::sleep(BACKOFF).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err)
+}
+
 /// Open a device, classify, and (if it's a keyboard for now) spawn a reader task.
 async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
-    let device = match Device::open(id) {
+    let device = match open_with_retry(id).await {
         Ok(d) => d,
         Err(e) => {
             debug!("input: open {id}: {e}");
@@ -178,8 +205,6 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
                     let Some(id) = evt.input_event_id() else { continue };
                     match evt.action {
                         UeventAction::Add => {
-                            // Tiny delay so /dev/input/eventN exists by the time we open it.
-                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                             spawn_device_reader(&mgr, id).await;
                         }
                         UeventAction::Remove => {
