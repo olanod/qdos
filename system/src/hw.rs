@@ -31,6 +31,7 @@ use tracing::{debug, info, trace, warn};
 
 pub(crate) mod audio;
 pub(crate) mod display;
+pub mod input;
 mod modules_db;
 pub(crate) mod network;
 pub(crate) mod storage;

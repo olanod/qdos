@@ -21,9 +21,9 @@ pub mod aipe;
 pub mod container;
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
-mod hw;
+pub mod hw;
 #[cfg(feature = "distro")]
-mod hw;
+pub mod hw;
 mod ipc;
 #[cfg(feature = "eyra")]
 mod libc_shim;
@@ -215,6 +215,10 @@ fn run_system() {
         // These actors need /run and /data to be mounted
         #[cfg(feature = "distro")]
         let _audio = hw::audio::audio_manager(broker.clone());
+        // Input devices: read /dev/input/event* directly, publish to input/*.
+        // Only meaningful on real hardware where /dev/input exists.
+        #[cfg(feature = "distro")]
+        let _input = hw::input::input_manager(broker.clone());
         let net = network::network_manager(broker.clone());
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
