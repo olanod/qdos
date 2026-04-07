@@ -174,6 +174,117 @@ fn parse_uevent(buf: &[u8]) -> Option<Uevent> {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_add_with_summary_and_devname() {
+        // Exactly what the kernel sends for the char device side of a
+        // uinput keyboard creation. First record is the summary without
+        // an `=`, which the shape-based skip should ignore.
+        let msg = b"add@/devices/virtual/input/input7/event5\0\
+                    ACTION=add\0\
+                    DEVPATH=/devices/virtual/input/input7/event5\0\
+                    SUBSYSTEM=input\0\
+                    MAJOR=13\0\
+                    MINOR=69\0\
+                    DEVNAME=input/event5\0\
+                    SEQNUM=4242\0";
+
+        let u = parse_uevent(msg).expect("should parse");
+        assert_eq!(u.action, UeventAction::Add);
+        assert_eq!(u.subsystem, "input");
+        assert_eq!(u.devname, "input/event5");
+        assert_eq!(u.input_event_id(), Some(DeviceId(5)));
+    }
+
+    #[test]
+    fn parses_remove() {
+        let msg = b"remove@/devices/virtual/input/input7/event5\0\
+                    ACTION=remove\0\
+                    SUBSYSTEM=input\0\
+                    DEVNAME=input/event5\0";
+        let u = parse_uevent(msg).expect("should parse");
+        assert_eq!(u.action, UeventAction::Remove);
+    }
+
+    #[test]
+    fn rejects_missing_devname() {
+        // The class-device side of the same hotplug has no DEVNAME
+        // (only the child event node does). We treat it as unparseable
+        // so the caller retries and picks up the next datagram.
+        let msg = b"add@/devices/virtual/input/input7\0\
+                    ACTION=add\0\
+                    SUBSYSTEM=input\0\
+                    NAME=\"test-kbd\"\0";
+        assert!(parse_uevent(msg).is_none());
+    }
+
+    #[test]
+    fn rejects_missing_subsystem() {
+        let msg = b"add@/something\0ACTION=add\0DEVNAME=foo\0";
+        assert!(parse_uevent(msg).is_none());
+    }
+
+    #[test]
+    fn skips_records_without_equals_regardless_of_position() {
+        // Two summary-like records, both should be skipped.
+        let msg = b"add@/a\0\
+                    summary-line-two\0\
+                    ACTION=add\0\
+                    SUBSYSTEM=input\0\
+                    DEVNAME=input/event9\0";
+        let u = parse_uevent(msg).expect("should parse");
+        assert_eq!(u.input_event_id(), Some(DeviceId(9)));
+    }
+
+    #[test]
+    fn handles_value_with_embedded_equals() {
+        // `MODALIAS=input:b0003vDEAD...` has no inner '=' but other values
+        // in the wild can have `=` characters — we must only split on the
+        // first one.
+        let msg = b"add@/a\0\
+                    ACTION=add\0\
+                    SUBSYSTEM=input\0\
+                    DEVNAME=input/event1\0\
+                    VENDOR_META=a=b=c\0";
+        let u = parse_uevent(msg).expect("should parse");
+        assert_eq!(u.devname, "input/event1");
+    }
+
+    #[test]
+    fn non_input_subsystem_has_no_device_id() {
+        let msg = b"add@/a\0\
+                    ACTION=add\0\
+                    SUBSYSTEM=usb\0\
+                    DEVNAME=bus/usb/001/002\0";
+        let u = parse_uevent(msg).expect("should parse");
+        assert_eq!(u.subsystem, "usb");
+        assert_eq!(u.input_event_id(), None);
+    }
+
+    #[test]
+    fn malformed_devname_not_an_input_event() {
+        let msg = b"add@/a\0\
+                    ACTION=add\0\
+                    SUBSYSTEM=input\0\
+                    DEVNAME=input/mice\0";
+        let u = parse_uevent(msg).expect("should parse");
+        assert_eq!(u.input_event_id(), None);
+    }
+
+    #[test]
+    fn empty_buffer() {
+        assert!(parse_uevent(b"").is_none());
+    }
+
+    #[test]
+    fn only_summary() {
+        assert!(parse_uevent(b"add@/devices/foo\0").is_none());
+    }
+}
+
 /// Enumerate currently-present `/dev/input/eventN` devices by reading the
 /// directory. Used at startup to discover devices that existed before we
 /// began listening for uevents.
