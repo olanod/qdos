@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
+use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use rustix::net::netlink::{self, SocketAddrNetlink};
 use rustix::net::{
     AddressFamily, RecvFlags, SocketAddrAny, SocketFlags, SocketType, bind, recvfrom,
@@ -40,10 +40,6 @@ impl UeventSocket {
         Ok(Self { fd })
     }
 
-    /// Borrow the underlying fd for async reactor registration.
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
-    }
 
     /// Read the next pending event. Returns `None` on EAGAIN, or when the
     /// datagram is rejected (spoofed, truncated, or unparseable) — callers
@@ -75,6 +71,18 @@ impl UeventSocket {
         }
 
         Ok(parse_uevent(&buf[..n]))
+    }
+}
+
+impl AsFd for UeventSocket {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+impl AsRawFd for UeventSocket {
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
     }
 }
 

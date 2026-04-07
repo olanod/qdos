@@ -5,7 +5,6 @@
 //! topics. A small hardcoded keymap handles ASCII; xkb support comes later.
 
 use std::collections::HashMap;
-use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 use kameo::prelude::*;
@@ -129,21 +128,14 @@ async fn read_keyboard_loop(
     api_id: api::DeviceId,
     broker: ActorRef<Broker<Envelope>>,
 ) -> std::io::Result<()> {
-    // SAFETY: AsyncFd takes ownership semantics for readiness; we need to
-    // hand it a RawFd that lives as long as `device`. Use the device fd directly.
-    let fd = device.fd().as_raw_fd();
-    // Wrap in AsyncFd via a borrowed fd shim.
-    let async_fd = AsyncFd::with_interest(
-        BorrowedRawFd(fd),
-        tokio::io::Interest::READABLE,
-    )?;
+    let async_fd = AsyncFd::with_interest(device, tokio::io::Interest::READABLE)?;
 
     let mut mods = api::Modifiers::default();
     let mut buf = [rusty_input::InputEvent::default(); 32];
 
     loop {
         let mut guard = async_fd.readable().await?;
-        match device.read_pending(&mut buf) {
+        match async_fd.get_ref().read_pending(&mut buf) {
             Ok(n) => {
                 for ev in &buf[..n] {
                     if ev.kind != codes::EV_KEY {
@@ -177,14 +169,11 @@ async fn read_keyboard_loop(
 }
 
 async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Result<()> {
-    let async_fd = AsyncFd::with_interest(
-        BorrowedRawFd(sock.fd().as_raw_fd()),
-        tokio::io::Interest::READABLE,
-    )?;
+    let async_fd = AsyncFd::with_interest(sock, tokio::io::Interest::READABLE)?;
     loop {
         let mut guard = async_fd.readable().await?;
         loop {
-            match sock.recv() {
+            match async_fd.get_ref().recv() {
                 Ok(Some(evt)) => {
                     let Some(id) = evt.input_event_id() else { continue };
                     match evt.action {
@@ -262,16 +251,5 @@ fn update_modifier(mods: &mut api::Modifiers, code: u16, state: RawKeyState) {
         RawKeyState::Released => *mods &= !bit,
         RawKeyState::Pressed => *mods |= bit,
         RawKeyState::Repeat => {}
-    }
-}
-
-/// `BorrowedFd` doesn't impl `AsRawFd` for `tokio::io::unix::AsyncFd`'s
-/// trait bound (`AsRawFd + 'static`), so wrap a raw fd in a tiny shim.
-/// This is safe because the device that owns the fd outlives the AsyncFd.
-struct BorrowedRawFd(std::os::fd::RawFd);
-
-impl AsRawFd for BorrowedRawFd {
-    fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        self.0
     }
 }

@@ -3,7 +3,7 @@
 use alloc::string::String;
 use core::fmt;
 
-use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
+use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use rustix::fs::{FileType, Mode, OFlags};
 
 use crate::codes;
@@ -88,14 +88,12 @@ impl Device {
         &self.info
     }
 
-    /// Borrow the underlying fd. Use with an async reactor (e.g.
-    /// `tokio::io::unix::AsyncFd`) to get readiness notifications.
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
-    }
-
     /// Drain pending events. Returns the events read in this call; an empty
     /// slice means the device is currently quiet (EAGAIN).
+    ///
+    /// `Device` implements [`AsFd`] so you can register it with an async
+    /// reactor (e.g. `tokio::io::unix::AsyncFd`) for readiness notifications,
+    /// then call this method to drain the socket.
     pub fn read_pending(&self, out: &mut [sys::InputEvent]) -> Result<usize> {
         let mut n = 0;
         while n < out.len() {
@@ -108,6 +106,18 @@ impl Device {
             }
         }
         Ok(n)
+    }
+}
+
+impl AsFd for Device {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+impl AsRawFd for Device {
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
     }
 }
 
