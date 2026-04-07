@@ -109,7 +109,7 @@ impl Envelope {
 pub enum Msg {
     Audio(audio::Msg),
     Device(device::Event),
-    System(system::Event),
+    System(system::Msg),
     Storage(storage::Event),
     Region(region::Msg),
     Space(space::Msg),
@@ -119,4 +119,11 @@ pub enum Msg {
     Display(display::Event),
     Skill(skill::Msg),
     P2p(p2p::Msg),
+}
+
+/// Allow `system::Event` to convert directly to `Msg` for backwards compat.
+impl From<system::Event> for Msg {
+    fn from(e: system::Event) -> Self {
+        Self::System(system::Msg::Event(e))
+    }
 }

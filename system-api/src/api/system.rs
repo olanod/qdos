@@ -1,6 +1,6 @@
 use futures_core::Stream;
 
-use crate::msg::system::Event;
+use crate::msg::system::{self, Event};
 use crate::msg::{Envelope, Msg};
 use crate::transport::Transport;
 
@@ -11,7 +11,9 @@ pub trait SystemApi: Transport {
             self.subscribe("system/*").await?;
             loop {
                 match self.recv_msg().await? {
-                    Some(Envelope { topic, msg: Msg::System(event) }) => yield (topic, event),
+                    Some(Envelope { topic, msg: Msg::System(system::Msg::Event(event)) }) => {
+                        yield (topic, event);
+                    }
                     Some(_) => continue,
                     None => break,
                 }
