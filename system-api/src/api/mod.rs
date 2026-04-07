@@ -40,6 +40,11 @@ mod network;
 #[cfg(feature = "network")]
 pub use network::NetworkApi;
 
+#[cfg(feature = "input")]
+mod input;
+#[cfg(feature = "input")]
+pub use input::InputApi;
+
 #[cfg(feature = "skill")]
 mod skill;
 #[cfg(feature = "skill")]

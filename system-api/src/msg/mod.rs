@@ -4,6 +4,7 @@ pub mod aipex;
 pub mod audio;
 pub mod device;
 pub mod display;
+pub mod input;
 pub mod machine;
 pub mod network;
 pub mod p2p;
@@ -117,6 +118,7 @@ pub enum Msg {
     Machine(machine::Msg),
     Network(network::Msg),
     Display(display::Event),
+    Input(input::Msg),
     Skill(skill::Msg),
     P2p(p2p::Msg),
 }

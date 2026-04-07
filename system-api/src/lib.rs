@@ -15,8 +15,8 @@ pub mod mock;
 #[cfg(feature = "aipex")]
 pub use msg::aipex;
 pub use msg::{
-    AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, audio, device, display, machine,
-    network, region, skill, space, storage, system,
+    AipeId, ClientMsg, Envelope, H3Cell, Msg, ServerMsg, aipe, audio, device, display, input,
+    machine, network, region, skill, space, storage, system,
 };
 pub use transport::Transport;
 
@@ -31,6 +31,8 @@ pub use api::AipeApi;
 pub use api::AudioApi;
 #[cfg(feature = "device")]
 pub use api::DeviceApi;
+#[cfg(feature = "input")]
+pub use api::InputApi;
 #[cfg(feature = "machine")]
 pub use api::MachineApi;
 #[cfg(feature = "network")]
