@@ -133,15 +133,18 @@ impl UeventAction {
     }
 }
 
-impl Uevent {
-    /// If this event refers to an `/dev/input/eventN` device, returns its id.
-    pub fn input_event_id(&self) -> Option<DeviceId> {
-        if self.subsystem != "input" {
-            return None;
-        }
-        let n = self.devname.strip_prefix("input/event")?;
-        n.parse::<u32>().ok().map(DeviceId)
+/// If a uevent refers to an `/dev/input/eventN` device, returns its id.
+///
+/// This lives as a free function rather than a method on [`Uevent`] because
+/// it's input-subsystem-specific and `Uevent` is a generic container. Other
+/// subsystems can grow their own `device_id_of` helpers without crowding
+/// the core type.
+pub fn input_device_id(u: &Uevent) -> Option<DeviceId> {
+    if u.subsystem != "input" {
+        return None;
     }
+    let n = u.devname.strip_prefix("input/event")?;
+    n.parse::<u32>().ok().map(DeviceId)
 }
 
 fn parse_uevent(buf: &[u8]) -> Option<Uevent> {
@@ -196,7 +199,7 @@ mod tests {
         assert_eq!(u.action, UeventAction::Add);
         assert_eq!(u.subsystem, "input");
         assert_eq!(u.devname, "input/event5");
-        assert_eq!(u.input_event_id(), Some(DeviceId(5)));
+        assert_eq!(input_device_id(&u), Some(DeviceId(5)));
     }
 
     #[test]
@@ -236,7 +239,7 @@ mod tests {
                     SUBSYSTEM=input\0\
                     DEVNAME=input/event9\0";
         let u = parse_uevent(msg).expect("should parse");
-        assert_eq!(u.input_event_id(), Some(DeviceId(9)));
+        assert_eq!(input_device_id(&u), Some(DeviceId(9)));
     }
 
     #[test]
@@ -261,7 +264,7 @@ mod tests {
                     DEVNAME=bus/usb/001/002\0";
         let u = parse_uevent(msg).expect("should parse");
         assert_eq!(u.subsystem, "usb");
-        assert_eq!(u.input_event_id(), None);
+        assert_eq!(input_device_id(&u), None);
     }
 
     #[test]
@@ -271,7 +274,7 @@ mod tests {
                     SUBSYSTEM=input\0\
                     DEVNAME=input/mice\0";
         let u = parse_uevent(msg).expect("should parse");
-        assert_eq!(u.input_event_id(), None);
+        assert_eq!(input_device_id(&u), None);
     }
 
     #[test]

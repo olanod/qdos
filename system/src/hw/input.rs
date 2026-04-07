@@ -168,7 +168,10 @@ async fn read_keyboard_loop(
                     if ev.kind != codes::EV_KEY {
                         continue;
                     }
-                    let state = RawKeyState::from_value(ev.value);
+                    let Some(state) = RawKeyState::from_value(ev.value) else {
+                        // Skip unknown state values the kernel shouldn't emit.
+                        continue;
+                    };
                     update_modifier(&mut mods, ev.code, state);
                     let text = keymap::translate(ev.code, mods);
                     let api_state = wire_state(state);
@@ -202,7 +205,7 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
         loop {
             match async_fd.get_ref().recv() {
                 Ok(Some(evt)) => {
-                    let Some(id) = evt.input_event_id() else { continue };
+                    let Some(id) = rusty_input::input_device_id(&evt) else { continue };
                     match evt.action {
                         UeventAction::Add => {
                             spawn_device_reader(&mgr, id).await;

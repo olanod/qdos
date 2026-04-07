@@ -120,10 +120,13 @@ fn virtual_keyboard_roundtrip() {
     assert_eq!(release.unwrap().code, codes::KEY_ENTER);
 
     // Sanity-check the KeyState helper
-    assert_eq!(KeyState::from_value(press.unwrap().value), KeyState::Pressed);
+    assert_eq!(
+        KeyState::from_value(press.unwrap().value),
+        Some(KeyState::Pressed)
+    );
     assert_eq!(
         KeyState::from_value(release.unwrap().value),
-        KeyState::Released
+        Some(KeyState::Released)
     );
 }
 
