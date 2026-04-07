@@ -13,6 +13,9 @@ pub enum Error {
     WouldBlock,
     /// Read returned fewer bytes than `struct input_event`.
     ShortRead,
+    /// The path did not resolve to a character device (e.g. was a symlink,
+    /// regular file, or directory).
+    NotACharacterDevice,
     /// Operation not supported by this device.
     NotSupported,
     /// Raw errno for unmapped errors.
@@ -44,6 +47,7 @@ impl core::fmt::Display for Error {
             Self::Disconnected => write!(f, "device disconnected"),
             Self::WouldBlock => write!(f, "would block"),
             Self::ShortRead => write!(f, "short read"),
+            Self::NotACharacterDevice => write!(f, "not a character device"),
             Self::NotSupported => write!(f, "not supported"),
             Self::Os(errno) => write!(f, "os error {errno}"),
         }

@@ -127,6 +127,9 @@ pub fn bit_set(bits: &[u8], n: usize) -> bool {
 
 /// Read a `struct input_event` from `fd` (blocking or non-blocking depending
 /// on how the fd was opened). Returns `None` on `EAGAIN`.
+///
+/// A read of 0 bytes is treated as [`Error::Disconnected`] — the device file
+/// was closed or the device went away mid-loop.
 pub fn read_event(fd: &impl AsFd) -> Result<Option<InputEvent>> {
     let mut ev = InputEvent::default();
     let buf = unsafe {
@@ -137,6 +140,7 @@ pub fn read_event(fd: &impl AsFd) -> Result<Option<InputEvent>> {
     };
     match rustix::io::read(fd, buf) {
         Ok(n) if n == INPUT_EVENT_SIZE => Ok(Some(ev)),
+        Ok(0) => Err(Error::Disconnected),
         Ok(_) => Err(Error::ShortRead),
         Err(Errno::AGAIN) => Ok(None),
         Err(e) => Err(Error::from(e)),

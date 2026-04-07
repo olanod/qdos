@@ -4,7 +4,7 @@ use alloc::string::String;
 use core::fmt;
 
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{FileType, Mode, OFlags};
 
 use crate::codes;
 use crate::error::{Error, Result};
@@ -52,15 +52,28 @@ pub struct Device {
 
 impl Device {
     /// Open `/dev/input/eventN` non-blocking.
+    ///
+    /// Uses `O_NOFOLLOW` to refuse symlinks and validates via `fstat` that
+    /// the opened fd points at a character device — this protects against
+    /// an attacker replacing a device node with a symlink or regular file
+    /// to get us to read arbitrary content.
     pub fn open(id: DeviceId) -> Result<Self> {
         let mut path_buf = [0u8; 32];
         let path = format_event_path(&mut path_buf, id.0);
         let fd = rustix::fs::open(
             path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
         )
         .map_err(Error::from)?;
+
+        // Confirm we actually opened a character device. Guards against
+        // someone having replaced /dev/input/eventN with a regular file
+        // or fifo between enumeration and open.
+        let stat = rustix::fs::fstat(&fd).map_err(Error::from)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
+            return Err(Error::NotACharacterDevice);
+        }
 
         let name = read_name(fd.as_fd())?;
         let kind = classify(fd.as_fd())?;

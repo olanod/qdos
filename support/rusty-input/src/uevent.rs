@@ -10,7 +10,8 @@ use alloc::vec::Vec;
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::net::netlink::{self, SocketAddrNetlink};
 use rustix::net::{
-    AddressFamily, RecvFlags, SocketFlags, SocketType, bind, recv, socket_with,
+    AddressFamily, RecvFlags, SocketAddrAny, SocketFlags, SocketType, bind, recvfrom,
+    socket_with,
 };
 
 use crate::device::DeviceId;
@@ -44,15 +45,45 @@ impl UeventSocket {
         self.fd.as_fd()
     }
 
-    /// Read the next pending event. Returns `None` on EAGAIN.
+    /// Read the next pending event. Returns `None` on EAGAIN, or when the
+    /// datagram is rejected (spoofed, truncated, or unparseable) — callers
+    /// should loop and try again from their async reactor.
+    ///
+    /// Only kernel-sent uevents are accepted (sender pid == 0). A userspace
+    /// process with `CAP_NET_ADMIN` could otherwise inject fake hotplug
+    /// notifications to trick us into opening arbitrary devices.
     pub fn recv(&self) -> Result<Option<Uevent>> {
-        let mut buf = [0u8; 8192];
-        let n = match recv(&self.fd, &mut buf[..], RecvFlags::empty()) {
-            Ok((_, n)) => n,
+        // 32 KiB — matches libudev's receive buffer. Uevents are usually a
+        // few hundred bytes; TRUNC lets us detect anything larger.
+        let mut buf = [0u8; 32 * 1024];
+        let (n, sender) = match recvfrom(&self.fd, &mut buf[..], RecvFlags::TRUNC) {
+            Ok((_, n, sender)) => (n, sender),
             Err(rustix::io::Errno::AGAIN) => return Ok(None),
             Err(e) => return Err(Error::from(e)),
         };
+
+        // Reject spoofed uevents: only the kernel (nl_pid == 0) is trusted.
+        if !sender_is_kernel(sender.as_ref()) {
+            return Ok(None);
+        }
+
+        // Reject truncated datagrams: recvfrom with `MSG_TRUNC` returns the
+        // real datagram length even if larger than the buffer, so compare
+        // against buffer capacity to detect partial reads we can't trust.
+        if n > buf.len() {
+            return Ok(None);
+        }
+
         Ok(parse_uevent(&buf[..n]))
+    }
+}
+
+/// True if the netlink sender is the kernel itself (pid 0).
+fn sender_is_kernel(addr: Option<&SocketAddrAny>) -> bool {
+    let Some(addr) = addr else { return false };
+    match SocketAddrNetlink::try_from(addr.clone()) {
+        Ok(nl) => nl.pid() == 0,
+        Err(_) => false,
     }
 }
 
@@ -106,24 +137,25 @@ impl Uevent {
 }
 
 fn parse_uevent(buf: &[u8]) -> Option<Uevent> {
-    // First record is a summary like "add@/devices/.../input/event5"; we
-    // ignore it and rely on the KEY=VALUE records that follow.
-    let mut records = buf.split(|&b| b == 0).filter(|s| !s.is_empty());
-    // Skip the summary
-    records.next()?;
-
+    // A kernel uevent is a sequence of NUL-terminated records. The first
+    // record is normally a summary line like `add@/devices/.../input/event5`
+    // (no `=`), followed by `KEY=VALUE` records. We identify the summary
+    // by shape — records without `=` are skipped — so we don't rely on
+    // position in case the kernel format ever changes.
     let mut action = None;
     let mut subsystem = None;
     let mut devname = None;
 
-    for rec in records {
+    for rec in buf.split(|&b| b == 0).filter(|s| !s.is_empty()) {
         let Ok(s) = core::str::from_utf8(rec) else { continue };
-        if let Some(v) = s.strip_prefix("ACTION=") {
-            action = Some(UeventAction::from_str(v));
-        } else if let Some(v) = s.strip_prefix("SUBSYSTEM=") {
-            subsystem = Some(String::from(v));
-        } else if let Some(v) = s.strip_prefix("DEVNAME=") {
-            devname = Some(String::from(v));
+        let Some((key, value)) = s.split_once('=') else {
+            continue;
+        };
+        match key {
+            "ACTION" => action = Some(UeventAction::from_str(value)),
+            "SUBSYSTEM" => subsystem = Some(String::from(value)),
+            "DEVNAME" => devname = Some(String::from(value)),
+            _ => {}
         }
     }
 
