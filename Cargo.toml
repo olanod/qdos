@@ -25,7 +25,7 @@ rustix = "1.1"
 
 # Disable system font discovery (fontconfig C dependency) — fonts are embedded.
 [patch.crates-io]
-fontique = { git = "https://github.com/olanod/fontique.git" }
+fontique = { git = "https://github.com/olanod/fontique.git", rev = "59d4802" }
 parley = { git = "https://github.com/olanod/parley-lite.git" }
 
 [profile.release]

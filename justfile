@@ -65,7 +65,7 @@ install_x86:
     cargo run -p qdboot --release -- --target QemuX86 \
         --bin target/release/qdos-ui-system \
         --bin target/release/planet-aipe \
-        --dir ui-planet-aipe/assets:bin/assets \
+        --dir ui/planet-aipe/assets:bin/assets \
         target/{{ x86 }}/release/qdos-system
 
 # Patch existing binaries into initrd (skip rebuild)
@@ -73,7 +73,7 @@ reinstall_x86:
     cargo run -p qdboot --release -- --patch out/initrd.cpio \
         --bin target/release/qdos-ui-system \
         --bin target/release/planet-aipe \
-        --dir ui-planet-aipe/assets:bin/assets
+        --dir ui/planet-aipe/assets:bin/assets
 
 # Install for QEMU aarch64 testing
 install_aarch64:
@@ -82,7 +82,7 @@ install_aarch64:
     cargo run -p qdboot --release -- --target Qemu \
         --bin target/{{ aarch64_musl }}/release/qdos-ui-system \
         --bin target/{{ aarch64_musl }}/release/planet-aipe \
-        --dir ui-planet-aipe/assets:bin/assets \
+        --dir ui/planet-aipe/assets:bin/assets \
         target/{{ aarch64 }}/release/qdos-system
 
 # Install for RPi Zero 2 W (aarch64, real hardware)
