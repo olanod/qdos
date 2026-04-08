@@ -11,7 +11,7 @@ slint::include_modules!();
 mod screen {
     pub const WELCOME: i32 = 0;
     pub const MAIN: i32 = 2;
-    // pub const OVERLAY: i32 = 3;
+    pub const OVERLAY: i32 = 3;
     pub const ERROR: i32 = 4;
     // pub const INSTALLER: i32 = 5;
 }
@@ -116,7 +116,27 @@ pub fn run() -> Result<(), slint::PlatformError> {
     ui.set_paper_texture(texture);
 
     // Start IPC bridge to system daemon
-    let _ipc = ipc_bridge::start(ui.as_weak());
+    let ipc_cmd_tx = ipc_bridge::start(ui.as_weak());
+
+    // Overlay close: return to main screen.
+    let ui_close = ui.as_weak();
+    ui.on_overlay_close(move || {
+        if let Some(ui) = ui_close.upgrade() {
+            ui.set_screen(screen::MAIN);
+        }
+    });
+
+    // Overlay power actions: publish to the daemon.
+    let tx_shutdown = ipc_cmd_tx.clone();
+    ui.on_overlay_shutdown(move || {
+        tracing::info!("overlay: shutdown requested");
+        let _ = tx_shutdown.send(ipc_bridge::Cmd::Shutdown);
+    });
+    let tx_reboot = ipc_cmd_tx.clone();
+    ui.on_overlay_reboot(move || {
+        tracing::info!("overlay: reboot requested");
+        let _ = tx_reboot.send(ipc_bridge::Cmd::Reboot);
+    });
 
     // Start callback — user pressed Enter on the Welcome screen
     let ui_start = ui.as_weak();
@@ -175,6 +195,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                         std::time::Duration::from_millis(16),
                                         move || {
                                             let Some(ui) = ui_weak.upgrade() else { return };
+                                            // While the overlay is open, don't update the
+                                            // viewport — the frozen snapshot is shown instead.
+                                            if ui.get_screen() == screen::OVERLAY {
+                                                return;
+                                            }
                                             let mut fb = fb.lock().unwrap();
                                             if !fb.dirty {
                                                 return;

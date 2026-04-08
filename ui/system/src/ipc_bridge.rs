@@ -123,12 +123,37 @@ fn handle_input_event(ui: &slint::Weak<SystemUi>, event: msg::input::Event) {
     }
 }
 
+/// Linux evdev keycodes we care about for system hotkeys.
+const KEY_ESC: u16 = 1;
+const KEY_DELETE: u16 = 111;
+
+/// Returns true if this key event is the overlay trigger:
+/// Ctrl+Alt+Del (mnemonic) or Super+Esc (Colemak-friendly).
+fn is_overlay_trigger(key: &msg::input::KeyEvent) -> bool {
+    if !matches!(key.state, msg::input::KeyState::Pressed) {
+        return false;
+    }
+    let m = key.mods;
+    let ctrl_alt = (m & msg::input::MOD_CTRL != 0) && (m & msg::input::MOD_ALT != 0);
+    let has_super = m & msg::input::MOD_META != 0;
+    (ctrl_alt && key.code == KEY_DELETE) || (has_super && key.code == KEY_ESC)
+}
+
 fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
     use slint::platform::WindowEvent;
 
     let handle = ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
         let Some(ui) = handle.upgrade() else { return };
+
+        // Overlay trigger: freezes the viewport, swaps to the OVERLAY screen.
+        // Works from MAIN only — we don't want Ctrl+Alt+Del to pop the overlay
+        // on the Welcome screen.
+        if is_overlay_trigger(&key) && ui.get_screen() == crate::screen::MAIN {
+            ui.set_viewport_frozen(ui.get_viewport());
+            ui.set_screen(crate::screen::OVERLAY);
+            return;
+        }
 
         // On the main screen, forward raw key events to the embedded
         // compositor so they reach the focused Wayland client (planet-aipe).

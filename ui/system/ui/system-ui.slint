@@ -1,10 +1,11 @@
 import { Welcome } from "welcome.slint";
 import { ErrorScreen } from "error.slint";
+import { Overlay } from "overlay.slint";
 
 // Screen states:
 //   0 = Welcome (avatar + Start button, shown immediately on boot)
 //   2 = Main    (fullscreen viewport, faded in)
-//   3 = Overlay (maintenance panel) [Phase 2]
+//   3 = Overlay (maintenance panel, modal)
 //   4 = Error   (client crashed)
 //   5 = Installer [Phase 4]
 
@@ -17,6 +18,7 @@ export component SystemUi inherits Window {
 
     in-out property <image> paper-texture;
     in-out property <image> viewport;
+    in-out property <image> viewport-frozen;
     in-out property <int> screen: 0;
     in-out property <string> error-message;
 
@@ -25,10 +27,16 @@ export component SystemUi inherits Window {
     // True after the user clicks Start.
     in-out property <bool> start-requested: false;
 
+    // Overlay uptime display (seconds since boot).
+    in-out property <int> uptime-secs: 0;
+
     callback start();
     callback restart();
+    callback overlay-close();
+    callback overlay-shutdown();
+    callback overlay-reboot();
 
-    // --- Screen 0: Welcome (always rendered while screen == 0 OR fading) ---
+    // --- Screen 0: Welcome ---
     welcome := Welcome {
         paper-texture: root.paper-texture;
         ready: root.main-ready;
@@ -50,6 +58,17 @@ export component SystemUi inherits Window {
         opacity: screen == 2 ? 1.0 : 0.0;
         visible: self.opacity > 0.01;
         animate opacity { duration: 600ms; easing: ease-in-out; }
+    }
+
+    // --- Screen 3: Overlay (modal maintenance panel) ---
+    if screen == 3: overlay := Overlay {
+        viewport-frozen: root.viewport-frozen;
+        uptime-secs: root.uptime-secs;
+        width: root.width;
+        height: root.height;
+        close() => { root.overlay-close(); }
+        shutdown() => { root.overlay-shutdown(); }
+        reboot() => { root.overlay-reboot(); }
     }
 
     // --- Screen 4: Error ---
