@@ -48,9 +48,18 @@ where
 
     let len = u32::from_be_bytes(len_buf);
     if len > MAX_FRAME {
+        // This almost always means the stream has desynced: we're reading
+        // bytes from the middle of a payload as if they were a length prefix.
+        // Show the bytes in ASCII-ish form to help identify which payload.
+        let ascii: String = len_buf
+            .iter()
+            .map(|b| if (0x20..=0x7e).contains(b) { *b as char } else { '·' })
+            .collect();
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("frame too large: {len} bytes (max {MAX_FRAME})"),
+            format!(
+                "frame too large: {len} bytes (max {MAX_FRAME}) — len bytes = {len_buf:02x?} (\"{ascii}\") — stream desynced"
+            ),
         ));
     }
 

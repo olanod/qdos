@@ -33,13 +33,20 @@ pub trait Transport: Channel<Send = ClientMsg, Recv = ServerMsg> {
 
     async fn set_context(&mut self, space: H3Cell) -> io::Result<H3Cell> {
         self.send(&ClientMsg::SetContext { space }).await?;
-        match self.recv().await? {
-            Some(ServerMsg::ContextSet(cell)) => Ok(cell),
-            Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
-            other => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("expected ContextSet, got {other:?}"),
-            )),
+        // Drain broker deliveries that arrive before ContextSet — the daemon's
+        // client proxy mailbox can interleave them.
+        loop {
+            match self.recv().await? {
+                Some(ServerMsg::ContextSet(cell)) => return Ok(cell),
+                Some(ServerMsg::Error(e)) => return Err(io::Error::other(e)),
+                Some(ServerMsg::Delivery(_)) | Some(ServerMsg::Ack) => continue,
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed while awaiting ContextSet",
+                    ));
+                }
+            }
         }
     }
 
@@ -52,17 +59,22 @@ pub trait Transport: Channel<Send = ClientMsg, Recv = ServerMsg> {
     }
 
     async fn expect_ack(&mut self) -> io::Result<()> {
-        match self.recv().await? {
-            Some(ServerMsg::Ack) => Ok(()),
-            Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
-            Some(other) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("expected Ack, got {other:?}"),
-            )),
-            None => Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "connection closed",
-            )),
+        // Drain broker deliveries that may interleave with the Ack for a
+        // Subscribe/Unsubscribe. The daemon's client proxy dispatches
+        // subscribe confirmations and broker deliveries through the same
+        // actor mailbox, so either can arrive first.
+        loop {
+            match self.recv().await? {
+                Some(ServerMsg::Ack) => return Ok(()),
+                Some(ServerMsg::Error(e)) => return Err(io::Error::other(e)),
+                Some(ServerMsg::Delivery(_)) | Some(ServerMsg::ContextSet(_)) => continue,
+                None => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed while awaiting Ack",
+                    ));
+                }
+            }
         }
     }
 }
