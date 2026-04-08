@@ -5,6 +5,8 @@ pub mod audio;
 pub mod device;
 pub mod display;
 pub mod input;
+#[cfg(feature = "log")]
+pub mod log;
 pub mod machine;
 pub mod network;
 pub mod p2p;
@@ -121,6 +123,8 @@ pub enum Msg {
     Input(input::Msg),
     Skill(skill::Msg),
     P2p(p2p::Msg),
+    #[cfg(feature = "log")]
+    Log(log::Msg),
 }
 
 /// Allow `system::Event` to convert directly to `Msg` for backwards compat.

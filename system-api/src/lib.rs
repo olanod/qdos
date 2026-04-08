@@ -33,6 +33,8 @@ pub use api::AudioApi;
 pub use api::DeviceApi;
 #[cfg(feature = "input")]
 pub use api::InputApi;
+#[cfg(feature = "log")]
+pub use api::LogApi;
 #[cfg(feature = "machine")]
 pub use api::MachineApi;
 #[cfg(feature = "network")]

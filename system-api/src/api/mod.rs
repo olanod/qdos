@@ -55,6 +55,11 @@ mod storage;
 #[cfg(feature = "storage")]
 pub use storage::StorageApi;
 
+#[cfg(feature = "log")]
+mod log;
+#[cfg(feature = "log")]
+pub use log::LogApi;
+
 pub(crate) fn no_response() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "no response")
 }

@@ -17,11 +17,21 @@ export struct TreeRow {
     id: int,
 }
 
+export struct LogRow {
+    // Short HH:MM:SS.mmm form.
+    time: string,
+    // One of "ERROR" / "WARN" / "INFO" / "DEBUG" / "TRACE".
+    level: string,
+    target: string,
+    message: string,
+}
+
 export component Overlay inherits FocusScope {
     in property <image> viewport-frozen;
     in property <image> paper-texture;
     in property <int> uptime-secs;
     in property <[TreeRow]> tree-rows;
+    in property <[LogRow]> log-rows;
 
     // 0 = Spaces, 1 = Logs, 2 = Power
     in-out property <int> tab: 0;
@@ -204,11 +214,53 @@ export component Overlay inherits FocusScope {
                     font-size: 12px;
                 }
             }
-            if tab == 1: Text {
-                text: "system logs\n(coming next)";
-                color: #8a7f75;
-                font-size: 14px;
-                wrap: word-wrap;
+            if tab == 1: VerticalLayout {
+                spacing: 6px;
+                if log-rows.length == 0: Text {
+                    text: "no logs yet";
+                    color: #8a7f75;
+                    font-size: 14px;
+                }
+                if log-rows.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for row in log-rows : Rectangle {
+                        height: 22px;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 8px;
+                            Text {
+                                text: row.time;
+                                color: #8a7f75;
+                                font-family: "monospace";
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                width: 72px;
+                            }
+                            Text {
+                                text: row.level;
+                                color: row.level == "ERROR" ? #a04a2a
+                                    : row.level == "WARN" ? #a0782a
+                                    : row.level == "INFO" ? #3a332e
+                                    : #8a7f75;
+                                font-family: "monospace";
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                width: 42px;
+                            }
+                            Text {
+                                text: row.message;
+                                color: #3a332e;
+                                font-family: "monospace";
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
             }
             if tab == 2: VerticalLayout {
                 spacing: 14px;

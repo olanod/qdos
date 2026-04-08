@@ -1,6 +1,7 @@
 use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
+use qdos_system_api::msg::log as log_msg;
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 use tokio::io;
 use tracing::info;
@@ -85,6 +86,21 @@ impl Message<Envelope> for System {
                 let _ = ctx.actor_ref().tell(Cmd::Reboot).await;
                 return;
             }
+            "log/request" => {
+                if let WireMsg::Log(log_msg::Msg::Request(log_msg::Request::Query(filter))) =
+                    &envelope.msg
+                {
+                    let entries = crate::logs::query(filter);
+                    let _ = self
+                        .broker
+                        .tell(bus_publish(
+                            "log/response",
+                            log_msg::Msg::Response(log_msg::Response::Entries(entries)),
+                        ))
+                        .await;
+                }
+                return;
+            }
             _ => {}
         }
         let WireMsg::Display(event) = envelope.msg else {
@@ -129,8 +145,8 @@ impl System {
             })
             .await;
 
-        // Subscribe to power control requests from the UI.
-        for topic in ["system/shutdown", "system/reboot"] {
+        // Subscribe to power control requests and log queries from the UI.
+        for topic in ["system/shutdown", "system/reboot", "log/request"] {
             let _ = self
                 .broker
                 .tell(Subscribe {

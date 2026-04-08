@@ -6,12 +6,13 @@
 
 use std::sync::{mpsc, OnceLock};
 
+use qdos_system_api::msg::log::{Filter as LogFilter, Level};
 use qdos_system_api::msg::{self, AipeId, Envelope, Msg};
-use qdos_system_api::{AipeApi, SpaceApi, Transport, UnixTransport};
+use qdos_system_api::{AipeApi, LogApi, SpaceApi, Transport, UnixTransport};
 
 use slint::{ComponentHandle, Model};
 
-use crate::{SystemUi, TreeRow};
+use crate::{LogRow, SystemUi, TreeRow};
 
 /// Commands the UI can send to the daemon.
 pub enum Cmd {
@@ -21,6 +22,8 @@ pub enum Cmd {
     RefreshTree,
     /// Delete (stop) the aipe with the given id, then refresh the tree.
     StopAipe(u32),
+    /// Query the log store and push the result to the overlay.
+    RefreshLogs,
 }
 
 /// Start the IPC bridge. Returns a sender for UI -> daemon commands.
@@ -106,6 +109,11 @@ async fn run(
                 }
                 let _ = refresh_tree(&mut transport, &ui).await;
             }
+            Ok(Cmd::RefreshLogs) => {
+                if let Err(e) = refresh_logs(&mut transport, &ui).await {
+                    tracing::warn!("ipc_bridge: log refresh failed: {e}");
+                }
+            }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => break,
         }
@@ -181,6 +189,7 @@ fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
             ui.set_viewport_frozen(ui.get_viewport());
             ui.set_screen(crate::screen::OVERLAY);
             send(Cmd::RefreshTree);
+            send(Cmd::RefreshLogs);
             return;
         }
 
@@ -287,6 +296,61 @@ async fn refresh_tree(
         let _ = len;
     });
     Ok(())
+}
+
+/// Query the daemon's structured log store and push a flat row list to the
+/// overlay's `log-rows` property.
+async fn refresh_logs(
+    transport: &mut UnixTransport,
+    ui: &slint::Weak<SystemUi>,
+) -> std::io::Result<()> {
+    let filter = LogFilter {
+        min_level: Some(Level::Debug),
+        target_contains: None,
+        since_ns: None,
+        limit: 500,
+    };
+    let entries = transport.query_logs(filter).await?;
+
+    let rows: Vec<LogRow> = entries
+        .into_iter()
+        .map(|e| LogRow {
+            time: format_time(e.ts_ns).into(),
+            level: format_level(&e.level).into(),
+            target: e.target.into(),
+            message: e.message.into(),
+        })
+        .collect();
+
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = handle.upgrade() else { return };
+        let model = std::rc::Rc::new(slint::VecModel::from(rows));
+        ui.set_log_rows(slint::ModelRc::from(model));
+    });
+    Ok(())
+}
+
+fn format_time(ts_ns: u64) -> String {
+    // HH:MM:SS.mmm in UTC — no chrono dependency; compute manually from the
+    // nanosecond timestamp. Day boundary wrap is intentional: we only show
+    // time-of-day for a compact row.
+    let secs = (ts_ns / 1_000_000_000) % 86_400;
+    let millis = (ts_ns / 1_000_000) % 1_000;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02}.{millis:03}")
+}
+
+fn format_level(level: &Level) -> &'static str {
+    match level {
+        Level::Error => "ERROR",
+        Level::Warn => "WARN",
+        Level::Info => "INFO",
+        Level::Debug => "DEBUG",
+        Level::Trace => "TRACE",
+    }
 }
 
 fn format_space(space: &msg::space::SpaceInfo) -> String {

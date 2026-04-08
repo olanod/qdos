@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["audio", "device", "input", "network", "storage", "system", "region", "space", "aipe", "machine", "skill", "transport-unix"]
+default = ["audio", "device", "input", "network", "storage", "system", "log", "region", "space", "aipe", "machine", "skill", "transport-unix"]
 audio = []
 device = []
 input = []
 network = []
 storage = []
 system = []
+log = []
 region = []
 space = []
 aipe = []

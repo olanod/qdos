@@ -25,6 +25,7 @@ pub mod hw;
 #[cfg(feature = "distro")]
 pub mod hw;
 mod ipc;
+pub mod logs;
 #[cfg(feature = "eyra")]
 mod libc_shim;
 mod machine_adapter;
@@ -219,6 +220,14 @@ fn run_system() {
         .is_err()
         {
             tracing::error!("Hardware init timed out after 30s — continuing with partial boot");
+        }
+
+        // /data is now mounted — attach the persistent log store and drain
+        // the early-boot ring buffer into it.
+        if let Err(e) = logs::attach_store(std::path::PathBuf::from("/data/log/system.redb")) {
+            tracing::warn!("failed to attach log store: {e}");
+        } else {
+            tracing::info!("log store attached at /data/log/system.redb");
         }
 
         // P2P needs /proc and network interfaces, so it must start after HW.

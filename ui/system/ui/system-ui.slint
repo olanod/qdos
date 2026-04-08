@@ -1,8 +1,8 @@
 import { Welcome } from "welcome.slint";
 import { ErrorScreen } from "error.slint";
-import { Overlay, TreeRow } from "overlay.slint";
+import { Overlay, TreeRow, LogRow } from "overlay.slint";
 
-export { TreeRow }
+export { TreeRow, LogRow }
 
 // Screen states:
 //   0 = Welcome (avatar + Start button, shown immediately on boot)
@@ -34,6 +34,7 @@ export component SystemUi inherits Window {
 
     // Spaces/Aipes tree data for the overlay.
     in-out property <[TreeRow]> tree-rows;
+    in-out property <[LogRow]> log-rows;
 
     callback start();
     callback restart();
@@ -72,6 +73,7 @@ export component SystemUi inherits Window {
         paper-texture: root.paper-texture;
         uptime-secs: root.uptime-secs;
         tree-rows: root.tree-rows;
+        log-rows: root.log-rows;
         width: root.width;
         height: root.height;
         close() => { root.overlay-close(); }
