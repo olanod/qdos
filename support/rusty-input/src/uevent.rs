@@ -318,3 +318,74 @@ pub fn enumerate_input_devices() -> Result<Vec<DeviceId>> {
     out.sort_unstable();
     Ok(out)
 }
+
+/// Ask the kernel to re-emit `add` uevents for every existing input device.
+///
+/// This is the "coldplug" pattern: after opening the uevent socket, we walk
+/// `/sys/class/input/` and write `"add"` to each device's `uevent` file.
+/// The kernel synthesizes and broadcasts a fresh add uevent for each, which
+/// our [`UeventSocket`] then receives through the normal hotplug path.
+///
+/// Without this, devices registered by the kernel before our daemon started
+/// listening (e.g. built-in keyboards probed during module load) are
+/// invisible — we miss the original add uevent and have no other way to
+/// discover them.
+///
+/// Best-effort: returns the number of devices we successfully triggered.
+/// Silently ignores missing `/sys/class/input` (e.g. no input subsystem on
+/// the board yet) and failures on individual entries.
+pub fn trigger_input_coldplug() -> usize {
+    use rustix::fs::{Dir, Mode, OFlags};
+
+    let Ok(dir_fd) = rustix::fs::open(
+        "/sys/class/input",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return 0;
+    };
+
+    let Ok(mut dir) = Dir::read_from(&dir_fd) else {
+        return 0;
+    };
+
+    let mut triggered = 0;
+    while let Some(entry) = dir.next() {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name().to_bytes();
+        let Ok(name) = core::str::from_utf8(name) else {
+            continue;
+        };
+        // Only trigger on evdev nodes — `input*` entries are the upper-level
+        // `input_dev` class devices that don't have a /dev node, and `mice`
+        // is not a hotplug target.
+        if !name.starts_with("event") {
+            continue;
+        }
+        if write_add_to_sysfs_uevent(name).is_ok() {
+            triggered += 1;
+        }
+    }
+    triggered
+}
+
+/// Open `/sys/class/input/<name>/uevent` for writing and push `"add\n"`.
+fn write_add_to_sysfs_uevent(name: &str) -> Result<()> {
+    use alloc::string::String;
+    use rustix::fs::{Mode, OFlags};
+
+    let mut path = String::with_capacity(64);
+    path.push_str("/sys/class/input/");
+    path.push_str(name);
+    path.push_str("/uevent");
+
+    let fd = rustix::fs::open(
+        &path[..],
+        OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(Error::from)?;
+
+    rustix::io::write(&fd, b"add\n").map_err(Error::from)?;
+    Ok(())
+}

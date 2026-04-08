@@ -32,7 +32,10 @@ mod uevent;
 pub use device::{Device, DeviceId, DeviceInfo, DeviceKind};
 pub use error::{Error, Result};
 pub use sys::{INPUT_EVENT_SIZE, InputEvent};
-pub use uevent::{Uevent, UeventAction, UeventSocket, enumerate_input_devices, input_device_id};
+pub use uevent::{
+    Uevent, UeventAction, UeventSocket, enumerate_input_devices, input_device_id,
+    trigger_input_coldplug,
+};
 
 /// Event-value semantics for an `EV_KEY` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
