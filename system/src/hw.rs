@@ -47,7 +47,20 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
 type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
 /// Modules required by the OS that aren't discoverable via hardware modalias.
-const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs"];
+///
+/// `evdev` is the userspace input interface that exposes `/dev/input/eventN`
+/// character devices. Without it, input class devices exist in sysfs but
+/// never materialize under /dev — the input manager would see nothing.
+const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs", "evdev"];
+
+/// Modules we never want loaded even if a modalias resolves to them.
+///
+/// `tiny_power_button` is a kernel debug helper that calls
+/// `kernel_power_off()` immediately on the very first ACPI power-button
+/// press, with no chance for userspace to react. We use the regular
+/// `button` driver instead, which exposes the power button as a normal
+/// evdev device that our InputManager can route to whoever wants it.
+const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
 
 /// Board-specific modules loaded before hardware scanning for fast boot.
 /// These are the critical drivers (GPU, storage, input) for each board.
@@ -131,7 +144,8 @@ impl Devices {
                     let mut buf = Vec::new();
                     file.read_to_end(&mut buf)?;
                     trace!("Loading module {:?}", path.file_stem());
-                    system::init_module(&buf, c"")?;
+                    system::init_module(&buf, c"")
+                        .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))?;
                     Ok(path)
                 });
             }
@@ -223,6 +237,9 @@ impl Message<DeviceDetected> for Devices {
                 let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
                 let mut modules = self.mod_db.find_all_modules(modalias_list);
                 modules.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
+                for blocked in BLACKLISTED_MODULES {
+                    modules.remove(*blocked);
+                }
                 debug!("Loading {} modules", modules.len());
                 ctx.actor_ref()
                     .tell(LoadModules { modules })
