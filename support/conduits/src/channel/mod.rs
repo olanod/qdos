@@ -32,7 +32,7 @@ pub mod frame;
 pub mod unix;
 
 #[cfg(feature = "channel")]
-pub use unix::UnixChannel;
+pub use unix::{UnixChannel, UnixReceiver, UnixSender};
 
 use std::io;
 

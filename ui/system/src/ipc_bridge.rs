@@ -3,14 +3,31 @@
 //! Spawns a tokio runtime on a dedicated thread, connects to
 //! `/run/qdos/system.sock`, subscribes to events, and pushes updates
 //! to Slint via `invoke_from_event_loop`.
+//!
+//! # Concurrency model
+//!
+//! The socket is **split** into a sender (write half) and a receiver
+//! (read half) after the startup subscribe handshake. A dedicated
+//! reader task owns the receiver and forwards every `ServerMsg` to a
+//! tokio mpsc. The main task owns the sender and selects over the
+//! command channel (`cmd_rx`) and the raw message channel. This
+//! structure avoids a subtle cancel-safety bug: `AsyncReadExt::read_exact`
+//! is **not** cancel-safe — bytes already drained from the kernel
+//! socket buffer are silently lost when the future is dropped, and
+//! wrapping `recv_msg` in `tokio::time::timeout` or putting it in a
+//! `select!` arm would desync the length-prefixed framer on every
+//! wakeup. `mpsc::Receiver::recv` is cancel-safe, so the `select!`
+//! at the top level is safe.
 
 use std::sync::{mpsc, OnceLock};
 
-use qdos_system_api::msg::log::{Filter as LogFilter, Level};
-use qdos_system_api::msg::{self, AipeId, Envelope, Msg};
-use qdos_system_api::{AipeApi, LogApi, SpaceApi, Transport, UnixTransport};
+use qdos_system_api::msg::log::{self, Filter as LogFilter, Level};
+use qdos_system_api::msg::{self, aipe as aipe_msg, space as space_msg, AipeId, ClientMsg, Envelope, Msg, ServerMsg};
+use qdos_system_api::unix::{UnixReceiver, UnixSender};
+use qdos_system_api::{Transport, UnixTransport};
 
 use slint::{ComponentHandle, Model};
+use tokio::sync::mpsc as tmpsc;
 
 use crate::{LogRow, SystemUi, TreeRow};
 
@@ -26,9 +43,6 @@ pub enum Cmd {
     RefreshLogs,
 }
 
-/// Start the IPC bridge. Returns a sender for UI -> daemon commands.
-/// If the daemon socket is unavailable, the bridge logs and returns normally
-/// (the UI continues in disconnected/demo mode).
 /// Shared sender so code running on the Slint thread (e.g. `dispatch_key`
 /// when handling the overlay trigger) can enqueue work for the ipc thread.
 static CMD_TX: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
@@ -41,6 +55,9 @@ pub fn send(cmd: Cmd) {
     }
 }
 
+/// Start the IPC bridge. Returns a sender for UI -> daemon commands.
+/// If the daemon socket is unavailable, the bridge logs and returns normally
+/// (the UI continues in disconnected/demo mode).
 pub fn start(ui: slint::Weak<SystemUi>) -> mpsc::Sender<Cmd> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
     let _ = CMD_TX.set(cmd_tx.clone());
@@ -70,7 +87,7 @@ async fn run(
 ) -> std::io::Result<()> {
     let socket = qdos_system_api::socket_path();
 
-    let mut transport = match qdos_system_api::UnixTransport::connect(&socket).await {
+    let mut transport = match UnixTransport::connect(&socket).await {
         Ok(t) => {
             tracing::info!("ipc_bridge: connected to {socket}");
             t
@@ -82,65 +99,304 @@ async fn run(
         }
     };
 
+    // Do all subscribes on the full transport before splitting. At this
+    // point we're synchronous and no task is racing us for the read half.
     transport.subscribe("system/*").await?;
     transport.subscribe("input/*").await?;
-    // Subscribe to response topics the overlay queries (spaces, aipes, logs).
-    // The daemon publishes responses on these topics via the broker.
     transport.subscribe("space/*").await?;
     transport.subscribe("aipe/*").await?;
     transport.subscribe("log/*").await?;
 
-    loop {
-        // Check for UI commands (non-blocking)
-        match cmd_rx.try_recv() {
-            Ok(Cmd::Shutdown) => {
-                transport
-                    .publish("system/shutdown", msg::system::Event::Stopping.into())
-                    .await?;
-            }
-            Ok(Cmd::Reboot) => {
-                transport
-                    .publish("system/reboot", msg::system::Event::Stopping.into())
-                    .await?;
-            }
-            Ok(Cmd::RefreshTree) => {
-                if let Err(e) = refresh_tree(&mut transport, &ui).await {
-                    tracing::warn!("ipc_bridge: tree refresh failed: {e}");
+    let (mut sender, mut receiver) = transport.split();
+
+    // Reader task: own the UnixReceiver, forward every ServerMsg to a
+    // channel. Exits on EOF or protocol error — `raw_tx` drop then signals
+    // the main loop to shut down.
+    let (raw_tx, mut raw_rx) = tmpsc::channel::<ServerMsg>(256);
+    tokio::spawn(async move {
+        let mut last_topic = String::new();
+        loop {
+            match receiver.recv().await {
+                Ok(Some(msg)) => {
+                    if let ServerMsg::Delivery(env) = &msg {
+                        last_topic = env.topic.clone();
+                    }
+                    if raw_tx.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    tracing::info!("ipc_bridge reader: daemon closed connection");
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "ipc_bridge reader: {e} (last good topic: {last_topic})"
+                    );
+                    break;
                 }
             }
-            Ok(Cmd::StopAipe(id)) => {
-                if let Err(e) = transport.delete_aipe(AipeId(id)).await {
-                    tracing::warn!("ipc_bridge: stop aipe {id} failed: {e}");
-                }
-                let _ = refresh_tree(&mut transport, &ui).await;
-            }
-            Ok(Cmd::RefreshLogs) => {
-                if let Err(e) = refresh_logs(&mut transport, &ui).await {
-                    tracing::warn!("ipc_bridge: log refresh failed: {e}");
-                }
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => break,
         }
+    });
 
-        // Receive next daemon event (with timeout so we can check commands)
-        let msg = tokio::time::timeout(
-            std::time::Duration::from_millis(50),
-            transport.recv_msg(),
-        )
-        .await;
-
-        match msg {
-            Ok(Ok(Some(envelope))) => handle_event(&ui, envelope),
-            Ok(Ok(None)) => {}
-            Ok(Err(e)) => {
-                tracing::warn!("IPC recv error: {e}");
-                break;
+    loop {
+        tokio::select! {
+            // Cmds from the Slint thread (overlay actions, etc.)
+            cmd = recv_cmd(&cmd_rx) => {
+                let Some(cmd) = cmd else { break; };
+                if let Err(e) = handle_cmd(cmd, &mut sender, &mut raw_rx, &ui).await {
+                    tracing::warn!("ipc_bridge: cmd handler error: {e}");
+                }
             }
-            Err(_) => {} // timeout, expected when idle
+            // Broker deliveries forwarded by the reader task.
+            msg = raw_rx.recv() => {
+                let Some(msg) = msg else {
+                    tracing::warn!("ipc_bridge: reader task exited");
+                    break;
+                };
+                if let ServerMsg::Delivery(env) = msg {
+                    handle_event(&ui, env);
+                }
+            }
         }
     }
 
+    Ok(())
+}
+
+/// Bridge between the std::sync::mpsc that the Slint thread writes to and
+/// the tokio `select!` in `run`. Runs `try_recv` in a tiny polling loop
+/// with a short sleep — this is cancel-safe (the sleep is cancel-safe and
+/// try_recv doesn't touch the socket).
+async fn recv_cmd(cmd_rx: &mpsc::Receiver<Cmd>) -> Option<Cmd> {
+    loop {
+        match cmd_rx.try_recv() {
+            Ok(cmd) => return Some(cmd),
+            Err(mpsc::TryRecvError::Empty) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+        }
+    }
+}
+
+async fn handle_cmd(
+    cmd: Cmd,
+    sender: &mut UnixSender<ClientMsg>,
+    raw_rx: &mut tmpsc::Receiver<ServerMsg>,
+    ui: &slint::Weak<SystemUi>,
+) -> std::io::Result<()> {
+    match cmd {
+        Cmd::Shutdown => {
+            send_publish(sender, "system/shutdown", msg::system::Event::Stopping.into()).await?;
+        }
+        Cmd::Reboot => {
+            send_publish(sender, "system/reboot", msg::system::Event::Stopping.into()).await?;
+        }
+        Cmd::RefreshTree => {
+            if let Err(e) = refresh_tree(sender, raw_rx, ui).await {
+                tracing::warn!("ipc_bridge: tree refresh failed: {e}");
+            }
+        }
+        Cmd::StopAipe(id) => {
+            if let Err(e) = stop_aipe(sender, raw_rx, id).await {
+                tracing::warn!("ipc_bridge: stop aipe {id} failed: {e}");
+            }
+            let _ = refresh_tree(sender, raw_rx, ui).await;
+        }
+        Cmd::RefreshLogs => {
+            if let Err(e) = refresh_logs(sender, raw_rx, ui).await {
+                tracing::warn!("ipc_bridge: log refresh failed: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn send_publish(
+    sender: &mut UnixSender<ClientMsg>,
+    topic: &str,
+    m: Msg,
+) -> std::io::Result<()> {
+    sender
+        .send(&ClientMsg::Publish(Envelope::new(topic, m)))
+        .await
+}
+
+/// Wait for the next ServerMsg that matches `extract`, dispatching every
+/// non-matching `Delivery` through `handle_event` so normal broker traffic
+/// keeps flowing. Skips `Ack` / `ContextSet` silently.
+async fn await_response<T>(
+    raw_rx: &mut tmpsc::Receiver<ServerMsg>,
+    ui: &slint::Weak<SystemUi>,
+    mut extract: impl FnMut(&Envelope) -> Option<T>,
+) -> std::io::Result<T> {
+    loop {
+        let Some(msg) = raw_rx.recv().await else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "ipc reader closed",
+            ));
+        };
+        match msg {
+            ServerMsg::Delivery(env) => {
+                if let Some(val) = extract(&env) {
+                    return Ok(val);
+                }
+                handle_event(ui, env);
+            }
+            ServerMsg::Error(e) => return Err(std::io::Error::other(e)),
+            ServerMsg::Ack | ServerMsg::ContextSet(_) => {}
+        }
+    }
+}
+
+async fn refresh_tree(
+    sender: &mut UnixSender<ClientMsg>,
+    raw_rx: &mut tmpsc::Receiver<ServerMsg>,
+    ui: &slint::Weak<SystemUi>,
+) -> std::io::Result<()> {
+    // List spaces.
+    send_publish(
+        sender,
+        "space/request",
+        Msg::Space(space_msg::Msg::Request(space_msg::Request::List(None))),
+    )
+    .await?;
+    let spaces = await_response(raw_rx, ui, |env| match &env.msg {
+        Msg::Space(space_msg::Msg::Response(space_msg::Response::Listed(list))) => {
+            Some(list.clone())
+        }
+        _ => None,
+    })
+    .await?;
+
+    // List aipes.
+    send_publish(
+        sender,
+        "aipe/request",
+        Msg::Aipe(aipe_msg::Msg::Request(aipe_msg::Request::List(None))),
+    )
+    .await?;
+    let aipes = await_response(raw_rx, ui, |env| match &env.msg {
+        Msg::Aipe(aipe_msg::Msg::Response(aipe_msg::Response::Listed(list))) => {
+            Some(list.clone())
+        }
+        _ => None,
+    })
+    .await?;
+
+    let mut rows: Vec<TreeRow> = Vec::new();
+    for space in &spaces {
+        let children: Vec<_> = aipes.iter().filter(|a| a.space == space.cell).collect();
+        rows.push(TreeRow {
+            depth: 0,
+            kind: "space".into(),
+            label: format_space(space).into(),
+            status: if children.is_empty() {
+                "empty".into()
+            } else {
+                format!(
+                    "{} aipe{}",
+                    children.len(),
+                    if children.len() == 1 { "" } else { "s" }
+                )
+                .into()
+            },
+            id: 0,
+        });
+        for aipe in children {
+            rows.push(TreeRow {
+                depth: 1,
+                kind: "aipe".into(),
+                label: aipe.username.clone().into(),
+                status: format_status(&aipe.status).into(),
+                id: aipe.id.0 as i32,
+            });
+        }
+    }
+    for aipe in aipes
+        .iter()
+        .filter(|a| !spaces.iter().any(|s| s.cell == a.space))
+    {
+        rows.push(TreeRow {
+            depth: 0,
+            kind: "aipe".into(),
+            label: aipe.username.clone().into(),
+            status: format_status(&aipe.status).into(),
+            id: aipe.id.0 as i32,
+        });
+    }
+
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = handle.upgrade() else { return };
+        let model = std::rc::Rc::new(slint::VecModel::from(rows));
+        ui.set_tree_rows(slint::ModelRc::from(model));
+    });
+    Ok(())
+}
+
+async fn stop_aipe(
+    sender: &mut UnixSender<ClientMsg>,
+    raw_rx: &mut tmpsc::Receiver<ServerMsg>,
+    id: u32,
+) -> std::io::Result<()> {
+    send_publish(
+        sender,
+        "aipe/request",
+        Msg::Aipe(aipe_msg::Msg::Request(aipe_msg::Request::Delete(AipeId(id)))),
+    )
+    .await?;
+    // Wait for Deleted response; we don't care about the value.
+    let noop = slint::Weak::<SystemUi>::default();
+    let _: () = await_response(raw_rx, &noop, |env| match &env.msg {
+        Msg::Aipe(aipe_msg::Msg::Response(aipe_msg::Response::Deleted)) => Some(()),
+        _ => None,
+    })
+    .await?;
+    Ok(())
+}
+
+async fn refresh_logs(
+    sender: &mut UnixSender<ClientMsg>,
+    raw_rx: &mut tmpsc::Receiver<ServerMsg>,
+    ui: &slint::Weak<SystemUi>,
+) -> std::io::Result<()> {
+    let filter = LogFilter {
+        min_level: Some(Level::Debug),
+        target_contains: None,
+        since_ns: None,
+        limit: 500,
+    };
+    send_publish(
+        sender,
+        "log/request",
+        Msg::Log(log::Msg::Request(log::Request::Query(filter))),
+    )
+    .await?;
+    let entries = await_response(raw_rx, ui, |env| match &env.msg {
+        Msg::Log(log::Msg::Response(log::Response::Entries(list))) => Some(list.clone()),
+        _ => None,
+    })
+    .await?;
+
+    let rows: Vec<LogRow> = entries
+        .into_iter()
+        .map(|e| LogRow {
+            time: format_time(e.ts_ns).into(),
+            level: format_level(&e.level).into(),
+            target: e.target.into(),
+            message: e.message.into(),
+        })
+        .collect();
+
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = handle.upgrade() else { return };
+        let model = std::rc::Rc::new(slint::VecModel::from(rows));
+        ui.set_log_rows(slint::ModelRc::from(model));
+    });
     Ok(())
 }
 
@@ -240,106 +496,7 @@ fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
     }
 }
 
-/// Query spaces and aipes from the daemon, flatten into a tree-row model,
-/// and push it to the overlay's `tree-rows` property on the Slint thread.
-async fn refresh_tree(
-    transport: &mut UnixTransport,
-    ui: &slint::Weak<SystemUi>,
-) -> std::io::Result<()> {
-    let spaces = transport.list_spaces(None).await?;
-    let aipes = transport.list_aipes(None).await?;
-
-    let mut rows: Vec<TreeRow> = Vec::new();
-    for space in &spaces {
-        let children: Vec<_> = aipes.iter().filter(|a| a.space == space.cell).collect();
-        rows.push(TreeRow {
-            depth: 0,
-            kind: "space".into(),
-            label: format_space(space).into(),
-            status: if children.is_empty() {
-                "empty".into()
-            } else {
-                format!("{} aipe{}", children.len(), if children.len() == 1 { "" } else { "s" }).into()
-            },
-            id: 0,
-        });
-        for aipe in children {
-            rows.push(TreeRow {
-                depth: 1,
-                kind: "aipe".into(),
-                label: aipe.username.clone().into(),
-                status: format_status(&aipe.status).into(),
-                id: aipe.id.0 as i32,
-            });
-        }
-    }
-    // Orphan aipes (parent space not in the list).
-    for aipe in aipes
-        .iter()
-        .filter(|a| !spaces.iter().any(|s| s.cell == a.space))
-    {
-        rows.push(TreeRow {
-            depth: 0,
-            kind: "aipe".into(),
-            label: aipe.username.clone().into(),
-            status: format_status(&aipe.status).into(),
-            id: aipe.id.0 as i32,
-        });
-    }
-
-    let handle = ui.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        let Some(ui) = handle.upgrade() else { return };
-        let model = std::rc::Rc::new(slint::VecModel::from(rows));
-        let len = model.row_count() as i32;
-        ui.set_tree_rows(slint::ModelRc::from(model));
-        // Clamp selection in case rows were removed.
-        // The overlay is only a child of the SystemUi root via the `tree-rows`
-        // property; it owns its own `tree-selected`, so we can't poke it from
-        // here. A fresh overlay open always re-instantiates with selection 0,
-        // which is good enough for now.
-        let _ = len;
-    });
-    Ok(())
-}
-
-/// Query the daemon's structured log store and push a flat row list to the
-/// overlay's `log-rows` property.
-async fn refresh_logs(
-    transport: &mut UnixTransport,
-    ui: &slint::Weak<SystemUi>,
-) -> std::io::Result<()> {
-    let filter = LogFilter {
-        min_level: Some(Level::Debug),
-        target_contains: None,
-        since_ns: None,
-        limit: 500,
-    };
-    let entries = transport.query_logs(filter).await?;
-
-    let rows: Vec<LogRow> = entries
-        .into_iter()
-        .map(|e| LogRow {
-            time: format_time(e.ts_ns).into(),
-            level: format_level(&e.level).into(),
-            target: e.target.into(),
-            message: e.message.into(),
-        })
-        .collect();
-
-    let handle = ui.clone();
-    let _ = slint::invoke_from_event_loop(move || {
-        let Some(ui) = handle.upgrade() else { return };
-        let model = std::rc::Rc::new(slint::VecModel::from(rows));
-        ui.set_log_rows(slint::ModelRc::from(model));
-    });
-    Ok(())
-}
-
 fn format_time(ts_ns: u64) -> String {
-    // HH:MM:SS.mmm in UTC — no chrono dependency; compute manually from the
-    // nanosecond timestamp. Day boundary wrap is intentional: we only show
-    // time-of-day for a compact row.
     let secs = (ts_ns / 1_000_000_000) % 86_400;
     let millis = (ts_ns / 1_000_000) % 1_000;
     let h = secs / 3600;
@@ -359,7 +516,6 @@ fn format_level(level: &Level) -> &'static str {
 }
 
 fn format_space(space: &msg::space::SpaceInfo) -> String {
-    // H3 cells are 64-bit ints; show a short hex tail + kind.
     let tail = space.cell.0 & 0xFFFF;
     format!("{:?} · {:04x}", space.kind, tail)
 }
@@ -376,6 +532,5 @@ fn format_status(status: &msg::aipe::AipeStatus) -> &'static str {
 }
 
 fn set_status(_ui: &slint::Weak<SystemUi>, text: &str) {
-    // No status UI yet — log only. Will be wired into the overlay panel in Phase 2.
     tracing::debug!("status: {text}");
 }
