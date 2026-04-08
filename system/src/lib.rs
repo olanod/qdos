@@ -97,8 +97,14 @@ fn supervise(sys_pid: Pid, mut signals: Signals) {
                                 .map(|s| 128 + s)
                         })
                         .unwrap_or(0);
-                    tracing::warn!("supervisor: rebooting after sys_pid exit (code={exit_code})");
-                    let _ = reboot(RebootCommand::PowerOff);
+                    let cmd = if status.exit_status() == Some(42) {
+                        tracing::warn!("supervisor: restart requested by system");
+                        RebootCommand::Restart
+                    } else {
+                        tracing::warn!("supervisor: powering off (code={exit_code})");
+                        RebootCommand::PowerOff
+                    };
+                    let _ = reboot(cmd);
                     exit(exit_code);
                 }
             }
@@ -270,7 +276,13 @@ fn run_system() {
         });
 
         sys.wait_for_shutdown().await;
-    })
+    });
+
+    // If the System actor asked for a reboot, exit with a sentinel code
+    // so the supervisor maps it to RebootCommand::Restart.
+    if system::REBOOT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+        exit(42);
+    }
 }
 
 #[cfg(test)]

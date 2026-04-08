@@ -24,13 +24,27 @@ pub struct System {
 pub enum Cmd {
     Init,
     Stop,
+    /// Graceful shutdown then request a reboot from the supervisor.
+    Reboot,
 }
+
+/// Set by the System actor when a reboot was requested. Read by
+/// `run_system` after the tokio runtime exits to pick the right
+/// exit code so the supervisor reboots instead of powering off.
+pub(crate) static REBOOT_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 impl Message<Cmd> for System {
     type Reply = io::Result<()>;
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
             Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
+            Cmd::Reboot => {
+                REBOOT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                // Fall through to the same shutdown sequence as Stop; the
+                // supervisor will see the REBOOT_REQUESTED flag via exit(42).
+                let _ = cx.actor_ref().tell(Cmd::Stop).await;
+            }
             Cmd::Stop => {
                 info!("System shutting down");
                 let _ = self
@@ -61,7 +75,18 @@ impl Message<Cmd> for System {
 impl Message<Envelope> for System {
     type Reply = ();
 
-    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, envelope: Envelope, ctx: &mut Context<Self, Self::Reply>) {
+        match envelope.topic.as_str() {
+            "system/shutdown" => {
+                let _ = ctx.actor_ref().tell(Cmd::Stop).await;
+                return;
+            }
+            "system/reboot" => {
+                let _ = ctx.actor_ref().tell(Cmd::Reboot).await;
+                return;
+            }
+            _ => {}
+        }
         let WireMsg::Display(event) = envelope.msg else {
             return;
         };
@@ -100,9 +125,20 @@ impl System {
             .broker
             .tell(Subscribe {
                 topic: Pattern::new("display/*").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
+                recipient: actor_ref.clone().recipient(),
             })
             .await;
+
+        // Subscribe to power control requests from the UI.
+        for topic in ["system/shutdown", "system/reboot"] {
+            let _ = self
+                .broker
+                .tell(Subscribe {
+                    topic: Pattern::new(topic).expect("valid pattern"),
+                    recipient: actor_ref.clone().recipient(),
+                })
+                .await;
+        }
 
         let _ = self
             .broker
