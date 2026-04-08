@@ -138,6 +138,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = tx_reboot.send(ipc_bridge::Cmd::Reboot);
     });
 
+    // Stop selected aipe (q on a selected aipe row).
+    let tx_stop = ipc_cmd_tx.clone();
+    ui.on_overlay_stop_aipe(move |id| {
+        tracing::info!("overlay: stop aipe {id}");
+        let _ = tx_stop.send(ipc_bridge::Cmd::StopAipe(id as u32));
+    });
+
     // Start callback — user pressed Enter on the Welcome screen
     let ui_start = ui.as_weak();
     ui.on_start(move || {

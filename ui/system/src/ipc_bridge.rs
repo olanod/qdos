@@ -4,26 +4,43 @@
 //! `/run/qdos/system.sock`, subscribes to events, and pushes updates
 //! to Slint via `invoke_from_event_loop`.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, OnceLock};
 
-use qdos_system_api::msg::{self, Envelope, Msg};
-use qdos_system_api::Transport;
+use qdos_system_api::msg::{self, AipeId, Envelope, Msg};
+use qdos_system_api::{AipeApi, SpaceApi, Transport, UnixTransport};
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
-use crate::SystemUi;
+use crate::{SystemUi, TreeRow};
 
 /// Commands the UI can send to the daemon.
 pub enum Cmd {
     Shutdown,
     Reboot,
+    /// Re-query spaces and aipes and push them to the overlay tree view.
+    RefreshTree,
+    /// Delete (stop) the aipe with the given id, then refresh the tree.
+    StopAipe(u32),
 }
 
 /// Start the IPC bridge. Returns a sender for UI -> daemon commands.
 /// If the daemon socket is unavailable, the bridge logs and returns normally
 /// (the UI continues in disconnected/demo mode).
+/// Shared sender so code running on the Slint thread (e.g. `dispatch_key`
+/// when handling the overlay trigger) can enqueue work for the ipc thread.
+static CMD_TX: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
+
+/// Send a command to the ipc thread from any thread. No-op if the bridge
+/// hasn't started yet or has been torn down.
+pub fn send(cmd: Cmd) {
+    if let Some(tx) = CMD_TX.get() {
+        let _ = tx.send(cmd);
+    }
+}
+
 pub fn start(ui: slint::Weak<SystemUi>) -> mpsc::Sender<Cmd> {
     let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+    let _ = CMD_TX.set(cmd_tx.clone());
 
     std::thread::Builder::new()
         .name("ipc".into())
@@ -77,6 +94,17 @@ async fn run(
                 transport
                     .publish("system/reboot", msg::system::Event::Stopping.into())
                     .await?;
+            }
+            Ok(Cmd::RefreshTree) => {
+                if let Err(e) = refresh_tree(&mut transport, &ui).await {
+                    tracing::warn!("ipc_bridge: tree refresh failed: {e}");
+                }
+            }
+            Ok(Cmd::StopAipe(id)) => {
+                if let Err(e) = transport.delete_aipe(AipeId(id)).await {
+                    tracing::warn!("ipc_bridge: stop aipe {id} failed: {e}");
+                }
+                let _ = refresh_tree(&mut transport, &ui).await;
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => break,
@@ -152,6 +180,7 @@ fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
         if is_overlay_trigger(&key) && ui.get_screen() == crate::screen::MAIN {
             ui.set_viewport_frozen(ui.get_viewport());
             ui.set_screen(crate::screen::OVERLAY);
+            send(Cmd::RefreshTree);
             return;
         }
 
@@ -194,6 +223,86 @@ fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
             );
             set_status(ui, &text);
         }
+    }
+}
+
+/// Query spaces and aipes from the daemon, flatten into a tree-row model,
+/// and push it to the overlay's `tree-rows` property on the Slint thread.
+async fn refresh_tree(
+    transport: &mut UnixTransport,
+    ui: &slint::Weak<SystemUi>,
+) -> std::io::Result<()> {
+    let spaces = transport.list_spaces(None).await?;
+    let aipes = transport.list_aipes(None).await?;
+
+    let mut rows: Vec<TreeRow> = Vec::new();
+    for space in &spaces {
+        let children: Vec<_> = aipes.iter().filter(|a| a.space == space.cell).collect();
+        rows.push(TreeRow {
+            depth: 0,
+            kind: "space".into(),
+            label: format_space(space).into(),
+            status: if children.is_empty() {
+                "empty".into()
+            } else {
+                format!("{} aipe{}", children.len(), if children.len() == 1 { "" } else { "s" }).into()
+            },
+            id: 0,
+        });
+        for aipe in children {
+            rows.push(TreeRow {
+                depth: 1,
+                kind: "aipe".into(),
+                label: aipe.username.clone().into(),
+                status: format_status(&aipe.status).into(),
+                id: aipe.id.0 as i32,
+            });
+        }
+    }
+    // Orphan aipes (parent space not in the list).
+    for aipe in aipes
+        .iter()
+        .filter(|a| !spaces.iter().any(|s| s.cell == a.space))
+    {
+        rows.push(TreeRow {
+            depth: 0,
+            kind: "aipe".into(),
+            label: aipe.username.clone().into(),
+            status: format_status(&aipe.status).into(),
+            id: aipe.id.0 as i32,
+        });
+    }
+
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = handle.upgrade() else { return };
+        let model = std::rc::Rc::new(slint::VecModel::from(rows));
+        let len = model.row_count() as i32;
+        ui.set_tree_rows(slint::ModelRc::from(model));
+        // Clamp selection in case rows were removed.
+        // The overlay is only a child of the SystemUi root via the `tree-rows`
+        // property; it owns its own `tree-selected`, so we can't poke it from
+        // here. A fresh overlay open always re-instantiates with selection 0,
+        // which is good enough for now.
+        let _ = len;
+    });
+    Ok(())
+}
+
+fn format_space(space: &msg::space::SpaceInfo) -> String {
+    // H3 cells are 64-bit ints; show a short hex tail + kind.
+    let tail = space.cell.0 & 0xFFFF;
+    format!("{:?} · {:04x}", space.kind, tail)
+}
+
+fn format_status(status: &msg::aipe::AipeStatus) -> &'static str {
+    use msg::aipe::AipeStatus::*;
+    match status {
+        Idle => "idle",
+        Working => "working",
+        WaitingUser => "waiting user",
+        WaitingMachine => "waiting machine",
+        Failure => "failure",
     }
 }
 
