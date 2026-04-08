@@ -111,6 +111,8 @@ run_qemu:
         -initrd out/initrd.cpio \
         -device virtio-gpu-pci \
         -vga none \
+        -device virtio-keyboard-pci \
+        -device virtio-mouse-pci \
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
@@ -125,11 +127,14 @@ run_qemu_x86:
         -initrd out/initrd.cpio \
         -device virtio-gpu-pci \
         -vga none \
+        -device virtio-keyboard-pci \
+        -device virtio-mouse-pci \
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
         -display gtk \
-        -append "quiet console=ttyS0 vt.global_cursor_default=0"
+        -serial mon:stdio \
+        -append "console=ttyS0 vt.global_cursor_default=0"
 
 # Build and run the system daemon in a container, socket at /tmp/qdos/
 run_container:
