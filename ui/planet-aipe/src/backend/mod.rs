@@ -20,6 +20,21 @@ use qdos_system_api::msg::space;
 use qdos_system_api::transport::Transport;
 use qdos_system_api::{AipeApi, AipeId, H3Cell, SpaceApi};
 
+/// Broker topics this client subscribes to.
+///
+/// We deliberately avoid `**` because high-frequency buses (device/*,
+/// display/*, input/*) would flood the client socket and balloon the
+/// daemon's memory footprint.
+const TOPICS: &[&str] = &[
+    "system/*",
+    "space/*",
+    "aipe/*",
+    "machine/*",
+    "network/*",
+    "storage/*",
+    "audio/*",
+];
+
 // ── Commands (app → backend) ────────────────────────────────────────────────
 
 #[derive(Debug)]
@@ -235,10 +250,16 @@ async fn run_transport<T: Transport>(
     cmd_rx: mpsc::Receiver<Cmd>,
     evt_tx: mpsc::Sender<Evt>,
 ) {
-    // Subscribe to all topics so we receive responses and broadcast events.
-    if let Err(e) = transport.subscribe("**").await {
-        let _ = evt_tx.send(Evt::Error(format!("subscribe failed: {e}")));
-        return;
+    // Subscribe to the topics we actually care about. We deliberately do
+    // NOT subscribe to `**` — high-frequency internal buses (device/*,
+    // display/*, input/*) would flood the client socket and OOM the
+    // daemon (tasks accumulate under Spawned delivery when this side's
+    // reader is slow).
+    for pattern in TOPICS {
+        if let Err(e) = transport.subscribe(pattern).await {
+            let _ = evt_tx.send(Evt::Error(format!("subscribe {pattern} failed: {e}")));
+            return;
+        }
     }
 
     // Track which space context is active so we can switch as needed.
@@ -254,7 +275,9 @@ async fn run_transport<T: Transport>(
                 Ok(_) => {
                     current_context = target_ctx;
                     // Re-subscribe on the new broker.
-                    let _ = transport.subscribe("**").await;
+                    for pattern in TOPICS {
+                        let _ = transport.subscribe(pattern).await;
+                    }
                 }
                 Err(e) => {
                     let _ = evt_tx.send(Evt::Error(format!("set context failed: {e}")));
