@@ -1,11 +1,14 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use smithay::desktop::{Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Subpixel};
+use smithay::input::keyboard::{FilterResult, Keycode};
+use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::utils::SERIAL_COUNTER;
 use smithay::backend::allocator::{Fourcc, Modifier};
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
@@ -24,6 +27,26 @@ use std::os::unix::fs::MetadataExt;
 
 const SOCKET_NAME: &str = "wayland-0";
 const SOCKET_DIR: &str = "/run/qdos";
+
+/// Keyboard/pointer events forwarded from the system daemon into the
+/// compositor event loop. The compositor injects them into its `Seat`
+/// so they reach the focused Wayland client (e.g. planet-aipe).
+pub enum InputCommand {
+    Key { code: u16, pressed: bool },
+}
+
+/// Global handle so `ipc_bridge` can push events without plumbing a
+/// sender through the UI. Set once when the compositor starts.
+static INPUT_TX: OnceLock<smithay::reexports::calloop::channel::Sender<InputCommand>> =
+    OnceLock::new();
+
+/// Forward a key event to the compositor. No-op if the compositor
+/// hasn't started yet.
+pub fn forward_input(cmd: InputCommand) {
+    if let Some(tx) = INPUT_TX.get() {
+        let _ = tx.send(cmd);
+    }
+}
 
 /// Find a DRM render node and return its dev_t for dmabuf feedback.
 fn find_render_node() -> Option<u64> {
@@ -198,6 +221,35 @@ fn run(
             .insert_client(client_stream, Arc::new(ClientState::default()))
             .unwrap();
         info!("Wayland client connected");
+    })?;
+
+    // Input channel: daemon → compositor.
+    let (input_tx, input_rx) = channel::<InputCommand>();
+    let _ = INPUT_TX.set(input_tx);
+    loop_handle.insert_source(input_rx, |event, _, data| {
+        let ChannelEvent::Msg(cmd) = event else { return };
+        match cmd {
+            InputCommand::Key { code, pressed } => {
+                let Some(keyboard) = data.state.seat.get_keyboard() else { return };
+                let state = if pressed {
+                    smithay::backend::input::KeyState::Pressed
+                } else {
+                    smithay::backend::input::KeyState::Released
+                };
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = data.state.start_time.elapsed().as_millis() as u32;
+                // Linux evdev keycodes are offset by 8 in the X11/xkb world.
+                let keycode = Keycode::new(code as u32 + 8);
+                keyboard.input::<(), _>(
+                    &mut data.state,
+                    keycode,
+                    state,
+                    serial,
+                    time,
+                    |_, _, _| FilterResult::Forward,
+                );
+            }
+        }
     })?;
 
     loop_handle.insert_source(

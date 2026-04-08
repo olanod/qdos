@@ -127,8 +127,15 @@ impl XdgShellHandler for WaylandState {
                 );
             });
         }
+        let wl_surface = surface.wl_surface().clone();
         let window = smithay::desktop::Window::new_wayland_window(surface);
         self.space.map_element(window, (0, 0), true);
+
+        // Focus the new toplevel so forwarded key events reach it.
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            keyboard.set_focus(self, Some(wl_surface), serial);
+        }
     }
 
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}

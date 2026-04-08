@@ -126,25 +126,35 @@ fn handle_input_event(ui: &slint::Weak<SystemUi>, event: msg::input::Event) {
 fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
     use slint::platform::WindowEvent;
 
-    // Skip non-text repeats and releases for now — only meaningful for the
-    // Welcome screen which only listens for press-with-text. Phase 2 (input
-    // forwarding to the compositor) will need to forward all events.
-    if key.text.is_empty() {
-        return;
-    }
-
-    let text = slint::SharedString::from(key.text.as_str());
-    let event = match key.state {
-        msg::input::KeyState::Pressed => WindowEvent::KeyPressed { text },
-        msg::input::KeyState::Repeat => WindowEvent::KeyPressRepeated { text },
-        msg::input::KeyState::Released => WindowEvent::KeyReleased { text },
-    };
-
     let handle = ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = handle.upgrade() {
-            ui.window().dispatch_event(event);
+        let Some(ui) = handle.upgrade() else { return };
+
+        // On the main screen, forward raw key events to the embedded
+        // compositor so they reach the focused Wayland client (planet-aipe).
+        // Otherwise, keys go to Slint (Welcome, overlays, etc.).
+        #[cfg(feature = "compositor")]
+        if ui.get_screen() == crate::screen::MAIN {
+            let pressed = matches!(
+                key.state,
+                msg::input::KeyState::Pressed | msg::input::KeyState::Repeat
+            );
+            crate::compositor::forward_input(
+                crate::compositor::InputCommand::Key { code: key.code, pressed },
+            );
+            return;
         }
+
+        if key.text.is_empty() {
+            return;
+        }
+        let text = slint::SharedString::from(key.text.as_str());
+        let event = match key.state {
+            msg::input::KeyState::Pressed => WindowEvent::KeyPressed { text },
+            msg::input::KeyState::Repeat => WindowEvent::KeyPressRepeated { text },
+            msg::input::KeyState::Released => WindowEvent::KeyReleased { text },
+        };
+        ui.window().dispatch_event(event);
     });
 }
 
