@@ -381,6 +381,8 @@ async fn refresh_logs(
     })
     .await?;
 
+    tracing::info!("ipc_bridge: log query returned {} entries", entries.len());
+
     let rows: Vec<LogRow> = entries
         .into_iter()
         .map(|e| LogRow {

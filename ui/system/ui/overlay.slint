@@ -35,8 +35,11 @@ export component Overlay inherits FocusScope {
 
     // 0 = Spaces, 1 = Logs, 2 = Power
     in-out property <int> tab: 0;
-    // Confirmation state for Power buttons (0 = none, 1 = shutdown, 2 = reboot).
-    in-out property <int> power-confirm: 0;
+    // Which power option is selected (0 = shutdown, 1 = reboot).
+    in-out property <int> power-selected: 0;
+    // True once the user presses Enter on a power option; a second Enter
+    // commits the action.
+    in-out property <bool> power-armed: false;
     // Selected row index in the Spaces tab.
     in-out property <int> tree-selected: 0;
 
@@ -265,52 +268,62 @@ export component Overlay inherits FocusScope {
             if tab == 2: VerticalLayout {
                 spacing: 14px;
                 Rectangle {
-                    background: power-confirm == 1 ? #c46a4a : #e8dfcf;
+                    background: power-selected == 0 && power-armed ? #c46a4a
+                        : power-selected == 0 ? #e8dfcf : transparent;
                     border-radius: 10px;
                     border-width: 1px;
-                    border-color: power-confirm == 1 ? #a04a2a : #c9bca6;
+                    border-color: power-selected == 0 && power-armed ? #a04a2a
+                        : power-selected == 0 ? #c9bca6 : #d9d0c1;
                     height: 52px;
                     Text {
-                        text: power-confirm == 1 ? "press enter again to confirm shutdown" : "s  —  shutdown";
-                        color: power-confirm == 1 ? #fbf7f0 : #3a332e;
+                        text: power-selected == 0 && power-armed ? "press enter again to confirm shutdown" : "shutdown";
+                        color: power-selected == 0 && power-armed ? #fbf7f0 : #3a332e;
                         font-size: 15px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
                 Rectangle {
-                    background: power-confirm == 2 ? #4a7ac4 : #e8dfcf;
+                    background: power-selected == 1 && power-armed ? #4a7ac4
+                        : power-selected == 1 ? #e8dfcf : transparent;
                     border-radius: 10px;
                     border-width: 1px;
-                    border-color: power-confirm == 2 ? #2a5aa4 : #c9bca6;
+                    border-color: power-selected == 1 && power-armed ? #2a5aa4
+                        : power-selected == 1 ? #c9bca6 : #d9d0c1;
                     height: 52px;
                     Text {
-                        text: power-confirm == 2 ? "press enter again to confirm reboot" : "r  —  reboot";
-                        color: power-confirm == 2 ? #fbf7f0 : #3a332e;
+                        text: power-selected == 1 && power-armed ? "press enter again to confirm reboot" : "reboot";
+                        color: power-selected == 1 && power-armed ? #fbf7f0 : #3a332e;
                         font-size: 15px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
                 Rectangle { vertical-stretch: 1; }
+                Text {
+                    text: "n/e to select   ·   enter to arm, enter again to confirm";
+                    color: #8a7f75;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
             }
         }
     }
 
     key-pressed(event) => {
-        // Tab switching
-        if (event.text == "1") { tab = 0; power-confirm = 0; return accept; }
-        if (event.text == "2") { tab = 1; power-confirm = 0; return accept; }
-        if (event.text == "3") { tab = 2; power-confirm = 0; return accept; }
+        // Tab switching (also resets any in-flight power confirmation).
+        if (event.text == "1") { tab = 0; power-armed = false; return accept; }
+        if (event.text == "2") { tab = 1; power-armed = false; return accept; }
+        if (event.text == "3") { tab = 2; power-armed = false; return accept; }
         if (event.text == Key.Tab) {
             tab = Math.mod(tab + 1, 3);
-            power-confirm = 0;
+            power-armed = false;
             return accept;
         }
 
-        // Esc closes (unless we're in a power confirmation, where esc cancels).
+        // Esc closes (unless we're in an armed power confirmation, which it cancels).
         if (event.text == Key.Escape) {
-            if (power-confirm != 0) { power-confirm = 0; return accept; }
+            if (power-armed) { power-armed = false; return accept; }
             root.close();
             return accept;
         }
@@ -333,13 +346,28 @@ export component Overlay inherits FocusScope {
             }
         }
 
-        // Power tab actions
+        // Power tab: navigate with n/e, Enter arms the selected option,
+        // Enter again confirms. Avoids layout-dependent letter keys.
         if (tab == 2) {
-            if (event.text == "s") { power-confirm = 1; return accept; }
-            if (event.text == "r") { power-confirm = 2; return accept; }
+            if (event.text == "n" || event.text == "j") {
+                power-selected = 1;
+                power-armed = false;
+                return accept;
+            }
+            if (event.text == "e" || event.text == "k") {
+                power-selected = 0;
+                power-armed = false;
+                return accept;
+            }
             if (event.text == Key.Return) {
-                if (power-confirm == 1) { root.shutdown(); return accept; }
-                if (power-confirm == 2) { root.reboot(); return accept; }
+                if (!power-armed) {
+                    power-armed = true;
+                } else if (power-selected == 0) {
+                    root.shutdown();
+                } else {
+                    root.reboot();
+                }
+                return accept;
             }
         }
 

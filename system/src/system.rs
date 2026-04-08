@@ -91,6 +91,10 @@ impl Message<Envelope> for System {
                     &envelope.msg
                 {
                     let entries = crate::logs::query(filter);
+                    tracing::info!(
+                        "system: log query returned {} entries",
+                        entries.len()
+                    );
                     let _ = self
                         .broker
                         .tell(bus_publish(
@@ -98,6 +102,10 @@ impl Message<Envelope> for System {
                             log_msg::Msg::Response(log_msg::Response::Entries(entries)),
                         ))
                         .await;
+                } else {
+                    tracing::warn!(
+                        "system: received log/request with unexpected payload"
+                    );
                 }
                 return;
             }
