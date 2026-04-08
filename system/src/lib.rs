@@ -85,18 +85,19 @@ fn supervise(sys_pid: Pid, mut signals: Signals) {
                     warn!("Failed to wait child process");
                     break;
                 };
-                trace!("Reaping child {pid}");
+                tracing::info!("supervisor: reaped child {pid} (sys_pid={sys_pid}) status={status:?}");
                 if pid == sys_pid {
                     let exit_code = status
                         .exit_status()
-                        .inspect(|c| trace!("System stopped with code {c}"))
+                        .inspect(|c| tracing::warn!("supervisor: system stopped with exit code {c}"))
                         .or_else(|| {
                             status
                                 .terminating_signal()
-                                .inspect(|s| trace!("System stopped by signal {s}"))
+                                .inspect(|s| tracing::warn!("supervisor: system stopped by signal {s}"))
                                 .map(|s| 128 + s)
                         })
                         .unwrap_or(0);
+                    tracing::warn!("supervisor: rebooting after sys_pid exit (code={exit_code})");
                     let _ = reboot(RebootCommand::PowerOff);
                     exit(exit_code);
                 }
@@ -173,12 +174,32 @@ fn launch_ui() {
 }
 
 fn run_system() {
+    // Install a panic hook so tokio task panics are visible in the serial
+    // console instead of being swallowed silently.
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("<non-string panic>");
+        tracing::error!("PANIC at {location}: {payload}");
+    }));
+
     let rt = Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        // Use Spawned delivery so a slow consumer (e.g. planet-aipe still
+        // initializing Bevy) can't head-of-line block the broker. Each
+        // delivery runs in its own task, leaving the broker free to keep
+        // dispatching new publishes.
+        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Spawned));
         let broker_table = space::BrokerTable::new();
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data

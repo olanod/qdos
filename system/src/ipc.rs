@@ -157,7 +157,7 @@ impl Message<ServerMsg> for ClientProxy {
             && !benign(&e)
         {
             warn!("Proxy write error: {e}");
-        };
+        }
     }
 }
 
