@@ -63,6 +63,7 @@ export component SystemUi inherits Window {
     // --- Screen 3: Overlay (modal maintenance panel) ---
     if screen == 3: overlay := Overlay {
         viewport-frozen: root.viewport-frozen;
+        paper-texture: root.paper-texture;
         uptime-secs: root.uptime-secs;
         width: root.width;
         height: root.height;

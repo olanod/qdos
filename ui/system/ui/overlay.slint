@@ -7,6 +7,7 @@
 
 export component Overlay inherits FocusScope {
     in property <image> viewport-frozen;
+    in property <image> paper-texture;
     in property <int> uptime-secs;
 
     // 0 = Spaces, 1 = Logs, 2 = Power
@@ -18,45 +19,69 @@ export component Overlay inherits FocusScope {
     callback shutdown();
     callback reboot();
 
+    // Grab keyboard focus as soon as the overlay is created.
+    init => { self.focus(); }
+
+    // Paper background
+    Image {
+        source: paper-texture;
+        width: root.width;
+        height: root.height;
+        image-fit: cover;
+    }
+    // Subtle warm wash to distinguish it from the Welcome screen.
     Rectangle {
         width: root.width;
         height: root.height;
-        background: #1a1816;
-        opacity: 0.85;
+        background: #5a4e3e;
+        opacity: 0.08;
     }
 
-    // Frozen viewport snapshot — shrinks to the left and dims.
-    Image {
-        source: viewport-frozen;
-        x: 24px;
+    // Frozen viewport snapshot — shrinks to the left, dims, rounded card.
+    Rectangle {
+        x: 48px;
         y: (root.height - self.height) / 2;
-        width: root.width * 0.55;
+        width: root.width * 0.52;
         height: self.width * 9 / 16;
-        image-fit: contain;
-        opacity: 0.35;
-        animate x, width, opacity { duration: 250ms; easing: ease-in-out; }
+        background: #1a1816;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: #d9d0c1;
+        clip: true;
+        animate x, width { duration: 250ms; easing: ease-in-out; }
+
+        Image {
+            source: viewport-frozen;
+            width: parent.width;
+            height: parent.height;
+            image-fit: contain;
+            opacity: 0.55;
+        }
     }
 
     // Right-hand panel
     Rectangle {
         x: root.width * 0.60;
-        y: 40px;
-        width: root.width * 0.36;
-        height: root.height - 80px;
-        background: #262220;
-        border-radius: 12px;
+        y: 60px;
+        width: root.width * 0.34;
+        height: root.height - 120px;
+        background: #fbf7f0;
+        border-radius: 14px;
         border-width: 1px;
-        border-color: #3a332e;
+        border-color: #d9d0c1;
+        drop-shadow-color: #00000020;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 4px;
 
         VerticalLayout {
-            padding: 28px;
-            spacing: 20px;
+            padding: 32px;
+            spacing: 22px;
 
             // Header
             Text {
                 text: "System";
-                color: #f5f1ec;
-                font-size: 28px;
+                color: #3a332e;
+                font-size: 30px;
                 font-weight: 700;
             }
             Text {
@@ -67,36 +92,48 @@ export component Overlay inherits FocusScope {
 
             // Tab bar
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 10px;
                 Rectangle {
-                    background: tab == 0 ? #3a332e : transparent;
-                    border-radius: 6px;
+                    background: tab == 0 ? #e8dfcf : transparent;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: tab == 0 ? #c9bca6 : transparent;
                     horizontal-stretch: 1;
+                    height: 38px;
                     Text {
-                        text: "1 Spaces";
-                        color: tab == 0 ? #f5f1ec : #8a7f75;
+                        text: "1 spaces";
+                        color: tab == 0 ? #3a332e : #8a7f75;
+                        font-size: 14px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
                 Rectangle {
-                    background: tab == 1 ? #3a332e : transparent;
-                    border-radius: 6px;
+                    background: tab == 1 ? #e8dfcf : transparent;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: tab == 1 ? #c9bca6 : transparent;
                     horizontal-stretch: 1;
+                    height: 38px;
                     Text {
-                        text: "2 Logs";
-                        color: tab == 1 ? #f5f1ec : #8a7f75;
+                        text: "2 logs";
+                        color: tab == 1 ? #3a332e : #8a7f75;
+                        font-size: 14px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
                 Rectangle {
-                    background: tab == 2 ? #3a332e : transparent;
-                    border-radius: 6px;
+                    background: tab == 2 ? #e8dfcf : transparent;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: tab == 2 ? #c9bca6 : transparent;
                     horizontal-stretch: 1;
+                    height: 38px;
                     Text {
-                        text: "3 Power";
-                        color: tab == 2 ? #f5f1ec : #8a7f75;
+                        text: "3 power";
+                        color: tab == 2 ? #3a332e : #8a7f75;
+                        font-size: 14px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -118,29 +155,30 @@ export component Overlay inherits FocusScope {
             }
             if tab == 2: VerticalLayout {
                 spacing: 14px;
-                Text {
-                    text: "Power";
-                    color: #f5f1ec;
-                    font-size: 18px;
-                }
                 Rectangle {
-                    background: power-confirm == 1 ? #7a3a2a : #3a332e;
-                    border-radius: 8px;
-                    height: 44px;
+                    background: power-confirm == 1 ? #c46a4a : #e8dfcf;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: power-confirm == 1 ? #a04a2a : #c9bca6;
+                    height: 52px;
                     Text {
-                        text: power-confirm == 1 ? "press enter again to confirm shutdown" : "s — shutdown";
-                        color: #f5f1ec;
+                        text: power-confirm == 1 ? "press enter again to confirm shutdown" : "s  —  shutdown";
+                        color: power-confirm == 1 ? #fbf7f0 : #3a332e;
+                        font-size: 15px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
                 Rectangle {
-                    background: power-confirm == 2 ? #2a5a7a : #3a332e;
-                    border-radius: 8px;
-                    height: 44px;
+                    background: power-confirm == 2 ? #4a7ac4 : #e8dfcf;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: power-confirm == 2 ? #2a5aa4 : #c9bca6;
+                    height: 52px;
                     Text {
-                        text: power-confirm == 2 ? "press enter again to confirm reboot" : "r — reboot";
-                        color: #f5f1ec;
+                        text: power-confirm == 2 ? "press enter again to confirm reboot" : "r  —  reboot";
+                        color: power-confirm == 2 ? #fbf7f0 : #3a332e;
+                        font-size: 15px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
