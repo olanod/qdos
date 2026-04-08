@@ -84,6 +84,11 @@ async fn run(
 
     transport.subscribe("system/*").await?;
     transport.subscribe("input/*").await?;
+    // Subscribe to response topics the overlay queries (spaces, aipes, logs).
+    // The daemon publishes responses on these topics via the broker.
+    transport.subscribe("space/*").await?;
+    transport.subscribe("aipe/*").await?;
+    transport.subscribe("log/*").await?;
 
     loop {
         // Check for UI commands (non-blocking)

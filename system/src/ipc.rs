@@ -286,6 +286,8 @@ fn is_allowed_publish_topic(topic: &str) -> bool {
             ))
         || topic == "space/request"
         || topic == "p2p/request"
+        || topic == "system/shutdown"
+        || topic == "system/reboot"
 }
 
 fn benign(e: &io::Error) -> bool {
