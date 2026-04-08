@@ -12,7 +12,7 @@ use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, input as api};
 use rusty_input::{
     Device, DeviceId, KeyState as RawKeyState, UeventAction, UeventSocket, codes,
-    enumerate_input_devices,
+    enumerate_input_devices, trigger_input_coldplug,
 };
 use tokio::io::unix::AsyncFd;
 use tokio::sync::Mutex;
@@ -24,8 +24,11 @@ pub mod keymap;
 /// Manages all input devices and publishes events to the broker.
 pub struct InputManager {
     broker: ActorRef<Broker<Envelope>>,
-    /// Per-device reader task handles, keyed by raw evdev id.
-    devices: Arc<Mutex<HashMap<DeviceId, AbortHandle>>>,
+    /// Known devices keyed by raw evdev id. `Some(handle)` for devices
+    /// we actively read from (keyboards today); `None` for devices we
+    /// only announced (mice, touch, etc.). The presence of a key means
+    /// "we've already handled this device, don't process it again".
+    devices: Arc<Mutex<HashMap<DeviceId, Option<AbortHandle>>>>,
 }
 
 impl InputManager {
@@ -50,18 +53,8 @@ impl Actor for InputManager {
         this: Self::Args,
         _actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        // Enumerate currently-present devices and start reader tasks.
-        match enumerate_input_devices() {
-            Ok(ids) => {
-                debug!("input: found {} pre-existing device(s)", ids.len());
-                for id in ids {
-                    spawn_device_reader(&this, id).await;
-                }
-            }
-            Err(e) => warn!("input: enumerate failed: {e}"),
-        }
-
-        // Hotplug watcher.
+        // Hotplug watcher FIRST, so we catch every `add` uevent that follows
+        // — including the ones we're about to trigger via the coldplug walk.
         match UeventSocket::open() {
             Ok(sock) => {
                 let this_clone = InputManager {
@@ -76,6 +69,36 @@ impl Actor for InputManager {
             }
             Err(e) => warn!("input: uevent socket open failed: {e}"),
         }
+
+        // Coldplug: re-emit `add` uevents for every device already registered
+        // in `/sys/class/input/`. Required because built-in devices (e.g.
+        // virtio_input keyboards in qemu) are probed during kernel module
+        // load, long before this actor starts — the original add uevents
+        // have already been broadcast to nobody. The re-emit makes the
+        // kernel broadcast fresh ones that our watcher picks up.
+        //
+        // Retry across a short window because the modalias-based module
+        // load (which brings in `evdev` from ESSENTIAL_MODULES) runs in
+        // parallel with this on_start and may not have completed yet.
+        let mgr_retry = InputManager {
+            broker: this.broker.clone(),
+            devices: Arc::clone(&this.devices),
+        };
+        tokio::spawn(async move {
+            for _ in 0..50 {
+                let _ = trigger_input_coldplug();
+                if let Ok(ids) = enumerate_input_devices()
+                    && !ids.is_empty()
+                {
+                    debug!("input: coldplug found {} device(s)", ids.len());
+                    for id in ids {
+                        spawn_device_reader(&mgr_retry, id).await;
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        });
 
         info!("input manager started");
         Ok(this)
@@ -111,15 +134,31 @@ async fn open_with_retry(id: DeviceId) -> rusty_input::Result<Device> {
 
 /// Open a device, classify, and (if it's a keyboard for now) spawn a reader task.
 async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
+    // Dedup: coldplug + hotplug + enumeration can all race to deliver the
+    // same device. Atomically check-and-insert a sentinel before opening so
+    // concurrent callers observe it and bail.
+    {
+        let mut guard = mgr.devices.lock().await;
+        if guard.contains_key(&id) {
+            debug!("input: {id} already known, skipping");
+            return;
+        }
+        guard.insert(id, None);
+    }
+
     let device = match open_with_retry(id).await {
         Ok(d) => d,
         Err(e) => {
-            debug!("input: open {id}: {e}");
+            warn!("input: open {id} failed: {e}");
+            // Roll back the sentinel so a later retry (via hotplug) can try again.
+            mgr.devices.lock().await.remove(&id);
             return;
         }
     };
 
     let info = device.info().clone();
+    debug!("input: opened {id} = {:?} {:?}", info.kind, info.name);
+
     let api_kind = wire_kind(info.kind);
     let api_id = api::DeviceId(id.0);
     let api_info = api::DeviceInfo {
@@ -133,7 +172,6 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
     // For now we only read from keyboards. Pointer/touch devices we still
     // announce so consumers can see them, but we don't drain events yet.
     if !matches!(info.kind, rusty_input::DeviceKind::Keyboard) {
-        debug!("input: {} ({:?}) — discovered, no reader yet", info.name, info.kind);
         return;
     }
 
@@ -147,7 +185,8 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
         devices.lock().await.remove(&id);
     });
 
-    mgr.devices.lock().await.insert(id, handle.abort_handle());
+    // Upgrade the sentinel to the real abort handle.
+    mgr.devices.lock().await.insert(id, Some(handle.abort_handle()));
 }
 
 async fn read_keyboard_loop(
@@ -211,7 +250,10 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
                             spawn_device_reader(&mgr, id).await;
                         }
                         UeventAction::Remove => {
-                            if let Some(h) = mgr.devices.lock().await.remove(&id) {
+                            // Device entries are Option<AbortHandle>; None
+                            // means we knew about it but weren't actively
+                            // reading (non-keyboard).
+                            if let Some(Some(h)) = mgr.devices.lock().await.remove(&id) {
                                 h.abort();
                             }
                             publish(
