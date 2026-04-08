@@ -20,6 +20,7 @@ mod screen {
 /// Start AND the main UI has produced its first frame.
 fn try_enter_main(ui: &SystemUi) {
     if ui.get_start_requested() && ui.get_main_ready() && ui.get_screen() == screen::WELCOME {
+        tracing::info!("ui-system: entering main screen");
         ui.set_screen(screen::MAIN);
     }
 }
@@ -103,7 +104,10 @@ fn show_error(ui_handle: &slint::Weak<SystemUi>, msg: &str) {
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
-    tracing_subscriber::fmt().init();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .init();
+    tracing::info!("ui-system starting");
     register_fonts();
 
     let ui = SystemUi::new()?;
@@ -114,7 +118,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // Start IPC bridge to system daemon
     let _ipc = ipc_bridge::start(ui.as_weak());
 
-    // Start callback — user clicked the Welcome screen Start button
+    // Start callback — user pressed Enter on the Welcome screen
     let ui_start = ui.as_weak();
     ui.on_start(move || {
         let Some(ui) = ui_start.upgrade() else { return };
@@ -183,8 +187,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                             buf.make_mut_bytes().copy_from_slice(&fb.pixels);
                                             ui.set_viewport(slint::Image::from_rgba8(buf));
 
-                                            // Mark main UI ready after enough frames have arrived.
-                                            if !ui.get_main_ready() && fb.frame_count >= 5 {
+                                            // Mark main UI ready as soon as the first real frame
+                                            // arrives — software-rendered Bevy can take many seconds
+                                            // to produce its first frame, so we don't want to wait
+                                            // for arbitrary higher counts.
+                                            if !ui.get_main_ready() {
+                                                tracing::info!("compositor: first frame ready");
                                                 ui.set_main_ready(true);
                                                 try_enter_main(&ui);
                                             }

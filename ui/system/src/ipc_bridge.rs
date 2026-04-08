@@ -52,19 +52,17 @@ async fn run(
 
     let mut transport = match qdos_system_api::UnixTransport::connect(&socket).await {
         Ok(t) => {
-            tracing::info!("Connected to system daemon at {socket}");
+            tracing::info!("ipc_bridge: connected to {socket}");
             t
         }
         Err(e) => {
-            tracing::info!("No system daemon at {socket}: {e} (running in demo mode)");
+            tracing::warn!("ipc_bridge: no system daemon at {socket}: {e} (demo mode)");
             set_status(&ui, "demo mode");
             return Ok(());
         }
     };
 
-    // Subscribe to system events
     transport.subscribe("system/*").await?;
-    // Subscribe to input events from the daemon's InputManager
     transport.subscribe("input/*").await?;
 
     loop {
@@ -98,7 +96,7 @@ async fn run(
                 tracing::warn!("IPC recv error: {e}");
                 break;
             }
-            Err(_) => {} // timeout
+            Err(_) => {} // timeout, expected when idle
         }
     }
 
@@ -109,9 +107,7 @@ fn handle_event(ui: &slint::Weak<SystemUi>, envelope: Envelope) {
     match envelope.msg {
         Msg::System(msg::system::Msg::Event(event)) => handle_system_event(ui, event),
         Msg::Input(msg::input::Msg::Event(event)) => handle_input_event(ui, event),
-        _ => {
-            tracing::trace!("Unhandled IPC event: {:?}", envelope.topic);
-        }
+        _ => {}
     }
 }
 
@@ -119,10 +115,10 @@ fn handle_input_event(ui: &slint::Weak<SystemUi>, event: msg::input::Event) {
     match event {
         msg::input::Event::Key(key) => dispatch_key(ui, key),
         msg::input::Event::DeviceAdded(info) => {
-            tracing::debug!("input device added: {} ({:?})", info.name, info.kind);
+            tracing::debug!("ipc_bridge: device added {} ({:?})", info.name, info.kind);
         }
         msg::input::Event::DeviceRemoved(id) => {
-            tracing::debug!("input device removed: {}", id.0);
+            tracing::debug!("ipc_bridge: device removed {}", id.0);
         }
     }
 }
@@ -168,5 +164,5 @@ fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
 
 fn set_status(_ui: &slint::Weak<SystemUi>, text: &str) {
     // No status UI yet — log only. Will be wired into the overlay panel in Phase 2.
-    tracing::info!("status: {text}");
+    tracing::debug!("status: {text}");
 }
