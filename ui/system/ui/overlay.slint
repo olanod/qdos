@@ -25,7 +25,6 @@ component TabButton inherits Rectangle {
     in property <bool> active;
     in property <string> label;
     background: active ? #e8dfcf : transparent;
-    border-radius: 6px;
     horizontal-stretch: 1;
     height: 32px;
     Text {
@@ -83,8 +82,6 @@ export component Overlay inherits FocusScope {
         width: panel-w;
         height: panel-h;
         background: #fbf7f0;
-        // Only round the outward-facing corners.
-        border-radius: landscape ? 0 : 16px;
         clip: true;
 
         // Paper texture inside the panel, very subtle.
@@ -102,31 +99,6 @@ export component Overlay inherits FocusScope {
             padding-left: landscape ? 36px : 24px;
             padding-right: landscape ? 36px : 24px;
             spacing: 16px;
-
-            // Header row
-            HorizontalLayout {
-                spacing: 12px;
-                Text {
-                    text: "System";
-                    color: #3a332e;
-                    font-size: 26px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    text: uptime-secs > 0 ? "up " + uptime-secs + "s" : "";
-                    color: #9a8f82;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: "esc ×";
-                    color: #b8aa98;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
-            }
 
             // Tab bar
             HorizontalLayout {
@@ -159,7 +131,6 @@ export component Overlay inherits FocusScope {
                     for row[i] in tree-rows : Rectangle {
                         height: 32px;
                         background: i == tree-selected ? #e8dfcf : transparent;
-                        border-radius: 6px;
                         HorizontalLayout {
                             padding-left: (row.depth * 16px) + 8px;
                             padding-right: 8px;
@@ -242,7 +213,6 @@ export component Overlay inherits FocusScope {
                 Rectangle {
                     background: power-selected == 0 && power-armed ? #c46a4a
                         : power-selected == 0 ? #e8dfcf : transparent;
-                    border-radius: 8px;
                     height: 44px;
                     Text {
                         text: power-selected == 0 && power-armed
@@ -257,7 +227,6 @@ export component Overlay inherits FocusScope {
                 Rectangle {
                     background: power-selected == 1 && power-armed ? #4a7ac4
                         : power-selected == 1 ? #e8dfcf : transparent;
-                    border-radius: 8px;
                     height: 44px;
                     Text {
                         text: power-selected == 1 && power-armed
@@ -273,15 +242,17 @@ export component Overlay inherits FocusScope {
                 Rectangle { vertical-stretch: 1; }
             }
 
-            // Footer hint
-            Text {
-                text: tab == 0 ? "n/e navigate · q stop"
-                    : tab == 1 ? ""
-                    : "n/e select · enter confirm";
-                color: #b8aa98;
-                font-size: 11px;
-                horizontal-alignment: center;
-            }
+        }
+
+        // Hint — bottom right corner of panel, unobtrusive.
+        Text {
+            text: tab == 0 ? "n/e  q"
+                : tab == 1 ? ""
+                : tab == 2 && power-armed ? "enter" : "n/e  enter";
+            color: #c9bca6;
+            font-size: 10px;
+            x: parent.width - self.width - 12px;
+            y: parent.height - self.height - 8px;
         }
     }
 

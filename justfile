@@ -125,7 +125,7 @@ run_qemu_x86:
         -m 2048 \
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
-        -device virtio-gpu-pci \
+        -device virtio-gpu-pci,xres=1280,yres=720 \
         -vga none \
         -device virtio-keyboard-pci \
         -device virtio-mouse-pci \
