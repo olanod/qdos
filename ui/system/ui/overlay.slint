@@ -172,6 +172,7 @@ export component Overlay inherits FocusScope {
 
             // Tab content
             if tab == 0: VerticalLayout {
+                vertical-stretch: 1;
                 spacing: 8px;
                 if tree-rows.length == 0: Text {
                     text: "no spaces or aipes yet";
@@ -218,6 +219,7 @@ export component Overlay inherits FocusScope {
                 }
             }
             if tab == 1: VerticalLayout {
+                vertical-stretch: 1;
                 spacing: 6px;
                 if log-rows.length == 0: Text {
                     text: "no logs yet";
@@ -266,6 +268,7 @@ export component Overlay inherits FocusScope {
                 }
             }
             if tab == 2: VerticalLayout {
+                vertical-stretch: 1;
                 spacing: 14px;
                 Rectangle {
                     background: power-selected == 0 && power-armed ? #c46a4a
