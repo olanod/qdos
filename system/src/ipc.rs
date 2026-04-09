@@ -170,8 +170,21 @@ impl ClientProxy {
         global_broker: QdosBroker,
         broker_table: crate::space::BrokerTable,
     ) -> io::Result<()> {
+        // Default: use global broker (backward compat for clients that never SetContext).
         let mut active_broker = global_broker.clone();
+        // Shared channel for all subscriptions on the active broker.
+        let (tx, mut rx) = QdosBroker::channel(256);
+        // Track subscription IDs so we can unsubscribe.
         let mut sub_ids: Vec<SubscriberId> = Vec::new();
+
+        // Spawn drain task: reads from shared rx, sends Delivery to the actor.
+        let proxy_for_drain = proxy_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = rx.recv().await {
+                let env = Arc::unwrap_or_clone(env);
+                let _ = proxy_for_drain.tell(ServerMsg::Delivery(env)).try_send();
+            }
+        });
 
         loop {
             let Some(msg) = frame::read(&mut reader).await? else {
@@ -215,11 +228,7 @@ impl ClientProxy {
                             .await;
                         continue;
                     }
-                    let r = proxy_ref.clone();
-                    let id = active_broker.subscribe_direct(&pattern, move |env| {
-                        let env = Arc::unwrap_or_clone(env);
-                        let _ = r.tell(ServerMsg::Delivery(env)).try_send();
-                    });
+                    let id = active_broker.subscribe_with_sender(&pattern, tx.clone());
                     sub_ids.push(id);
                     let _ = proxy_ref.tell(ServerMsg::Ack).await;
                 }
