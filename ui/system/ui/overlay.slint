@@ -207,7 +207,7 @@ export component Overlay inherits FocusScope {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Text {
-                        text: "v level  / filter  n/e scroll";
+                        text: "v level  m/i filter  n/e scroll";
                         color: #c9bca6;
                         font-size: 9px;
                         vertical-alignment: center;
@@ -220,7 +220,7 @@ export component Overlay inherits FocusScope {
                     ListView {
                         width: parent.width;
                         height: parent.height;
-                        viewport-y: log-scroll-y;
+                        viewport-y <=> log-scroll-y;
                     for row in log-rows : Rectangle {
                         height: 20px;
                         HorizontalLayout {
@@ -346,12 +346,26 @@ export component Overlay inherits FocusScope {
             }
             if (event.text == "v") {
                 log-verbosity = Math.mod(log-verbosity + 1, 3);
+                log-scroll-y = 0;
                 root.set-log-level(log-verbosity);
                 return accept;
             }
-            if (event.text == "/") {
+            // m/i (left/right) cycle target filter
+            if (event.text == "m" || event.text == "h") {
+                log-target-filter = Math.mod(log-target-filter + 5, 6);
+                log-scroll-y = 0;
+                root.refresh-logs(log-verbosity,
+                    log-target-filter == 0 ? ""
+                    : log-target-filter == 1 ? "hw"
+                    : log-target-filter == 2 ? "network"
+                    : log-target-filter == 3 ? "space"
+                    : log-target-filter == 4 ? "input"
+                    : "p2p");
+                return accept;
+            }
+            if (event.text == "i" || event.text == "l") {
                 log-target-filter = Math.mod(log-target-filter + 1, 6);
-                // Map filter index to target substring.
+                log-scroll-y = 0;
                 root.refresh-logs(log-verbosity,
                     log-target-filter == 0 ? ""
                     : log-target-filter == 1 ? "hw"
