@@ -224,9 +224,8 @@ fn run_system() {
 
         // /data is now mounted — attach the persistent log store and drain
         // the early-boot ring buffer into it.
-        logs::info("boot", "Hardware init complete");
 
-        logs::info("boot", "Log store ready");
+
 
         // P2P needs /proc and network interfaces, so it must start after HW.
         #[cfg(feature = "p2p")]
@@ -253,9 +252,9 @@ fn run_system() {
         // Only meaningful on real hardware where /dev/input exists.
         #[cfg(feature = "distro")]
         let _input = hw::input::input_manager(broker.clone());
-        logs::info("boot", "Starting network manager");
+
         let net = network::network_manager(broker.clone());
-        logs::info("boot", "Starting containers");
+
         let containers = container::container_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
 

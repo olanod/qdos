@@ -2,20 +2,19 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 fn main() {
-    let fmt_layer = tracing_subscriber::fmt::layer();
     let max_level = if cfg!(debug_assertions) {
         tracing::Level::TRACE
     } else {
         tracing::Level::INFO
     };
 
-    // NOTE: a third tracing Layer causes OOM (~100MB/s growth) due to
-    // per-event overhead in tracing-subscriber's Layered wrapper combined
-    // with eyra's allocator. Log capture is done via logs::push() from
-    // explicit call sites instead.
+    // Two layers only: LevelFilter + CaptureLayer. A third layer (even empty)
+    // causes OOM under eyra's allocator due to per-event Layered overhead.
+    // CaptureLayer handles both ring capture and serial output, replacing the
+    // separate fmt layer.
     tracing_subscriber::registry()
         .with(tracing_subscriber::filter::LevelFilter::from_level(max_level))
-        .with(fmt_layer)
+        .with(qdos_system::logs::CaptureLayer)
         .init();
 
     qdos_system::boot();

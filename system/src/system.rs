@@ -48,7 +48,6 @@ impl Message<Cmd> for System {
             }
             Cmd::Stop => {
                 info!("System shutting down");
-                crate::logs::info("system", "Shutting down");
                 let _ = self
                     .broker
                     .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
@@ -162,27 +161,17 @@ impl System {
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
 
-        // Periodic status broadcast.
+        // Periodic status broadcast — uptime only, no hw queries.
+        // hw.ask(Enumerate/ListModules) caused OOM via kameo ask overhead.
         let broker = self.broker.clone();
-        let hw = self.hw.clone();
         let start = std::time::Instant::now();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 interval.tick().await;
-                let device_count = hw
-                    .ask(crate::hw::Enumerate)
-                    .await
-                    .map(|v| v.len() as u64)
-                    .unwrap_or(0);
-                let module_count = hw
-                    .ask(crate::hw::ListModules)
-                    .await
-                    .map(|v| v.len() as u64)
-                    .unwrap_or(0);
                 let status = sys_msg::Status {
-                    device_count,
-                    module_count,
+                    device_count: 0,
+                    module_count: 0,
                     uptime_secs: start.elapsed().as_secs(),
                 };
                 let _ = broker
@@ -192,7 +181,6 @@ impl System {
         });
 
         info!("System ready");
-        crate::logs::info("system", "System ready");
         Ok(())
     }
 }
