@@ -161,8 +161,7 @@ impl System {
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
 
-        // Periodic status broadcast — uptime only, no hw queries.
-        // hw.ask(Enumerate/ListModules) caused OOM via kameo ask overhead.
+        // Periodic status broadcast.
         let broker = self.broker.clone();
         let start = std::time::Instant::now();
         tokio::spawn(async move {
@@ -174,9 +173,14 @@ impl System {
                     module_count: 0,
                     uptime_secs: start.elapsed().as_secs(),
                 };
+                // Use try_send (BestEffort) instead of tell().await (Spawned)
+                // — the broker's Spawned delivery creates tasks that accumulate
+                // when recipients are slow (planet-aipe on llvmpipe). try_send
+                // drops the message if the broker mailbox is full, which is
+                // acceptable for periodic status.
                 let _ = broker
                     .tell(bus_publish("system/status", sys_msg::Event::Status(status)))
-                    .await;
+                    .try_send();
             }
         });
 
