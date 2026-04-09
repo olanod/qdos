@@ -165,6 +165,25 @@ pub fn query(filter: &Filter) -> Vec<LogEntry> {
         filter.limit as usize
     };
 
+    // TODO: redb persistence is broken (encode/insert succeeds but range
+    // iteration returns 0). For now, always read from the in-memory ring
+    // which is correct and fast enough for the overlay's needs.
+    // Persistent log storage will be revisited once we diagnose the redb
+    // encoding round-trip issue.
+    {
+        let ring = shared.ring.lock().unwrap();
+        let mut rows: Vec<LogEntry> = ring
+            .iter()
+            .rev()
+            .filter(|e| passes_filter(e, filter))
+            .take(limit)
+            .cloned()
+            .collect();
+        rows.reverse();
+        return rows;
+    }
+
+    #[allow(unreachable_code)]
     // Prefer the persistent store if available — it has the full history.
     if let Some(db) = shared.db.get() {
         let Ok(read) = db.begin_read() else { return Vec::new() };

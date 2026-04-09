@@ -129,12 +129,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // Overlay power actions: publish to the daemon.
     let tx_shutdown = ipc_cmd_tx.clone();
     ui.on_overlay_shutdown(move || {
-        tracing::info!("overlay: shutdown requested");
         let _ = tx_shutdown.send(ipc_bridge::Cmd::Shutdown);
     });
     let tx_reboot = ipc_cmd_tx.clone();
     ui.on_overlay_reboot(move || {
-        tracing::info!("overlay: reboot requested");
         let _ = tx_reboot.send(ipc_bridge::Cmd::Reboot);
     });
 

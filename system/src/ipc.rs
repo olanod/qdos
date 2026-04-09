@@ -252,6 +252,10 @@ impl ClientProxy {
                 },
                 ClientMsg::Publish(envelope) => {
                     if !is_allowed_publish_topic(&envelope.topic) {
+                        tracing::warn!(
+                            "ipc: publish denied for topic {}",
+                            envelope.topic
+                        );
                         let _ = proxy_ref
                             .tell(ServerMsg::Error(format!(
                                 "publish denied: topic {:?}",

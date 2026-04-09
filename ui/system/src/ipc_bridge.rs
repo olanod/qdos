@@ -19,14 +19,14 @@
 //! wakeup. `mpsc::Receiver::recv` is cancel-safe, so the `select!`
 //! at the top level is safe.
 
-use std::sync::{mpsc, OnceLock};
+use std::sync::OnceLock;
 
 use qdos_system_api::msg::log::{self, Filter as LogFilter, Level};
 use qdos_system_api::msg::{self, aipe as aipe_msg, space as space_msg, AipeId, ClientMsg, Envelope, Msg, ServerMsg};
-use qdos_system_api::unix::{UnixReceiver, UnixSender};
+use qdos_system_api::unix::UnixSender;
 use qdos_system_api::{Transport, UnixTransport};
 
-use slint::{ComponentHandle, Model};
+use slint::ComponentHandle;
 use tokio::sync::mpsc as tmpsc;
 
 use crate::{LogRow, SystemUi, TreeRow};
@@ -45,7 +45,14 @@ pub enum Cmd {
 
 /// Shared sender so code running on the Slint thread (e.g. `dispatch_key`
 /// when handling the overlay trigger) can enqueue work for the ipc thread.
-static CMD_TX: OnceLock<mpsc::Sender<Cmd>> = OnceLock::new();
+///
+/// Uses a tokio unbounded channel: its `send` method is non-blocking,
+/// callable from any thread, AND wakes the receiver on the tokio runtime
+/// — unlike `std::sync::mpsc` which doesn't integrate with tokio at all.
+/// With std channels, a command enqueued while the ipc task was idle
+/// (waiting on `raw_rx`) would never be picked up until some other event
+/// woke the select loop.
+static CMD_TX: OnceLock<tmpsc::UnboundedSender<Cmd>> = OnceLock::new();
 
 /// Send a command to the ipc thread from any thread. No-op if the bridge
 /// hasn't started yet or has been torn down.
@@ -58,8 +65,8 @@ pub fn send(cmd: Cmd) {
 /// Start the IPC bridge. Returns a sender for UI -> daemon commands.
 /// If the daemon socket is unavailable, the bridge logs and returns normally
 /// (the UI continues in disconnected/demo mode).
-pub fn start(ui: slint::Weak<SystemUi>) -> mpsc::Sender<Cmd> {
-    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+pub fn start(ui: slint::Weak<SystemUi>) -> tmpsc::UnboundedSender<Cmd> {
+    let (cmd_tx, cmd_rx) = tmpsc::unbounded_channel::<Cmd>();
     let _ = CMD_TX.set(cmd_tx.clone());
 
     std::thread::Builder::new()
@@ -83,7 +90,7 @@ pub fn start(ui: slint::Weak<SystemUi>) -> mpsc::Sender<Cmd> {
 
 async fn run(
     ui: slint::Weak<SystemUi>,
-    cmd_rx: mpsc::Receiver<Cmd>,
+    mut cmd_rx: tmpsc::UnboundedReceiver<Cmd>,
 ) -> std::io::Result<()> {
     let socket = qdos_system_api::socket_path();
 
@@ -141,9 +148,13 @@ async fn run(
 
     loop {
         tokio::select! {
-            // Cmds from the Slint thread (overlay actions, etc.)
-            cmd = recv_cmd(&cmd_rx) => {
-                let Some(cmd) = cmd else { break; };
+            // Cmds from the Slint thread (overlay actions, etc.).
+            // tokio mpsc recv is cancel-safe.
+            cmd = cmd_rx.recv() => {
+                let Some(cmd) = cmd else {
+                    tracing::info!("ipc_bridge: cmd channel closed, exiting");
+                    break;
+                };
                 if let Err(e) = handle_cmd(cmd, &mut sender, &mut raw_rx, &ui).await {
                     tracing::warn!("ipc_bridge: cmd handler error: {e}");
                 }
@@ -162,22 +173,6 @@ async fn run(
     }
 
     Ok(())
-}
-
-/// Bridge between the std::sync::mpsc that the Slint thread writes to and
-/// the tokio `select!` in `run`. Runs `try_recv` in a tiny polling loop
-/// with a short sleep — this is cancel-safe (the sleep is cancel-safe and
-/// try_recv doesn't touch the socket).
-async fn recv_cmd(cmd_rx: &mpsc::Receiver<Cmd>) -> Option<Cmd> {
-    loop {
-        match cmd_rx.try_recv() {
-            Ok(cmd) => return Some(cmd),
-            Err(mpsc::TryRecvError::Empty) => {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => return None,
-        }
-    }
 }
 
 async fn handle_cmd(
@@ -271,20 +266,33 @@ async fn refresh_tree(
     })
     .await?;
 
-    // List aipes.
+    // List aipes. AipeManagers live on per-space local brokers, not the
+    // global broker, so this request only lands if there's a handler on the
+    // global broker (there isn't yet). Use a timeout to avoid blocking
+    // the entire cmd queue when the response never arrives.
     send_publish(
         sender,
         "aipe/request",
         Msg::Aipe(aipe_msg::Msg::Request(aipe_msg::Request::List(None))),
     )
     .await?;
-    let aipes = await_response(raw_rx, ui, |env| match &env.msg {
-        Msg::Aipe(aipe_msg::Msg::Response(aipe_msg::Response::Listed(list))) => {
-            Some(list.clone())
+    let aipes = match tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        await_response(raw_rx, ui, |env| match &env.msg {
+            Msg::Aipe(aipe_msg::Msg::Response(aipe_msg::Response::Listed(list))) => {
+                Some(list.clone())
+            }
+            _ => None,
+        }),
+    )
+    .await
+    {
+        Ok(Ok(list)) => list,
+        _ => {
+            tracing::debug!("ipc_bridge: aipe list timed out (no handler on global broker)");
+            Vec::new()
         }
-        _ => None,
-    })
-    .await?;
+    };
 
     let mut rows: Vec<TreeRow> = Vec::new();
     for space in &spaces {
@@ -380,8 +388,6 @@ async fn refresh_logs(
         _ => None,
     })
     .await?;
-
-    tracing::info!("ipc_bridge: log query returned {} entries", entries.len());
 
     let rows: Vec<LogRow> = entries
         .into_iter()
