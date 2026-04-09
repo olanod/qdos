@@ -122,7 +122,7 @@ run_qemu:
 run_qemu_x86:
     qemu-system-x86_64 -M q35 \
         -cpu host -enable-kvm \
-        -m 2048 \
+        -m 4096 \
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
         -device virtio-gpu-pci,xres=1280,yres=720 \
