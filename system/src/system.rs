@@ -48,6 +48,7 @@ impl Message<Cmd> for System {
             }
             Cmd::Stop => {
                 info!("System shutting down");
+                crate::logs::info("system", "Shutting down");
                 let _ = self
                     .broker
                     .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
@@ -191,6 +192,7 @@ impl System {
         });
 
         info!("System ready");
+        crate::logs::info("system", "System ready");
         Ok(())
     }
 }
