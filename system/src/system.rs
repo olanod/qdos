@@ -1,8 +1,10 @@
-use glob::Pattern;
+use std::sync::Arc;
+
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::msg::log as log_msg;
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
+
+use crate::broker::QdosBroker;
 use tokio::io;
 use tracing::info;
 
@@ -18,7 +20,7 @@ pub struct System {
     net: ActorRef<NetworkManager>,
     containers: ActorRef<ContainerManager>,
     spaces: ActorRef<SpaceRegistry>,
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     ipc: ActorRef<IpcBridge>,
 }
 
@@ -50,7 +52,7 @@ impl Message<Cmd> for System {
                 info!("System shutting down");
                 let _ = self
                     .broker
-                    .tell(bus_publish("system/stopping", sys_msg::Event::Stopping))
+                    .publish("system/stopping", Envelope::new("system/stopping", sys_msg::Event::Stopping))
                     .await;
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
@@ -63,8 +65,6 @@ impl Message<Cmd> for System {
                 self.net.wait_for_shutdown().await;
                 let _ = self.hw.stop_gracefully().await;
                 self.hw.wait_for_shutdown().await;
-                let _ = self.broker.stop_gracefully().await;
-                self.broker.wait_for_shutdown().await;
                 cx.stop();
             }
         };
@@ -93,10 +93,10 @@ impl Message<Envelope> for System {
                     let entries = crate::logs::query(filter);
                     let _ = self
                         .broker
-                        .tell(bus_publish(
+                        .publish(
                             "log/response",
-                            log_msg::Msg::Response(log_msg::Response::Entries(entries)),
-                        ))
+                            Envelope::new("log/response", log_msg::Msg::Response(log_msg::Response::Entries(entries))),
+                        )
                         .await;
                 }
                 return;
@@ -118,7 +118,7 @@ impl Message<Envelope> for System {
 
 impl System {
     pub fn new(
-        broker: ActorRef<Broker<Envelope>>,
+        broker: QdosBroker,
         hw: ActorRef<Devices>,
         net: ActorRef<NetworkManager>,
         containers: ActorRef<ContainerManager>,
@@ -136,29 +136,23 @@ impl System {
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        // Subscribe to display events
-        let _ = self
-            .broker
-            .tell(Subscribe {
-                topic: Pattern::new("display/*").expect("valid pattern"),
-                recipient: actor_ref.clone().recipient(),
-            })
-            .await;
-
-        // Subscribe to power control requests and log queries from the UI.
-        for topic in ["system/shutdown", "system/reboot", "log/request"] {
-            let _ = self
-                .broker
-                .tell(Subscribe {
-                    topic: Pattern::new(topic).expect("valid pattern"),
-                    recipient: actor_ref.clone().recipient(),
-                })
-                .await;
-        }
+        // Subscribe to display events, power control, and log queries.
+        let (tx, mut rx) = QdosBroker::channel(256);
+        self.broker.subscribe_with_sender("display/*", tx.clone()).await;
+        self.broker.subscribe_with_sender("system/shutdown", tx.clone()).await;
+        self.broker.subscribe_with_sender("system/reboot", tx.clone()).await;
+        self.broker.subscribe_with_sender("log/request", tx).await;
+        let actor_ref_clone = actor_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = rx.recv().await {
+                let env = Arc::unwrap_or_clone(env);
+                let _ = actor_ref_clone.tell(env).await;
+            }
+        });
 
         let _ = self
             .broker
-            .tell(bus_publish("system/ready", sys_msg::Event::Ready))
+            .publish("system/ready", Envelope::new("system/ready", sys_msg::Event::Ready))
             .await;
 
         info!("System ready");
@@ -166,9 +160,3 @@ impl System {
     }
 }
 
-fn bus_publish(topic: &str, msg: impl Into<qdos_system_api::Msg>) -> Publish<Envelope> {
-    Publish {
-        topic: topic.into(),
-        message: Envelope::new(topic, msg),
-    }
-}

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, device, network};
+
+use crate::broker::QdosBroker;
 use tokio::{fs, io};
 use tracing::debug;
 
@@ -11,7 +12,7 @@ pub type Devices = ContainerHw;
 /// Lightweight hardware layer for container deployments.
 /// Scans sysfs for pre-configured network interfaces on startup.
 pub struct ContainerHw {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
 }
 
 #[messages]
@@ -54,21 +55,20 @@ impl Actor for ContainerHw {
             let topic = "network/interface_up";
             let _ = this
                 .broker
-                .tell(Publish {
-                    topic: topic.into(),
-                    message: Envelope::new(
+                .publish(
+                    topic,
+                    Envelope::new(
                         topic,
                         network::Msg::Event(network::Event::InterfaceUp(info)),
                     ),
-                })
-                .await
-                .inspect_err(|e| debug!("broker publish: {e}"));
+                )
+                .await;
         }
         Ok(this)
     }
 }
 
-pub async fn device_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<Devices> {
+pub async fn device_manager(broker: QdosBroker) -> ActorRef<Devices> {
     Devices::spawn(ContainerHw { broker })
 }
 

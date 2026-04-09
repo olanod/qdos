@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 
-use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg, network};
+
+use crate::broker::QdosBroker;
 use tokio::io;
 use tracing::{debug, info, trace, warn};
 
@@ -17,12 +18,12 @@ mod link;
 /// Subscribes to `network/*` broker events from `hw::NetIface` actors to
 /// track known interfaces. Auto-configures Ethernet interfaces via DHCP.
 pub struct NetworkManager {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     interfaces: HashMap<String, network::InterfaceInfo>,
     connections: HashMap<String, network::ConnectionInfo>,
 }
 
-pub fn network_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<NetworkManager> {
+pub fn network_manager(broker: QdosBroker) -> ActorRef<NetworkManager> {
     NetworkManager::spawn(NetworkManager {
         broker,
         interfaces: HashMap::new(),
@@ -195,13 +196,14 @@ impl Actor for NetworkManager {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let _ = this
-            .broker
-            .tell(Subscribe {
-                topic: Pattern::new("network/*").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
-            })
-            .await;
+        let mut sub = this.broker.subscribe("network/*").await;
+        let actor_ref_clone = actor_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = sub.recv().await {
+                let env = Arc::unwrap_or_clone(env);
+                let _ = actor_ref_clone.tell(env).await;
+            }
+        });
         debug!("Network manager started");
         Ok(this)
     }
@@ -224,12 +226,8 @@ impl NetworkManager {
     async fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, network::Msg::Event(event)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, network::Msg::Event(event)))
+            .await;
     }
 }
 

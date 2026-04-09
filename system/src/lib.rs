@@ -1,8 +1,6 @@
 use std::{process::exit, thread, time::Duration};
 
 use kameo::actor::Spawn;
-use kameo_actors::{DeliveryStrategy, broker::Broker};
-use qdos_system_api::Envelope;
 use rustix::{
     process::{Signal, WaitOptions, kill_process, wait},
     system::{RebootCommand, reboot},
@@ -203,11 +201,7 @@ fn run_system() {
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        // Use Spawned delivery so a slow consumer (e.g. planet-aipe still
-        // initializing Bevy) can't head-of-line block the broker. Each
-        // delivery runs in its own task, leaving the broker free to keep
-        // dispatching new publishes.
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Spawned));
+        let broker = broker::QdosBroker::new();
         let broker_table = space::BrokerTable::new();
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data

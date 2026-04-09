@@ -128,6 +128,41 @@ impl QdosBroker {
         Subscription { rx, id }
     }
 
+    /// Create a channel pair for multi-pattern subscriptions. The caller
+    /// passes the returned `tx` to [`subscribe_with_sender`] for each pattern
+    /// and drains `rx` to receive all matching messages.
+    pub fn channel(capacity: usize) -> (mpsc::Sender<Arc<Envelope>>, mpsc::Receiver<Arc<Envelope>>) {
+        mpsc::channel(capacity)
+    }
+
+    /// Subscribe a pre-existing sender to a pattern. Multiple patterns can
+    /// share the same sender (and thus the same receiver), which is how IPC
+    /// clients subscribe to several topics on one socket.
+    pub async fn subscribe_with_sender(
+        &self,
+        pattern: &str,
+        tx: mpsc::Sender<Arc<Envelope>>,
+    ) -> SubscriberId {
+        let mut inner = self.inner.write().await;
+        let id = SubscriberId(inner.next_id);
+        inner.next_id += 1;
+        let entry = SubEntry { id, tx };
+
+        if is_glob(pattern) {
+            let pat = Pattern::new(pattern).expect("valid glob pattern");
+            if let Some(existing) = inner.globs.iter_mut().find(|(p, _)| p.as_str() == pattern)
+            {
+                existing.1.push(entry);
+            } else {
+                inner.globs.push((pat, vec![entry]));
+            }
+        } else {
+            inner.exact.entry(pattern.into()).or_default().push(entry);
+        }
+
+        id
+    }
+
     /// Remove a subscription by id. Searches both exact and glob maps.
     pub async fn unsubscribe(&self, id: SubscriberId) {
         let mut inner = self.inner.write().await;

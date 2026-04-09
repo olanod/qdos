@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg, audio};
+
+use crate::broker::QdosBroker;
 use tokio::{fs, io};
 use tracing::{debug, trace};
 
@@ -12,13 +13,13 @@ use super::read_sysfs_trimmed;
 /// Manages a single ALSA sound card. Probes PCM devices via sysfs on startup
 /// and publishes audio events to the broker.
 pub struct Audio {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     card: u32,
     info: Option<audio::CardInfo>,
 }
 
 impl Audio {
-    pub fn new(broker: ActorRef<Broker<Envelope>>, card: u32) -> Self {
+    pub fn new(broker: QdosBroker, card: u32) -> Self {
         Audio {
             broker,
             card,
@@ -29,12 +30,8 @@ impl Audio {
     async fn publish(&self, topic: &str, event: audio::Event) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, audio::Msg::Event(event)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, audio::Msg::Event(event)))
+            .await;
     }
 
     /// Count PCM subdevices by scanning /sys/class/sound/pcmC{card}D*{suffix}
@@ -169,7 +166,7 @@ impl Actor for Audio {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
-        if self.broker.is_alive() {
+        {
             self.publish("audio/lost", audio::Event::CardLost { card: self.card })
                 .await;
         }
@@ -184,11 +181,11 @@ impl Actor for Audio {
 /// Subscribes to `audio/*` on the broker, tracks card state from events,
 /// and responds to `ListCards` / `ListCaptures` requests.
 pub struct AudioManager {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     cards: HashMap<u32, audio::CardInfo>,
 }
 
-pub fn audio_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<AudioManager> {
+pub fn audio_manager(broker: QdosBroker) -> ActorRef<AudioManager> {
     AudioManager::spawn(AudioManager {
         broker,
         cards: HashMap::new(),
@@ -199,12 +196,8 @@ impl AudioManager {
     async fn publish_response(&self, topic: &str, response: audio::Response) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, audio::Msg::Response(response)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, audio::Msg::Response(response)))
+            .await;
     }
 }
 
@@ -257,13 +250,14 @@ impl Actor for AudioManager {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let _ = this
-            .broker
-            .tell(Subscribe {
-                topic: Pattern::new("audio/*").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
-            })
-            .await;
+        let mut sub = this.broker.subscribe("audio/*").await;
+        let actor_ref_clone = actor_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = sub.recv().await {
+                let env = Arc::unwrap_or_clone(env);
+                let _ = actor_ref_clone.tell(env).await;
+            }
+        });
         debug!("Audio manager started");
         Ok(this)
     }

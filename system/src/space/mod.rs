@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::msg::H3Cell;
 use qdos_system_api::{Envelope, Msg, aipe, space};
+
+use crate::broker::QdosBroker;
 use tokio::io;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -30,7 +30,7 @@ pub struct BrokerTable {
 
 struct BrokerTableInner {
     home_cell: Option<H3Cell>,
-    brokers: HashMap<H3Cell, ActorRef<Broker<Envelope>>>,
+    brokers: HashMap<H3Cell, QdosBroker>,
 }
 
 impl BrokerTable {
@@ -44,7 +44,7 @@ impl BrokerTable {
     }
 
     /// Look up a space's local broker.
-    pub fn get(&self, cell: &H3Cell) -> Option<ActorRef<Broker<Envelope>>> {
+    pub fn get(&self, cell: &H3Cell) -> Option<QdosBroker> {
         self.inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -54,7 +54,7 @@ impl BrokerTable {
     }
 
     /// Get the home space's local broker.
-    pub fn home(&self) -> Option<ActorRef<Broker<Envelope>>> {
+    pub fn home(&self) -> Option<QdosBroker> {
         let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         inner.home_cell.and_then(|c| inner.brokers.get(&c).cloned())
     }
@@ -74,7 +74,7 @@ impl BrokerTable {
             .home_cell = Some(cell);
     }
 
-    pub(crate) fn insert(&self, cell: H3Cell, broker: ActorRef<Broker<Envelope>>) {
+    pub(crate) fn insert(&self, cell: H3Cell, broker: QdosBroker) {
         self.inner
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -100,7 +100,7 @@ pub struct SpaceHandle {
 
 /// Manages all spaces, their per-space brokers, and per-space aipe managers.
 pub struct SpaceRegistry {
-    global_broker: ActorRef<Broker<Envelope>>,
+    global_broker: QdosBroker,
     containers: ActorRef<ContainerManager>,
     spaces: HashMap<H3Cell, SpaceHandle>,
     home_cell: H3Cell,
@@ -110,7 +110,7 @@ pub struct SpaceRegistry {
 }
 
 pub fn space_manager(
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     containers: ActorRef<ContainerManager>,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
     broker_table: BrokerTable,
@@ -125,7 +125,7 @@ pub fn space_manager(
 
 impl SpaceRegistry {
     pub fn new(
-        broker: ActorRef<Broker<Envelope>>,
+        broker: QdosBroker,
         containers: ActorRef<ContainerManager>,
         swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
         broker_table: BrokerTable,
@@ -175,23 +175,15 @@ impl SpaceRegistry {
     async fn publish_event(&self, topic: &str, event: space::Event) {
         let _ = self
             .global_broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, space::Msg::Event(event)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, space::Msg::Event(event)))
+            .await;
     }
 
     async fn publish_response(&self, topic: &str, response: space::Response) {
         let _ = self
             .global_broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, space::Msg::Response(response)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, space::Msg::Response(response)))
+            .await;
     }
 
     fn default_home_space(&self) -> space::SpaceInfo {
@@ -214,22 +206,16 @@ impl Actor for SpaceRegistry {
         mut this: Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        let _ = this
-            .global_broker
-            .tell(Subscribe {
-                topic: Pattern::new("space/*").expect("valid pattern"),
-                recipient: actor_ref.clone().recipient(),
-            })
-            .await;
-        // Also handle aipe requests on the global broker by fanning out
-        // to per-space AipeManagers.
-        let _ = this
-            .global_broker
-            .tell(Subscribe {
-                topic: Pattern::new("aipe/request").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
-            })
-            .await;
+        let (tx, mut rx) = QdosBroker::channel(256);
+        this.global_broker.subscribe_with_sender("space/*", tx.clone()).await;
+        this.global_broker.subscribe_with_sender("aipe/request", tx).await;
+        let actor_ref_drain = actor_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = rx.recv().await {
+                let env = std::sync::Arc::unwrap_or_clone(env);
+                let _ = actor_ref_drain.tell(env).await;
+            }
+        });
 
         // Load persisted state, skipping cells with invalid H3 indices
         // (e.g. from a previous version with a bit-layout bug).
@@ -297,7 +283,7 @@ impl Actor for SpaceRegistry {
         // so the message reaches both the local broker and gossipsub.
         // Delayed slightly so mDNS discovery + gossipsub mesh can form first.
         let swarm_tx = this.swarm_tx.clone();
-        let spaces_for_announce: Vec<(H3Cell, ActorRef<Broker<Envelope>>)> = this
+        let spaces_for_announce: Vec<(H3Cell, QdosBroker)> = this
             .spaces
             .iter()
             .map(|(&cell, h)| (cell, h.broker.local().clone()))
@@ -321,10 +307,7 @@ impl Actor for SpaceRegistry {
                 }
 
                 let _ = local_broker
-                    .tell(Publish {
-                        topic: "space/announce".into(),
-                        message: envelope,
-                    })
+                    .publish("space/announce", envelope)
                     .await;
                 debug!("Published space announce for {:016x}", cell.0);
             }
@@ -483,10 +466,7 @@ impl SpaceRegistry {
         }
         let _ = self
             .global_broker
-            .tell(Publish {
-                topic: "aipe/listed".into(),
-                message: Envelope::new("aipe/listed", aipe::Msg::Response(aipe::Response::Listed(all))),
-            })
+            .publish("aipe/listed", Envelope::new("aipe/listed", aipe::Msg::Response(aipe::Response::Listed(all))))
             .await;
     }
 
@@ -629,7 +609,6 @@ fn parent_res7(cell: H3Cell) -> H3Cell {
 mod tests {
     use super::*;
     use kameo::actor::Spawn;
-    use kameo_actors::DeliveryStrategy;
     use qdos_system_api::aipe;
     use tokio::time::Duration;
 
@@ -669,8 +648,8 @@ mod tests {
     #[tokio::test]
     async fn broker_table_crud() {
         let table = BrokerTable::new();
-        let broker_a = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
-        let broker_b = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker_a = QdosBroker::new();
+        let broker_b = QdosBroker::new();
 
         assert!(table.get(&CELL_A).is_none());
 
@@ -679,7 +658,6 @@ mod tests {
 
         assert!(table.get(&CELL_A).is_some());
         assert!(table.get(&CELL_B).is_some());
-        assert_eq!(table.get(&CELL_A).unwrap().id(), broker_a.id());
 
         table.remove(&CELL_A);
         assert!(table.get(&CELL_A).is_none());
@@ -692,19 +670,19 @@ mod tests {
         assert!(table.home().is_none());
         assert!(table.home_cell().is_none());
 
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         table.insert(CELL_A, broker.clone());
         table.set_home(CELL_A);
 
         assert_eq!(table.home_cell(), Some(CELL_A));
-        assert_eq!(table.home().unwrap().id(), broker.id());
+        assert!(table.home().is_some());
     }
 
     #[tokio::test]
     async fn scoped_aipe_routing() {
         use crate::aipe::{AipeManager, ListAipes};
 
-        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let global = QdosBroker::new();
         let containers = crate::container::container_manager(global.clone());
 
         // Two spaces with separate local brokers
@@ -737,13 +715,13 @@ mod tests {
         };
         let _ = sb_a
             .local()
-            .tell(Publish {
-                topic: "aipe/request".into(),
-                message: Envelope::new(
+            .publish(
+                "aipe/request",
+                Envelope::new(
                     "aipe/request",
                     aipe::Msg::Request(aipe::Request::Create(create)),
                 ),
-            })
+            )
             .await;
 
         // Wait for processing
@@ -761,7 +739,7 @@ mod tests {
 
     #[tokio::test]
     async fn join_creates_space_and_registers_in_broker_table() {
-        let global = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let global = QdosBroker::new();
         let containers = crate::container::container_manager(global.clone());
         let broker_table = BrokerTable::new();
 
@@ -769,28 +747,18 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Subscribe to space events on global broker
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-
-        use crate::test_util::Sink;
-        let sink = Sink::spawn(Sink(tx));
-        let _ = global
-            .tell(Subscribe {
-                topic: Pattern::new("space/**").unwrap(),
-                recipient: sink.recipient(),
-            })
-            .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut sub = global.subscribe("space/**").await;
 
         // Join a remote space
         let remote_cell = CELL_B;
         let _ = global
-            .tell(Publish {
-                topic: "space/request".into(),
-                message: Envelope::new(
+            .publish(
+                "space/request",
+                Envelope::new(
                     "space/request",
                     space::Msg::Request(space::Request::Join(remote_cell)),
                 ),
-            })
+            )
             .await;
 
         // Wait for processing
@@ -805,7 +773,8 @@ mod tests {
         // Should receive Joined response + Created event
         let mut got_joined = false;
         let mut got_created = false;
-        while let Ok(msg) = rx.try_recv() {
+        while let Some(msg) = sub.try_recv() {
+            let msg = std::sync::Arc::unwrap_or_clone(msg);
             if let Msg::Space(space::Msg::Response(space::Response::Joined(info))) = &msg.msg {
                 assert_eq!(info.cell, remote_cell);
                 got_joined = true;

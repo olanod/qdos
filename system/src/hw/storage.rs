@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, storage};
+
+use crate::broker::QdosBroker;
 use rustix::mount::{MountFlags, mount};
 use tokio::{
     fs,
@@ -30,14 +31,14 @@ struct BtrfsInfo {
 /// Manages a single block device or partition. Probes for btrfs on startup
 /// and mounts it based on its label.
 pub struct Storage {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     name: String,
     size_bytes: u64,
     mount_point: Option<PathBuf>,
 }
 
 impl Storage {
-    pub fn new(broker: ActorRef<Broker<Envelope>>, name: String, size_bytes: u64) -> Self {
+    pub fn new(broker: QdosBroker, name: String, size_bytes: u64) -> Self {
         Storage {
             broker,
             name,
@@ -63,12 +64,8 @@ impl Storage {
     async fn publish(&self, topic: &str, event: storage::Event) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, event),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, event))
+            .await;
     }
 }
 

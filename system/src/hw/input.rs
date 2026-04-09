@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, input as api};
+
+use crate::broker::QdosBroker;
 use rusty_input::{
     Device, DeviceId, KeyState as RawKeyState, UeventAction, UeventSocket, codes,
     enumerate_input_devices, trigger_input_coldplug,
@@ -23,7 +24,7 @@ pub mod keymap;
 
 /// Manages all input devices and publishes events to the broker.
 pub struct InputManager {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     /// Known devices keyed by raw evdev id. `Some(handle)` for devices
     /// we actively read from (keyboards today); `None` for devices we
     /// only announced (mice, touch, etc.). The presence of a key means
@@ -32,7 +33,7 @@ pub struct InputManager {
 }
 
 impl InputManager {
-    pub fn new(broker: ActorRef<Broker<Envelope>>) -> Self {
+    pub fn new(broker: QdosBroker) -> Self {
         Self {
             broker,
             devices: Arc::new(Mutex::new(HashMap::new())),
@@ -41,7 +42,7 @@ impl InputManager {
 }
 
 /// Spawn the input manager actor.
-pub fn input_manager(broker: ActorRef<Broker<Envelope>>) -> ActorRef<InputManager> {
+pub fn input_manager(broker: QdosBroker) -> ActorRef<InputManager> {
     InputManager::spawn(InputManager::new(broker))
 }
 
@@ -192,7 +193,7 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
 async fn read_keyboard_loop(
     device: Device,
     api_id: api::DeviceId,
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
 ) -> std::io::Result<()> {
     let async_fd = AsyncFd::with_interest(device, tokio::io::Interest::READABLE)?;
 
@@ -278,14 +279,10 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
     }
 }
 
-async fn publish(broker: &ActorRef<Broker<Envelope>>, topic: &str, event: api::Event) {
+async fn publish(broker: &QdosBroker, topic: &str, event: api::Event) {
     let _ = broker
-        .tell(Publish {
-            topic: topic.into(),
-            message: Envelope::new(topic, api::Msg::Event(event)),
-        })
-        .await
-        .inspect_err(|e| debug!("broker publish input: {e}"));
+        .publish(topic, Envelope::new(topic, api::Msg::Event(event)))
+        .await;
 }
 
 fn wire_kind(k: rusty_input::DeviceKind) -> api::DeviceKind {

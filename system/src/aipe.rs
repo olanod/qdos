@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use glob::Pattern;
+use std::sync::Arc;
+
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
+
+use crate::broker::QdosBroker;
 use qdos_system_api::aipex::{AipexEvt, DaemonCmd, ResolvedWireStage};
 use qdos_system_api::frame;
 use qdos_system_api::msg::skill::SkillSource;
@@ -33,7 +35,7 @@ pub struct AipeManager {
     /// The space this manager belongs to.
     space_cell: H3Cell,
     /// Space-local broker — events published here are echoed to global + gossipsub.
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     containers: ActorRef<ContainerManager>,
     aipes: HashMap<AipeId, AipeState>,
     next_id: u32,
@@ -52,7 +54,7 @@ struct AipeState {
 impl AipeManager {
     pub fn new(
         space_cell: H3Cell,
-        broker: ActorRef<Broker<Envelope>>,
+        broker: QdosBroker,
         containers: ActorRef<ContainerManager>,
     ) -> Self {
         AipeManager {
@@ -91,23 +93,15 @@ impl AipeManager {
     async fn publish(&self, topic: &str, event: aipe::Event) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, aipe::Msg::Event(event)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, aipe::Msg::Event(event)))
+            .await;
     }
 
     async fn respond(&self, topic: &str, response: aipe::Response) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, aipe::Msg::Response(response)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker respond: {e}"));
+            .publish(topic, Envelope::new(topic, aipe::Msg::Response(response)))
+            .await;
     }
 }
 
@@ -493,13 +487,14 @@ impl Actor for AipeManager {
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         // Subscribe to aipe requests on the space's local broker.
         // IPC clients must SetContext before publishing aipe requests.
-        let _ = this
-            .broker
-            .tell(Subscribe {
-                topic: Pattern::new("aipe/**").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
-            })
-            .await;
+        let mut sub = this.broker.subscribe("aipe/**").await;
+        let actor_ref_clone = actor_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = sub.recv().await {
+                let env = Arc::unwrap_or_clone(env);
+                let _ = actor_ref_clone.tell(env).await;
+            }
+        });
 
         debug!("Aipe manager started for space {:016x}", this.space_cell.0);
         Ok(this)
@@ -533,7 +528,7 @@ async fn aipex_relay(
     id: AipeId,
     handle: sandbox::SandboxHandle,
     mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<DaemonCmd>,
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
 ) {
     let sandbox::SandboxHandle {
         mut child,
@@ -572,11 +567,12 @@ async fn aipex_relay(
                         trace!("aipex {} log [{source}]: {content}", id.0);
                         let seq = log_seq;
                         log_seq += 1;
+                        let t = format!("aipe/{}/log", id.0);
                         let _ = broker
-                            .tell(Publish {
-                                topic: format!("aipe/{}/log", id.0),
-                                message: Envelope::new(
-                                    format!("aipe/{}/log", id.0),
+                            .publish(
+                                &t,
+                                Envelope::new(
+                                    &t,
                                     aipe::Msg::Event(aipe::Event::LogAppended {
                                         aipe: id,
                                         entry: aipe::LogEntry {
@@ -587,57 +583,60 @@ async fn aipex_relay(
                                         },
                                     }),
                                 ),
-                            })
+                            )
                             .await;
                     }
 
                     AipexEvt::ScriptResult { id: _exec_id, output, gas_used } => {
                         info!("aipex {} script done ({gas_used} gas, {} bytes output)", id.0, output.len());
+                        let t = format!("aipe/{}/exec", id.0);
                         let _ = broker
-                            .tell(Publish {
-                                topic: format!("aipe/{}/exec", id.0),
-                                message: Envelope::new(
-                                    format!("aipe/{}/exec", id.0),
+                            .publish(
+                                &t,
+                                Envelope::new(
+                                    &t,
                                     aipe::Msg::Event(aipe::Event::ExecDone {
                                         aipe: id,
                                         output,
                                         gas_used,
                                     }),
                                 ),
-                            })
+                            )
                             .await;
                     }
 
                     AipexEvt::ScriptError { id: _exec_id, error } => {
                         warn!("aipex {} script error: {error}", id.0);
+                        let t = format!("aipe/{}/exec", id.0);
                         let _ = broker
-                            .tell(Publish {
-                                topic: format!("aipe/{}/exec", id.0),
-                                message: Envelope::new(
-                                    format!("aipe/{}/exec", id.0),
+                            .publish(
+                                &t,
+                                Envelope::new(
+                                    &t,
                                     aipe::Msg::Event(aipe::Event::ExecError {
                                         aipe: id,
                                         error,
                                     }),
                                 ),
-                            })
+                            )
                             .await;
                     }
 
                     AipexEvt::Emit { id: _exec_id, source, data } => {
                         trace!("aipex {} emit [{source}] ({} bytes)", id.0, data.len());
+                        let t = format!("aipe/{}/emit", id.0);
                         let _ = broker
-                            .tell(Publish {
-                                topic: format!("aipe/{}/emit", id.0),
-                                message: Envelope::new(
-                                    format!("aipe/{}/emit", id.0),
+                            .publish(
+                                &t,
+                                Envelope::new(
+                                    &t,
                                     aipe::Msg::Event(aipe::Event::Emitted {
                                         aipe: id,
                                         source,
                                         data,
                                     }),
                                 ),
-                            })
+                            )
                             .await;
                     }
 
@@ -692,12 +691,11 @@ async fn aipex_relay(
 mod tests {
     use super::*;
     use kameo::actor::Spawn;
-    use kameo_actors::DeliveryStrategy;
 
     const TEST_SPACE: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
     fn test_mgr(
-        broker: ActorRef<Broker<Envelope>>,
+        broker: QdosBroker,
         containers: ActorRef<ContainerManager>,
     ) -> ActorRef<AipeManager> {
         AipeManager::spawn(AipeManager::new(TEST_SPACE, broker, containers))
@@ -716,7 +714,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_and_get() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let containers = crate::container::container_manager(broker.clone());
         let mgr = test_mgr(broker, containers);
 
@@ -735,7 +733,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_and_delete() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let containers = crate::container::container_manager(broker.clone());
         let mgr = test_mgr(broker, containers);
 
@@ -756,7 +754,7 @@ mod tests {
 
     #[tokio::test]
     async fn skills() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let containers = crate::container::container_manager(broker.clone());
         let mgr = test_mgr(broker, containers);
 
@@ -795,7 +793,7 @@ mod tests {
 
     #[tokio::test]
     async fn log_entries() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let containers = crate::container::container_manager(broker.clone());
         let mgr = test_mgr(broker, containers);
 
@@ -829,7 +827,7 @@ mod tests {
 
     #[tokio::test]
     async fn tasks() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let containers = crate::container::container_manager(broker.clone());
         let mgr = test_mgr(broker, containers);
 

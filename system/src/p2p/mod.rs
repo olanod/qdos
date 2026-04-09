@@ -5,7 +5,6 @@ pub mod topic;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use kameo_actors::broker::{Broker, Publish};
 use libp2p::futures::StreamExt;
 use libp2p::{
     Multiaddr, PeerId, Swarm, SwarmBuilder,
@@ -130,7 +129,7 @@ pub async fn spawn_swarm() -> (
 /// to the global broker.
 pub fn drain_swarm_events(
     mut rx: mpsc::UnboundedReceiver<P2pEvent>,
-    broker: kameo::prelude::ActorRef<Broker<Envelope>>,
+    broker: crate::broker::QdosBroker,
     broker_table: crate::space::BrokerTable,
 ) {
     tokio::spawn(async move {
@@ -142,55 +141,55 @@ pub fn drain_swarm_events(
                         addrs.first().map(|a| a.to_string()).unwrap_or_default()
                     );
                     let _ = broker
-                        .tell(Publish {
-                            topic: "p2p/peer_discovered".into(),
-                            message: Envelope::new(
+                        .publish(
+                            "p2p/peer_discovered",
+                            Envelope::new(
                                 "p2p/peer_discovered",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerDiscovered { peer }),
                             ),
-                        })
+                        )
                         .await;
                 }
                 P2pEvent::PeerExpired { peer } => {
                     info!("P2P peer expired: {peer}");
                     let _ = broker
-                        .tell(Publish {
-                            topic: "p2p/peer_expired".into(),
-                            message: Envelope::new(
+                        .publish(
+                            "p2p/peer_expired",
+                            Envelope::new(
                                 "p2p/peer_expired",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerExpired { peer }),
                             ),
-                        })
+                        )
                         .await;
                 }
                 P2pEvent::SpaceDiscovered { cell, peer } => {
                     info!("Space discovered: {:016x} via peer {peer}", cell.0);
                     let _ = broker
-                        .tell(Publish {
-                            topic: "p2p/space_discovered".into(),
-                            message: Envelope::new(
+                        .publish(
+                            "p2p/space_discovered",
+                            Envelope::new(
                                 "p2p/space_discovered",
                                 p2p_msg::Msg::Event(p2p_msg::Event::SpaceDiscovered {
                                     space: cell,
                                     peer,
                                 }),
                             ),
-                        })
+                        )
                         .await;
                 }
                 P2pEvent::SpaceLost { cell, peer } => {
                     debug!("Space lost: {:016x} via peer {peer}", cell.0);
                     let _ = broker
-                        .tell(Publish {
-                            topic: "p2p/space_lost".into(),
-                            message: Envelope::new(
+                        .publish(
+                            "p2p/space_lost",
+                            Envelope::new(
                                 "p2p/space_lost",
                                 p2p_msg::Msg::Event(p2p_msg::Event::SpaceLost {
                                     space: cell,
                                     peer,
                                 }),
                             ),
-                        })
+                        )
                         .await;
                 }
                 P2pEvent::PeerIdentified {
@@ -200,9 +199,9 @@ pub fn drain_swarm_events(
                 } => {
                     info!("P2P peer identified: {peer} agent={agent_version}");
                     let _ = broker
-                        .tell(Publish {
-                            topic: "p2p/peer_identified".into(),
-                            message: Envelope::new(
+                        .publish(
+                            "p2p/peer_identified",
+                            Envelope::new(
                                 "p2p/peer_identified",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerIdentified {
                                     peer,
@@ -210,7 +209,7 @@ pub fn drain_swarm_events(
                                     observed_addr,
                                 }),
                             ),
-                        })
+                        )
                         .await;
                 }
                 P2pEvent::Received { cell, peer, data } => {
@@ -225,10 +224,7 @@ pub fn drain_swarm_events(
                             let target = broker_table.get(&cell).unwrap_or_else(|| broker.clone());
                             let topic = envelope.topic.clone();
                             let _ = target
-                                .tell(Publish {
-                                    topic,
-                                    message: envelope,
-                                })
+                                .publish(&topic, envelope)
                                 .await;
                         }
                         Err(e) => {

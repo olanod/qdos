@@ -1,8 +1,10 @@
-use glob::Pattern;
+use std::sync::Arc;
+
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::msg::p2p as p2p_msg;
 use qdos_system_api::{Envelope, Msg, space};
+
+use crate::broker::QdosBroker;
 use tokio::io;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -14,7 +16,7 @@ use crate::space::BrokerTable;
 /// to the swarm (for network operations) or to the space registry (for local
 /// state changes like JoinSpace).
 pub struct P2pHandler {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     swarm_tx: mpsc::UnboundedSender<SwarmCmd>,
     #[allow(dead_code)] // used by ListPeers once peer tracking is implemented
     broker_table: BrokerTable,
@@ -22,7 +24,7 @@ pub struct P2pHandler {
 
 impl P2pHandler {
     pub fn new(
-        broker: ActorRef<Broker<Envelope>>,
+        broker: QdosBroker,
         swarm_tx: mpsc::UnboundedSender<SwarmCmd>,
         broker_table: BrokerTable,
     ) -> Self {
@@ -39,13 +41,14 @@ impl Actor for P2pHandler {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let _ = this
-            .broker
-            .tell(Subscribe {
-                topic: Pattern::new("p2p/*").expect("valid pattern"),
-                recipient: actor_ref.recipient(),
-            })
-            .await;
+        let mut sub = this.broker.subscribe("p2p/*").await;
+        let actor_ref_clone = actor_ref.clone();
+        tokio::spawn(async move {
+            while let Some(env) = sub.recv().await {
+                let env = Arc::unwrap_or_clone(env);
+                let _ = actor_ref_clone.tell(env).await;
+            }
+        });
         debug!("P2pHandler started");
         Ok(this)
     }
@@ -63,42 +66,42 @@ impl Message<Envelope> for P2pHandler {
                 debug!("P2pHandler: JoinSpace {:016x}", cell.0);
                 let _ = self
                     .broker
-                    .tell(Publish {
-                        topic: "space/request".into(),
-                        message: Envelope::new(
+                    .publish(
+                        "space/request",
+                        Envelope::new(
                             "space/request",
                             space::Msg::Request(space::Request::Join(cell)),
                         ),
-                    })
+                    )
                     .await;
             }
             p2p_msg::Request::LeaveSpace(cell) => {
                 debug!("P2pHandler: LeaveSpace {:016x}", cell.0);
                 let _ = self
                     .broker
-                    .tell(Publish {
-                        topic: "space/request".into(),
-                        message: Envelope::new(
+                    .publish(
+                        "space/request",
+                        Envelope::new(
                             "space/request",
                             space::Msg::Request(space::Request::Delete(cell)),
                         ),
-                    })
+                    )
                     .await;
             }
             p2p_msg::Request::ListPeers(cell) => {
                 debug!("P2pHandler: ListPeers {:016x} (stub)", cell.0);
                 let _ = self
                     .broker
-                    .tell(Publish {
-                        topic: "p2p/response".into(),
-                        message: Envelope::new(
+                    .publish(
+                        "p2p/response",
+                        Envelope::new(
                             "p2p/response",
                             p2p_msg::Msg::Response(p2p_msg::Response::Peers {
                                 space: cell,
                                 count: 0,
                             }),
                         ),
-                    })
+                    )
                     .await;
             }
             p2p_msg::Request::Broadcast { space, payload } => {
@@ -129,7 +132,6 @@ impl Message<Envelope> for P2pHandler {
 mod tests {
     use super::*;
     use kameo::actor::Spawn;
-    use kameo_actors::DeliveryStrategy;
     use qdos_system_api::msg::H3Cell;
     use tokio::time::{Duration, timeout};
 
@@ -137,7 +139,7 @@ mod tests {
 
     #[tokio::test]
     async fn join_delegates_to_space_registry() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let (swarm_tx, _swarm_rx) = mpsc::unbounded_channel();
         let broker_table = BrokerTable::new();
 
@@ -146,35 +148,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         // Subscribe to space/* to see the delegated request
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sink = crate::test_util::Sink::spawn(crate::test_util::Sink(tx));
-        let _ = broker
-            .tell(Subscribe {
-                topic: Pattern::new("space/*").expect("valid"),
-                recipient: sink.recipient(),
-            })
-            .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut sub = broker.subscribe("space/*").await;
 
         // Publish JoinSpace request
         let _ = broker
-            .tell(Publish {
-                topic: "p2p/request".into(),
-                message: Envelope::new(
+            .publish(
+                "p2p/request",
+                Envelope::new(
                     "p2p/request",
                     p2p_msg::Msg::Request(p2p_msg::Request::JoinSpace(CELL_A)),
                 ),
-            })
+            )
             .await;
 
-        let msg = timeout(Duration::from_millis(500), rx.recv())
+        let msg = timeout(Duration::from_millis(500), sub.recv())
             .await
             .expect("timed out")
             .expect("channel closed");
         assert_eq!(msg.topic, "space/request");
-        match msg.msg {
+        match &msg.msg {
             Msg::Space(space::Msg::Request(space::Request::Join(cell))) => {
-                assert_eq!(cell, CELL_A);
+                assert_eq!(*cell, CELL_A);
             }
             other => panic!("expected space::Request::Join, got {other:?}"),
         }
@@ -182,7 +176,7 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_sends_swarm_cmd() {
-        let broker = Broker::<Envelope>::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+        let broker = QdosBroker::new();
         let (swarm_tx, mut swarm_rx) = mpsc::unbounded_channel();
         let broker_table = BrokerTable::new();
 
@@ -192,16 +186,16 @@ mod tests {
 
         let payload = vec![1, 2, 3, 4];
         let _ = broker
-            .tell(Publish {
-                topic: "p2p/request".into(),
-                message: Envelope::new(
+            .publish(
+                "p2p/request",
+                Envelope::new(
                     "p2p/request",
                     p2p_msg::Msg::Request(p2p_msg::Request::Broadcast {
                         space: CELL_A,
                         payload: payload.clone(),
                     }),
                 ),
-            })
+            )
             .await;
 
         let cmd = timeout(Duration::from_millis(500), swarm_rx.recv())

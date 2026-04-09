@@ -1,21 +1,22 @@
 use std::path::Path;
 
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, network};
+
+use crate::broker::QdosBroker;
 use tokio::{fs, io};
 use tracing::{debug, trace};
 
 /// Manages a single network interface. Reads sysfs on startup to determine
 /// interface kind and link state, then publishes events to the broker.
 pub struct NetIface {
-    broker: ActorRef<Broker<Envelope>>,
+    broker: QdosBroker,
     name: String,
     info: Option<network::InterfaceInfo>,
 }
 
 impl NetIface {
-    pub fn new(broker: ActorRef<Broker<Envelope>>, name: String) -> Self {
+    pub fn new(broker: QdosBroker, name: String) -> Self {
         NetIface {
             broker,
             name,
@@ -26,12 +27,8 @@ impl NetIface {
     async fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
-            .tell(Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, network::Msg::Event(event)),
-            })
-            .await
-            .inspect_err(|e| debug!("broker publish: {e}"));
+            .publish(topic, Envelope::new(topic, network::Msg::Event(event)))
+            .await;
     }
 }
 
@@ -116,7 +113,7 @@ impl Actor for NetIface {
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
         debug!("NetIface actor stopped");
-        if self.info.is_some() && self.broker.is_alive() {
+        if self.info.is_some() {
             self.publish(
                 "network/interface_down",
                 network::Event::InterfaceDown(self.name.clone()),
