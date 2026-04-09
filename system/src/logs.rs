@@ -165,10 +165,33 @@ pub fn query(filter: &Filter) -> Vec<LogEntry> {
         filter.limit as usize
     };
 
-    // TODO: redb persistence has a round-trip issue (ring has entries but
-    // db iteration returns 0). Read from the in-memory ring for now —
-    // correct and fast enough for the overlay. Persistent storage is
-    // deferred until we diagnose the redb encoding issue.
+    // Prefer the persistent store if available — it has the full history.
+    if let Some(db) = shared.db.get() {
+        let Ok(read) = db.begin_read() else { return Vec::new() };
+        let Ok(table) = read.open_table(TABLE) else { return Vec::new() };
+        let range_from = filter.since_ns.unwrap_or(0);
+        let Ok(iter) = table.range(range_from..) else { return Vec::new() };
+        let mut rows: Vec<LogEntry> = Vec::new();
+        for item in iter.rev() {
+            let Ok((_k, v)) = item else { continue };
+            let Ok(entry) = decode(v.value()) else { continue };
+            if !passes_filter(&entry, filter) {
+                continue;
+            }
+            rows.push(entry);
+            if rows.len() >= limit {
+                break;
+            }
+        }
+        rows.reverse();
+        if !rows.is_empty() {
+            return rows;
+        }
+        // Fall through to ring if db is empty (attach_store might not have
+        // drained yet, or /data wasn't writable).
+    }
+
+    // Fall back to the in-memory ring.
     let ring = shared.ring.lock().unwrap();
     let mut rows: Vec<LogEntry> = ring
         .iter()
@@ -224,4 +247,128 @@ fn persist_entry(db: &Database, entry: &LogEntry) -> Result<(), BoxErr> {
     }
     write.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(ts_ns: u64, msg: &str) -> LogEntry {
+        LogEntry {
+            ts_ns,
+            level: Level::Info,
+            target: "test".into(),
+            message: msg.into(),
+        }
+    }
+
+    #[test]
+    fn encode_decode_roundtrip() {
+        let entry = sample_entry(1_000_000_000, "hello");
+        let bytes = encode(&entry).expect("encode");
+        let decoded = decode(&bytes).expect("decode");
+        assert_eq!(decoded.ts_ns, 1_000_000_000);
+        assert_eq!(decoded.message, "hello");
+        assert_eq!(decoded.target, "test");
+    }
+
+    #[test]
+    fn redb_insert_and_read() {
+        let dir = std::env::temp_dir().join("qdos-logs-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.redb");
+
+        let db = Database::create(&path).unwrap();
+
+        // Insert
+        let entry = sample_entry(42_000_000_000, "boot");
+        let bytes = encode(&entry).unwrap();
+        {
+            let write = db.begin_write().unwrap();
+            {
+                let mut table = write.open_table(TABLE).unwrap();
+                table.insert(entry.ts_ns, bytes.as_slice()).unwrap();
+            }
+            write.commit().unwrap();
+        }
+
+        // Read back
+        {
+            let read = db.begin_read().unwrap();
+            let table = read.open_table(TABLE).unwrap();
+            let count = table.iter().unwrap().count();
+            eprintln!("table has {count} entries");
+            assert_eq!(count, 1, "expected 1 entry in table");
+
+            let val = table.get(42_000_000_000u64).unwrap().expect("key not found");
+            let decoded = decode(val.value()).expect("decode");
+            assert_eq!(decoded.message, "boot");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redb_range_iteration() {
+        let dir = std::env::temp_dir().join("qdos-logs-range-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.redb");
+
+        let db = Database::create(&path).unwrap();
+
+        // Insert 5 entries
+        {
+            let write = db.begin_write().unwrap();
+            {
+                let mut table = write.open_table(TABLE).unwrap();
+                for i in 1..=5u64 {
+                    let entry = sample_entry(i * 1_000_000_000, &format!("msg {i}"));
+                    let bytes = encode(&entry).unwrap();
+                    table.insert(entry.ts_ns, bytes.as_slice()).unwrap();
+                }
+            }
+            write.commit().unwrap();
+        }
+
+        // Read with range from 0
+        {
+            let read = db.begin_read().unwrap();
+            let table = read.open_table(TABLE).unwrap();
+            let entries: Vec<_> = table
+                .range(0u64..)
+                .unwrap()
+                .map(|item| {
+                    let (k, v) = item.unwrap();
+                    let entry = decode(v.value()).unwrap();
+                    (k.value(), entry.message)
+                })
+                .collect();
+            eprintln!("range 0.. returned {} entries: {entries:?}", entries.len());
+            assert_eq!(entries.len(), 5);
+        }
+
+        // Read with rev (newest first)
+        {
+            let read = db.begin_read().unwrap();
+            let table = read.open_table(TABLE).unwrap();
+            let entries: Vec<_> = table
+                .range(0u64..)
+                .unwrap()
+                .rev()
+                .take(3)
+                .map(|item| {
+                    let (k, v) = item.unwrap();
+                    let entry = decode(v.value()).unwrap();
+                    (k.value(), entry.message)
+                })
+                .collect();
+            eprintln!("range(0..).rev().take(3) = {entries:?}");
+            assert_eq!(entries.len(), 3);
+            assert_eq!(entries[0].1, "msg 5"); // newest first
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
