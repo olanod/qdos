@@ -182,7 +182,7 @@ impl ClientProxy {
         tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = proxy_for_drain.tell(ServerMsg::Delivery(env)).await;
+                let _ = proxy_for_drain.tell(ServerMsg::Delivery(env)).try_send();
             }
         });
 

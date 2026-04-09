@@ -213,7 +213,7 @@ impl Actor for SpaceRegistry {
         tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
                 let env = std::sync::Arc::unwrap_or_clone(env);
-                let _ = actor_ref_drain.tell(env).await;
+                let _ = actor_ref_drain.tell(env).try_send();
             }
         });
 

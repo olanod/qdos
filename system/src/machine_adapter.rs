@@ -49,7 +49,7 @@ impl Actor for MachineAdapter {
         tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = actor_ref_clone.tell(env).await;
+                let _ = actor_ref_clone.tell(env).try_send();
             }
         });
         tracing::debug!("MachineAdapter started");

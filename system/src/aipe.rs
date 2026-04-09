@@ -492,7 +492,7 @@ impl Actor for AipeManager {
         tokio::spawn(async move {
             while let Some(env) = sub.recv().await {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = actor_ref_clone.tell(env).await;
+                let _ = actor_ref_clone.tell(env).try_send();
             }
         });
 

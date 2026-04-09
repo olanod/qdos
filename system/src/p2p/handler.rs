@@ -46,7 +46,7 @@ impl Actor for P2pHandler {
         tokio::spawn(async move {
             while let Some(env) = sub.recv().await {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = actor_ref_clone.tell(env).await;
+                let _ = actor_ref_clone.tell(env).try_send();
             }
         });
         debug!("P2pHandler started");
