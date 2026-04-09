@@ -1,13 +1,21 @@
 //! Structured log capture and query.
 //!
-//! A single tracing [`Layer`] that captures events into a bounded ring buffer
-//! and optionally writes compact lines to stderr (debug builds only). This
-//! replaces the separate `fmt` layer — keeping the total layer count to 2
-//! (LevelFilter + CaptureLayer) to avoid the per-event overhead that caused
-//! OOM with 3 layers under eyra's allocator.
+//! A single tracing [`Layer`] — the ONLY layer on the registry — that
+//! captures every event into a bounded ring buffer and writes to serial.
+//! No `LevelFilter` gate: tracing is compiled with all levels enabled and
+//! filtering happens at two independent points:
+//!
+//! - **Serial output**: controlled by an [`AtomicU8`] level, defaulting to
+//!   INFO. Switchable at runtime via [`set_serial_level()`] (e.g. from a
+//!   boot parameter or IPC command).
+//! - **UI query**: the existing [`Filter::min_level`] on each query controls
+//!   what the overlay displays. The ring always has everything.
+//!
+//! This gives "log everything, filter later" semantics without recompiling.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use qdos_system_api::msg::log::{Filter, Level, LogEntry};
@@ -20,37 +28,69 @@ const RING_CAPACITY: usize = 4096;
 
 static RING: Mutex<VecDeque<LogEntry>> = Mutex::new(VecDeque::new());
 
-/// Combined tracing layer: captures events into a queryable ring buffer
-/// and writes compact output to stderr in debug builds.
+/// Ring capture level (0=Error .. 4=Trace). Default: INFO (2).
+/// Events below this skip String allocation entirely.
+/// Raise to DEBUG/TRACE at runtime for verbose capture.
+static RING_LEVEL: AtomicU8 = AtomicU8::new(2);
+
+/// Serial output level. Default: INFO (2).
+static SERIAL_LEVEL: AtomicU8 = AtomicU8::new(2);
+
+/// Set the minimum level for ring capture at runtime. Raising to
+/// DEBUG/TRACE gives verbose output in the overlay. INFO is the
+/// default — enough for boot milestones and operational events.
+pub fn set_ring_level(level: Level) {
+    RING_LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
+/// Set the minimum level for serial (stderr) output at runtime.
+pub fn set_serial_level(level: Level) {
+    SERIAL_LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
+/// The sole tracing layer. Captures all events to the ring and writes
+/// events at or above the serial level to stderr.
 pub struct CaptureLayer;
 
 impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
         let level = map_level(*meta.level());
-        let target = meta.target();
 
-        let mut visitor = MessageVisitor::default();
-        event.record(&mut visitor);
+        let ring_level = RING_LEVEL.load(Ordering::Relaxed);
+        let serial_level = SERIAL_LEVEL.load(Ordering::Relaxed);
+        let level_u8 = level as u8;
 
-        let ts_ns = now_ns();
-
-        // Ring capture — try_lock to never block a worker thread.
-        if let Ok(mut ring) = RING.try_lock() {
-            if ring.len() >= RING_CAPACITY {
-                ring.pop_front();
-            }
-            ring.push_back(LogEntry {
-                ts_ns,
-                level,
-                target: target.into(),
-                message: visitor.message.clone(),
-            });
+        // Skip entirely if below BOTH thresholds — no String allocation.
+        if level_u8 > ring_level && level_u8 > serial_level {
+            return;
         }
 
-        // Serial output — compact single-line format.
-        // In release builds on real hardware this could be gated behind a
-        // boot flag; for now always emit so the serial console stays useful.
+        let target = meta.target();
+        let mut visitor = MessageVisitor::default();
+        event.record(&mut visitor);
+        let ts_ns = now_ns();
+
+        // Ring capture.
+        if level_u8 <= ring_level {
+            if let Ok(mut ring) = RING.try_lock() {
+                if ring.len() >= RING_CAPACITY {
+                    ring.pop_front();
+                }
+                ring.push_back(LogEntry {
+                    ts_ns,
+                    level,
+                    target: target.into(),
+                    message: visitor.message.clone(),
+                });
+            }
+        }
+
+        // Serial output.
+        if level_u8 > serial_level {
+            return;
+        }
+
         let secs = (ts_ns / 1_000_000_000) % 86_400;
         let millis = (ts_ns / 1_000_000) % 1_000;
         let h = secs / 3600;
@@ -63,7 +103,6 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
             Level::Debug => "DEBUG",
             Level::Trace => "TRACE",
         };
-        // Last path segment for a compact target.
         let short = target.rsplit("::").next().unwrap_or(target);
         eprintln!("{h:02}:{m:02}:{s:02}.{millis:03} {lvl} {short}: {}", visitor.message);
     }
