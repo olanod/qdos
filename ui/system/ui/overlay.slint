@@ -103,13 +103,20 @@ export component Overlay inherits FocusScope {
             padding-right: landscape ? 36px : 24px;
             spacing: 16px;
 
-            // Tab bar
+            // Tab bar + uptime
             HorizontalLayout {
                 spacing: 4px;
                 height: 32px;
                 TabButton { label: "1 spaces"; active: tab == 0; }
                 TabButton { label: "2 logs";   active: tab == 1; }
                 TabButton { label: "3 power";  active: tab == 2; }
+                Rectangle { horizontal-stretch: 0; width: 8px; }
+                Text {
+                    text: uptime-secs > 0 ? Math.round(uptime-secs / 60) + "m" : "";
+                    color: #c9bca6;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
             }
 
             // Thin separator

@@ -28,10 +28,10 @@ const RING_CAPACITY: usize = 4096;
 
 static RING: Mutex<VecDeque<LogEntry>> = Mutex::new(VecDeque::new());
 
-/// Ring capture level (0=Error .. 4=Trace). Default: INFO (2).
-/// Events below this skip String allocation entirely.
-/// Raise to DEBUG/TRACE at runtime for verbose capture.
-static RING_LEVEL: AtomicU8 = AtomicU8::new(2);
+/// Ring capture level (0=Error .. 4=Trace). Default: DEBUG (3).
+/// The ring captures more than serial by default so the UI toggle
+/// can show verbose entries without needing to change the daemon.
+static RING_LEVEL: AtomicU8 = AtomicU8::new(3);
 
 /// Serial output level. Default: INFO (2).
 static SERIAL_LEVEL: AtomicU8 = AtomicU8::new(2);
