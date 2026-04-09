@@ -43,6 +43,7 @@ export component SystemUi inherits Window {
     callback overlay-reboot();
     callback overlay-stop-aipe(int);
     callback overlay-set-log-level(int);
+    callback overlay-refresh-logs(int, string);
 
     // --- Screen 0: Welcome ---
     welcome := Welcome {
@@ -82,6 +83,7 @@ export component SystemUi inherits Window {
         reboot() => { root.overlay-reboot(); }
         stop-aipe(id) => { root.overlay-stop-aipe(id); }
         set-log-level(level) => { root.overlay-set-log-level(level); }
+        refresh-logs(level, target) => { root.overlay-refresh-logs(level, target); }
     }
 
     // --- Screen 4: Error ---

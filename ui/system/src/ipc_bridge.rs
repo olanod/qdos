@@ -44,6 +44,8 @@ pub enum Cmd {
     /// Set daemon ring+serial log level and re-query logs.
     /// 0=INFO, 1=DEBUG, 2=TRACE
     SetLogLevel(i32),
+    /// Re-query logs with verbosity + target filter.
+    FilterLogs { verbosity: i32, target: String },
 }
 
 /// Shared sender so code running on the Slint thread (e.g. `dispatch_key`
@@ -208,24 +210,15 @@ async fn handle_cmd(
             }
         }
         Cmd::SetLogLevel(verbosity) => {
-            // TODO: send to daemon via IPC so daemon-side ring/serial
-            // levels change too. For now, adjust the UI query filter.
-            // 0=INFO, 1=DEBUG, 2=TRACE
-            let level = match verbosity {
-                1 => Level::Debug,
-                2 => Level::Trace,
-                _ => Level::Info,
-            };
-            // Re-query with the new level.
-            let filter = LogFilter {
-                min_level: Some(level),
-                target_contains: None,
-                since_ns: None,
-                limit: 500,
-            };
-            match await_log_query(sender, raw_rx, ui, filter).await {
-                Ok(()) => {}
-                Err(e) => tracing::warn!("ipc_bridge: log refresh failed: {e}"),
+            let filter = make_log_filter(verbosity, "");
+            if let Err(e) = await_log_query(sender, raw_rx, ui, filter).await {
+                tracing::warn!("ipc_bridge: log refresh failed: {e}");
+            }
+        }
+        Cmd::FilterLogs { verbosity, target } => {
+            let filter = make_log_filter(verbosity, &target);
+            if let Err(e) = await_log_query(sender, raw_rx, ui, filter).await {
+                tracing::warn!("ipc_bridge: log refresh failed: {e}");
             }
         }
     }
@@ -376,6 +369,24 @@ async fn stop_aipe(
     })
     .await?;
     Ok(())
+}
+
+fn make_log_filter(verbosity: i32, target: &str) -> LogFilter {
+    let level = match verbosity {
+        1 => Level::Debug,
+        2 => Level::Trace,
+        _ => Level::Info,
+    };
+    LogFilter {
+        min_level: Some(level),
+        target_contains: if target.is_empty() {
+            None
+        } else {
+            Some(target.into())
+        },
+        since_ns: None,
+        limit: 500,
+    }
 }
 
 async fn refresh_logs(

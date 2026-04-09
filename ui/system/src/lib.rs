@@ -160,6 +160,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = tx_log_level.send(ipc_bridge::Cmd::SetLogLevel(level));
     });
 
+    let tx_filter_logs = ipc_cmd_tx.clone();
+    ui.on_overlay_refresh_logs(move |verbosity, target| {
+        let _ = tx_filter_logs.send(ipc_bridge::Cmd::FilterLogs {
+            verbosity,
+            target: target.to_string(),
+        });
+    });
+
     // Start callback — user pressed Enter on the Welcome screen
     let ui_start = ui.as_weak();
     ui.on_start(move || {
