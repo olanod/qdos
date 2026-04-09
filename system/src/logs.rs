@@ -82,14 +82,13 @@ where
             if ring.len() == RING_CAPACITY {
                 ring.pop_front();
             }
-            ring.push_back(entry.clone());
+            ring.push_back(entry);
         }
 
-        // If the database is already attached, write through immediately.
-        // We keep a copy in the ring as well for fast recent tails.
-        if let Some(db) = shared.db.get() {
-            let _ = persist_entry(db, &entry);
-        }
+        // NOTE: redb write-through is disabled — opening a new write
+        // transaction per tracing event caused unbounded memory growth
+        // (~90MB/s) from WAL accumulation under high event volume.
+        // Persistence will be batched on a background timer instead.
     }
 }
 
