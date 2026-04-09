@@ -143,6 +143,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let _ = tx_stop.send(ipc_bridge::Cmd::StopAipe(id as u32));
     });
 
+    let tx_log_level = ipc_cmd_tx.clone();
+    ui.on_overlay_set_log_level(move |level| {
+        let _ = tx_log_level.send(ipc_bridge::Cmd::SetLogLevel(level));
+    });
+
     // Start callback — user pressed Enter on the Welcome screen
     let ui_start = ui.as_weak();
     ui.on_start(move || {

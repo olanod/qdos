@@ -41,6 +41,9 @@ pub enum Cmd {
     StopAipe(u32),
     /// Query the log store and push the result to the overlay.
     RefreshLogs,
+    /// Set daemon ring+serial log level and re-query logs.
+    /// 0=INFO, 1=DEBUG, 2=TRACE
+    SetLogLevel(i32),
 }
 
 /// Shared sender so code running on the Slint thread (e.g. `dispatch_key`
@@ -204,6 +207,27 @@ async fn handle_cmd(
                 tracing::warn!("ipc_bridge: log refresh failed: {e}");
             }
         }
+        Cmd::SetLogLevel(verbosity) => {
+            // TODO: send to daemon via IPC so daemon-side ring/serial
+            // levels change too. For now, adjust the UI query filter.
+            // 0=INFO, 1=DEBUG, 2=TRACE
+            let level = match verbosity {
+                1 => Level::Debug,
+                2 => Level::Trace,
+                _ => Level::Info,
+            };
+            // Re-query with the new level.
+            let filter = LogFilter {
+                min_level: Some(level),
+                target_contains: None,
+                since_ns: None,
+                limit: 500,
+            };
+            match await_log_query(sender, raw_rx, ui, filter).await {
+                Ok(()) => {}
+                Err(e) => tracing::warn!("ipc_bridge: log refresh failed: {e}"),
+            }
+        }
     }
     Ok(())
 }
@@ -360,11 +384,20 @@ async fn refresh_logs(
     ui: &slint::Weak<SystemUi>,
 ) -> std::io::Result<()> {
     let filter = LogFilter {
-        min_level: Some(Level::Debug),
+        min_level: Some(Level::Info),
         target_contains: None,
         since_ns: None,
         limit: 500,
     };
+    await_log_query(sender, raw_rx, ui, filter).await
+}
+
+async fn await_log_query(
+    sender: &mut UnixSender<ClientMsg>,
+    raw_rx: &mut tmpsc::Receiver<ServerMsg>,
+    ui: &slint::Weak<SystemUi>,
+    filter: LogFilter,
+) -> std::io::Result<()> {
     send_publish(
         sender,
         "log/request",
