@@ -5,7 +5,7 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::{Envelope, Msg, audio};
 use tokio::{fs, io};
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
 use super::read_sysfs_trimmed;
 
@@ -34,7 +34,7 @@ impl Audio {
                 message: Envelope::new(topic, audio::Msg::Event(event)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 
     /// Count PCM subdevices by scanning /sys/class/sound/pcmC{card}D*{suffix}
@@ -204,7 +204,7 @@ impl AudioManager {
                 message: Envelope::new(topic, audio::Msg::Response(response)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 }
 

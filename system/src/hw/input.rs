@@ -285,7 +285,7 @@ async fn publish(broker: &ActorRef<Broker<Envelope>>, topic: &str, event: api::E
             message: Envelope::new(topic, api::Msg::Event(event)),
         })
         .await
-        .inspect_err(|e| warn!("broker publish input: {e}"));
+        .inspect_err(|e| debug!("broker publish input: {e}"));
 }
 
 fn wire_kind(k: rusty_input::DeviceKind) -> api::DeviceKind {

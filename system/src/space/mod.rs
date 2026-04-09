@@ -180,7 +180,7 @@ impl SpaceRegistry {
                 message: Envelope::new(topic, space::Msg::Event(event)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 
     async fn publish_response(&self, topic: &str, response: space::Response) {
@@ -191,7 +191,7 @@ impl SpaceRegistry {
                 message: Envelope::new(topic, space::Msg::Response(response)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 
     fn default_home_space(&self) -> space::SpaceInfo {

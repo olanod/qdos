@@ -296,7 +296,7 @@ impl ContainerManager {
                 message: Envelope::new(topic, machine::Msg::Event(event)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 }
 

@@ -4,7 +4,7 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, device, network};
 use tokio::{fs, io};
-use tracing::{debug, warn};
+use tracing::debug;
 
 pub type Devices = ContainerHw;
 
@@ -62,7 +62,7 @@ impl Actor for ContainerHw {
                     ),
                 })
                 .await
-                .inspect_err(|e| warn!("broker publish: {e}"));
+                .inspect_err(|e| debug!("broker publish: {e}"));
         }
         Ok(this)
     }

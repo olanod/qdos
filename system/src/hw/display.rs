@@ -2,7 +2,7 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, display};
 use tokio::{fs, io};
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, trace};
 
 /// Manages a single DRM GPU card. Probes connectors via sysfs on startup
 /// and publishes display events to the broker. Does not own the UI process —
@@ -30,7 +30,7 @@ impl Display {
                 message: Envelope::new(topic, event),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 
     /// Probe all connectors for a card under /sys/class/drm/{card}-*
@@ -110,6 +110,7 @@ impl Actor for Display {
         mut this: Self::Args,
         _actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
+        debug!("Display actor started for {}", this.card);
         trace!("Probing DRM card {}", this.card);
         this.connectors = Self::probe_connectors(&this.card).await;
 
@@ -132,6 +133,7 @@ impl Actor for Display {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
+        debug!("Display actor stopped");
         if self.broker.is_alive() {
             self.publish(
                 "display/lost",

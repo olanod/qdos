@@ -11,7 +11,7 @@ use qdos_system_api::msg::skill::SkillSource;
 use qdos_system_api::msg::{AipeId, H3Cell};
 use qdos_system_api::{Envelope, Msg, aipe};
 use tokio::io;
-use tracing::{debug, info, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::container::ContainerManager;
 use crate::sandbox;
@@ -96,7 +96,7 @@ impl AipeManager {
                 message: Envelope::new(topic, aipe::Msg::Event(event)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 
     async fn respond(&self, topic: &str, response: aipe::Response) {
@@ -107,7 +107,7 @@ impl AipeManager {
                 message: Envelope::new(topic, aipe::Msg::Response(response)),
             })
             .await
-            .inspect_err(|e| warn!("broker respond: {e}"));
+            .inspect_err(|e| debug!("broker respond: {e}"));
     }
 }
 
@@ -569,7 +569,7 @@ async fn aipex_relay(
 
                 match evt {
                     AipexEvt::Log { id: _exec_id, source, content } => {
-                        debug!("aipex {} log [{source}]: {content}", id.0);
+                        trace!("aipex {} log [{source}]: {content}", id.0);
                         let seq = log_seq;
                         log_seq += 1;
                         let _ = broker
@@ -625,7 +625,7 @@ async fn aipex_relay(
                     }
 
                     AipexEvt::Emit { id: _exec_id, source, data } => {
-                        debug!("aipex {} emit [{source}] ({} bytes)", id.0, data.len());
+                        trace!("aipex {} emit [{source}] ({} bytes)", id.0, data.len());
                         let _ = broker
                             .tell(Publish {
                                 topic: format!("aipe/{}/emit", id.0),
@@ -642,7 +642,7 @@ async fn aipex_relay(
                     }
 
                     AipexEvt::AsyncRequest { exec_id, op_id, op: _ } => {
-                        debug!("aipex {} async request (exec={exec_id}, op={op_id})", id.0);
+                        trace!("aipex {} async request (exec={exec_id}, op={op_id})", id.0);
                         // Relay back as AsyncResult — DB ops are handled locally by aipex.
                         // This arm handles future daemon-side ops (e.g. cross-aipe skill calls).
                         let response = DaemonCmd::AsyncResult {
@@ -659,7 +659,7 @@ async fn aipex_relay(
                     }
 
                     AipexEvt::StatusChanged(status) => {
-                        debug!("aipex {} status: {status:?}", id.0);
+                        trace!("aipex {} status: {status:?}", id.0);
                     }
 
                     AipexEvt::ProofReady { skill, proof } => {
@@ -671,7 +671,7 @@ async fn aipex_relay(
                     }
 
                     AipexEvt::Pong => {
-                        debug!("aipex {} pong", id.0);
+                        trace!("aipex {} pong", id.0);
                     }
                 }
             }

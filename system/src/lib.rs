@@ -219,7 +219,7 @@ fn run_system() {
         .await
         .is_err()
         {
-            tracing::error!("Hardware init timed out after 30s — continuing with partial boot");
+            tracing::warn!("Hardware init timed out after 30s — continuing with partial boot");
         }
 
         // /data is now mounted — attach the persistent log store and drain
@@ -320,7 +320,7 @@ mod kernel {
             .get_or_init(async || match read_release().await {
                 Ok(rel) => rel,
                 Err(e) => {
-                    tracing::error!("Failed to read kernel release: {e}");
+                    tracing::warn!("Failed to read kernel release: {e}");
                     // Fall back to uname — always available after /proc is mounted.
                     rustix::system::uname()
                         .release()

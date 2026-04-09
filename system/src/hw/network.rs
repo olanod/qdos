@@ -4,7 +4,7 @@ use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish};
 use qdos_system_api::{Envelope, network};
 use tokio::{fs, io};
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
 /// Manages a single network interface. Reads sysfs on startup to determine
 /// interface kind and link state, then publishes events to the broker.
@@ -31,7 +31,7 @@ impl NetIface {
                 message: Envelope::new(topic, network::Msg::Event(event)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 }
 
@@ -71,6 +71,7 @@ impl Actor for NetIface {
         mut this: Self::Args,
         _actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
+        debug!("NetIface actor started for {}", this.name);
         let sys_path = format!("/sys/class/net/{}", this.name);
         trace!("Probing interface {}", this.name);
 
@@ -114,6 +115,7 @@ impl Actor for NetIface {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
+        debug!("NetIface actor stopped");
         if self.info.is_some() && self.broker.is_alive() {
             self.publish(
                 "network/interface_down",

@@ -229,7 +229,7 @@ impl NetworkManager {
                 message: Envelope::new(topic, network::Msg::Event(event)),
             })
             .await
-            .inspect_err(|e| warn!("broker publish: {e}"));
+            .inspect_err(|e| debug!("broker publish: {e}"));
     }
 }
 

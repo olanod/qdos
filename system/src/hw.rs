@@ -266,7 +266,7 @@ impl Message<DeviceDetected> for Devices {
                         message: Envelope::new(topic, event),
                     })
                     .await
-                    .inspect_err(|e| warn!("broker publish: {e}"));
+                    .inspect_err(|e| debug!("broker publish: {e}"));
             }
             StreamMessage::Finished(_) => debug!("Device stream finished"),
         }
