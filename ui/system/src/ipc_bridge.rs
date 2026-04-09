@@ -101,7 +101,7 @@ async fn run(
         }
         Err(e) => {
             tracing::warn!("ipc_bridge: no system daemon at {socket}: {e} (demo mode)");
-            set_status(&ui, "demo mode");
+            tracing::info!("ipc_bridge: running in demo mode");
             return Ok(());
         }
     };
@@ -439,14 +439,17 @@ fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
     let _ = slint::invoke_from_event_loop(move || {
         let Some(ui) = handle.upgrade() else { return };
 
-        // Overlay trigger: freezes the viewport, swaps to the OVERLAY screen.
-        // Works from MAIN only — we don't want Ctrl+Alt+Del to pop the overlay
-        // on the Welcome screen.
-        if is_overlay_trigger(&key) && ui.get_screen() == crate::screen::MAIN {
-            ui.set_viewport_frozen(ui.get_viewport());
-            ui.set_screen(crate::screen::OVERLAY);
-            send(Cmd::RefreshTree);
-            send(Cmd::RefreshLogs);
+        // Overlay trigger toggles between MAIN and OVERLAY.
+        if is_overlay_trigger(&key) {
+            let screen = ui.get_screen();
+            if screen == crate::screen::MAIN {
+                ui.set_viewport_frozen(ui.get_viewport());
+                ui.set_screen(crate::screen::OVERLAY);
+                send(Cmd::RefreshTree);
+                send(Cmd::RefreshLogs);
+            } else if screen == crate::screen::OVERLAY {
+                ui.set_screen(crate::screen::MAIN);
+            }
             return;
         }
 
@@ -480,14 +483,15 @@ fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
 
 fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
     match event {
-        msg::system::Event::Ready => set_status(ui, "system ready"),
-        msg::system::Event::Stopping => set_status(ui, "shutting down..."),
+        msg::system::Event::Ready => {}
+        msg::system::Event::Stopping => {}
         msg::system::Event::Status(status) => {
-            let text = format!(
-                "devices: {} | modules: {} | up {}s",
-                status.device_count, status.module_count, status.uptime_secs
-            );
-            set_status(ui, &text);
+            let handle = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = handle.upgrade() {
+                    ui.set_uptime_secs(status.uptime_secs as i32);
+                }
+            });
         }
     }
 }
@@ -527,6 +531,3 @@ fn format_status(status: &msg::aipe::AipeStatus) -> &'static str {
     }
 }
 
-fn set_status(_ui: &slint::Weak<SystemUi>, text: &str) {
-    tracing::debug!("status: {text}");
-}
