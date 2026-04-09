@@ -379,11 +379,15 @@ async fn refresh_logs(
 
     let rows: Vec<LogRow> = entries
         .into_iter()
-        .map(|e| LogRow {
-            time: format_time(e.ts_ns).into(),
-            level: format_level(&e.level).into(),
-            target: e.target.into(),
-            message: e.message.into(),
+        .map(|e| {
+            // Show last path segment: "qdos_system::hw::input" → "input"
+            let short_target = e.target.rsplit("::").next().unwrap_or(&e.target);
+            LogRow {
+                time: format_time(e.ts_ns).into(),
+                level: format_level(&e.level).into(),
+                target: short_target.into(),
+                message: e.message.into(),
+            }
         })
         .collect();
 

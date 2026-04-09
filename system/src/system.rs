@@ -160,6 +160,36 @@ impl System {
             .broker
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
+
+        // Periodic status broadcast — lets the UI show uptime and health.
+        let broker = self.broker.clone();
+        let hw = self.hw.clone();
+        let start = std::time::Instant::now();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+            loop {
+                interval.tick().await;
+                let device_count = hw
+                    .ask(crate::hw::Enumerate)
+                    .await
+                    .map(|v| v.len() as u64)
+                    .unwrap_or(0);
+                let module_count = hw
+                    .ask(crate::hw::ListModules)
+                    .await
+                    .map(|v| v.len() as u64)
+                    .unwrap_or(0);
+                let status = sys_msg::Status {
+                    device_count,
+                    module_count,
+                    uptime_secs: start.elapsed().as_secs(),
+                };
+                let _ = broker
+                    .tell(bus_publish("system/status", sys_msg::Event::Status(status)))
+                    .await;
+            }
+        });
+
         info!("System ready");
         Ok(())
     }

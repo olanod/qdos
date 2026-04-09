@@ -193,6 +193,14 @@ export component Overlay inherits FocusScope {
                                 width: 36px;
                             }
                             Text {
+                                text: row.target;
+                                color: #b8aa98;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                max-width: 80px;
+                                overflow: elide;
+                            }
+                            Text {
                                 text: row.message;
                                 color: #3a332e;
                                 font-size: 10px;
