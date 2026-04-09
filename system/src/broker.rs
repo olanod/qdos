@@ -55,9 +55,35 @@ impl Subscription {
     }
 }
 
-struct SubEntry {
-    id: SubscriberId,
-    tx: mpsc::Sender<Arc<Envelope>>,
+/// Subscriber entry — either a channel (for external consumers like IPC)
+/// or a direct callback (for actors, avoiding the drain-task hop).
+enum SubEntry {
+    Channel {
+        id: SubscriberId,
+        tx: mpsc::Sender<Arc<Envelope>>,
+    },
+    Direct {
+        id: SubscriberId,
+        deliver: Box<dyn Fn(Arc<Envelope>) + Send + Sync>,
+    },
+}
+
+impl SubEntry {
+    fn id(&self) -> SubscriberId {
+        match self {
+            SubEntry::Channel { id, .. } | SubEntry::Direct { id, .. } => *id,
+        }
+    }
+
+    fn try_deliver(&self, msg: &Arc<Envelope>) -> bool {
+        match self {
+            SubEntry::Channel { tx, .. } => tx.try_send(Arc::clone(msg)).is_ok(),
+            SubEntry::Direct { deliver, .. } => {
+                deliver(Arc::clone(msg));
+                true
+            }
+        }
+    }
 }
 
 struct Inner {
@@ -108,12 +134,27 @@ impl QdosBroker {
         capacity: usize,
     ) -> Subscription {
         let (tx, rx) = mpsc::channel(capacity);
+        let id = self.subscribe_with_sender(pattern, tx);
+        Subscription { rx, id }
+    }
+
+    /// Subscribe with a direct callback — the callback is invoked
+    /// synchronously during publish(), avoiding any async drain task hop.
+    /// Use for kameo actors: the callback does `actor_ref.tell(msg).try_send()`.
+    pub fn subscribe_direct(
+        &self,
+        pattern: &str,
+        deliver: impl Fn(Arc<Envelope>) + Send + Sync + 'static,
+    ) -> SubscriberId {
         let mut inner = self.inner.write().unwrap();
         let id = SubscriberId(inner.next_id);
         inner.next_id += 1;
+        let entry = SubEntry::Direct { id, deliver: Box::new(deliver) };
+        Self::insert_entry(&mut inner, pattern, entry);
+        id
+    }
 
-        let entry = SubEntry { id, tx };
-
+    fn insert_entry(inner: &mut Inner, pattern: &str, entry: SubEntry) {
         if is_glob(pattern) {
             let pat = Pattern::new(pattern).expect("valid glob pattern");
             if let Some(existing) = inner.globs.iter_mut().find(|(p, _)| p.as_str() == pattern)
@@ -125,20 +166,14 @@ impl QdosBroker {
         } else {
             inner.exact.entry(pattern.into()).or_default().push(entry);
         }
-
-        Subscription { rx, id }
     }
 
-    /// Create a channel pair for multi-pattern subscriptions. The caller
-    /// passes the returned `tx` to [`subscribe_with_sender`] for each pattern
-    /// and drains `rx` to receive all matching messages.
+    /// Create a channel pair for multi-pattern subscriptions.
     pub fn channel(capacity: usize) -> (mpsc::Sender<Arc<Envelope>>, mpsc::Receiver<Arc<Envelope>>) {
         mpsc::channel(capacity)
     }
 
-    /// Subscribe a pre-existing sender to a pattern. Multiple patterns can
-    /// share the same sender (and thus the same receiver), which is how IPC
-    /// clients subscribe to several topics on one socket.
+    /// Subscribe a pre-existing sender to a pattern.
     pub fn subscribe_with_sender(
         &self,
         pattern: &str,
@@ -147,34 +182,20 @@ impl QdosBroker {
         let mut inner = self.inner.write().unwrap();
         let id = SubscriberId(inner.next_id);
         inner.next_id += 1;
-        let entry = SubEntry { id, tx };
-
-        if is_glob(pattern) {
-            let pat = Pattern::new(pattern).expect("valid glob pattern");
-            if let Some(existing) = inner.globs.iter_mut().find(|(p, _)| p.as_str() == pattern)
-            {
-                existing.1.push(entry);
-            } else {
-                inner.globs.push((pat, vec![entry]));
-            }
-        } else {
-            inner.exact.entry(pattern.into()).or_default().push(entry);
-        }
-
+        let entry = SubEntry::Channel { id, tx };
+        Self::insert_entry(&mut inner, pattern, entry);
         id
     }
 
     /// Remove a subscription by id. Searches both exact and glob maps.
     pub fn unsubscribe(&self, id: SubscriberId) {
         let mut inner = self.inner.write().unwrap();
-        // Remove from exact.
         inner.exact.retain(|_, subs| {
-            subs.retain(|s| s.id != id);
+            subs.retain(|s| s.id() != id);
             !subs.is_empty()
         });
-        // Remove from globs.
         inner.globs.retain_mut(|(_, subs)| {
-            subs.retain(|s| s.id != id);
+            subs.retain(|s| s.id() != id);
             !subs.is_empty()
         });
     }
@@ -183,41 +204,17 @@ impl QdosBroker {
     /// received the message (i.e. whose channel wasn't full).
     pub fn publish(&self, topic: &str, envelope: Envelope) -> usize {
         let msg = Arc::new(envelope);
-        let inner = self.inner.read().unwrap();
-        let mut delivered = 0;
-
-        // Exact subscribers for this topic.
-        if let Some(subs) = inner.exact.get(topic) {
-            for sub in subs {
-                if sub.tx.try_send(Arc::clone(&msg)).is_ok() {
-                    delivered += 1;
-                }
-            }
-        }
-
-        // Glob subscribers.
-        for (pattern, subs) in &inner.globs {
-            if pattern.matches_with(topic, MATCH_OPTS) {
-                for sub in subs {
-                    if sub.tx.try_send(Arc::clone(&msg)).is_ok() {
-                        delivered += 1;
-                    }
-                }
-            }
-        }
-
-        delivered
+        self.publish_arc(topic, msg)
     }
 
-    /// Publish a pre-wrapped Arc message (avoids double-Arc when the caller
-    /// already has an Arc, e.g. from a relay).
+    /// Publish a pre-wrapped Arc message.
     pub fn publish_arc(&self, topic: &str, msg: Arc<Envelope>) -> usize {
         let inner = self.inner.read().unwrap();
         let mut delivered = 0;
 
         if let Some(subs) = inner.exact.get(topic) {
             for sub in subs {
-                if sub.tx.try_send(Arc::clone(&msg)).is_ok() {
+                if sub.try_deliver(&msg) {
                     delivered += 1;
                 }
             }
@@ -226,7 +223,7 @@ impl QdosBroker {
         for (pattern, subs) in &inner.globs {
             if pattern.matches_with(topic, MATCH_OPTS) {
                 for sub in subs {
-                    if sub.tx.try_send(Arc::clone(&msg)).is_ok() {
+                    if sub.try_deliver(&msg) {
                         delivered += 1;
                     }
                 }

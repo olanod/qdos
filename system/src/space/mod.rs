@@ -206,16 +206,15 @@ impl Actor for SpaceRegistry {
         mut this: Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        let (tx, mut rx) = QdosBroker::channel(256);
-        this.global_broker.subscribe_with_sender("space/*", tx.clone());
-        this.global_broker.subscribe_with_sender("aipe/request", tx);
-        let actor_ref_drain = actor_ref.clone();
-        tokio::spawn(async move {
-            while let Some(env) = rx.recv().await {
+        let deliver = {
+            let r = actor_ref.clone();
+            move |env: std::sync::Arc<Envelope>| {
                 let env = std::sync::Arc::unwrap_or_clone(env);
-                let _ = actor_ref_drain.tell(env).try_send();
+                let _ = r.tell(env).try_send();
             }
-        });
+        };
+        this.global_broker.subscribe_direct("space/*", deliver.clone());
+        this.global_broker.subscribe_direct("aipe/request", deliver);
 
         // Load persisted state, skipping cells with invalid H3 indices
         // (e.g. from a previous version with a bit-layout bug).

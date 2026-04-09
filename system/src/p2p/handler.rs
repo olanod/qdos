@@ -41,12 +41,11 @@ impl Actor for P2pHandler {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let mut sub = this.broker.subscribe("p2p/*");
-        let actor_ref_clone = actor_ref.clone();
-        tokio::spawn(async move {
-            while let Some(env) = sub.recv().await {
+        this.broker.subscribe_direct("p2p/*", {
+            let r = actor_ref.clone();
+            move |env: Arc<Envelope>| {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = actor_ref_clone.tell(env).try_send();
+                let _ = r.tell(env).try_send();
             }
         });
         debug!("P2pHandler started");

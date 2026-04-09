@@ -137,18 +137,17 @@ impl System {
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
         // Subscribe to display events, power control, and log queries.
-        let (tx, mut rx) = QdosBroker::channel(256);
-        self.broker.subscribe_with_sender("display/*", tx.clone());
-        self.broker.subscribe_with_sender("system/shutdown", tx.clone());
-        self.broker.subscribe_with_sender("system/reboot", tx.clone());
-        self.broker.subscribe_with_sender("log/request", tx);
-        let actor_ref_clone = actor_ref.clone();
-        tokio::spawn(async move {
-            while let Some(env) = rx.recv().await {
+        let deliver = {
+            let r = actor_ref.clone();
+            move |env: Arc<Envelope>| {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = actor_ref_clone.tell(env).try_send();
+                let _ = r.tell(env).try_send();
             }
-        });
+        };
+        self.broker.subscribe_direct("display/*", deliver.clone());
+        self.broker.subscribe_direct("system/shutdown", deliver.clone());
+        self.broker.subscribe_direct("system/reboot", deliver.clone());
+        self.broker.subscribe_direct("log/request", deliver);
 
         let _ = self
             .broker

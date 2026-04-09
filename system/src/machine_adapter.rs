@@ -40,18 +40,16 @@ impl Actor for MachineAdapter {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let (tx, mut rx) = QdosBroker::channel(256);
-        for pattern in MACHINE_PATTERNS {
-            this.global.subscribe_with_sender(pattern, tx.clone());
-        }
-        drop(tx); // drop the extra clone
-        let actor_ref_clone = actor_ref.clone();
-        tokio::spawn(async move {
-            while let Some(env) = rx.recv().await {
+        let deliver = {
+            let r = actor_ref.clone();
+            move |env: Arc<Envelope>| {
                 let env = Arc::unwrap_or_clone(env);
-                let _ = actor_ref_clone.tell(env).try_send();
+                let _ = r.tell(env).try_send();
             }
-        });
+        };
+        for pattern in MACHINE_PATTERNS {
+            this.global.subscribe_direct(pattern, deliver.clone());
+        }
         tracing::debug!("MachineAdapter started");
         Ok(this)
     }
