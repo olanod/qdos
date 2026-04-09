@@ -161,8 +161,7 @@ impl ContainerManager {
                 aipe,
                 status: machine::MachineStatus::Stopping,
             },
-        )
-        .await;
+        );
         let actor_ref = self.self_ref.clone().expect("set in on_start");
         tokio::spawn(async move {
             let error = tokio::task::spawn_blocking(move || destroy_container(&container_dir))
@@ -200,8 +199,8 @@ impl ContainerManager {
         if let Some(mc) = self.containers.get_mut(&aipe) {
             mc.status = machine::MachineStatus::Running;
             let info = machine_info(mc);
-            self.publish("machine/allocated", machine::Event::Allocated(info))
-                .await;
+            self.publish("machine/allocated", machine::Event::Allocated(info));
+
             info!("Container running for aipe {}", aipe.0);
         }
     }
@@ -215,16 +214,15 @@ impl ContainerManager {
                 aipe,
                 reason: error.clone(),
             },
-        )
-        .await;
+        );
+
         warn!("Container allocation failed for aipe {}: {error}", aipe.0);
     }
 
     #[message]
     async fn container_destroyed(&mut self, aipe: AipeId) {
         self.containers.remove(&aipe);
-        self.publish("machine/released", machine::Event::Released { aipe })
-            .await;
+        self.publish("machine/released", machine::Event::Released { aipe });
         info!("Container released for aipe {}", aipe.0);
     }
 
@@ -292,8 +290,8 @@ impl ContainerManager {
     async fn publish(&self, topic: &str, event: machine::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, machine::Msg::Event(event)))
-            .await;
+            .publish(topic, Envelope::new(topic, machine::Msg::Event(event)));
+
     }
 }
 

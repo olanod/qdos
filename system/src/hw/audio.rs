@@ -30,8 +30,8 @@ impl Audio {
     async fn publish(&self, topic: &str, event: audio::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, audio::Msg::Event(event)))
-            .await;
+            .publish(topic, Envelope::new(topic, audio::Msg::Event(event)));
+
     }
 
     /// Count PCM subdevices by scanning /sys/class/sound/pcmC{card}D*{suffix}
@@ -155,8 +155,8 @@ impl Actor for Audio {
             this.card, info.name, info.playback_count, info.capture_count,
         );
 
-        this.publish("audio/ready", audio::Event::CardReady(info.clone()))
-            .await;
+        this.publish("audio/ready", audio::Event::CardReady(info.clone()));
+
         this.info = Some(info);
         Ok(this)
     }
@@ -167,8 +167,7 @@ impl Actor for Audio {
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
         {
-            self.publish("audio/lost", audio::Event::CardLost { card: self.card })
-                .await;
+            self.publish("audio/lost", audio::Event::CardLost { card: self.card });
         }
         Ok(())
     }
@@ -196,8 +195,8 @@ impl AudioManager {
     async fn publish_response(&self, topic: &str, response: audio::Response) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, audio::Msg::Response(response)))
-            .await;
+            .publish(topic, Envelope::new(topic, audio::Msg::Response(response)));
+
     }
 }
 
@@ -250,7 +249,7 @@ impl Actor for AudioManager {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let mut sub = this.broker.subscribe("audio/*").await;
+        let mut sub = this.broker.subscribe("audio/*");
         let actor_ref_clone = actor_ref.clone();
         tokio::spawn(async move {
             while let Some(env) = sub.recv().await {

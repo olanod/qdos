@@ -93,15 +93,15 @@ impl AipeManager {
     async fn publish(&self, topic: &str, event: aipe::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, aipe::Msg::Event(event)))
-            .await;
+            .publish(topic, Envelope::new(topic, aipe::Msg::Event(event)));
+
     }
 
     async fn respond(&self, topic: &str, response: aipe::Response) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, aipe::Msg::Response(response)))
-            .await;
+            .publish(topic, Envelope::new(topic, aipe::Msg::Response(response)));
+
     }
 }
 
@@ -187,7 +187,7 @@ impl AipeManager {
             .tell(crate::container::Release { aipe: id })
             .await;
 
-        self.publish("aipe/removed", aipe::Event::Removed(id)).await;
+        self.publish("aipe/removed", aipe::Event::Removed(id));
         info!("Deleted aipe {}", id.0);
         Ok(())
     }
@@ -356,8 +356,8 @@ impl Message<Envelope> for AipeManager {
                 }
                 match self.create_aipe(create) {
                     Ok(info) => {
-                        self.publish("aipe/created", aipe::Event::Created(info.clone()))
-                            .await;
+                        self.publish("aipe/created", aipe::Event::Created(info.clone()));
+
                         self.respond(topic, aipe::Response::Info(info)).await;
                     }
                     Err(e) => warn!("create aipe: {e}"),
@@ -388,8 +388,7 @@ impl Message<Envelope> for AipeManager {
                     self.publish(
                         "aipe/skill-installed",
                         aipe::Event::SkillInstalled { aipe: id, skill },
-                    )
-                    .await;
+                    );
                     if let Ok(skills) = self.list_skills(id) {
                         self.respond(topic, aipe::Response::Skills(skills)).await;
                     }
@@ -400,8 +399,7 @@ impl Message<Envelope> for AipeManager {
                     self.publish(
                         "aipe/skill-uninstalled",
                         aipe::Event::SkillUninstalled { aipe: id, skill },
-                    )
-                    .await;
+                    );
                     if let Ok(skills) = self.list_skills(id) {
                         self.respond(topic, aipe::Response::Skills(skills)).await;
                     }
@@ -415,8 +413,8 @@ impl Message<Envelope> for AipeManager {
                             aipe: id,
                             task: t.clone(),
                         },
-                    )
-                    .await;
+                    );
+
                     self.respond(topic, aipe::Response::TaskInfo(t)).await;
                 }
                 Err(e) => warn!("assign task: {e}"),
@@ -451,8 +449,8 @@ impl Message<Envelope> for AipeManager {
                             key,
                             value: Some(value),
                         },
-                    )
-                    .await;
+                    );
+
                     self.respond(topic, aipe::Response::MetaUpdated(info)).await;
                 } else {
                     warn!("SetMeta: aipe {} not found", id.0);
@@ -469,8 +467,7 @@ impl Message<Envelope> for AipeManager {
                             key,
                             value: None,
                         },
-                    )
-                    .await;
+                    );
                     self.respond(topic, aipe::Response::MetaUpdated(info)).await;
                 } else {
                     warn!("DeleteMeta: aipe {} not found", id.0);
@@ -487,7 +484,7 @@ impl Actor for AipeManager {
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         // Subscribe to aipe requests on the space's local broker.
         // IPC clients must SetContext before publishing aipe requests.
-        let mut sub = this.broker.subscribe("aipe/**").await;
+        let mut sub = this.broker.subscribe("aipe/**");
         let actor_ref_clone = actor_ref.clone();
         tokio::spawn(async move {
             while let Some(env) = sub.recv().await {
@@ -583,8 +580,8 @@ async fn aipex_relay(
                                         },
                                     }),
                                 ),
-                            )
-                            .await;
+                            );
+
                     }
 
                     AipexEvt::ScriptResult { id: _exec_id, output, gas_used } => {
@@ -601,8 +598,8 @@ async fn aipex_relay(
                                         gas_used,
                                     }),
                                 ),
-                            )
-                            .await;
+                            );
+
                     }
 
                     AipexEvt::ScriptError { id: _exec_id, error } => {
@@ -618,8 +615,8 @@ async fn aipex_relay(
                                         error,
                                     }),
                                 ),
-                            )
-                            .await;
+                            );
+
                     }
 
                     AipexEvt::Emit { id: _exec_id, source, data } => {
@@ -636,8 +633,8 @@ async fn aipex_relay(
                                         data,
                                     }),
                                 ),
-                            )
-                            .await;
+                            );
+
                     }
 
                     AipexEvt::AsyncRequest { exec_id, op_id, op: _ } => {

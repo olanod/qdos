@@ -42,7 +42,7 @@ impl Actor for MachineAdapter {
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         let (tx, mut rx) = QdosBroker::channel(256);
         for pattern in MACHINE_PATTERNS {
-            this.global.subscribe_with_sender(pattern, tx.clone()).await;
+            this.global.subscribe_with_sender(pattern, tx.clone());
         }
         drop(tx); // drop the extra clone
         let actor_ref_clone = actor_ref.clone();
@@ -64,8 +64,7 @@ impl Message<Envelope> for MachineAdapter {
         if let Some(home_broker) = self.broker_table.home() {
             let topic = msg.topic.clone();
             let _ = home_broker
-                .publish(&topic, msg)
-                .await;
+                .publish(&topic, msg);
         }
     }
 }
@@ -90,7 +89,7 @@ mod tests {
         broker_table.set_home(HOME_CELL);
 
         // Subscribe on the home broker to see bridged events
-        let mut sub = home_broker.subscribe("**").await;
+        let mut sub = home_broker.subscribe("**");
 
         // Start the adapter
         let _adapter = MachineAdapter::spawn(MachineAdapter::new(global.clone(), broker_table));
@@ -98,8 +97,8 @@ mod tests {
 
         // Publish a machine-domain event on global
         let _ = global
-            .publish("system/ready", Envelope::new("system/ready", system::Event::Ready))
-            .await;
+            .publish("system/ready", Envelope::new("system/ready", system::Event::Ready));
+
 
         // Should appear on home broker
         let msg = timeout(Duration::from_millis(500), sub.recv())
@@ -118,7 +117,7 @@ mod tests {
         broker_table.insert(HOME_CELL, home_broker.clone());
         broker_table.set_home(HOME_CELL);
 
-        let mut sub = home_broker.subscribe("**").await;
+        let mut sub = home_broker.subscribe("**");
 
         let _adapter = MachineAdapter::spawn(MachineAdapter::new(global.clone(), broker_table));
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -133,13 +132,13 @@ mod tests {
                         qdos_system_api::msg::AipeId(1),
                     )),
                 ),
-            )
-            .await;
+            );
+
 
         // Publish a machine event after to prove the adapter is running
         let _ = global
-            .publish("system/ready", Envelope::new("system/ready", system::Event::Ready))
-            .await;
+            .publish("system/ready", Envelope::new("system/ready", system::Event::Ready));
+
 
         let msg = timeout(Duration::from_millis(500), sub.recv())
             .await

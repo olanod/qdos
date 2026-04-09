@@ -26,8 +26,8 @@ impl Display {
     async fn publish(&self, topic: &str, event: display::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, event))
-            .await;
+            .publish(topic, Envelope::new(topic, event));
+
     }
 
     /// Probe all connectors for a card under /sys/class/drm/{card}-*
@@ -93,8 +93,8 @@ impl Display {
             self.publish(
                 "display/connector_changed",
                 display::Event::ConnectorChanged(conn.clone()),
-            )
-            .await;
+            );
+
         }
     }
 }
@@ -119,8 +119,8 @@ impl Actor for Display {
             info.connectors.iter().filter(|c| c.connected).count(),
         );
 
-        this.publish("display/ready", display::Event::Ready(info))
-            .await;
+        this.publish("display/ready", display::Event::Ready(info));
+
 
         Ok(this)
     }
@@ -137,8 +137,8 @@ impl Actor for Display {
                 display::Event::Lost {
                     card: self.card.clone(),
                 },
-            )
-            .await;
+            );
+
         }
         Ok(())
     }

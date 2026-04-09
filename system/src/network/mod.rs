@@ -61,8 +61,8 @@ impl NetworkManager {
     #[message]
     async fn configured(&mut self, interface: String, conn: network::ConnectionInfo) {
         self.connections.insert(interface, conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn))
-            .await;
+        self.publish("network/connected", network::Event::Connected(conn));
+
     }
 
     /// Request a wifi connection.
@@ -83,8 +83,8 @@ impl NetworkManager {
             },
         };
         self.connections.insert(interface.clone(), conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn))
-            .await;
+        self.publish("network/connected", network::Event::Connected(conn));
+
         Ok(())
     }
 
@@ -105,8 +105,8 @@ impl NetworkManager {
             },
         };
         self.connections.insert(interface.clone(), conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn))
-            .await;
+        self.publish("network/connected", network::Event::Connected(conn));
+
         Ok(())
     }
 
@@ -128,8 +128,8 @@ impl NetworkManager {
             },
         };
         self.connections.insert(interface.clone(), conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn))
-            .await;
+        self.publish("network/connected", network::Event::Connected(conn));
+
         Ok(())
     }
 
@@ -144,8 +144,8 @@ impl NetworkManager {
                     interface,
                     reason: "requested".into(),
                 },
-            )
-            .await;
+            );
+
         }
         Ok(())
     }
@@ -196,7 +196,7 @@ impl Actor for NetworkManager {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let mut sub = this.broker.subscribe("network/*").await;
+        let mut sub = this.broker.subscribe("network/*");
         let actor_ref_clone = actor_ref.clone();
         tokio::spawn(async move {
             while let Some(env) = sub.recv().await {
@@ -226,8 +226,8 @@ impl NetworkManager {
     async fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, network::Msg::Event(event)))
-            .await;
+            .publish(topic, Envelope::new(topic, network::Msg::Event(event)));
+
     }
 }
 

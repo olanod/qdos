@@ -147,8 +147,8 @@ pub fn drain_swarm_events(
                                 "p2p/peer_discovered",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerDiscovered { peer }),
                             ),
-                        )
-                        .await;
+                        );
+
                 }
                 P2pEvent::PeerExpired { peer } => {
                     info!("P2P peer expired: {peer}");
@@ -159,8 +159,8 @@ pub fn drain_swarm_events(
                                 "p2p/peer_expired",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerExpired { peer }),
                             ),
-                        )
-                        .await;
+                        );
+
                 }
                 P2pEvent::SpaceDiscovered { cell, peer } => {
                     info!("Space discovered: {:016x} via peer {peer}", cell.0);
@@ -174,8 +174,8 @@ pub fn drain_swarm_events(
                                     peer,
                                 }),
                             ),
-                        )
-                        .await;
+                        );
+
                 }
                 P2pEvent::SpaceLost { cell, peer } => {
                     debug!("Space lost: {:016x} via peer {peer}", cell.0);
@@ -189,8 +189,8 @@ pub fn drain_swarm_events(
                                     peer,
                                 }),
                             ),
-                        )
-                        .await;
+                        );
+
                 }
                 P2pEvent::PeerIdentified {
                     peer,
@@ -209,8 +209,8 @@ pub fn drain_swarm_events(
                                     observed_addr,
                                 }),
                             ),
-                        )
-                        .await;
+                        );
+
                 }
                 P2pEvent::Received { cell, peer, data } => {
                     match rkyv::from_bytes::<Envelope, rancor::Error>(&data) {
@@ -224,8 +224,7 @@ pub fn drain_swarm_events(
                             let target = broker_table.get(&cell).unwrap_or_else(|| broker.clone());
                             let topic = envelope.topic.clone();
                             let _ = target
-                                .publish(&topic, envelope)
-                                .await;
+                                .publish(&topic, envelope);
                         }
                         Err(e) => {
                             warn!(

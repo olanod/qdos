@@ -281,8 +281,8 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
 
 async fn publish(broker: &QdosBroker, topic: &str, event: api::Event) {
     let _ = broker
-        .publish(topic, Envelope::new(topic, api::Msg::Event(event)))
-        .await;
+        .publish(topic, Envelope::new(topic, api::Msg::Event(event)));
+
 }
 
 fn wire_kind(k: rusty_input::DeviceKind) -> api::DeviceKind {

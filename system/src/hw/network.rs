@@ -27,8 +27,8 @@ impl NetIface {
     async fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, network::Msg::Event(event)))
-            .await;
+            .publish(topic, Envelope::new(topic, network::Msg::Event(event)));
+
     }
 }
 
@@ -54,8 +54,8 @@ impl NetIface {
                 network::LinkState::Up => "network/link_up",
                 _ => "network/link_down",
             };
-            self.publish(topic, network::Event::InterfaceUp(snapshot))
-                .await;
+            self.publish(topic, network::Event::InterfaceUp(snapshot));
+
         }
     }
 }
@@ -101,8 +101,8 @@ impl Actor for NetIface {
         this.publish(
             "network/interface_up",
             network::Event::InterfaceUp(info.clone()),
-        )
-        .await;
+        );
+
         this.info = Some(info);
         Ok(this)
     }
@@ -117,8 +117,8 @@ impl Actor for NetIface {
             self.publish(
                 "network/interface_down",
                 network::Event::InterfaceDown(self.name.clone()),
-            )
-            .await;
+            );
+
         }
         Ok(())
     }

@@ -262,8 +262,8 @@ impl Message<DeviceDetected> for Devices {
                 }
                 let _ = self
                     .broker
-                    .publish(topic, Envelope::new(topic, event))
-                    .await;
+                    .publish(topic, Envelope::new(topic, event));
+
             }
             StreamMessage::Finished(_) => debug!("Device stream finished"),
         }

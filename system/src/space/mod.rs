@@ -175,15 +175,15 @@ impl SpaceRegistry {
     async fn publish_event(&self, topic: &str, event: space::Event) {
         let _ = self
             .global_broker
-            .publish(topic, Envelope::new(topic, space::Msg::Event(event)))
-            .await;
+            .publish(topic, Envelope::new(topic, space::Msg::Event(event)));
+
     }
 
     async fn publish_response(&self, topic: &str, response: space::Response) {
         let _ = self
             .global_broker
-            .publish(topic, Envelope::new(topic, space::Msg::Response(response)))
-            .await;
+            .publish(topic, Envelope::new(topic, space::Msg::Response(response)));
+
     }
 
     fn default_home_space(&self) -> space::SpaceInfo {
@@ -207,8 +207,8 @@ impl Actor for SpaceRegistry {
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let (tx, mut rx) = QdosBroker::channel(256);
-        this.global_broker.subscribe_with_sender("space/*", tx.clone()).await;
-        this.global_broker.subscribe_with_sender("aipe/request", tx).await;
+        this.global_broker.subscribe_with_sender("space/*", tx.clone());
+        this.global_broker.subscribe_with_sender("aipe/request", tx);
         let actor_ref_drain = actor_ref.clone();
         tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
@@ -307,8 +307,7 @@ impl Actor for SpaceRegistry {
                 }
 
                 let _ = local_broker
-                    .publish("space/announce", envelope)
-                    .await;
+                    .publish("space/announce", envelope);
                 debug!("Published space announce for {:016x}", cell.0);
             }
         });
@@ -466,8 +465,8 @@ impl SpaceRegistry {
         }
         let _ = self
             .global_broker
-            .publish("aipe/listed", Envelope::new("aipe/listed", aipe::Msg::Response(aipe::Response::Listed(all))))
-            .await;
+            .publish("aipe/listed", Envelope::new("aipe/listed", aipe::Msg::Response(aipe::Response::Listed(all))));
+
     }
 
     async fn handle_list(&self, region: Option<H3Cell>) {
@@ -721,8 +720,8 @@ mod tests {
                     "aipe/request",
                     aipe::Msg::Request(aipe::Request::Create(create)),
                 ),
-            )
-            .await;
+            );
+
 
         // Wait for processing
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -747,7 +746,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Subscribe to space events on global broker
-        let mut sub = global.subscribe("space/**").await;
+        let mut sub = global.subscribe("space/**");
 
         // Join a remote space
         let remote_cell = CELL_B;
@@ -758,8 +757,8 @@ mod tests {
                     "space/request",
                     space::Msg::Request(space::Request::Join(remote_cell)),
                 ),
-            )
-            .await;
+            );
+
 
         // Wait for processing
         tokio::time::sleep(Duration::from_millis(200)).await;

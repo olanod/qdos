@@ -52,8 +52,8 @@ impl Message<Cmd> for System {
                 info!("System shutting down");
                 let _ = self
                     .broker
-                    .publish("system/stopping", Envelope::new("system/stopping", sys_msg::Event::Stopping))
-                    .await;
+                    .publish("system/stopping", Envelope::new("system/stopping", sys_msg::Event::Stopping));
+
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
                 let _ = self.spaces.stop_gracefully().await;
@@ -96,8 +96,8 @@ impl Message<Envelope> for System {
                         .publish(
                             "log/response",
                             Envelope::new("log/response", log_msg::Msg::Response(log_msg::Response::Entries(entries))),
-                        )
-                        .await;
+                        );
+
                 }
                 return;
             }
@@ -138,10 +138,10 @@ impl System {
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
         // Subscribe to display events, power control, and log queries.
         let (tx, mut rx) = QdosBroker::channel(256);
-        self.broker.subscribe_with_sender("display/*", tx.clone()).await;
-        self.broker.subscribe_with_sender("system/shutdown", tx.clone()).await;
-        self.broker.subscribe_with_sender("system/reboot", tx.clone()).await;
-        self.broker.subscribe_with_sender("log/request", tx).await;
+        self.broker.subscribe_with_sender("display/*", tx.clone());
+        self.broker.subscribe_with_sender("system/shutdown", tx.clone());
+        self.broker.subscribe_with_sender("system/reboot", tx.clone());
+        self.broker.subscribe_with_sender("log/request", tx);
         let actor_ref_clone = actor_ref.clone();
         tokio::spawn(async move {
             while let Some(env) = rx.recv().await {
@@ -152,8 +152,8 @@ impl System {
 
         let _ = self
             .broker
-            .publish("system/ready", Envelope::new("system/ready", sys_msg::Event::Ready))
-            .await;
+            .publish("system/ready", Envelope::new("system/ready", sys_msg::Event::Ready));
+
 
         // Periodic status broadcast — now safe with QdosBroker (no task
         // spawn per delivery, no Envelope clone, just Arc try_send).
@@ -183,8 +183,8 @@ impl System {
                     .publish(
                         "system/status",
                         Envelope::new("system/status", sys_msg::Event::Status(status)),
-                    )
-                    .await;
+                    );
+
             }
         });
 

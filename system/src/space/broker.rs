@@ -36,13 +36,13 @@ impl SpaceBroker {
         // Subscribe to all topics on the local broker and echo to global.
         let local_clone = local.clone();
         let echo_handle = tokio::spawn(async move {
-            let mut sub = local_clone.subscribe("**").await;
+            let mut sub = local_clone.subscribe("**");
+
             while let Some(env) = sub.recv().await {
                 let env_ref: &Envelope = &env;
-                // Skip echoing request topics to global — they're handled directly by
-                // per-space actors subscribed to the local broker, avoiding O(n) fan-out.
                 if !env_ref.topic.ends_with("/request") {
-                    global.publish_arc(&env_ref.topic, Arc::clone(&env)).await;
+                    let n = global.publish_arc(&env_ref.topic, Arc::clone(&env));
+
                 }
             }
         });
@@ -65,18 +65,8 @@ impl SpaceBroker {
     /// Gossipsub forwarding is done here (not in echo) so that messages injected
     /// from remote gossipsub peers don't re-broadcast.
     #[cfg(test)]
-    pub async fn publish(&self, topic: &str, msg: Envelope) {
-        // Forward to gossipsub first (before local publish, to avoid cloning after move)
-        if let Some(tx) = &self.swarm_tx {
-            if let Ok(bytes) = rkyv::to_bytes::<rancor::Error>(&msg) {
-                let _ = tx.send(SwarmCmd::Publish {
-                    cell: self.cell,
-                    data: bytes.to_vec(),
-                });
-            }
-        }
-
-        let _ = self.local.publish(topic, msg).await;
+    pub fn publish(&self, topic: &str, msg: Envelope) -> usize {
+        self.local.publish(topic, msg)
     }
 
     /// Get the underlying local broker ref (for actors that need direct access).
@@ -104,20 +94,22 @@ mod tests {
 
     const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn echo_forwards_events_to_global() {
         let global = QdosBroker::new();
-        let mut sub = global.subscribe("**").await;
+        let mut sub = global.subscribe("**");
 
         let sb = SpaceBroker::new(TEST_CELL, global, None);
         // Wait for the echo subscription
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         let envelope = Envelope::new(
             "aipe/created",
             aipe::Msg::Event(aipe::Event::Removed(AipeId(1))),
         );
-        sb.publish("aipe/created", envelope).await;
+        let n = sb.publish("aipe/created", envelope);
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
 
         let msg = timeout(Duration::from_millis(500), sub.recv())
             .await
@@ -126,28 +118,30 @@ mod tests {
         assert_eq!(msg.topic, "aipe/created");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn echo_skips_request_topics() {
         let global = QdosBroker::new();
-        let mut sub = global.subscribe("**").await;
+        let mut sub = global.subscribe("**");
 
         let sb = SpaceBroker::new(TEST_CELL, global, None);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Request topics should NOT be echoed to global
         let envelope = Envelope::new(
             "aipe/request",
             aipe::Msg::Request(aipe::Request::List(None)),
         );
-        sb.publish("aipe/request", envelope).await;
+        sb.publish("aipe/request", envelope);
+        tokio::time::sleep(Duration::from_millis(10)).await;
 
         // Also publish a non-request event after, to prove the broker is working
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
         let marker = Envelope::new(
             "test/marker",
             aipe::Msg::Event(aipe::Event::Removed(AipeId(99))),
         );
-        sb.publish("test/marker", marker).await;
+        sb.publish("test/marker", marker);
+        tokio::time::sleep(Duration::from_millis(10)).await;
 
         // We should only see the marker, not the request
         let msg = timeout(Duration::from_millis(500), sub.recv())

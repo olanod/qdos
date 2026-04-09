@@ -64,8 +64,8 @@ impl Storage {
     async fn publish(&self, topic: &str, event: storage::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, event))
-            .await;
+            .publish(topic, Envelope::new(topic, event));
+
     }
 }
 
@@ -123,7 +123,7 @@ impl Actor for Storage {
                         } else {
                             ("storage/data", storage::Event::Data(mount_info))
                         };
-                        this.publish(topic, event).await;
+                        this.publish(topic, event);
                     }
                     Err(e) => warn!("Failed to mount {}: {e}", this.name),
                 }
@@ -131,7 +131,7 @@ impl Actor for Storage {
             Ok(None) => {
                 info!("No filesystem on {}", this.name);
                 let event = storage::Event::Unformatted(this.part_info());
-                this.publish("storage/unformatted", event).await;
+                this.publish("storage/unformatted", event);
             }
             Err(e) => warn!("Failed to probe {}: {e}", this.name),
         }

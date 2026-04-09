@@ -41,7 +41,7 @@ impl Actor for P2pHandler {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let mut sub = this.broker.subscribe("p2p/*").await;
+        let mut sub = this.broker.subscribe("p2p/*");
         let actor_ref_clone = actor_ref.clone();
         tokio::spawn(async move {
             while let Some(env) = sub.recv().await {
@@ -72,8 +72,8 @@ impl Message<Envelope> for P2pHandler {
                             "space/request",
                             space::Msg::Request(space::Request::Join(cell)),
                         ),
-                    )
-                    .await;
+                    );
+
             }
             p2p_msg::Request::LeaveSpace(cell) => {
                 debug!("P2pHandler: LeaveSpace {:016x}", cell.0);
@@ -85,8 +85,8 @@ impl Message<Envelope> for P2pHandler {
                             "space/request",
                             space::Msg::Request(space::Request::Delete(cell)),
                         ),
-                    )
-                    .await;
+                    );
+
             }
             p2p_msg::Request::ListPeers(cell) => {
                 debug!("P2pHandler: ListPeers {:016x} (stub)", cell.0);
@@ -101,8 +101,8 @@ impl Message<Envelope> for P2pHandler {
                                 count: 0,
                             }),
                         ),
-                    )
-                    .await;
+                    );
+
             }
             p2p_msg::Request::Broadcast { space, payload } => {
                 debug!("P2pHandler: Broadcast to {:016x}", space.0);
@@ -148,7 +148,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         // Subscribe to space/* to see the delegated request
-        let mut sub = broker.subscribe("space/*").await;
+        let mut sub = broker.subscribe("space/*");
 
         // Publish JoinSpace request
         let _ = broker
@@ -158,8 +158,8 @@ mod tests {
                     "p2p/request",
                     p2p_msg::Msg::Request(p2p_msg::Request::JoinSpace(CELL_A)),
                 ),
-            )
-            .await;
+            );
+
 
         let msg = timeout(Duration::from_millis(500), sub.recv())
             .await
@@ -195,8 +195,8 @@ mod tests {
                         payload: payload.clone(),
                     }),
                 ),
-            )
-            .await;
+            );
+
 
         let cmd = timeout(Duration::from_millis(500), swarm_rx.recv())
             .await

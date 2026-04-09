@@ -61,8 +61,8 @@ impl Actor for ContainerHw {
                         topic,
                         network::Msg::Event(network::Event::InterfaceUp(info)),
                     ),
-                )
-                .await;
+                );
+
         }
         Ok(this)
     }
