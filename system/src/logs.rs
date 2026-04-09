@@ -18,10 +18,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use qdos_system_api::msg::log::{Filter, Level, LogEntry};
+use qdos_system_api::msg::log::{Filter as LogFilter, Level, LogEntry};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
-use tracing_subscriber::layer::Context;
+use tracing_subscriber::layer::{Context, Filter as LayerFilter};
 
 /// Max entries in the ring buffer.
 const RING_CAPACITY: usize = 4096;
@@ -48,9 +48,32 @@ pub fn set_serial_level(level: Level) {
     SERIAL_LEVEL.store(level as u8, Ordering::Relaxed);
 }
 
-/// The sole tracing layer. Captures all events to the ring and writes
+/// The sole tracing layer. Captures events to the ring and writes
 /// events at or above the serial level to stderr.
 pub struct CaptureLayer;
+
+/// Per-layer filter that reads the max of ring_level and serial_level
+/// from atomics. Events below both thresholds are rejected BEFORE
+/// on_event is called — avoiding the dispatch overhead that caused OOM
+/// with high-frequency TRACE events from kameo/tokio/libp2p.
+///
+/// Use with `CaptureLayer.with_filter(DynamicLevelFilter)` so it
+/// counts as a single layer on the registry.
+pub struct DynamicLevelFilter;
+
+impl<S: tracing::Subscriber> LayerFilter<S> for DynamicLevelFilter {
+    fn enabled(
+        &self,
+        meta: &tracing::Metadata<'_>,
+        _cx: &Context<'_, S>,
+    ) -> bool {
+        let level = map_level(*meta.level()) as u8;
+        let ring = RING_LEVEL.load(Ordering::Relaxed);
+        let serial = SERIAL_LEVEL.load(Ordering::Relaxed);
+        // Pass if at or above EITHER threshold.
+        level <= ring || level <= serial
+    }
+}
 
 impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
@@ -146,7 +169,7 @@ fn now_ns() -> u64 {
 }
 
 /// Query the ring with a filter.
-pub fn query(filter: &Filter) -> Vec<LogEntry> {
+pub fn query(filter: &LogFilter) -> Vec<LogEntry> {
     let limit = if filter.limit == 0 {
         usize::MAX
     } else {
@@ -167,7 +190,7 @@ pub fn query(filter: &Filter) -> Vec<LogEntry> {
     rows
 }
 
-fn passes_filter(entry: &LogEntry, filter: &Filter) -> bool {
+fn passes_filter(entry: &LogEntry, filter: &LogFilter) -> bool {
     if let Some(min) = filter.min_level {
         if entry.level > min {
             return false;

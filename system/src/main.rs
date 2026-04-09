@@ -1,12 +1,18 @@
+use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 fn main() {
-    // Single layer on the registry — CaptureLayer handles everything:
-    // ring buffer (all levels, always) + serial output (runtime-filtered).
-    // No LevelFilter: all events reach the layer, filtering is internal.
+    // Single filtered layer: CaptureLayer + DynamicLevelFilter.
+    // The filter rejects events below both ring and serial thresholds
+    // BEFORE on_event is called, avoiding dispatch overhead from high-
+    // frequency TRACE events. Both levels are runtime-switchable via
+    // set_ring_level / set_serial_level.
     tracing_subscriber::registry()
-        .with(qdos_system::logs::CaptureLayer)
+        .with(
+            qdos_system::logs::CaptureLayer
+                .with_filter(qdos_system::logs::DynamicLevelFilter),
+        )
         .init();
 
     qdos_system::boot();
