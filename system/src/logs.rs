@@ -165,50 +165,10 @@ pub fn query(filter: &Filter) -> Vec<LogEntry> {
         filter.limit as usize
     };
 
-    // TODO: redb persistence is broken (encode/insert succeeds but range
-    // iteration returns 0). For now, always read from the in-memory ring
-    // which is correct and fast enough for the overlay's needs.
-    // Persistent log storage will be revisited once we diagnose the redb
-    // encoding round-trip issue.
-    {
-        let ring = shared.ring.lock().unwrap();
-        let mut rows: Vec<LogEntry> = ring
-            .iter()
-            .rev()
-            .filter(|e| passes_filter(e, filter))
-            .take(limit)
-            .cloned()
-            .collect();
-        rows.reverse();
-        return rows;
-    }
-
-    #[allow(unreachable_code)]
-    // Prefer the persistent store if available — it has the full history.
-    if let Some(db) = shared.db.get() {
-        let Ok(read) = db.begin_read() else { return Vec::new() };
-        let Ok(table) = read.open_table(TABLE) else { return Vec::new() };
-        let range_from = filter.since_ns.unwrap_or(0);
-        // Iterate in reverse (newest first) so `limit` returns the freshest.
-        let Ok(iter) = table.range(range_from..) else { return Vec::new() };
-        let mut rows: Vec<LogEntry> = Vec::new();
-        for item in iter.rev() {
-            let Ok((_k, v)) = item else { continue };
-            let Ok(entry) = decode(v.value()) else { continue };
-            if !passes_filter(&entry, filter) {
-                continue;
-            }
-            rows.push(entry);
-            if rows.len() >= limit {
-                break;
-            }
-        }
-        // Return oldest-first for display convenience.
-        rows.reverse();
-        return rows;
-    }
-
-    // Fall back to the in-memory ring.
+    // TODO: redb persistence has a round-trip issue (ring has entries but
+    // db iteration returns 0). Read from the in-memory ring for now —
+    // correct and fast enough for the overlay. Persistent storage is
+    // deferred until we diagnose the redb encoding issue.
     let ring = shared.ring.lock().unwrap();
     let mut rows: Vec<LogEntry> = ring
         .iter()
@@ -244,6 +204,7 @@ fn encode(entry: &LogEntry) -> Result<Vec<u8>, rancor::Error> {
     rkyv::to_bytes::<rancor::Error>(entry).map(|b| b.to_vec())
 }
 
+#[allow(dead_code)]
 fn decode(bytes: &[u8]) -> Result<LogEntry, rancor::Error> {
     rkyv::from_bytes::<LogEntry, rancor::Error>(bytes)
 }
