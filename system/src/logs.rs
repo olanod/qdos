@@ -60,6 +60,15 @@ where
 {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
+
+        // Only capture WARN+ to keep memory pressure low. INFO events are
+        // high-volume (smithay, kameo, tokio) and the per-event String
+        // allocations + mutex contention caused OOM under sustained load.
+        // A lock-free ring with background drain will lift this restriction.
+        if *meta.level() > tracing::Level::WARN {
+            return;
+        }
+
         let ts_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -76,19 +85,14 @@ where
         };
 
         let shared = shared();
-        // Push to ring (drop oldest if full).
-        {
-            let mut ring = shared.ring.lock().unwrap();
+        if let Ok(mut ring) = shared.ring.try_lock() {
             if ring.len() == RING_CAPACITY {
                 ring.pop_front();
             }
             ring.push_back(entry);
         }
-
-        // NOTE: redb write-through is disabled — opening a new write
-        // transaction per tracing event caused unbounded memory growth
-        // (~90MB/s) from WAL accumulation under high event volume.
-        // Persistence will be batched on a background timer instead.
+        // Drop the entry if we can't get the lock — never block a tracing
+        // call path. Better to lose a log line than stall a worker thread.
     }
 }
 

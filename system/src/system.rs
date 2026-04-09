@@ -161,7 +161,7 @@ impl System {
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
 
-        // Periodic status broadcast — lets the UI show uptime and health.
+        // Periodic status broadcast.
         let broker = self.broker.clone();
         let hw = self.hw.clone();
         let start = std::time::Instant::now();
