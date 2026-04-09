@@ -161,29 +161,6 @@ impl System {
             .tell(bus_publish("system/ready", sys_msg::Event::Ready))
             .await;
 
-        // Periodic status broadcast.
-        let broker = self.broker.clone();
-        let start = std::time::Instant::now();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
-            loop {
-                interval.tick().await;
-                let status = sys_msg::Status {
-                    device_count: 0,
-                    module_count: 0,
-                    uptime_secs: start.elapsed().as_secs(),
-                };
-                // Use try_send (BestEffort) instead of tell().await (Spawned)
-                // — the broker's Spawned delivery creates tasks that accumulate
-                // when recipients are slow (planet-aipe on llvmpipe). try_send
-                // drops the message if the broker mailbox is full, which is
-                // acceptable for periodic status.
-                let _ = broker
-                    .tell(bus_publish("system/status", sys_msg::Event::Status(status)))
-                    .try_send();
-            }
-        });
-
         info!("System ready");
         Ok(())
     }

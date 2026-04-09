@@ -518,19 +518,10 @@ fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
     });
 }
 
-fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
-    match event {
-        msg::system::Event::Ready => {}
-        msg::system::Event::Stopping => {}
-        msg::system::Event::Status(status) => {
-            let handle = ui.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = handle.upgrade() {
-                    ui.set_uptime_secs(status.uptime_secs as i32);
-                }
-            });
-        }
-    }
+fn handle_system_event(_ui: &slint::Weak<SystemUi>, _event: msg::system::Event) {
+    // System events (Ready, Stopping) are informational; the overlay
+    // computes uptime locally to avoid periodic broker traffic (which
+    // OOMs under eyra's allocator).
 }
 
 fn format_time(ts_ns: u64) -> String {

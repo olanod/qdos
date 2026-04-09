@@ -118,6 +118,18 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // Start IPC bridge to system daemon
     let ipc_cmd_tx = ipc_bridge::start(ui.as_weak());
 
+    // Local uptime timer — avoids periodic broker traffic which OOMs
+    // under eyra's allocator. Updates the Slint property directly.
+    let ui_uptime = ui.as_weak();
+    let boot_time = std::time::Instant::now();
+    let uptime_timer = slint::Timer::default();
+    uptime_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(5), move || {
+        if let Some(ui) = ui_uptime.upgrade() {
+            ui.set_uptime_secs(boot_time.elapsed().as_secs() as i32);
+        }
+    });
+    std::mem::forget(uptime_timer);
+
     // Overlay close: return to main screen.
     let ui_close = ui.as_weak();
     ui.on_overlay_close(move || {
