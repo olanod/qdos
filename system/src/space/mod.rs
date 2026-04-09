@@ -9,7 +9,7 @@ use glob::Pattern;
 use kameo::prelude::*;
 use kameo_actors::broker::{Broker, Publish, Subscribe};
 use qdos_system_api::msg::H3Cell;
-use qdos_system_api::{Envelope, Msg, space};
+use qdos_system_api::{Envelope, Msg, aipe, space};
 use tokio::io;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -218,6 +218,15 @@ impl Actor for SpaceRegistry {
             .global_broker
             .tell(Subscribe {
                 topic: Pattern::new("space/*").expect("valid pattern"),
+                recipient: actor_ref.clone().recipient(),
+            })
+            .await;
+        // Also handle aipe requests on the global broker by fanning out
+        // to per-space AipeManagers.
+        let _ = this
+            .global_broker
+            .tell(Subscribe {
+                topic: Pattern::new("aipe/request").expect("valid pattern"),
                 recipient: actor_ref.recipient(),
             })
             .await;
@@ -341,11 +350,21 @@ impl Actor for SpaceRegistry {
     }
 }
 
-/// Handle broker-delivered space requests.
+/// Handle broker-delivered space and aipe requests.
 impl Message<Envelope> for SpaceRegistry {
     type Reply = ();
 
     async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+        // Fan-out: aipe/request on the global broker → aggregate from all
+        // per-space AipeManagers. Each AipeManager subscribes only to its
+        // space's local broker, so global aipe requests need this relay.
+        if envelope.topic == "aipe/request" {
+            if let Msg::Aipe(aipe::Msg::Request(aipe::Request::List(filter_space))) = envelope.msg {
+                self.handle_global_aipe_list(filter_space).await;
+            }
+            return;
+        }
+
         let Msg::Space(space::Msg::Request(req)) = envelope.msg else {
             return;
         };
@@ -442,6 +461,33 @@ impl SpaceRegistry {
                 .await;
             }
         }
+    }
+
+    /// Aggregate aipe lists from all per-space AipeManagers and publish on the
+    /// global broker. Called when `aipe/request` with `Request::List` arrives
+    /// on the global broker (the overlay, which has no space context).
+    async fn handle_global_aipe_list(&self, filter_space: Option<H3Cell>) {
+        use crate::aipe::ListAipes;
+
+        let mut all = Vec::new();
+        for handle in self.spaces.values() {
+            if let Some(cell) = filter_space {
+                if handle.info.cell != cell {
+                    continue;
+                }
+            }
+            match handle.aipes.ask(ListAipes { space: None }).await {
+                Ok(list) => all.extend(list),
+                Err(e) => warn!("failed to list aipes for space {:x}: {e}", handle.info.cell.0),
+            }
+        }
+        let _ = self
+            .global_broker
+            .tell(Publish {
+                topic: "aipe/listed".into(),
+                message: Envelope::new("aipe/listed", aipe::Msg::Response(aipe::Response::Listed(all))),
+            })
+            .await;
     }
 
     async fn handle_list(&self, region: Option<H3Cell>) {

@@ -266,33 +266,21 @@ async fn refresh_tree(
     })
     .await?;
 
-    // List aipes. AipeManagers live on per-space local brokers, not the
-    // global broker, so this request only lands if there's a handler on the
-    // global broker (there isn't yet). Use a timeout to avoid blocking
-    // the entire cmd queue when the response never arrives.
+    // List aipes. SpaceRegistry fans out to per-space AipeManagers and
+    // aggregates results on the global broker.
     send_publish(
         sender,
         "aipe/request",
         Msg::Aipe(aipe_msg::Msg::Request(aipe_msg::Request::List(None))),
     )
     .await?;
-    let aipes = match tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        await_response(raw_rx, ui, |env| match &env.msg {
-            Msg::Aipe(aipe_msg::Msg::Response(aipe_msg::Response::Listed(list))) => {
-                Some(list.clone())
-            }
-            _ => None,
-        }),
-    )
-    .await
-    {
-        Ok(Ok(list)) => list,
-        _ => {
-            tracing::debug!("ipc_bridge: aipe list timed out (no handler on global broker)");
-            Vec::new()
+    let aipes = await_response(raw_rx, ui, |env| match &env.msg {
+        Msg::Aipe(aipe_msg::Msg::Response(aipe_msg::Response::Listed(list))) => {
+            Some(list.clone())
         }
-    };
+        _ => None,
+    })
+    .await?;
 
     let mut rows: Vec<TreeRow> = Vec::new();
     for space in &spaces {
