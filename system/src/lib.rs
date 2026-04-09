@@ -24,6 +24,7 @@ pub mod container;
 pub mod hw;
 #[cfg(feature = "distro")]
 pub mod hw;
+pub mod broker;
 mod ipc;
 pub mod logs;
 #[cfg(feature = "eyra")]
