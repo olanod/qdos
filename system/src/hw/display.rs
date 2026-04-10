@@ -121,6 +121,42 @@ impl Actor for Display {
 
         this.publish("display/ready", display::Event::Ready(info));
 
+        // Poll for mode changes every 2 seconds. Needed for virtio-gpu
+        // in qemu where connector hotplug doesn't generate uevents when
+        // Slint holds DRM master.
+        let card = this.card.clone();
+        let broker = this.broker.clone();
+        let current_modes: std::sync::Arc<tokio::sync::Mutex<Vec<display::ConnectorInfo>>> =
+            std::sync::Arc::new(tokio::sync::Mutex::new(this.connectors.clone()));
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                interval.tick().await;
+                let new = Self::probe_connectors(&card).await;
+                let mut current = current_modes.lock().await;
+                // Check if any connector's mode changed.
+                for conn in &new {
+                    let changed = current
+                        .iter()
+                        .find(|c| c.name == conn.name)
+                        .map(|old| old.preferred_mode != conn.preferred_mode || old.connected != conn.connected)
+                        .unwrap_or(true);
+                    if changed {
+                        tracing::info!("display: {} mode changed → {:?}", conn.name, conn.preferred_mode);
+                        let _ = broker
+                            .tell(qdos_broker::Publish {
+                                topic: "display/connector_changed".into(),
+                                message: Envelope::new(
+                                    "display/connector_changed",
+                                    display::Event::ConnectorChanged(conn.clone()),
+                                ),
+                            })
+                            .try_send();
+                    }
+                }
+                *current = new;
+            }
+        });
 
         Ok(this)
     }
