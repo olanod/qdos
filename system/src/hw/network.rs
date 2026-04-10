@@ -24,7 +24,7 @@ impl NetIface {
         }
     }
 
-    async fn publish(&self, topic: &str, event: network::Event) {
+    fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
             .publish(topic, Envelope::new(topic, network::Msg::Event(event)));

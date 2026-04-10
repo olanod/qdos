@@ -172,14 +172,14 @@ impl SpaceRegistry {
         }
     }
 
-    async fn publish_event(&self, topic: &str, event: space::Event) {
+    fn publish_event(&self, topic: &str, event: space::Event) {
         let _ = self
             .global_broker
             .publish(topic, Envelope::new(topic, space::Msg::Event(event)));
 
     }
 
-    async fn publish_response(&self, topic: &str, response: space::Response) {
+    fn publish_response(&self, topic: &str, response: space::Response) {
         let _ = self
             .global_broker
             .publish(topic, Envelope::new(topic, space::Msg::Response(response)));
@@ -366,16 +366,14 @@ impl SpaceRegistry {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("cell {} is not a valid res12 H3 cell", req.cell.0)),
-            )
-            .await;
+            );
             return;
         }
         if self.spaces.contains_key(&req.cell) {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("space already exists at cell {}", req.cell.0)),
-            )
-            .await;
+            );
             return;
         }
         let info = space::SpaceInfo {
@@ -389,8 +387,7 @@ impl SpaceRegistry {
         let handle = self.create_handle(info.clone());
         self.spaces.insert(req.cell, handle);
         self.persist().await;
-        self.publish_event("space/created", space::Event::Created(info))
-            .await;
+        self.publish_event("space/created", space::Event::Created(info));
         info!("Space created at cell {}", req.cell.0);
     }
 
@@ -399,8 +396,7 @@ impl SpaceRegistry {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("space not found at cell {}", req.cell.0)),
-            )
-            .await;
+            );
             return;
         };
 
@@ -423,23 +419,20 @@ impl SpaceRegistry {
 
         let updated = info.clone();
         self.persist().await;
-        self.publish_event("space/updated", space::Event::Updated(updated))
-            .await;
+        self.publish_event("space/updated", space::Event::Updated(updated));
         debug!("Space updated at cell {}", req.cell.0);
     }
 
     async fn handle_get(&self, cell: H3Cell) {
         match self.spaces.get(&cell) {
             Some(handle) => {
-                self.publish_response("space/info", space::Response::Info(handle.info.clone()))
-                    .await;
+                self.publish_response("space/info", space::Response::Info(handle.info.clone()));
             }
             None => {
                 self.publish_response(
                     "space/error",
                     space::Response::Error(format!("space not found at cell {}", cell.0)),
-                )
-                .await;
+                );
             }
         }
     }
@@ -478,8 +471,7 @@ impl SpaceRegistry {
                 .collect(),
             None => self.spaces.values().map(|h| h.info.clone()).collect(),
         };
-        self.publish_response("space/listed", space::Response::Listed(spaces))
-            .await;
+        self.publish_response("space/listed", space::Response::Listed(spaces));
     }
 
     async fn handle_join(&mut self, cell: H3Cell) {
@@ -487,16 +479,14 @@ impl SpaceRegistry {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("cell {:016x} is not a valid H3 cell", cell.0)),
-            )
-            .await;
+            );
             return;
         }
         if self.spaces.contains_key(&cell) {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("space already exists at cell {}", cell.0)),
-            )
-            .await;
+            );
             return;
         }
 
@@ -511,10 +501,8 @@ impl SpaceRegistry {
         let handle = self.create_handle(info.clone());
         self.spaces.insert(cell, handle);
         self.persist().await;
-        self.publish_response("space/joined", space::Response::Joined(info.clone()))
-            .await;
-        self.publish_event("space/created", space::Event::Created(info))
-            .await;
+        self.publish_response("space/joined", space::Response::Joined(info.clone()));
+        self.publish_event("space/created", space::Event::Created(info));
         info!("Joined remote space at cell {:016x}", cell.0);
     }
 
@@ -523,8 +511,7 @@ impl SpaceRegistry {
             self.publish_response(
                 "space/error",
                 space::Response::Error("cannot delete the home space".into()),
-            )
-            .await;
+            );
             return;
         }
         if let Some(handle) = self.spaces.remove(&cell) {
@@ -535,17 +522,14 @@ impl SpaceRegistry {
             handle.aipes.wait_for_shutdown().await;
 
             self.persist().await;
-            self.publish_response("space/deleted", space::Response::Deleted)
-                .await;
-            self.publish_event("space/removed", space::Event::Removed(cell))
-                .await;
+            self.publish_response("space/deleted", space::Response::Deleted);
+            self.publish_event("space/removed", space::Event::Removed(cell));
             info!("Space deleted at cell {}", cell.0);
         } else {
             self.publish_response(
                 "space/error",
                 space::Response::Error(format!("space not found at cell {}", cell.0)),
-            )
-            .await;
+            );
         }
     }
 }

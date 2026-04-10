@@ -27,7 +27,7 @@ impl Audio {
         }
     }
 
-    async fn publish(&self, topic: &str, event: audio::Event) {
+    fn publish(&self, topic: &str, event: audio::Event) {
         let _ = self
             .broker
             .publish(topic, Envelope::new(topic, audio::Msg::Event(event)));
@@ -192,7 +192,7 @@ pub fn audio_manager(broker: QdosBroker) -> ActorRef<AudioManager> {
 }
 
 impl AudioManager {
-    async fn publish_response(&self, topic: &str, response: audio::Response) {
+    fn publish_response(&self, topic: &str, response: audio::Response) {
         let _ = self
             .broker
             .publish(topic, Envelope::new(topic, audio::Msg::Response(response)));
@@ -219,24 +219,21 @@ impl Message<Envelope> for AudioManager {
             Msg::Audio(audio::Msg::Request(request)) => match request {
                 audio::Request::ListCards => {
                     let cards: Vec<_> = self.cards.values().cloned().collect();
-                    self.publish_response("audio/cards", audio::Response::Cards(cards))
-                        .await;
+                    self.publish_response("audio/cards", audio::Response::Cards(cards));
                 }
                 audio::Request::ListCaptures { card } => {
                     let captures = Audio::probe_captures(card).await;
                     self.publish_response(
                         "audio/captures",
                         audio::Response::Captures(captures),
-                    )
-                    .await;
+                    );
                 }
                 audio::Request::ListPlaybacks { card } => {
                     let playbacks = Audio::probe_playbacks(card).await;
                     self.publish_response(
                         "audio/playbacks",
                         audio::Response::Playbacks(playbacks),
-                    )
-                    .await;
+                    );
                 }
             },
             _ => {}

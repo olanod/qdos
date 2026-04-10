@@ -287,7 +287,7 @@ impl Actor for ContainerManager {
 }
 
 impl ContainerManager {
-    async fn publish(&self, topic: &str, event: machine::Event) {
+    fn publish(&self, topic: &str, event: machine::Event) {
         let _ = self
             .broker
             .publish(topic, Envelope::new(topic, machine::Msg::Event(event)));

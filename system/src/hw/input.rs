@@ -261,8 +261,7 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
                                 &mgr.broker,
                                 "input/device_removed",
                                 api::Event::DeviceRemoved(api::DeviceId(id.0)),
-                            )
-                            .await;
+                            );
                         }
                         _ => {}
                     }
@@ -279,7 +278,7 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
     }
 }
 
-async fn publish(broker: &QdosBroker, topic: &str, event: api::Event) {
+fn publish(broker: &QdosBroker, topic: &str, event: api::Event) {
     let _ = broker
         .publish(topic, Envelope::new(topic, api::Msg::Event(event)));
 

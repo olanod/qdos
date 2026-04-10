@@ -41,7 +41,7 @@ impl SpaceBroker {
             while let Some(env) = sub.recv().await {
                 let env_ref: &Envelope = &env;
                 if !env_ref.topic.ends_with("/request") {
-                    let n = global.publish_arc(&env_ref.topic, Arc::clone(&env));
+                    global.publish_arc(&env_ref.topic, Arc::clone(&env));
 
                 }
             }

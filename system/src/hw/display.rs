@@ -23,7 +23,7 @@ impl Display {
         }
     }
 
-    async fn publish(&self, topic: &str, event: display::Event) {
+    fn publish(&self, topic: &str, event: display::Event) {
         let _ = self
             .broker
             .publish(topic, Envelope::new(topic, event));

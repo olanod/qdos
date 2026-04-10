@@ -61,7 +61,7 @@ impl Storage {
         }
     }
 
-    async fn publish(&self, topic: &str, event: storage::Event) {
+    fn publish(&self, topic: &str, event: storage::Event) {
         let _ = self
             .broker
             .publish(topic, Envelope::new(topic, event));

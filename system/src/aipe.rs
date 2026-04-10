@@ -90,18 +90,14 @@ impl AipeManager {
         io::Error::other(format!("aipe {} not found", id.0))
     }
 
-    async fn publish(&self, topic: &str, event: aipe::Event) {
-        let _ = self
-            .broker
+    fn publish(&self, topic: &str, event: aipe::Event) {
+        self.broker
             .publish(topic, Envelope::new(topic, aipe::Msg::Event(event)));
-
     }
 
-    async fn respond(&self, topic: &str, response: aipe::Response) {
-        let _ = self
-            .broker
+    fn respond(&self, topic: &str, response: aipe::Response) {
+        self.broker
             .publish(topic, Envelope::new(topic, aipe::Msg::Response(response)));
-
     }
 }
 
@@ -358,29 +354,29 @@ impl Message<Envelope> for AipeManager {
                     Ok(info) => {
                         self.publish("aipe/created", aipe::Event::Created(info.clone()));
 
-                        self.respond(topic, aipe::Response::Info(info)).await;
+                        self.respond(topic, aipe::Response::Info(info));
                     }
                     Err(e) => warn!("create aipe: {e}"),
                 }
             }
             aipe::Request::Get(id) => {
                 if let Ok(info) = self.get_aipe(id) {
-                    self.respond(topic, aipe::Response::Info(info)).await;
+                    self.respond(topic, aipe::Response::Info(info));
                 }
             }
             aipe::Request::List(space) => {
                 if let Ok(list) = self.list_aipes(space) {
-                    self.respond(topic, aipe::Response::Listed(list)).await;
+                    self.respond(topic, aipe::Response::Listed(list));
                 }
             }
             aipe::Request::Delete(id) => {
                 if self.delete_aipe(id).await.is_ok() {
-                    self.respond(topic, aipe::Response::Deleted).await;
+                    self.respond(topic, aipe::Response::Deleted);
                 }
             }
             aipe::Request::ListSkills(id) => {
                 if let Ok(skills) = self.list_skills(id) {
-                    self.respond(topic, aipe::Response::Skills(skills)).await;
+                    self.respond(topic, aipe::Response::Skills(skills));
                 }
             }
             aipe::Request::InstallSkill { aipe: id, skill } => {
@@ -390,7 +386,7 @@ impl Message<Envelope> for AipeManager {
                         aipe::Event::SkillInstalled { aipe: id, skill },
                     );
                     if let Ok(skills) = self.list_skills(id) {
-                        self.respond(topic, aipe::Response::Skills(skills)).await;
+                        self.respond(topic, aipe::Response::Skills(skills));
                     }
                 }
             }
@@ -401,7 +397,7 @@ impl Message<Envelope> for AipeManager {
                         aipe::Event::SkillUninstalled { aipe: id, skill },
                     );
                     if let Ok(skills) = self.list_skills(id) {
-                        self.respond(topic, aipe::Response::Skills(skills)).await;
+                        self.respond(topic, aipe::Response::Skills(skills));
                     }
                 }
             }
@@ -415,23 +411,23 @@ impl Message<Envelope> for AipeManager {
                         },
                     );
 
-                    self.respond(topic, aipe::Response::TaskInfo(t)).await;
+                    self.respond(topic, aipe::Response::TaskInfo(t));
                 }
                 Err(e) => warn!("assign task: {e}"),
             },
             aipe::Request::ListTasks(id) => {
                 if let Ok(tasks) = self.list_tasks(id) {
-                    self.respond(topic, aipe::Response::Tasks(tasks)).await;
+                    self.respond(topic, aipe::Response::Tasks(tasks));
                 }
             }
             aipe::Request::Exec { aipe: id, script } => {
                 if self.exec(id, script).await.is_ok() {
-                    self.respond(topic, aipe::Response::Queued).await;
+                    self.respond(topic, aipe::Response::Queued);
                 }
             }
             aipe::Request::ReadLog { aipe: id, after } => {
                 if let Ok(entries) = self.read_log(id, after) {
-                    self.respond(topic, aipe::Response::Log(entries)).await;
+                    self.respond(topic, aipe::Response::Log(entries));
                 }
             }
             aipe::Request::SetMeta {
@@ -451,7 +447,7 @@ impl Message<Envelope> for AipeManager {
                         },
                     );
 
-                    self.respond(topic, aipe::Response::MetaUpdated(info)).await;
+                    self.respond(topic, aipe::Response::MetaUpdated(info));
                 } else {
                     warn!("SetMeta: aipe {} not found", id.0);
                 }
@@ -468,7 +464,7 @@ impl Message<Envelope> for AipeManager {
                             value: None,
                         },
                     );
-                    self.respond(topic, aipe::Response::MetaUpdated(info)).await;
+                    self.respond(topic, aipe::Response::MetaUpdated(info));
                 } else {
                     warn!("DeleteMeta: aipe {} not found", id.0);
                 }
