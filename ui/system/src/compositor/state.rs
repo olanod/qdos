@@ -33,6 +33,8 @@ const SOCKET_DIR: &str = "/run/qdos";
 /// so they reach the focused Wayland client (e.g. planet-aipe).
 pub enum InputCommand {
     Key { code: u16, pressed: bool },
+    /// Resize the compositor output and framebuffer.
+    Resize { width: u32, height: u32 },
 }
 
 /// Global handle so `ipc_bridge` can push events without plumbing a
@@ -243,7 +245,6 @@ fn run(
                 };
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = data.state.start_time.elapsed().as_millis() as u32;
-                // Linux evdev keycodes are offset by 8 in the X11/xkb world.
                 let keycode = Keycode::new(code as u32 + 8);
                 keyboard.input::<(), _>(
                     &mut data.state,
@@ -253,6 +254,31 @@ fn run(
                     time,
                     |_, _, _| FilterResult::Forward,
                 );
+            }
+            InputCommand::Resize { width, height } => {
+                let new_mode = WlMode {
+                    size: (width as i32, height as i32).into(),
+                    refresh: 60_000,
+                };
+                // Update the output's advertised mode.
+                if let Some(output) = data.state.space.outputs().next().cloned() {
+                    output.change_current_state(
+                        Some(new_mode),
+                        None,
+                        None,
+                        None,
+                    );
+                    output.set_preferred(new_mode);
+                }
+                data.state.output_mode = Some(new_mode);
+                // Resize the shared framebuffer.
+                let mut fb = data.frame_buffer.lock().unwrap();
+                let size = (width * height * 4) as usize;
+                fb.pixels.resize(size, 0);
+                fb.width = width;
+                fb.height = height;
+                fb.dirty = true;
+                tracing::info!("compositor: resized to {width}x{height}");
             }
         }
     })?;

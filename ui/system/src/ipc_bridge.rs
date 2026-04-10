@@ -567,6 +567,7 @@ fn handle_display_event(ui: &slint::Weak<SystemUi>, event: msg::display::Event) 
             info.name
         );
 
+        // Resize Slint window.
         let handle = ui.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = handle.upgrade() else { return };
@@ -578,6 +579,12 @@ fn handle_display_event(ui: &slint::Weak<SystemUi>, event: msg::display::Event) 
                 window.set_size(slint::PhysicalSize::new(w, h));
             }
         });
+
+        // Resize embedded compositor output + framebuffer.
+        #[cfg(feature = "compositor")]
+        crate::compositor::forward_input(
+            crate::compositor::InputCommand::Resize { width: w, height: h },
+        );
     }
 }
 
