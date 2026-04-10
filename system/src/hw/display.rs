@@ -126,23 +126,24 @@ impl Actor for Display {
         // Slint holds DRM master.
         let card = this.card.clone();
         let broker = this.broker.clone();
-        let current_modes: std::sync::Arc<tokio::sync::Mutex<Vec<display::ConnectorInfo>>> =
-            std::sync::Arc::new(tokio::sync::Mutex::new(this.connectors.clone()));
+        let last_modes: std::sync::Arc<std::sync::Mutex<Vec<(String, bool, Option<String>)>>> = {
+            let snapshot: Vec<_> = this.connectors.iter()
+                .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
+                .collect();
+            std::sync::Arc::new(std::sync::Mutex::new(snapshot))
+        };
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 interval.tick().await;
                 let new = Self::probe_connectors(&card).await;
-                let mut current = current_modes.lock().await;
-                // Check if any connector's mode changed.
+                let mut last = last_modes.lock().unwrap();
                 for conn in &new {
-                    let changed = current
-                        .iter()
-                        .find(|c| c.name == conn.name)
-                        .map(|old| old.preferred_mode != conn.preferred_mode || old.connected != conn.connected)
-                        .unwrap_or(true);
-                    if changed {
-                        tracing::info!("display: {} mode changed → {:?}", conn.name, conn.preferred_mode);
+                    let key = (conn.name.clone(), conn.connected, conn.preferred_mode.clone());
+                    let is_new = !last.iter().any(|old| *old == key);
+                    if is_new {
+                        tracing::info!("display: {} → {:?} (connected={})",
+                            conn.name, conn.preferred_mode, conn.connected);
                         let _ = broker
                             .tell(qdos_broker::Publish {
                                 topic: "display/connector_changed".into(),
@@ -154,7 +155,9 @@ impl Actor for Display {
                             .try_send();
                     }
                 }
-                *current = new;
+                *last = new.iter()
+                    .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
+                    .collect();
             }
         });
 
