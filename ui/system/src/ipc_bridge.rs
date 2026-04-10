@@ -545,15 +545,9 @@ fn dispatch_single_key(ui: &SystemUi, key: msg::input::KeyEvent) {
     ui.window().dispatch_event(event);
 }
 
-fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
-    if let msg::system::Event::Status(status) = event {
-        let handle = ui.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = handle.upgrade() {
-                ui.set_uptime_secs(status.uptime_secs as i32);
-            }
-        });
-    }
+fn handle_system_event(_ui: &slint::Weak<SystemUi>, _event: msg::system::Event) {
+    // Uptime is computed locally via a Slint timer (smooth, no flicker).
+    // Status events are available for future use (device/module counts).
 }
 
 fn format_time(ts_ns: u64) -> String {

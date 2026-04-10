@@ -127,7 +127,8 @@ export component Overlay inherits FocusScope {
                 TabButton { label: "power";  hint: "3"; active: tab == 2; }
                 Rectangle { horizontal-stretch: 0; width: 8px; }
                 Text {
-                    text: uptime-secs > 0 ? Math.round(uptime-secs / 60) + "m" : "";
+                    text: uptime-secs >= 60 ? Math.round(uptime-secs / 60) + "m"
+                        : uptime-secs > 0 ? uptime-secs + "s" : "";
                     color: #c9bca6;
                     font-size: 11px;
                     vertical-alignment: center;
