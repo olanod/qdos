@@ -480,53 +480,69 @@ fn is_overlay_trigger(key: &msg::input::KeyEvent) -> bool {
     (ctrl_alt && key.code == KEY_DELETE) || (has_super && key.code == KEY_ESC)
 }
 
-fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
-    use slint::platform::WindowEvent;
+/// Pending key events waiting to be dispatched on the next Slint event-loop
+/// tick. Multiple rapid key events are coalesced into one render cycle.
+static PENDING_KEYS: std::sync::Mutex<Vec<msg::input::KeyEvent>> =
+    std::sync::Mutex::new(Vec::new());
 
+fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
+    PENDING_KEYS.lock().unwrap().push(key);
+
+    // Schedule a single drain on the Slint event loop. If multiple keys
+    // arrive between renders, the first closure to run processes them all;
+    // subsequent closures find an empty queue and return immediately.
     let handle = ui.clone();
     let _ = slint::invoke_from_event_loop(move || {
+        let keys: Vec<_> = PENDING_KEYS.lock().unwrap().drain(..).collect();
+        if keys.is_empty() {
+            return;
+        }
         let Some(ui) = handle.upgrade() else { return };
 
-        // Overlay trigger toggles between MAIN and OVERLAY.
-        if is_overlay_trigger(&key) {
-            let screen = ui.get_screen();
-            if screen == crate::screen::MAIN {
-                ui.set_viewport_frozen(ui.get_viewport());
-                ui.set_screen(crate::screen::OVERLAY);
-                send(Cmd::RefreshTree);
-                send(Cmd::RefreshLogs);
-            } else if screen == crate::screen::OVERLAY {
-                ui.set_screen(crate::screen::MAIN);
-            }
-            return;
+        for key in keys {
+            dispatch_single_key(&ui, key);
         }
-
-        // On the main screen, forward raw key events to the embedded
-        // compositor so they reach the focused Wayland client (planet-aipe).
-        // Otherwise, keys go to Slint (Welcome, overlays, etc.).
-        #[cfg(feature = "compositor")]
-        if ui.get_screen() == crate::screen::MAIN {
-            let pressed = matches!(
-                key.state,
-                msg::input::KeyState::Pressed | msg::input::KeyState::Repeat
-            );
-            crate::compositor::forward_input(
-                crate::compositor::InputCommand::Key { code: key.code, pressed },
-            );
-            return;
-        }
-
-        if key.text.is_empty() {
-            return;
-        }
-        let text = slint::SharedString::from(key.text.as_str());
-        let event = match key.state {
-            msg::input::KeyState::Pressed => WindowEvent::KeyPressed { text },
-            msg::input::KeyState::Repeat => WindowEvent::KeyPressRepeated { text },
-            msg::input::KeyState::Released => WindowEvent::KeyReleased { text },
-        };
-        ui.window().dispatch_event(event);
     });
+}
+
+fn dispatch_single_key(ui: &SystemUi, key: msg::input::KeyEvent) {
+    use slint::platform::WindowEvent;
+
+    if is_overlay_trigger(&key) {
+        let screen = ui.get_screen();
+        if screen == crate::screen::MAIN {
+            ui.set_viewport_frozen(ui.get_viewport());
+            ui.set_screen(crate::screen::OVERLAY);
+            send(Cmd::RefreshTree);
+            send(Cmd::RefreshLogs);
+        } else if screen == crate::screen::OVERLAY {
+            ui.set_screen(crate::screen::MAIN);
+        }
+        return;
+    }
+
+    #[cfg(feature = "compositor")]
+    if ui.get_screen() == crate::screen::MAIN {
+        let pressed = matches!(
+            key.state,
+            msg::input::KeyState::Pressed | msg::input::KeyState::Repeat
+        );
+        crate::compositor::forward_input(
+            crate::compositor::InputCommand::Key { code: key.code, pressed },
+        );
+        return;
+    }
+
+    if key.text.is_empty() {
+        return;
+    }
+    let text = slint::SharedString::from(key.text.as_str());
+    let event = match key.state {
+        msg::input::KeyState::Pressed => WindowEvent::KeyPressed { text },
+        msg::input::KeyState::Repeat => WindowEvent::KeyPressRepeated { text },
+        msg::input::KeyState::Released => WindowEvent::KeyReleased { text },
+    };
+    ui.window().dispatch_event(event);
 }
 
 fn handle_system_event(ui: &slint::Weak<SystemUi>, event: msg::system::Event) {
