@@ -118,6 +118,7 @@ async fn run(
     transport.subscribe("space/*").await?;
     transport.subscribe("aipe/*").await?;
     transport.subscribe("log/*").await?;
+    transport.subscribe("display/*").await?;
 
     let (mut sender, mut receiver) = transport.split();
 
@@ -448,6 +449,7 @@ fn handle_event(ui: &slint::Weak<SystemUi>, envelope: Envelope) {
     match envelope.msg {
         Msg::System(msg::system::Msg::Event(event)) => handle_system_event(ui, event),
         Msg::Input(msg::input::Msg::Event(event)) => handle_input_event(ui, event),
+        Msg::Display(event) => handle_display_event(ui, event),
         _ => {}
     }
 }
@@ -543,6 +545,40 @@ fn dispatch_single_key(ui: &SystemUi, key: msg::input::KeyEvent) {
         msg::input::KeyState::Released => WindowEvent::KeyReleased { text },
     };
     ui.window().dispatch_event(event);
+}
+
+fn handle_display_event(ui: &slint::Weak<SystemUi>, event: msg::display::Event) {
+    if let msg::display::Event::ConnectorChanged(info) = event {
+        if !info.connected {
+            return;
+        }
+        let Some(mode_str) = info.preferred_mode else {
+            return;
+        };
+        // Parse "1920x1080" → (1920, 1080)
+        let Some((w, h)) = mode_str.split_once('x') else {
+            return;
+        };
+        let Ok(w) = w.parse::<u32>() else { return };
+        let Ok(h) = h.parse::<u32>() else { return };
+
+        tracing::info!(
+            "display: connector {} changed to {w}x{h}",
+            info.name
+        );
+
+        let handle = ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = handle.upgrade() else { return };
+            let window = ui.window();
+            let current = window.size();
+            if current.width != w || current.height != h {
+                tracing::info!("display: resizing window from {}x{} to {w}x{h}",
+                    current.width, current.height);
+                window.set_size(slint::PhysicalSize::new(w, h));
+            }
+        });
+    }
 }
 
 fn handle_system_event(_ui: &slint::Weak<SystemUi>, _event: msg::system::Event) {
