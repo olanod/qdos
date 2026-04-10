@@ -16,6 +16,7 @@ members = [
   "support/rusty-alsa",
   "support/rusty-input",
   "support/rusty-v4l2",
+  "support/broker",
 ]
 exclude = ["skills/counter"]
 

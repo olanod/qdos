@@ -1,0 +1,18 @@
+[package]
+name = "qdos-broker"
+version = "0.1.0"
+edition = "2024"
+description = "Topic-based pub-sub broker built on kameo actors"
+
+[dependencies]
+glob = "0.3"
+kameo = "0.19.2"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["async_tokio"] }
+tokio = { version = "1", features = ["full"] }
+
+[[bench]]
+name = "publish"
+harness = false
