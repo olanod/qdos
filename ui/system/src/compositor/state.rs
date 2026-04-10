@@ -184,7 +184,12 @@ fn run(
     }
 
     let mut seat: Seat<WaylandState> = seat_state.new_wl_seat(&dh, "qdos");
-    seat.add_keyboard(Default::default(), 200, 25)?;
+    let xkb = smithay::input::keyboard::XkbConfig {
+        layout: "us",
+        variant: "colemak_dh",
+        ..Default::default()
+    };
+    seat.add_keyboard(xkb, 200, 25)?;
     seat.add_pointer();
 
     let wl_output = Output::new(
