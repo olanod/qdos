@@ -168,7 +168,7 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
         kind: api_kind,
     };
 
-    publish(&mgr.broker, "input/device_added", api::Event::DeviceAdded(api_info)).await;
+    publish(&mgr.broker, "input/device_added", api::Event::DeviceAdded(api_info));
 
     // For now we only read from keyboards. Pointer/touch devices we still
     // announce so consumers can see them, but we don't drain events yet.
@@ -222,7 +222,7 @@ async fn read_keyboard_loop(
                         mods,
                         state: api_state,
                     };
-                    publish(&broker, "input/key", api::Event::Key(key)).await;
+                    publish(&broker, "input/key", api::Event::Key(key));
                 }
                 guard.clear_ready();
             }
