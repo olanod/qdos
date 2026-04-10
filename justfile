@@ -132,6 +132,8 @@ run_qemu_x86:
         -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
+        -device AC97 \
+        -audiodev pa,id=snd0 \
         -display gtk \
         -serial mon:stdio \
         -append "console=ttyS0 vt.global_cursor_default=0"
