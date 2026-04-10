@@ -1,7 +1,7 @@
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, display};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use tokio::{fs, io};
 use tracing::{debug, trace};
 
@@ -9,13 +9,13 @@ use tracing::{debug, trace};
 /// and publishes display events to the broker. Does not own the UI process —
 /// that is the responsibility of the System actor.
 pub struct Display {
-    broker: QdosBroker,
+    broker: BrokerRef,
     card: String,
     connectors: Vec<display::ConnectorInfo>,
 }
 
 impl Display {
-    pub fn new(broker: QdosBroker, card: String) -> Self {
+    pub fn new(broker: BrokerRef, card: String) -> Self {
         Display {
             broker,
             card,
@@ -26,8 +26,8 @@ impl Display {
     fn publish(&self, topic: &str, event: display::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, event));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
+            .try_send();
     }
 
     /// Probe all connectors for a card under /sys/class/drm/{card}-*

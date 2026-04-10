@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, storage};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use rustix::mount::{MountFlags, mount};
 use tokio::{
     fs,
@@ -31,14 +31,14 @@ struct BtrfsInfo {
 /// Manages a single block device or partition. Probes for btrfs on startup
 /// and mounts it based on its label.
 pub struct Storage {
-    broker: QdosBroker,
+    broker: BrokerRef,
     name: String,
     size_bytes: u64,
     mount_point: Option<PathBuf>,
 }
 
 impl Storage {
-    pub fn new(broker: QdosBroker, name: String, size_bytes: u64) -> Self {
+    pub fn new(broker: BrokerRef, name: String, size_bytes: u64) -> Self {
         Storage {
             broker,
             name,
@@ -64,8 +64,8 @@ impl Storage {
     fn publish(&self, topic: &str, event: storage::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, event));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
+            .try_send();
     }
 }
 

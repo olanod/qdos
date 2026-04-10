@@ -4,7 +4,7 @@ use std::sync::Arc;
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, Msg, audio};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use tokio::{fs, io};
 use tracing::{debug, trace};
 
@@ -13,13 +13,13 @@ use super::read_sysfs_trimmed;
 /// Manages a single ALSA sound card. Probes PCM devices via sysfs on startup
 /// and publishes audio events to the broker.
 pub struct Audio {
-    broker: QdosBroker,
+    broker: BrokerRef,
     card: u32,
     info: Option<audio::CardInfo>,
 }
 
 impl Audio {
-    pub fn new(broker: QdosBroker, card: u32) -> Self {
+    pub fn new(broker: BrokerRef, card: u32) -> Self {
         Audio {
             broker,
             card,
@@ -30,8 +30,8 @@ impl Audio {
     fn publish(&self, topic: &str, event: audio::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, audio::Msg::Event(event)));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, audio::Msg::Event(event)) })
+            .try_send();
     }
 
     /// Count PCM subdevices by scanning /sys/class/sound/pcmC{card}D*{suffix}
@@ -180,11 +180,11 @@ impl Actor for Audio {
 /// Subscribes to `audio/*` on the broker, tracks card state from events,
 /// and responds to `ListCards` / `ListCaptures` requests.
 pub struct AudioManager {
-    broker: QdosBroker,
+    broker: BrokerRef,
     cards: HashMap<u32, audio::CardInfo>,
 }
 
-pub fn audio_manager(broker: QdosBroker) -> ActorRef<AudioManager> {
+pub fn audio_manager(broker: BrokerRef) -> ActorRef<AudioManager> {
     AudioManager::spawn(AudioManager {
         broker,
         cards: HashMap::new(),
@@ -195,16 +195,17 @@ impl AudioManager {
     fn publish_response(&self, topic: &str, response: audio::Response) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, audio::Msg::Response(response)));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, audio::Msg::Response(response)) })
+            .try_send();
     }
 }
 
 /// Receive audio events and requests delivered by the broker.
-impl Message<Envelope> for AudioManager {
+impl Message<Arc<Envelope>> for AudioManager {
     type Reply = ();
 
-    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, msg: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
+        let envelope = Arc::unwrap_or_clone(msg);
         match envelope.msg {
             Msg::Audio(audio::Msg::Event(event)) => match event {
                 audio::Event::CardReady(info) => {
@@ -246,13 +247,10 @@ impl Actor for AudioManager {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        this.broker.subscribe_direct("audio/*", {
-            let r = actor_ref.clone();
-            move |env: Arc<Envelope>| {
-                let env = Arc::unwrap_or_clone(env);
-                let _ = r.tell(env).try_send();
-            }
-        });
+        let _ = this.broker.ask(qdos_broker::Subscribe {
+            pattern: "audio/*".into(),
+            recipient: actor_ref.clone().recipient(),
+        }).await.map_err(|e| io::Error::other(e.to_string()))?;
         debug!("Audio manager started");
         Ok(this)
     }

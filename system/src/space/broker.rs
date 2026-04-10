@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use kameo::prelude::*;
 use qdos_system_api::Envelope;
 use qdos_system_api::msg::H3Cell;
 use tokio::sync::mpsc;
 use tracing::trace;
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use crate::p2p::SwarmCmd;
 
 /// Per-space message broker with its own local broker instance.
@@ -15,36 +16,54 @@ use crate::p2p::SwarmCmd;
 pub struct SpaceBroker {
     cell: H3Cell,
     /// This space's own broker instance.
-    local: QdosBroker,
-    /// Handle to abort the echo drain task on drop.
-    echo_handle: tokio::task::JoinHandle<()>,
+    local: BrokerRef,
+    /// Echo actor that subscribes to "**" on local and publishes to global.
+    _echo: ActorRef<BrokerEcho>,
     swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
+}
+
+/// Small actor that receives all messages from the local broker and
+/// echoes non-request topics to the global broker.
+#[derive(Actor)]
+struct BrokerEcho {
+    global: BrokerRef,
+}
+
+impl Message<Arc<Envelope>> for BrokerEcho {
+    type Reply = ();
+    async fn handle(&mut self, env: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
+        if !env.topic.ends_with("/request") {
+            let env = Arc::unwrap_or_clone(env);
+            let topic = env.topic.clone();
+            let _ = self.global
+                .tell(qdos_broker::Publish { topic, message: env })
+                .try_send();
+        }
+    }
 }
 
 impl SpaceBroker {
     /// Create a space broker with its own local broker instance.
     ///
-    /// Spawns an echo drain task that forwards all local events to `global` for IPC compat.
+    /// Spawns a BrokerEcho actor that subscribes to "**" on local and forwards
+    /// non-request topics to `global` for IPC compat.
     /// If `swarm_tx` is Some, also subscribes to the gossipsub topic for this space.
     pub fn new(
         cell: H3Cell,
-        global: QdosBroker,
+        global: BrokerRef,
         swarm_tx: Option<mpsc::UnboundedSender<SwarmCmd>>,
     ) -> Self {
-        let local = QdosBroker::new();
+        let local = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
 
-        // Subscribe to all topics on the local broker and echo to global.
+        // Spawn echo actor and subscribe it to all topics on the local broker.
+        let echo = BrokerEcho::spawn(BrokerEcho { global });
+        let echo_ref = echo.clone();
         let local_clone = local.clone();
-        let echo_handle = tokio::spawn(async move {
-            let mut sub = local_clone.subscribe("**");
-
-            while let Some(env) = sub.recv().await {
-                let env_ref: &Envelope = &env;
-                if !env_ref.topic.ends_with("/request") {
-                    global.publish_arc(&env_ref.topic, Arc::clone(&env));
-
-                }
-            }
+        tokio::spawn(async move {
+            let _ = local_clone.ask(qdos_broker::Subscribe {
+                pattern: "**".into(),
+                recipient: echo_ref.recipient(),
+            }).await;
         });
 
         if let Some(tx) = &swarm_tx {
@@ -54,30 +73,19 @@ impl SpaceBroker {
         SpaceBroker {
             cell,
             local,
-            echo_handle,
+            _echo: echo,
             swarm_tx,
         }
     }
 
-    /// Publish to this space's local broker and gossipsub.
-    ///
-    /// The echo drain task handles the local->global echo for non-request topics.
-    /// Gossipsub forwarding is done here (not in echo) so that messages injected
-    /// from remote gossipsub peers don't re-broadcast.
-    #[cfg(test)]
-    pub fn publish(&self, topic: &str, msg: Envelope) -> usize {
-        self.local.publish(topic, msg)
-    }
-
     /// Get the underlying local broker ref (for actors that need direct access).
-    pub fn local(&self) -> &QdosBroker {
+    pub fn local(&self) -> &BrokerRef {
         &self.local
     }
 }
 
 impl Drop for SpaceBroker {
     fn drop(&mut self) {
-        self.echo_handle.abort();
         if let Some(tx) = &self.swarm_tx {
             let _ = tx.send(SwarmCmd::Unsubscribe(self.cell));
         }
@@ -96,8 +104,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn echo_forwards_events_to_global() {
-        let global = QdosBroker::new();
-        let mut sub = global.subscribe("**");
+        let global = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = crate::test_util::Sink::spawn(crate::test_util::Sink(tx));
+        let _ = global.ask(qdos_broker::Subscribe {
+            pattern: "**".into(),
+            recipient: sink.clone().recipient(),
+        }).await.unwrap();
 
         let sb = SpaceBroker::new(TEST_CELL, global, None);
         // Wait for the echo subscription
@@ -107,11 +120,13 @@ mod tests {
             "aipe/created",
             aipe::Msg::Event(aipe::Event::Removed(AipeId(1))),
         );
-        let n = sb.publish("aipe/created", envelope);
+        let _ = sb.local()
+            .tell(qdos_broker::Publish { topic: "aipe/created".into(), message: envelope })
+            .try_send();
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
-        let msg = timeout(Duration::from_millis(500), sub.recv())
+        let msg = timeout(Duration::from_millis(500), rx.recv())
             .await
             .expect("timed out waiting for global delivery")
             .expect("channel closed");
@@ -120,8 +135,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn echo_skips_request_topics() {
-        let global = QdosBroker::new();
-        let mut sub = global.subscribe("**");
+        let global = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = crate::test_util::Sink::spawn(crate::test_util::Sink(tx));
+        let _ = global.ask(qdos_broker::Subscribe {
+            pattern: "**".into(),
+            recipient: sink.clone().recipient(),
+        }).await.unwrap();
 
         let sb = SpaceBroker::new(TEST_CELL, global, None);
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -131,20 +151,23 @@ mod tests {
             "aipe/request",
             aipe::Msg::Request(aipe::Request::List(None)),
         );
-        sb.publish("aipe/request", envelope);
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        let _ = sb.local()
+            .tell(qdos_broker::Publish { topic: "aipe/request".into(), message: envelope })
+            .try_send();
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         // Also publish a non-request event after, to prove the broker is working
-        tokio::time::sleep(Duration::from_millis(100)).await;
         let marker = Envelope::new(
             "test/marker",
             aipe::Msg::Event(aipe::Event::Removed(AipeId(99))),
         );
-        sb.publish("test/marker", marker);
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        let _ = sb.local()
+            .tell(qdos_broker::Publish { topic: "test/marker".into(), message: marker })
+            .try_send();
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         // We should only see the marker, not the request
-        let msg = timeout(Duration::from_millis(500), sub.recv())
+        let msg = timeout(Duration::from_millis(500), rx.recv())
             .await
             .expect("timed out")
             .expect("channel closed");

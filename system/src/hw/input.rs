@@ -10,7 +10,7 @@ use std::sync::Arc;
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, input as api};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use rusty_input::{
     Device, DeviceId, KeyState as RawKeyState, UeventAction, UeventSocket, codes,
     enumerate_input_devices, trigger_input_coldplug,
@@ -24,7 +24,7 @@ pub mod keymap;
 
 /// Manages all input devices and publishes events to the broker.
 pub struct InputManager {
-    broker: QdosBroker,
+    broker: BrokerRef,
     /// Known devices keyed by raw evdev id. `Some(handle)` for devices
     /// we actively read from (keyboards today); `None` for devices we
     /// only announced (mice, touch, etc.). The presence of a key means
@@ -33,7 +33,7 @@ pub struct InputManager {
 }
 
 impl InputManager {
-    pub fn new(broker: QdosBroker) -> Self {
+    pub fn new(broker: BrokerRef) -> Self {
         Self {
             broker,
             devices: Arc::new(Mutex::new(HashMap::new())),
@@ -42,7 +42,7 @@ impl InputManager {
 }
 
 /// Spawn the input manager actor.
-pub fn input_manager(broker: QdosBroker) -> ActorRef<InputManager> {
+pub fn input_manager(broker: BrokerRef) -> ActorRef<InputManager> {
     InputManager::spawn(InputManager::new(broker))
 }
 
@@ -193,7 +193,7 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
 async fn read_keyboard_loop(
     device: Device,
     api_id: api::DeviceId,
-    broker: QdosBroker,
+    broker: BrokerRef,
 ) -> std::io::Result<()> {
     let async_fd = AsyncFd::with_interest(device, tokio::io::Interest::READABLE)?;
 
@@ -278,10 +278,10 @@ async fn run_uevent_loop(sock: UeventSocket, mgr: InputManager) -> std::io::Resu
     }
 }
 
-fn publish(broker: &QdosBroker, topic: &str, event: api::Event) {
+fn publish(broker: &BrokerRef, topic: &str, event: api::Event) {
     let _ = broker
-        .publish(topic, Envelope::new(topic, api::Msg::Event(event)));
-
+        .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, api::Msg::Event(event)) })
+        .try_send();
 }
 
 fn wire_kind(k: rusty_input::DeviceKind) -> api::DeviceKind {

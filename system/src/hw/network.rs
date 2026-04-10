@@ -3,20 +3,20 @@ use std::path::Path;
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, network};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use tokio::{fs, io};
 use tracing::{debug, trace};
 
 /// Manages a single network interface. Reads sysfs on startup to determine
 /// interface kind and link state, then publishes events to the broker.
 pub struct NetIface {
-    broker: QdosBroker,
+    broker: BrokerRef,
     name: String,
     info: Option<network::InterfaceInfo>,
 }
 
 impl NetIface {
-    pub fn new(broker: QdosBroker, name: String) -> Self {
+    pub fn new(broker: BrokerRef, name: String) -> Self {
         NetIface {
             broker,
             name,
@@ -27,8 +27,8 @@ impl NetIface {
     fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, network::Msg::Event(event)));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, network::Msg::Event(event)) })
+            .try_send();
     }
 }
 

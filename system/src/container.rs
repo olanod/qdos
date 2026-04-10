@@ -6,7 +6,7 @@ use std::time::Duration;
 use kameo::prelude::*;
 use libcontainer::container::builder::ContainerBuilder;
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use libcontainer::container::{Container, ContainerStatus};
 use libcontainer::syscall::syscall::SyscallType;
 use qdos_system_api::msg::AipeId;
@@ -26,7 +26,7 @@ const KILL_GRACE_SECS: u64 = 5;
 /// Reached only via direct `ActorRef` messages from `AipeManager`.
 pub struct ContainerManager {
     self_ref: Option<ActorRef<ContainerManager>>,
-    broker: QdosBroker,
+    broker: BrokerRef,
     /// Active containers keyed by aipe ID.
     containers: HashMap<AipeId, ManagedContainer>,
     /// Root path for container state (youki root_path).
@@ -41,12 +41,12 @@ struct ManagedContainer {
     status: machine::MachineStatus,
 }
 
-pub fn container_manager(broker: QdosBroker) -> ActorRef<ContainerManager> {
+pub fn container_manager(broker: BrokerRef) -> ActorRef<ContainerManager> {
     ContainerManager::spawn(ContainerManager::new(broker))
 }
 
 impl ContainerManager {
-    pub fn new(broker: QdosBroker) -> Self {
+    pub fn new(broker: BrokerRef) -> Self {
         ContainerManager {
             self_ref: None,
             broker,
@@ -290,8 +290,8 @@ impl ContainerManager {
     fn publish(&self, topic: &str, event: machine::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, machine::Msg::Event(event)));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, machine::Msg::Event(event)) })
+            .try_send();
     }
 }
 

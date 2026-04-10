@@ -3,7 +3,7 @@ use kameo::{message::StreamMessage, prelude::*};
 use modules_db::ModulesDb;
 use qdos_system_api::{Envelope, device};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use rustix::{
     mount::{MountFlags, mount},
     net::{
@@ -86,14 +86,14 @@ const BOARD_MODULES: &[&str] = {
     { &[] }
 };
 
-pub async fn device_manager(broker: QdosBroker) -> ActorRef<Devices> {
+pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
     let kernel_ver = crate::kernel::release().await;
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
     Devices::spawn(Devices::new(mod_db, broker))
 }
 
 pub struct Devices {
-    broker: QdosBroker,
+    broker: BrokerRef,
     devices: HashMap<String, device::Info>,
     cards: HashMap<String, ActorRef<audio::Audio>>,
     disks: HashMap<String, ActorRef<storage::Storage>>,
@@ -262,7 +262,8 @@ impl Message<DeviceDetected> for Devices {
                 }
                 let _ = self
                     .broker
-                    .publish(topic, Envelope::new(topic, event));
+                    .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
+                    .try_send();
 
             }
             StreamMessage::Finished(_) => debug!("Device stream finished"),
@@ -272,7 +273,7 @@ impl Message<DeviceDetected> for Devices {
 }
 
 impl Devices {
-    pub fn new(mod_db: ModulesDb, broker: QdosBroker) -> Self {
+    pub fn new(mod_db: ModulesDb, broker: BrokerRef) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,

@@ -22,11 +22,10 @@ pub mod container;
 pub mod hw;
 #[cfg(feature = "distro")]
 pub mod hw;
-pub mod broker;
-mod ipc;
 pub mod logs;
 #[cfg(feature = "eyra")]
 mod libc_shim;
+mod ipc;
 mod machine_adapter;
 mod network;
 #[cfg(feature = "p2p")]
@@ -44,6 +43,9 @@ mod p2p {
 mod sandbox;
 mod space;
 mod system;
+
+/// Broker actor ref used throughout the system.
+pub type BrokerRef = kameo::prelude::ActorRef<qdos_broker::Broker<qdos_system_api::Envelope>>;
 
 unsafe extern "C" {
     fn fork() -> i32;
@@ -201,7 +203,7 @@ fn run_system() {
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        let broker = broker::QdosBroker::new();
+        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
         let broker_table = space::BrokerTable::new();
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
@@ -290,6 +292,7 @@ fn run_system() {
 
 #[cfg(test)]
 pub(crate) mod test_util {
+    use std::sync::Arc;
     use kameo::prelude::*;
     use qdos_system_api::Envelope;
 
@@ -297,10 +300,10 @@ pub(crate) mod test_util {
     #[derive(Actor)]
     pub struct Sink(pub tokio::sync::mpsc::UnboundedSender<Envelope>);
 
-    impl Message<Envelope> for Sink {
+    impl Message<Arc<Envelope>> for Sink {
         type Reply = ();
-        async fn handle(&mut self, msg: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
-            let _ = self.0.send(msg);
+        async fn handle(&mut self, msg: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
+            let _ = self.0.send(Arc::unwrap_or_clone(msg));
         }
     }
 }

@@ -129,7 +129,7 @@ pub async fn spawn_swarm() -> (
 /// to the global broker.
 pub fn drain_swarm_events(
     mut rx: mpsc::UnboundedReceiver<P2pEvent>,
-    broker: crate::broker::QdosBroker,
+    broker: crate::BrokerRef,
     broker_table: crate::space::BrokerTable,
 ) {
     tokio::spawn(async move {
@@ -141,56 +141,56 @@ pub fn drain_swarm_events(
                         addrs.first().map(|a| a.to_string()).unwrap_or_default()
                     );
                     let _ = broker
-                        .publish(
-                            "p2p/peer_discovered",
-                            Envelope::new(
+                        .tell(qdos_broker::Publish {
+                            topic: "p2p/peer_discovered".into(),
+                            message: Envelope::new(
                                 "p2p/peer_discovered",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerDiscovered { peer }),
                             ),
-                        );
-
+                        })
+                        .try_send();
                 }
                 P2pEvent::PeerExpired { peer } => {
                     info!("P2P peer expired: {peer}");
                     let _ = broker
-                        .publish(
-                            "p2p/peer_expired",
-                            Envelope::new(
+                        .tell(qdos_broker::Publish {
+                            topic: "p2p/peer_expired".into(),
+                            message: Envelope::new(
                                 "p2p/peer_expired",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerExpired { peer }),
                             ),
-                        );
-
+                        })
+                        .try_send();
                 }
                 P2pEvent::SpaceDiscovered { cell, peer } => {
                     info!("Space discovered: {:016x} via peer {peer}", cell.0);
                     let _ = broker
-                        .publish(
-                            "p2p/space_discovered",
-                            Envelope::new(
+                        .tell(qdos_broker::Publish {
+                            topic: "p2p/space_discovered".into(),
+                            message: Envelope::new(
                                 "p2p/space_discovered",
                                 p2p_msg::Msg::Event(p2p_msg::Event::SpaceDiscovered {
                                     space: cell,
                                     peer,
                                 }),
                             ),
-                        );
-
+                        })
+                        .try_send();
                 }
                 P2pEvent::SpaceLost { cell, peer } => {
                     debug!("Space lost: {:016x} via peer {peer}", cell.0);
                     let _ = broker
-                        .publish(
-                            "p2p/space_lost",
-                            Envelope::new(
+                        .tell(qdos_broker::Publish {
+                            topic: "p2p/space_lost".into(),
+                            message: Envelope::new(
                                 "p2p/space_lost",
                                 p2p_msg::Msg::Event(p2p_msg::Event::SpaceLost {
                                     space: cell,
                                     peer,
                                 }),
                             ),
-                        );
-
+                        })
+                        .try_send();
                 }
                 P2pEvent::PeerIdentified {
                     peer,
@@ -199,9 +199,9 @@ pub fn drain_swarm_events(
                 } => {
                     info!("P2P peer identified: {peer} agent={agent_version}");
                     let _ = broker
-                        .publish(
-                            "p2p/peer_identified",
-                            Envelope::new(
+                        .tell(qdos_broker::Publish {
+                            topic: "p2p/peer_identified".into(),
+                            message: Envelope::new(
                                 "p2p/peer_identified",
                                 p2p_msg::Msg::Event(p2p_msg::Event::PeerIdentified {
                                     peer,
@@ -209,8 +209,8 @@ pub fn drain_swarm_events(
                                     observed_addr,
                                 }),
                             ),
-                        );
-
+                        })
+                        .try_send();
                 }
                 P2pEvent::Received { cell, peer, data } => {
                     match rkyv::from_bytes::<Envelope, rancor::Error>(&data) {
@@ -224,7 +224,8 @@ pub fn drain_swarm_events(
                             let target = broker_table.get(&cell).unwrap_or_else(|| broker.clone());
                             let topic = envelope.topic.clone();
                             let _ = target
-                                .publish(&topic, envelope);
+                                .tell(qdos_broker::Publish { topic, message: envelope })
+                                .try_send();
                         }
                         Err(e) => {
                             warn!(

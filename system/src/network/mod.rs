@@ -5,7 +5,7 @@ use std::sync::Arc;
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, Msg, network};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use tokio::io;
 use tracing::{debug, info, trace, warn};
 
@@ -18,12 +18,12 @@ mod link;
 /// Subscribes to `network/*` broker events from `hw::NetIface` actors to
 /// track known interfaces. Auto-configures Ethernet interfaces via DHCP.
 pub struct NetworkManager {
-    broker: QdosBroker,
+    broker: BrokerRef,
     interfaces: HashMap<String, network::InterfaceInfo>,
     connections: HashMap<String, network::ConnectionInfo>,
 }
 
-pub fn network_manager(broker: QdosBroker) -> ActorRef<NetworkManager> {
+pub fn network_manager(broker: BrokerRef) -> ActorRef<NetworkManager> {
     NetworkManager::spawn(NetworkManager {
         broker,
         interfaces: HashMap::new(),
@@ -152,10 +152,11 @@ impl NetworkManager {
 }
 
 /// Receive network events delivered by the broker.
-impl Message<Envelope> for NetworkManager {
+impl Message<Arc<Envelope>> for NetworkManager {
     type Reply = ();
 
-    async fn handle(&mut self, envelope: Envelope, ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, msg: Arc<Envelope>, ctx: &mut Context<Self, Self::Reply>) {
+        let envelope = Arc::unwrap_or_clone(msg);
         let Msg::Network(network::Msg::Event(event)) = envelope.msg else {
             return;
         };
@@ -196,13 +197,10 @@ impl Actor for NetworkManager {
     type Error = io::Error;
 
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        this.broker.subscribe_direct("network/*", {
-            let r = actor_ref.clone();
-            move |env: Arc<Envelope>| {
-                let env = Arc::unwrap_or_clone(env);
-                let _ = r.tell(env).try_send();
-            }
-        });
+        let _ = this.broker.ask(qdos_broker::Subscribe {
+            pattern: "network/*".into(),
+            recipient: actor_ref.clone().recipient(),
+        }).await.map_err(|e| io::Error::other(e.to_string()))?;
         debug!("Network manager started");
         Ok(this)
     }
@@ -225,8 +223,8 @@ impl NetworkManager {
     fn publish(&self, topic: &str, event: network::Event) {
         let _ = self
             .broker
-            .publish(topic, Envelope::new(topic, network::Msg::Event(event)));
-
+            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, network::Msg::Event(event)) })
+            .try_send();
     }
 }
 

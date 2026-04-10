@@ -4,7 +4,7 @@ use kameo::prelude::*;
 use qdos_system_api::msg::log as log_msg;
 use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
 
-use crate::broker::QdosBroker;
+use crate::BrokerRef;
 use tokio::io;
 use tracing::info;
 
@@ -20,7 +20,7 @@ pub struct System {
     net: ActorRef<NetworkManager>,
     containers: ActorRef<ContainerManager>,
     spaces: ActorRef<SpaceRegistry>,
-    broker: QdosBroker,
+    broker: BrokerRef,
     ipc: ActorRef<IpcBridge>,
 }
 
@@ -52,7 +52,8 @@ impl Message<Cmd> for System {
                 info!("System shutting down");
                 let _ = self
                     .broker
-                    .publish("system/stopping", Envelope::new("system/stopping", sys_msg::Event::Stopping));
+                    .tell(qdos_broker::Publish { topic: "system/stopping".into(), message: Envelope::new("system/stopping", sys_msg::Event::Stopping) })
+                    .try_send();
 
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
@@ -73,10 +74,11 @@ impl Message<Cmd> for System {
 }
 
 /// Handle display events delivered by the broker.
-impl Message<Envelope> for System {
+impl Message<Arc<Envelope>> for System {
     type Reply = ();
 
-    async fn handle(&mut self, envelope: Envelope, ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, msg: Arc<Envelope>, ctx: &mut Context<Self, Self::Reply>) {
+        let envelope = Arc::unwrap_or_clone(msg);
         match envelope.topic.as_str() {
             "system/shutdown" => {
                 let _ = ctx.actor_ref().tell(Cmd::Stop).await;
@@ -93,10 +95,11 @@ impl Message<Envelope> for System {
                     let entries = crate::logs::query(filter);
                     let _ = self
                         .broker
-                        .publish(
-                            "log/response",
-                            Envelope::new("log/response", log_msg::Msg::Response(log_msg::Response::Entries(entries))),
-                        );
+                        .tell(qdos_broker::Publish {
+                            topic: "log/response".into(),
+                            message: Envelope::new("log/response", log_msg::Msg::Response(log_msg::Response::Entries(entries))),
+                        })
+                        .try_send();
 
                 }
                 return;
@@ -118,7 +121,7 @@ impl Message<Envelope> for System {
 
 impl System {
     pub fn new(
-        broker: QdosBroker,
+        broker: BrokerRef,
         hw: ActorRef<Devices>,
         net: ActorRef<NetworkManager>,
         containers: ActorRef<ContainerManager>,
@@ -137,25 +140,23 @@ impl System {
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
         // Subscribe to display events, power control, and log queries.
-        let deliver = {
-            let r = actor_ref.clone();
-            move |env: Arc<Envelope>| {
-                let env = Arc::unwrap_or_clone(env);
-                let _ = r.tell(env).try_send();
-            }
-        };
-        self.broker.subscribe_direct("display/*", deliver.clone());
-        self.broker.subscribe_direct("system/shutdown", deliver.clone());
-        self.broker.subscribe_direct("system/reboot", deliver.clone());
-        self.broker.subscribe_direct("log/request", deliver);
+        let recipient = actor_ref.clone().recipient();
+        for pattern in &["display/*", "system/shutdown", "system/reboot", "log/request"] {
+            let _ = self.broker.ask(qdos_broker::Subscribe {
+                pattern: (*pattern).into(),
+                recipient: recipient.clone(),
+            }).await.map_err(|e| io::Error::other(e.to_string()))?;
+        }
 
         let _ = self
             .broker
-            .publish("system/ready", Envelope::new("system/ready", sys_msg::Event::Ready));
+            .tell(qdos_broker::Publish {
+                topic: "system/ready".into(),
+                message: Envelope::new("system/ready", sys_msg::Event::Ready),
+            })
+            .try_send();
 
-
-        // Periodic status broadcast — now safe with QdosBroker (no task
-        // spawn per delivery, no Envelope clone, just Arc try_send).
+        // Periodic status broadcast.
         let broker = self.broker.clone();
         let hw = self.hw.clone();
         let start = std::time::Instant::now();
@@ -179,11 +180,11 @@ impl System {
                     uptime_secs: start.elapsed().as_secs(),
                 };
                 let _ = broker
-                    .publish(
-                        "system/status",
-                        Envelope::new("system/status", sys_msg::Event::Status(status)),
-                    );
-
+                    .tell(qdos_broker::Publish {
+                        topic: "system/status".into(),
+                        message: Envelope::new("system/status", sys_msg::Event::Status(status)),
+                    })
+                    .try_send();
             }
         });
 
