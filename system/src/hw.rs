@@ -67,7 +67,7 @@ const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
 /// These are the critical drivers (GPU, storage, input) for each board.
 const BOARD_MODULES: &[&str] = {
     #[cfg(feature = "hw-qemu-x86")]
-    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input", "snd_intel8x0"] }
+    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input", "snd_hda_intel"] }
     #[cfg(feature = "hw-qemu-aarch64")]
     { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
     #[cfg(feature = "hw-rpi4")]
