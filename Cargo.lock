@@ -9163,6 +9163,7 @@ dependencies = [
 name = "qdos-system"
 version = "0.1.0"
 dependencies = [
+ "conduits",
  "dhcparse",
  "etherparse",
  "eyra",

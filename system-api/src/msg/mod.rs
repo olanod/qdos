@@ -13,6 +13,7 @@ pub mod p2p;
 pub mod region;
 pub mod skill;
 pub mod space;
+pub mod speech;
 pub mod storage;
 pub mod system;
 

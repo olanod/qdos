@@ -15,6 +15,8 @@ use tracing::{trace, warn};
 
 use crate::system::{Cmd, System};
 
+#[cfg(feature = "distro")]
+mod audio_capture;
 pub mod aipe;
 pub mod container;
 #[cfg(not(feature = "distro"))]
@@ -245,6 +247,11 @@ fn run_system() {
         // These actors need /run and /data to be mounted
         #[cfg(feature = "distro")]
         let _audio = hw::audio::audio_manager(broker.clone());
+        // Audio capture: mic → ring buffer, activated on card detection.
+        #[cfg(feature = "distro")]
+        let _audio_capture = audio_capture::AudioCapture::spawn(
+            audio_capture::AudioCapture::new(broker.clone()),
+        );
         // Input devices: read /dev/input/event* directly, publish to input/*.
         // Only meaningful on real hardware where /dev/input exists.
         #[cfg(feature = "distro")]

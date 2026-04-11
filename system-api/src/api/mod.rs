@@ -60,6 +60,8 @@ mod log;
 #[cfg(feature = "log")]
 pub use log::LogApi;
 
+pub mod speech;
+
 pub(crate) fn no_response() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "no response")
 }
