@@ -482,8 +482,17 @@ fn handle_event(ui: &slint::Weak<SystemUi>, envelope: Envelope) {
         Msg::Input(msg::input::Msg::Event(event)) => handle_input_event(ui, event),
         Msg::Display(event) => handle_display_event(ui, event),
         Msg::Install(msg::install::Msg::Event(event)) => handle_install_event(ui, event),
-        Msg::Install(msg::install::Msg::Response(resp)) => handle_install_response(ui, resp),
-        _ => {}
+        Msg::Install(msg::install::Msg::Response(resp)) => {
+            tracing::info!("ipc_bridge: got install response");
+            handle_install_response(ui, resp);
+        }
+        Msg::Install(ref other) => {
+            tracing::info!("ipc_bridge: got install msg (not event/response): {other:?}");
+        }
+        ref other => {
+            tracing::trace!("ipc_bridge: unhandled msg on topic={}", envelope.topic);
+            let _ = other;
+        }
     }
 }
 
