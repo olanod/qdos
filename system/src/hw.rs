@@ -277,12 +277,9 @@ impl Message<DeviceDetected> for Devices {
                     modules.remove(*blocked);
                 }
                 debug!("Loading {} modules", modules.len());
-                ctx.actor_ref()
-                    .tell(LoadModules { modules })
-                    .await
-                    .map_err(io::Error::other)?;
-
-                // Scan block devices AFTER essential modules (btrfs, evdev) are loaded.
+                // Load directly (not via tell) so we block until ALL modules
+                // are registered before scanning block devices.
+                self.load_modules(modules).await?;
                 self.scan_block_devices().await;
             }
             StreamMessage::Next(event) => {
