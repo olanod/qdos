@@ -227,7 +227,12 @@ async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Res
         };
         // Unmount any existing tmpfs at the mount point first.
         let _ = rustix::mount::unmount(&mount_point, rustix::mount::UnmountFlags::DETACH);
-        mount(&dev_path, &mount_point, c"btrfs", flags, c"").map_err(|e| {
+
+        // Use &str like mount_essential does (PathBuf caused ENODEV).
+        let dev = dev_path.to_str().ok_or_else(|| io::Error::other("invalid device path"))?;
+        let mnt = mount_point.to_str().ok_or_else(|| io::Error::other("invalid mount point"))?;
+        info!("mount: {dev} → {mnt} (btrfs, flags={:?})", flags);
+        mount(dev, mnt, "btrfs", flags, c"").map_err(|e| {
             warn!("mount: {e}");
             io::Error::from(e)
         })
