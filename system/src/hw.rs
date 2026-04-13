@@ -131,6 +131,7 @@ impl Devices {
                 warn!("Module not found: {module}");
                 continue;
             };
+            info!("Loading module: {module}");
             let mut set = JoinSet::<io::Result<_>>::new();
             let semaphore = Arc::new(Semaphore::new(1));
             for path in mod_paths {
