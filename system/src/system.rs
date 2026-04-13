@@ -190,23 +190,44 @@ impl System {
 
         info!("System ready");
 
-        // Check if a persistent root partition exists. If not after 10s,
-        // publish install/needed so the UI shows the installer wizard.
-        let broker_check = self.broker.clone();
+        // Wait for storage/root (persistent partition found) or timeout.
+        // Subscribe to storage/* to detect when the root partition mounts.
+        let (root_tx, mut root_rx) = tokio::sync::oneshot::channel::<()>();
+        let root_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(root_tx)));
+        let broker_sub = self.broker.clone();
+        let root_tx_clone = root_tx.clone();
+        // Subscribe to storage events via a small drain task.
+        let mut storage_sub = broker_sub.ask(qdos_broker::Subscribe {
+            pattern: "storage/*".into(),
+            recipient: {
+                // Inline actor that watches for Root event.
+                #[derive(kameo::Actor)]
+                struct RootWatcher(std::sync::Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>);
+                impl kameo::message::Message<std::sync::Arc<Envelope>> for RootWatcher {
+                    type Reply = ();
+                    async fn handle(&mut self, env: std::sync::Arc<Envelope>, _ctx: &mut kameo::message::Context<Self, Self::Reply>) {
+                        if env.topic == "storage/root" {
+                            if let Some(tx) = self.0.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                        }
+                    }
+                }
+                let watcher = RootWatcher::spawn(RootWatcher(root_tx_clone));
+                watcher.recipient()
+            },
+        }).await.map_err(|e| io::Error::other(e.to_string()))?;
+
+        let broker_install = self.broker.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            // Check if /qdos is a real filesystem (not the boot tmpfs).
-            // btrfs magic = 0x9123683E, tmpfs magic = 0x01021994.
-            let is_persistent = rustix::fs::statfs("/qdos")
-                .map(|s| {
-                    // TMPFS_MAGIC = 0x01021994. statfs f_type is a FsWord.
-                    let ftype: i64 = unsafe { std::mem::transmute(s.f_type) };
-                    ftype != 0x01021994
-                })
-                .unwrap_or(false);
-            if !is_persistent {
+            // Wait up to 15s for the root partition or timeout.
+            let found = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                root_rx,
+            ).await;
+            if found.is_err() || found.unwrap().is_err() {
                 info!("system: no persistent root found, triggering installer");
-                let _ = broker_check
+                let _ = broker_install
                     .tell(qdos_broker::Publish {
                         topic: "install/needed".into(),
                         message: Envelope::new(
