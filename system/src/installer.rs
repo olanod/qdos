@@ -68,6 +68,10 @@ impl Message<Arc<Envelope>> for Installer {
         match req {
             install::Request::ListDisks => {
                 let disks = list_installable_disks().await;
+                info!("installer: found {} installable disk(s)", disks.len());
+                for d in &disks {
+                    info!("  {} — {}MB, fs={}", d.device, d.size_mb, d.has_filesystem);
+                }
                 self.respond("install/response", install::Response::Disks(disks));
             }
             install::Request::Install { device } => {
@@ -179,6 +183,8 @@ async fn list_installable_disks() -> Vec<DiskInfo> {
             || name.starts_with("ram")
             || name.starts_with("zram")
             || name.starts_with("dm-")
+            || name.starts_with("sr")    // CDROM/optical
+            || name.starts_with("fd")    // floppy
         {
             continue;
         }
@@ -205,7 +211,16 @@ async fn list_installable_disks() -> Vec<DiskInfo> {
             device: name.to_string(),
             size_mb,
             has_filesystem,
+            recommended: false,
         });
+    }
+
+    // Mark the largest disk as recommended.
+    if let Some(idx) = disks.iter().enumerate()
+        .max_by_key(|(_, d)| d.size_mb)
+        .map(|(i, _)| i)
+    {
+        disks[idx].recommended = true;
     }
 
     disks

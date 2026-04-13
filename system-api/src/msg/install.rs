@@ -41,4 +41,6 @@ pub struct DiskInfo {
     pub size_mb: u64,
     /// True if a filesystem was detected (will be overwritten on install).
     pub has_filesystem: bool,
+    /// True if this is the recommended install target (largest non-removable).
+    pub recommended: bool,
 }

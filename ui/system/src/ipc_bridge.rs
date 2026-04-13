@@ -230,6 +230,7 @@ async fn handle_cmd(
             }
         }
         Cmd::InstallListDisks => {
+            tracing::info!("ipc_bridge: sending install/request ListDisks");
             let _ = send_publish(
                 sender,
                 "install/request",
@@ -519,6 +520,7 @@ fn handle_install_response(ui: &slint::Weak<SystemUi>, resp: msg::install::Respo
                         device: d.device.into(),
                         size_mb: d.size_mb as i32,
                         has_filesystem: d.has_filesystem,
+                        recommended: d.recommended,
                     })
                     .collect();
                 let rc = std::rc::Rc::new(slint::VecModel::from(model));

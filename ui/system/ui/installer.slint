@@ -7,6 +7,7 @@ export struct InstallDisk {
     device: string,
     size-mb: int,
     has-filesystem: bool,
+    recommended: bool,
 }
 
 export component Installer inherits FocusScope {
@@ -89,6 +90,13 @@ export component Installer inherits FocusScope {
                             text: disk.has-filesystem ? "has data" : "empty";
                             color: disk.has-filesystem ? #a0782a : #5a8a5a;
                             font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        if disk.recommended: Text {
+                            text: "recommended";
+                            color: #5a8a5a;
+                            font-size: 11px;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
                     }
