@@ -5,6 +5,7 @@ pub mod audio;
 pub mod device;
 pub mod display;
 pub mod input;
+pub mod install;
 #[cfg(feature = "log")]
 pub mod log;
 pub mod machine;
@@ -124,6 +125,7 @@ pub enum Msg {
     Input(input::Msg),
     Skill(skill::Msg),
     P2p(p2p::Msg),
+    Install(install::Msg),
     #[cfg(feature = "log")]
     Log(log::Msg),
 }

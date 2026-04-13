@@ -46,6 +46,12 @@ pub enum Cmd {
     SetLogLevel(i32),
     /// Re-query logs with verbosity + target filter.
     FilterLogs { verbosity: i32, target: String },
+    /// Request the list of installable disks.
+    InstallListDisks,
+    /// Run the install on a specific device.
+    InstallRun { device: String },
+    /// Install done — transition to welcome.
+    InstallDone,
 }
 
 /// Shared sender so code running on the Slint thread (e.g. `dispatch_key`
@@ -119,6 +125,7 @@ async fn run(
     transport.subscribe("aipe/*").await?;
     transport.subscribe("log/*").await?;
     transport.subscribe("display/*").await?;
+    transport.subscribe("install/*").await?;
 
     let (mut sender, mut receiver) = transport.split();
 
@@ -221,6 +228,29 @@ async fn handle_cmd(
             if let Err(e) = await_log_query(sender, raw_rx, ui, filter).await {
                 tracing::warn!("ipc_bridge: log refresh failed: {e}");
             }
+        }
+        Cmd::InstallListDisks => {
+            let _ = send_publish(
+                sender,
+                "install/request",
+                Msg::Install(msg::install::Msg::Request(msg::install::Request::ListDisks)),
+            ).await;
+        }
+        Cmd::InstallRun { device } => {
+            let _ = send_publish(
+                sender,
+                "install/request",
+                Msg::Install(msg::install::Msg::Request(msg::install::Request::Install { device })),
+            ).await;
+        }
+        Cmd::InstallDone => {
+            // Transition from installer to welcome.
+            let handle = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = handle.upgrade() {
+                    ui.set_screen(crate::screen::WELCOME);
+                }
+            });
         }
     }
     Ok(())
@@ -450,8 +480,56 @@ fn handle_event(ui: &slint::Weak<SystemUi>, envelope: Envelope) {
         Msg::System(msg::system::Msg::Event(event)) => handle_system_event(ui, event),
         Msg::Input(msg::input::Msg::Event(event)) => handle_input_event(ui, event),
         Msg::Display(event) => handle_display_event(ui, event),
+        Msg::Install(msg::install::Msg::Event(event)) => handle_install_event(ui, event),
+        Msg::Install(msg::install::Msg::Response(resp)) => handle_install_response(ui, resp),
         _ => {}
     }
+}
+
+fn handle_install_event(ui: &slint::Weak<SystemUi>, event: msg::install::Event) {
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = handle.upgrade() else { return };
+        match event {
+            msg::install::Event::Needed => {
+                tracing::info!("ipc_bridge: install needed, showing wizard");
+                ui.set_screen(crate::screen::INSTALLER);
+                // Request disk list.
+                send(Cmd::InstallListDisks);
+            }
+            msg::install::Event::Progress(text) => {
+                ui.set_install_progress(text.into());
+            }
+            msg::install::Event::Complete => {
+                ui.set_install_step(3);
+            }
+        }
+    });
+}
+
+fn handle_install_response(ui: &slint::Weak<SystemUi>, resp: msg::install::Response) {
+    let handle = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(ui) = handle.upgrade() else { return };
+        match resp {
+            msg::install::Response::Disks(disks) => {
+                let model: Vec<crate::InstallDisk> = disks
+                    .into_iter()
+                    .map(|d| crate::InstallDisk {
+                        device: d.device.into(),
+                        size_mb: d.size_mb as i32,
+                        has_filesystem: d.has_filesystem,
+                    })
+                    .collect();
+                let rc = std::rc::Rc::new(slint::VecModel::from(model));
+                ui.set_install_disks(slint::ModelRc::from(rc));
+            }
+            msg::install::Response::Error(e) => {
+                tracing::warn!("install error: {e}");
+                ui.set_install_progress(format!("Error: {e}").into());
+            }
+        }
+    });
 }
 
 fn handle_input_event(ui: &slint::Weak<SystemUi>, event: msg::input::Event) {

@@ -1,0 +1,213 @@
+// First-boot installer wizard.
+//
+// Shown when no persistent /qdos partition is found. Keyboard-navigated,
+// paper-texture background matching the Welcome screen.
+
+export struct InstallDisk {
+    device: string,
+    size-mb: int,
+    has-filesystem: bool,
+}
+
+export component Installer inherits FocusScope {
+    in property <image> paper-texture;
+    in property <[InstallDisk]> disks;
+    in property <string> progress-text;
+
+    // 0 = disk selection, 1 = confirm, 2 = installing, 3 = done
+    in-out property <int> step: 0;
+    in-out property <int> selected-disk: 0;
+
+    callback select-disk(string);
+    callback confirm-install();
+
+    init => { self.focus(); }
+
+    // Paper background
+    Image {
+        source: paper-texture;
+        width: root.width;
+        height: root.height;
+        image-fit: cover;
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 24px;
+        padding: 48px;
+
+        // Title
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                text: "qdos setup";
+                color: #3a332e;
+                font-size: 28px;
+                font-weight: 700;
+            }
+        }
+
+        // Step 0: Disk selection
+        if step == 0: VerticalLayout {
+            spacing: 16px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: disks.length == 0
+                        ? "looking for disks..."
+                        : "select a disk to install qdos";
+                    color: #5a4e3e;
+                    font-size: 16px;
+                }
+            }
+
+            if disks.length > 0: VerticalLayout {
+                spacing: 4px;
+                for disk[i] in disks : Rectangle {
+                    height: 40px;
+                    background: i == selected-disk ? #e8dfcf : transparent;
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 16px;
+                        Text {
+                            text: "/dev/" + disk.device;
+                            color: #3a332e;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: disk.size-mb >= 1024
+                                ? Math.round(disk.size-mb / 1024) + " GB"
+                                : disk.size-mb + " MB";
+                            color: #8a7f75;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: disk.has-filesystem ? "has data" : "empty";
+                            color: disk.has-filesystem ? #a0782a : #5a8a5a;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "n/e to select · enter to continue";
+                    color: #b8aa98;
+                    font-size: 12px;
+                }
+            }
+        }
+
+        // Step 1: Confirm
+        if step == 1: VerticalLayout {
+            spacing: 20px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "this will erase all data on /dev/"
+                        + (selected-disk < disks.length ? disks[selected-disk].device : "?");
+                    color: #5a4e3e;
+                    font-size: 16px;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "press enter to install · esc to go back";
+                    color: #b8aa98;
+                    font-size: 12px;
+                }
+            }
+        }
+
+        // Step 2: Installing
+        if step == 2: VerticalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "installing...";
+                    color: #5a4e3e;
+                    font-size: 16px;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: progress-text;
+                    color: #8a7f75;
+                    font-size: 14px;
+                }
+            }
+        }
+
+        // Step 3: Done
+        if step == 3: VerticalLayout {
+            spacing: 20px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "installation complete";
+                    color: #5a4e3e;
+                    font-size: 16px;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "press enter to continue";
+                    color: #b8aa98;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+
+    key-pressed(event) => {
+        // Disk selection
+        if (step == 0 && disks.length > 0) {
+            if (event.text == "n" || event.text == "j") {
+                selected-disk = Math.min(disks.length - 1, selected-disk + 1);
+                return accept;
+            }
+            if (event.text == "e" || event.text == "k") {
+                selected-disk = Math.max(0, selected-disk - 1);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                step = 1;
+                return accept;
+            }
+        }
+
+        // Confirm
+        if (step == 1) {
+            if (event.text == Key.Return) {
+                step = 2;
+                root.confirm-install();
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                step = 0;
+                return accept;
+            }
+        }
+
+        // Done
+        if (step == 3) {
+            if (event.text == Key.Return) {
+                root.select-disk("done");
+                return accept;
+            }
+        }
+
+        reject
+    }
+}

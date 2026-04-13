@@ -1,15 +1,16 @@
 import { Welcome } from "welcome.slint";
 import { ErrorScreen } from "error.slint";
 import { Overlay, TreeRow, LogRow } from "overlay.slint";
+import { Installer, InstallDisk } from "installer.slint";
 
-export { TreeRow, LogRow }
+export { TreeRow, LogRow, InstallDisk }
 
 // Screen states:
 //   0 = Welcome (avatar + Start button, shown immediately on boot)
 //   2 = Main    (fullscreen viewport, faded in)
 //   3 = Overlay (maintenance panel, modal)
 //   4 = Error   (client crashed)
-//   5 = Installer [Phase 4]
+//   5 = Installer (first-boot wizard)
 
 export component SystemUi inherits Window {
     background: #F5F1EC;
@@ -44,6 +45,13 @@ export component SystemUi inherits Window {
     callback overlay-stop-aipe(int);
     callback overlay-set-log-level(int);
     callback overlay-refresh-logs(int, string);
+
+    // Installer.
+    in-out property <[InstallDisk]> install-disks;
+    in-out property <string> install-progress;
+    in-out property <int> install-step: 0;
+    callback install-confirm();
+    callback install-done();
 
     // --- Screen 0: Welcome ---
     welcome := Welcome {
@@ -93,5 +101,21 @@ export component SystemUi inherits Window {
         width: root.width;
         height: root.height;
         restart() => { root.restart(); }
+    }
+
+    // --- Screen 5: Installer ---
+    if screen == 5: Installer {
+        paper-texture: root.paper-texture;
+        disks: root.install-disks;
+        progress-text: root.install-progress;
+        step: root.install-step;
+        width: root.width;
+        height: root.height;
+        confirm-install() => { root.install-confirm(); }
+        select-disk(action) => {
+            if (action == "done") {
+                root.install-done();
+            }
+        }
     }
 }

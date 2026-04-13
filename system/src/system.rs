@@ -189,6 +189,33 @@ impl System {
         });
 
         info!("System ready");
+
+        // Check if a persistent root partition exists. If not after 10s,
+        // publish install/needed so the UI shows the installer wizard.
+        let broker_check = self.broker.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            // Check if /qdos is still a tmpfs (no persistent root mounted).
+            let is_tmpfs = match tokio::fs::metadata("/qdos/config").await {
+                Ok(_) => false, // config dir exists → persistent root
+                Err(_) => true, // doesn't exist → still tmpfs
+            };
+            if is_tmpfs {
+                info!("system: no persistent root found, triggering installer");
+                let _ = broker_check
+                    .tell(qdos_broker::Publish {
+                        topic: "install/needed".into(),
+                        message: Envelope::new(
+                            "install/needed",
+                            qdos_system_api::msg::install::Msg::Event(
+                                qdos_system_api::msg::install::Event::Needed,
+                            ),
+                        ),
+                    })
+                    .try_send();
+            }
+        });
+
         Ok(())
     }
 }

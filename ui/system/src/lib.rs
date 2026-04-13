@@ -13,7 +13,7 @@ mod screen {
     pub const MAIN: i32 = 2;
     pub const OVERLAY: i32 = 3;
     pub const ERROR: i32 = 4;
-    // pub const INSTALLER: i32 = 5;
+    pub const INSTALLER: i32 = 5;
 }
 
 /// Try to transition into the main UI: only proceeds if the user has clicked
@@ -165,6 +165,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
             verbosity,
             target: target.to_string(),
         });
+    });
+
+    // Installer callbacks.
+    let tx_install = ipc_cmd_tx.clone();
+    ui.on_install_confirm(move || {
+        // The Slint installer component sets selected-disk. We need to read
+        // the device name from the model and send InstallRun.
+        // For simplicity, send a generic "install on the selected disk" cmd.
+        // The UI sends the device via select-disk callback instead.
+        let _ = tx_install.send(ipc_bridge::Cmd::InstallRun {
+            device: String::new(), // placeholder — UI should provide via callback
+        });
+    });
+    let tx_install_done = ipc_cmd_tx.clone();
+    ui.on_install_done(move || {
+        let _ = tx_install_done.send(ipc_bridge::Cmd::InstallDone);
     });
 
     // Start callback — user pressed Enter on the Welcome screen

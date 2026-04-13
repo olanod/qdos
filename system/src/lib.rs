@@ -17,6 +17,7 @@ use crate::system::{Cmd, System};
 
 #[cfg(feature = "distro")]
 mod audio_capture;
+mod installer;
 pub mod aipe;
 pub mod container;
 #[cfg(not(feature = "distro"))]
@@ -272,6 +273,7 @@ fn run_system() {
             swarm_tx.unwrap(),
             broker_table,
         ));
+        let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
         let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
