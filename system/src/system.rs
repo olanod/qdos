@@ -195,12 +195,15 @@ impl System {
         let broker_check = self.broker.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            // Check if /qdos is still a tmpfs (no persistent root mounted).
-            let is_tmpfs = match tokio::fs::metadata("/qdos/config").await {
-                Ok(_) => false, // config dir exists → persistent root
-                Err(_) => true, // doesn't exist → still tmpfs
+            // Check /proc/mounts for a real filesystem on /qdos (not tmpfs).
+            let is_persistent = match tokio::fs::read_to_string("/proc/mounts").await {
+                Ok(mounts) => mounts.lines().any(|l| {
+                    let parts: Vec<&str> = l.split_whitespace().collect();
+                    parts.len() >= 3 && parts[1] == "/qdos" && parts[2] != "tmpfs"
+                }),
+                Err(_) => false,
             };
-            if is_tmpfs {
+            if !is_persistent {
                 info!("system: no persistent root found, triggering installer");
                 let _ = broker_check
                     .tell(qdos_broker::Publish {
