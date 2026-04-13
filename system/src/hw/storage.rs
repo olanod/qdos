@@ -225,6 +225,8 @@ async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Res
         } else {
             MountFlags::NOSUID | MountFlags::NODEV
         };
+        // Unmount any existing tmpfs at the mount point first.
+        let _ = rustix::mount::unmount(&mount_point, rustix::mount::UnmountFlags::DETACH);
         mount(&dev_path, &mount_point, c"btrfs", flags, c"").map_err(|e| {
             warn!("mount: {e}");
             io::Error::from(e)
