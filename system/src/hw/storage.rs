@@ -225,7 +225,7 @@ async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Res
         } else {
             MountFlags::NOSUID | MountFlags::NODEV
         };
-        mount(&dev_path, &mount_point, "btrfs", flags, c"").map_err(|e| {
+        mount(&dev_path, &mount_point, c"btrfs", flags, c"").map_err(|e| {
             warn!("mount: {e}");
             io::Error::from(e)
         })

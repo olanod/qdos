@@ -220,7 +220,7 @@ impl Devices {
             if size_bytes < 1024 * 1024 {
                 continue;
             }
-            debug!("Block device found during scan: {name_str}");
+            info!("Block device found during scan: {name_str} ({} MB)", size_bytes / (1024 * 1024));
             let actor = storage::Storage::spawn(storage::Storage::new(
                 self.broker.clone(),
                 name_str.to_owned(),
