@@ -166,7 +166,8 @@ impl Devices {
         // (uevents may have been missed if they arrived while loading)
         self.scan_drm_devices().await;
         self.scan_sound_cards().await;
-        self.scan_block_devices().await;
+        // Block devices scanned AFTER StreamMessage::Started loads
+        // ESSENTIAL_MODULES (btrfs) — otherwise mount fails with ENODEV.
 
         Ok(())
     }
@@ -280,6 +281,9 @@ impl Message<DeviceDetected> for Devices {
                     .tell(LoadModules { modules })
                     .await
                     .map_err(io::Error::other)?;
+
+                // Scan block devices AFTER essential modules (btrfs, evdev) are loaded.
+                self.scan_block_devices().await;
             }
             StreamMessage::Next(event) => {
                 let (topic, subsystem) = match &event {

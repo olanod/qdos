@@ -214,6 +214,18 @@ fn is_safe_label(label: &str) -> bool {
 
 async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Result<()> {
     fs::create_dir_all(mount_point).await?;
+    // Debug: check /proc/filesystems from async context (before spawn_blocking).
+    if let Ok(fs_list) = tokio::fs::read_to_string("/proc/filesystems").await {
+        let has_btrfs = fs_list.lines().any(|l| l.contains("btrfs"));
+        let count = fs_list.lines().count();
+        let names: Vec<&str> = fs_list.lines()
+            .filter_map(|l| l.split_whitespace().last())
+            .collect();
+        info!("mount check: /proc/filesystems ({count}): {names:?}, btrfs={has_btrfs}");
+    } else {
+        warn!("mount check: can't read /proc/filesystems");
+    }
+
     let dev_path = dev_path.to_owned();
     let mount_point = mount_point.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -231,8 +243,27 @@ async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Res
         // Use &str like mount_essential does (PathBuf caused ENODEV).
         let dev = dev_path.to_str().ok_or_else(|| io::Error::other("invalid device path"))?;
         let mnt = mount_point.to_str().ok_or_else(|| io::Error::other("invalid mount point"))?;
+        // Debug: check if btrfs is registered in the kernel.
+        // Read OUTSIDE spawn_blocking to ensure we see the real /proc.
+        let fs_list_result = std::fs::read_to_string("/proc/filesystems");
+        if let Ok(fs_list) = fs_list_result {
+            let has_btrfs = fs_list.lines().any(|l| l.contains("btrfs"));
+            info!("mount: /proc/filesystems has btrfs: {has_btrfs}");
+            if !has_btrfs {
+                warn!("mount: btrfs not in /proc/filesystems! Available: {fs_list}");
+            }
+        }
+        // Debug: check if device exists
+        info!("mount: /dev/vda exists: {}", std::path::Path::new("/dev/vda").exists());
         info!("mount: {dev} → {mnt} (btrfs, flags={:?})", flags);
-        mount(dev, mnt, "btrfs", flags, c"").map_err(|e| {
+        // Try read-write first, fall back to read-only if ENODEV.
+        match mount(dev, mnt, "btrfs", flags, c"") {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                warn!("mount rw failed: {e}, trying read-only");
+            }
+        }
+        mount(dev, mnt, "btrfs", flags | MountFlags::RDONLY, c"").map_err(|e| {
             warn!("mount: {e}");
             io::Error::from(e)
         })
