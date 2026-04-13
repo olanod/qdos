@@ -86,16 +86,25 @@ impl Actor for InputManager {
             devices: Arc::clone(&this.devices),
         };
         tokio::spawn(async move {
-            for _ in 0..50 {
+            for attempt in 0..50 {
                 let _ = trigger_input_coldplug();
-                if let Ok(ids) = enumerate_input_devices()
-                    && !ids.is_empty()
-                {
-                    debug!("input: coldplug found {} device(s)", ids.len());
-                    for id in ids {
-                        spawn_device_reader(&mgr_retry, id).await;
+                match enumerate_input_devices() {
+                    Ok(ids) if !ids.is_empty() => {
+                        info!("input: coldplug found {} device(s) on attempt {attempt}", ids.len());
+                        for id in ids {
+                            spawn_device_reader(&mgr_retry, id).await;
+                        }
+                        break;
                     }
-                    break;
+                    Ok(_) => {}
+                    Err(e) if attempt % 10 == 0 => {
+                        // Log periodically to track progress.
+                        let dev_input_exists = std::path::Path::new("/dev/input").exists();
+                        let sys_count = std::fs::read_dir("/sys/class/input")
+                            .map(|d| d.count()).unwrap_or(0);
+                        info!("input: coldplug attempt {attempt}: {e}, /dev/input={dev_input_exists}, /sys/class/input={sys_count} entries");
+                    }
+                    Err(_) => {}
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
