@@ -195,14 +195,15 @@ impl System {
         let broker_check = self.broker.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            // Check /proc/mounts for a real filesystem on /qdos (not tmpfs).
-            let is_persistent = match tokio::fs::read_to_string("/proc/mounts").await {
-                Ok(mounts) => mounts.lines().any(|l| {
-                    let parts: Vec<&str> = l.split_whitespace().collect();
-                    parts.len() >= 3 && parts[1] == "/qdos" && parts[2] != "tmpfs"
-                }),
-                Err(_) => false,
-            };
+            // Check if /qdos is a real filesystem (not the boot tmpfs).
+            // btrfs magic = 0x9123683E, tmpfs magic = 0x01021994.
+            let is_persistent = rustix::fs::statfs("/qdos")
+                .map(|s| {
+                    // TMPFS_MAGIC = 0x01021994. statfs f_type is a FsWord.
+                    let ftype: i64 = unsafe { std::mem::transmute(s.f_type) };
+                    ftype != 0x01021994
+                })
+                .unwrap_or(false);
             if !is_persistent {
                 info!("system: no persistent root found, triggering installer");
                 let _ = broker_check
