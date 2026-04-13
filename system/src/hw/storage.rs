@@ -110,7 +110,11 @@ impl Actor for Storage {
                 match do_mount(&this.dev_path(), &mount_point, is_root).await {
                     Ok(()) => {
                         let mount = mount_point.to_string_lossy().into_owned();
-                        debug!("Mounted {} at {}", this.name, mount);
+                        if is_root {
+                            info!("Mounted root {} at {}", this.name, mount);
+                        } else {
+                            debug!("Mounted {} at {}", this.name, mount);
+                        }
                         this.mount_point = Some(mount_point);
                         let mount_info = storage::MountInfo {
                             part: this.part_info(),

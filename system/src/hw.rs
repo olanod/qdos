@@ -166,6 +166,7 @@ impl Devices {
         // (uevents may have been missed if they arrived while loading)
         self.scan_drm_devices().await;
         self.scan_sound_cards().await;
+        self.scan_block_devices().await;
 
         Ok(())
     }
@@ -194,6 +195,39 @@ impl Devices {
                 audio::Audio::spawn(audio::Audio::new(self.broker.clone(), idx));
             actor.wait_for_startup().await;
             self.cards.insert(name_str.to_owned(), actor);
+        }
+    }
+
+    async fn scan_block_devices(&mut self) {
+        let Ok(mut entries) = fs::read_dir("/sys/block").await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            // Skip non-storage devices.
+            if name_str.starts_with("loop")
+                || name_str.starts_with("ram")
+                || name_str.starts_with("zram")
+                || name_str.starts_with("dm-")
+            {
+                continue;
+            }
+            if self.disks.contains_key(name_str) {
+                continue;
+            }
+            let size_bytes = storage::read_dev_size(name_str).await;
+            if size_bytes < 1024 * 1024 {
+                continue;
+            }
+            debug!("Block device found during scan: {name_str}");
+            let actor = storage::Storage::spawn(storage::Storage::new(
+                self.broker.clone(),
+                name_str.to_owned(),
+                size_bytes,
+            ));
+            actor.wait_for_startup().await;
+            self.disks.insert(name_str.to_owned(), actor);
         }
     }
 
