@@ -10,7 +10,7 @@ export component Welcome inherits FocusScope {
 
     // Enter / Return / Space triggers Start.
     key-pressed(event) => {
-        if (!starting && (event.text == Key.Return || event.text == Key.Space || event.text == "\n" || event.text == "\r")) {
+        if (!starting && (event.text == Key.Return || event.text == Key.Space)) {
             root.start();
             return accept;
         }

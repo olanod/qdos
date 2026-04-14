@@ -86,25 +86,19 @@ impl Actor for InputManager {
             devices: Arc::clone(&this.devices),
         };
         tokio::spawn(async move {
-            for attempt in 0..50 {
+            // evdev is loaded by Devices::on_start (ESSENTIAL_MODULES) before
+            // this actor starts, so /dev/input/eventN nodes should exist. A
+            // short retry handles any remaining devtmpfs lag.
+            for _ in 0..10 {
                 let _ = trigger_input_coldplug();
-                match enumerate_input_devices() {
-                    Ok(ids) if !ids.is_empty() => {
-                        info!("input: coldplug found {} device(s) on attempt {attempt}", ids.len());
-                        for id in ids {
-                            spawn_device_reader(&mgr_retry, id).await;
-                        }
-                        break;
+                if let Ok(ids) = enumerate_input_devices()
+                    && !ids.is_empty()
+                {
+                    debug!("input: coldplug found {} device(s)", ids.len());
+                    for id in ids {
+                        spawn_device_reader(&mgr_retry, id).await;
                     }
-                    Ok(_) => {}
-                    Err(e) if attempt % 10 == 0 => {
-                        // Log periodically to track progress.
-                        let dev_input_exists = std::path::Path::new("/dev/input").exists();
-                        let sys_count = std::fs::read_dir("/sys/class/input")
-                            .map(|d| d.count()).unwrap_or(0);
-                        info!("input: coldplug attempt {attempt}: {e}, /dev/input={dev_input_exists}, /sys/class/input={sys_count} entries");
-                    }
-                    Err(_) => {}
+                    break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
@@ -144,14 +138,13 @@ async fn open_with_retry(id: DeviceId) -> rusty_input::Result<Device> {
 
 /// Open a device, classify, and (if it's a keyboard for now) spawn a reader task.
 async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
-    info!("input: spawn_device_reader called for {id}");
     // Dedup: coldplug + hotplug + enumeration can all race to deliver the
     // same device. Atomically check-and-insert a sentinel before opening so
     // concurrent callers observe it and bail.
     {
         let mut guard = mgr.devices.lock().await;
         if guard.contains_key(&id) {
-            info!("input: {id} already known, skipping");
+            debug!("input: {id} already known, skipping");
             return;
         }
         guard.insert(id, None);
@@ -168,7 +161,7 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
     };
 
     let info = device.info().clone();
-    info!("input: opened {id} = {:?} {:?}", info.kind, info.name);
+    debug!("input: opened {id} = {:?} {:?}", info.kind, info.name);
 
     let api_kind = wire_kind(info.kind);
     let api_id = api::DeviceId(id.0);
@@ -205,9 +198,7 @@ async fn read_keyboard_loop(
     api_id: api::DeviceId,
     broker: BrokerRef,
 ) -> std::io::Result<()> {
-    info!("input: keyboard reader started for device {:?}", api_id);
     let async_fd = AsyncFd::with_interest(device, tokio::io::Interest::READABLE)?;
-    info!("input: AsyncFd registered for {:?}", api_id);
 
     let mut mods = api::Modifiers::default();
     let mut buf = [rusty_input::InputEvent::default(); 32];
@@ -226,9 +217,6 @@ async fn read_keyboard_loop(
                     };
                     update_modifier(&mut mods, ev.code, state);
                     let text = keymap::translate(ev.code, mods);
-                    if matches!(state, RawKeyState::Pressed) {
-                        info!("input: key code={} text={:?}", ev.code, text);
-                    }
                     let api_state = wire_state(state);
                     let key = api::KeyEvent {
                         device: api_id,

@@ -6,6 +6,7 @@ mod paper;
 pub mod test_client;
 
 slint::include_modules!();
+use slint::Model;
 
 /// Screen state constants matching system-ui.slint.
 mod screen {
@@ -169,14 +170,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     // Installer callbacks.
     let tx_install = ipc_cmd_tx.clone();
+    let ui_install = ui.as_weak();
     ui.on_install_confirm(move || {
-        // The Slint installer component sets selected-disk. We need to read
-        // the device name from the model and send InstallRun.
-        // For simplicity, send a generic "install on the selected disk" cmd.
-        // The UI sends the device via select-disk callback instead.
-        let _ = tx_install.send(ipc_bridge::Cmd::InstallRun {
-            device: String::new(), // placeholder — UI should provide via callback
-        });
+        let Some(ui) = ui_install.upgrade() else { return };
+        let disks = ui.get_install_disks();
+        let sel = ui.get_install_selected_disk() as usize;
+        let device = disks.row_data(sel)
+            .map(|d| d.device.to_string())
+            .unwrap_or_default();
+        let _ = tx_install.send(ipc_bridge::Cmd::InstallRun { device });
     });
     let tx_install_done = ipc_cmd_tx.clone();
     ui.on_install_done(move || {

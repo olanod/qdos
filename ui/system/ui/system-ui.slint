@@ -49,6 +49,7 @@ export component SystemUi inherits Window {
     in-out property <[InstallDisk]> install-disks;
     in-out property <string> install-progress;
     in-out property <int> install-step: 0;
+    in-out property <int> install-selected-disk: 0;
     callback install-confirm();
     callback install-done();
 
@@ -108,6 +109,7 @@ export component SystemUi inherits Window {
         disks: root.install-disks;
         progress-text: root.install-progress;
         step: root.install-step;
+        selected-disk <=> root.install-selected-disk;
         width: root.width;
         height: root.height;
         confirm-install() => { root.install-confirm(); }

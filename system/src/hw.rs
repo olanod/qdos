@@ -131,7 +131,7 @@ impl Devices {
                 warn!("Module not found: {module}");
                 continue;
             };
-            info!("Loading module: {module}");
+            debug!("Loading module: {module}");
             let mut set = JoinSet::<io::Result<_>>::new();
             let semaphore = Arc::new(Semaphore::new(1));
             for path in mod_paths {
@@ -434,10 +434,15 @@ impl Actor for Devices {
     async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         Self::mount_essential().await?;
 
-        // Load board-specific modules first for fast GPU/storage availability
-        if !BOARD_MODULES.is_empty() {
-            let board_mods: HashSet<String> = BOARD_MODULES.iter().map(|s| s.to_string()).collect();
-            let _ = hw.load_modules(board_mods).await;
+        // Load board-specific + essential modules before returning from
+        // on_start. This guarantees they're available when wait_for_startup()
+        // resolves — critical because input_manager needs `evdev` (which
+        // creates /dev/input/eventN nodes) to be loaded before its coldplug
+        // loop starts.
+        {
+            let mut boot_mods: HashSet<String> = BOARD_MODULES.iter().map(|s| s.to_string()).collect();
+            boot_mods.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
+            let _ = hw.load_modules(boot_mods).await;
         }
 
         net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;

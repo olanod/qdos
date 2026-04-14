@@ -87,7 +87,7 @@ fn colemak_dh(code: u16, shift: bool) -> u8 {
 
         codes::KEY_SPACE  => b' ',
         codes::KEY_TAB    => b'\t',
-        codes::KEY_ENTER  => b'\r',  // Slint Key.Return = CR
+        codes::KEY_ENTER  => b'\n',  // Slint Key.Return = '\u{000a}' (LF)
         codes::KEY_ESC    => 0x1b,   // Slint Key.Escape = ESC
 
         _ => 0,
@@ -150,7 +150,7 @@ fn qwerty(code: u16, shift: bool) -> u8 {
 
         codes::KEY_SPACE  => b' ',
         codes::KEY_TAB    => b'\t',
-        codes::KEY_ENTER  => b'\r',  // Slint Key.Return = CR
+        codes::KEY_ENTER  => b'\n',  // Slint Key.Return = '\u{000a}' (LF)
         codes::KEY_ESC    => 0x1b,   // Slint Key.Escape = ESC
 
         _ => 0,
