@@ -598,6 +598,9 @@ fn dispatch_key(ui: &slint::Weak<SystemUi>, key: msg::input::KeyEvent) {
 
 fn dispatch_single_key(ui: &SystemUi, key: msg::input::KeyEvent) {
     use slint::platform::WindowEvent;
+    if matches!(key.state, msg::input::KeyState::Pressed) {
+        tracing::info!("dispatch_key: code={} text={:?} screen={}", key.code, key.text, ui.get_screen());
+    }
 
     if is_overlay_trigger(&key) {
         let screen = ui.get_screen();

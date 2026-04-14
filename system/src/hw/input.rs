@@ -223,6 +223,9 @@ async fn read_keyboard_loop(
                     };
                     update_modifier(&mut mods, ev.code, state);
                     let text = keymap::translate(ev.code, mods);
+                    if matches!(state, RawKeyState::Pressed) {
+                        info!("input: key code={} text={:?}", ev.code, text);
+                    }
                     let api_state = wire_state(state);
                     let key = api::KeyEvent {
                         device: api_id,
