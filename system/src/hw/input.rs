@@ -144,13 +144,14 @@ async fn open_with_retry(id: DeviceId) -> rusty_input::Result<Device> {
 
 /// Open a device, classify, and (if it's a keyboard for now) spawn a reader task.
 async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
+    info!("input: spawn_device_reader called for {id}");
     // Dedup: coldplug + hotplug + enumeration can all race to deliver the
     // same device. Atomically check-and-insert a sentinel before opening so
     // concurrent callers observe it and bail.
     {
         let mut guard = mgr.devices.lock().await;
         if guard.contains_key(&id) {
-            debug!("input: {id} already known, skipping");
+            info!("input: {id} already known, skipping");
             return;
         }
         guard.insert(id, None);
@@ -167,7 +168,7 @@ async fn spawn_device_reader(mgr: &InputManager, id: DeviceId) {
     };
 
     let info = device.info().clone();
-    debug!("input: opened {id} = {:?} {:?}", info.kind, info.name);
+    info!("input: opened {id} = {:?} {:?}", info.kind, info.name);
 
     let api_kind = wire_kind(info.kind);
     let api_id = api::DeviceId(id.0);
@@ -204,7 +205,9 @@ async fn read_keyboard_loop(
     api_id: api::DeviceId,
     broker: BrokerRef,
 ) -> std::io::Result<()> {
+    info!("input: keyboard reader started for device {:?}", api_id);
     let async_fd = AsyncFd::with_interest(device, tokio::io::Interest::READABLE)?;
+    info!("input: AsyncFd registered for {:?}", api_id);
 
     let mut mods = api::Modifiers::default();
     let mut buf = [rusty_input::InputEvent::default(); 32];
