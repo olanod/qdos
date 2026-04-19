@@ -28,6 +28,7 @@ rusty-input = { path = "../support/rusty-input" }
 conduits = { path = "../support/conduits", default-features = false, features = ["audio"] }
 rkyv = "0.8"
 rancor = "0.1"
+btrfs = { path = "../support/btrfs" }
 etherparse = "0.19"
 libp2p = { version = "0.54", optional = true, features = [
     "tokio", "gossipsub", "mdns", "identify",

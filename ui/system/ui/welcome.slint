@@ -3,10 +3,15 @@ export component Welcome inherits FocusScope {
     in property <string> user-name: "friend";
     in property <bool> ready;
     in property <bool> starting;
+    /// True when this screen is currently shown — grabs focus on transition.
+    in property <bool> active;
 
     callback start();
 
     init => { self.focus(); }
+
+    // Re-grab focus whenever we become active (e.g., returning from installer).
+    changed active => { if (active) { self.focus(); } }
 
     // Enter / Return / Space triggers Start.
     key-pressed(event) => {

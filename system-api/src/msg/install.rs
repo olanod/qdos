@@ -13,6 +13,8 @@ pub enum Request {
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Response {
     Disks(Vec<DiskInfo>),
+    /// Installation completed, filesystem mounted at the given path.
+    Installed { mount_point: String },
     Error(String),
 }
 

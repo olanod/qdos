@@ -69,6 +69,7 @@ impl Actor for AudioCapture {
         let _id = this.broker.ask(qdos_broker::Subscribe {
             pattern: "audio/*".into(),
             recipient: actor_ref.recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.map_err(|e| std::io::Error::other(e.to_string()))?;
 
         debug!("audio_capture: waiting for sound card");

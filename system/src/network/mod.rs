@@ -200,6 +200,7 @@ impl Actor for NetworkManager {
         let _ = this.broker.ask(qdos_broker::Subscribe {
             pattern: "network/*".into(),
             recipient: actor_ref.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.map_err(|e| io::Error::other(e.to_string()))?;
         debug!("Network manager started");
         Ok(this)

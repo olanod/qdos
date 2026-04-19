@@ -28,6 +28,8 @@ export component SystemUi inherits Window {
     in-out property <bool> main-ready: false;
     // True after the user clicks Start.
     in-out property <bool> start-requested: false;
+    // True once persistent storage is confirmed (install not needed, or install done).
+    in-out property <bool> storage-ready: false;
 
     // Overlay uptime display (seconds since boot).
     in-out property <int> uptime-secs: 0;
@@ -58,6 +60,7 @@ export component SystemUi inherits Window {
         paper-texture: root.paper-texture;
         ready: root.main-ready;
         starting: root.start-requested;
+        active: screen == 0;
         width: root.width;
         height: root.height;
         opacity: screen == 0 ? 1.0 : 0.0;

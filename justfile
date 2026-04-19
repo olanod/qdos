@@ -45,7 +45,7 @@ build_image:
     $env.PKG_CONFIG_PATH = $"($sysroot)/usr/lib/pkgconfig"; \
     $env.PKG_CONFIG_ALLOW_CROSS = "1"; \
     load-env { \
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: $"-C link-arg=--target=aarch64-unknown-linux-musl -C link-arg=--sysroot=($sysroot) -C link-arg=-L($sysroot)/usr/lib -C link-arg=-fuse-ld=lld -C target-feature=-crt-static", \
+        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: $"-C link-arg=--target=aarch64-unknown-linux-musl -C link-arg=--sysroot=($sysroot) -C link-arg=-L($sysroot)/usr/lib -C link-arg=-fuse-ld=lld -C target-feature=-crt-static -C link-self-contained=yes", \
         CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: "clang", \
         CC_aarch64_unknown_linux_musl: "clang", \
         CFLAGS_aarch64_unknown_linux_musl: $"--target=aarch64-unknown-linux-musl --sysroot=($sysroot)", \
@@ -106,14 +106,14 @@ install_librem5:
 run_qemu:
     qemu-system-aarch64 -M virt \
         -cpu cortex-a57 \
-        -m 2048 \
+        -m 4096 \
         -kernel out/vmlinuz-virt \
         -initrd out/initrd.cpio \
         -device virtio-gpu-pci \
         -vga none \
         -device virtio-keyboard-pci \
         -device virtio-mouse-pci \
-        -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
+        -drive file=out/qdos-qemu.img,if=virtio,format=raw \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
         -display gtk \
@@ -129,7 +129,7 @@ run_qemu_x86:
         -vga none \
         -device virtio-keyboard-pci \
         -device virtio-mouse-pci \
-        -drive file=out/qdos.qcow2,if=virtio,format=qcow2 \
+        -drive file=out/qdos-qemux86.img,if=virtio,format=raw \
         -netdev user,id=net0 \
         -device virtio-net-pci,netdev=net0 \
         -display gtk \

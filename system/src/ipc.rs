@@ -235,9 +235,13 @@ impl ClientProxy {
                             .await;
                         continue;
                     }
+                    // Reliable delivery for IPC clients: the socket is the
+                    // single consumer, so dropped messages break request/
+                    // response flows. Per-subscriber queue absorbs bursts.
                     match active_broker.ask(qdos_broker::Subscribe {
                         pattern: pattern.clone(),
                         recipient: proxy_ref.clone().recipient(),
+                        policy: qdos_broker::Policy::Reliable,
                     }).await {
                         Ok(id) => {
                             sub_ids.push(id);
@@ -418,6 +422,7 @@ mod tests {
         let _ = global.ask(qdos_broker::Subscribe {
             pattern: "**".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         let (client_stream, proxy_stream) = UnixStream::pair().unwrap();

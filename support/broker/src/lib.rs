@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use glob::{MatchOptions, Pattern};
 use kameo::prelude::*;
+use tokio::sync::mpsc;
 
 /// Glob match options: case-sensitive, `/` is a literal separator.
 static MATCH_OPTS: MatchOptions = MatchOptions {
@@ -54,10 +55,37 @@ pub struct Publish<M> {
     pub message: M,
 }
 
+/// Delivery policy for a subscription.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Policy {
+    /// Drop on full mailbox. Zero-latency for fast consumers; good for
+    /// high-frequency events where dropping old data is acceptable (input,
+    /// status broadcasts, log events).
+    #[default]
+    BestEffort,
+    /// Dedicated per-subscriber unbounded queue + drain task. Never drops;
+    /// backpressure is absorbed in the per-subscriber queue. Use for
+    /// request-response flows and critical state transitions.
+    Reliable,
+}
+
 /// Subscribe to a topic pattern. Returns a [`SubscriptionId`].
 pub struct Subscribe<M: Send + Sync + 'static> {
     pub pattern: String,
     pub recipient: Recipient<Arc<M>>,
+    pub policy: Policy,
+}
+
+impl<M: Send + Sync + 'static> Subscribe<M> {
+    /// Convenience constructor with default [`Policy::BestEffort`].
+    pub fn new(pattern: impl Into<String>, recipient: Recipient<Arc<M>>) -> Self {
+        Self { pattern: pattern.into(), recipient, policy: Policy::BestEffort }
+    }
+
+    /// Convenience constructor with [`Policy::Reliable`].
+    pub fn reliable(pattern: impl Into<String>, recipient: Recipient<Arc<M>>) -> Self {
+        Self { pattern: pattern.into(), recipient, policy: Policy::Reliable }
+    }
 }
 
 /// Unsubscribe by ID.
@@ -67,9 +95,17 @@ pub struct Unsubscribe {
 
 // ── Broker ──────────────────────────────────────────────────────────
 
+enum DeliveryMech<M: Send + Sync + 'static> {
+    /// Fast path: try_send directly to the actor's mailbox.
+    BestEffort(Recipient<Arc<M>>),
+    /// Reliable path: push to an unbounded channel; a dedicated task drains
+    /// it and delivers to the actor with backpressure.
+    Reliable(mpsc::UnboundedSender<Arc<M>>),
+}
+
 struct Sub<M: Send + Sync + 'static> {
     id: SubscriptionId,
-    recipient: Recipient<Arc<M>>,
+    mech: DeliveryMech<M>,
 }
 
 /// A topic-routing pub-sub broker.
@@ -117,24 +153,35 @@ impl<M: Clone + Send + Sync + 'static> Broker<M> {
     fn deliver(&mut self, topic: &str, msg: Arc<M>) {
         let mut dead: Vec<SubscriptionId> = Vec::new();
 
+        let mut deliver_to = |sub: &Sub<M>, msg: Arc<M>| {
+            match &sub.mech {
+                DeliveryMech::BestEffort(recipient) => {
+                    if let Err(SendError::ActorNotRunning(_)) =
+                        recipient.tell(msg).try_send()
+                    {
+                        dead.push(sub.id);
+                    }
+                }
+                DeliveryMech::Reliable(tx) => {
+                    // Unbounded send never blocks; only fails if the drain
+                    // task has exited (subscriber's actor stopped).
+                    if tx.send(msg).is_err() {
+                        dead.push(sub.id);
+                    }
+                }
+            }
+        };
+
         if let Some(subs) = self.exact.get(topic) {
             for sub in subs {
-                if let Err(SendError::ActorNotRunning(_)) =
-                    sub.recipient.tell(Arc::clone(&msg)).try_send()
-                {
-                    dead.push(sub.id);
-                }
+                deliver_to(sub, Arc::clone(&msg));
             }
         }
 
         for (pattern, subs) in &self.globs {
             if pattern.matches_with(topic, MATCH_OPTS) {
                 for sub in subs {
-                    if let Err(SendError::ActorNotRunning(_)) =
-                        sub.recipient.tell(Arc::clone(&msg)).try_send()
-                    {
-                        dead.push(sub.id);
-                    }
+                    deliver_to(sub, Arc::clone(&msg));
                 }
             }
         }
@@ -187,12 +234,32 @@ where
 
     async fn handle(
         &mut self,
-        Subscribe { pattern, recipient }: Subscribe<M>,
+        Subscribe { pattern, recipient, policy }: Subscribe<M>,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         let id = SubscriptionId(self.next_id);
         self.next_id += 1;
-        self.insert(&pattern, Sub { id, recipient });
+
+        let mech = match policy {
+            Policy::BestEffort => DeliveryMech::BestEffort(recipient),
+            Policy::Reliable => {
+                // Spawn a drain task: reads from the per-subscriber unbounded
+                // channel and delivers to the actor with backpressure. The
+                // task exits when the channel closes (broker removes sub) or
+                // when the recipient stops.
+                let (tx, mut rx) = mpsc::unbounded_channel::<Arc<M>>();
+                tokio::spawn(async move {
+                    while let Some(msg) = rx.recv().await {
+                        if recipient.tell(msg).send().await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                DeliveryMech::Reliable(tx)
+            }
+        };
+
+        self.insert(&pattern, Sub { id, mech });
         Ok(id)
     }
 }
@@ -261,6 +328,7 @@ mod tests {
         let _id = broker.ask(Subscribe {
             pattern: "test/topic".into(),
             recipient: s.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Publish {
@@ -282,6 +350,7 @@ mod tests {
         broker.ask(Subscribe {
             pattern: "system/*".into(),
             recipient: s.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Publish {
@@ -309,6 +378,7 @@ mod tests {
         broker.ask(Subscribe {
             pattern: "aipe/**".into(),
             recipient: s.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Publish {
@@ -329,6 +399,7 @@ mod tests {
         broker.ask(Subscribe {
             pattern: "aipe/*".into(),
             recipient: s.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Publish {
@@ -350,11 +421,13 @@ mod tests {
         broker.ask(Subscribe {
             pattern: "topic".into(),
             recipient: s1.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.ask(Subscribe {
             pattern: "topic".into(),
             recipient: s2.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Publish {
@@ -379,6 +452,7 @@ mod tests {
         let id = broker.ask(Subscribe {
             pattern: "topic".into(),
             recipient: s.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Unsubscribe { id }).await.unwrap();
@@ -402,11 +476,13 @@ mod tests {
         broker.ask(Subscribe {
             pattern: "system/ready".into(),
             recipient: exact_sink.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.ask(Subscribe {
             pattern: "system/*".into(),
             recipient: glob_sink.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         broker.tell(Publish {
@@ -427,6 +503,7 @@ mod tests {
         broker.ask(Subscribe {
             pattern: "topic".into(),
             recipient: s.clone().recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
 
         // Kill the sink.

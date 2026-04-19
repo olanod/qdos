@@ -63,6 +63,7 @@ impl SpaceBroker {
             let _ = local_clone.ask(qdos_broker::Subscribe {
                 pattern: "**".into(),
                 recipient: echo_ref.recipient(),
+                policy: qdos_broker::Policy::BestEffort,
             }).await;
         });
 
@@ -110,6 +111,7 @@ mod tests {
         let _ = global.ask(qdos_broker::Subscribe {
             pattern: "**".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         let sb = SpaceBroker::new(TEST_CELL, global, None);
@@ -141,6 +143,7 @@ mod tests {
         let _ = global.ask(qdos_broker::Subscribe {
             pattern: "**".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         let sb = SpaceBroker::new(TEST_CELL, global, None);

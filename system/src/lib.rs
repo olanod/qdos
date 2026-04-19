@@ -19,6 +19,7 @@ use crate::system::{Cmd, System};
 // ALSA hardware (not available in qemu dev builds).
 // #[cfg(feature = "audio-capture")]
 // mod audio_capture;
+#[cfg(feature = "distro")]
 mod installer;
 pub mod aipe;
 pub mod container;
@@ -276,6 +277,7 @@ fn run_system() {
             swarm_tx.unwrap(),
             broker_table,
         ));
+        #[cfg(feature = "distro")]
         let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
         let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;

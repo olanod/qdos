@@ -394,6 +394,7 @@ mod tests {
             .ask(qdos_broker::Subscribe {
                 pattern: "display/*".into(),
                 recipient: sink.clone().recipient(),
+                policy: qdos_broker::Policy::BestEffort,
             })
             .await
             .unwrap();

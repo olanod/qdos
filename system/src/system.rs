@@ -140,11 +140,20 @@ impl System {
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
         // Subscribe to display events, power control, and log queries.
+        // display/* is high-frequency (hotplug events) and safe to drop under load.
+        // Power/log are user-initiated requests — must not drop.
         let recipient = actor_ref.clone().recipient();
-        for pattern in &["display/*", "system/shutdown", "system/reboot", "log/request"] {
+        let subs: &[(&str, qdos_broker::Policy)] = &[
+            ("display/*", qdos_broker::Policy::BestEffort),
+            ("system/shutdown", qdos_broker::Policy::Reliable),
+            ("system/reboot", qdos_broker::Policy::Reliable),
+            ("log/request", qdos_broker::Policy::Reliable),
+        ];
+        for &(pattern, policy) in subs {
             let _ = self.broker.ask(qdos_broker::Subscribe {
-                pattern: (*pattern).into(),
+                pattern: pattern.into(),
                 recipient: recipient.clone(),
+                policy,
             }).await.map_err(|e| io::Error::other(e.to_string()))?;
         }
 
@@ -199,6 +208,7 @@ impl System {
         // Subscribe to storage events via a small drain task.
         let mut storage_sub = broker_sub.ask(qdos_broker::Subscribe {
             pattern: "storage/*".into(),
+            policy: qdos_broker::Policy::BestEffort,
             recipient: {
                 // Inline actor that watches for Root event.
                 #[derive(kameo::Actor)]

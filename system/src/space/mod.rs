@@ -206,11 +206,18 @@ impl Actor for SpaceRegistry {
         mut this: Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
+        // space/* for cell discovery (best-effort, events only);
+        // aipe/request for user-initiated aipe creation (reliable).
         let recipient = actor_ref.clone().recipient();
-        for pattern in &["space/*", "aipe/request"] {
+        let subs: &[(&str, qdos_broker::Policy)] = &[
+            ("space/*", qdos_broker::Policy::BestEffort),
+            ("aipe/request", qdos_broker::Policy::Reliable),
+        ];
+        for &(pattern, policy) in subs {
             let _ = this.global_broker.ask(qdos_broker::Subscribe {
-                pattern: (*pattern).into(),
+                pattern: pattern.into(),
                 recipient: recipient.clone(),
+                policy,
             }).await.map_err(|e| io::Error::other(e.to_string()))?;
         }
 
@@ -739,6 +746,7 @@ mod tests {
         let _ = global.ask(qdos_broker::Subscribe {
             pattern: "space/**".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         // Join a remote space

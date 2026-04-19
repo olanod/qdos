@@ -2,6 +2,7 @@ use color_eyre::Result;
 use std::{path::PathBuf, process::exit, str::FromStr, thread::spawn};
 
 mod apk;
+pub mod image;
 mod tui;
 
 fn main() -> Result<()> {
@@ -224,7 +225,7 @@ pub mod installer {
                                 } else {
                                     let mode = file.header().mode()?;
                                     let size = file.size();
-                                    Self::create_parent_dirs(out, &path, ino, mode, parents)?;
+                                    Self::create_parent_dirs(out, &path, ino, 0o40755, parents)?;
                                     Self::save_file_to_archive(out, &path, ino, mode, &mut file, size)?;
                                     let _ = self.updater.send(Update::File(path));
                                 }
@@ -361,183 +362,65 @@ pub mod installer {
     }
 
     impl QDboot {
+        /// Create a GPT disk image with FAT32 boot partition containing
+        /// kernel, initrd, and DTBs. No external tools needed.
         fn create_disk_image(out_dir: &Path, target: Target, updater: &Sender<Update>) -> Result<()> {
-            use std::process::{Command, Stdio};
+            let img_name = format!("qdos-{}.img", target.as_ref().to_lowercase());
+            let img_path = out_dir.join(&img_name);
+            let _ = updater.send(Update::File(img_name.into()));
 
-            let raw_path = out_dir.join("qdos.raw");
+            let mut image = crate::image::DiskImage::create(&img_path, &target, None)?;
 
-            fn run(cmd: &mut Command) -> Result<()> {
-                let status = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-                if !status.success() {
-                    return Err(io::Error::other(format!("{cmd:?} failed")).into());
+            // Embed board firmware (e.g., U-Boot for Librem5)
+            if let Some((fw_path, offset)) = target.embed_firmware() {
+                let src = out_dir.join(fw_path);
+                if src.exists() {
+                    image.embed_firmware(&fs::read(&src)?, offset)?;
                 }
-                Ok(())
             }
 
-            if target.is_qemu() {
-                // Simple raw btrfs image converted to qcow2
-                let disk_path = out_dir.join("qdos.qcow2");
-                let _ = updater.send(Update::File("qdos.qcow2".into()));
-
-                run(Command::new("truncate").args(["-s", "512M"]).arg(&raw_path))?;
-                run(Command::new("mkfs.btrfs").args(["-f", "-L", "qdos"]).arg(&raw_path))?;
-                run(Command::new("qemu-img")
-                    .args(["convert", "-f", "raw", "-O", "qcow2"])
-                    .arg(&raw_path)
-                    .arg(&disk_path))?;
-                fs::remove_file(&raw_path)?;
-            } else {
-                // Real hardware: GPT-partitioned raw image
-                // Layout: [firmware gap] [boot partition (fat32)] [data partition (btrfs)]
-                let disk_path = out_dir.join("qdos.img");
-                let _ = updater.send(Update::File("qdos.img".into()));
-
-                let boot_start = target.boot_part_start(); // sectors
-                let boot_size_mb = 128u64;
-                let boot_sectors = boot_size_mb * 1024 * 1024 / 512;
-                let data_start = boot_start + boot_sectors;
-                let total_mb = boot_size_mb + 512 + (boot_start * 512 / 1024 / 1024) + 1;
-
-                // Create the raw image
-                run(Command::new("truncate")
-                    .args(["-s", &format!("{total_mb}M")])
-                    .arg(&disk_path))?;
-
-                // Embed firmware before partitioning (writes to gap before first partition)
-                if let Some((firmware_path, offset)) = target.embed_firmware() {
-                    let src = out_dir.join(firmware_path);
-                    if src.exists() {
-                        run(Command::new("dd")
-                            .args([
-                                &format!("if={}", src.display()),
-                                &format!("of={}", disk_path.display()),
-                                &format!("seek={offset}"),
-                                "bs=1",
-                                "conv=notrunc",
-                            ]))?;
-                    }
-                }
-
-                // Create GPT partition table with boot + data partitions
-                let sgdisk_args = [
-                    format!("-n1:{boot_start}:+{boot_size_mb}M"),
-                    "-t1:EF00".into(), // EFI System / boot
-                    "-c1:boot".into(),
-                    format!("-n2:{data_start}:0"),
-                    "-t2:8300".into(), // Linux filesystem
-                    "-c2:qdos".into(),
-                ];
-                run(Command::new("sgdisk")
-                    .args(sgdisk_args.iter().map(|s| s.as_str()))
-                    .arg(&disk_path))?;
-
-                // Format partitions via loop device
-                let loop_out = std::process::Command::new("losetup")
-                    .args(["--find", "--show", "--partscan"])
-                    .arg(&disk_path)
-                    .output()?;
-                if !loop_out.status.success() {
-                    return Err(io::Error::other("losetup failed").into());
-                }
-                let loop_dev = String::from_utf8_lossy(&loop_out.stdout).trim().to_string();
-
-                let boot_part = format!("{loop_dev}p1");
-                let data_part = format!("{loop_dev}p2");
-
-                let cleanup = |loop_dev: &str| -> Result<()> {
-                    run(Command::new("losetup").args(["-d", loop_dev]))?;
-                    Ok(())
-                };
-
-                // Format boot as FAT32 and copy kernel + DTBs
-                if let Err(e) = run(Command::new("mkfs.fat").args(["-F32", "-n", "BOOT", &boot_part])) {
-                    let _ = cleanup(&loop_dev);
-                    return Err(e);
-                }
-
-                // Mount boot partition, copy kernel + DTBs
-                let boot_mount = out_dir.join("_boot_mount");
-                fs::create_dir_all(&boot_mount)?;
-                if let Err(e) = (|| -> Result<()> {
-                    run(Command::new("mount").arg(&boot_part).arg(&boot_mount))?;
-
-                    // Copy vmlinuz
-                    for entry in fs::read_dir(out_dir)? {
-                        let entry = entry?;
-                        let name = entry.file_name();
-                        let name_str = name.to_string_lossy();
-                        if name_str.starts_with("vmlinuz") {
-                            fs::copy(entry.path(), boot_mount.join(&name))?;
-                        }
-                    }
-                    // Copy DTBs directory if present
-                    let dtbs_dir = out_dir.join("dtbs-lts");
-                    if !dtbs_dir.exists() {
-                        // Try dtbs-virt, dtbs-rpi etc.
-                        for entry in fs::read_dir(out_dir)? {
-                            let entry = entry?;
-                            let name = entry.file_name();
-                            if name.to_string_lossy().starts_with("dtbs") && entry.path().is_dir() {
-                                Self::copy_dir_recursive(&entry.path(), &boot_mount.join(&name))?;
-                                break;
-                            }
-                        }
-                    } else {
-                        Self::copy_dir_recursive(&dtbs_dir, &boot_mount.join("dtbs-lts"))?;
-                    }
-                    // Copy initrd
-                    let initrd = out_dir.join("initrd.cpio");
-                    if initrd.exists() {
-                        fs::copy(&initrd, boot_mount.join("initrd.cpio"))?;
-                    }
-                    // Generate extlinux.conf for u-boot
-                    let extlinux_dir = boot_mount.join("extlinux");
-                    fs::create_dir_all(&extlinux_dir)?;
-                    let mut conf = format!(
-                        "DEFAULT qdos\nLABEL qdos\n  KERNEL /{}\n  INITRD /initrd.cpio\n  APPEND {}\n",
-                        target.kernel_filename(),
-                        target.cmdline(),
-                    );
-                    if let Some(dtb) = target.dtb_path() {
-                        conf.push_str(&format!("  FDT /{dtb}\n"));
-                    }
-                    fs::write(extlinux_dir.join("extlinux.conf"), conf)?;
-
-                    run(Command::new("umount").arg(&boot_mount))?;
-                    Ok(())
-                })() {
-                    let _ = run(Command::new("umount").arg(&boot_mount));
-                    let _ = cleanup(&loop_dev);
-                    fs::remove_dir_all(&boot_mount).ok();
-                    return Err(e);
-                }
-                fs::remove_dir_all(&boot_mount).ok();
-
-                // Format data partition as btrfs
-                if let Err(e) = run(Command::new("mkfs.btrfs").args(["-f", "-L", "qdos", &data_part])) {
-                    let _ = cleanup(&loop_dev);
-                    return Err(e);
-                }
-
-                cleanup(&loop_dev)?;
-            }
-
-            Ok(())
-        }
-
-        fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), io::Error> {
-            fs::create_dir_all(dst)?;
-            for entry in fs::read_dir(src)? {
+            // Add kernel
+            for entry in fs::read_dir(out_dir)? {
                 let entry = entry?;
-                let dest = dst.join(entry.file_name());
-                if entry.path().is_dir() {
-                    Self::copy_dir_recursive(&entry.path(), &dest)?;
-                } else {
-                    fs::copy(entry.path(), dest)?;
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with("vmlinuz") {
+                    image.add_boot_file(&name_str, &fs::read(entry.path())?);
                 }
             }
+
+            // Add initrd
+            let initrd = out_dir.join("initrd.cpio");
+            if initrd.exists() {
+                image.add_boot_file("initrd.cpio", &fs::read(&initrd)?);
+            }
+
+            // Add DTBs
+            for entry in fs::read_dir(out_dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with("dtbs") && entry.path().is_dir() {
+                    for dtb in walkdir::WalkDir::new(entry.path()).into_iter().flatten() {
+                        if dtb.file_type().is_file() {
+                            let rel = dtb.path().strip_prefix(out_dir).unwrap_or(dtb.path());
+                            image.add_boot_file(
+                                &rel.to_string_lossy(),
+                                &fs::read(dtb.path())?,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Add extlinux.conf for U-Boot
+            let conf = crate::image::extlinux_conf(&target);
+            image.add_boot_file("extlinux/extlinux.conf", conf.as_bytes());
+
+            image.finalize()?;
             Ok(())
         }
+
     }
 
     pub enum Update {

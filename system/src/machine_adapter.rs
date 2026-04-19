@@ -45,6 +45,7 @@ impl Actor for MachineAdapter {
             let _ = this.global.ask(qdos_broker::Subscribe {
                 pattern: (*pattern).into(),
                 recipient: recipient.clone(),
+                policy: qdos_broker::Policy::BestEffort,
             }).await.map_err(|e| io::Error::other(e.to_string()))?;
         }
         tracing::debug!("MachineAdapter started");
@@ -91,6 +92,7 @@ mod tests {
         let _ = home_broker.ask(qdos_broker::Subscribe {
             pattern: "**".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         // Start the adapter
@@ -124,6 +126,7 @@ mod tests {
         let _ = home_broker.ask(qdos_broker::Subscribe {
             pattern: "**".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         let _adapter = MachineAdapter::spawn(MachineAdapter::new(global.clone(), broker_table));

@@ -2413,6 +2413,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "btrfs"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "getrandom 0.3.4",
+ "rustix 1.1.4",
+]
+
+[[package]]
 name = "buddy_system_allocator"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9136,9 +9145,11 @@ version = "0.1.0"
 dependencies = [
  "color-eyre",
  "cpio",
+ "crc32fast",
  "crossterm",
  "directories",
  "flate2",
+ "getrandom 0.3.4",
  "pico-args",
  "ratatui",
  "strum 0.28.0",
@@ -9163,6 +9174,7 @@ dependencies = [
 name = "qdos-system"
 version = "0.1.0"
 dependencies = [
+ "btrfs",
  "conduits",
  "dhcparse",
  "etherparse",

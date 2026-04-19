@@ -483,9 +483,12 @@ impl Actor for AipeManager {
     async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         // Subscribe to aipe requests on the space's local broker.
         // IPC clients must SetContext before publishing aipe requests.
+        // AipeManager handles aipe create/delete/list requests for its space.
+        // These are user-initiated — don't drop.
         let _ = this.broker.ask(qdos_broker::Subscribe {
             pattern: "aipe/**".into(),
             recipient: actor_ref.clone().recipient(),
+            policy: qdos_broker::Policy::Reliable,
         }).await.map_err(|e| io::Error::other(e.to_string()))?;
 
         debug!("Aipe manager started for space {:016x}", this.space_cell.0);

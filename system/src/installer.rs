@@ -23,22 +23,24 @@ impl Installer {
         Self { broker }
     }
 
-    fn publish(&self, topic: &str, event: install::Event) {
+    async fn publish(&self, topic: &str, event: install::Event) {
         let _ = self.broker
             .tell(qdos_broker::Publish {
                 topic: topic.into(),
                 message: Envelope::new(topic, install::Msg::Event(event)),
             })
-            .try_send();
+            .send()
+            .await;
     }
 
-    fn respond(&self, topic: &str, response: install::Response) {
+    async fn respond(&self, topic: &str, response: install::Response) {
         let _ = self.broker
             .tell(qdos_broker::Publish {
                 topic: topic.into(),
                 message: Envelope::new(topic, install::Msg::Response(response)),
             })
-            .try_send();
+            .send()
+            .await;
     }
 }
 
@@ -50,6 +52,8 @@ impl Actor for Installer {
         let _id = this.broker.ask(qdos_broker::Subscribe {
             pattern: "install/request".into(),
             recipient: actor_ref.recipient(),
+            // Reliable: install requests are user-initiated and must not drop.
+            policy: qdos_broker::Policy::Reliable,
         }).await.map_err(|e| std::io::Error::other(e.to_string()))?;
 
         info!("installer: ready, waiting for commands");
@@ -72,10 +76,16 @@ impl Message<Arc<Envelope>> for Installer {
                 for d in &disks {
                     info!("  {} — {}MB, fs={}", d.device, d.size_mb, d.has_filesystem);
                 }
-                self.respond("install/response", install::Response::Disks(disks));
+                self.respond("install/response", install::Response::Disks(disks)).await;
+                info!("installer: disk list response published");
             }
             install::Request::Install { device } => {
                 self.run_install(&device).await;
+                // Respond so the IPC bridge's await_response picks up completion
+                // (broker try_send drops fire-and-forget events).
+                self.respond("install/response",
+                    install::Response::Installed { mount_point: "/qdos".into() },
+                ).await;
             }
         }
     }
@@ -85,84 +95,83 @@ impl Installer {
     async fn run_install(&self, device: &str) {
         info!("installer: starting install on {device}");
 
-        // Step 1: Format as btrfs.
         self.publish("install/progress", install::Event::Progress(
             format!("Formatting /dev/{device} as btrfs...")
-        ));
+        )).await;
 
         let dev_path = format!("/dev/{device}");
-        match tokio::process::Command::new("mkfs.btrfs")
-            .args(["-f", "-L", "qdos", &dev_path])
-            .output()
-            .await
+        let dev_size = crate::hw::storage::read_dev_size(device).await;
+        let path = dev_path.clone();
+        match tokio::task::spawn_blocking(move || {
+            btrfs::format_btrfs(&path, "qdos", dev_size)
+        })
+        .await
         {
-            Ok(output) if output.status.success() => {
+            Ok(Ok(())) => {
                 info!("installer: formatted {device} as btrfs");
             }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                warn!("installer: mkfs.btrfs failed: {stderr}");
-                self.publish("install/progress", install::Event::Progress(
-                    format!("Error: mkfs.btrfs failed: {stderr}")
-                ));
+            Ok(Err(e)) => {
+                warn!("installer: format failed: {e}");
+                self.publish("install/progress",
+                    install::Event::Progress(format!("Error: format failed: {e}")),
+                ).await;
                 return;
             }
             Err(e) => {
-                warn!("installer: mkfs.btrfs not found: {e}");
-                self.publish("install/progress", install::Event::Progress(
-                    format!("Error: mkfs.btrfs not available: {e}")
-                ));
+                warn!("installer: format task failed: {e}");
+                self.publish("install/progress",
+                    install::Event::Progress(format!("Error: {e}")),
+                ).await;
                 return;
             }
         }
 
-        // Step 2: Mount at /qdos (replacing the tmpfs).
         self.publish("install/progress", install::Event::Progress(
             "Mounting filesystem...".into()
-        ));
+        )).await;
 
-        // Unmount the tmpfs first.
         let _ = rustix::mount::unmount("/qdos", rustix::mount::UnmountFlags::DETACH);
 
-        if let Err(e) = rustix::mount::mount(
-            &dev_path,
-            "/qdos",
-            "btrfs",
-            rustix::mount::MountFlags::NOSUID,
-            c"",
-        ) {
+        if let Err(e) = btrfs::mount(&dev_path, "/qdos", rustix::mount::MountFlags::NOSUID) {
             warn!("installer: mount failed: {e}");
-            self.publish("install/progress", install::Event::Progress(
-                format!("Error: mount failed: {e}")
-            ));
+            self.publish("install/progress",
+                install::Event::Progress(format!("Error: mount failed: {e}")),
+            ).await;
             return;
         }
         info!("installer: mounted {device} at /qdos");
 
-        // Step 3: Create directory structure.
         self.publish("install/progress", install::Event::Progress(
             "Creating directories...".into()
-        ));
+        )).await;
 
         for dir in ["/qdos/aipes", "/qdos/config", "/qdos/log", "/qdos/p2p_key"] {
             let _ = fs::create_dir_all(dir).await;
         }
-
-        // Copy the p2p identity if one was generated in the tmpfs.
-        if let Ok(key) = fs::read("/qdos/p2p_key").await {
-            if key.is_empty() {
-                // Key file is a directory placeholder, copy from tmpfs
-            }
-        }
-
         info!("installer: directory structure created");
 
-        // Step 4: Done.
-        self.publish("install/progress", install::Event::Progress(
-            "Installation complete!".into()
-        ));
-        self.publish("install/complete", install::Event::Complete);
-        info!("installer: complete");
+        // Signal that persistent storage is now available.
+        // Publish to storage/root — the IPC bridge handles this
+        // to set storage_ready and transition the UI.
+        use qdos_system_api::msg::storage;
+        let _ = self.broker
+            .tell(qdos_broker::Publish {
+                topic: "storage/root".into(),
+                message: Envelope::new("storage/root",
+                    storage::Event::Root(storage::MountInfo {
+                        part: storage::PartInfo {
+                            name: device.into(),
+                            dev_path: format!("/dev/{device}"),
+                            size_bytes: 0,
+                        },
+                        label: "qdos".into(),
+                        fs_uuid: String::new(),
+                        mount_point: "/qdos".into(),
+                    })),
+            })
+            .send()
+            .await;
+        info!("installer: complete, published storage/root");
     }
 }
 
@@ -205,7 +214,11 @@ async fn list_installable_disks() -> Vec<DiskInfo> {
         // published an event, but for simplicity just check if btrfs
         // magic is present).
         let dev_path = format!("/dev/{name}");
-        let has_filesystem = has_btrfs(&dev_path).await;
+        let has_filesystem = tokio::task::spawn_blocking(move || {
+            btrfs::probe(&dev_path).ok().flatten().is_some()
+        })
+        .await
+        .unwrap_or(false);
 
         disks.push(DiskInfo {
             device: name.to_string(),
@@ -226,18 +239,3 @@ async fn list_installable_disks() -> Vec<DiskInfo> {
     disks
 }
 
-/// Quick check for btrfs superblock magic at offset 0x10000.
-async fn has_btrfs(dev_path: &str) -> bool {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let Ok(mut f) = tokio::fs::File::open(dev_path).await else {
-        return false;
-    };
-    let Ok(_) = f.seek(std::io::SeekFrom::Start(0x10040)).await else {
-        return false;
-    };
-    let mut magic = [0u8; 8];
-    if f.read_exact(&mut magic).await.is_err() {
-        return false;
-    }
-    &magic == b"_BHRfS_M"
-}

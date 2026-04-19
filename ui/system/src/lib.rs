@@ -20,7 +20,9 @@ mod screen {
 /// Try to transition into the main UI: only proceeds if the user has clicked
 /// Start AND the main UI has produced its first frame.
 fn try_enter_main(ui: &SystemUi) {
-    if ui.get_start_requested() && ui.get_main_ready() && ui.get_screen() == screen::WELCOME {
+    if ui.get_start_requested() && ui.get_main_ready()
+        && ui.get_storage_ready() && ui.get_screen() == screen::WELCOME
+    {
         tracing::info!("ui-system: entering main screen");
         ui.set_screen(screen::MAIN);
     }

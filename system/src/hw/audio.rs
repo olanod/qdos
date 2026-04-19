@@ -250,6 +250,7 @@ impl Actor for AudioManager {
         let _ = this.broker.ask(qdos_broker::Subscribe {
             pattern: "audio/*".into(),
             recipient: actor_ref.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.map_err(|e| io::Error::other(e.to_string()))?;
         debug!("Audio manager started");
         Ok(this)

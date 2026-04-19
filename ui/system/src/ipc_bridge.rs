@@ -231,24 +231,66 @@ async fn handle_cmd(
         }
         Cmd::InstallListDisks => {
             tracing::info!("ipc_bridge: sending install/request ListDisks");
-            let _ = send_publish(
+            send_publish(
                 sender,
                 "install/request",
                 Msg::Install(msg::install::Msg::Request(msg::install::Request::ListDisks)),
-            ).await;
+            ).await?;
+            // Reliable request-response via await_response (bypasses broker drops).
+            let disks = await_response(raw_rx, ui, |env| match &env.msg {
+                Msg::Install(msg::install::Msg::Response(
+                    msg::install::Response::Disks(d),
+                )) => Some(d.clone()),
+                _ => None,
+            }).await?;
+            tracing::info!("ipc_bridge: got {} disk(s)", disks.len());
+            let handle = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = handle.upgrade() else { return };
+                let model: Vec<crate::InstallDisk> = disks
+                    .into_iter()
+                    .map(|d| crate::InstallDisk {
+                        device: d.device.into(),
+                        size_mb: d.size_mb as i32,
+                        has_filesystem: d.has_filesystem,
+                        recommended: d.recommended,
+                    })
+                    .collect();
+                let rc = std::rc::Rc::new(slint::VecModel::from(model));
+                ui.set_install_disks(slint::ModelRc::from(rc));
+            });
         }
         Cmd::InstallRun { device } => {
-            let _ = send_publish(
+            send_publish(
                 sender,
                 "install/request",
                 Msg::Install(msg::install::Msg::Request(msg::install::Request::Install { device })),
-            ).await;
-        }
-        Cmd::InstallDone => {
-            // Transition from installer to welcome.
+            ).await?;
+            // Wait for Installed response (direct response, not broker event).
+            let _mount = await_response(raw_rx, ui, |env| match &env.msg {
+                Msg::Install(msg::install::Msg::Response(
+                    msg::install::Response::Installed { mount_point }
+                )) => Some(mount_point.clone()),
+                _ => None,
+            }).await?;
+            tracing::info!("ipc_bridge: install complete");
             let handle = ui.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = handle.upgrade() {
+                    ui.set_storage_ready(true);
+                    ui.set_screen(crate::screen::WELCOME);
+                    // If user already pressed Start earlier (before install),
+                    // transition to main immediately — they can't press again.
+                    crate::try_enter_main(&ui);
+                }
+            });
+        }
+        Cmd::InstallDone => {
+            // Install finished — mark storage ready, go back to welcome.
+            let handle = ui.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = handle.upgrade() {
+                    ui.set_storage_ready(true);
                     ui.set_screen(crate::screen::WELCOME);
                 }
             });
@@ -477,17 +519,28 @@ async fn await_log_query(
 }
 
 fn handle_event(ui: &slint::Weak<SystemUi>, envelope: Envelope) {
+    // Storage root event: persistent partition found or install done.
+    if envelope.topic == "storage/root" {
+        let handle = ui.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = handle.upgrade() {
+                ui.set_storage_ready(true);
+                crate::try_enter_main(&ui);
+            }
+        });
+        return;
+    }
     match envelope.msg {
         Msg::System(msg::system::Msg::Event(event)) => handle_system_event(ui, event),
         Msg::Input(msg::input::Msg::Event(event)) => handle_input_event(ui, event),
         Msg::Display(event) => handle_display_event(ui, event),
         Msg::Install(msg::install::Msg::Event(event)) => handle_install_event(ui, event),
         Msg::Install(msg::install::Msg::Response(resp)) => {
-            tracing::info!("ipc_bridge: got install response");
+            tracing::info!("ipc_bridge: got install response: {resp:?}");
             handle_install_response(ui, resp);
         }
         Msg::Install(ref other) => {
-            tracing::info!("ipc_bridge: got install msg (not event/response): {other:?}");
+            tracing::debug!("ipc_bridge: got install msg (not event/response): {other:?}");
         }
         ref other => {
             tracing::trace!("ipc_bridge: unhandled msg on topic={}", envelope.topic);
@@ -511,7 +564,10 @@ fn handle_install_event(ui: &slint::Weak<SystemUi>, event: msg::install::Event) 
                 ui.set_install_progress(text.into());
             }
             msg::install::Event::Complete => {
-                ui.set_install_step(3);
+                tracing::info!("ipc_bridge: install complete, returning to welcome");
+                ui.set_storage_ready(true);
+                ui.set_screen(crate::screen::WELCOME);
+                crate::try_enter_main(&ui);
             }
         }
     });
@@ -534,6 +590,9 @@ fn handle_install_response(ui: &slint::Weak<SystemUi>, resp: msg::install::Respo
                     .collect();
                 let rc = std::rc::Rc::new(slint::VecModel::from(model));
                 ui.set_install_disks(slint::ModelRc::from(rc));
+            }
+            msg::install::Response::Installed { .. } => {
+                // Handled by await_response in InstallRun cmd handler.
             }
             msg::install::Response::Error(e) => {
                 tracing::warn!("install error: {e}");

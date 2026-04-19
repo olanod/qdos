@@ -44,6 +44,7 @@ impl Actor for P2pHandler {
         let _ = this.broker.ask(qdos_broker::Subscribe {
             pattern: "p2p/*".into(),
             recipient: actor_ref.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.map_err(|e| io::Error::other(e.to_string()))?;
         debug!("P2pHandler started");
         Ok(this)
@@ -150,6 +151,7 @@ mod tests {
         let _ = broker.ask(qdos_broker::Subscribe {
             pattern: "space/*".into(),
             recipient: sink.clone().recipient(),
+            policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
         // Publish JoinSpace request
