@@ -20,7 +20,7 @@ use crate::system::{Cmd, System};
 // #[cfg(feature = "audio-capture")]
 // mod audio_capture;
 #[cfg(feature = "distro")]
-mod installer;
+pub mod installer;
 pub mod aipe;
 pub mod container;
 #[cfg(not(feature = "distro"))]

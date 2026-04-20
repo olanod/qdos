@@ -2,10 +2,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::broker::{Broker, Subscribe};
-use kameo_actors::DeliveryStrategy;
+use qdos_broker::{Broker, Subscribe, Policy};
 use qdos_system::container::{Allocate, ContainerManager, Release, Status};
 use qdos_system_api::msg::AipeId;
 use qdos_system_api::{Envelope, Msg, machine};
@@ -18,9 +16,10 @@ static TEST_ID: AtomicU32 = AtomicU32::new(0);
 #[derive(Actor)]
 struct EventSink(mpsc::UnboundedSender<machine::Event>);
 
-impl Message<Envelope> for EventSink {
+impl Message<std::sync::Arc<Envelope>> for EventSink {
     type Reply = ();
-    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, msg: std::sync::Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
+        let envelope = std::sync::Arc::unwrap_or_clone(msg);
         if let Msg::Machine(machine::Msg::Event(event)) = envelope.msg {
             let _ = self.0.send(event);
         }
@@ -38,15 +37,16 @@ async fn setup() -> (
     let root = test_dir.join("machines");
     let bundles = test_dir.join("bundles");
 
-    let broker = Broker::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+    let broker = Broker::spawn(Broker::new());
 
     // Subscribe event sink before spawning the manager.
     let (tx, rx) = mpsc::unbounded_channel();
     let sink = EventSink::spawn(EventSink(tx));
     let _ = broker
-        .tell(Subscribe {
-            topic: Pattern::new("machine/*").expect("valid pattern"),
+        .ask(Subscribe {
+            pattern: "machine/*".into(),
             recipient: sink.recipient(),
+            policy: Policy::Reliable,
         })
         .await;
 

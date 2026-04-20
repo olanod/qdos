@@ -14,10 +14,8 @@
 
 use std::time::Duration;
 
-use glob::Pattern;
 use kameo::prelude::*;
-use kameo_actors::DeliveryStrategy;
-use kameo_actors::broker::{Broker, Subscribe};
+use qdos_broker::{Broker, Subscribe, Policy};
 use qdos_system::hw::input::input_manager;
 use qdos_system_api::{Envelope, Msg, input};
 use rusty_input::codes;
@@ -29,9 +27,10 @@ use tokio::time::{Instant, timeout};
 #[derive(Actor)]
 struct InputSink(mpsc::UnboundedSender<input::Event>);
 
-impl Message<Envelope> for InputSink {
+impl Message<std::sync::Arc<Envelope>> for InputSink {
     type Reply = ();
-    async fn handle(&mut self, envelope: Envelope, _ctx: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, msg: std::sync::Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
+        let envelope = std::sync::Arc::unwrap_or_clone(msg);
         if let Msg::Input(input::Msg::Event(event)) = envelope.msg {
             let _ = self.0.send(event);
         }
@@ -57,13 +56,14 @@ struct Harness {
 /// Set up broker + sink + InputManager. All actor refs are retained in the
 /// returned `Harness` so the actors live for the duration of the test.
 async fn setup() -> Harness {
-    let broker = Broker::spawn(Broker::new(DeliveryStrategy::Guaranteed));
+    let broker = Broker::spawn(Broker::new());
     let (tx, rx) = mpsc::unbounded_channel();
     let sink = InputSink::spawn(InputSink(tx));
     broker
-        .tell(Subscribe {
-            topic: Pattern::new("input/*").expect("valid pattern"),
+        .ask(Subscribe {
+            pattern: "input/*".into(),
             recipient: sink.clone().recipient(),
+            policy: Policy::Reliable,
         })
         .await
         .expect("subscribe sink");

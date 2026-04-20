@@ -29,6 +29,7 @@ const DIR_ENTRY_SIZE: usize = 32;
 /// A FAT32 filesystem builder. Collects files and directories in memory,
 /// then writes the complete filesystem in one pass.
 pub struct Fat32Writer {
+    // public for use by --patch flow
     partition_offset: u64,   // byte offset in the disk image
     partition_sectors: u32,  // total sectors in the partition
     fat: Vec<u32>,           // in-memory FAT table

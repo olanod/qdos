@@ -6297,19 +6297,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kameo_actors"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57101cc01d16e87fad2cb0d6332a84bbdd3468c28d52d6929ec43d340e2e6713"
-dependencies = [
- "futures",
- "glob",
- "kameo",
- "thiserror 2.0.18",
- "tokio",
-]
-
-[[package]]
 name = "kameo_macros"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9217,12 +9204,13 @@ dependencies = [
 name = "qdos-system-tests"
 version = "0.1.0"
 dependencies = [
- "glob",
+ "btrfs",
  "kameo",
- "kameo_actors",
+ "qdos-broker",
  "qdos-system",
  "qdos-system-api",
  "rusty-input",
+ "tempfile",
  "tokio",
 ]
 

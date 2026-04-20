@@ -19,7 +19,13 @@ fn main() -> Result<()> {
         .unwrap_or_default();
 
     if let Some(cpio_path) = patch_path {
-        return installer::patch_initrd(cpio_path, extra_bins, extra_dirs);
+        let out_dir = cpio_path.parent().map(|p| p.to_path_buf());
+        installer::patch_initrd(cpio_path, extra_bins, extra_dirs)?;
+        // After patching the cpio, rebuild any .img in the same directory.
+        if let Some(out_dir) = out_dir {
+            installer::QDboot::update_images(&out_dir)?;
+        }
+        return Ok(());
     }
 
     let init_path: PathBuf = args
@@ -80,7 +86,7 @@ pub mod installer {
         str::FromStr,
         sync::mpsc::{self, Receiver, Sender},
     };
-    use strum::EnumProperty;
+    use strum::{EnumProperty, VariantArray};
 
     use crate::{
         apk,
@@ -421,6 +427,63 @@ pub mod installer {
             Ok(())
         }
 
+        /// After patching initrd.cpio, rebuild disk images in the same dir.
+        pub fn update_images(out_dir: &Path) -> Result<()> {
+            for entry in fs::read_dir(out_dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.starts_with("qdos-") || !name_str.ends_with(".img") {
+                    continue;
+                }
+                let target_name = name_str
+                    .trim_start_matches("qdos-")
+                    .trim_end_matches(".img");
+                // Case-insensitive target lookup
+                let target = Target::VARIANTS.iter()
+                    .find(|t| t.as_ref().eq_ignore_ascii_case(target_name));
+                let Some(&target) = target else {
+                    eprintln!("  skip {name_str}: unknown target");
+                    continue;
+                };
+                Self::rebuild_boot_partition(out_dir, &entry.path(), &target)?;
+            }
+            Ok(())
+        }
+
+        fn rebuild_boot_partition(out_dir: &Path, img_path: &Path, target: &Target) -> Result<()> {
+            let boot_start = target.boot_part_start() * 512;
+            let mut fat = crate::image::fat32_for_boot(boot_start);
+
+            for entry in fs::read_dir(out_dir)?.flatten() {
+                let name_str = entry.file_name().to_string_lossy().to_string();
+                if name_str.starts_with("vmlinuz") && entry.path().is_file() {
+                    fat.add_file(&name_str, &fs::read(entry.path())?);
+                }
+            }
+            let initrd = out_dir.join("initrd.cpio");
+            if initrd.exists() {
+                fat.add_file("initrd.cpio", &fs::read(&initrd)?);
+            }
+            for entry in fs::read_dir(out_dir)?.flatten() {
+                let name_str = entry.file_name().to_string_lossy().to_string();
+                if name_str.starts_with("dtbs") && entry.path().is_dir() {
+                    for dtb in walkdir::WalkDir::new(entry.path()).into_iter().flatten() {
+                        if dtb.file_type().is_file() {
+                            let rel = dtb.path().strip_prefix(out_dir).unwrap_or(dtb.path());
+                            fat.add_file(&rel.to_string_lossy(), &fs::read(dtb.path())?);
+                        }
+                    }
+                }
+            }
+            let conf = crate::image::extlinux_conf(target);
+            fat.add_file("extlinux/extlinux.conf", conf.as_bytes());
+
+            let mut f = std::fs::OpenOptions::new().write(true).open(img_path)?;
+            fat.write(&mut f)?;
+            eprintln!("  updated boot partition in {}", img_path.display());
+            Ok(())
+        }
     }
 
     pub enum Update {
@@ -494,6 +557,7 @@ pub mod installer {
         eprintln!("initrd patched: {}", cpio_path.display());
         Ok(())
     }
+
 }
 
 // Supported targets and the alpine packages we need to install for each

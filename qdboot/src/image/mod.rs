@@ -73,6 +73,12 @@ impl DiskImage {
     }
 }
 
+/// Create a FAT32 writer for a boot partition at the given byte offset.
+/// Used by `--patch` to update the boot partition in an existing image.
+pub fn fat32_for_boot(partition_offset: u64) -> Fat32Writer {
+    Fat32Writer::new(partition_offset, BOOT_PARTITION_SIZE)
+}
+
 /// Generate extlinux.conf for U-Boot.
 pub fn extlinux_conf(target: &Target) -> String {
     let kernel = target.kernel_filename();
