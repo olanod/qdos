@@ -392,7 +392,7 @@ struct LabelFontSystem {
 impl Default for LabelFontSystem {
     fn default() -> Self {
         let mut font_system = cosmic_text::FontSystem::new();
-        if let Ok(data) = std::fs::read("assets/fonts/jetbrains_mono.ttf") {
+        if let Ok(data) = std::fs::read(crate::asset_path("fonts/jetbrains_mono.ttf")) {
             font_system.db_mut().load_font_data(data);
         }
         Self {
