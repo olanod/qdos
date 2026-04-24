@@ -5,3 +5,4 @@ out-peer*/
 *.db
 *.db-wal
 *.db-shm
+out-container/

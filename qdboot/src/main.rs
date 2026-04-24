@@ -10,6 +10,7 @@ fn main() -> Result<()> {
     let mut args = pico_args::Arguments::from_env();
 
     let target: Option<String> = args.opt_value_from_str("--target")?;
+    let out_dir: Option<String> = args.opt_value_from_str("--out")?;
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let extra_bins: Vec<PathBuf> = args
         .values_from_str("--bin")
@@ -33,20 +34,21 @@ fn main() -> Result<()> {
         .expect("Usage: qdboot [--target <Target>] [--bin <path>]... [--dir <src>:<dest>]... <init-binary>");
 
     if let Some(target_name) = target {
-        run_headless(init_path, &target_name, extra_bins, extra_dirs)
+        let out = out_dir.unwrap_or_else(|| "./out".into());
+        run_headless(init_path, &target_name, &out, extra_bins, extra_dirs)
     } else {
         run_interactive(init_path, extra_bins, extra_dirs)
     }
 }
 
-fn run_headless(init_path: PathBuf, target_name: &str, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
+fn run_headless(init_path: PathBuf, target_name: &str, out_dir: &str, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
     use tui::Field;
     let target = target::Target::from_str(target_name)
         .unwrap_or_else(|_| panic!("Unknown target: {target_name}"));
 
     let config = tui::Fields::from([
         (Field::Target, target.as_ref().to_string()),
-        (Field::OutDir, "./out".into()),
+        (Field::OutDir, out_dir.into()),
         (Field::User, "user".into()),
     ]);
 

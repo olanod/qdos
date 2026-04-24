@@ -139,13 +139,13 @@ run_qemu_x86:
 # Build and run the system daemon in a container, socket at /tmp/qdos/
 run_container:
     just build_container
-    cargo run -p qdboot --release -- --target Container \
+    cargo run -p qdboot --release -- --target Container --out out-container \
         target/{{ x86 }}/release/qdos-system
-    mkdir /tmp/qdos
+    rm -rf /tmp/qdos; mkdir /tmp/qdos
     podman run \
         --rm -it \
         -v /tmp/qdos:/run/qdos:Z \
-        --rootfs {{ source_directory() / "out" }} \
+        --rootfs {{ source_directory() / "out-container" }} \
         /init
 
 # Run the UI against a container daemon (start run_container first)
@@ -156,11 +156,11 @@ run_ui:
 
 _p2p_rootfs:
     just build_container
-    cargo run -p qdboot --release -- --target Container \
+    cargo run -p qdboot --release -- --target Container --out out-container \
         target/{{ x86 }}/release/qdos-system
     rm -rf out-peer1 out-peer2
-    cp -r out out-peer1
-    cp -r out out-peer2
+    cp -r out-container out-peer1
+    cp -r out-container out-peer2
     mkdir out-peer1/qdos out-peer2/qdos
 
 @p2p_test: _p2p_rootfs
