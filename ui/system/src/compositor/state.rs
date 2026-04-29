@@ -63,16 +63,21 @@ fn find_render_node() -> Option<u64> {
 }
 
 /// Shared frame buffer between compositor thread and Slint UI thread.
-/// The compositor writes RGBA pixels here; Slint reads them.
+///
+/// Double-buffered: the compositor writes BGRA→RGBA pixels into `back`,
+/// Slint swaps `front`/`back` and displays `front`. The swap is just a
+/// pointer exchange — no memcpy. Two buffers are enough because Slint
+/// always replaces the previous viewport image when it sets a new one,
+/// dropping its hold on the old front before the next compositor write.
 pub struct FrameBuffer {
-    pub pixels: Vec<u8>,
+    pub front: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    pub back: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     pub width: u32,
     pub height: u32,
-    /// Set by the compositor after a buffer copy; cleared by Slint after upload.
+    /// Set by the compositor after a buffer copy; cleared by Slint after swap.
     pub dirty: bool,
     /// Set by `commit` when a client buffer attaches; cleared after the
-    /// event-loop callback reads the surface. Prevents the surface read
-    /// loop from running on every event-loop wakeup.
+    /// event-loop callback reads the surface.
     pub needs_read: bool,
     /// Number of frames committed by the client.
     pub frame_count: u32,
@@ -80,9 +85,9 @@ pub struct FrameBuffer {
 
 impl FrameBuffer {
     pub fn new(width: u32, height: u32) -> Self {
-        let size = (width * height * 4) as usize;
         FrameBuffer {
-            pixels: vec![0u8; size],
+            front: slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height),
+            back: slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height),
             width,
             height,
             dirty: false,
@@ -283,10 +288,10 @@ fn run(
                     output.set_preferred(new_mode);
                 }
                 data.state.output_mode = Some(new_mode);
-                // Resize the shared framebuffer.
+                // Resize the shared framebuffer (re-allocate both buffers).
                 let mut fb = data.frame_buffer.lock().unwrap();
-                let size = (width * height * 4) as usize;
-                fb.pixels.resize(size, 0);
+                fb.front = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+                fb.back = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
                 fb.width = width;
                 fb.height = height;
                 fb.dirty = true;
@@ -398,20 +403,24 @@ fn read_surfaces_to_framebuffer(space: &Space<Window>, fb: &Arc<Mutex<FrameBuffe
             let src = unsafe { std::slice::from_raw_parts(ptr, len) };
             let mut fb = fb.lock().unwrap();
             let src_stride = data.stride as usize;
-            let dst_stride = (fb.width * 4) as usize;
-            let h = fb.height.min(data.height as u32) as usize;
-            let w = fb.width.min((data.stride / 4) as u32) as usize;
+            let fb_width = fb.width;
+            let fb_height = fb.height;
+            let dst_stride = (fb_width * 4) as usize;
+            let h = fb_height.min(data.height as u32) as usize;
+            let w = fb_width.min((data.stride / 4) as u32) as usize;
+            let format = data.format;
+            let dst = fb.back.make_mut_bytes();
 
             for y in 0..h {
                 let src_off = y * src_stride;
                 let dst_off = y * dst_stride;
-                if src_off + w * 4 > src.len() || dst_off + w * 4 > fb.pixels.len() {
+                if src_off + w * 4 > src.len() || dst_off + w * 4 > dst.len() {
                     break;
                 }
                 let src_row = &src[src_off..src_off + w * 4];
-                let dst_row = &mut fb.pixels[dst_off..dst_off + w * 4];
+                let dst_row = &mut dst[dst_off..dst_off + w * 4];
 
-                match data.format {
+                match format {
                     wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
                         // BGRA → RGBA
                         for x in 0..w {

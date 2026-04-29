@@ -238,19 +238,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
                                     let fb = handle.frame_buffer;
                                     let ui_weak = ui.as_weak();
-                                    // Reusable pixel buffer; reallocated only on resize.
-                                    // Slint holds a refcount on the buffer once we set the
-                                    // viewport image, so `make_mut_bytes` does CoW after the
-                                    // first submit. Holding `last_buf` in the closure keeps
-                                    // a second reference and forces a single CoW per
-                                    // dimension change rather than per frame.
-                                    let mut last_buf: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> = None;
                                     let timer = slint::Timer::default();
                                     timer.start(
                                         slint::TimerMode::Repeated,
                                         std::time::Duration::from_millis(16),
                                         move || {
                                             let Some(ui) = ui_weak.upgrade() else { return };
+                                            // While the overlay is open, don't update the
+                                            // viewport — the frozen snapshot is shown instead.
                                             if ui.get_screen() == screen::OVERLAY {
                                                 return;
                                             }
@@ -259,19 +254,14 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                                 return;
                                             }
                                             fb.dirty = false;
-
-                                            let need_realloc = match &last_buf {
-                                                Some(b) => b.width() != fb.width || b.height() != fb.height,
-                                                None => true,
-                                            };
-                                            if need_realloc {
-                                                last_buf = Some(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
-                                                    fb.width, fb.height,
-                                                ));
-                                            }
-                                            let buf = last_buf.as_mut().unwrap();
-                                            buf.make_mut_bytes().copy_from_slice(&fb.pixels);
-                                            ui.set_viewport(slint::Image::from_rgba8(buf.clone()));
+                                            // Swap the pointer-sized handles. The old front
+                                            // (which Slint may still hold a clone of via the
+                                            // viewport property) becomes the new back; the
+                                            // freshly written back becomes the front.
+                                            let fb = &mut *fb;
+                                            std::mem::swap(&mut fb.front, &mut fb.back);
+                                            let front = fb.front.clone();
+                                            ui.set_viewport(slint::Image::from_rgba8(front));
 
                                             if !ui.get_main_ready() {
                                                 tracing::info!("compositor: first frame ready");
