@@ -7,6 +7,7 @@ use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Subpixel};
 use smithay::input::keyboard::{FilterResult, Keycode};
 use smithay::reexports::calloop::channel::{channel, Event as ChannelEvent};
 use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay::utils::SERIAL_COUNTER;
 use smithay::backend::allocator::{Fourcc, Modifier};
@@ -67,7 +68,12 @@ pub struct FrameBuffer {
     pub pixels: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Set by the compositor after a buffer copy; cleared by Slint after upload.
     pub dirty: bool,
+    /// Set by `commit` when a client buffer attaches; cleared after the
+    /// event-loop callback reads the surface. Prevents the surface read
+    /// loop from running on every event-loop wakeup.
+    pub needs_read: bool,
     /// Number of frames committed by the client.
     pub frame_count: u32,
 }
@@ -80,6 +86,7 @@ impl FrameBuffer {
             width,
             height,
             dirty: false,
+            needs_read: false,
             frame_count: 0,
         }
     }
@@ -111,6 +118,11 @@ pub struct WaylandState {
     pub seat: Seat<Self>,
 
     pub output_mode: Option<WlMode>,
+
+    /// Shared with the event-loop callback and the Slint thread.
+    /// `commit` sets `needs_read` here so the surface read only runs when
+    /// a new client buffer arrived.
+    pub frame_buffer: Arc<Mutex<FrameBuffer>>,
 }
 
 /// Start result — socket path + shared frame buffer handle.
@@ -312,6 +324,7 @@ fn run(
         dmabuf_state,
         seat,
         output_mode: Some(wl_mode),
+        frame_buffer: frame_buffer.clone(),
     };
 
     let mut data = CalloopData {
@@ -320,25 +333,41 @@ fn run(
         frame_buffer,
     };
 
-    info!("Wayland compositor ready: {socket_path}");
-    let _ = ready_tx.send(Ok(()));
-
-    event_loop.run(None, &mut data, |data| {
-        let elapsed = data.state.start_time.elapsed();
-        let output = data.state.space.outputs().next().cloned();
-
-        if let Some(output) = &output {
-            // Read client surface pixels into the shared frame buffer
-            read_surfaces_to_framebuffer(&data.state.space, &data.frame_buffer);
-
+    // ~60 fps presentation cadence. Frame callbacks are gated by a calloop
+    // timer so the client (e.g. software-rendered Bevy) renders at ~60 Hz
+    // instead of flat-out. The previous code passed `Duration::ZERO` as the
+    // throttle hint and called `send_frame` on every event-loop wake-up,
+    // which drove an unthrottled render loop.
+    const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_666);
+    loop_handle.insert_source(Timer::from_duration(FRAME_INTERVAL), |_, _, data| {
+        if let Some(output) = data.state.space.outputs().next().cloned() {
+            let elapsed = data.state.start_time.elapsed();
             data.state.space.elements().for_each(|window| {
                 window.send_frame(
-                    output,
+                    &output,
                     elapsed,
-                    Some(std::time::Duration::ZERO),
+                    Some(FRAME_INTERVAL),
                     |_, _| Some(output.clone()),
                 );
             });
+            let _ = data.display_handle.flush_clients();
+        }
+        TimeoutAction::ToDuration(FRAME_INTERVAL)
+    })?;
+
+    info!("Wayland compositor ready: {socket_path}");
+    let _ = ready_tx.send(Ok(()));
+
+    event_loop.run(None, &mut data, move |data| {
+        // Only re-read surfaces when a client actually committed a new buffer.
+        let needs_read = {
+            let mut fb = data.frame_buffer.lock().unwrap();
+            let v = fb.needs_read;
+            fb.needs_read = false;
+            v
+        };
+        if needs_read {
+            read_surfaces_to_framebuffer(&data.state.space, &data.frame_buffer);
         }
         data.state.space.refresh();
         let _ = data.display_handle.flush_clients();

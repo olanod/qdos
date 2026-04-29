@@ -238,14 +238,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
                                     let fb = handle.frame_buffer;
                                     let ui_weak = ui.as_weak();
+                                    // Reusable pixel buffer; reallocated only on resize.
+                                    // Slint holds a refcount on the buffer once we set the
+                                    // viewport image, so `make_mut_bytes` does CoW after the
+                                    // first submit. Holding `last_buf` in the closure keeps
+                                    // a second reference and forces a single CoW per
+                                    // dimension change rather than per frame.
+                                    let mut last_buf: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> = None;
                                     let timer = slint::Timer::default();
                                     timer.start(
                                         slint::TimerMode::Repeated,
                                         std::time::Duration::from_millis(16),
                                         move || {
                                             let Some(ui) = ui_weak.upgrade() else { return };
-                                            // While the overlay is open, don't update the
-                                            // viewport — the frozen snapshot is shown instead.
                                             if ui.get_screen() == screen::OVERLAY {
                                                 return;
                                             }
@@ -255,16 +260,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                             }
                                             fb.dirty = false;
 
-                                            let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
-                                                fb.width, fb.height,
-                                            );
+                                            let need_realloc = match &last_buf {
+                                                Some(b) => b.width() != fb.width || b.height() != fb.height,
+                                                None => true,
+                                            };
+                                            if need_realloc {
+                                                last_buf = Some(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+                                                    fb.width, fb.height,
+                                                ));
+                                            }
+                                            let buf = last_buf.as_mut().unwrap();
                                             buf.make_mut_bytes().copy_from_slice(&fb.pixels);
-                                            ui.set_viewport(slint::Image::from_rgba8(buf));
+                                            ui.set_viewport(slint::Image::from_rgba8(buf.clone()));
 
-                                            // Mark main UI ready as soon as the first real frame
-                                            // arrives — software-rendered Bevy can take many seconds
-                                            // to produce its first frame, so we don't want to wait
-                                            // for arbitrary higher counts.
                                             if !ui.get_main_ready() {
                                                 tracing::info!("compositor: first frame ready");
                                                 ui.set_main_ready(true);

@@ -65,6 +65,7 @@ impl CompositorHandler for WaylandState {
                 .find(|w| w.toplevel().unwrap().wl_surface() == &root)
             {
                 window.on_commit();
+                self.frame_buffer.lock().unwrap().needs_read = true;
             }
         }
         // Send initial configure for new toplevels
