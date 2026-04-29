@@ -121,45 +121,49 @@ impl Actor for Display {
 
         this.publish("display/ready", display::Event::Ready(info));
 
-        // Poll for mode changes every 2 seconds. Needed for virtio-gpu
-        // in qemu where connector hotplug doesn't generate uevents when
-        // Slint holds DRM master.
-        let card = this.card.clone();
-        let broker = this.broker.clone();
-        let last_modes: std::sync::Arc<std::sync::Mutex<Vec<(String, bool, Option<String>)>>> = {
-            let snapshot: Vec<_> = this.connectors.iter()
-                .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
-                .collect();
-            std::sync::Arc::new(std::sync::Mutex::new(snapshot))
-        };
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
-            loop {
-                interval.tick().await;
-                let new = Self::probe_connectors(&card).await;
-                let mut last = last_modes.lock().unwrap();
-                for conn in &new {
-                    let key = (conn.name.clone(), conn.connected, conn.preferred_mode.clone());
-                    let is_new = !last.iter().any(|old| *old == key);
-                    if is_new {
-                        tracing::info!("display: {} → {:?} (connected={})",
-                            conn.name, conn.preferred_mode, conn.connected);
-                        let _ = broker
-                            .tell(qdos_broker::Publish {
-                                topic: "display/connector_changed".into(),
-                                message: Envelope::new(
-                                    "display/connector_changed",
-                                    display::Event::ConnectorChanged(conn.clone()),
-                                ),
-                            })
-                            .try_send();
-                    }
-                }
-                *last = new.iter()
+        // virtio-gpu in qemu doesn't generate connector hotplug uevents
+        // while DRM master is held, so we fall back to polling sysfs there.
+        // Real hardware delivers uevents via the netlink monitor in `hw.rs`,
+        // which calls `connector_changed` on this actor — no polling needed.
+        #[cfg(any(feature = "hw-qemu-x86", feature = "hw-qemu-aarch64"))]
+        {
+            let card = this.card.clone();
+            let broker = this.broker.clone();
+            let last_modes: std::sync::Arc<std::sync::Mutex<Vec<(String, bool, Option<String>)>>> = {
+                let snapshot: Vec<_> = this.connectors.iter()
                     .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
                     .collect();
-            }
-        });
+                std::sync::Arc::new(std::sync::Mutex::new(snapshot))
+            };
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                loop {
+                    interval.tick().await;
+                    let new = Self::probe_connectors(&card).await;
+                    let mut last = last_modes.lock().unwrap();
+                    for conn in &new {
+                        let key = (conn.name.clone(), conn.connected, conn.preferred_mode.clone());
+                        let is_new = !last.iter().any(|old| *old == key);
+                        if is_new {
+                            tracing::info!("display: {} → {:?} (connected={})",
+                                conn.name, conn.preferred_mode, conn.connected);
+                            let _ = broker
+                                .tell(qdos_broker::Publish {
+                                    topic: "display/connector_changed".into(),
+                                    message: Envelope::new(
+                                        "display/connector_changed",
+                                        display::Event::ConnectorChanged(conn.clone()),
+                                    ),
+                                })
+                                .try_send();
+                        }
+                    }
+                    *last = new.iter()
+                        .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
+                        .collect();
+                }
+            });
+        }
 
         Ok(this)
     }
