@@ -174,10 +174,13 @@ dev: _pack_container
     let comp_dir = $"/tmp/qdos-dev-($uid)"; \
     rm -rf $comp_dir; mkdir $comp_dir; \
     let bin = $"(pwd)/target/release/planet-aipe"; \
+    let aipe_cwd = $"(pwd)/ui/planet-aipe"; \
     load-env { \
         QDOS_SOCKET: "/tmp/qdos/system.sock", \
         QDOS_COMPOSITOR_SOCKET_DIR: $comp_dir, \
         QDOS_PLANET_AIPE_BIN: $bin, \
+        QDOS_PLANET_AIPE_CWD: $aipe_cwd, \
+        QDOS_NO_DMABUF: "1", \
     }; \
     cargo run -p ui-system --release --no-default-features --features winit-compositor
 

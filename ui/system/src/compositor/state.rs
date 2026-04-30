@@ -197,8 +197,18 @@ fn run(
     let data_device_state = DataDeviceState::new::<WaylandState>(&dh);
 
     // Advertise linux-dmabuf with render node so EGL clients can initialize.
+    // Skipped when QDOS_NO_DMABUF=1 — our DmabufHandler currently stubs the
+    // import (see compositor::handlers), so any client that takes the
+    // dmabuf path commits buffers we never read. Forcing the advertise off
+    // makes wgpu/Bevy fall back to wl_shm, which `read_surfaces_to_framebuffer`
+    // does handle. Set it for `just dev` on host hardware where a render
+    // node exists; production qemu has no /dev/dri/renderD* so this is a
+    // no-op there.
     let mut dmabuf_state = DmabufState::new();
-    if let Some(render_node) = find_render_node() {
+    let no_dmabuf = std::env::var_os("QDOS_NO_DMABUF").is_some();
+    if no_dmabuf {
+        info!("DMA-BUF: disabled via QDOS_NO_DMABUF — clients will use shm");
+    } else if let Some(render_node) = find_render_node() {
         let dmabuf_formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].into_iter().map(|code| {
             smithay::backend::allocator::Format { code, modifier: Modifier::Linear }
         });
