@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use smithay::backend::allocator::dmabuf::{Dmabuf, WeakDmabuf};
 use smithay::backend::egl::context::{GlAttributes, PixelFormatRequirements};
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind, ExportMem, Frame, ImportDma, Offscreen, Renderer, Texture};
 use smithay::utils::{Buffer as BufferCoord, Physical, Rectangle, Size};
@@ -67,64 +67,59 @@ pub fn forward_input(cmd: InputCommand) {
     }
 }
 
-/// Find a DRM render node and return its dev_t for dmabuf feedback.
-fn find_render_node() -> Option<u64> {
+/// Find a DRM render node — returns (path, dev_t).
+fn find_render_node() -> Option<(String, u64)> {
     for i in 128..136 {
         let path = format!("/dev/dri/renderD{i}");
         if let Ok(meta) = std::fs::metadata(&path) {
-            return Some(meta.rdev());
+            return Some((path, meta.rdev()));
         }
     }
     None
 }
 
-/// Set up an EGL display + GlesRenderer over the given render-node `dev_t`.
-/// We pick the matching `EGLDevice` via its DRM device path (whose `rdev`
-/// equals `render_node`) and create a surfaceless EGL context — we never
-/// present through EGL, only use it as a vehicle to import dmabufs and
-/// read pixels back into shared memory for Slint.
-fn init_dmabuf_renderer(render_node: u64) -> Option<GlesRenderer> {
-    let device = match EGLDevice::enumerate() {
-        Ok(it) => it
-            .filter(|d| {
-                d.try_get_render_node()
-                    .ok()
-                    .flatten()
-                    .map(|n| n.dev_id() == render_node)
-                    .unwrap_or(false)
-            })
-            .next()
-            .or_else(|| {
-                tracing::warn!("DMA-BUF: no EGLDevice matches render node {render_node}, picking first");
-                EGLDevice::enumerate().ok().and_then(|mut it| it.next())
-            })?,
+/// Set up a GBM-backed EGL display + GlesRenderer.
+///
+/// We open the render node as a regular fd, wrap it in a `gbm::Device`
+/// (which implements smithay's `EGLNativeDisplay` for the GBM platform
+/// path), and use that for `EGLDisplay::new`. GBM advertises configs
+/// with `WINDOW_BIT` surface type, so `choose_config` finds matching
+/// pixel formats and we can request OpenGL ES 3.0 explicitly. The
+/// previously-tried surfaceless / EGLDevice paths fall back to GLES
+/// 2.0 in smithay's configless context creation, and Mesa's GLES 2
+/// rejects RGBA8 as an FBO color attachment, so the off-screen target
+/// bind fails ("FBO incomplete: color attachment incomplete").
+fn init_dmabuf_renderer(render_node_path: &str) -> Option<GlesRenderer> {
+    let file = match std::fs::OpenOptions::new()
+        .read(true).write(true)
+        .open(render_node_path)
+    {
+        Ok(f) => f,
         Err(e) => {
-            tracing::warn!("DMA-BUF: EGLDevice::enumerate failed: {e}");
+            tracing::warn!("DMA-BUF: failed to open {render_node_path}: {e}");
             return None;
         }
     };
-
-    let display = match unsafe { EGLDisplay::new(device) } {
+    let gbm_device = match gbm::Device::new(file) {
         Ok(d) => d,
         Err(e) => {
-            tracing::warn!("DMA-BUF: EGLDisplay::new failed: {e}");
+            tracing::warn!("DMA-BUF: gbm::Device::new failed: {e}");
             return None;
         }
     };
-    // Request OpenGL ES 3.0 explicitly. The configless default tends to
-    // pick ES 2.0 on Mesa, which doesn't expose RGBA8 as a renderable
-    // format → FBO color attachment fails when we bind our off-screen
-    // target. ES 3.0 is universally supported on hardware that exposes
-    // a render node, so this is safe.
+    let display = match unsafe { EGLDisplay::new(gbm_device) } {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("DMA-BUF: EGLDisplay::new(gbm) failed: {e}");
+            return None;
+        }
+    };
     let attrs = GlAttributes {
         version: (3, 0),
         profile: None,
         debug: false,
         vsync: false,
     };
-    // Surfaceless context: we never present, so no depth/stencil/MSAA
-    // is needed. _8_bit() asks for depth=24+stencil=8 which Mesa can
-    // refuse on a surfaceless config.
     let reqs = PixelFormatRequirements {
         hardware_accelerated: Some(true),
         color_bits: Some(24),
@@ -134,10 +129,13 @@ fn init_dmabuf_renderer(render_node: u64) -> Option<GlesRenderer> {
         multisampling: None,
         float_color_buffer: false,
     };
-    let context = EGLContext::new_with_config(&display, attrs, reqs).map_err(|e| {
-        tracing::warn!("DMA-BUF: EGLContext::new_with_config(ES 3.0) failed: {e}");
-        e
-    }).ok()?;
+    let context = match EGLContext::new_with_config(&display, attrs, reqs) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("DMA-BUF: EGLContext::new_with_config(ES 3.0) failed: {e}");
+            return None;
+        }
+    };
     match unsafe { GlesRenderer::new(context) } {
         Ok(r) => Some(r),
         Err(e) => {
@@ -297,23 +295,23 @@ fn run(
     // handles via the SHM path.
     let mut dmabuf_state = DmabufState::new();
     let mut renderer: Option<GlesRenderer> = None;
-    if let Some(render_node) = find_render_node() {
-        let dmabuf_formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].into_iter().map(|code| {
-            smithay::backend::allocator::Format { code, modifier: Modifier::Linear }
-        });
-        let feedback = smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(render_node, dmabuf_formats)
-            .build()
-            .expect("dmabuf feedback");
-        let _dmabuf_global = dmabuf_state
-            .create_global_with_default_feedback::<WaylandState>(&dh, &feedback);
-        info!("DMA-BUF: advertising render node (dev {})", render_node);
-
-        match init_dmabuf_renderer(render_node) {
+    if let Some((render_path, render_dev)) = find_render_node() {
+        match init_dmabuf_renderer(&render_path) {
             Some(r) => {
-                info!("DMA-BUF: GlesRenderer ready");
+                info!("DMA-BUF: GlesRenderer ready (GBM via {render_path})");
                 renderer = Some(r);
+
+                let dmabuf_formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].into_iter().map(|code| {
+                    smithay::backend::allocator::Format { code, modifier: Modifier::Linear }
+                });
+                let feedback = smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(render_dev, dmabuf_formats)
+                    .build()
+                    .expect("dmabuf feedback");
+                let _dmabuf_global = dmabuf_state
+                    .create_global_with_default_feedback::<WaylandState>(&dh, &feedback);
+                info!("DMA-BUF: advertising render node (dev {render_dev})");
             }
-            None => warn!("DMA-BUF: renderer init failed — clients will see imports succeed but pixels won't reach the framebuffer"),
+            None => warn!("DMA-BUF: renderer init failed; not advertising — clients will use wl_shm"),
         }
     } else {
         info!("DMA-BUF: no render node found, clients will use wl_shm");

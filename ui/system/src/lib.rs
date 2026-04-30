@@ -234,8 +234,16 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let init_timer = slint::Timer::default();
         init_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(0), move || {
             let Some(ui) = ui_handle.upgrade() else { return };
-            let width = ui.window().size().width;
-            let height = ui.window().size().height;
+            // Slint reports 0x0 before the window is mapped (especially
+            // under winit). Fall back to a sensible default; an
+            // InputCommand::Resize will update once the actual size
+            // is known.
+            let mut width = ui.window().size().width;
+            let mut height = ui.window().size().height;
+            if width == 0 || height == 0 {
+                width = 1280;
+                height = 720;
+            }
             tracing::info!("Starting compositor at {width}x{height}");
 
             let ui_handle = ui.as_weak();
