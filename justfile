@@ -1,45 +1,54 @@
 set shell := ["nu", "-c"]
 
 alias b := build
-alias i := install_x86
+alias i := install
+alias ri := reinstall
 alias r := run_qemu_x86
 alias rc := run_container
-alias ui := run_ui
-alias rd := run_dev
+alias d := dev
+alias ds := dev_stop
 
 x86 := "x86_64-unknown-linux-gnu"
 aarch64 := "aarch64-unknown-linux-gnu"
 aarch64_musl := "aarch64-unknown-linux-musl"
 sysroot_dir := "/tmp/alpine-sysroot"
 
+# Optional bind-mount made available inside the build container. Set
+# QDOS_GREY_DIR to point at a local checkout of the grey-pvm fork; if
+# empty or non-existent, it's skipped.
+grey_dir := env_var_or_default("QDOS_GREY_DIR", "")
+
 # ── Build ────────────────────────────────────────────────────────
 
-# Build the system daemon (eyra, static-linked)
+# Build the system daemon (eyra, static-linked).
 build target=x86 features="distro-linux":
     $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p qdos-system \
         --features {{ features }} \
         --release --target {{ target }}
 
-# Build system daemon for container deployment (no distro, no hw drivers)
-build_container:
+# Build the system daemon for container deployment (no distro, no hw drivers).
+_build_container:
     just build {{ x86 }} "south-linux"
 
-# Build the qdos-build podman image (Alpine + Rust nightly)
-build_image:
+# Build the qdos-build podman image (Alpine + Rust nightly).
+_build_image:
     podman build -t qdos-build .
 
-# Build ui-system + planet-aipe natively in Alpine container (x86)
-@build_ui_x86:
+# Build ui-system + planet-aipe natively in Alpine container (x86).
+@_build_ui_x86:
+    let extra_mounts = if "{{ grey_dir }}" != "" and ("{{ grey_dir }}" | path exists) { \
+        ["-v" $"{{ grey_dir }}:{{ grey_dir }}:ro"] \
+    } else { [] }; \
     podman run --rm \
         -v {{ source_directory() }}:/build:Z \
         -v ~/.cargo/registry:/root/.cargo/registry:Z \
         -v ~/.cargo/git:/root/.cargo/git:Z \
-        -v /home/daniel/src/gh/grey:/home/daniel/src/gh/grey:ro \
+        ...$extra_mounts \
         qdos-build sh -c \
         'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system -p planet-aipe --no-default-features --features ui-system/linuxkms --release'
 
-# Cross-compile ui-system + planet-aipe for aarch64
-@build_ui_aarch64:
+# Cross-compile ui-system + planet-aipe for aarch64.
+@_build_ui_aarch64:
     let sysroot = $"{{ sysroot_dir }}-aarch64"; \
     if not ($sysroot | path exists) { sh scripts/alpine-sysroot.sh aarch64 $sysroot }; \
     $env.PKG_CONFIG_SYSROOT_DIR = $sysroot; \
@@ -53,57 +62,46 @@ build_image:
     }; \
     cargo build -p ui-system -p planet-aipe --no-default-features --features ui-system/linuxkms --target {{ aarch64_musl }} --release
 
-# Create Alpine sysroot for cross-compilation
+# Create Alpine sysroot for cross-compilation.
 sysroot arch="x86_64":
     sh scripts/alpine-sysroot.sh {{ arch }} {{ sysroot_dir }}-{{ arch }}
 
-# ── Install (build + package initrd) ────────────────────────────
+# ── Install (build + pack initrd) ───────────────────────────────
 
-# Install for QEMU x86_64 testing (full — downloads packages, builds everything)
-install_x86:
-    just build {{ x86 }} "distro-linux,hw-qemu-x86"
-    just build_ui_x86
-    cargo run -p qdboot --release -- --target QemuX86 \
-        --bin target/release/qdos-ui-system \
-        --bin target/release/planet-aipe \
+# Build everything for `target` and pack into an initrd at out/.
+# Targets: qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5
+install target="qemu-x86":
+    let cfg = (just _install_config "{{ target }}" | from nuon); \
+    just build $cfg.rust $cfg.features; \
+    just $"_build_ui_($cfg.arch)"; \
+    cargo run -p qdboot --release -- --target $cfg.qd \
+        --bin $"target/($cfg.ui_dir)/qdos-ui-system" \
+        --bin $"target/($cfg.ui_dir)/planet-aipe" \
         --dir ui/planet-aipe/assets:bin/assets \
-        target/{{ x86 }}/release/qdos-system
+        $"target/($cfg.rust)/release/qdos-system"
 
-# Patch existing binaries into initrd (skip rebuild)
-reinstall_x86:
+# Patch already-built binaries into out/initrd.cpio (skip the rebuild).
+reinstall target="qemu-x86":
+    let cfg = (just _install_config "{{ target }}" | from nuon); \
     cargo run -p qdboot --release -- --patch out/initrd.cpio \
-        --bin target/release/qdos-ui-system \
-        --bin target/release/planet-aipe \
+        --bin $"target/($cfg.ui_dir)/qdos-ui-system" \
+        --bin $"target/($cfg.ui_dir)/planet-aipe" \
         --dir ui/planet-aipe/assets:bin/assets
 
-# Install for QEMU aarch64 testing
-install_aarch64:
-    just build {{ aarch64 }} "distro-linux,hw-qemu-aarch64"
-    just build_ui_aarch64
-    cargo run -p qdboot --release -- --target Qemu \
-        --bin target/{{ aarch64_musl }}/release/qdos-ui-system \
-        --bin target/{{ aarch64_musl }}/release/planet-aipe \
-        --dir ui/planet-aipe/assets:bin/assets \
-        target/{{ aarch64 }}/release/qdos-system
-
-# Install for RPi Zero 2 W (aarch64, real hardware)
-install_rpi_zero2w:
-    just build {{ aarch64 }} "distro-linux,hw-rpi-zero2w"
-    just build_ui_aarch64
-    cargo run -p qdboot --release -- --target RpiZero2W \
-        --bin target/{{ aarch64_musl }}/release/qdos-ui-system \
-        target/{{ aarch64 }}/release/qdos-system
-
-# Install for Librem 5 (aarch64, real hardware)
-install_librem5:
-    just build {{ aarch64 }} "distro-linux,hw-librem5"
-    just build_ui_aarch64
-    cargo run -p qdboot --release -- --target Librem5 \
-        --bin target/{{ aarch64_musl }}/release/qdos-ui-system \
-        target/{{ aarch64 }}/release/qdos-system
+# Print the install config matrix for `target` as a nu record (nuon).
+# Errors with the standard "column not found" message if `target` is unknown.
+@_install_config target:
+    let table = { \
+        "qemu-x86":     { rust: "{{ x86 }}",     features: "distro-linux,hw-qemu-x86",     qd: "QemuX86",   arch: "x86",     ui_dir: "release" }, \
+        "qemu-aarch64": { rust: "{{ aarch64 }}", features: "distro-linux,hw-qemu-aarch64", qd: "Qemu",      arch: "aarch64", ui_dir: $"{{ aarch64_musl }}/release" }, \
+        "rpi-zero2w":   { rust: "{{ aarch64 }}", features: "distro-linux,hw-rpi-zero2w",   qd: "RpiZero2W", arch: "aarch64", ui_dir: $"{{ aarch64_musl }}/release" }, \
+        "librem5":      { rust: "{{ aarch64 }}", features: "distro-linux,hw-librem5",      qd: "Librem5",   arch: "aarch64", ui_dir: $"{{ aarch64_musl }}/release" }, \
+    }; \
+    $table | get "{{ target }}" | to nuon
 
 # ── Run ──────────────────────────────────────────────────────────
 
+# Run the aarch64 initrd in qemu (no kvm, software emulated).
 run_qemu:
     qemu-system-aarch64 -M virt \
         -cpu cortex-a57 \
@@ -120,6 +118,7 @@ run_qemu:
         -display gtk \
         -append "quiet console=ttyAMA0 vt.global_cursor_default=0"
 
+# Run the x86_64 initrd in qemu with kvm acceleration.
 run_qemu_x86:
     qemu-system-x86_64 -M q35 \
         -cpu host -enable-kvm \
@@ -137,11 +136,16 @@ run_qemu_x86:
         -serial mon:stdio \
         -append "console=ttyS0 vt.global_cursor_default=0"
 
-# Build and run the system daemon in a container, socket at /tmp/qdos/
-run_container:
-    just build_container
+# Build daemon for container, pack into out-container/.
+_pack_container:
+    just _build_container
     cargo run -p qdboot --release -- --target Container --out out-container \
         target/{{ x86 }}/release/qdos-system
+
+# Run the system daemon foregrounded in a podman container — useful
+# when you want the daemon's stdout in your terminal. For everyday
+# dev use `just dev` instead, which runs it detached.
+run_container: _pack_container
     rm -rf /tmp/qdos; mkdir /tmp/qdos
     podman run \
         --rm -it \
@@ -149,20 +153,23 @@ run_container:
         --rootfs {{ source_directory() / "out-container" }} \
         /init
 
-# Run the UI against a container daemon (start run_container first)
-run_ui:
-    QDOS_SOCKET=/tmp/qdos/system.sock cargo run -p planet-aipe
-
-# Dev: run the full stack (system-ui Slint shell + embedded smithay
-# compositor + planet-aipe as its Wayland client) on the host desktop.
-# Requires `just rc` already running in another terminal so the daemon
-# socket exists at /tmp/qdos/system.sock.
+# Dev: rebuilds + ensures daemon container is running detached, then
+# runs the full UI stack (system-ui Slint shell + embedded smithay
+# compositor + planet-aipe as its Wayland client) in the foreground.
+# Re-run anytime; idempotent.
 #
-# Note: input from the Slint window doesn't yet route into the embedded
-# compositor's seat — planet-aipe will render but won't see kbd/mouse
-# from inside the Slint window. Production hardware path is unaffected.
-run_dev:
+# Note: input from the Slint window doesn't yet route into the
+# embedded compositor's seat — planet-aipe renders but doesn't
+# receive kbd/mouse from inside the Slint window.
+dev: _pack_container
     cargo build -p planet-aipe --release
+    if (try { podman inspect qdos-dev | from json | length } catch { 0 }) == 0 { \
+        rm -rf /tmp/qdos; mkdir /tmp/qdos; \
+        podman run -d --rm --name qdos-dev \
+            -v /tmp/qdos:/run/qdos:Z \
+            --rootfs {{ source_directory() / "out-container" }} \
+            /init | ignore \
+    }
     let uid = (^id -u | str trim); \
     let comp_dir = $"/tmp/qdos-dev-($uid)"; \
     rm -rf $comp_dir; mkdir $comp_dir; \
@@ -174,12 +181,14 @@ run_dev:
     }; \
     cargo run -p ui-system --release --no-default-features --features winit-compositor
 
+# Stop the detached dev daemon and clean its socket dir.
+dev_stop:
+    try { podman stop -t 2 qdos-dev } catch { }
+    rm -rf /tmp/qdos /tmp/qdos-dev-*
+
 # ── P2P testing ──────────────────────────────────────────────────
 
-_p2p_rootfs:
-    just build_container
-    cargo run -p qdboot --release -- --target Container --out out-container \
-        target/{{ x86 }}/release/qdos-system
+_p2p_rootfs: _pack_container
     rm -rf out-peer1 out-peer2
     cp -r out-container out-peer1
     cp -r out-container out-peer2
@@ -211,3 +220,12 @@ p2p_stop:
 p2p_clean: p2p_stop
     try { podman network rm qdos-p2p }
     rm -rf out-peer1 out-peer2
+
+# ── Cleanup ──────────────────────────────────────────────────────
+
+# Remove build outputs and stop running dev containers.
+clean:
+    just dev_stop
+    try { podman stop -t 2 qdos-perf } catch { }
+    try { podman rm -f qdos-perf } catch { }
+    rm -rf out out-container out-peer1 out-peer2
