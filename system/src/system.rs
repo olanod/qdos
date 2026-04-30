@@ -167,6 +167,31 @@ impl System {
 
         info!("System ready");
 
+        // Container / non-distro builds: /qdos is already a writable
+        // bind-mount or tmpfs from the host; there's no disk to format.
+        // Publish storage/root immediately so the UI skips the installer.
+        #[cfg(not(feature = "distro-linux"))]
+        {
+            use qdos_system_api::msg::storage;
+            let _ = self.broker
+                .tell(qdos_broker::Publish {
+                    topic: "storage/root".into(),
+                    message: Envelope::new("storage/root",
+                        storage::Event::Root(storage::MountInfo {
+                            part: storage::PartInfo {
+                                name: "host".into(),
+                                dev_path: "/qdos".into(),
+                                size_bytes: 0,
+                            },
+                            label: "qdos".into(),
+                            fs_uuid: String::new(),
+                            mount_point: "/qdos".into(),
+                        })),
+                })
+                .try_send();
+            info!("system: container mode, /qdos is the persistent root");
+        }
+
         // Wait for storage/root (persistent partition found) or timeout.
         // Subscribe to storage/* to detect when the root partition mounts.
         let (root_tx, mut root_rx) = tokio::sync::oneshot::channel::<()>();
@@ -198,11 +223,16 @@ impl System {
 
         let broker_install = self.broker.clone();
         tokio::spawn(async move {
-            // Wait up to 15s for the root partition or timeout.
+            // Wait up to 15s for the root partition or timeout. On
+            // distro-linux builds, the timeout triggers the installer;
+            // on container builds we already published storage/root above
+            // so this resolves immediately and the installer path is
+            // never reached.
             let found = tokio::time::timeout(
                 std::time::Duration::from_secs(15),
                 root_rx,
             ).await;
+            #[cfg(feature = "distro-linux")]
             if found.is_err() || found.unwrap().is_err() {
                 info!("system: no persistent root found, triggering installer");
                 let _ = broker_install
@@ -217,6 +247,8 @@ impl System {
                     })
                     .try_send();
             }
+            #[cfg(not(feature = "distro-linux"))]
+            let _ = (found, broker_install);
         });
 
         Ok(())
