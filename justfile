@@ -163,12 +163,16 @@ run_ui:
 # from inside the Slint window. Production hardware path is unaffected.
 run_dev:
     cargo build -p planet-aipe --release
-    let comp_dir = $"/tmp/qdos-dev-($env.UID? | default 1000)"; \
+    let uid = (^id -u | str trim); \
+    let comp_dir = $"/tmp/qdos-dev-($uid)"; \
     rm -rf $comp_dir; mkdir $comp_dir; \
-    QDOS_SOCKET=/tmp/qdos/system.sock \
-    QDOS_COMPOSITOR_SOCKET_DIR=$comp_dir \
-    QDOS_PLANET_AIPE_BIN=(pwd)/target/release/planet-aipe \
-        cargo run -p ui-system --release --no-default-features --features winit-compositor
+    let bin = $"(pwd)/target/release/planet-aipe"; \
+    load-env { \
+        QDOS_SOCKET: "/tmp/qdos/system.sock", \
+        QDOS_COMPOSITOR_SOCKET_DIR: $comp_dir, \
+        QDOS_PLANET_AIPE_BIN: $bin, \
+    }; \
+    cargo run -p ui-system --release --no-default-features --features winit-compositor
 
 # ── P2P testing ──────────────────────────────────────────────────
 
