@@ -50,6 +50,8 @@ fn socket_dir() -> String {
 /// so they reach the focused Wayland client (e.g. planet-aipe).
 pub enum InputCommand {
     Key { code: u16, pressed: bool },
+    PointerMotion { x: f64, y: f64 },
+    PointerButton { button: u32, pressed: bool },
     /// Resize the compositor output and framebuffer.
     Resize { width: u32, height: u32 },
 }
@@ -388,6 +390,48 @@ fn run(
                     time,
                     |_, _, _| FilterResult::Forward,
                 );
+            }
+            InputCommand::PointerMotion { x, y } => {
+                let Some(pointer) = data.state.seat.get_pointer() else { return };
+                // Move pointer focus to the topmost surface at (x, y), if any.
+                let pos: smithay::utils::Point<f64, smithay::utils::Logical> = (x, y).into();
+                let under = data
+                    .state
+                    .space
+                    .element_under(pos)
+                    .map(|(w, p)| (w.toplevel().unwrap().wl_surface().clone().into(), p.to_f64()));
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = data.state.start_time.elapsed().as_millis() as u32;
+                pointer.motion(
+                    &mut data.state,
+                    under,
+                    &smithay::input::pointer::MotionEvent {
+                        location: pos,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(&mut data.state);
+            }
+            InputCommand::PointerButton { button, pressed } => {
+                let Some(pointer) = data.state.seat.get_pointer() else { return };
+                let state = if pressed {
+                    smithay::backend::input::ButtonState::Pressed
+                } else {
+                    smithay::backend::input::ButtonState::Released
+                };
+                let serial = SERIAL_COUNTER.next_serial();
+                let time = data.state.start_time.elapsed().as_millis() as u32;
+                pointer.button(
+                    &mut data.state,
+                    &smithay::input::pointer::ButtonEvent {
+                        button,
+                        state,
+                        serial,
+                        time,
+                    },
+                );
+                pointer.frame(&mut data.state);
             }
             InputCommand::Resize { width, height } => {
                 let new_mode = WlMode {

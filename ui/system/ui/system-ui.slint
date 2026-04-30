@@ -47,6 +47,18 @@ export component SystemUi inherits Window {
     callback overlay-set-log-level(int);
     callback overlay-refresh-logs(int, string);
 
+    // Main screen input — Slint forwards key/pointer events here when
+    // the embedded compositor's client (planet-aipe) needs them.
+    callback main-key-pressed(string);
+    callback main-key-released(string);
+    callback main-pointer-pressed(length, length);
+    callback main-pointer-released(length, length);
+    callback main-pointer-moved(length, length);
+
+    public function focus-main() {
+        main-focus.focus();
+    }
+
     // Installer.
     in-out property <[InstallDisk]> install-disks;
     in-out property <string> install-progress;
@@ -78,6 +90,37 @@ export component SystemUi inherits Window {
         opacity: screen == 2 ? 1.0 : 0.0;
         visible: self.opacity > 0.01;
         animate opacity { duration: 600ms; easing: ease-in-out; }
+    }
+    // Captures keyboard + pointer for the embedded compositor while
+    // the Main screen is shown. Lib.rs calls focus-main() when
+    // entering screen 2, and forwards events into smithay's seat.
+    main-focus := FocusScope {
+        x: 0; y: 0;
+        width: root.width;
+        height: root.height;
+        enabled: screen == 2;
+        key-pressed(event) => {
+            root.main-key-pressed(event.text);
+            accept
+        }
+        key-released(event) => {
+            root.main-key-released(event.text);
+            accept
+        }
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: screen == 2;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    root.main-pointer-pressed(self.mouse-x, self.mouse-y);
+                } else if (event.kind == PointerEventKind.up) {
+                    root.main-pointer-released(self.mouse-x, self.mouse-y);
+                } else if (event.kind == PointerEventKind.move) {
+                    root.main-pointer-moved(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
     }
 
     // --- Screen 3: Overlay (modal maintenance panel) ---

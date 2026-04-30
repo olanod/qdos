@@ -25,7 +25,74 @@ fn try_enter_main(ui: &SystemUi) {
     {
         tracing::info!("ui-system: entering main screen");
         ui.set_screen(screen::MAIN);
+        // Move focus to the Main screen's FocusScope so subsequent
+        // keys/pointer events flow to the embedded compositor.
+        #[cfg(feature = "compositor")]
+        ui.invoke_focus_main();
     }
+}
+
+/// Map a Slint key text to a Linux evdev keycode. Returns None for keys
+/// we don't (yet) translate. Used in dev (`just dev`) to feed Slint
+/// `WindowEvent::KeyPressed` text into the embedded smithay seat;
+/// production hardware delivers raw evdev codes via the system daemon.
+#[cfg(feature = "compositor")]
+fn forward_key_text(text: &slint::SharedString, pressed: bool) {
+    let Some(code) = key_text_to_evdev(text.as_str()) else { return };
+    compositor::forward_input(compositor::InputCommand::Key { code, pressed });
+}
+
+#[cfg(feature = "compositor")]
+fn key_text_to_evdev(text: &str) -> Option<u16> {
+    // Linux input-event-codes (subset).
+    // <linux/input-event-codes.h>
+    let c = text.chars().next()?;
+    Some(match c {
+        // Slint special keys (private-use unicode).
+        '\u{0008}' => 14,       // KEY_BACKSPACE
+        '\u{0009}' => 15,       // KEY_TAB
+        '\u{000a}' => 28,       // KEY_ENTER (Slint's "Return")
+        '\u{001b}' => 1,        // KEY_ESC
+        '\u{007f}' => 111,      // KEY_DELETE
+        '\u{0010}' | '\u{0015}' => 42, // KEY_LEFTSHIFT / KEY_RIGHTSHIFT (left for both)
+        '\u{0011}' => 29,       // KEY_LEFTCTRL
+        '\u{0016}' => 97,       // KEY_RIGHTCTRL
+        '\u{0012}' => 56,       // KEY_LEFTALT
+        '\u{0013}' => 100,      // KEY_RIGHTALT
+        '\u{0017}' => 125,      // KEY_LEFTMETA
+        '\u{0018}' => 126,      // KEY_RIGHTMETA
+        '\u{0014}' => 58,       // KEY_CAPSLOCK
+        '\u{0020}' => 57,       // KEY_SPACE
+        '\u{F700}' => 103,      // KEY_UP
+        '\u{F701}' => 108,      // KEY_DOWN
+        '\u{F702}' => 105,      // KEY_LEFT
+        '\u{F703}' => 106,      // KEY_RIGHT
+        '\u{F727}' => 110,      // KEY_INSERT
+        '\u{F729}' => 102,      // KEY_HOME
+        '\u{F72B}' => 107,      // KEY_END
+        '\u{F72C}' => 104,      // KEY_PAGEUP
+        '\u{F72D}' => 109,      // KEY_PAGEDOWN
+        // ASCII letters & digits — note evdev rows differ from QWERTY
+        // ordering, but xkb (configured `colemak_dh` in our seat) maps
+        // these correctly downstream as long as we feed the right code.
+        'a' | 'A' => 30, 'b' | 'B' => 48, 'c' | 'C' => 46, 'd' | 'D' => 32,
+        'e' | 'E' => 18, 'f' | 'F' => 33, 'g' | 'G' => 34, 'h' | 'H' => 35,
+        'i' | 'I' => 23, 'j' | 'J' => 36, 'k' | 'K' => 37, 'l' | 'L' => 38,
+        'm' | 'M' => 50, 'n' | 'N' => 49, 'o' | 'O' => 24, 'p' | 'P' => 25,
+        'q' | 'Q' => 16, 'r' | 'R' => 19, 's' | 'S' => 31, 't' | 'T' => 20,
+        'u' | 'U' => 22, 'v' | 'V' => 47, 'w' | 'W' => 17, 'x' | 'X' => 45,
+        'y' | 'Y' => 21, 'z' | 'Z' => 44,
+        '1' | '!' => 2,  '2' | '@' => 3,  '3' | '#' => 4,  '4' | '$' => 5,
+        '5' | '%' => 6,  '6' | '^' => 7,  '7' | '&' => 8,  '8' | '*' => 9,
+        '9' | '(' => 10, '0' | ')' => 11,
+        '-' | '_' => 12, '=' | '+' => 13,
+        '[' | '{' => 26, ']' | '}' => 27,
+        '\\' | '|' => 43,
+        ';' | ':' => 39, '\'' | '"' => 40,
+        ',' | '<' => 51, '.' | '>' => 52, '/' | '?' => 53,
+        '`' | '~' => 41,
+        _ => return None,
+    })
 }
 
 /// Embed and register fonts so fontconfig/system fonts are not needed.
@@ -226,6 +293,47 @@ pub fn run() -> Result<(), slint::PlatformError> {
         ui.set_start_requested(true);
         try_enter_main(&ui);
     });
+
+    // Main-screen input forwarding — Slint window events → embedded
+    // compositor seat. Used in dev (`just dev`) where Slint owns the
+    // host window's focus; production hardware feeds the compositor
+    // through the system daemon's input manager via the broker, so
+    // these callbacks are wired but rarely fire.
+    #[cfg(feature = "compositor")]
+    {
+        ui.on_main_key_pressed(move |text| {
+            forward_key_text(&text, true);
+        });
+        ui.on_main_key_released(move |text| {
+            forward_key_text(&text, false);
+        });
+        ui.on_main_pointer_moved(move |x, y| {
+            compositor::forward_input(compositor::InputCommand::PointerMotion {
+                x: x as f64,
+                y: y as f64,
+            });
+        });
+        ui.on_main_pointer_pressed(move |x, y| {
+            compositor::forward_input(compositor::InputCommand::PointerMotion {
+                x: x as f64,
+                y: y as f64,
+            });
+            compositor::forward_input(compositor::InputCommand::PointerButton {
+                button: 0x110, // BTN_LEFT
+                pressed: true,
+            });
+        });
+        ui.on_main_pointer_released(move |x, y| {
+            compositor::forward_input(compositor::InputCommand::PointerMotion {
+                x: x as f64,
+                y: y as f64,
+            });
+            compositor::forward_input(compositor::InputCommand::PointerButton {
+                button: 0x110,
+                pressed: false,
+            });
+        });
+    }
 
     #[cfg(feature = "compositor")]
     {
