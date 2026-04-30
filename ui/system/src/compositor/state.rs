@@ -656,9 +656,10 @@ fn read_dmabuf_to_framebuffer(
     let bytes = renderer.map_texture(&mapping)?;
     drop(target);
 
-    // bytes is RGBA (Abgr8888 is little-endian RGBA). Copy into fb.back
-    // row-by-row, flipping vertically because GL origin is bottom-left
-    // while Slint expects top-left.
+    // bytes is RGBA (Abgr8888 = little-endian RGBA), already in
+    // screen-space top-down because render_texture_from_to applies
+    // smithay's Transform::Normal which accounts for GL's bottom-left
+    // origin during the render pass.
     let mut fb_locked = fb.lock().unwrap();
     let dst = fb_locked.back.make_mut_bytes();
     let stride = (fb_w as usize) * 4;
@@ -666,11 +667,7 @@ fn read_dmabuf_to_framebuffer(
     if bytes.len() < stride * height || dst.len() < stride * height {
         return Err("undersized buffers in dmabuf read-back".into());
     }
-    for y in 0..height {
-        let src_off = (height - 1 - y) * stride;
-        let dst_off = y * stride;
-        dst[dst_off..dst_off + stride].copy_from_slice(&bytes[src_off..src_off + stride]);
-    }
+    dst[..stride * height].copy_from_slice(&bytes[..stride * height]);
     fb_locked.dirty = true;
     fb_locked.frame_count += 1;
     Ok(())
