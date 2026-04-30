@@ -31,6 +31,10 @@ rustix = { version = "0.38", features = ["mm", "fs", "shm"], optional = true }
 default = ["winit"]
 # Desktop development — renders in a window via Wayland or X11
 winit = ["slint/backend-winit", "slint/renderer-skia-opengl"]
+# Desktop development with the embedded smithay compositor. Useful for
+# iterating on the full system-ui+main-ui stack on a regular Linux box
+# without booting qemu.
+winit-compositor = ["winit", "compositor"]
 compositor = ["dep:smithay", "dep:smithay-drm-extras"]
 test-client = ["dep:wayland-client", "dep:wayland-protocols", "dep:rustix"]
 # Direct KMS output with FemtoVG (OpenGL) — fast build, GPU accelerated

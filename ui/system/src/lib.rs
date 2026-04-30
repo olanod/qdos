@@ -42,14 +42,23 @@ fn launch_main_ui(socket: &str, ui_handle: slint::Weak<SystemUi>) {
     std::thread::Builder::new()
         .name("main-ui".into())
         .spawn(move || {
-            // SAFETY: called from a dedicated thread before any Wayland client init
-            unsafe {
-                std::env::set_var("WAYLAND_DISPLAY", &socket);
-                std::env::set_var("XDG_RUNTIME_DIR", "/run/qdos");
-            }
-
             #[cfg(feature = "test-client")]
             {
+                // The test-client runs in-process; its WAYLAND_DISPLAY
+                // is read from the environment, so set it on this
+                // thread only via the per-thread approach is not
+                // possible — keep the existing global set here, since
+                // test-client builds aren't shipped alongside winit.
+                unsafe {
+                    std::env::set_var("WAYLAND_DISPLAY", &socket);
+                    std::env::set_var(
+                        "XDG_RUNTIME_DIR",
+                        std::path::Path::new(&socket)
+                            .parent()
+                            .and_then(|p| p.to_str())
+                            .unwrap_or("/run/qdos"),
+                    );
+                }
                 tracing::info!("Starting test client on {socket}");
                 test_client::run_test_client();
                 return;
@@ -58,9 +67,19 @@ fn launch_main_ui(socket: &str, ui_handle: slint::Weak<SystemUi>) {
             #[cfg(not(feature = "test-client"))]
             {
                 use std::process::Command;
-                let result = Command::new("/bin/planet-aipe")
+                // Production: /bin/planet-aipe (initrd OCI bundle).
+                // Dev (winit-compositor): set QDOS_PLANET_AIPE_BIN to a
+                // built binary, e.g. target/release/planet-aipe.
+                let bin = std::env::var("QDOS_PLANET_AIPE_BIN")
+                    .unwrap_or_else(|_| "/bin/planet-aipe".to_string());
+                let xdg = std::path::Path::new(&socket)
+                    .parent()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("/run/qdos")
+                    .to_string();
+                let result = Command::new(&bin)
                     .env("WAYLAND_DISPLAY", &socket)
-                    .env("XDG_RUNTIME_DIR", "/run/qdos")
+                    .env("XDG_RUNTIME_DIR", &xdg)
                     .spawn();
 
                 match result {
@@ -83,7 +102,7 @@ fn launch_main_ui(socket: &str, ui_handle: slint::Weak<SystemUi>) {
                         }
                     }
                     Err(e) => {
-                        let msg = format!("failed to launch planet-aipe: {e}");
+                        let msg = format!("failed to launch {bin}: {e}");
                         tracing::warn!("{msg}");
                         show_error(&ui_handle, &msg);
                     }

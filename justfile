@@ -5,6 +5,7 @@ alias i := install_x86
 alias r := run_qemu_x86
 alias rc := run_container
 alias ui := run_ui
+alias rd := run_dev
 
 x86 := "x86_64-unknown-linux-gnu"
 aarch64 := "aarch64-unknown-linux-gnu"
@@ -151,6 +152,23 @@ run_container:
 # Run the UI against a container daemon (start run_container first)
 run_ui:
     QDOS_SOCKET=/tmp/qdos/system.sock cargo run -p planet-aipe
+
+# Dev: run the full stack (system-ui Slint shell + embedded smithay
+# compositor + planet-aipe as its Wayland client) on the host desktop.
+# Requires `just rc` already running in another terminal so the daemon
+# socket exists at /tmp/qdos/system.sock.
+#
+# Note: input from the Slint window doesn't yet route into the embedded
+# compositor's seat — planet-aipe will render but won't see kbd/mouse
+# from inside the Slint window. Production hardware path is unaffected.
+run_dev:
+    cargo build -p planet-aipe --release
+    let comp_dir = $"/tmp/qdos-dev-($env.UID? | default 1000)"; \
+    rm -rf $comp_dir; mkdir $comp_dir; \
+    QDOS_SOCKET=/tmp/qdos/system.sock \
+    QDOS_COMPOSITOR_SOCKET_DIR=$comp_dir \
+    QDOS_PLANET_AIPE_BIN=(pwd)/target/release/planet-aipe \
+        cargo run -p ui-system --release --no-default-features --features winit-compositor
 
 # ── P2P testing ──────────────────────────────────────────────────
 

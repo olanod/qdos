@@ -27,7 +27,16 @@ use super::handlers::ClientState;
 use std::os::unix::fs::MetadataExt;
 
 const SOCKET_NAME: &str = "wayland-0";
-const SOCKET_DIR: &str = "/run/qdos";
+const DEFAULT_SOCKET_DIR: &str = "/run/qdos";
+
+/// Where the embedded compositor's Wayland listening socket lives.
+/// Production initrd uses the default `/run/qdos`; dev `winit-compositor`
+/// builds override via `QDOS_COMPOSITOR_SOCKET_DIR` so they don't clash
+/// with the host compositor's `/run/user/$UID/wayland-0`.
+fn socket_dir() -> String {
+    std::env::var("QDOS_COMPOSITOR_SOCKET_DIR")
+        .unwrap_or_else(|_| DEFAULT_SOCKET_DIR.to_string())
+}
 
 /// Keyboard/pointer events forwarded from the system daemon into the
 /// compositor event loop. The compositor injects them into its `Seat`
@@ -138,7 +147,8 @@ pub struct CompositorHandle {
 
 /// Start the Wayland compositor on a dedicated thread.
 pub fn start(width: u32, height: u32) -> Result<CompositorHandle, Box<dyn std::error::Error + Send + Sync>> {
-    let socket_path = format!("{SOCKET_DIR}/{SOCKET_NAME}");
+    let dir = socket_dir();
+    let socket_path = format!("{dir}/{SOCKET_NAME}");
     let socket_path_clone = socket_path.clone();
     let frame_buffer = Arc::new(Mutex::new(FrameBuffer::new(width, height)));
     let fb_clone = frame_buffer.clone();
@@ -236,7 +246,9 @@ fn run(
     let mut space = Space::default();
     space.map_output(&wl_output, (0, 0));
 
-    std::fs::create_dir_all(SOCKET_DIR).ok();
+    if let Some(parent) = std::path::Path::new(socket_path).parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
     let _ = std::fs::remove_file(socket_path);
 
     let listening_socket = ListeningSocketSource::with_name(socket_path)?;
