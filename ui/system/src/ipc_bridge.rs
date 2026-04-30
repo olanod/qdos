@@ -126,6 +126,7 @@ async fn run(
     transport.subscribe("log/*").await?;
     transport.subscribe("display/*").await?;
     transport.subscribe("install/*").await?;
+    transport.subscribe("storage/*").await?;
 
     let (mut sender, mut receiver) = transport.split();
 

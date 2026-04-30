@@ -169,27 +169,34 @@ impl System {
 
         // Container / non-distro builds: /qdos is already a writable
         // bind-mount or tmpfs from the host; there's no disk to format.
-        // Publish storage/root immediately so the UI skips the installer.
+        // Publish storage/root after a short delay so any IPC client
+        // (ui-system) that connects on startup has time to subscribe to
+        // storage/* before the event is broadcast — broker subscriptions
+        // only receive future events, not retained state.
         #[cfg(not(feature = "distro-linux"))]
         {
-            use qdos_system_api::msg::storage;
-            let _ = self.broker
-                .tell(qdos_broker::Publish {
-                    topic: "storage/root".into(),
-                    message: Envelope::new("storage/root",
-                        storage::Event::Root(storage::MountInfo {
-                            part: storage::PartInfo {
-                                name: "host".into(),
-                                dev_path: "/qdos".into(),
-                                size_bytes: 0,
-                            },
-                            label: "qdos".into(),
-                            fs_uuid: String::new(),
-                            mount_point: "/qdos".into(),
-                        })),
-                })
-                .try_send();
-            info!("system: container mode, /qdos is the persistent root");
+            let broker_storage = self.broker.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                use qdos_system_api::msg::storage;
+                let _ = broker_storage
+                    .tell(qdos_broker::Publish {
+                        topic: "storage/root".into(),
+                        message: Envelope::new("storage/root",
+                            storage::Event::Root(storage::MountInfo {
+                                part: storage::PartInfo {
+                                    name: "host".into(),
+                                    dev_path: "/qdos".into(),
+                                    size_bytes: 0,
+                                },
+                                label: "qdos".into(),
+                                fs_uuid: String::new(),
+                                mount_point: "/qdos".into(),
+                            })),
+                    })
+                    .try_send();
+                info!("system: container mode, /qdos is the persistent root");
+            });
         }
 
         // Wait for storage/root (persistent partition found) or timeout.
