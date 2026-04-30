@@ -180,7 +180,7 @@ dev: _pack_container
         QDOS_COMPOSITOR_SOCKET_DIR: $comp_dir, \
         QDOS_PLANET_AIPE_BIN: $bin, \
         QDOS_PLANET_AIPE_CWD: $aipe_cwd, \
-        QDOS_NO_DMABUF: "1", \
+        BEVY_ASSET_ROOT: $aipe_cwd, \
     }; \
     cargo run -p ui-system --release --no-default-features --features winit-compositor
 

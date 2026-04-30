@@ -79,13 +79,17 @@ fn launch_main_ui(socket: &str, ui_handle: slint::Weak<SystemUi>) {
                     .to_string();
                 let mut cmd = Command::new(&bin);
                 cmd.env("WAYLAND_DISPLAY", &socket)
-                    .env("XDG_RUNTIME_DIR", &xdg);
-                // Dev: planet-aipe's Bevy AssetServer resolves
-                // `assets/` relative to the process CWD. In production
-                // (initrd OCI bundle) the binary's parent dir contains
-                // `assets/`, but in `just dev` we inherit ui-system's
-                // crate dir from cargo. QDOS_PLANET_AIPE_CWD lets the
-                // launcher set it explicitly.
+                    .env("XDG_RUNTIME_DIR", &xdg)
+                    // Bevy's asset root reads CARGO_MANIFEST_DIR before
+                    // falling back to the binary dir. When ui-system was
+                    // launched by `cargo run`, that var points at
+                    // ui/system/, which would then poison planet-aipe's
+                    // asset lookup. Strip it; production isn't run via
+                    // cargo so the var is absent there anyway.
+                    .env_remove("CARGO_MANIFEST_DIR");
+                // Optional override for the spawned binary's CWD
+                // (`just dev` sets this so Bevy resolves `assets/`
+                // correctly in a workspace checkout).
                 if let Ok(cwd) = std::env::var("QDOS_PLANET_AIPE_CWD") {
                     cmd.current_dir(cwd);
                 }
