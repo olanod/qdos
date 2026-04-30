@@ -294,6 +294,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
         try_enter_main(&ui);
     });
 
+    // Resize the embedded compositor when the Slint window is
+    // resized by the host. Slint reports logical pixels here; we
+    // forward physical for the compositor (close enough for our
+    // single-output, dpi=1 dev case).
+    #[cfg(feature = "compositor")]
+    ui.on_window_resized(move |w, h| {
+        let w = w as u32;
+        let h = h as u32;
+        if w == 0 || h == 0 {
+            return;
+        }
+        compositor::forward_input(compositor::InputCommand::Resize {
+            width: w,
+            height: h,
+        });
+    });
+
     // Main-screen input forwarding — Slint window events → embedded
     // compositor seat. Used in dev (`just dev`) where Slint owns the
     // host window's focus; production hardware feeds the compositor

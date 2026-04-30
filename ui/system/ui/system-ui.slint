@@ -55,6 +55,12 @@ export component SystemUi inherits Window {
     callback main-pointer-released(length, length);
     callback main-pointer-moved(length, length);
 
+    // Fires when the Slint window is resized (host window manager
+    // reports new dimensions). Carried in physical pixels.
+    callback window-resized(length, length);
+    changed width => { root.window-resized(self.width, self.height); }
+    changed height => { root.window-resized(self.width, self.height); }
+
     public function focus-main() {
         main-focus.focus();
     }
