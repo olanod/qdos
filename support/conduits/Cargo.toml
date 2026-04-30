@@ -13,10 +13,10 @@ video = ["dep:rusty-v4l2"]
 [dependencies]
 rusty-alsa = { path = "../rusty-alsa", features = ["std"], optional = true }
 rusty-v4l2 = { path = "../rusty-v4l2", features = ["std"], optional = true }
-rustix = { workspace = true, features = ["fs", "event", "mm"] }
+rustix = { workspace = true, features = ["fs", "event", "mm", "net"] }
 rkyv = { version = "0.8", default-features = true, optional = true }
 rancor = { version = "0.1", optional = true }
-tokio = { version = "1", features = ["net", "io-util"], optional = true }
+tokio = { version = "1", features = ["net", "io-util", "sync"], optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

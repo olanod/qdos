@@ -29,8 +29,14 @@
 #[cfg(feature = "channel")]
 pub mod frame;
 #[cfg(feature = "channel")]
+pub mod scm;
+#[cfg(feature = "channel")]
+pub mod scm_channel;
+#[cfg(feature = "channel")]
 pub mod unix;
 
+#[cfg(feature = "channel")]
+pub use scm_channel::ScmChannel;
 #[cfg(feature = "channel")]
 pub use unix::{UnixChannel, UnixReceiver, UnixSender};
 
