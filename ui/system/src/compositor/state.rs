@@ -1,6 +1,13 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
+use smithay::backend::allocator::dmabuf::{Dmabuf, WeakDmabuf};
+use smithay::backend::egl::context::{GlAttributes, PixelFormatRequirements};
+use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+use smithay::backend::renderer::{Bind, ExportMem, Frame, ImportDma, Offscreen, Renderer, Texture};
+use smithay::utils::{Buffer as BufferCoord, Physical, Rectangle, Size};
 use smithay::desktop::{Space, Window};
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Subpixel};
@@ -15,12 +22,12 @@ use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::Transform;
 use smithay::wayland::compositor::{self, CompositorState};
-use smithay::wayland::dmabuf::DmabufState;
+use smithay::wayland::dmabuf::{DmabufState, get_dmabuf};
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::{self, ShmState};
 use smithay::wayland::socket::ListeningSocketSource;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::handlers::ClientState;
 
@@ -69,6 +76,75 @@ fn find_render_node() -> Option<u64> {
         }
     }
     None
+}
+
+/// Set up an EGL display + GlesRenderer over the given render-node `dev_t`.
+/// We pick the matching `EGLDevice` via its DRM device path (whose `rdev`
+/// equals `render_node`) and create a surfaceless EGL context — we never
+/// present through EGL, only use it as a vehicle to import dmabufs and
+/// read pixels back into shared memory for Slint.
+fn init_dmabuf_renderer(render_node: u64) -> Option<GlesRenderer> {
+    let device = match EGLDevice::enumerate() {
+        Ok(it) => it
+            .filter(|d| {
+                d.try_get_render_node()
+                    .ok()
+                    .flatten()
+                    .map(|n| n.dev_id() == render_node)
+                    .unwrap_or(false)
+            })
+            .next()
+            .or_else(|| {
+                tracing::warn!("DMA-BUF: no EGLDevice matches render node {render_node}, picking first");
+                EGLDevice::enumerate().ok().and_then(|mut it| it.next())
+            })?,
+        Err(e) => {
+            tracing::warn!("DMA-BUF: EGLDevice::enumerate failed: {e}");
+            return None;
+        }
+    };
+
+    let display = match unsafe { EGLDisplay::new(device) } {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("DMA-BUF: EGLDisplay::new failed: {e}");
+            return None;
+        }
+    };
+    // Request OpenGL ES 3.0 explicitly. The configless default tends to
+    // pick ES 2.0 on Mesa, which doesn't expose RGBA8 as a renderable
+    // format → FBO color attachment fails when we bind our off-screen
+    // target. ES 3.0 is universally supported on hardware that exposes
+    // a render node, so this is safe.
+    let attrs = GlAttributes {
+        version: (3, 0),
+        profile: None,
+        debug: false,
+        vsync: false,
+    };
+    // Surfaceless context: we never present, so no depth/stencil/MSAA
+    // is needed. _8_bit() asks for depth=24+stencil=8 which Mesa can
+    // refuse on a surfaceless config.
+    let reqs = PixelFormatRequirements {
+        hardware_accelerated: Some(true),
+        color_bits: Some(24),
+        alpha_bits: Some(8),
+        depth_bits: None,
+        stencil_bits: None,
+        multisampling: None,
+        float_color_buffer: false,
+    };
+    let context = EGLContext::new_with_config(&display, attrs, reqs).map_err(|e| {
+        tracing::warn!("DMA-BUF: EGLContext::new_with_config(ES 3.0) failed: {e}");
+        e
+    }).ok()?;
+    match unsafe { GlesRenderer::new(context) } {
+        Ok(r) => Some(r),
+        Err(e) => {
+            tracing::warn!("DMA-BUF: GlesRenderer::new failed: {e}");
+            None
+        }
+    }
 }
 
 /// Shared frame buffer between compositor thread and Slint UI thread.
@@ -137,6 +213,20 @@ pub struct WaylandState {
     /// `commit` sets `needs_read` here so the surface read only runs when
     /// a new client buffer arrived.
     pub frame_buffer: Arc<Mutex<FrameBuffer>>,
+
+    /// GL renderer used to import and read back dmabuf-backed client
+    /// buffers. `None` when no DRM render node is available (qemu) — in
+    /// that mode the compositor doesn't advertise dmabuf and clients use
+    /// wl_shm exclusively. When `Some`, every dmabuf the compositor
+    /// imports is cached in `dmabuf_textures` for reuse.
+    pub renderer: Option<GlesRenderer>,
+    pub dmabuf_textures: HashMap<WeakDmabuf, GlesTexture>,
+    /// Off-screen render target for dmabuf read-back. We use a texture
+    /// (not a renderbuffer) because GLES2 doesn't accept RGBA8 as
+    /// renderbuffer storage — texture attachments are more permissive.
+    /// Re-allocated when the framebuffer resizes.
+    pub dmabuf_target: Option<GlesTexture>,
+    pub dmabuf_target_size: (u32, u32),
 }
 
 /// Start result — socket path + shared frame buffer handle.
@@ -196,19 +286,18 @@ fn run(
     let mut seat_state = SeatState::new();
     let data_device_state = DataDeviceState::new::<WaylandState>(&dh);
 
-    // Advertise linux-dmabuf with render node so EGL clients can initialize.
-    // Skipped when QDOS_NO_DMABUF=1 — our DmabufHandler currently stubs the
-    // import (see compositor::handlers), so any client that takes the
-    // dmabuf path commits buffers we never read. Forcing the advertise off
-    // makes wgpu/Bevy fall back to wl_shm, which `read_surfaces_to_framebuffer`
-    // does handle. Set it for `just dev` on host hardware where a render
-    // node exists; production qemu has no /dev/dri/renderD* so this is a
-    // no-op there.
+    // Advertise linux-dmabuf if a DRM render node is available, and set
+    // up an EGL/GLES renderer so we can actually import the dmabufs that
+    // clients commit. Without this, hardware-accelerated clients (Bevy/
+    // wgpu Vulkan) panic in WSI because the surface has no compatible
+    // formats; with the import stubbed they'd commit buffers we never
+    // read and the framebuffer would stay blank. QEMU has no render
+    // node, so neither advertise nor renderer is set up there — clients
+    // fall through to wl_shm, which `read_surfaces_to_framebuffer`
+    // handles via the SHM path.
     let mut dmabuf_state = DmabufState::new();
-    let no_dmabuf = std::env::var_os("QDOS_NO_DMABUF").is_some();
-    if no_dmabuf {
-        info!("DMA-BUF: disabled via QDOS_NO_DMABUF — clients will use shm");
-    } else if let Some(render_node) = find_render_node() {
+    let mut renderer: Option<GlesRenderer> = None;
+    if let Some(render_node) = find_render_node() {
         let dmabuf_formats = [Fourcc::Argb8888, Fourcc::Xrgb8888].into_iter().map(|code| {
             smithay::backend::allocator::Format { code, modifier: Modifier::Linear }
         });
@@ -218,8 +307,16 @@ fn run(
         let _dmabuf_global = dmabuf_state
             .create_global_with_default_feedback::<WaylandState>(&dh, &feedback);
         info!("DMA-BUF: advertising render node (dev {})", render_node);
+
+        match init_dmabuf_renderer(render_node) {
+            Some(r) => {
+                info!("DMA-BUF: GlesRenderer ready");
+                renderer = Some(r);
+            }
+            None => warn!("DMA-BUF: renderer init failed — clients will see imports succeed but pixels won't reach the framebuffer"),
+        }
     } else {
-        info!("DMA-BUF: no render node found, EGL clients may fail");
+        info!("DMA-BUF: no render node found, clients will use wl_shm");
     }
 
     let mut seat: Seat<WaylandState> = seat_state.new_wl_seat(&dh, "qdos");
@@ -352,6 +449,10 @@ fn run(
         seat,
         output_mode: Some(wl_mode),
         frame_buffer: frame_buffer.clone(),
+        renderer,
+        dmabuf_textures: HashMap::new(),
+        dmabuf_target: None,
+        dmabuf_target_size: (0, 0),
     };
 
     let mut data = CalloopData {
@@ -394,7 +495,7 @@ fn run(
             v
         };
         if needs_read {
-            read_surfaces_to_framebuffer(&data.state.space, &data.frame_buffer);
+            read_surfaces_to_framebuffer(&mut data.state, &data.frame_buffer);
         }
         data.state.space.refresh();
         let _ = data.display_handle.flush_clients();
@@ -403,64 +504,176 @@ fn run(
     Ok(())
 }
 
-/// Read the topmost client surface's shm buffer into the shared frame buffer.
-fn read_surfaces_to_framebuffer(space: &Space<Window>, fb: &Arc<Mutex<FrameBuffer>>) {
+/// Read the topmost client surface's buffer into the shared frame buffer.
+///
+/// Supports two paths:
+///
+/// - **shm**: client wrote pixels into a wl_shm pool. We walk the bytes
+///   row-by-row, swapping BGRA→RGBA for ARGB/XRGB formats. CPU only.
+///
+/// - **dmabuf**: client handed us a GPU buffer via linux-dmabuf. The
+///   `DmabufHandler` already imported it as a `GlesTexture`; here we
+///   render that texture into an off-screen renderbuffer and read the
+///   pixels back via `glReadPixels` into the same `fb.back`. Slower
+///   than shm but avoids the wgpu/Vulkan WSI panics that hit when the
+///   compositor fails to import dmabuf.
+fn read_surfaces_to_framebuffer(state: &mut WaylandState, fb: &Arc<Mutex<FrameBuffer>>) {
     use smithay::wayland::compositor::BufferAssignment;
 
-    let Some(window) = space.elements().last() else {
+    let Some(window) = state.space.elements().last().cloned() else {
         return;
     };
     let surface = window.toplevel().unwrap().wl_surface().clone();
 
-    compositor::with_states(&surface, |states| {
+    // Pull the buffer out of the surface state. We need to dispatch on
+    // dmabuf vs shm without holding the SurfaceAttributes guard across
+    // the renderer call (which would borrow `state` again).
+    let buffer = compositor::with_states(&surface, |states| {
         let mut guard = states
             .cached_state
             .get::<smithay::wayland::compositor::SurfaceAttributes>();
-        let attrs = guard.current();
-        let Some(BufferAssignment::NewBuffer(ref buffer)) = attrs.buffer else {
-            return;
-        };
+        match &guard.current().buffer {
+            Some(BufferAssignment::NewBuffer(b)) => Some(b.clone()),
+            _ => None,
+        }
+    });
+    let Some(buffer) = buffer else { return };
 
-        let _ = shm::with_buffer_contents(buffer, |ptr, len, data| {
-            let src = unsafe { std::slice::from_raw_parts(ptr, len) };
-            let mut fb = fb.lock().unwrap();
-            let src_stride = data.stride as usize;
-            let fb_width = fb.width;
-            let fb_height = fb.height;
-            let dst_stride = (fb_width * 4) as usize;
-            let h = fb_height.min(data.height as u32) as usize;
-            let w = fb_width.min((data.stride / 4) as u32) as usize;
-            let format = data.format;
-            let dst = fb.back.make_mut_bytes();
+    if let Ok(dmabuf) = get_dmabuf(&buffer) {
+        if read_dmabuf_to_framebuffer(state, &dmabuf, fb).is_err() {
+            // Fall through to shm as a best-effort; if the buffer truly
+            // is a dmabuf, with_buffer_contents will return Err and the
+            // frame is dropped.
+            read_shm_to_framebuffer(&buffer, fb);
+        }
+    } else {
+        read_shm_to_framebuffer(&buffer, fb);
+    }
+}
 
-            for y in 0..h {
-                let src_off = y * src_stride;
-                let dst_off = y * dst_stride;
-                if src_off + w * 4 > src.len() || dst_off + w * 4 > dst.len() {
-                    break;
+fn read_shm_to_framebuffer(
+    buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+    fb: &Arc<Mutex<FrameBuffer>>,
+) {
+    let _ = shm::with_buffer_contents(buffer, |ptr, len, data| {
+        let src = unsafe { std::slice::from_raw_parts(ptr, len) };
+        let mut fb = fb.lock().unwrap();
+        let src_stride = data.stride as usize;
+        let fb_width = fb.width;
+        let fb_height = fb.height;
+        let dst_stride = (fb_width * 4) as usize;
+        let h = fb_height.min(data.height as u32) as usize;
+        let w = fb_width.min((data.stride / 4) as u32) as usize;
+        let format = data.format;
+        let dst = fb.back.make_mut_bytes();
+
+        for y in 0..h {
+            let src_off = y * src_stride;
+            let dst_off = y * dst_stride;
+            if src_off + w * 4 > src.len() || dst_off + w * 4 > dst.len() {
+                break;
+            }
+            let src_row = &src[src_off..src_off + w * 4];
+            let dst_row = &mut dst[dst_off..dst_off + w * 4];
+
+            match format {
+                wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
+                    // BGRA → RGBA
+                    for x in 0..w {
+                        let si = x * 4;
+                        dst_row[si] = src_row[si + 2];     // R
+                        dst_row[si + 1] = src_row[si + 1]; // G
+                        dst_row[si + 2] = src_row[si];     // B
+                        dst_row[si + 3] = 255;              // A
+                    }
                 }
-                let src_row = &src[src_off..src_off + w * 4];
-                let dst_row = &mut dst[dst_off..dst_off + w * 4];
-
-                match format {
-                    wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888 => {
-                        // BGRA → RGBA
-                        for x in 0..w {
-                            let si = x * 4;
-                            dst_row[si] = src_row[si + 2];     // R
-                            dst_row[si + 1] = src_row[si + 1]; // G
-                            dst_row[si + 2] = src_row[si];     // B
-                            dst_row[si + 3] = 255;              // A
-                        }
-                    }
-                    _ => {
-                        dst_row[..w * 4].copy_from_slice(&src_row[..w * 4]);
-                    }
+                _ => {
+                    dst_row[..w * 4].copy_from_slice(&src_row[..w * 4]);
                 }
             }
-            fb.dirty = true;
-            fb.frame_count += 1;
-        })
-        .ok();
+        }
+        fb.dirty = true;
+        fb.frame_count += 1;
     });
+}
+
+fn read_dmabuf_to_framebuffer(
+    state: &mut WaylandState,
+    dmabuf: &Dmabuf,
+    fb: &Arc<Mutex<FrameBuffer>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use smithay::backend::allocator::Buffer as _;
+    let renderer = state.renderer.as_mut().ok_or("no renderer")?;
+
+    // Look up the imported texture (cached by DmabufHandler). If the
+    // client committed without going through dmabuf_imported (rare),
+    // import on the fly.
+    let texture = match state.dmabuf_textures.get(&dmabuf.weak()) {
+        Some(t) => t.clone(),
+        None => {
+            let t = renderer.import_dmabuf(dmabuf, None)?;
+            state.dmabuf_textures.insert(dmabuf.weak(), t.clone());
+            t
+        }
+    };
+
+    let (fb_w, fb_h) = {
+        let f = fb.lock().unwrap();
+        (f.width, f.height)
+    };
+    let target_size: Size<i32, BufferCoord> = (fb_w as i32, fb_h as i32).into();
+
+    // (Re-)create the off-screen target texture if dimensions changed.
+    // Abgr8888 = RGBA byte order in memory; using a texture target
+    // (not a renderbuffer) because GLES2 rejects RGBA8 as renderbuffer
+    // storage but accepts it as a texture attachment.
+    if state.dmabuf_target.is_none() || state.dmabuf_target_size != (fb_w, fb_h) {
+        state.dmabuf_target = Some(<GlesRenderer as Offscreen<GlesTexture>>::create_buffer(renderer, Fourcc::Abgr8888, target_size)?);
+        state.dmabuf_target_size = (fb_w, fb_h);
+    }
+    let target_buf = state.dmabuf_target.as_mut().unwrap();
+    let mut target = renderer.bind(target_buf)?;
+
+    let src_size = dmabuf.size();
+    let src_rect: Rectangle<f64, BufferCoord> = Rectangle::from_size((src_size.w as f64, src_size.h as f64).into());
+    let dst_rect: Rectangle<i32, Physical> = Rectangle::from_size((fb_w as i32, fb_h as i32).into());
+    {
+        let mut frame = renderer.render(&mut target, (fb_w as i32, fb_h as i32).into(), Transform::Normal)?;
+        frame.render_texture_from_to(
+            &texture,
+            src_rect,
+            dst_rect,
+            &[dst_rect],
+            &[],
+            Transform::Normal,
+            1.0,
+            None,
+            &[],
+        )?;
+        let _ = frame.finish()?;
+    }
+
+    let region: Rectangle<i32, BufferCoord> = Rectangle::from_size(target_size);
+    let mapping = renderer.copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+    let bytes = renderer.map_texture(&mapping)?;
+    drop(target);
+
+    // bytes is RGBA (Abgr8888 is little-endian RGBA). Copy into fb.back
+    // row-by-row, flipping vertically because GL origin is bottom-left
+    // while Slint expects top-left.
+    let mut fb_locked = fb.lock().unwrap();
+    let dst = fb_locked.back.make_mut_bytes();
+    let stride = (fb_w as usize) * 4;
+    let height = fb_h as usize;
+    if bytes.len() < stride * height || dst.len() < stride * height {
+        return Err("undersized buffers in dmabuf read-back".into());
+    }
+    for y in 0..height {
+        let src_off = (height - 1 - y) * stride;
+        let dst_off = y * stride;
+        dst[dst_off..dst_off + stride].copy_from_slice(&bytes[src_off..src_off + stride]);
+    }
+    fb_locked.dirty = true;
+    fb_locked.frame_count += 1;
+    Ok(())
 }

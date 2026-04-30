@@ -222,8 +222,12 @@ impl ServerDndGrabHandler for WaylandState {}
 delegate_data_device!(WaylandState);
 
 // -- DMA-BUF --
-// We advertise linux-dmabuf so EGL clients can initialize, but we don't
-// actually import the buffers — rendering goes through SHM.
+// On hardware (host or boards with a render node) we import the dmabuf as
+// a GLES texture against our internal EGL context; the read path in
+// state.rs reads pixels back via glReadPixels and copies them into the
+// shared FrameBuffer that Slint displays. On QEMU there's no render
+// node, no renderer is set up, and clients fall through to wl_shm
+// instead — the dmabuf path is never exercised.
 
 impl DmabufHandler for WaylandState {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
@@ -233,10 +237,30 @@ impl DmabufHandler for WaylandState {
     fn dmabuf_imported(
         &mut self,
         _global: &DmabufGlobal,
-        _dmabuf: Dmabuf,
+        dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        let _ = notifier.successful::<WaylandState>();
+        use smithay::backend::renderer::ImportDma;
+        match self.renderer.as_mut() {
+            Some(renderer) => match renderer.import_dmabuf(&dmabuf, None) {
+                Ok(texture) => {
+                    self.dmabuf_textures.insert(dmabuf.weak(), texture);
+                    let _ = notifier.successful::<WaylandState>();
+                }
+                Err(e) => {
+                    tracing::warn!("dmabuf import failed: {e}");
+                    notifier.failed();
+                }
+            },
+            None => {
+                // No renderer configured (e.g. QEMU). We shouldn't
+                // even be advertising dmabuf in that case, but be
+                // defensive: tell the client the import failed so it
+                // falls back instead of silently dropping pixels.
+                tracing::warn!("dmabuf imported but no GlesRenderer is configured");
+                notifier.failed();
+            }
+        }
     }
 }
 
