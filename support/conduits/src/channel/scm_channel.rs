@@ -35,6 +35,18 @@ pub struct ScmChannel<S, R> {
     _types: PhantomData<fn(S) -> R>,
 }
 
+impl<S, R> Clone for ScmChannel<S, R> {
+    /// Cheap: shares the underlying socket and locks via `Arc`.
+    /// Use this to give a reader task and a dispatch loop independent
+    /// handles to the same connection.
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            _types: PhantomData,
+        }
+    }
+}
+
 struct Inner {
     stream: UnixStream,
     /// Serializes `sendmsg` calls so two tasks don't interleave a frame.

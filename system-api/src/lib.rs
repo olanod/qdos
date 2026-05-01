@@ -23,7 +23,7 @@ pub use transport::Transport;
 #[cfg(feature = "transport-mock")]
 pub use mock::MockTransport;
 #[cfg(feature = "transport-unix")]
-pub use unix::UnixTransport;
+pub use unix::{ScmTransport, UnixTransport};
 
 #[cfg(feature = "aipe")]
 pub use api::AipeApi;
