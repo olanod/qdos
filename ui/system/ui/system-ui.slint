@@ -2,8 +2,9 @@ import { Welcome } from "welcome.slint";
 import { ErrorScreen } from "error.slint";
 import { Overlay, TreeRow, LogRow } from "overlay.slint";
 import { Installer, InstallDisk } from "installer.slint";
+import { CommandBar, SuggestionRow } from "command-bar.slint";
 
-export { TreeRow, LogRow, InstallDisk }
+export { TreeRow, LogRow, InstallDisk, SuggestionRow }
 
 // Screen states:
 //   0 = Welcome (avatar + Start button, shown immediately on boot)
@@ -37,6 +38,16 @@ export component SystemUi inherits Window {
     // Spaces/Aipes tree data for the overlay.
     in-out property <[TreeRow]> tree-rows;
     in-out property <[LogRow]> log-rows;
+
+    // Command bar overlay state. Wired up in lib.rs once we move the
+    // input handling out of planet-aipe; for this commit the bar
+    // renders empty.
+    in-out property <bool> cmd-input-active;
+    in-out property <string> cmd-input-text;
+    in-out property <string> cmd-nav-icon: "⬡";
+    in-out property <string> cmd-placeholder: "type a command...";
+    in-out property <bool> cmd-connected;
+    in-out property <[SuggestionRow]> cmd-suggestions;
 
     callback start();
     callback restart();
@@ -97,6 +108,20 @@ export component SystemUi inherits Window {
         visible: self.opacity > 0.01;
         animate opacity { duration: 600ms; easing: ease-in-out; }
     }
+    // Command bar overlay (Main screen only). Pinned to the bottom;
+    // height grows with the suggestions list when active.
+    if screen == 2: cmd-bar := CommandBar {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 24px;
+        width: min(640px, root.width - 48px);
+        input-active: root.cmd-input-active;
+        input-text: root.cmd-input-text;
+        nav-icon: root.cmd-nav-icon;
+        placeholder: root.cmd-placeholder;
+        connected: root.cmd-connected;
+        suggestions: root.cmd-suggestions;
+    }
+
     // Captures keyboard + pointer for the embedded compositor while
     // the Main screen is shown. Lib.rs calls focus-main() when
     // entering screen 2, and forwards events into smithay's seat.
