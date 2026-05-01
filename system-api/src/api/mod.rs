@@ -65,6 +65,11 @@ mod surface;
 #[cfg(feature = "surface")]
 pub use surface::SurfaceApi;
 
+#[cfg(all(feature = "surface", feature = "transport-unix"))]
+mod surface_scm;
+#[cfg(all(feature = "surface", feature = "transport-unix"))]
+pub use surface_scm::SurfaceScmApi;
+
 pub mod speech;
 
 pub(crate) fn no_response() -> io::Error {

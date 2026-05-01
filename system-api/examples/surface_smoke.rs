@@ -19,7 +19,7 @@
 
 use std::time::Duration;
 
-use qdos_system_api::api::SurfaceApi;
+use qdos_system_api::api::{SurfaceApi, SurfaceScmApi};
 use qdos_system_api::msg::surface::{
     Content, Declaration, Hints, ProceduralKind, Role, Tone,
 };
@@ -45,10 +45,9 @@ async fn main() -> std::io::Result<()> {
         content: Content::Procedural(ProceduralKind::StatusDot { tone: Tone::Info }),
         hints: Hints::default_for(Role::StatusBadge),
     };
-    let (id_a, input) = transport.declare_surface(aipe, decl).await?;
-    println!("declared {id_a:?} (non-interactive, input_channel={input:?})");
-    let pending = transport.drain_pending_fds().await;
-    assert!(pending.is_empty(), "non-interactive shouldn't attach fds");
+    let (id_a, fd) = transport.declare_surface_with_input(aipe, decl).await?;
+    println!("declared {id_a:?} (non-interactive, fd={})", fd.is_some());
+    assert!(fd.is_none(), "non-interactive shouldn't attach fds");
 
     std::thread::sleep(Duration::from_millis(200));
 
@@ -60,16 +59,9 @@ async fn main() -> std::io::Result<()> {
         content: Content::Procedural(ProceduralKind::AipeAvatar),
         hints,
     };
-    let (id_b, input) = transport.declare_surface(aipe, decl).await?;
-    println!("declared {id_b:?} (interactive, input_channel={input:?})");
-    let mut fds = transport.drain_pending_fds().await;
-    assert_eq!(
-        fds.len(),
-        1,
-        "interactive declare should produce exactly one fd, got {}",
-        fds.len()
-    );
-    let input_fd = fds.pop().unwrap();
+    let (id_b, fd) = transport.declare_surface_with_input(aipe, decl).await?;
+    let input_fd = fd.expect("interactive declare should produce one fd");
+    println!("declared {id_b:?} (interactive)");
     println!("  ✓ pulled fd from SCM_RIGHTS: {input_fd:?}");
     // Drop it to close the daemon's notion of the input channel
     // cleanly. (No InputEvent producer wired up yet, so there's
