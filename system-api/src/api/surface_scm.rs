@@ -21,13 +21,13 @@
 //! [`ScmChannel`]: conduits::channel::ScmChannel
 
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 
 use conduits::channel::ScmChannel;
 
 use crate::api::SurfaceApi;
-use crate::msg::surface::{ConduitHandle, Declaration, SurfaceId};
-use crate::msg::{AipeId, ClientMsg, ServerMsg};
+use crate::msg::surface::{self, ConduitHandle, Declaration, Response, SurfaceId};
+use crate::msg::{AipeId, ClientMsg, Envelope, Msg, ServerMsg};
 
 /// Fd-aware extension to [`SurfaceApi`] available on
 /// [`crate::ScmTransport`] (and any other `ScmChannel<ClientMsg,
@@ -42,6 +42,18 @@ pub trait SurfaceScmApi {
         &mut self,
         aipe: AipeId,
         decl: Declaration,
+    ) -> io::Result<(SurfaceId, Option<OwnedFd>)>;
+
+    /// General fd-aware declare: attach `request_fds` (typically a
+    /// pixel-ring memfd referenced by `Content::Pixels { ring:
+    /// ConduitHandle(0), .. }`) to the request, and return both the
+    /// allocated `SurfaceId` and any fd the daemon attached to the
+    /// response (input channel for `hints.interactive`).
+    async fn declare_surface_with_io(
+        &mut self,
+        aipe: AipeId,
+        decl: Declaration,
+        request_fds: &[BorrowedFd<'_>],
     ) -> io::Result<(SurfaceId, Option<OwnedFd>)>;
 }
 
@@ -60,5 +72,53 @@ impl SurfaceScmApi for ScmChannel<ClientMsg, ServerMsg> {
             None => None,
         };
         Ok((id, fd))
+    }
+
+    async fn declare_surface_with_io(
+        &mut self,
+        aipe: AipeId,
+        decl: Declaration,
+        request_fds: &[BorrowedFd<'_>],
+    ) -> io::Result<(SurfaceId, Option<OwnedFd>)> {
+        // Inline the publish + expect dance because SurfaceApi's
+        // default uses self.publish (no fds). We call send_with_fds
+        // directly so the daemon receives the ring fd in the same
+        // recvmsg cmsg as the request frame.
+        let req = surface::Request::Declare { aipe, decl };
+        let env = Envelope::new(
+            "surface/request",
+            Msg::Surface(surface::Msg::Request(req)),
+        );
+        self.send_with_fds(&ClientMsg::Publish(env), request_fds)
+            .await?;
+
+        loop {
+            let Some((msg, fds)) = self.recv_with_fds().await? else {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "no response",
+                ));
+            };
+            match msg {
+                ServerMsg::Delivery(env) => match env.msg {
+                    Msg::Surface(surface::Msg::Response(Response::Declared {
+                        id,
+                        input_channel,
+                    })) => {
+                        let resp_fd = match input_channel {
+                            Some(ConduitHandle(_)) => fds.into_iter().next(),
+                            None => None,
+                        };
+                        return Ok((id, resp_fd));
+                    }
+                    Msg::Surface(surface::Msg::Response(Response::Error(e))) => {
+                        return Err(io::Error::other(e));
+                    }
+                    _ => continue, // unrelated delivery, keep looping
+                },
+                ServerMsg::Error(e) => return Err(io::Error::other(e)),
+                ServerMsg::Ack | ServerMsg::ContextSet(_) => continue,
+            }
+        }
     }
 }
