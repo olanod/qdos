@@ -20,8 +20,7 @@ use qdos_system_api::msg::space;
 use qdos_system_api::msg::surface;
 use qdos_system_api::msg::{ClientMsg, Envelope, Msg, ServerMsg};
 use qdos_system_api::transport::Transport;
-use qdos_system_api::unix::UnixSender;
-use qdos_system_api::{AipeApi, AipeId, H3Cell, SpaceApi, UnixTransport};
+use qdos_system_api::{AipeApi, AipeId, H3Cell, ScmTransport, SpaceApi};
 use tokio::sync::mpsc as tmpsc;
 
 /// Broker topics this client subscribes to.
@@ -207,10 +206,10 @@ impl Backend {
                     .expect("backend tokio runtime");
                 rt.block_on(async {
                     let path = qdos_system_api::socket_path();
-                    match UnixTransport::connect(&path).await {
+                    match ScmTransport::connect(&path).await {
                         Ok(transport) => {
                             info!("connected to daemon at {path}");
-                            run_unix_transport_split(transport, cmd_rx, evt_tx).await;
+                            run_scm_transport(transport, cmd_rx, evt_tx).await;
                         }
                         Err(e) => {
                             warn!("daemon not available at {path}: {e}");
@@ -436,15 +435,16 @@ fn err(e: std::io::Error) -> Evt {
 
 // ── Split-transport runner (production / Unix path) ─────────────────────────
 
-/// A `Transport` built from a split [`UnixTransport`]: the `UnixSender` is
-/// held directly, while reads come from a tokio mpsc fed by a dedicated
-/// reader task. Only response-shaped messages (`Ack`, `ContextSet`,
-/// `Error`, or a `Delivery` carrying a `Response(_)` Msg variant) reach
-/// `recv` — broadcast events are forwarded out-of-band so the dispatch
-/// loop can emit them as [`Evt`]s without interleaving with the
+/// A `Transport` over a shared [`ScmTransport`] clone: writes go
+/// straight to the channel (the channel serialises sends with an
+/// internal mutex), reads come from a tokio mpsc fed by the reader
+/// task. Only response-shaped messages (`Ack`, `ContextSet`, `Error`,
+/// or a `Delivery` carrying a `Response(_)` Msg variant) reach `recv`
+/// — broadcast events are forwarded out-of-band so the dispatch loop
+/// can emit them as [`Evt`]s without interleaving with the
 /// request/response framing the API trait macros rely on.
 struct ResponseChannel {
-    sender: UnixSender<ClientMsg>,
+    chan: ScmTransport,
     response_rx: tmpsc::UnboundedReceiver<ServerMsg>,
 }
 
@@ -453,7 +453,7 @@ impl conduits::Channel for ResponseChannel {
     type Recv = ServerMsg;
 
     async fn send(&mut self, msg: &ClientMsg) -> std::io::Result<()> {
-        self.sender.send(msg).await
+        ScmTransport::send(&self.chan, msg).await
     }
 
     async fn recv(&mut self) -> std::io::Result<Option<ServerMsg>> {
@@ -513,42 +513,45 @@ fn envelope_to_evt(env: Envelope) -> Option<Evt> {
 
 /// Production runner used by [`Backend::connect`].
 ///
-/// Splits the `UnixTransport` so the read half lives in a dedicated
-/// task. That sidesteps `AsyncReadExt::read_exact`'s cancel-safety
-/// problem (cancelled reads silently lose bytes already drained from
-/// the kernel buffer, desyncing the length-prefixed framer) and lets
-/// us `tokio::select!` over commands and broker events from the same
-/// loop.
+/// Uses a single shared [`ScmTransport`] (cloned cheaply via Arc) so
+/// every `recv` goes through `recvmsg` with an ancillary buffer —
+/// that's what keeps SCM_RIGHTS fds attached to incoming frames from
+/// being silently dropped by the kernel. A dedicated reader task is
+/// the only consumer of the inbound byte stream; the dispatch loop
+/// only ever *sends* on its own clone, with response-shaped messages
+/// delivered to it via a tokio mpsc the reader task fills.
 ///
-/// Topics are subscribed on the unsplit transport before splitting —
-/// at that point we're synchronous and no task is racing the read
-/// half.
-async fn run_unix_transport_split(
-    mut transport: UnixTransport,
+/// Topics are subscribed before the reader task spawns, so the
+/// bootstrap Ack handshake is a straight send/recv on the channel —
+/// no race for fragments.
+async fn run_scm_transport(
+    transport: ScmTransport,
     cmd_rx: mpsc::Receiver<Cmd>,
     evt_tx: mpsc::Sender<Evt>,
 ) {
-    // Subscribe before the split — there is no concurrent reader yet,
-    // so the Ack handshake is a straight send/recv on the full transport.
+    // Subscribe before the reader task spawns — we're the only
+    // consumer of inbound bytes here, so Acks land on this path.
+    let mut bootstrap = transport.clone();
     for pattern in TOPICS {
-        if let Err(e) = transport.subscribe(pattern).await {
+        if let Err(e) = bootstrap.subscribe(pattern).await {
             let _ = evt_tx.send(Evt::Error(format!("subscribe {pattern} failed: {e}")));
             return;
         }
     }
+    drop(bootstrap);
 
-    let (sender, mut receiver) = transport.split();
-
-    // Reader task: own the read half, route every ServerMsg either to
-    // `response_tx` (for the request/response path) or `events_tx`
-    // (broker broadcasts that need to reach Bevy). The split avoids
-    // events sitting behind responses inside expect! macros, which is
-    // exactly why deliveries used to be silently dropped.
+    // Reader task: own the *only* inbound consumer. Route every
+    // ServerMsg either to `response_tx` (request/response path) or
+    // `events_tx` (broker broadcasts that need to reach Bevy). This
+    // separation avoids events sitting behind responses inside expect!
+    // macros, which is exactly why deliveries used to be silently
+    // dropped.
     let (response_tx, response_rx) = tmpsc::unbounded_channel::<ServerMsg>();
     let (events_tx, mut events_rx) = tmpsc::channel::<Envelope>(256);
+    let reader_chan = transport.clone();
     tokio::spawn(async move {
         loop {
-            match receiver.recv().await {
+            match reader_chan.recv().await {
                 Ok(Some(msg)) => {
                     let to_responses = match &msg {
                         ServerMsg::Ack | ServerMsg::ContextSet(_) | ServerMsg::Error(_) => true,
@@ -594,7 +597,7 @@ async fn run_unix_transport_split(
         .expect("spawn cmd bridge thread");
 
     let mut transport = ResponseChannel {
-        sender,
+        chan: transport,
         response_rx,
     };
     let mut current_context: Option<H3Cell> = None;

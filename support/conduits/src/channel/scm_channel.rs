@@ -25,6 +25,7 @@ use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
 use super::scm;
+use super::Channel;
 
 /// Maximum frame size — matches `super::frame::MAX_FRAME`.
 const MAX_FRAME: u32 = 1024 * 1024;
@@ -267,4 +268,34 @@ where
 enum ReadOutcome {
     Done,
     Eof,
+}
+
+/// `Channel` impl: `&mut self` is stricter than the underlying inherent
+/// `&self` methods need, but that's fine — exclusive borrow at the
+/// trait surface is compatible with the internal mutex serialisation.
+/// Lets `ScmChannel` slot in anywhere a `Channel` (and by blanket impl,
+/// a `Transport`) is expected.
+impl<S, R> Channel for ScmChannel<S, R>
+where
+    S: for<'a> rkyv::Serialize<
+            rkyv::api::high::HighSerializer<
+                AlignedVec,
+                rkyv::ser::allocator::ArenaHandle<'a>,
+                rancor::Error,
+            >,
+        >,
+    R: Archive,
+    R::Archived: for<'a> rkyv::bytecheck::CheckBytes<HighValidator<'a, rancor::Error>>
+        + Deserialize<R, Strategy<Pool, rancor::Error>>,
+{
+    type Send = S;
+    type Recv = R;
+
+    async fn send(&mut self, msg: &S) -> io::Result<()> {
+        ScmChannel::send(self, msg).await
+    }
+
+    async fn recv(&mut self) -> io::Result<Option<R>> {
+        ScmChannel::recv(self).await
+    }
 }
