@@ -41,3 +41,11 @@ required-features = ["transport-mock", "device", "system", "region", "space", "a
 [[example]]
 name = "surface_smoke"
 required-features = ["transport-unix", "surface", "aipe"]
+
+[[test]]
+name = "surface_api_errors"
+required-features = ["transport-mock", "surface", "aipe"]
+
+[[test]]
+name = "scm_round_trip"
+required-features = ["transport-unix", "surface", "aipe"]

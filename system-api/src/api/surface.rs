@@ -12,6 +12,8 @@ fn req(r: Request) -> Msg {
 }
 
 /// Expect a specific Response variant; loop past unrelated deliveries.
+/// `Response::Error(_)` short-circuits to an `io::Error`, otherwise the
+/// caller would hang forever waiting for a response that's never coming.
 macro_rules! expect {
     ($self:ident, $pat:pat => $val:expr) => {
         loop {
@@ -20,6 +22,10 @@ macro_rules! expect {
                     msg: Msg::Surface(surface::Msg::Response($pat)),
                     ..
                 }) => break Ok($val),
+                Some(Envelope {
+                    msg: Msg::Surface(surface::Msg::Response(Response::Error(e))),
+                    ..
+                }) => break Err(std::io::Error::other(e)),
                 Some(_) => continue,
                 None => break Err(no_response()),
             }
