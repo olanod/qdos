@@ -1,4 +1,5 @@
 use core::ops::ControlFlow;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
 use conduits::channel::ScmChannel;
@@ -22,6 +23,15 @@ use tracing::{debug, trace, warn};
 /// internal mutexes so a reader task and the actor's send-side handle
 /// can share one connection.
 type IpcChannel = ScmChannel<ServerMsg, ClientMsg>;
+
+/// A surface request routed directly from a `ClientProxy` to the
+/// `SurfaceManager`, carrying the source `ActorRef` so the manager can
+/// reply with fds attached. Bypasses the broker (which can't carry
+/// `OwnedFd`).
+pub struct SurfaceReq {
+    pub source: ActorRef<ClientProxy>,
+    pub envelope: Envelope,
+}
 
 /// The bridge allows clients in different processes to publish/subscribe
 /// to messages of the system broker transparently.
@@ -131,7 +141,7 @@ impl Message<Connected> for IpcBridge {
     }
 }
 
-struct ClientProxy {
+pub struct ClientProxy {
     chan: IpcChannel,
 }
 
@@ -184,6 +194,30 @@ impl Message<ServerMsg> for ClientProxy {
     }
 }
 
+/// A `ServerMsg` plus optional fds to attach via `SCM_RIGHTS`.
+/// `fds` is empty for plain responses; non-empty when carrying a
+/// conduit (e.g. `Response::Declared`'s input channel).
+pub struct ServerMsgWithFds {
+    pub msg: ServerMsg,
+    pub fds: Vec<OwnedFd>,
+}
+
+impl Message<ServerMsgWithFds> for ClientProxy {
+    type Reply = ();
+    async fn handle(
+        &mut self,
+        ServerMsgWithFds { msg, fds }: ServerMsgWithFds,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let borrowed: Vec<_> = fds.iter().map(|f| f.as_fd()).collect();
+        if let Err(e) = self.chan.send_with_fds(&msg, &borrowed).await
+            && !benign(&e)
+        {
+            warn!("Proxy write error: {e}");
+        }
+    }
+}
+
 /// Broker delivers `Arc<Envelope>` to subscribed actors.
 impl Message<Arc<Envelope>> for ClientProxy {
     type Reply = ();
@@ -207,7 +241,7 @@ impl ClientProxy {
         chan: IpcChannel,
         global_broker: BrokerRef,
         broker_table: crate::space::BrokerTable,
-        _surfaces: ActorRef<SurfaceManager>,
+        surfaces: ActorRef<SurfaceManager>,
     ) -> io::Result<()> {
         // Default: use global broker (backward compat for clients that never SetContext).
         let mut active_broker = global_broker.clone();
@@ -299,6 +333,19 @@ impl ClientProxy {
                                 envelope.topic
                             )))
                             .await;
+                        continue;
+                    }
+                    // surface/request bypasses the broker: SurfaceManager
+                    // needs the source ClientProxy ref to direct-tell
+                    // fd-bearing responses on the connection that asked.
+                    // Broadcasts (Event::*) still go through the broker.
+                    if envelope.topic == "surface/request" {
+                        let _ = surfaces
+                            .tell(SurfaceReq {
+                                source: proxy_ref.clone(),
+                                envelope,
+                            })
+                            .try_send();
                         continue;
                     }
                     let topic = envelope.topic.clone();

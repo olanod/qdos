@@ -11,15 +11,15 @@
 //! republishes it; resolving handles → real fds is the consumer's job.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use kameo::prelude::*;
 use qdos_system_api::msg::surface::{
     self, Declaration, Event, Hints, Request, Response, SurfaceId, SurfaceInfo,
 };
-use qdos_system_api::{Envelope, Msg};
+use qdos_system_api::{Envelope, Msg, ServerMsg};
 use tracing::{debug, info, warn};
 
+use crate::ipc::{ServerMsgWithFds, SurfaceReq};
 use crate::BrokerRef;
 
 #[derive(Clone)]
@@ -60,13 +60,19 @@ impl SurfaceManager {
             .await;
     }
 
-    async fn respond(&self, response: Response) {
-        let topic = "surface/response";
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, surface::Msg::Response(response)),
+    /// Reply to the source ClientProxy with a Response, optionally
+    /// attaching fds via SCM_RIGHTS.
+    async fn reply(
+        &self,
+        source: &ActorRef<crate::ipc::ClientProxy>,
+        response: Response,
+        fds: Vec<std::os::fd::OwnedFd>,
+    ) {
+        let env = Envelope::new("surface/response", surface::Msg::Response(response));
+        let _ = source
+            .tell(ServerMsgWithFds {
+                msg: ServerMsg::Delivery(env),
+                fds,
             })
             .send()
             .await;
@@ -77,30 +83,22 @@ impl Actor for SurfaceManager {
     type Args = Self;
     type Error = std::io::Error;
 
-    async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let _id = this
-            .broker
-            .ask(qdos_broker::Subscribe {
-                pattern: "surface/request".into(),
-                recipient: actor_ref.recipient(),
-                // Reliable: surface declarations are user-driven and
-                // must not drop under back-pressure.
-                policy: qdos_broker::Policy::Reliable,
-            })
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-
+    async fn on_start(this: Self::Args, _actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
+        // Surface requests come in via direct tells from ClientProxy,
+        // not the broker, so there's no subscription here. Events
+        // (Event::Declared/Updated/Withdrawn) still publish to the
+        // broker for renderer subscribers.
         info!("surface: registry ready");
         Ok(this)
     }
 }
 
-impl Message<Arc<Envelope>> for SurfaceManager {
+impl Message<SurfaceReq> for SurfaceManager {
     type Reply = ();
 
-    async fn handle(&mut self, env: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
-        let env = Arc::unwrap_or_clone(env);
-        let Msg::Surface(surface::Msg::Request(req)) = env.msg else {
+    async fn handle(&mut self, req: SurfaceReq, _ctx: &mut Context<Self, Self::Reply>) {
+        let SurfaceReq { source, envelope } = req;
+        let Msg::Surface(surface::Msg::Request(req)) = envelope.msg else {
             return;
         };
         match req {
@@ -111,16 +109,27 @@ impl Message<Arc<Envelope>> for SurfaceManager {
                 self.by_id.insert(id, Surface { info: info.clone(), content });
                 debug!("surface: declared {:?} role={:?} aipe={:?}", id, role, aipe);
 
-                // input_channel will become Some(ConduitHandle) once
-                // SCM_RIGHTS plumbing extends through the IPC
-                // transport. For now declarations succeed but no
-                // input is delivered.
-                self.respond(Response::Declared { id, input_channel: None }).await;
+                // input_channel stays None until the manager grows the
+                // socketpair-per-interactive-surface logic. The fd
+                // path is now in place though: any fds passed in the
+                // `fds: vec![...]` argument to `reply` would ride on
+                // the response via SCM_RIGHTS.
+                self.reply(
+                    &source,
+                    Response::Declared { id, input_channel: None },
+                    vec![],
+                )
+                .await;
                 self.publish_event("surface/declared", Event::Declared { id, info }).await;
             }
             Request::Update { id, content, hints } => {
                 let Some(surface) = self.by_id.get_mut(&id) else {
-                    self.respond(Response::Error(format!("unknown surface {id:?}"))).await;
+                    self.reply(
+                        &source,
+                        Response::Error(format!("unknown surface {id:?}")),
+                        vec![],
+                    )
+                    .await;
                     return;
                 };
                 if let Some(c) = content {
@@ -130,7 +139,7 @@ impl Message<Arc<Envelope>> for SurfaceManager {
                     surface.info.hints = h;
                 }
                 let new_hints = surface.info.hints.clone();
-                self.respond(Response::Updated).await;
+                self.reply(&source, Response::Updated, vec![]).await;
                 self.publish_event(
                     "surface/updated",
                     Event::Updated { id, hints: new_hints },
@@ -138,11 +147,16 @@ impl Message<Arc<Envelope>> for SurfaceManager {
             }
             Request::Withdraw(id) => {
                 if self.by_id.remove(&id).is_none() {
-                    self.respond(Response::Error(format!("unknown surface {id:?}"))).await;
+                    self.reply(
+                        &source,
+                        Response::Error(format!("unknown surface {id:?}")),
+                        vec![],
+                    )
+                    .await;
                     return;
                 }
                 debug!("surface: withdrawn {:?}", id);
-                self.respond(Response::Withdrawn).await;
+                self.reply(&source, Response::Withdrawn, vec![]).await;
                 self.publish_event("surface/withdrawn", Event::Withdrawn(id)).await;
             }
             Request::List(aipe) => {
@@ -152,7 +166,7 @@ impl Message<Arc<Envelope>> for SurfaceManager {
                     .filter(|s| s.info.aipe == aipe)
                     .map(|s| s.info.clone())
                     .collect();
-                self.respond(Response::Listed(list)).await;
+                self.reply(&source, Response::Listed(list), vec![]).await;
             }
         }
     }
