@@ -11,21 +11,28 @@
 //! republishes it; resolving handles → real fds is the consumer's job.
 
 use std::collections::HashMap;
+use std::os::fd::{IntoRawFd, OwnedFd};
 
 use kameo::prelude::*;
 use qdos_system_api::msg::surface::{
-    self, Declaration, Event, Hints, Request, Response, SurfaceId, SurfaceInfo,
+    self, ConduitHandle, Declaration, Event, Hints, Request, Response, SurfaceId, SurfaceInfo,
 };
 use qdos_system_api::{Envelope, Msg, ServerMsg};
+use tokio::net::UnixStream;
 use tracing::{debug, info, warn};
 
 use crate::ipc::{ServerMsgWithFds, SurfaceReq};
 use crate::BrokerRef;
 
-#[derive(Clone)]
 struct Surface {
     info: SurfaceInfo,
     content: surface::Content,
+    /// Daemon-side half of the per-surface input socketpair, when
+    /// `hints.interactive`. Future input-routing logic will write
+    /// `InputEvent`s to this end; the aipe reads from the other half
+    /// it received via SCM_RIGHTS in `Response::Declared`.
+    #[allow(dead_code)]
+    input_local: Option<UnixStream>,
 }
 
 pub struct SurfaceManager {
@@ -106,18 +113,49 @@ impl Message<SurfaceReq> for SurfaceManager {
                 let id = self.alloc_id();
                 let Declaration { role, content, hints } = decl;
                 let info = SurfaceInfo { id, aipe, role, hints: hints.clone() };
-                self.by_id.insert(id, Surface { info: info.clone(), content });
-                debug!("surface: declared {:?} role={:?} aipe={:?}", id, role, aipe);
 
-                // input_channel stays None until the manager grows the
-                // socketpair-per-interactive-surface logic. The fd
-                // path is now in place though: any fds passed in the
-                // `fds: vec![...]` argument to `reply` would ride on
-                // the response via SCM_RIGHTS.
+                // Interactive surfaces get a per-surface input
+                // socketpair: daemon keeps `input_local` to push
+                // InputEvents later; the other half rides back to the
+                // declarer via SCM_RIGHTS.
+                let (input_local, input_for_client, fds) = if hints.interactive {
+                    match make_input_socketpair() {
+                        Ok((local, remote_fd)) => {
+                            info!(
+                                "surface: {:?} interactive — attaching input fd via SCM_RIGHTS",
+                                id
+                            );
+                            (Some(local), Some(ConduitHandle(0)), vec![remote_fd])
+                        }
+                        Err(e) => {
+                            warn!("surface: socketpair for {id:?} failed: {e}");
+                            (None, None, vec![])
+                        }
+                    }
+                } else {
+                    (None, None, vec![])
+                };
+
+                self.by_id.insert(
+                    id,
+                    Surface {
+                        info: info.clone(),
+                        content,
+                        input_local,
+                    },
+                );
+                debug!(
+                    "surface: declared {:?} role={:?} aipe={:?} interactive={}",
+                    id, role, aipe, hints.interactive
+                );
+
                 self.reply(
                     &source,
-                    Response::Declared { id, input_channel: None },
-                    vec![],
+                    Response::Declared {
+                        id,
+                        input_channel: input_for_client,
+                    },
+                    fds,
                 )
                 .await;
                 self.publish_event("surface/declared", Event::Declared { id, info }).await;
@@ -180,3 +218,19 @@ const _: fn(&Hints) = |_| {};
 fn _surplus_warn() {
     warn!("");
 }
+
+/// Create a `SOCK_STREAM` socketpair. Returns `(local, remote_fd)`:
+/// `local` is the daemon's tokio-async half (we'll write InputEvents
+/// to it), `remote_fd` is the bare OwnedFd we attach to the
+/// `Response::Declared` via SCM_RIGHTS so the aipe can wrap its half
+/// in a `ScmChannel`.
+fn make_input_socketpair() -> std::io::Result<(UnixStream, OwnedFd)> {
+    let (local, remote) = std::os::unix::net::UnixStream::pair()?;
+    local.set_nonblocking(true)?;
+    let local = UnixStream::from_std(local)?;
+    let remote_fd = unsafe { OwnedFd::from_raw_fd(remote.into_raw_fd()) };
+    Ok((local, remote_fd))
+}
+
+// `OwnedFd::from_raw_fd` lives in std::os::fd::FromRawFd.
+use std::os::fd::FromRawFd;
