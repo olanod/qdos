@@ -38,6 +38,20 @@ pub struct SurfaceReq {
     pub fds: Vec<OwnedFd>,
 }
 
+/// Register a `ClientProxy` as a renderer-style subscriber of
+/// `surface/*` broadcasts. SurfaceManager fans out Event::* directly
+/// to registered subscribers with attached fds where applicable —
+/// the broker doesn't carry fds, so this side-channels around it.
+pub struct RegisterSurfaceSubscriber {
+    pub proxy: ActorRef<ClientProxy>,
+}
+
+/// Drop a previously-registered subscriber. Sent when its connection
+/// closes.
+pub struct UnregisterSurfaceSubscriber {
+    pub id: ActorId,
+}
+
 /// The bridge allows clients in different processes to publish/subscribe
 /// to messages of the system broker transparently.
 ///
@@ -120,6 +134,9 @@ impl Actor for IpcBridge {
         if let Some(_proxy) = self.clients.remove(&id) {
             trace!("IPC client disconnected (proxy {id})");
         }
+        // Whether or not the proxy was registered as a surface
+        // subscriber, telling SurfaceManager is cheap (no-op on miss).
+        let _ = self.surfaces.tell(UnregisterSurfaceSubscriber { id }).try_send();
         Ok(ControlFlow::Continue(()))
     }
 }
@@ -299,6 +316,17 @@ impl ClientProxy {
                             .tell(ServerMsg::Error(format!("bad pattern: {pattern}")))
                             .await;
                         continue;
+                    }
+                    // Surface events fan out via SurfaceManager's
+                    // direct-tell side channel (broker can't carry
+                    // fds). Register this proxy as a subscriber once;
+                    // SurfaceManager dedupes on ActorId.
+                    if pattern.starts_with("surface/") {
+                        let _ = surfaces
+                            .tell(RegisterSurfaceSubscriber {
+                                proxy: proxy_ref.clone(),
+                            })
+                            .try_send();
                     }
                     // Reliable delivery for IPC clients: the socket is the
                     // single consumer, so dropped messages break request/

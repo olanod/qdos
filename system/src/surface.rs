@@ -21,7 +21,10 @@ use qdos_system_api::{Envelope, Msg, ServerMsg};
 use tokio::net::UnixStream;
 use tracing::{debug, info, warn};
 
-use crate::ipc::{ServerMsgWithFds, SurfaceReq};
+use crate::ipc::{
+    ClientProxy, RegisterSurfaceSubscriber, ServerMsgWithFds, SurfaceReq,
+    UnregisterSurfaceSubscriber,
+};
 use crate::BrokerRef;
 
 struct Surface {
@@ -40,9 +43,14 @@ struct Surface {
 }
 
 pub struct SurfaceManager {
+    #[allow(dead_code)] // kept for symmetry / future event topics
     broker: BrokerRef,
     next_id: u64,
     by_id: HashMap<SurfaceId, Surface>,
+    /// Renderer-style subscribers — clients that asked to follow
+    /// `surface/*` and so get fd-bearing direct tells on Event::*.
+    /// Keyed by ActorId so we can deregister on disconnect.
+    subscribers: HashMap<ActorId, ActorRef<ClientProxy>>,
 }
 
 impl SurfaceManager {
@@ -51,6 +59,7 @@ impl SurfaceManager {
             broker,
             next_id: 1,
             by_id: HashMap::new(),
+            subscribers: HashMap::new(),
         }
     }
 
@@ -60,24 +69,53 @@ impl SurfaceManager {
         id
     }
 
-    async fn publish_event(&self, topic: &str, event: Event) {
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish {
-                topic: topic.into(),
-                message: Envelope::new(topic, surface::Msg::Event(event)),
-            })
-            .send()
-            .await;
+    /// Fan out a surface event to every registered subscriber via
+    /// direct-tell. `pixel_ring` is `Some` for Event::Declared on a
+    /// `Content::Pixels` surface — each subscriber receives a `dup`
+    /// of it, attached via SCM_RIGHTS, so the renderer can mmap the
+    /// ring directly.
+    async fn fanout_event(
+        &mut self,
+        topic: &str,
+        event: Event,
+        pixel_ring: Option<&OwnedFd>,
+    ) {
+        let env = Envelope::new(topic, surface::Msg::Event(event));
+        let mut dead: Vec<ActorId> = Vec::new();
+        for (id, proxy) in &self.subscribers {
+            let fds = match pixel_ring {
+                Some(fd) => match fd.try_clone() {
+                    Ok(dup) => vec![dup],
+                    Err(e) => {
+                        warn!("surface: dup pixel ring for subscriber {id} failed: {e}");
+                        vec![]
+                    }
+                },
+                None => vec![],
+            };
+            if proxy
+                .tell(ServerMsgWithFds {
+                    msg: ServerMsg::Delivery(env.clone()),
+                    fds,
+                })
+                .try_send()
+                .is_err()
+            {
+                dead.push(*id);
+            }
+        }
+        for id in dead {
+            self.subscribers.remove(&id);
+        }
     }
 
     /// Reply to the source ClientProxy with a Response, optionally
     /// attaching fds via SCM_RIGHTS.
     async fn reply(
         &self,
-        source: &ActorRef<crate::ipc::ClientProxy>,
+        source: &ActorRef<ClientProxy>,
         response: Response,
-        fds: Vec<std::os::fd::OwnedFd>,
+        fds: Vec<OwnedFd>,
     ) {
         let env = Envelope::new("surface/response", surface::Msg::Response(response));
         let _ = source
@@ -97,10 +135,41 @@ impl Actor for SurfaceManager {
     async fn on_start(this: Self::Args, _actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
         // Surface requests come in via direct tells from ClientProxy,
         // not the broker, so there's no subscription here. Events
-        // (Event::Declared/Updated/Withdrawn) still publish to the
-        // broker for renderer subscribers.
+        // (Event::Declared/Updated/Withdrawn) fan out to subscribers
+        // via direct tells too — broker can't carry fds.
         info!("surface: registry ready");
         Ok(this)
+    }
+}
+
+impl Message<RegisterSurfaceSubscriber> for SurfaceManager {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        RegisterSurfaceSubscriber { proxy }: RegisterSurfaceSubscriber,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        let id = proxy.id();
+        // Idempotent: re-subscribing on the same proxy keeps a single
+        // entry. ClientProxy may issue multiple Subscribe calls with
+        // different patterns; we only need one record per connection.
+        self.subscribers.entry(id).or_insert(proxy);
+        debug!("surface: subscriber {id} registered ({} total)", self.subscribers.len());
+    }
+}
+
+impl Message<UnregisterSurfaceSubscriber> for SurfaceManager {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        UnregisterSurfaceSubscriber { id }: UnregisterSurfaceSubscriber,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        if self.subscribers.remove(&id).is_some() {
+            debug!("surface: subscriber {id} unregistered");
+        }
     }
 }
 
@@ -182,7 +251,20 @@ impl Message<SurfaceReq> for SurfaceManager {
                     response_fds,
                 )
                 .await;
-                self.publish_event("surface/declared", Event::Declared { id, info }).await;
+                // Fan out to renderer subscribers with a duped pixel
+                // ring fd if this surface owns one. Clone the fd
+                // ahead of the &mut self call.
+                let ring_dup = self
+                    .by_id
+                    .get(&id)
+                    .and_then(|s| s.pixel_ring.as_ref())
+                    .and_then(|f| f.try_clone().ok());
+                self.fanout_event(
+                    "surface/declared",
+                    Event::Declared { id, info },
+                    ring_dup.as_ref(),
+                )
+                .await;
             }
             Request::Update { id, content, hints } => {
                 let Some(surface) = self.by_id.get_mut(&id) else {
@@ -202,10 +284,12 @@ impl Message<SurfaceReq> for SurfaceManager {
                 }
                 let new_hints = surface.info.hints.clone();
                 self.reply(&source, Response::Updated, vec![]).await;
-                self.publish_event(
+                self.fanout_event(
                     "surface/updated",
                     Event::Updated { id, hints: new_hints },
-                ).await;
+                    None,
+                )
+                .await;
             }
             Request::Withdraw(id) => {
                 if self.by_id.remove(&id).is_none() {
@@ -219,7 +303,8 @@ impl Message<SurfaceReq> for SurfaceManager {
                 }
                 debug!("surface: withdrawn {:?}", id);
                 self.reply(&source, Response::Withdrawn, vec![]).await;
-                self.publish_event("surface/withdrawn", Event::Withdrawn(id)).await;
+                self.fanout_event("surface/withdrawn", Event::Withdrawn(id), None)
+                    .await;
             }
             Request::List(aipe) => {
                 let list: Vec<SurfaceInfo> = self
