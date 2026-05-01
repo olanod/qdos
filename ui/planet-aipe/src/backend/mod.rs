@@ -33,6 +33,7 @@ const TOPICS: &[&str] = &[
     "network/*",
     "storage/*",
     "audio/*",
+    "surface/*",
 ];
 
 // ── Commands (app → backend) ────────────────────────────────────────────────
@@ -126,6 +127,14 @@ pub enum Evt {
         task: aipe::Task,
     },
     SpaceEvent(space::Event),
+
+    // Surface events
+    SurfaceDeclared(qdos_system_api::msg::surface::SurfaceInfo),
+    SurfaceUpdated {
+        id: qdos_system_api::msg::surface::SurfaceId,
+        hints: qdos_system_api::msg::surface::Hints,
+    },
+    SurfaceWithdrawn(qdos_system_api::msg::surface::SurfaceId),
 
     // Errors
     Error(String),
