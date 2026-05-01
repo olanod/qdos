@@ -10,6 +10,7 @@
 #[cfg(feature = "mock-backend")]
 pub mod mock;
 
+use std::os::fd::OwnedFd;
 use std::sync::{Mutex, mpsc};
 
 use bevy::prelude::*;
@@ -132,7 +133,14 @@ pub enum Evt {
     SpaceEvent(space::Event),
 
     // Surface events
-    SurfaceDeclared(qdos_system_api::msg::surface::SurfaceInfo),
+    SurfaceDeclared {
+        info: qdos_system_api::msg::surface::SurfaceInfo,
+        /// Daemon's `dup` of the declarer's pixel ring memfd, attached
+        /// via SCM_RIGHTS. `Some` only when the declared content was
+        /// `Content::Pixels`. The receiving Bevy system mmaps it to
+        /// composite the surface.
+        pixel_ring: Option<OwnedFd>,
+    },
     SurfaceUpdated {
         id: qdos_system_api::msg::surface::SurfaceId,
         hints: qdos_system_api::msg::surface::Hints,
@@ -480,13 +488,20 @@ fn is_response_msg(msg: &Msg) -> bool {
     )
 }
 
-/// Map a broker-delivered envelope to the matching [`Evt`] variant, or
-/// `None` if the envelope isn't something Bevy systems care about (e.g.
-/// echoed requests, broadcast events on topics we don't yet surface).
-fn envelope_to_evt(env: Envelope) -> Option<Evt> {
+/// Map a broker-delivered envelope (plus any fds that rode along via
+/// SCM_RIGHTS) to the matching [`Evt`] variant, or `None` if the
+/// envelope isn't something Bevy systems care about (e.g. echoed
+/// requests, broadcast events on topics we don't yet surface).
+///
+/// The reader task pairs fds with their frame, so `fds[0]` for an
+/// `Event::Declared` is the daemon's `dup` of the surface's pixel
+/// ring (when the declared `Content` was `Content::Pixels`).
+fn envelope_to_evt(env: Envelope, mut fds: Vec<OwnedFd>) -> Option<Evt> {
     match env.msg {
         Msg::Surface(surface::Msg::Event(surface::Event::Declared { info, .. })) => {
-            Some(Evt::SurfaceDeclared(info))
+            // Pixel-ring fd, if any, is the first attached fd.
+            let pixel_ring = if fds.is_empty() { None } else { Some(fds.remove(0)) };
+            Some(Evt::SurfaceDeclared { info, pixel_ring })
         }
         Msg::Surface(surface::Msg::Event(surface::Event::Updated { id, hints })) => {
             Some(Evt::SurfaceUpdated { id, hints })
@@ -546,23 +561,40 @@ async fn run_scm_transport(
     // separation avoids events sitting behind responses inside expect!
     // macros, which is exactly why deliveries used to be silently
     // dropped.
+    //
+    // `recv_with_fds` keeps fds attached to *this* frame paired with
+    // the message, instead of buffering them into the channel's
+    // pending_fds where a later drain might mis-associate them. The
+    // events_chan carries (Envelope, Vec<OwnedFd>) — pixel-ring fds
+    // attached to Event::Declared ride along here.
     let (response_tx, response_rx) = tmpsc::unbounded_channel::<ServerMsg>();
-    let (events_tx, mut events_rx) = tmpsc::channel::<Envelope>(256);
+    let (events_tx, mut events_rx) = tmpsc::channel::<(Envelope, Vec<OwnedFd>)>(256);
     let reader_chan = transport.clone();
     tokio::spawn(async move {
         loop {
-            match reader_chan.recv().await {
-                Ok(Some(msg)) => {
+            match reader_chan.recv_with_fds().await {
+                Ok(Some((msg, fds))) => {
                     let to_responses = match &msg {
                         ServerMsg::Ack | ServerMsg::ContextSet(_) | ServerMsg::Error(_) => true,
                         ServerMsg::Delivery(env) => is_response_msg(&env.msg),
                     };
                     if to_responses {
+                        // Surface responses don't carry fds today on
+                        // the planet-aipe path (we don't declare
+                        // surfaces ourselves). If they ever do, the
+                        // fds need to ride alongside via a parallel
+                        // channel — for now drop them with a warn.
+                        if !fds.is_empty() {
+                            warn!(
+                                "backend reader: dropping {} fd(s) on response path",
+                                fds.len()
+                            );
+                        }
                         if response_tx.send(msg).is_err() {
                             break;
                         }
                     } else if let ServerMsg::Delivery(env) = msg {
-                        if events_tx.send(env).await.is_err() {
+                        if events_tx.send((env, fds)).await.is_err() {
                             break;
                         }
                     }
@@ -627,9 +659,9 @@ async fn run_scm_transport(
                     break;
                 }
             }
-            env = events_rx.recv() => {
-                let Some(env) = env else { break };
-                if let Some(evt) = envelope_to_evt(env)
+            event = events_rx.recv() => {
+                let Some((env, fds)) = event else { break };
+                if let Some(evt) = envelope_to_evt(env, fds)
                     && evt_tx.send(evt).is_err() {
                         break;
                     }
@@ -724,11 +756,18 @@ fn process_backend_events(
                 warn!("backend error: {msg}");
                 errors.write(BackendError(msg));
             }
-            Evt::SurfaceDeclared(info) => {
+            Evt::SurfaceDeclared { info, pixel_ring } => {
                 info!(
-                    "surface declared: id={:?} aipe={:?} role={:?}",
-                    info.id, info.aipe, info.role
+                    "surface declared: id={:?} aipe={:?} role={:?} pixel_ring={}",
+                    info.id,
+                    info.aipe,
+                    info.role,
+                    pixel_ring.is_some(),
                 );
+                // pixel_ring drops here — no Bevy renderer wired in yet.
+                // A future system stores it in a SurfaceTextures resource
+                // and mmaps to populate a Bevy texture.
+                let _ = pixel_ring;
             }
             Evt::SurfaceUpdated { id, .. } => {
                 info!("surface updated: id={id:?}");
@@ -805,8 +844,33 @@ mod tests {
                 info: info.clone(),
             })),
         );
-        match envelope_to_evt(env) {
-            Some(Evt::SurfaceDeclared(out)) => assert_eq!(out.id, info.id),
+        match envelope_to_evt(env, vec![]) {
+            Some(Evt::SurfaceDeclared {
+                info: out,
+                pixel_ring,
+            }) => {
+                assert_eq!(out.id, info.id);
+                assert!(pixel_ring.is_none());
+            }
+            other => panic!("expected SurfaceDeclared, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_declared_picks_up_pixel_ring_fd() {
+        let info = surface_info(7);
+        let env = Envelope::new(
+            "surface/declared",
+            Msg::Surface(surface::Msg::Event(surface::Event::Declared {
+                id: SurfaceId(7),
+                info: info.clone(),
+            })),
+        );
+        let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+        match envelope_to_evt(env, vec![fd]) {
+            Some(Evt::SurfaceDeclared { pixel_ring, .. }) => {
+                assert!(pixel_ring.is_some(), "fd should land in pixel_ring");
+            }
             other => panic!("expected SurfaceDeclared, got {other:?}"),
         }
     }
@@ -821,7 +885,7 @@ mod tests {
                 hints: hints.clone(),
             })),
         );
-        match envelope_to_evt(env) {
+        match envelope_to_evt(env, vec![]) {
             Some(Evt::SurfaceUpdated { id, .. }) => assert_eq!(id, SurfaceId(3)),
             other => panic!("expected SurfaceUpdated, got {other:?}"),
         }
@@ -835,7 +899,7 @@ mod tests {
                 11,
             )))),
         );
-        match envelope_to_evt(env) {
+        match envelope_to_evt(env, vec![]) {
             Some(Evt::SurfaceWithdrawn(id)) => assert_eq!(id, SurfaceId(11)),
             other => panic!("expected SurfaceWithdrawn, got {other:?}"),
         }
@@ -865,7 +929,7 @@ mod tests {
                 status: aipe::AipeStatus::Working,
             })),
         );
-        match envelope_to_evt(env) {
+        match envelope_to_evt(env, vec![]) {
             Some(Evt::AipeStatusChanged { aipe, .. }) => assert_eq!(aipe, AipeId(42)),
             other => panic!("expected AipeStatusChanged, got {other:?}"),
         }
@@ -879,6 +943,6 @@ mod tests {
             "aipe/request",
             Msg::Aipe(aipe::Msg::Request(aipe::Request::Get(AipeId(1)))),
         );
-        assert!(envelope_to_evt(env).is_none());
+        assert!(envelope_to_evt(env, vec![]).is_none());
     }
 }
