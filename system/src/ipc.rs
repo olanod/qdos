@@ -1,8 +1,9 @@
 use core::ops::ControlFlow;
 use std::sync::Arc;
 
+use conduits::channel::ScmChannel;
 use kameo::prelude::*;
-use qdos_system_api::{ClientMsg, Envelope, ServerMsg, frame};
+use qdos_system_api::{ClientMsg, Envelope, ServerMsg};
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, io, path::Path};
 
@@ -10,12 +11,16 @@ use crate::BrokerRef;
 use qdos_broker::SubscriptionId;
 use tokio::{
     fs,
-    net::{
-        UnixListener, UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    net::{UnixListener, UnixStream},
 };
 use tracing::{debug, trace, warn};
+
+/// SCM_RIGHTS-aware channel from the daemon's perspective: we send
+/// `ServerMsg`, receive `ClientMsg`. Cheap to clone — the underlying
+/// stream is `Arc`'d, and the channel serialises sends/recvs with
+/// internal mutexes so a reader task and the actor's send-side handle
+/// can share one connection.
+type IpcChannel = ScmChannel<ServerMsg, ClientMsg>;
 
 /// The bridge allows clients in different processes to publish/subscribe
 /// to messages of the system broker transparently.
@@ -119,7 +124,7 @@ impl Message<Connected> for IpcBridge {
 }
 
 struct ClientProxy {
-    writer: OwnedWriteHalf,
+    chan: IpcChannel,
 }
 
 impl Actor for ClientProxy {
@@ -134,18 +139,19 @@ impl Actor for ClientProxy {
         (stream, broker, broker_table): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
-        let (reader, writer) = stream.into_split();
+        let chan = IpcChannel::from_stream(stream);
+        let reader_chan = chan.clone();
         tokio::spawn(async move {
             if let Err(e) =
-                Self::read_client_messages(actor_ref.clone(), reader, broker, broker_table).await
+                Self::read_client_messages(actor_ref.clone(), reader_chan, broker, broker_table)
+                    .await
+                && !benign(&e)
             {
-                if !benign(&e) {
-                    warn!("IPC connection error: {e}");
-                }
+                warn!("IPC connection error: {e}");
             }
             let _ = actor_ref.stop_gracefully().await;
         });
-        Ok(ClientProxy { writer })
+        Ok(ClientProxy { chan })
     }
 }
 
@@ -156,7 +162,7 @@ impl Message<ServerMsg> for ClientProxy {
         msg: ServerMsg,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if let Err(e) = frame::write(&mut self.writer, &msg).await
+        if let Err(e) = self.chan.send(&msg).await
             && !benign(&e)
         {
             warn!("Proxy write error: {e}");
@@ -173,10 +179,10 @@ impl Message<Arc<Envelope>> for ClientProxy {
         _ctx: &mut Context<Self, Self::Reply>,
     ) {
         let env = Arc::unwrap_or_clone(env);
-        if let Err(e) = frame::write(&mut self.writer, &ServerMsg::Delivery(env)).await {
-            if !benign(&e) {
-                warn!("Proxy write error: {e}");
-            }
+        if let Err(e) = self.chan.send(&ServerMsg::Delivery(env)).await
+            && !benign(&e)
+        {
+            warn!("Proxy write error: {e}");
         }
     }
 }
@@ -184,7 +190,7 @@ impl Message<Arc<Envelope>> for ClientProxy {
 impl ClientProxy {
     async fn read_client_messages(
         proxy_ref: ActorRef<Self>,
-        mut reader: OwnedReadHalf,
+        chan: IpcChannel,
         global_broker: BrokerRef,
         broker_table: crate::space::BrokerTable,
     ) -> io::Result<()> {
@@ -194,7 +200,7 @@ impl ClientProxy {
         let mut sub_ids: Vec<SubscriptionId> = Vec::new();
 
         loop {
-            let Some(msg) = frame::read(&mut reader).await? else {
+            let Some(msg) = chan.recv().await? else {
                 break;
             };
             match msg {
