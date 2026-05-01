@@ -33,6 +33,10 @@ struct Surface {
     /// it received via SCM_RIGHTS in `Response::Declared`.
     #[allow(dead_code)]
     input_local: Option<UnixStream>,
+    /// Pixel ring fd attached by the declarer via SCM_RIGHTS, kept so
+    /// renderer subscribers can be handed a `dup` on broadcast.
+    #[allow(dead_code)]
+    pixel_ring: Option<OwnedFd>,
 }
 
 pub struct SurfaceManager {
@@ -104,7 +108,7 @@ impl Message<SurfaceReq> for SurfaceManager {
     type Reply = ();
 
     async fn handle(&mut self, req: SurfaceReq, _ctx: &mut Context<Self, Self::Reply>) {
-        let SurfaceReq { source, envelope } = req;
+        let SurfaceReq { source, envelope, mut fds } = req;
         let Msg::Surface(surface::Msg::Request(req)) = envelope.msg else {
             return;
         };
@@ -114,11 +118,30 @@ impl Message<SurfaceReq> for SurfaceManager {
                 let Declaration { role, content, hints } = decl;
                 let info = SurfaceInfo { id, aipe, role, hints: hints.clone() };
 
+                // Pull the pixel-ring fd off the request, if the
+                // content references one. ConduitHandle(N) means
+                // "the Nth fd in the inbound cmsg" — we currently
+                // accept index 0 only.
+                let pixel_ring = match &content {
+                    surface::Content::Pixels { ring: ConduitHandle(0), .. } => {
+                        if fds.is_empty() {
+                            warn!(
+                                "surface: {id:?} declared Pixels with ConduitHandle(0) but no fd attached"
+                            );
+                            None
+                        } else {
+                            info!("surface: {id:?} stored pixel-ring fd from declarer");
+                            Some(fds.remove(0))
+                        }
+                    }
+                    _ => None,
+                };
+
                 // Interactive surfaces get a per-surface input
                 // socketpair: daemon keeps `input_local` to push
                 // InputEvents later; the other half rides back to the
                 // declarer via SCM_RIGHTS.
-                let (input_local, input_for_client, fds) = if hints.interactive {
+                let (input_local, input_for_client, response_fds) = if hints.interactive {
                     match make_input_socketpair() {
                         Ok((local, remote_fd)) => {
                             info!(
@@ -142,6 +165,7 @@ impl Message<SurfaceReq> for SurfaceManager {
                         info: info.clone(),
                         content,
                         input_local,
+                        pixel_ring,
                     },
                 );
                 debug!(
@@ -155,7 +179,7 @@ impl Message<SurfaceReq> for SurfaceManager {
                         id,
                         input_channel: input_for_client,
                     },
-                    fds,
+                    response_fds,
                 )
                 .await;
                 self.publish_event("surface/declared", Event::Declared { id, info }).await;

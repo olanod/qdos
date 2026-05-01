@@ -28,9 +28,14 @@ type IpcChannel = ScmChannel<ServerMsg, ClientMsg>;
 /// `SurfaceManager`, carrying the source `ActorRef` so the manager can
 /// reply with fds attached. Bypasses the broker (which can't carry
 /// `OwnedFd`).
+///
+/// `fds` is any file descriptors the client attached to the request
+/// frame via SCM_RIGHTS — typically a pixel-ring memfd referenced by
+/// `Content::Pixels { ring: ConduitHandle(0), .. }`.
 pub struct SurfaceReq {
     pub source: ActorRef<ClientProxy>,
     pub envelope: Envelope,
+    pub fds: Vec<OwnedFd>,
 }
 
 /// The bridge allows clients in different processes to publish/subscribe
@@ -249,7 +254,12 @@ impl ClientProxy {
         let mut sub_ids: Vec<SubscriptionId> = Vec::new();
 
         loop {
-            let Some(msg) = chan.recv().await? else {
+            // recv_with_fds keeps fds attached to *this* frame paired
+            // with the message, instead of buffering them into
+            // pending_fds where a later drain might mis-associate
+            // them. Surface declarations may carry a pixel-ring memfd
+            // here.
+            let Some((msg, mut frame_fds)) = chan.recv_with_fds().await? else {
                 break;
             };
             match msg {
@@ -340,13 +350,22 @@ impl ClientProxy {
                     // fd-bearing responses on the connection that asked.
                     // Broadcasts (Event::*) still go through the broker.
                     if envelope.topic == "surface/request" {
+                        let fds = std::mem::take(&mut frame_fds);
                         let _ = surfaces
                             .tell(SurfaceReq {
                                 source: proxy_ref.clone(),
                                 envelope,
+                                fds,
                             })
                             .try_send();
                         continue;
+                    }
+                    if !frame_fds.is_empty() {
+                        warn!(
+                            "ipc: dropping {} fd(s) attached to non-surface publish on {:?}",
+                            frame_fds.len(),
+                            envelope.topic
+                        );
                     }
                     let topic = envelope.topic.clone();
                     let _ = active_broker
