@@ -8697,6 +8697,7 @@ dependencies = [
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "conduits",
  "cosmic-text",
  "h3o",
  "parley 0.6.0",

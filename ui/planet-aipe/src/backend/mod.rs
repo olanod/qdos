@@ -17,8 +17,12 @@ use bevy::prelude::*;
 use qdos_system_api::msg::aipe;
 use qdos_system_api::msg::aipe::CreateTask;
 use qdos_system_api::msg::space;
+use qdos_system_api::msg::surface;
+use qdos_system_api::msg::{ClientMsg, Envelope, Msg, ServerMsg};
 use qdos_system_api::transport::Transport;
-use qdos_system_api::{AipeApi, AipeId, H3Cell, SpaceApi};
+use qdos_system_api::unix::UnixSender;
+use qdos_system_api::{AipeApi, AipeId, H3Cell, SpaceApi, UnixTransport};
+use tokio::sync::mpsc as tmpsc;
 
 /// Broker topics this client subscribes to.
 ///
@@ -203,16 +207,15 @@ impl Backend {
                     .expect("backend tokio runtime");
                 rt.block_on(async {
                     let path = qdos_system_api::socket_path();
-                    match qdos_system_api::UnixTransport::connect(&path).await {
+                    match UnixTransport::connect(&path).await {
                         Ok(transport) => {
                             info!("connected to daemon at {path}");
-                            run_transport(transport, cmd_rx, evt_tx).await;
+                            run_unix_transport_split(transport, cmd_rx, evt_tx).await;
                         }
                         Err(e) => {
                             warn!("daemon not available at {path}: {e}");
-                            let _ = evt_tx.send(Evt::Error(format!(
-                                "daemon not available at {path}: {e}"
-                            )));
+                            let _ = evt_tx
+                                .send(Evt::Error(format!("daemon not available at {path}: {e}")));
                         }
                     }
                 });
@@ -431,6 +434,207 @@ fn err(e: std::io::Error) -> Evt {
     Evt::Error(e.to_string())
 }
 
+// ── Split-transport runner (production / Unix path) ─────────────────────────
+
+/// A `Transport` built from a split [`UnixTransport`]: the `UnixSender` is
+/// held directly, while reads come from a tokio mpsc fed by a dedicated
+/// reader task. Only response-shaped messages (`Ack`, `ContextSet`,
+/// `Error`, or a `Delivery` carrying a `Response(_)` Msg variant) reach
+/// `recv` — broadcast events are forwarded out-of-band so the dispatch
+/// loop can emit them as [`Evt`]s without interleaving with the
+/// request/response framing the API trait macros rely on.
+struct ResponseChannel {
+    sender: UnixSender<ClientMsg>,
+    response_rx: tmpsc::UnboundedReceiver<ServerMsg>,
+}
+
+impl conduits::Channel for ResponseChannel {
+    type Send = ClientMsg;
+    type Recv = ServerMsg;
+
+    async fn send(&mut self, msg: &ClientMsg) -> std::io::Result<()> {
+        self.sender.send(msg).await
+    }
+
+    async fn recv(&mut self) -> std::io::Result<Option<ServerMsg>> {
+        Ok(self.response_rx.recv().await)
+    }
+}
+
+/// True for `Msg` variants that represent a response to a request.
+/// Routing key: response-shaped Deliveries go to the response channel,
+/// everything else (events, echoed requests) to the events channel.
+fn is_response_msg(msg: &Msg) -> bool {
+    matches!(
+        msg,
+        Msg::Aipe(aipe::Msg::Response(_))
+            | Msg::Space(space::Msg::Response(_))
+            | Msg::Surface(surface::Msg::Response(_))
+            | Msg::Skill(qdos_system_api::msg::skill::Msg::Response(_))
+            | Msg::Machine(qdos_system_api::msg::machine::Msg::Response(_))
+            | Msg::Audio(qdos_system_api::msg::audio::Msg::Response(_))
+            | Msg::Network(qdos_system_api::msg::network::Msg::Response(_))
+            | Msg::Region(qdos_system_api::msg::region::Msg::Response(_))
+            | Msg::P2p(qdos_system_api::msg::p2p::Msg::Response(_))
+            | Msg::Install(qdos_system_api::msg::install::Msg::Response(_))
+    )
+}
+
+/// Map a broker-delivered envelope to the matching [`Evt`] variant, or
+/// `None` if the envelope isn't something Bevy systems care about (e.g.
+/// echoed requests, broadcast events on topics we don't yet surface).
+fn envelope_to_evt(env: Envelope) -> Option<Evt> {
+    match env.msg {
+        Msg::Surface(surface::Msg::Event(surface::Event::Declared { info, .. })) => {
+            Some(Evt::SurfaceDeclared(info))
+        }
+        Msg::Surface(surface::Msg::Event(surface::Event::Updated { id, hints })) => {
+            Some(Evt::SurfaceUpdated { id, hints })
+        }
+        Msg::Surface(surface::Msg::Event(surface::Event::Withdrawn(id))) => {
+            Some(Evt::SurfaceWithdrawn(id))
+        }
+        Msg::Space(space::Msg::Event(event)) => Some(Evt::SpaceEvent(event)),
+        Msg::Aipe(aipe::Msg::Event(aipe::Event::StatusChanged { aipe, status })) => {
+            Some(Evt::AipeStatusChanged { aipe, status })
+        }
+        Msg::Aipe(aipe::Msg::Event(aipe::Event::LogAppended { aipe, entry })) => {
+            Some(Evt::LogAppended { aipe, entry })
+        }
+        Msg::Aipe(aipe::Msg::Event(aipe::Event::TaskAssigned { aipe, task })) => {
+            Some(Evt::TaskAssigned { aipe, task })
+        }
+        Msg::Aipe(aipe::Msg::Event(aipe::Event::TaskUpdated { aipe, task })) => {
+            Some(Evt::TaskUpdated { aipe, task })
+        }
+        _ => None,
+    }
+}
+
+/// Production runner used by [`Backend::connect`].
+///
+/// Splits the `UnixTransport` so the read half lives in a dedicated
+/// task. That sidesteps `AsyncReadExt::read_exact`'s cancel-safety
+/// problem (cancelled reads silently lose bytes already drained from
+/// the kernel buffer, desyncing the length-prefixed framer) and lets
+/// us `tokio::select!` over commands and broker events from the same
+/// loop.
+///
+/// Topics are subscribed on the unsplit transport before splitting —
+/// at that point we're synchronous and no task is racing the read
+/// half.
+async fn run_unix_transport_split(
+    mut transport: UnixTransport,
+    cmd_rx: mpsc::Receiver<Cmd>,
+    evt_tx: mpsc::Sender<Evt>,
+) {
+    // Subscribe before the split — there is no concurrent reader yet,
+    // so the Ack handshake is a straight send/recv on the full transport.
+    for pattern in TOPICS {
+        if let Err(e) = transport.subscribe(pattern).await {
+            let _ = evt_tx.send(Evt::Error(format!("subscribe {pattern} failed: {e}")));
+            return;
+        }
+    }
+
+    let (sender, mut receiver) = transport.split();
+
+    // Reader task: own the read half, route every ServerMsg either to
+    // `response_tx` (for the request/response path) or `events_tx`
+    // (broker broadcasts that need to reach Bevy). The split avoids
+    // events sitting behind responses inside expect! macros, which is
+    // exactly why deliveries used to be silently dropped.
+    let (response_tx, response_rx) = tmpsc::unbounded_channel::<ServerMsg>();
+    let (events_tx, mut events_rx) = tmpsc::channel::<Envelope>(256);
+    tokio::spawn(async move {
+        loop {
+            match receiver.recv().await {
+                Ok(Some(msg)) => {
+                    let to_responses = match &msg {
+                        ServerMsg::Ack | ServerMsg::ContextSet(_) | ServerMsg::Error(_) => true,
+                        ServerMsg::Delivery(env) => is_response_msg(&env.msg),
+                    };
+                    if to_responses {
+                        if response_tx.send(msg).is_err() {
+                            break;
+                        }
+                    } else if let ServerMsg::Delivery(env) = msg {
+                        if events_tx.send(env).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    debug!("backend reader: daemon closed connection");
+                    break;
+                }
+                Err(e) => {
+                    warn!("backend reader: {e}");
+                    break;
+                }
+            }
+        }
+    });
+
+    // Bridge std cmd_rx → tokio mpsc. Bevy systems hold a
+    // std::sync::mpsc::Sender (it's Send+Clone+Bevy-friendly) but the
+    // dispatch loop runs inside tokio. A blocking thread feeds the
+    // tokio side; on disconnect (Bevy's sender dropped) the bridge
+    // returns and the tokio Receiver returns None at the next recv.
+    let (cmd_async_tx, mut cmd_async_rx) = tmpsc::unbounded_channel::<Cmd>();
+    std::thread::Builder::new()
+        .name("backend-cmd-bridge".into())
+        .spawn(move || {
+            while let Ok(cmd) = cmd_rx.recv() {
+                if cmd_async_tx.send(cmd).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("spawn cmd bridge thread");
+
+    let mut transport = ResponseChannel {
+        sender,
+        response_rx,
+    };
+    let mut current_context: Option<H3Cell> = None;
+
+    loop {
+        tokio::select! {
+            cmd = cmd_async_rx.recv() => {
+                let Some(cmd) = cmd else { break };
+                let target_ctx = cmd_context(&cmd, current_context);
+                if target_ctx != current_context {
+                    let cell = target_ctx.unwrap_or(GLOBAL_CONTEXT);
+                    match transport.set_context(cell).await {
+                        Ok(_) => {
+                            current_context = target_ctx;
+                            for pattern in TOPICS {
+                                let _ = transport.subscribe(pattern).await;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = evt_tx.send(Evt::Error(format!("set context failed: {e}")));
+                            continue;
+                        }
+                    }
+                }
+                let evt = dispatch(&mut transport, cmd).await;
+                if evt_tx.send(evt).is_err() {
+                    break;
+                }
+            }
+            env = events_rx.recv() => {
+                let Some(env) = env else { break };
+                if let Some(evt) = envelope_to_evt(env)
+                    && evt_tx.send(evt).is_err() {
+                        break;
+                    }
+            }
+        }
+    }
+}
+
 // ── Plugin ──────────────────────────────────────────────────────────────────
 
 /// Plugin that processes backend events each frame.
@@ -517,8 +721,30 @@ fn process_backend_events(
                 warn!("backend error: {msg}");
                 errors.write(BackendError(msg));
             }
-            // Broadcast events — will be handled as we wire up subscriptions.
-            _ => {}
+            Evt::SurfaceDeclared(info) => {
+                info!(
+                    "surface declared: id={:?} aipe={:?} role={:?}",
+                    info.id, info.aipe, info.role
+                );
+            }
+            Evt::SurfaceUpdated { id, .. } => {
+                info!("surface updated: id={id:?}");
+            }
+            Evt::SurfaceWithdrawn(id) => {
+                info!("surface withdrawn: id={id:?}");
+            }
+            Evt::SpaceEvent(event) => {
+                debug!("space event: {event:?}");
+            }
+            Evt::AipeStatusChanged { aipe, status } => {
+                debug!("aipe {aipe:?} status: {status:?}");
+            }
+            Evt::LogAppended { aipe, .. } => {
+                debug!("aipe {aipe:?} log appended");
+            }
+            Evt::TaskAssigned { aipe, .. } | Evt::TaskUpdated { aipe, .. } => {
+                debug!("aipe {aipe:?} task event");
+            }
         }
     }
 }
@@ -551,3 +777,105 @@ pub struct AipeDeletedEvt(pub AipeId);
 
 #[derive(Message, Debug)]
 pub struct BackendError(pub String);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qdos_system_api::msg::surface::{Hints, Role, SurfaceId, SurfaceInfo};
+
+    fn surface_info(id: u64) -> SurfaceInfo {
+        SurfaceInfo {
+            id: SurfaceId(id),
+            aipe: AipeId(0),
+            role: Role::StatusBadge,
+            hints: Hints::default_for(Role::StatusBadge),
+        }
+    }
+
+    #[test]
+    fn surface_declared_maps_to_evt() {
+        let info = surface_info(7);
+        let env = Envelope::new(
+            "surface/declared",
+            Msg::Surface(surface::Msg::Event(surface::Event::Declared {
+                id: SurfaceId(7),
+                info: info.clone(),
+            })),
+        );
+        match envelope_to_evt(env) {
+            Some(Evt::SurfaceDeclared(out)) => assert_eq!(out.id, info.id),
+            other => panic!("expected SurfaceDeclared, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_updated_maps_to_evt() {
+        let hints = Hints::default_for(Role::Hud);
+        let env = Envelope::new(
+            "surface/updated",
+            Msg::Surface(surface::Msg::Event(surface::Event::Updated {
+                id: SurfaceId(3),
+                hints: hints.clone(),
+            })),
+        );
+        match envelope_to_evt(env) {
+            Some(Evt::SurfaceUpdated { id, .. }) => assert_eq!(id, SurfaceId(3)),
+            other => panic!("expected SurfaceUpdated, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_withdrawn_maps_to_evt() {
+        let env = Envelope::new(
+            "surface/withdrawn",
+            Msg::Surface(surface::Msg::Event(surface::Event::Withdrawn(SurfaceId(
+                11,
+            )))),
+        );
+        match envelope_to_evt(env) {
+            Some(Evt::SurfaceWithdrawn(id)) => assert_eq!(id, SurfaceId(11)),
+            other => panic!("expected SurfaceWithdrawn, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn surface_responses_route_to_response_channel() {
+        // Responses must NOT reach the events channel — expect! macros
+        // depend on them arriving at the response side.
+        let resp = Msg::Surface(surface::Msg::Response(surface::Response::Declared {
+            id: SurfaceId(1),
+            input_channel: None,
+        }));
+        assert!(is_response_msg(&resp));
+        // And events must NOT route to responses, otherwise expect!
+        // would consume them and Bevy would never see the broadcast.
+        let evt = Msg::Surface(surface::Msg::Event(surface::Event::Withdrawn(SurfaceId(1))));
+        assert!(!is_response_msg(&evt));
+    }
+
+    #[test]
+    fn aipe_status_event_maps_to_evt() {
+        let env = Envelope::new(
+            "aipe/status",
+            Msg::Aipe(aipe::Msg::Event(aipe::Event::StatusChanged {
+                aipe: AipeId(42),
+                status: aipe::AipeStatus::Working,
+            })),
+        );
+        match envelope_to_evt(env) {
+            Some(Evt::AipeStatusChanged { aipe, .. }) => assert_eq!(aipe, AipeId(42)),
+            other => panic!("expected AipeStatusChanged, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn echoed_request_does_not_emit_evt() {
+        // The broker echoes the client's own publishes back. These are
+        // not events Bevy should react to.
+        let env = Envelope::new(
+            "aipe/request",
+            Msg::Aipe(aipe::Msg::Request(aipe::Request::Get(AipeId(1)))),
+        );
+        assert!(envelope_to_evt(env).is_none());
+    }
+}

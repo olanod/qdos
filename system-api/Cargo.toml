@@ -37,3 +37,7 @@ tokio-stream = "0.1"
 [[example]]
 name = "mock"
 required-features = ["transport-mock", "device", "system", "region", "space", "aipe", "machine", "skill"]
+
+[[example]]
+name = "surface_smoke"
+required-features = ["transport-unix", "surface", "aipe"]
