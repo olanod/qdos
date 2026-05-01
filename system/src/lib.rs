@@ -23,6 +23,7 @@ use crate::system::{Cmd, System};
 pub mod installer;
 pub mod aipe;
 pub mod container;
+pub mod surface;
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
 pub mod hw;
@@ -279,6 +280,7 @@ fn run_system() {
         ));
         #[cfg(feature = "distro")]
         let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
+        let _surfaces = surface::SurfaceManager::spawn(surface::SurfaceManager::new(broker.clone()));
         let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
 

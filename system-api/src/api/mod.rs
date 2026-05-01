@@ -60,6 +60,11 @@ mod log;
 #[cfg(feature = "log")]
 pub use log::LogApi;
 
+#[cfg(feature = "surface")]
+mod surface;
+#[cfg(feature = "surface")]
+pub use surface::SurfaceApi;
+
 pub mod speech;
 
 pub(crate) fn no_response() -> io::Error {

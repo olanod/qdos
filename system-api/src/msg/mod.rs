@@ -16,6 +16,7 @@ pub mod skill;
 pub mod space;
 pub mod speech;
 pub mod storage;
+pub mod surface;
 pub mod system;
 
 use derive_more::From;
@@ -126,6 +127,7 @@ pub enum Msg {
     Skill(skill::Msg),
     P2p(p2p::Msg),
     Install(install::Msg),
+    Surface(surface::Msg),
     #[cfg(feature = "log")]
     Log(log::Msg),
 }
