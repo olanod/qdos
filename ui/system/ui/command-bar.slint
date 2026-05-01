@@ -18,12 +18,65 @@ export component CommandBar inherits Rectangle {
     in-out property <bool> connected;
     in-out property <[SuggestionRow]> suggestions;
 
+    // Emitted as the user types. `text` is the unicode of the key
+    // pressed (e.g. "a"); the receiver appends to input-text.
+    callback typed(string);
+    callback backspace();
+    callback dismiss();
+    callback submit();
+    callback select-prev();
+    callback select-next();
+
+    public function take-focus() {
+        focus.focus();
+    }
+
     // Caret blink for the input field.
     property <bool> blink: false;
     Timer {
         interval: 500ms;
         running: input-active;
         triggered() => { blink = !blink; }
+    }
+
+    // Captures keys whenever active. Falls through (reject) for keys
+    // we don't handle, which lets the parent FocusScope (main-focus)
+    // see them — useful e.g. for Tab if we ever bind it.
+    focus := FocusScope {
+        x: 0; y: 0; width: 100%; height: 100%;
+        enabled: root.input-active;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.submit();
+                return accept;
+            }
+            if (event.text == Key.Backspace) {
+                root.backspace();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.select-prev();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.select-next();
+                return accept;
+            }
+            if (event.text.character-count > 0 && event.text.character-count == 1) {
+                // Filter to printable text. Slint's special keys
+                // arrive as private-use unicode chars (>= U+E000),
+                // which we don't want to show as typed text.
+                if (event.text >= " " && event.text < "\u{E000}") {
+                    root.typed(event.text);
+                    return accept;
+                }
+            }
+            return reject;
+        }
     }
 
     background: #FAF8F3;

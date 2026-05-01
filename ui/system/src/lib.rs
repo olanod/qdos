@@ -294,6 +294,37 @@ pub fn run() -> Result<(), slint::PlatformError> {
         try_enter_main(&ui);
     });
 
+    // Command bar text editing.
+    let ui_typed = ui.as_weak();
+    ui.on_cmd_typed(move |text| {
+        let Some(ui) = ui_typed.upgrade() else { return };
+        let mut s = ui.get_cmd_input_text().to_string();
+        s.push_str(text.as_str());
+        ui.set_cmd_input_text(s.into());
+    });
+    let ui_back = ui.as_weak();
+    ui.on_cmd_backspace(move || {
+        let Some(ui) = ui_back.upgrade() else { return };
+        let mut s = ui.get_cmd_input_text().to_string();
+        s.pop();
+        ui.set_cmd_input_text(s.into());
+    });
+    let ui_dismiss = ui.as_weak();
+    ui.on_cmd_dismiss(move || {
+        let Some(ui) = ui_dismiss.upgrade() else { return };
+        ui.set_cmd_input_active(false);
+        ui.set_cmd_input_text("".into());
+        // Hand focus back to the Main FocusScope so kbd events
+        // resume flowing into the embedded compositor.
+        #[cfg(feature = "compositor")]
+        ui.invoke_focus_main();
+    });
+    // Stage 3+ will wire suggestions / accept / select-prev /
+    // select-next; today they are no-ops.
+    ui.on_cmd_submit(|| {});
+    ui.on_cmd_select_prev(|| {});
+    ui.on_cmd_select_next(|| {});
+
     // Resize the embedded compositor when the Slint window is
     // resized by the host. We ignore the Slint callback's logical
     // pixel arguments and query the window's PHYSICAL size — on

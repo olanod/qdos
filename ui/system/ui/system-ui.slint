@@ -39,15 +39,28 @@ export component SystemUi inherits Window {
     in-out property <[TreeRow]> tree-rows;
     in-out property <[LogRow]> log-rows;
 
-    // Command bar overlay state. Wired up in lib.rs once we move the
-    // input handling out of planet-aipe; for this commit the bar
-    // renders empty.
+    // Command bar overlay state. Lib.rs wires the input/typed/etc
+    // callbacks on cmd-bar; properties below mirror its current
+    // visual state so the rest of the UI can react.
     in-out property <bool> cmd-input-active;
     in-out property <string> cmd-input-text;
     in-out property <string> cmd-nav-icon: "⬡";
     in-out property <string> cmd-placeholder: "type a command...";
     in-out property <bool> cmd-connected;
     in-out property <[SuggestionRow]> cmd-suggestions;
+
+    // Forward to lib.rs; the Rust side mutates cmd-input-text /
+    // cmd-input-active and re-runs suggestion generation.
+    callback cmd-typed(string);
+    callback cmd-backspace();
+    callback cmd-dismiss();
+    callback cmd-submit();
+    callback cmd-select-prev();
+    callback cmd-select-next();
+
+    public function focus-cmd-bar() {
+        cmd-bar.take-focus();
+    }
 
     callback start();
     callback restart();
@@ -109,8 +122,10 @@ export component SystemUi inherits Window {
         animate opacity { duration: 600ms; easing: ease-in-out; }
     }
     // Command bar overlay (Main screen only). Pinned to the bottom;
-    // height grows with the suggestions list when active.
-    if screen == 2: cmd-bar := CommandBar {
+    // always present so we can reference it for focus, but
+    // hidden/disabled outside the Main screen.
+    cmd-bar := CommandBar {
+        visible: screen == 2;
         x: (root.width - self.width) / 2;
         y: root.height - self.height - 24px;
         width: min(640px, root.width - 48px);
@@ -120,6 +135,12 @@ export component SystemUi inherits Window {
         placeholder: root.cmd-placeholder;
         connected: root.cmd-connected;
         suggestions: root.cmd-suggestions;
+        typed(t) => { root.cmd-typed(t); }
+        backspace => { root.cmd-backspace(); }
+        dismiss => { root.cmd-dismiss(); }
+        submit => { root.cmd-submit(); }
+        select-prev => { root.cmd-select-prev(); }
+        select-next => { root.cmd-select-next(); }
     }
 
     // Captures keyboard + pointer for the embedded compositor while
@@ -129,10 +150,19 @@ export component SystemUi inherits Window {
         x: 0; y: 0;
         width: root.width;
         height: root.height;
-        enabled: screen == 2;
+        enabled: screen == 2 && !root.cmd-input-active;
         key-pressed(event) => {
+            // Trigger keys for the command bar. The bar itself takes
+            // focus from this point; we also clear the text so the
+            // trigger char doesn't leak into the input.
+            if (event.text == " " || event.text == "/") {
+                root.cmd-input-active = true;
+                root.cmd-input-text = "";
+                cmd-bar.take-focus();
+                return accept;
+            }
             root.main-key-pressed(event.text);
-            accept
+            return accept;
         }
         key-released(event) => {
             root.main-key-released(event.text);
