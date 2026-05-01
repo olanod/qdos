@@ -7,6 +7,7 @@ use qdos_system_api::{ClientMsg, Envelope, ServerMsg};
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, io, path::Path};
 
+use crate::surface::SurfaceManager;
 use crate::BrokerRef;
 use qdos_broker::SubscriptionId;
 use tokio::{
@@ -32,17 +33,18 @@ const MAX_IPC_CLIENTS: usize = 64;
 pub struct IpcBridge {
     broker: BrokerRef,
     broker_table: crate::space::BrokerTable,
+    surfaces: ActorRef<SurfaceManager>,
     clients: HashMap<ActorId, ActorRef<ClientProxy>>,
 }
 
 struct Connected(UnixStream);
 
 impl Actor for IpcBridge {
-    type Args = (BrokerRef, crate::space::BrokerTable);
+    type Args = (BrokerRef, crate::space::BrokerTable, ActorRef<SurfaceManager>);
     type Error = io::Error;
 
     async fn on_start(
-        (broker, broker_table): Self::Args,
+        (broker, broker_table, surfaces): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let sock = qdos_system_api::socket_path();
@@ -76,6 +78,7 @@ impl Actor for IpcBridge {
         Ok(Self {
             broker,
             broker_table,
+            surfaces,
             clients: HashMap::new(),
         })
     }
@@ -115,7 +118,12 @@ impl Message<Connected> for IpcBridge {
             drop(stream);
             return;
         }
-        let proxy = ClientProxy::spawn((stream, self.broker.clone(), self.broker_table.clone()));
+        let proxy = ClientProxy::spawn((
+            stream,
+            self.broker.clone(),
+            self.broker_table.clone(),
+            self.surfaces.clone(),
+        ));
         cx.actor_ref().link(&proxy).await;
         let proxy_id = proxy.id();
         self.clients.insert(proxy_id, proxy.clone());
@@ -132,19 +140,25 @@ impl Actor for ClientProxy {
         UnixStream,
         BrokerRef,
         crate::space::BrokerTable,
+        ActorRef<SurfaceManager>,
     );
     type Error = io::Error;
 
     async fn on_start(
-        (stream, broker, broker_table): Self::Args,
+        (stream, broker, broker_table, surfaces): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let chan = IpcChannel::from_stream(stream);
         let reader_chan = chan.clone();
         tokio::spawn(async move {
-            if let Err(e) =
-                Self::read_client_messages(actor_ref.clone(), reader_chan, broker, broker_table)
-                    .await
+            if let Err(e) = Self::read_client_messages(
+                actor_ref.clone(),
+                reader_chan,
+                broker,
+                broker_table,
+                surfaces,
+            )
+            .await
                 && !benign(&e)
             {
                 warn!("IPC connection error: {e}");
@@ -193,6 +207,7 @@ impl ClientProxy {
         chan: IpcChannel,
         global_broker: BrokerRef,
         broker_table: crate::space::BrokerTable,
+        _surfaces: ActorRef<SurfaceManager>,
     ) -> io::Result<()> {
         // Default: use global broker (backward compat for clients that never SetContext).
         let mut active_broker = global_broker.clone();
@@ -336,6 +351,10 @@ mod tests {
 
     const TEST_CELL: H3Cell = H3Cell(0x8a2a1072b59ffff);
 
+    fn surfaces_for(broker: BrokerRef) -> ActorRef<SurfaceManager> {
+        SurfaceManager::spawn(SurfaceManager::new(broker))
+    }
+
     #[tokio::test]
     async fn set_context_routes_to_space_broker() {
         let global = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
@@ -345,8 +364,9 @@ mod tests {
         let sb = crate::space::broker::SpaceBroker::new(TEST_CELL, global.clone(), None);
         broker_table.insert(TEST_CELL, sb.local().clone());
 
+        let surfaces = surfaces_for(global.clone());
         let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, global.clone(), broker_table.clone()));
+        let _proxy = ClientProxy::spawn((proxy_stream, global.clone(), broker_table.clone(), surfaces));
 
         let (mut reader, mut writer) = client_stream.into_split();
 
@@ -401,8 +421,9 @@ mod tests {
         let global = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
         let broker_table = crate::space::BrokerTable::new();
 
+        let surfaces = surfaces_for(global.clone());
         let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, global, broker_table));
+        let _proxy = ClientProxy::spawn((proxy_stream, global, broker_table, surfaces));
 
         let (mut reader, mut writer) = client_stream.into_split();
 
@@ -431,8 +452,9 @@ mod tests {
             policy: qdos_broker::Policy::BestEffort,
         }).await.unwrap();
 
+        let surfaces = surfaces_for(global.clone());
         let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, global, broker_table));
+        let _proxy = ClientProxy::spawn((proxy_stream, global, broker_table, surfaces));
 
         let (_reader, mut writer) = client_stream.into_split();
 
@@ -475,8 +497,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         // Connect an IPC client
+        let surfaces = surfaces_for(global.clone());
         let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, global.clone(), broker_table.clone()));
+        let _proxy = ClientProxy::spawn((proxy_stream, global.clone(), broker_table.clone(), surfaces));
         let (mut reader, mut writer) = client_stream.into_split();
 
         // SetContext

@@ -266,7 +266,11 @@ fn run_system() {
         let net = network::network_manager(broker.clone());
 
         let containers = container::container_manager(broker.clone());
-        let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone()));
+        // Spawn the surface manager before IpcBridge so each ClientProxy
+        // can hold its ActorRef and route surface/request directly to it
+        // (bypassing the broker for fd-bearing responses).
+        let surfaces = surface::SurfaceManager::spawn(surface::SurfaceManager::new(broker.clone()));
+        let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone(), surfaces.clone()));
 
         let spaces = space::space_manager(broker.clone(), containers.clone(), swarm_tx.clone(), broker_table.clone());
         let _machine_adapter = machine_adapter::MachineAdapter::spawn(
@@ -280,7 +284,7 @@ fn run_system() {
         ));
         #[cfg(feature = "distro")]
         let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
-        let _surfaces = surface::SurfaceManager::spawn(surface::SurfaceManager::new(broker.clone()));
+        let _surfaces = surfaces;
         let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
         let _ = sys.tell(Cmd::Init).await;
 
