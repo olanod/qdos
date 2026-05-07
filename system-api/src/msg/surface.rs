@@ -98,6 +98,39 @@ pub struct SurfaceInfo {
     pub aipe: AipeId,
     pub role: Role,
     pub hints: Hints,
+    /// Content metadata sans the conduit handle — renderers need
+    /// pixel dims/format to wrap a received ring fd, but the handle
+    /// itself is meaningless across processes.
+    pub content: ContentDesc,
+}
+
+/// What [`SurfaceInfo`] carries about the surface's content. Mirrors
+/// [`Content`] except it drops the [`ConduitHandle`]: the daemon
+/// extracts the actual fd at declare time and side-channels it to
+/// renderers via SCM_RIGHTS, so the wire form for events doesn't
+/// re-mention it.
+#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+pub enum ContentDesc {
+    Pixels {
+        width: u32,
+        height: u32,
+        format: PixelFormat,
+    },
+    Procedural(ProceduralKind),
+}
+
+impl ContentDesc {
+    /// Derive the broadcast-safe summary from the full [`Content`].
+    pub fn from_content(c: &Content) -> Self {
+        match c {
+            Content::Pixels { width, height, format, .. } => Self::Pixels {
+                width: *width,
+                height: *height,
+                format: *format,
+            },
+            Content::Procedural(k) => Self::Procedural(k.clone()),
+        }
+    }
 }
 
 // ── Roles ────────────────────────────────────────────────────────────────
@@ -143,6 +176,23 @@ pub enum PixelFormat {
     Rgba8,
     Bgra8,
 }
+
+impl PixelFormat {
+    /// Bytes per pixel — needed to compute the ring's `frame_size`
+    /// when wrapping a received ring fd as a [`conduits::stream::ring::RingConsumer`].
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            PixelFormat::Rgba8 | PixelFormat::Bgra8 => 4,
+        }
+    }
+}
+
+/// Convention: pixel rings hosting interactive UI surfaces are
+/// double-buffered. Producer writes the back buffer, consumer reads
+/// the front. The atomic `sequence` in the ring header signals
+/// completion. Higher capacities (3+) are reserved for future
+/// video-rate producers; today every UI surface uses 2.
+pub const PIXEL_RING_CAPACITY: usize = 2;
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum ProceduralKind {

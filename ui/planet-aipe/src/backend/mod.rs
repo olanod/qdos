@@ -831,6 +831,9 @@ mod tests {
             aipe: AipeId(0),
             role: Role::StatusBadge,
             hints: Hints::default_for(Role::StatusBadge),
+            content: qdos_system_api::msg::surface::ContentDesc::Procedural(
+                qdos_system_api::msg::surface::ProceduralKind::AipeAvatar,
+            ),
         }
     }
 

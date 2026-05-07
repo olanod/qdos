@@ -15,7 +15,8 @@ use std::os::fd::{IntoRawFd, OwnedFd};
 
 use kameo::prelude::*;
 use qdos_system_api::msg::surface::{
-    self, ConduitHandle, Declaration, Event, Hints, Request, Response, SurfaceId, SurfaceInfo,
+    self, ConduitHandle, ContentDesc, Declaration, Event, Hints, Request, Response, SurfaceId,
+    SurfaceInfo,
 };
 use qdos_system_api::{Envelope, Msg, ServerMsg};
 use tokio::net::UnixStream;
@@ -185,7 +186,13 @@ impl Message<SurfaceReq> for SurfaceManager {
             Request::Declare { aipe, decl } => {
                 let id = self.alloc_id();
                 let Declaration { role, content, hints } = decl;
-                let info = SurfaceInfo { id, aipe, role, hints: hints.clone() };
+                let info = SurfaceInfo {
+                    id,
+                    aipe,
+                    role,
+                    hints: hints.clone(),
+                    content: ContentDesc::from_content(&content),
+                };
 
                 // Pull the pixel-ring fd off the request, if the
                 // content references one. ConduitHandle(N) means
