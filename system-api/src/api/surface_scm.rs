@@ -6,18 +6,19 @@
 //! [`OwnedFd`] you need a channel that captured the fd via `recvmsg`,
 //! i.e. an [`ScmChannel`].
 //!
-//! [`SurfaceScmApi::declare_surface_with_input`] wraps the dance:
-//! issue the declare, then drain any fds the reader buffered while
-//! receiving the response. Returns `(SurfaceId, Option<OwnedFd>)`,
-//! ready for the caller to wrap the fd in another [`ScmChannel`] for
-//! `InputEvent` reception.
+//! [`SurfaceScmApi::declare_surface_with_io`] wraps the dance: attach
+//! `request_fds` (typically a pixel-ring memfd referenced by
+//! `Content::Pixels { ring: ConduitHandle(0), .. }`) to the request,
+//! then return the allocated `SurfaceId` plus any fd the daemon
+//! attached to the response (input channel for `hints.interactive`).
 //!
 //! Use this only on a *single-task* `ScmChannel`. On a channel shared
-//! across tasks (e.g. a reader task + dispatch loop), `recv` and
-//! `drain_pending_fds` race — fds might land on the wrong call. The
-//! caller should hold a private `ScmTransport` for the declare or
-//! plumb fds out of their reader task explicitly.
+//! across tasks (e.g. a reader task + dispatch loop), `recv` races
+//! with anything else consuming the channel — fds might land on the
+//! wrong call. The caller should hold a private `ScmTransport` for
+//! the declare or plumb fds out of their reader task explicitly.
 //!
+//! [`SurfaceApi`]: crate::api::SurfaceApi
 //! [`ScmChannel`]: conduits::channel::ScmChannel
 
 use std::io;
@@ -25,65 +26,49 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 
 use conduits::channel::ScmChannel;
 
-use crate::api::SurfaceApi;
 use crate::msg::surface::{self, ConduitHandle, Declaration, Response, SurfaceId};
 use crate::msg::{AipeId, ClientMsg, Envelope, Msg, ServerMsg};
 
-/// Fd-aware extension to [`SurfaceApi`] available on
+/// Fd-aware extension to [`crate::api::SurfaceApi`] available on
 /// [`crate::ScmTransport`] (and any other `ScmChannel<ClientMsg,
 /// ServerMsg>`).
 #[allow(async_fn_in_trait)]
 pub trait SurfaceScmApi {
-    /// Declare a surface and return any input-channel fd the daemon
-    /// attached via SCM_RIGHTS. `Some` exactly when
-    /// `decl.hints.interactive` and the daemon successfully created a
-    /// socketpair.
-    async fn declare_surface_with_input(
-        &mut self,
-        aipe: AipeId,
-        decl: Declaration,
-    ) -> io::Result<(SurfaceId, Option<OwnedFd>)>;
-
-    /// General fd-aware declare: attach `request_fds` (typically a
-    /// pixel-ring memfd referenced by `Content::Pixels { ring:
-    /// ConduitHandle(0), .. }`) to the request, and return both the
-    /// allocated `SurfaceId` and any fd the daemon attached to the
-    /// response (input channel for `hints.interactive`).
+    /// Declare a surface with fds attached to both the request and
+    /// response. Pass `request_fds` to send the producer end of a
+    /// pixel ring memfd inline with the declare; the daemon attaches
+    /// an input-channel fd to the response when
+    /// `decl.hints.interactive`.
+    ///
+    /// Returns `(SurfaceId, Option<OwnedFd>)` — the second is `Some`
+    /// exactly when the daemon attached one fd (today: the input
+    /// channel).
     async fn declare_surface_with_io(
         &mut self,
         aipe: AipeId,
         decl: Declaration,
         request_fds: &[BorrowedFd<'_>],
     ) -> io::Result<(SurfaceId, Option<OwnedFd>)>;
+
+    /// Convenience wrapper for the common interactive-only declare:
+    /// no request fds, returns any input-channel fd the daemon
+    /// attached.
+    async fn declare_surface_with_input(
+        &mut self,
+        aipe: AipeId,
+        decl: Declaration,
+    ) -> io::Result<(SurfaceId, Option<OwnedFd>)> {
+        self.declare_surface_with_io(aipe, decl, &[]).await
+    }
 }
 
 impl SurfaceScmApi for ScmChannel<ClientMsg, ServerMsg> {
-    async fn declare_surface_with_input(
-        &mut self,
-        aipe: AipeId,
-        decl: Declaration,
-    ) -> io::Result<(SurfaceId, Option<OwnedFd>)> {
-        // SurfaceApi::declare_surface drives publish + recv via the
-        // Channel impl, which under the hood is recvmsg+cmsg — any fd
-        // attached to the response lands in the channel's pending_fds.
-        let (id, handle) = SurfaceApi::declare_surface(self, aipe, decl).await?;
-        let fd = match handle {
-            Some(ConduitHandle(_)) => self.drain_pending_fds().await.into_iter().next(),
-            None => None,
-        };
-        Ok((id, fd))
-    }
-
     async fn declare_surface_with_io(
         &mut self,
         aipe: AipeId,
         decl: Declaration,
         request_fds: &[BorrowedFd<'_>],
     ) -> io::Result<(SurfaceId, Option<OwnedFd>)> {
-        // Inline the publish + expect dance because SurfaceApi's
-        // default uses self.publish (no fds). We call send_with_fds
-        // directly so the daemon receives the ring fd in the same
-        // recvmsg cmsg as the request frame.
         let req = surface::Request::Declare { aipe, decl };
         let env = Envelope::new(
             "surface/request",

@@ -182,7 +182,8 @@ impl PixelFormat {
     /// when wrapping a received ring fd as a [`conduits::stream::ring::RingConsumer`].
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            PixelFormat::Rgba8 | PixelFormat::Bgra8 => 4,
+            PixelFormat::Rgba8 => 4,
+            PixelFormat::Bgra8 => 4,
         }
     }
 }
