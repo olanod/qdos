@@ -123,14 +123,11 @@ impl SurfaceRings {
     }
 }
 
-// `SurfaceRings` is initialised by `BackendPlugin` so it's
-// guaranteed to exist whenever `process_backend_events` runs. The
-// render-side pump that materialises each ring as a `Handle<Image>`
-// lives in `SurfaceRingsRenderPlugin` below — kept separate so the
-// headless test harness (no `Assets<Image>`) can still run backend
-// logic.
-
 /// Bevy plugin: per-frame texture pump.
+///
+/// Owns the [`SurfaceRings`] resource so the headless test harness
+/// (which doesn't load this plugin) can still run `BackendPlugin`
+/// without dragging in `Assets<Image>`.
 ///
 /// For each registered surface ring:
 /// - On first sight, create a zero-filled [`Image`] of the right
@@ -145,7 +142,8 @@ pub struct SurfaceRingsRenderPlugin;
 
 impl Plugin for SurfaceRingsRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, pump_surface_textures);
+        app.init_resource::<SurfaceRings>()
+            .add_systems(Update, pump_surface_textures);
     }
 }
 
@@ -300,7 +298,6 @@ mod tests {
         app.add_plugins(bevy::MinimalPlugins);
         app.add_plugins(bevy::asset::AssetPlugin::default());
         app.init_asset::<Image>();
-        app.init_resource::<SurfaceRings>();
         app.add_plugins(SurfaceRingsRenderPlugin);
 
         app.world_mut()
@@ -328,6 +325,82 @@ mod tests {
         let data = img.data.as_ref().expect("image has data");
         assert_eq!(data.len(), frame_size);
         assert_eq!(&data[..32], &frame[..32]);
+    }
+
+    #[test]
+    fn pump_drops_frames_when_producer_outpaces_consumer() {
+        // Producer pushes 3 distinct frames between two ticks of the
+        // pump. With capacity=2, two of them are overwritten before the
+        // consumer sees them. The image should end up with the last
+        // frame, and consumer.dropped() should report the gap.
+        let width: u32 = 4;
+        let height: u32 = 4;
+        let format = PixelFormat::Bgra8;
+        let frame_size = (width as usize) * (height as usize) * format.bytes_per_pixel();
+        assert_eq!(PIXEL_RING_CAPACITY, 2, "test assumes double-buffered ring");
+        let producer = RingProducer::new(PIXEL_RING_CAPACITY, frame_size).unwrap();
+        let dup = dup_fd(producer.fd());
+        let info = SurfaceInfo {
+            id: SurfaceId(3),
+            aipe: AipeId(1),
+            role: Role::RawScene,
+            hints: Hints::default_for(Role::RawScene),
+            content: ContentDesc::Pixels { width, height, format },
+        };
+
+        let mut app = App::new();
+        app.add_plugins(bevy::MinimalPlugins);
+        app.add_plugins(bevy::asset::AssetPlugin::default());
+        app.init_asset::<Image>();
+        app.add_plugins(SurfaceRingsRenderPlugin);
+
+        app.world_mut()
+            .resource_mut::<SurfaceRings>()
+            .insert(&info, dup)
+            .unwrap();
+
+        // First tick: handle created, no frames pushed yet.
+        app.update();
+
+        // Push three frames back-to-back. With capacity=2 the producer
+        // overwrites the oldest slot on every push.
+        let frame0: Vec<u8> = vec![0xAA; frame_size];
+        let frame1: Vec<u8> = vec![0xBB; frame_size];
+        let frame2: Vec<u8> = vec![0xCC; frame_size];
+        producer.push(&frame0);
+        producer.push(&frame1);
+        producer.push(&frame2);
+
+        app.update();
+
+        let handle = app
+            .world()
+            .resource::<SurfaceRings>()
+            .image(SurfaceId(3))
+            .cloned()
+            .unwrap();
+        let images = app.world().resource::<Assets<Image>>();
+        let data = images
+            .get(&handle)
+            .and_then(|i| i.data.as_ref())
+            .expect("image data");
+        assert_eq!(&data[..], &frame2[..], "pump should land on the latest frame");
+
+        // The consumer has surfaced seq=3 (the third push). dropped()
+        // reports frames written but not yet consumed past the current
+        // last_seq — with last_seq=3 and seq=3, nothing further is
+        // pending, but the *previous* state shows the gap.
+        let rings = app.world().resource::<SurfaceRings>();
+        let state = rings.rings.get(&SurfaceId(3)).unwrap();
+        assert_eq!(state.last_seq, 3, "consumer should have advanced to seq 3");
+        // Push more to verify dropped() reflects the next-read gap.
+        producer.push(&vec![0xDD; frame_size]);
+        producer.push(&vec![0xEE; frame_size]);
+        assert!(
+            state.consumer.dropped() >= 1,
+            "expected at least one drop, got {}",
+            state.consumer.dropped()
+        );
     }
 
     #[test]

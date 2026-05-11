@@ -689,7 +689,6 @@ impl Plugin for BackendPlugin {
             .add_message::<SpaceDeletedEvt>()
             .add_message::<AipeDeletedEvt>()
             .add_message::<BackendError>()
-            .init_resource::<crate::rendering::surface_rings::SurfaceRings>()
             .add_systems(First, process_backend_events);
     }
 }
@@ -706,7 +705,7 @@ fn process_backend_events(
     mut space_deleted: MessageWriter<SpaceDeletedEvt>,
     mut aipe_deleted: MessageWriter<AipeDeletedEvt>,
     mut errors: MessageWriter<BackendError>,
-    mut surface_rings: ResMut<crate::rendering::surface_rings::SurfaceRings>,
+    mut surface_rings: Option<ResMut<crate::rendering::surface_rings::SurfaceRings>>,
 ) {
     let Some(backend) = backend else { return };
 
@@ -766,14 +765,14 @@ fn process_backend_events(
                     info.role,
                     pixel_ring.is_some(),
                 );
-                if let Some(fd) = pixel_ring {
-                    if let Err(e) = surface_rings.insert(&info, fd) {
+                if let (Some(fd), Some(rings)) = (pixel_ring, surface_rings.as_deref_mut()) {
+                    if let Err(e) = rings.insert(&info, fd) {
                         warn!("surface_rings.insert: {e}");
                     } else {
                         info!(
                             "surface_rings: registered {:?}, {} active",
                             info.id,
-                            surface_rings.len()
+                            rings.len()
                         );
                     }
                 }
@@ -783,10 +782,12 @@ fn process_backend_events(
             }
             Evt::SurfaceWithdrawn(id) => {
                 info!("surface withdrawn: id={id:?}");
-                if surface_rings.remove(id) {
+                if let Some(rings) = surface_rings.as_deref_mut()
+                    && rings.remove(id)
+                {
                     info!(
                         "surface_rings: dropped {id:?}, {} active",
-                        surface_rings.len()
+                        rings.len()
                     );
                 }
             }
