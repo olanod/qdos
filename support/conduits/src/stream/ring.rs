@@ -132,10 +132,10 @@ pub struct RingConsumer {
 }
 
 unsafe impl Send for RingConsumer {}
-// Safety: `&RingConsumer` only reads via atomics (header.sequence,
-// header.write_pos) and dereferences `ptr` for read-only mmap data.
-// No interior mutability through `&self`. Bevy's resource model
-// guarantees exclusive access for &mut methods like `latest`.
+// Safety: `&self` methods (e.g. `dropped`) only load via the header's
+// atomics — no aliased writes. The one piece of plain (non-atomic)
+// state, `last_seq`, is mutated exclusively through `&mut self` in
+// `latest`, so the borrow checker rules out concurrent reads.
 unsafe impl Sync for RingConsumer {}
 
 impl RingConsumer {
