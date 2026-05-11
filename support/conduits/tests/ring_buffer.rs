@@ -119,6 +119,13 @@ fn push_oversized_panics() {
 }
 
 #[test]
+fn capacity_below_two_rejected() {
+    assert!(RingProducer::new(0, 8).is_err());
+    assert!(RingProducer::new(1, 8).is_err());
+    assert!(RingProducer::new(2, 8).is_ok());
+}
+
+#[test]
 fn undersized_push_ok() {
     let producer = RingProducer::new(4, 64).unwrap();
     let mut consumer = RingConsumer::from_fd(producer.fd(), 4, 64).unwrap();

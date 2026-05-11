@@ -38,7 +38,19 @@ unsafe impl Send for RingProducer {}
 
 impl RingProducer {
     /// Create a new ring buffer with `capacity` slots of `frame_size` bytes each.
+    ///
+    /// `capacity` must be at least 2: the consumer reads the slot one
+    /// behind `write_pos`, so the producer needs a separate slot to
+    /// write into. Capacity 0 would divide-by-zero in `push`/`latest`;
+    /// capacity 1 would let the producer overwrite the same slot the
+    /// consumer is reading, which the `unsafe Sync` impl rests on
+    /// *not* happening.
     pub fn new(capacity: usize, frame_size: usize) -> Result<Self> {
+        if capacity < 2 {
+            return Err(Error::InvalidConfig(format!(
+                "ring capacity must be >= 2, got {capacity}"
+            )));
+        }
         let header_size = core::mem::size_of::<RingHeader>();
         let total = header_size + capacity * frame_size;
 
