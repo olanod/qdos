@@ -126,6 +126,17 @@ fn capacity_below_two_rejected() {
 }
 
 #[test]
+fn consumer_rejects_dim_mismatch() {
+    let producer = RingProducer::new(4, 64).unwrap();
+    // Wrong capacity
+    assert!(RingConsumer::from_fd(producer.fd(), 8, 64).is_err());
+    // Wrong frame_size
+    assert!(RingConsumer::from_fd(producer.fd(), 4, 32).is_err());
+    // Correct dims still work
+    assert!(RingConsumer::from_fd(producer.fd(), 4, 64).is_ok());
+}
+
+#[test]
 fn undersized_push_ok() {
     let producer = RingProducer::new(4, 64).unwrap();
     let mut consumer = RingConsumer::from_fd(producer.fd(), 4, 64).unwrap();

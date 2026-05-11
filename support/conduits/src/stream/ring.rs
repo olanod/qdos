@@ -140,6 +140,12 @@ unsafe impl Sync for RingConsumer {}
 
 impl RingConsumer {
     /// Map an existing ring buffer fd for reading.
+    ///
+    /// Validates that the producer's header dims match the caller's
+    /// `(capacity, frame_size)`. A mismatch means the producer and
+    /// consumer disagree about the layout — every `latest()` would
+    /// return either out-of-bounds bytes or garbage — so we refuse to
+    /// build the consumer.
     pub fn from_fd(
         fd: rustix::fd::BorrowedFd<'_>,
         capacity: usize,
@@ -159,6 +165,18 @@ impl RingConsumer {
             )
             .map_err(Error::from)?
         } as *const u8;
+
+        let header = unsafe { &*(ptr as *const RingHeader) };
+        let producer_cap = header.capacity;
+        let producer_fsz = header.frame_size;
+        if producer_cap != capacity || producer_fsz != frame_size {
+            unsafe {
+                let _ = rustix::mm::munmap(ptr as *mut _, total);
+            }
+            return Err(Error::InvalidConfig(format!(
+                "ring header mismatch: caller=({capacity},{frame_size}) header=({producer_cap},{producer_fsz})"
+            )));
+        }
 
         Ok(RingConsumer {
             ptr,
