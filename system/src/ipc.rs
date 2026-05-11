@@ -379,13 +379,22 @@ impl ClientProxy {
                     // Broadcasts (Event::*) still go through the broker.
                     if envelope.topic == "surface/request" {
                         let fds = std::mem::take(&mut frame_fds);
-                        let _ = surfaces
+                        // .send().await rather than try_send: a Full
+                        // mailbox would otherwise drop the inbound fds
+                        // (pixel-ring memfd etc.) and the client would
+                        // wait forever for a response. Backpressuring
+                        // the read loop is the better failure mode.
+                        if let Err(e) = surfaces
                             .tell(SurfaceReq {
                                 source: proxy_ref.clone(),
                                 envelope,
                                 fds,
                             })
-                            .try_send();
+                            .send()
+                            .await
+                        {
+                            warn!("surface: forward to manager failed: {e}");
+                        }
                         continue;
                     }
                     if !frame_fds.is_empty() {
