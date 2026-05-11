@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{IntoRawFd, OwnedFd};
+use std::sync::Arc;
 
 use kameo::error::SendError;
 use kameo::prelude::*;
@@ -75,7 +76,9 @@ impl SurfaceManager {
     /// direct-tell. `pixel_ring` is `Some` for Event::Declared on a
     /// `Content::Pixels` surface — each subscriber receives a `dup`
     /// of it, attached via SCM_RIGHTS, so the renderer can mmap the
-    /// ring directly.
+    /// ring directly. Without fds we route through the existing
+    /// `Message<Arc<Envelope>>` handler on `ClientProxy` to avoid
+    /// N envelope clones — same pattern as the broker.
     async fn fanout_event(
         &mut self,
         topic: &str,
@@ -84,30 +87,45 @@ impl SurfaceManager {
     ) {
         let env = Envelope::new(topic, surface::Msg::Event(event));
         let mut dead: Vec<ActorId> = Vec::new();
-        for (id, proxy) in &self.subscribers {
-            let fds = match pixel_ring {
-                Some(fd) => match fd.try_clone() {
-                    Ok(dup) => vec![dup],
-                    Err(e) => {
-                        warn!("surface: dup pixel ring for subscriber {id} failed: {e}");
-                        vec![]
+        match pixel_ring {
+            Some(fd) => {
+                for (id, proxy) in &self.subscribers {
+                    let fds = match fd.try_clone() {
+                        Ok(dup) => vec![dup],
+                        Err(e) => {
+                            warn!("surface: dup pixel ring for subscriber {id} failed: {e}");
+                            vec![]
+                        }
+                    };
+                    match proxy
+                        .tell(ServerMsgWithFds {
+                            msg: ServerMsg::Delivery(env.clone()),
+                            fds,
+                        })
+                        .try_send()
+                    {
+                        Ok(()) => {}
+                        Err(SendError::MailboxFull(_)) => {
+                            warn!(
+                                "surface: subscriber {id} mailbox full on {topic}, dropping event"
+                            );
+                        }
+                        Err(_) => dead.push(*id),
                     }
-                },
-                None => vec![],
-            };
-            match proxy
-                .tell(ServerMsgWithFds {
-                    msg: ServerMsg::Delivery(env.clone()),
-                    fds,
-                })
-                .try_send()
-            {
-                Ok(()) => {}
-                Err(SendError::MailboxFull(_)) => {
-                    warn!("surface: subscriber {id} mailbox full on {topic}, dropping event");
                 }
-                Err(_) => {
-                    dead.push(*id);
+            }
+            None => {
+                let arc = Arc::new(env);
+                for (id, proxy) in &self.subscribers {
+                    match proxy.tell(arc.clone()).try_send() {
+                        Ok(()) => {}
+                        Err(SendError::MailboxFull(_)) => {
+                            warn!(
+                                "surface: subscriber {id} mailbox full on {topic}, dropping event"
+                            );
+                        }
+                        Err(_) => dead.push(*id),
+                    }
                 }
             }
         }
@@ -356,3 +374,206 @@ fn make_input_socketpair() -> std::io::Result<(UnixStream, OwnedFd)> {
 
 // `OwnedFd::from_raw_fd` lives in std::os::fd::FromRawFd.
 use std::os::fd::FromRawFd;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use conduits::channel::ScmChannel;
+    use conduits::stream::ring::RingProducer;
+    use kameo::actor::Spawn;
+    use qdos_system_api::msg::surface::{
+        Content, ConduitHandle, Declaration, Hints, PixelFormat, Role,
+    };
+    use qdos_system_api::msg::AipeId;
+    use qdos_system_api::{ClientMsg, Envelope, Msg, ServerMsg};
+    use std::os::fd::{AsFd, AsRawFd};
+    use tokio::net::UnixStream as TokioStream;
+    use tokio::time::{Duration, timeout};
+
+    type ClientChan = ScmChannel<ClientMsg, ServerMsg>;
+
+    /// Spin up a SurfaceManager wired to a fresh broker, plus
+    /// `count` ClientProxy subscribers — each backed by a socketpair
+    /// so the test can read the fanned-out delivery frames directly.
+    async fn fanout_harness(
+        count: usize,
+    ) -> (
+        ActorRef<SurfaceManager>,
+        Vec<ActorRef<ClientProxy>>,
+        Vec<ClientChan>,
+    ) {
+        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
+        let surfaces = SurfaceManager::spawn(SurfaceManager::new(broker.clone()));
+        let table = crate::space::BrokerTable::new();
+
+        let mut proxies = Vec::with_capacity(count);
+        let mut clients = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (client, srv) = TokioStream::pair().unwrap();
+            let proxy = ClientProxy::spawn((srv, broker.clone(), table.clone(), surfaces.clone()));
+            surfaces
+                .tell(RegisterSurfaceSubscriber { proxy: proxy.clone() })
+                .send()
+                .await
+                .unwrap();
+            proxies.push(proxy);
+            clients.push(ScmChannel::from_stream(client));
+        }
+        (surfaces, proxies, clients)
+    }
+
+    /// Drive a Declare through the manager and return the resulting
+    /// SurfaceId by reading the response off the source's channel.
+    async fn declare_pixels(
+        surfaces: &ActorRef<SurfaceManager>,
+        source: &ActorRef<ClientProxy>,
+        source_chan: &ClientChan,
+    ) -> SurfaceId {
+        // Producer-side ring memfd that the declarer attaches.
+        let producer = RingProducer::new(2, 64).unwrap();
+        let ring_fd = producer
+            .fd()
+            .try_clone_to_owned()
+            .expect("dup ring fd for declarer");
+        let env = Envelope::new(
+            "surface/request",
+            Msg::Surface(surface::Msg::Request(Request::Declare {
+                aipe: AipeId(1),
+                decl: Declaration {
+                    role: Role::RawScene,
+                    content: Content::Pixels {
+                        ring: ConduitHandle(0),
+                        width: 4,
+                        height: 4,
+                        format: PixelFormat::Bgra8,
+                    },
+                    hints: Hints::default_for(Role::RawScene),
+                },
+            })),
+        );
+        surfaces
+            .tell(SurfaceReq {
+                source: source.clone(),
+                envelope: env,
+                fds: vec![ring_fd],
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // Drain frames on the source's channel until we see Response::Declared.
+        loop {
+            let (msg, _fds) = timeout(Duration::from_millis(500), source_chan.recv_with_fds())
+                .await
+                .expect("declare response timed out")
+                .unwrap()
+                .expect("source channel closed");
+            if let ServerMsg::Delivery(env) = msg
+                && let Msg::Surface(surface::Msg::Response(Response::Declared { id, .. })) = env.msg
+            {
+                // Producer drops here. The manager holds its dup and
+                // each subscriber will receive their own dup, so the
+                // underlying memfd stays alive for them.
+                drop(producer);
+                return id;
+            }
+        }
+    }
+
+    /// Read frames on a subscriber's channel until we find one matching
+    /// `topic`, returning the attached fds (possibly empty).
+    async fn wait_for_event_fds(chan: &ClientChan, topic: &str) -> Vec<OwnedFd> {
+        loop {
+            let (msg, fds) = timeout(Duration::from_millis(500), chan.recv_with_fds())
+                .await
+                .expect("event timed out")
+                .unwrap()
+                .expect("channel closed");
+            if let ServerMsg::Delivery(env) = msg
+                && env.topic == topic
+            {
+                return fds;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fanout_declared_attaches_distinct_fd_per_subscriber() {
+        let (surfaces, proxies, clients) = fanout_harness(2).await;
+        let _id = declare_pixels(&surfaces, &proxies[0], &clients[0]).await;
+
+        let fds_a = wait_for_event_fds(&clients[0], "surface/declared").await;
+        let fds_b = wait_for_event_fds(&clients[1], "surface/declared").await;
+        assert_eq!(fds_a.len(), 1, "subscriber A missing pixel ring fd");
+        assert_eq!(fds_b.len(), 1, "subscriber B missing pixel ring fd");
+        // Different fd numbers in our address space — the daemon dup'd
+        // for each subscriber, and recvmsg allocated independent fds on
+        // the receiver side too.
+        assert_ne!(
+            fds_a[0].as_fd().as_raw_fd(),
+            fds_b[0].as_fd().as_raw_fd(),
+            "subscribers should receive independent fd numbers"
+        );
+    }
+
+    #[tokio::test]
+    async fn fanout_updated_carries_no_fds() {
+        let (surfaces, proxies, clients) = fanout_harness(2).await;
+        let id = declare_pixels(&surfaces, &proxies[0], &clients[0]).await;
+        // Consume the Declared event on both clients first.
+        let _ = wait_for_event_fds(&clients[0], "surface/declared").await;
+        let _ = wait_for_event_fds(&clients[1], "surface/declared").await;
+
+        let mut new_hints = Hints::default_for(Role::RawScene);
+        new_hints.priority = 7;
+        let env = Envelope::new(
+            "surface/request",
+            Msg::Surface(surface::Msg::Request(Request::Update {
+                id,
+                content: None,
+                hints: Some(new_hints),
+            })),
+        );
+        surfaces
+            .tell(SurfaceReq {
+                source: proxies[0].clone(),
+                envelope: env,
+                fds: vec![],
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let fds_a = wait_for_event_fds(&clients[0], "surface/updated").await;
+        let fds_b = wait_for_event_fds(&clients[1], "surface/updated").await;
+        assert!(fds_a.is_empty(), "Updated must not attach fds");
+        assert!(fds_b.is_empty(), "Updated must not attach fds");
+    }
+
+    #[tokio::test]
+    async fn fanout_withdrawn_carries_no_fds() {
+        let (surfaces, proxies, clients) = fanout_harness(2).await;
+        let id = declare_pixels(&surfaces, &proxies[0], &clients[0]).await;
+        let _ = wait_for_event_fds(&clients[0], "surface/declared").await;
+        let _ = wait_for_event_fds(&clients[1], "surface/declared").await;
+
+        let env = Envelope::new(
+            "surface/request",
+            Msg::Surface(surface::Msg::Request(Request::Withdraw(id))),
+        );
+        surfaces
+            .tell(SurfaceReq {
+                source: proxies[0].clone(),
+                envelope: env,
+                fds: vec![],
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let fds_a = wait_for_event_fds(&clients[0], "surface/withdrawn").await;
+        let fds_b = wait_for_event_fds(&clients[1], "surface/withdrawn").await;
+        assert!(fds_a.is_empty(), "Withdrawn must not attach fds");
+        assert!(fds_b.is_empty(), "Withdrawn must not attach fds");
+    }
+}
