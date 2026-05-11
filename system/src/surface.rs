@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::os::fd::{IntoRawFd, OwnedFd};
 
+use kameo::error::SendError;
 use kameo::prelude::*;
 use qdos_system_api::msg::surface::{
     self, ConduitHandle, ContentDesc, Declaration, Event, Hints, Request, Response, SurfaceId,
@@ -94,15 +95,20 @@ impl SurfaceManager {
                 },
                 None => vec![],
             };
-            if proxy
+            match proxy
                 .tell(ServerMsgWithFds {
                     msg: ServerMsg::Delivery(env.clone()),
                     fds,
                 })
                 .try_send()
-                .is_err()
             {
-                dead.push(*id);
+                Ok(()) => {}
+                Err(SendError::MailboxFull(_)) => {
+                    warn!("surface: subscriber {id} mailbox full on {topic}, dropping event");
+                }
+                Err(_) => {
+                    dead.push(*id);
+                }
             }
         }
         for id in dead {
