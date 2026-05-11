@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use conduits::stream::ring::RingConsumer;
 use qdos_system_api::msg::surface::{
     ContentDesc, PIXEL_RING_CAPACITY, PixelFormat, SurfaceId, SurfaceInfo,
@@ -38,6 +39,11 @@ pub struct SurfaceRingState {
     /// Last sequence number we've consumed. Compared against the
     /// producer's atomic `sequence` to skip work when nothing new.
     pub last_seq: usize,
+    /// Bevy texture, lazily created on the first frame the pump
+    /// system services this ring (so test harnesses without
+    /// `Assets<Image>` don't need to provide one). Once present,
+    /// every subsequent `latest()` copies into this image's `data`.
+    pub image: Option<Handle<Image>>,
 }
 
 /// Resource: pixel-ring consumers keyed by surface id.
@@ -83,9 +89,17 @@ impl SurfaceRings {
                 format,
                 consumer,
                 last_seq: 0,
+                image: None,
             },
         );
         Ok(())
+    }
+
+    /// Look up a surface's texture handle (e.g. for a renderer system
+    /// that wants to bind it to a quad). Returns `None` until the
+    /// pump system has serviced this ring at least once.
+    pub fn image(&self, id: SurfaceId) -> Option<&Handle<Image>> {
+        self.rings.get(&id).and_then(|s| s.image.as_ref())
     }
 
     /// Drop the consumer for `id`. No-op if not registered.
@@ -110,8 +124,89 @@ impl SurfaceRings {
 }
 
 // `SurfaceRings` is initialised by `BackendPlugin` so it's
-// guaranteed to exist whenever `process_backend_events` runs. No
-// standalone plugin needed.
+// guaranteed to exist whenever `process_backend_events` runs. The
+// render-side pump that materialises each ring as a `Handle<Image>`
+// lives in `SurfaceRingsRenderPlugin` below — kept separate so the
+// headless test harness (no `Assets<Image>`) can still run backend
+// logic.
+
+/// Bevy plugin: per-frame texture pump.
+///
+/// For each registered surface ring:
+/// - On first sight, create a zero-filled [`Image`] of the right
+///   dims/format and stash its [`Handle`].
+/// - Pull the latest frame via [`RingConsumer::latest`]; if there is
+///   one, copy it into the image's `data` (Bevy uploads to GPU on the
+///   next render).
+///
+/// Drops frames silently when the consumer falls behind — that's the
+/// whole point of the seqno-based ring.
+pub struct SurfaceRingsRenderPlugin;
+
+impl Plugin for SurfaceRingsRenderPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, pump_surface_textures);
+    }
+}
+
+fn pump_surface_textures(
+    mut rings: ResMut<SurfaceRings>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    for (_id, state) in rings.iter_mut() {
+        if state.image.is_none() {
+            let bpp = state.format.bytes_per_pixel();
+            let bytes = vec![0u8; state.width as usize * state.height as usize * bpp];
+            let img = Image::new(
+                Extent3d {
+                    width: state.width,
+                    height: state.height,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                bytes,
+                texture_format_for(state.format),
+                bevy::asset::RenderAssetUsages::all(),
+            );
+            state.image = Some(images.add(img));
+        }
+
+        let Some((frame, seq)) = state.consumer.latest() else {
+            continue;
+        };
+        if seq == state.last_seq {
+            continue;
+        }
+        state.last_seq = seq;
+
+        let Some(handle) = state.image.as_ref() else {
+            continue;
+        };
+        let Some(img) = images.get_mut(handle) else {
+            continue;
+        };
+        match &mut img.data {
+            Some(d) if d.len() == frame.len() => d.copy_from_slice(frame),
+            slot => {
+                // Either no buffer yet (shouldn't happen — we put
+                // one in at insert) or a mismatched size from a
+                // resize that's not supported yet. Reseat.
+                *slot = Some(frame.to_vec());
+            }
+        }
+    }
+}
+
+fn texture_format_for(format: PixelFormat) -> TextureFormat {
+    match format {
+        // UI surfaces are presented as sRGB on screen, and the
+        // declarer is expected to write sRGB-correct bytes. (When/if
+        // an aipe writes linear pixels we'll need a `colourspace`
+        // hint on Content::Pixels — defer.)
+        PixelFormat::Rgba8 => TextureFormat::Rgba8UnormSrgb,
+        PixelFormat::Bgra8 => TextureFormat::Bgra8UnormSrgb,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -179,6 +274,60 @@ mod tests {
         let err = rings.insert(&info, fd).expect_err("expected error");
         assert!(err.contains("not Pixels"), "got: {err}");
         assert_eq!(rings.len(), 0);
+    }
+
+    #[test]
+    fn pump_creates_handle_and_copies_frame_bytes() {
+        // Build a real producer + consumer pair, push a frame, then
+        // run a one-tick Bevy app with AssetPlugin to verify the pump
+        // creates a Handle<Image> and fills its data with the pushed
+        // bytes.
+        let width: u32 = 16;
+        let height: u32 = 8;
+        let format = PixelFormat::Bgra8;
+        let frame_size = (width as usize) * (height as usize) * format.bytes_per_pixel();
+        let producer = RingProducer::new(PIXEL_RING_CAPACITY, frame_size).unwrap();
+        let dup = dup_fd(producer.fd());
+        let info = SurfaceInfo {
+            id: SurfaceId(1),
+            aipe: AipeId(1),
+            role: Role::RawScene,
+            hints: Hints::default_for(Role::RawScene),
+            content: ContentDesc::Pixels { width, height, format },
+        };
+
+        let mut app = App::new();
+        app.add_plugins(bevy::MinimalPlugins);
+        app.add_plugins(bevy::asset::AssetPlugin::default());
+        app.init_asset::<Image>();
+        app.init_resource::<SurfaceRings>();
+        app.add_plugins(SurfaceRingsRenderPlugin);
+
+        app.world_mut()
+            .resource_mut::<SurfaceRings>()
+            .insert(&info, dup)
+            .unwrap();
+
+        // First tick: pump creates the Handle. No frames pushed yet,
+        // so the image stays zero-filled.
+        app.update();
+        let handle = app
+            .world()
+            .resource::<SurfaceRings>()
+            .image(SurfaceId(1))
+            .cloned()
+            .expect("handle created on first tick");
+
+        // Push a frame; second tick should copy it in.
+        let frame: Vec<u8> = (0..frame_size).map(|i| (i % 251) as u8).collect();
+        producer.push(&frame);
+        app.update();
+
+        let images = app.world().resource::<Assets<Image>>();
+        let img = images.get(&handle).expect("image asset present");
+        let data = img.data.as_ref().expect("image has data");
+        assert_eq!(data.len(), frame_size);
+        assert_eq!(&data[..32], &frame[..32]);
     }
 
     #[test]

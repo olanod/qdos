@@ -38,6 +38,7 @@ fn main() {
             rendering::fonts::FontsPlugin,
             rendering::globe::GlobePlugin,
             rendering::textures::TexturesPlugin,
+            rendering::surface_rings::SurfaceRingsRenderPlugin,
             world::space::SpacePlugin,
             world::sync::SyncPlugin,
             navigation::NavigationPlugin,
