@@ -34,10 +34,18 @@ libp2p = { version = "0.54", optional = true, features = [
     "tokio", "gossipsub", "mdns", "identify",
     "noise", "yamux", "tcp", "ed25519", "macros"
 ] }
+# No `network` feature: keeps vos's libp2p 0.56 subtree out of the graph
+# (it exact-pin-conflicts with our libp2p 0.54 via libp2p-swarm-derive).
+vos = { path = "../../../virto/vos/vos", optional = true, default-features = false, features = ["std", "storage"] }
+redb = { version = "2", optional = true }
+ed25519-dalek = { version = "2", optional = true }
+blake2b_simd = { version = "1", optional = true }
+getrandom = { version = "0.2", optional = true }
 
 [features]
 default = ["eyra", "south-linux", "p2p"]
 p2p = ["dep:libp2p"]
+vos = ["dep:vos", "dep:redb", "dep:ed25519-dalek", "dep:blake2b_simd", "dep:getrandom"]
 eyra = ["dep:std"]
 south-linux = []
 south-snp = []

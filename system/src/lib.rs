@@ -50,6 +50,8 @@ mod p2p {
 mod sandbox;
 mod space;
 mod system;
+#[cfg(feature = "vos")]
+pub mod vos;
 
 /// Broker actor ref used throughout the system.
 pub type BrokerRef = kameo::prelude::ActorRef<qdos_broker::Broker<qdos_system_api::Envelope>>;
