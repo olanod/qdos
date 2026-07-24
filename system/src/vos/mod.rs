@@ -8,10 +8,15 @@
 //! `AipeManager`/`create_handle` — that is P1; for now the module is exercised by
 //! `system-tests/tests/{vos_spike,vos_genesis}.rs`.
 
+mod events;
 mod genesis;
 mod identity;
+mod supervisor;
 
 pub use genesis::{
     MintedSpace, derive_space_id, mint_space, read_genesis_root, registry_replication_id,
 };
 pub use identity::{NodeKey, OperatorKey, derive_node_prefix};
+pub use supervisor::{
+    AgentSummary, BootMode, InitialAgent, VosError, VosSpaceConfig, VosSpaceNode,
+};
