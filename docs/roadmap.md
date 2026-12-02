@@ -41,8 +41,8 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
 1. **qdboot board profiles as data** (`boards/*.toml`): kernel source (Alpine package or
    a local build), DTB, cmdline, firmware blobs with offsets, first-partition offset
    (A733: blob at 128 KiB, partition 1 at 16 MiB), module list. Outputs: `image`,
-   `initrd` (QEMU direct boot), later `bundle`. Package signatures are verified and
-   versions pinned (see Security).
+   `initrd` (QEMU direct boot), later `bundle`. Packages are verified first, on their
+   own (see "Package verification"); version pins arrive with the profiles.
 2. **Image layout:** bootloader blob, redundant U-Boot env, FAT boot partition with
    `/A/{Image,initrd,dtb}` and `/B/…`, and a btrfs data partition
    **pre-formatted by qdboot** (shared with B2).
@@ -112,6 +112,40 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.
+
+## Package verification (A1)
+
+The layout below was read off the cached x86_64 and aarch64 files and the index
+signatures were checked by hand with `openssl` (2026-12-02), not taken from memory.
+
+- **Trust roots:** Alpine's signing keys for the architectures in use, compiled into
+  qdboot and looked up by the exact signer name. Both were fetched from alpinelinux.org
+  and from the aports repository and are identical (SHA-256 of the DER key):
+  - x86_64, `alpine-devel@lists.alpinelinux.org-6165ee59`: `8a70fc55…bb5d1ab7`
+  - aarch64, `alpine-devel@lists.alpinelinux.org-616ae350`: `479f16f4…c9e2f409`
+
+  postmarketOS signs with its own key. It is added the same way, after checking its
+  index by hand, when a target that needs it is built again.
+- **Index:** `APKINDEX.tar.gz` is two gzip members: a tar holding one
+  `.SIGN.RSA.<key name>` entry, then the index. The signature is RSA PKCS#1 v1.5 with
+  SHA-1 over every byte after the first member.
+- **Package:** three gzip members: signature, control, data. The index entry's `C:` is
+  the SHA-1 of the control member, and the control's `.PKGINFO` carries `datahash`, the
+  SHA-256 of the rest of the file. So a package is checked against the signed index
+  alone (`C:` → control → `datahash` → data); its own signature is not needed.
+- **Everything is verified on every use,** downloaded or cached, on the same bytes that
+  are then unpacked. The cache holds bytes, not trust, and is keyed by repository,
+  architecture, name and version.
+- **Pins (with the board profiles):** a profile names a release branch and the version
+  of each package. A cached index that satisfies the pins is used without touching the
+  network; an index offering another version is an error that says what to bump. That
+  makes an image a function of the repository, and it stops a replayed old index, which
+  a signature alone does not.
+- Transport stays HTTP: authenticity comes from the signatures.
+- The chain is as strong as Alpine's package format: SHA-1 in two places. Replacing a
+  package needs a second preimage, which is out of reach, but nothing else should be
+  built on these hashes.
+- Crates: `rsa`, `sha1`, `sha2` (pure Rust).
 
 ## Baseline
 
@@ -192,8 +226,8 @@ Known issues in the current code:
   and reliable subscriptions queue without bound (B5).
 - **qdboot fetches the kernel and firmware over plain HTTP, unverified,** from an
   unpinned `latest-stable` channel. Anyone on the network path can replace what goes into
-  the image. Fix in A1: pin Alpine's signing keys and verify the signed index and each
-  package against it (this also makes the package cache trustworthy), and pin versions.
+  the image, and the package cache keeps what was fetched. Fix: "Package verification".
+  **Until then no image built by qdboot goes onto hardware.**
 - **Any crash powers the device off** (B4).
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon. The
