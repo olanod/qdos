@@ -202,22 +202,41 @@ shape:
   request to re-read with); memory per client is bounded by the broadcast capacity.
 
 Slices land one at a time (they share `lib.rs` and `system.rs`), each with `just test`
-and the smoke test green:
+and the smoke test green on both profiles:
 
-1. A small vertical that sets the pattern: storage → `watch` → the boot gate in
-   `system.rs`. Reviewed for elegance before repeating it.
-2. The other per-device actors (display, net interface), then the devices task itself.
-3. Network and input managers.
-4. IPC bridge and proxies; the broadcast bus replaces the broker; `kameo` and
-   `qdos-broker` go.
+1. **Storage and network, end to end.** Sets the pattern; reviewed for elegance before
+   it is repeated.
+   - Probing a block device or a network interface becomes a plain function called by
+     the device actor. The `Storage` and `NetIface` actors go, and with them the
+     process-wide "root claimed" flag: the device actor owns that state.
+   - The network manager becomes a task, `async fn run(inbox, …)`, fed by the device
+     actor over a bounded typed channel. It no longer listens to the broker, so a client
+     can no longer make it configure an interface by publishing a forged event. The
+     ordering workaround in `lib.rs` goes too: the channel buffers.
+   - Its request handlers, which no client can reach, and the WiFi, Bluetooth and LoRa
+     stubs go.
+   - It stops when its inbox closes, after the device actor has stopped.
+   - Events for IPC clients still go through the broker until slice 4.
+   - Markers: root mounted, DHCP configured, the hot-plugged disk refused.
+   - No `watch` for the root yet: since the installer went nothing in the daemon waits
+     for it. It arrives with its first consumer.
+2. Display, then the device actor itself becomes a task. It also starts loading modules
+   for devices plugged in after boot.
+3. Input manager.
+4. IPC bridge and proxies; the broadcast bus replaces the broker; current state is
+   replayed on subscribe (which removes the 2 s sleep in the container build); `kameo`
+   and `qdos-broker` go.
 5. `System` becomes the `run()` that owns the `JoinSet` and the ordered shutdown.
 
 Tests that depend on the broker today (the display hotplug chain, the IPC tests) are
 rewritten to assert the same behaviour, not deleted.
 
-Not ported: the WiFi stub that reports success without connecting. `hw/audio` and the
-audio API (a sysfs probe with no consumer) are already deleted and return when a feature
-needs them.
+`hw/audio` and the audio API (a sysfs probe with no consumer) are already deleted and
+return when a feature needs them.
+
+With `panic = "abort"` a panicking service already takes the process down, and the
+supervisor acts on that. So "a service that dies" needs no code until slice 5, where a
+service that returns an error is handled.
 
 ## Rules across SBC and MCU
 
