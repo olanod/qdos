@@ -59,6 +59,11 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    since WiFi is an open risk on the target. Security review before it lands.
 7. **MCU leg:** flash the companion from the SBC (depends on track C).
 
+Open in A2: the pre-formatted filesystem is as large as the image, so on real media it
+has to grow to fill the card at first boot (GPT entry, then a btrfs resize). And the
+root filesystem is found by its label, which any plugged-in disk can carry: the boot
+chain should name the root by UUID on the kernel command line.
+
 To settle in A3: which architecture runs boot-chain mode and where its U-Boot binary
 comes from (Alpine packages one for QEMU); and whether the slot logic lives in the env
 image qdboot writes (as script variables) or in a `boot.scr`, which needs an image header.
@@ -79,9 +84,9 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
      behaviour it guards (today: DHCP configured), the supervisor's stop with `code=0`,
      and no `PANIC`. **A step that changes a behaviour names its marker, and adds it
      first if there is none.**
-   - Not built yet: a data disk that survives rebuilds (comes with B2), and pushing a
-     new daemon into a running system (when the update work needs it; any such
-     dev-only path is compiled out of release images).
+   - Not built yet: a data partition that survives rebuilds (when something keeps
+     state worth preserving), and pushing a new daemon into a running system (when the
+     update work needs it; any such dev-only path is compiled out of release images).
 2. **Remove the installer.** It formats whole disks from offset 0 (it can wipe the boot
    device) and any IPC client can reach it. qdboot pre-formats the data partition
    instead; storage learns to mount a partition, not only a whole disk.
@@ -124,8 +129,9 @@ signatures were checked by hand with `openssl` (2026-12-02), not taken from memo
   - x86_64, `alpine-devel@lists.alpinelinux.org-6165ee59`: `8a70fc55…bb5d1ab7`
   - aarch64, `alpine-devel@lists.alpinelinux.org-616ae350`: `479f16f4…c9e2f409`
 
-  postmarketOS signs with its own key. It is added the same way, after checking its
-  index by hand, when a target that needs it is built again.
+  postmarketOS signs with its own key, which is not pinned: its packages (only the
+  Librem 5's U-Boot) are refused until it is. When checked on 2026-12-02 its mirror and
+  GitLab redirected to another domain (`nura.eco`), so no key was fetched from there.
 - **Index:** `APKINDEX.tar.gz` is two gzip members: a tar holding one
   `.SIGN.RSA.<key name>` entry, then the index. The signature is RSA PKCS#1 v1.5 with
   SHA-1 over every byte after the first member.
