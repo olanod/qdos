@@ -57,8 +57,24 @@ never mounts a FAT and needs no FAT code. A slot is a filesystem only because U-
 `load` wants one; to the updater it is opaque. If verified boot comes later, a slot can
 become one signed FIT image and the updater does not change.
 
-Not given the "EFI System Partition" type: on one, U-Boot creates a file at first boot
-(verified, §7). With the "basic data" type it writes nothing.
+No partition has the "EFI System Partition" type: on one, U-Boot creates a file at
+first boot (verified, §7). With the "basic data" type it writes nothing.
+
+**Writing a slot.** The updater wipes the slot's first block and syncs before anything
+else, and writes that block last. A slot that was not written to the end then has no
+filesystem, and nothing can load a kernel from it (under test). Otherwise an old boot
+sector over half of a new image would still look like a slot.
+
+**The partition table is written once.** The roadmap had the data partition grow at
+first boot. That makes PID1 rewrite the partition table, the one structure every boot
+depends on. Proposed: qdboot writes the card itself and sizes the data partition for
+it, so nothing on the device ever touches the table. A plain image file (for QEMU, or
+for `dd`) keeps an image-sized data partition.
+
+If growing on the device is wanted after all, the order is: the backup table at the
+card's end first, sync, then the primary. A cut in between leaves a valid old primary.
+A torn primary leaves a valid backup where readers look for it (whether U-Boot uses
+it is under test).
 
 ## State
 
@@ -85,12 +101,18 @@ The writes of an update:
 | commit | Linux, in the trial slot | the system is healthy | `slot` = `next` = the running slot |
 
 A normal boot finds `next` = `slot`, boots it and writes nothing. An update costs three
-4 KiB writes; a failed one, two.
+4 KiB writes; a failed one, two. If U-Boot's write fails, it boots the committed slot
+(under test).
+
+**One rule for "is this a trial".** A boot is a trial whenever the running slot
+(`qd.slot`) is not the committed one, however that came about: a consumed trial, a
+fallback because the committed slot did not load, or lost state. The daemon commits a
+trial when the system is healthy, always by the same write.
 
 **Both copies unreadable.** Each write touches one copy, so this takes two independent
 failures. No information is left about which slot was committed. The script tries A,
-then B, and passes `qd.state=lost`; the daemon then writes a fresh state for the slot
-that came up.
+then B, and passes `qd.state=lost`. Nothing is committed, so by the rule above the boot
+is a trial, and the commit writes the fresh state.
 
 **What this gives up.** The scheme the research verified end to end (RAUC's: a tries
 counter per slot, decremented by U-Boot at every boot and refilled by Linux) also guards
@@ -108,8 +130,9 @@ The script, in words:
 1. Read both state copies and choose.
 2. If a trial is pending, consume it.
 3. Load `Image`, `initrd` and `dtb` from the chosen slot's partition. Take the kernel
-   command line from the slot's `cmdline` (under test), and add `qd.slot=A|B` and
-   `qd.root=<partition UUID of the data partition>` (under test).
+   command line from the slot's `cmdline`, then append what rollback and the daemon
+   depend on, so that a slot cannot leave it out: `panic=`, `watchdog.open_timeout=`,
+   `qd.slot=A|B` and `qd.root=<partition UUID of the data partition>` (under test).
 4. Boot. If loading fails, try the other slot.
 
 The logic lives in `boot.scr` because stock U-Boot runs it with no configuration
@@ -120,9 +143,13 @@ variables that U-Boot's standard boot sets.
 and no `qd.slot`, and the daemon keeps its update machinery off.
 
 **Naming the root.** With `qd.root` the daemon mounts that partition and no other,
-which closes the "any disk can carry the label" issue. Without it (the dev loop) it
-looks for the label as today. The data partition becomes partition 6, so the smoke
-test's marker stops naming `vda2`.
+which closes the "any disk can carry the label" issue. The state copies and the slots
+are the partitions with their fixed numbers on the same disk as `qd.root`. They are
+never looked up by name or label, so a second card cannot redirect the updater.
+
+Without `qd.root` the daemon looks for the label as today and updates are off. That
+fallback is compiled only into the QEMU builds; a board build refuses to mount. The
+data partition becomes partition 6, so the smoke test's marker stops naming `vda2`.
 
 ## Health and the watchdog
 
@@ -135,6 +162,18 @@ test's marker stops naming `vda2`.
 - **A failure during a trial reboots.** No restart, no power-off: the next boot is the
   previous slot. Today any crash powers the device off, so this depends on the
   supervisor policy of B4.
+- **A trial that was cut short is not a verdict.** Switching the device off inside the
+  30 s is a rollback, and on a handheld that will happen. So before arming, the updater
+  records on `/qdos` which bundle goes to which slot and the `seq` of the arm. Back in
+  the old slot, the daemon compares:
+  - `seq` did not reach the recorded value: the arm was lost. Arm again; no attempt was
+    used.
+  - `seq` moved past it: the trial ran and did not commit. Check the slot's hash again
+    and arm again, up to a small number of attempts (first guess: 3). After that the
+    bundle is marked failed and reported.
+
+  Nothing special happens at power-off. A trial slot that hangs with no watchdog is
+  ended by the user switching the device off and on, which lands in the old slot.
 - **Before the daemon runs,** only the bootloader can arm the watchdog. Our own U-Boot
   build will, on the board. The kernel then feeds it until userspace opens the device,
   for ever unless `watchdog.open_timeout=` bounds it (unconfirmed). Stock U-Boot in
@@ -144,10 +183,12 @@ test's marker stops naming `vda2`.
 
 | Failure | Caught by | Outcome | Tested in |
 |---|---|---|---|
-| Power cut while the inactive slot is written | nothing is armed | current slot boots; the update starts over | QEMU |
+| Power cut while the inactive slot is written | nothing is armed, and the slot has no first block | current slot boots; the update starts over | QEMU (under test) |
 | Power cut during arm, consume or commit | CRC; the other copy | the change is lost: not armed, trial still pending, or not committed. All three boot a good slot | QEMU (under test) |
 | New kernel does not load | the script | committed slot, in the same boot | QEMU (under test) |
-| New kernel panics, or its init dies | kernel reboots (`panic=`) | committed slot at the next boot | QEMU |
+| New kernel panics, or its init dies | kernel reboots (`panic=`, set by the script) | committed slot at the next boot | QEMU (under test) |
+| Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, a few times | QEMU |
+| U-Boot cannot write the state | the script | committed slot; the trial stays pending | QEMU (under test) |
 | New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only |
 | System process crashes or never gets ready, in a trial | supervisor | reboot, committed slot | QEMU, fault hook |
 | System process hangs | heartbeat stops, watchdog fires | reset; in a trial that means the committed slot | QEMU, fault hook |
@@ -187,8 +228,9 @@ Designed in A6, with a security review before it lands.
   firmware. The slot image is the same bytes qdboot puts in the factory image, so what
   ships in an update is what was tested as an image.
 - Applying: check the signature (ed25519; the public key is compiled into the daemon),
-  the board and the version; copy the image to the inactive slot; read it back and
-  compare the hash; arm. Arming is the only step that changes what boots.
+  the board and the version; write the image to the inactive slot as described under
+  "Writing a slot"; read it back and compare the hash; record the trial; arm. Arming is
+  the only step that changes what boots.
 - How a bundle arrives (network, USB stick, the MCU link) is a separate matter.
 
 For the review:
@@ -209,6 +251,7 @@ For the review:
 - A4: one attempt per update, consumed by U-Boot, replaces "bootcount + `altbootcmd`,
   only Linux writes the env". Stock U-Boot has no bootcount (verified, §1).
 - "To settle in A3" is settled: aarch64, Alpine's U-Boot, logic in `boot.scr`.
+- "Open in A2" (grow the filesystem at first boot) becomes decision 6 below.
 
 ## Milestones
 
@@ -230,6 +273,9 @@ For the review:
    shared FAT as the roadmap had it.
 3. **Boot chain tested on emulated aarch64 with Alpine's U-Boot** (recommended), and no
    U-Boot build of our own before the board.
-4. **What "healthy" means.** Proposed: ready, root read-write, 30 s. Should anything
-   else be required, such as the network or the MCU answering?
+4. **What "healthy" means.** Proposed: ready, root read-write, 30 s, and up to three
+   attempts when a trial is cut short. Should anything else be required, such as the
+   network or the MCU answering?
 5. **The bootloader is not updated in the field,** for now. Agreed?
+6. **qdboot writes the card and sizes the data partition** (recommended), or the device
+   grows it at first boot, which means PID1 rewrites the partition table once.

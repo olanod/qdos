@@ -61,8 +61,8 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
 Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), a proposal: the parts
 of the scheme the research did not run are being tested in QEMU now.
 
-Open in A2: the pre-formatted filesystem is as large as the image, so on real media it
-has to grow to fill the card at first boot (GPT entry, then a btrfs resize).
+Open in A2: the pre-formatted filesystem is as large as the image. Either qdboot writes
+the card itself and sizes it then (proposed), or the device grows it at first boot.
 
 ### B. Daemon
 
@@ -285,7 +285,7 @@ decisions at the end of its design.
 
 - The four companion decisions in [companion-firmware.md](companion-firmware.md):
   update model, first board, power, and which USB port.
-- The five boot and update decisions at the end of [boot-updates.md](boot-updates.md).
+- The six boot and update decisions at the end of [boot-updates.md](boot-updates.md).
 - Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
   pinned.
 - Does a host-process test harness replace the container mode (`just rc`)? Decided
