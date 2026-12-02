@@ -47,15 +47,16 @@ install target="qemu-x86" profile="release":
 
 # ── Run ──────────────────────────────────────────────────────────
 
-# Boot the x86 image headless with KVM: serial on stdio (ctrl-a x quits), gdb
-# stub on :1234. Arguments go on the kernel command line, e.g. QDOS_LOG=debug.
+# Serial on stdio (ctrl-a x quits), gdb stub on localhost:1234. Arguments go on
+# the kernel command line, e.g. `just run QDOS_LOG=debug`.
+# Build, pack and boot the x86 image headless with KVM.
 run *cmdline: (install "qemu-x86" "quick")
     qemu-system-x86_64 -M q35 -cpu host -enable-kvm -m 1024 -smp 2 \
         -kernel out/vmlinuz-virt -initrd out/initrd.cpio \
         -device virtio-gpu-pci -vga none \
         -drive file=out/qdos-qemux86.img,if=virtio,format=raw \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-        -display none -serial mon:stdio -s -no-reboot \
+        -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
         -append "console=ttyS0 panic=-1 {{ cmdline }}"
 
 # Same as `run` for the aarch64 image (software emulated, slow).
@@ -65,11 +66,12 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
         -device virtio-gpu-pci -device virtio-keyboard-pci \
         -drive file=out/qdos-qemu.img,if=virtio,format=raw \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-        -display none -serial mon:stdio -s -no-reboot \
+        -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
         -append "console=ttyAMA0 panic=-1 {{ cmdline }}"
 
-# Boot the x86 image, shut it down with ctrl-alt-del and check the serial log.
-smoke: (install "qemu-x86" "quick")
+# Hardware gets `release`: run `just smoke release` when boot behaviour changes.
+# Boot the x86 image, stop it with ctrl-alt-del and check the serial log.
+smoke profile="quick": (install "qemu-x86" profile)
     cargo test -p qdos-system-tests --test boot -- --ignored
 
 # Build the daemon without hw drivers and pack it into out-container/.
