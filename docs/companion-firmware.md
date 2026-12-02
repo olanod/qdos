@@ -22,7 +22,16 @@ Everything else follows from these four.
 1. **A silent MCU means a powered SBC.** The power-enable line has an external pull that
    keeps the SBC on whenever the MCU pin is not driven: in reset, in download mode,
    erased, or crashed. The MCU cannot guarantee this itself (§5: resets clear pad hold,
-   and esp-hal releases a held pin when a driver takes it).
+   and esp-hal releases a held pin when a driver takes it). Three firmware rules extend
+   this from a silent MCU to a broken one:
+   - "On" is the released pin. The firmware only ever drives "off".
+   - A watchdog is always armed, and its timeout resets the whole system, not only the
+     core: a core reset would leave a held "off" in place (§5).
+   - After any reset the firmware did not ask for (power-on, watchdog, panic, brown-out)
+     the pin stays released until the SBC has completed a handshake.
+
+   So firmware that turns the SBC off and then hangs is reset by the watchdog, the SBC
+   comes up, and it reflashes what it finds.
 2. **The SBC can always put the MCU into the ROM's download mode, with nobody pressing a
    button.** The ROM cannot be erased, so this is the recovery floor.
 3. **Trust flows from the SBC to the MCU.** MCU firmware arrives inside the signed system
@@ -34,6 +43,9 @@ Everything else follows from these four.
 
 Together, 1 and 2 make the pair self-healing: a dead MCU leaves the SBC powered, the SBC
 boots, finds the MCU silent or wrong, and reflashes it.
+
+What they do not cover is firmware that is alive, feeds its watchdog and keeps the SBC
+off. That needs the hardware path under "Power".
 
 ## Link
 
@@ -71,8 +83,17 @@ and the firmware's identity (a hash of the image). Everything after it may chang
 between releases, because the SBC always carries the MCU firmware that matches it and
 reflashes on a mismatch.
 
-Logs travel as link frames. Early-boot and panic output goes to UART0, which both boards
-expose.
+The stream is not clean: the ROM prints its boot text on the same port. The receiver
+discards everything until a valid handshake frame, and frames have a small maximum
+size. A write with no host attached times out, so a dead link never stalls the UI or the
+power task.
+
+Logs travel as link frames. Early-boot and panic output goes to UART0 where the board
+exposes it: the T4-S3 does; on the T-Watch S3 only TX is reachable, on a test pad.
+
+**On the SBC, PID1 owns the link,** because it carries power and shutdown. Its decoder
+is the shared crate: no `unsafe`, no allocation, bounded frames. Input events are passed
+on like those of any other input device.
 
 ## Updates
 
@@ -101,12 +122,21 @@ Flow, on the SBC, after its own system slot has committed:
 3. Wait for the handshake with the expected identity. On timeout, reflash the last good
    image kept on the SBC. If that also fails, leave the MCU in download mode and report:
    the SBC still works without it.
+4. Remember the failure for this bundle, so a firmware that never comes up is not
+   reflashed at every boot. A setting on the SBC turns step 1 off, so firmware flashed
+   from the laptop during development is left alone.
 
 The chip still boots through Espressif's second-stage bootloader, a prebuilt C binary
-that `espflash` ships; nothing maintained replaces it in Rust (§2.2). On the SBC,
-`espflash` works as a library without libudev (§2.3). To settle: whether it builds and
-runs under eyra, and how heavy it is. The subset we need (sync, write, checksum, reset)
-is small enough to write ourselves if not.
+that `espflash` ships; nothing maintained replaces it in Rust (§2.2).
+
+**Flashing client: `espflash` as a library, or our own.** `espflash` works without
+libudev (§2.3), but it probes the chip and uploads a stub, which is heavy to fake. Our
+own client needs four ROM commands (sync, write, checksum, reset), and a fake ROM for
+those is small. That matters because the fault cases (a write cut short, a bad checksum,
+a firmware that never answers) are the part most worth testing in QEMU, in `sim`.
+Leaning to our own; settled in milestone 2, where eyra compatibility is also checked.
+Either way "enter download mode" sits behind one seam with three implementations:
+DTR/RTS, GPIO, and `sim`.
 
 ## Power
 
@@ -114,6 +144,10 @@ Hardware, to be settled on the bench; the firmware only assumes invariant 1.
 
 - **Requirement:** the MCU switches the SBC's supply; the default with the pin undriven
   is on.
+- **Requirement:** one way to turn the SBC on and off that does not run through MCU
+  firmware, such as a button on the supply. Without it a dead MCU leaves the SBC on
+  until the battery is flat, and a wrong one can keep it off for good. The PiSugar has
+  such a button.
 - **Pin:** one the ROM and power-up glitches leave alone. On the T4-S3 that is GPIO21,
   47 or 48; not GPIO38–40, which the ROM drives in download mode (§1.1).
 - **MCU sleep:** with the SBC off, light sleep with the display off, woken by touch or a
@@ -167,13 +201,19 @@ download mode, which needs two pins that the M1s dock does not bring out.
 
 Updates first, as on the SBC side.
 
-1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Bench-test
-   what opening and closing the serial port on Linux does to DTR/RTS, since a line-state
-   change can reset the chip (§1.2).
+1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Bench
+   checks:
+   - what opening and closing the serial port on Linux does to DTR/RTS, since a
+     line-state change can reset the chip (§1.2);
+   - whether the SBC's USB power charges the T4-S3's battery through its charger, which
+     would drain one battery into the other;
+   - what a link write does with no host attached.
 2. **Recovery from the laptop:** a small Rust tool forces download mode and flashes.
-   Prove it against firmware that hangs, panics in a loop, and is half-written.
+   Prove it against firmware that hangs, panics in a loop, and is half-written. Decide
+   the flashing client here.
 3. **Link:** the `link` crate, the handshake, `sim`, and the daemon's side in QEMU.
-4. **SBC-driven update** with rollback to the last good image, with faults injected.
+4. **SBC-driven update** with rollback to the last good image, the faults injected in
+   `sim` first and then on the board.
 5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.
 6. **UI:** display and touch, then what the screen is for.
 

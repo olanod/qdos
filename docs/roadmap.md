@@ -100,15 +100,17 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
 
 ### C. Companion firmware
 
-- One firmware, several boards: a board-independent app (UI, link, power policy) over
-  small board crates. ESP32-S3 boards first (embassy + esp-hal): LilyGO T4-S3, T-Watch
-  S3. The BL808 joins when its Rust base (side project) has a flash driver and timers.
+Design proposal: [companion-firmware.md](companion-firmware.md), with the ESP32-S3
+research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
+
+- One firmware, several boards: a board-independent app over small board crates, in its
+  own workspace (the ESP32-S3 needs Espressif's Rust toolchain). ESP32-S3 boards first;
+  the BL808 joins when its Rust base (side project) has a flash driver and timers.
 - A shared `no_std` crate defines the SBC ↔ MCU messages (postcard), used by firmware
   and daemon alike.
-- Update-first: the chip's ROM download mode is the recovery floor, A/B slots with
-  trial boot above it, and a frozen minimal protocol for the update mode.
-- A design doc comes before code. To settle there: which board first, how the SBC
-  reaches the chip's download mode without a button, the power tree.
+- The chip's ROM download mode is the recovery floor, and the proposal is that the SBC
+  does every update through it, with no update code in the firmware. Waiting on four
+  decisions listed at the end of the design.
 
 ### D. Hardware bring-up (waiting on the bench)
 
@@ -241,13 +243,15 @@ event-injection hole stays open until slice 4 of B3.
 
 ## Next
 
-B2 together with A2's pre-formatted data partition, then slice 1 of B3. A1 can run
-alongside, since it lives in qdboot. Before the track C design doc:
-research the ESP32-S3 download mode and bootloader options (so far only the BL808 was
-researched).
+B2 together with A2's pre-formatted data partition, then slice 1 of B3. Package
+verification (A1) runs alongside, since it lives in qdboot. Track C waits on the four
+decisions at the end of its design.
 
 ## Open questions
 
-- Which companion board first, and how is it wired and powered next to the PiSugar?
+- The four companion decisions in [companion-firmware.md](companion-firmware.md):
+  update model, first board, power, and which USB port.
+- Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
+  pinned.
 - Does a host-process test harness replace the container mode (`just rc`)? Decided
   during B3.
