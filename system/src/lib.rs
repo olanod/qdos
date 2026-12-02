@@ -165,9 +165,8 @@ fn run_system() {
             tracing::warn!("Hardware init timed out after 30s — continuing with partial boot");
         }
 
-        // These actors need /run and /data to be mounted
-        #[cfg(feature = "distro")]
-        let _audio = hw::audio::audio_manager(broker.clone());
+        // These actors need /run and /data to be mounted.
+
         // Input devices: read /dev/input/event* directly, publish to input/*.
         // Only meaningful on real hardware where /dev/input exists.
         #[cfg(feature = "distro")]

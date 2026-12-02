@@ -9,16 +9,13 @@ pub use conduits::channel::frame;
 pub mod unix;
 
 pub use msg::{
-    ClientMsg, Envelope, Msg, ServerMsg, audio, device, display, input, install, network, storage,
-    system,
+    ClientMsg, Envelope, Msg, ServerMsg, device, display, input, install, network, storage, system,
 };
 pub use transport::Transport;
 
 #[cfg(feature = "transport-unix")]
 pub use unix::{ScmTransport, UnixTransport};
 
-#[cfg(feature = "audio")]
-pub use api::AudioApi;
 #[cfg(feature = "device")]
 pub use api::DeviceApi;
 #[cfg(feature = "input")]

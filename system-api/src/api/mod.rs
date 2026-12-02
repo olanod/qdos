@@ -10,11 +10,6 @@ mod system;
 #[cfg(feature = "system")]
 pub use system::SystemApi;
 
-#[cfg(feature = "audio")]
-mod audio;
-#[cfg(feature = "audio")]
-pub use audio::AudioApi;
-
 #[cfg(feature = "network")]
 mod network;
 #[cfg(feature = "network")]

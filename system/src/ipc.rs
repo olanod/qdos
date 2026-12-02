@@ -272,7 +272,6 @@ impl ClientProxy {
 fn is_allowed_publish_topic(topic: &str) -> bool {
     // Allow request-style topics where the daemon is the handler
     topic.ends_with("/request")
-        || topic.starts_with("audio/")
         || topic == "system/shutdown"
         || topic == "system/reboot"
 }

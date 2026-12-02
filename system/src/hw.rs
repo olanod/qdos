@@ -30,7 +30,6 @@ use tokio::{
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, info, trace, warn};
 
-pub(crate) mod audio;
 pub(crate) mod display;
 pub mod input;
 mod modules_db;
@@ -71,11 +70,11 @@ const BOARD_MODULES: &[&str] = {
     #[cfg(feature = "hw-qemu-aarch64")]
     { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
     #[cfg(feature = "hw-rpi4")]
-    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2", "snd_bcm2835"] }
+    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
     #[cfg(feature = "hw-rpi5")]
-    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2", "snd_bcm2835"] }
+    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
     #[cfg(feature = "hw-rpi-zero2w")]
-    { &["vc4", "bcm2835_dma", "sdhci_iproc", "brcmfmac", "snd_bcm2835"] }
+    { &["vc4", "bcm2835_dma", "sdhci_iproc", "brcmfmac"] }
     #[cfg(feature = "hw-librem5")]
     { &["etnaviv", "imx_dcss", "dwc3_imx8mp", "brcmfmac"] }
     #[cfg(not(any(
@@ -95,7 +94,6 @@ pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
 pub struct Devices {
     broker: BrokerRef,
     devices: HashMap<String, device::Info>,
-    cards: HashMap<String, ActorRef<audio::Audio>>,
     disks: HashMap<String, ActorRef<storage::Storage>>,
     displays: HashMap<String, ActorRef<display::Display>>,
     ifaces: HashMap<String, ActorRef<network::NetIface>>,
@@ -166,38 +164,10 @@ impl Devices {
         // Rescan for devices that appeared during module loading
         // (uevents may have been missed if they arrived while loading)
         self.scan_drm_devices().await;
-        self.scan_sound_cards().await;
         // Block devices scanned AFTER StreamMessage::Started loads
         // ESSENTIAL_MODULES (btrfs) — otherwise mount fails with ENODEV.
 
         Ok(())
-    }
-
-    async fn scan_sound_cards(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/class/sound").await else {
-            return;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            // Only card devices (card0, card1, …)
-            let Some(idx_str) = name_str.strip_prefix("card") else {
-                continue;
-            };
-            let Ok(idx) = idx_str.parse::<u32>() else {
-                continue;
-            };
-            if self.cards.contains_key(name_str) {
-                continue;
-            }
-            debug!("Sound card rescan: found {name_str}");
-            let actor =
-                audio::Audio::spawn(audio::Audio::new(self.broker.clone(), idx));
-            actor.wait_for_startup().await;
-            self.cards.insert(name_str.to_owned(), actor);
-        }
     }
 
     async fn scan_block_devices(&mut self) {
@@ -307,7 +277,6 @@ impl Message<DeviceDetected> for Devices {
                     Some("block") => self.handle_block_event(&event).await,
                     Some("net") => self.handle_net_event(&event).await,
                     Some("drm") => self.handle_drm_event(&event).await,
-                    Some("sound") => self.handle_sound_event(&event).await,
                     _ => {}
                 }
                 let _ = self
@@ -334,7 +303,6 @@ impl Devices {
         Devices {
             broker,
             devices: HashMap::new(),
-            cards: HashMap::new(),
             disks: HashMap::new(),
             displays: HashMap::new(),
             ifaces: HashMap::new(),
@@ -472,7 +440,6 @@ impl Actor for Devices {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
-        stop_all(&mut self.cards).await;
         stop_all(&mut self.ifaces).await;
         stop_all(&mut self.displays).await;
         stop_all(&mut self.disks).await;
@@ -556,46 +523,6 @@ impl Devices {
                     let _ = actor.tell(display::ConnectorChanged).await;
                 }
             }
-        }
-    }
-
-    async fn handle_sound_event(&mut self, event: &device::Event) {
-        let info = match &event {
-            device::Event::Added(i) => i,
-            device::Event::Removed(i) => i,
-            device::Event::Changed(_) => return,
-        };
-        // Sound uevents arrive for many sub-nodes (pcmC0D0p, controlC0, timer, …).
-        // We only care about the card-level device whose sysfs name is "card{N}".
-        let card_name = std::path::Path::new(&info.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        let Some(idx_str) = card_name.strip_prefix("card") else {
-            return;
-        };
-        let Ok(idx) = idx_str.parse::<u32>() else {
-            return;
-        };
-
-        match &event {
-            device::Event::Added(_) => {
-                if self.cards.contains_key(card_name) {
-                    return;
-                }
-                debug!("Sound card added: {card_name}");
-                let actor =
-                    audio::Audio::spawn(audio::Audio::new(self.broker.clone(), idx));
-                actor.wait_for_startup().await;
-                self.cards.insert(card_name.to_owned(), actor);
-            }
-            device::Event::Removed(_) => {
-                if let Some(actor) = self.cards.remove(card_name) {
-                    debug!("Sound card removed: {card_name}");
-                    let _ = actor.stop_gracefully().await;
-                }
-            }
-            _ => {}
         }
     }
 

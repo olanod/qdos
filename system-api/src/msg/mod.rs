@@ -1,4 +1,3 @@
-pub mod audio;
 pub mod device;
 pub mod display;
 pub mod input;
@@ -47,7 +46,6 @@ impl Envelope {
 
 #[derive(Clone, Debug, From, Archive, Serialize, Deserialize)]
 pub enum Msg {
-    Audio(audio::Msg),
     Device(device::Event),
     System(system::Msg),
     Storage(storage::Event),

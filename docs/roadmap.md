@@ -202,9 +202,9 @@ and the smoke test green:
 Tests that depend on the broker today (the display hotplug chain, the IPC tests) are
 rewritten to assert the same behaviour, not deleted.
 
-Not ported: `hw/audio` and the audio API (a sysfs probe with no consumer) are deleted
-before the migration and return when a feature needs them; the WiFi stub that reports
-success without connecting goes too.
+Not ported: the WiFi stub that reports success without connecting. `hw/audio` and the
+audio API (a sysfs probe with no consumer) are already deleted and return when a feature
+needs them.
 
 ## Rules across SBC and MCU
 
@@ -225,8 +225,8 @@ Known issues in the current code:
 - **Authorisation is by topic, dispatch is by payload.** A client may publish to any
   topic ending in `/request`, and services match on the message type. So a client can
   send a `network::Event::InterfaceUp` on `network/request`, and the root daemon brings
-  up and configures an interface of the client's choosing. Any `audio/*` topic is open
-  the same way. Fixed by construction in B3 (typed requests), completed in B5.
+  up and configures an interface of the client's choosing. Fixed by construction in B3
+  (typed requests), completed in B5.
 - **The installer is reachable by any client** and formats the device it is given (B2).
 - **The IPC socket checks nobody:** no peer credentials, the `chmod` result is ignored,
   and reliable subscriptions queue without bound (B5).
@@ -241,8 +241,8 @@ event-injection hole stays open until slice 4 of B3.
 
 ## Next
 
-Delete `hw/audio`, then B2 together with A2's pre-formatted data partition, then slice 1
-of B3. A1 can run alongside, since it lives in qdboot. Before the track C design doc:
+B2 together with A2's pre-formatted data partition, then slice 1 of B3. A1 can run
+alongside, since it lives in qdboot. Before the track C design doc:
 research the ESP32-S3 download mode and bootloader options (so far only the BL808 was
 researched).
 

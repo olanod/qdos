@@ -47,6 +47,7 @@ pub(crate) fn as_bytes_mut(ev: &mut InputEvent) -> &mut [u8; INPUT_EVENT_SIZE] {
 }
 
 /// Reinterpret an [`InputEvent`] as a shared byte slice for raw I/O.
+#[cfg(feature = "uinput")]
 pub(crate) fn as_bytes(ev: &InputEvent) -> &[u8; INPUT_EVENT_SIZE] {
     // Safety: see `as_bytes_mut`.
     unsafe { &*(ev as *const InputEvent as *const [u8; INPUT_EVENT_SIZE]) }
