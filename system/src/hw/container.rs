@@ -1,7 +1,4 @@
-use std::path::PathBuf;
-
-use kameo::prelude::*;
-use qdos_system_api::{Envelope, device, network};
+use qdos_system_api::{Envelope, network};
 
 use crate::{
     BrokerRef,
@@ -9,33 +6,20 @@ use crate::{
 };
 use tokio::{fs, io, sync::mpsc};
 
-pub type Devices = ContainerHw;
-
-/// Lightweight hardware layer for container deployments.
-/// Scans sysfs for pre-configured network interfaces on startup.
-pub struct ContainerHw {
+/// Lightweight hardware layer for container deployments: reports the
+/// pre-configured network interfaces.
+pub struct Devices {
     broker: BrokerRef,
     net: mpsc::Sender<Iface>,
 }
 
-#[messages]
-impl ContainerHw {
-    #[message]
-    pub fn enumerate(&self) -> Vec<device::Info> {
-        Vec::new()
-    }
-
-    #[message]
-    pub fn list_modules(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
+pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
+    Ok(Devices { broker, net })
 }
 
-impl Actor for ContainerHw {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(this: Self::Args, _actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
+impl Devices {
+    /// Reports the interfaces, then holds the network task's inbox open until aborted.
+    pub async fn run(self) -> io::Result<()> {
         let mut entries = fs::read_dir("/sys/class/net").await?;
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -46,19 +30,15 @@ impl Actor for ContainerHw {
             let topic = "network/interface_up";
             let event = network::Msg::Event(network::Event::InterfaceUp(info.clone()));
             let message = Envelope::new(topic, event);
-            let _ = this
+            let _ = self
                 .broker
                 .tell(qdos_broker::Publish {
                     topic: topic.into(),
                     message,
                 })
                 .try_send();
-            let _ = this.net.send(Iface::Updated(info)).await;
+            let _ = self.net.send(Iface::Updated(info)).await;
         }
-        Ok(this)
+        std::future::pending().await
     }
-}
-
-pub async fn device_manager(broker: BrokerRef, net: mpsc::Sender<Iface>) -> ActorRef<Devices> {
-    Devices::spawn(ContainerHw { broker, net })
 }

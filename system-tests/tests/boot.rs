@@ -20,6 +20,7 @@ const BOOT_MARKERS: &[&str] = &[
     "System ready",
     "Configured eth0 via DHCP",
     "Mounted root vda2 at /qdos (read-write)",
+    "Display card0 ready",
 ];
 /// The daemon's refusal of the hot-plugged disk carrying the root label.
 const HOTPLUG_MARKER: &str = "also carries the root label, not mounted";

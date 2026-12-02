@@ -9,12 +9,11 @@ use std::time::Duration;
 use tokio::{io, task::JoinHandle, time::timeout};
 use tracing::{info, warn};
 
-use crate::hw::Devices;
 use crate::ipc::IpcBridge;
 
 #[derive(Actor)]
 pub struct System {
-    hw: ActorRef<Devices>,
+    hw: JoinHandle<()>,
     net: JoinHandle<()>,
     broker: BrokerRef,
     ipc: ActorRef<IpcBridge>,
@@ -53,9 +52,9 @@ impl Message<Cmd> for System {
 
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
-                let _ = self.hw.stop_gracefully().await;
-                self.hw.wait_for_shutdown().await;
-                // Stopping hw closed the network task's inbox.
+                self.hw.abort();
+                let _ = (&mut self.hw).await;
+                // Dropping the devices closed the network task's inbox.
                 if timeout(Duration::from_millis(200), &mut self.net).await.is_err() {
                     warn!("Network task did not stop");
                 }
@@ -102,7 +101,7 @@ impl Message<Arc<Envelope>> for System {
 impl System {
     pub fn new(
         broker: BrokerRef,
-        hw: ActorRef<Devices>,
+        hw: JoinHandle<()>,
         net: JoinHandle<()>,
         ipc: ActorRef<IpcBridge>,
     ) -> Self {

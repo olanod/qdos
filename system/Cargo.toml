@@ -13,7 +13,6 @@ qdos-broker = { path = "../support/broker" }
 rustix = { workspace = true, features = ["fs", "mount", "net", "process", "system", "thread"] }
 std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"], optional = true }
 tokio = { version = "1.49.0", features = ["full"] }
-tokio-stream = "0.1.18"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.22"
 flate2 = { workspace = true }

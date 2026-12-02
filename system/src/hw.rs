@@ -1,5 +1,5 @@
 use flate2::bufread::GzDecoder;
-use kameo::{message::StreamMessage, prelude::*};
+use kameo::prelude::*;
 use modules_db::ModulesDb;
 use qdos_system_api::{
     Envelope, Msg, device,
@@ -31,9 +31,8 @@ use tokio::{
     fs,
     io::{self, Interest, unix::AsyncFd},
     sync::{Semaphore, mpsc},
-    task::{AbortHandle, JoinSet},
+    task::JoinSet,
 };
-use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, trace, warn};
 
 pub(crate) mod display;
@@ -48,8 +47,6 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
 }
-
-type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
 
 /// Modules required by the OS that aren't discoverable via hardware modalias.
 ///
@@ -90,15 +87,37 @@ const BOARD_MODULES: &[&str] = {
     { &[] }
 };
 
-pub async fn device_manager(broker: BrokerRef, net: mpsc::Sender<Iface>) -> ActorRef<Devices> {
+/// Mounts /dev, /proc, /sys and /run, then loads the board and essential
+/// modules, which the input manager needs before it starts.
+pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
+    mount_essential().await?;
+    // Bound before the first module load, so no uevent is missed.
+    let socket = net::socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::NONBLOCK,
+        Some(KOBJECT_UEVENT),
+    )?;
+    net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let kernel_ver = crate::kernel::release().await;
-    let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
-    Devices::spawn(Devices::new(mod_db, broker, net))
+    let mut hw = Devices {
+        broker,
+        disks: HashSet::new(),
+        root: None,
+        displays: HashMap::new(),
+        ifaces: HashMap::new(),
+        net,
+        modules: HashSet::new(),
+        mod_db: ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await,
+        uevents: AsyncFd::with_interest(socket, Interest::READABLE)?,
+    };
+    let boot_mods = BOARD_MODULES.iter().chain(ESSENTIAL_MODULES);
+    hw.load_modules(boot_mods.map(|m| m.to_string()).collect()).await;
+    Ok(hw)
 }
 
 pub struct Devices {
     broker: BrokerRef,
-    devices: HashMap<String, device::Info>,
     /// Block devices already looked at: the scan and a uevent can both report one.
     disks: HashSet<String>,
     /// The device the root filesystem was mounted from. Kept after its removal:
@@ -110,24 +129,32 @@ pub struct Devices {
     net: mpsc::Sender<Iface>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
-    mon_socket: OwnedFd,
-    mon_abort: Option<AbortHandle>,
+    uevents: AsyncFd<OwnedFd>,
 }
 
-#[messages]
 impl Devices {
-    #[message]
-    pub fn enumerate(&self) -> Vec<device::Info> {
-        self.devices.values().cloned().collect()
+    /// Loads the drivers for the devices present, looks at what exists, then
+    /// handles uevents. Returns only if listing the buses or receiving fails.
+    pub async fn run(mut self) -> io::Result<()> {
+        let modaliases = modaliases().await?;
+        debug!("Initial scan: {} modaliases", modaliases.len());
+        let mut modules = self.mod_db.find_all_modules(modaliases.iter().map(String::as_str));
+        for blocked in BLACKLISTED_MODULES {
+            modules.remove(*blocked);
+        }
+        debug!("Loading {} modules", modules.len());
+        self.load_modules(modules).await;
+        self.scan().await;
+
+        let mut buf = vec![0u8; 8192];
+        loop {
+            for event in recv_uevents(&self.uevents, &mut buf).await? {
+                self.handle(event).await;
+            }
+        }
     }
 
-    #[message]
-    pub fn list_modules(&self) -> Vec<PathBuf> {
-        self.modules.iter().cloned().collect()
-    }
-
-    #[message]
-    pub async fn load_modules(&mut self, modules: HashSet<String>) -> io::Result<()> {
+    async fn load_modules(&mut self, modules: HashSet<String>) {
         for module in modules.into_iter() {
             let Some(mod_paths) = self.mod_db.resolve(&module) else {
                 warn!("Module not found: {module}");
@@ -164,282 +191,139 @@ impl Devices {
             }
         }
         debug!("Module loading complete ({} loaded)", self.modules.len());
-
-        // Rescan for devices that appeared during module loading
-        // (uevents may have been missed if they arrived while loading)
-        self.scan_drm_devices().await;
-        // Block devices scanned AFTER StreamMessage::Started loads
-        // ESSENTIAL_MODULES (btrfs) — otherwise mount fails with ENODEV.
-
-        Ok(())
     }
 
-    async fn scan_block_devices(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/class/block").await else {
-            return;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            if let Some(name) = entry.file_name().to_str() {
-                self.add_block(name).await;
+    /// Looks at the devices that exist. Those of built-in drivers sent their
+    /// uevent before the socket was bound.
+    async fn scan(&mut self) {
+        for name in class_entries("block").await {
+            self.add_block(&name).await;
+        }
+        for name in class_entries("net").await {
+            self.add_iface(&name).await;
+        }
+        for name in class_entries("drm").await {
+            if let Some(card) = display::extract_card_name(None, &name) {
+                self.add_display(card).await;
             }
         }
     }
 
-    async fn scan_net_ifaces(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/class/net").await else {
-            return;
+    async fn handle(&mut self, event: device::Event) {
+        let (topic, subsystem) = match &event {
+            device::Event::Added(i) => ("device/added", &i.subsystem),
+            device::Event::Removed(i) => ("device/removed", &i.subsystem),
+            device::Event::Changed(i) => ("device/changed", &i.subsystem),
         };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            if let Some(name) = entry.file_name().to_str() {
-                self.add_iface(name).await;
-            }
+        match subsystem.as_deref() {
+            Some("block") => self.handle_block_event(&event).await,
+            Some("net") => self.handle_net_event(&event).await,
+            Some("drm") => self.handle_drm_event(&event).await,
+            _ => {}
         }
-    }
-
-    async fn scan_drm_devices(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/class/drm").await else {
-            return;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            // Only look at card devices (card0, card1, ...) not connectors (card0-HDMI-A-1)
-            if !name_str.starts_with("card") || name_str.contains('-') {
-                continue;
-            }
-            if self.displays.contains_key(name_str) {
-                continue;
-            }
-            debug!("DRM rescan: found {name_str}");
-            let actor = display::Display::spawn(display::Display::new(
-                self.broker.clone(),
-                name_str.to_owned(),
-            ));
-            actor.wait_for_startup().await;
-            self.displays.insert(name_str.to_owned(), actor);
-        }
+        self.publish(topic, event);
     }
 }
 
-impl Message<DeviceDetected> for Devices {
-    type Reply = io::Result<()>;
-
-    async fn handle(
-        &mut self,
-        msg: DeviceDetected,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        match msg {
-            StreamMessage::Started(initial) => {
-                debug!("Initial scan: {} devices", initial.len());
-                let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
-                let mut modules = self.mod_db.find_all_modules(modalias_list);
-                modules.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
-                for blocked in BLACKLISTED_MODULES {
-                    modules.remove(*blocked);
-                }
-                debug!("Loading {} modules", modules.len());
-                // Load directly (not via tell) so we block until ALL modules
-                // are registered before scanning block devices.
-                self.load_modules(modules).await?;
-                self.scan_block_devices().await;
-                // Interfaces that existed before the uevent socket was bound
-                // (built-in drivers, modules loaded in on_start) sent no event.
-                self.scan_net_ifaces().await;
-            }
-            StreamMessage::Next(event) => {
-                let (topic, subsystem) = match &event {
-                    device::Event::Added(i) => ("device/added", &i.subsystem),
-                    device::Event::Removed(i) => ("device/removed", &i.subsystem),
-                    device::Event::Changed(i) => ("device/changed", &i.subsystem),
-                };
-                match subsystem.as_deref() {
-                    Some("block") => self.handle_block_event(&event).await,
-                    Some("net") => self.handle_net_event(&event).await,
-                    Some("drm") => self.handle_drm_event(&event).await,
-                    _ => {}
-                }
-                self.publish(topic, event);
-            }
-            StreamMessage::Finished(_) => debug!("Device stream finished"),
-        }
-        Ok(())
+/// The names under `/sys/class/<class>`.
+async fn class_entries(class: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(mut entries) = fs::read_dir(Path::new("/sys/class").join(class)).await else {
+        return names;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        names.extend(entry.file_name().into_string());
     }
+    names
 }
 
-impl Devices {
-    pub fn new(mod_db: ModulesDb, broker: BrokerRef, net: mpsc::Sender<Iface>) -> Self {
-        let socket = net::socket_with(
-            AddressFamily::NETLINK,
-            SocketType::RAW,
-            SocketFlags::NONBLOCK,
-            Some(KOBJECT_UEVENT),
-        )
-        .expect("create uevent socket");
-        Devices {
-            broker,
-            devices: HashMap::new(),
-            disks: HashSet::new(),
-            root: None,
-            displays: HashMap::new(),
-            ifaces: HashMap::new(),
-            net,
-            mod_db,
-            modules: HashSet::new(),
-            mon_socket: socket,
-            mon_abort: None,
-        }
-    }
-
-    async fn scan_devices(&self) -> io::Result<Vec<device::Info>> {
-        let mut devices = Vec::new();
-        let mut bus_entries = fs::read_dir(&Path::new("/sys/bus")).await?;
-
-        while let Ok(Some(bus_entry)) = bus_entries.next_entry().await {
-            let devices_path = bus_entry.path().join("devices");
-            let mut device_entries = fs::read_dir(&devices_path).await?;
-            while let Ok(Some(device_entry)) = device_entries.next_entry().await {
-                let path = device_entry.path().to_string_lossy().into_owned();
-                let modalias = fs::read_to_string(device_entry.path().join("modalias"))
-                    .await
-                    .ok()
-                    .map(|s| s.trim().to_string());
-                devices.push(device::Info {
-                    path,
-                    modalias,
-                    subsystem: None,
-                    devname: None,
-                });
-            }
-        }
-        Ok(devices)
-    }
-
-    fn device_monitor(
-        socket: OwnedFd,
-    ) -> io::Result<(impl Stream<Item = device::Event>, AbortHandle)> {
-        let socket = AsyncFd::with_interest(socket, Interest::READABLE)?;
-        let (tx, rx) = mpsc::channel(10);
-        let handle = tokio::spawn(async move {
-            let mut buf = vec![0u8; 8192];
-            // Fails only when the runtime shuts down.
-            while let Ok(mut ready) = socket.readable().await {
-                // Each receive returns one datagram: drain the queue before waiting again.
-                while let Ok(received) = ready.try_io(|fd| {
-                    net::recvfrom(fd, &mut buf[..], RecvFlags::empty()).map_err(io::Error::from)
-                }) {
-                    let (n, from) = match received {
-                        Ok((n, _, from)) => (n, from),
-                        // Rescanning for the lost events belongs to the device-handling redesign.
-                        Err(e) if e.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
-                            warn!("uevents lost, receive buffer overflowed");
-                            continue;
-                        }
-                        Err(e) => {
-                            warn!("uevent monitor stopped: {e}");
-                            return;
-                        }
-                    };
-                    let from_kernel = from
-                        .and_then(|addr| SocketAddrNetlink::try_from(addr).ok())
-                        .is_some_and(|addr| addr.pid() == 0);
-                    if !from_kernel {
-                        debug!("dropped a uevent not sent by the kernel");
-                        continue;
-                    }
-                    let Some(uevent) = parse_uevent(&buf[..n]) else {
-                        warn!("failed to parse uevent");
-                        continue;
-                    };
-                    if tx.send(uevent).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        });
-        Ok((ReceiverStream::new(rx), handle.abort_handle()))
-    }
-
-    async fn mount_essential() -> io::Result<()> {
-        trace!("mounting essential");
-        // /qdos is only a mount point here: the root filesystem goes there.
-        for dir in ["/proc", "/sys", "/run", "/qdos"] {
-            fs::create_dir(dir).await.or_else(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    Ok(())
-                } else {
-                    Err(e)
-                }
-            })?;
-        }
-
-        const NSDX: MountFlags = MountFlags::from_bits_truncate(
-            MountFlags::NOSUID.bits() | MountFlags::NODEV.bits() | MountFlags::NOEXEC.bits(),
-        );
-
-        let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
-            ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),
-            ("proc",     "/proc", "proc",     NSDX,                c"hidepid=2"),
-            ("sysfs",    "/sys",  "sysfs",    MountFlags::empty(), c""),
-            ("tmpfs",    "/run",  "tmpfs",    NSDX,                c"size=8m,mode=755"),
-        ];
-        for &(src, target, fstype, flags, data) in mounts {
-            mount(src, target, fstype, flags, data)?;
-        }
-        debug!("mounted /dev /proc /sys /run");
-
-        // Rootfs is the initramfs — remount read-only now that the
-        // directories for mount points have been created.
-        // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain
-        const MS_REMOUNT: u32 = 0x20;
-        mount("", "/", "", MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY, c"")?;
-        debug!("rootfs remounted read-only");
-
-        fs::create_dir_all("/run/qdos").await.ok();
-        Ok(())
-    }
-}
-
-impl Actor for Devices {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        Self::mount_essential().await?;
-
-        // Load board-specific + essential modules before returning from
-        // on_start. This guarantees they're available when wait_for_startup()
-        // resolves — critical because input_manager needs `evdev` (which
-        // creates /dev/input/eventN nodes) to be loaded before its coldplug
-        // loop starts.
-        {
-            let mut boot_mods: HashSet<String> = BOARD_MODULES.iter().map(|s| s.to_string()).collect();
-            boot_mods.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
-            let _ = hw.load_modules(boot_mods).await;
-        }
-
-        net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;
-        let initial = hw.scan_devices().await?;
-        let (stream, mon_handle) = Self::device_monitor(hw.mon_socket.try_clone()?)?;
-        actor_ref.attach_stream(stream, initial, ());
-        hw.mon_abort = Some(mon_handle);
-        Ok(hw)
-    }
-
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        _reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        stop_all(&mut self.displays).await;
-        if let Some(task) = self.mon_abort.as_ref() {
-            trace!("Stopping monitor stream");
-            task.abort()
+/// The modaliases of the devices on every bus.
+async fn modaliases() -> io::Result<Vec<String>> {
+    let mut modaliases = Vec::new();
+    let mut buses = fs::read_dir("/sys/bus").await?;
+    while let Ok(Some(bus)) = buses.next_entry().await {
+        let Ok(mut devices) = fs::read_dir(bus.path().join("devices")).await else {
+            continue;
         };
-        Ok(())
+        while let Ok(Some(device)) = devices.next_entry().await {
+            if let Ok(modalias) = fs::read_to_string(device.path().join("modalias")).await {
+                modaliases.push(modalias.trim().to_owned());
+            }
+        }
     }
+    Ok(modaliases)
+}
+
+/// Waits for the socket to be readable and receives the uevents queued, dropping
+/// those not sent by the kernel.
+async fn recv_uevents(socket: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<Vec<device::Event>> {
+    let mut ready = socket.readable().await?;
+    let mut events = Vec::new();
+    // Each receive returns one datagram: drain the queue before waiting again.
+    while let Ok(received) = ready.try_io(|fd| {
+        net::recvfrom(fd, &mut *buf, RecvFlags::empty()).map_err(io::Error::from)
+    }) {
+        let (n, from) = match received {
+            Ok((n, _, from)) => (n, from),
+            // Rescanning for the lost events belongs to the device-handling redesign.
+            Err(e) if e.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
+                warn!("uevents lost, receive buffer overflowed");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let from_kernel = from
+            .and_then(|addr| SocketAddrNetlink::try_from(addr).ok())
+            .is_some_and(|addr| addr.pid() == 0);
+        if !from_kernel {
+            debug!("dropped a uevent not sent by the kernel");
+            continue;
+        }
+        match parse_uevent(&buf[..n]) {
+            Some(uevent) => events.push(uevent),
+            None => warn!("failed to parse uevent"),
+        }
+    }
+    Ok(events)
+}
+
+async fn mount_essential() -> io::Result<()> {
+    trace!("mounting essential");
+    // /qdos is only a mount point here: the root filesystem goes there.
+    for dir in ["/proc", "/sys", "/run", "/qdos"] {
+        fs::create_dir(dir).await.or_else(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })?;
+    }
+
+    const NSDX: MountFlags = MountFlags::from_bits_truncate(
+        MountFlags::NOSUID.bits() | MountFlags::NODEV.bits() | MountFlags::NOEXEC.bits(),
+    );
+
+    let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
+        ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),
+        ("proc",     "/proc", "proc",     NSDX,                c"hidepid=2"),
+        ("sysfs",    "/sys",  "sysfs",    MountFlags::empty(), c""),
+        ("tmpfs",    "/run",  "tmpfs",    NSDX,                c"size=8m,mode=755"),
+    ];
+    for &(src, target, fstype, flags, data) in mounts {
+        mount(src, target, fstype, flags, data)?;
+    }
+    debug!("mounted /dev /proc /sys /run");
+
+    // Rootfs is the initramfs — remount read-only now that the
+    // directories for mount points have been created.
+    // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain
+    const MS_REMOUNT: u32 = 0x20;
+    mount("", "/", "", MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY, c"")?;
+    debug!("rootfs remounted read-only");
+
+    fs::create_dir_all("/run/qdos").await.ok();
+    Ok(())
 }
 
 impl Devices {
@@ -479,18 +363,7 @@ impl Devices {
         };
 
         match &event {
-            device::Event::Added(_) => {
-                if self.displays.contains_key(card_name) {
-                    return;
-                }
-                debug!("DRM device added: {card_name}");
-                let actor = display::Display::spawn(display::Display::new(
-                    self.broker.clone(),
-                    card_name.to_owned(),
-                ));
-                actor.wait_for_startup().await;
-                self.displays.insert(card_name.to_owned(), actor);
-            }
+            device::Event::Added(_) => self.add_display(card_name).await,
             device::Event::Removed(_) => {
                 if let Some(actor) = self.displays.remove(card_name) {
                     debug!("DRM device removed: {card_name}");
@@ -503,6 +376,16 @@ impl Devices {
                 }
             }
         }
+    }
+
+    async fn add_display(&mut self, card: &str) {
+        if self.displays.contains_key(card) {
+            return;
+        }
+        debug!("DRM device added: {card}");
+        let actor = display::Display::spawn(display::Display::new(self.broker.clone(), card.to_owned()));
+        actor.wait_for_startup().await;
+        self.displays.insert(card.to_owned(), actor);
     }
 
     async fn handle_net_event(&mut self, event: &device::Event) {
@@ -601,12 +484,6 @@ impl Devices {
     async fn report_iface(&self, topic: &str, event: network::Event, iface: Iface) {
         self.publish(topic, network::Msg::Event(event));
         let _ = self.net.send(iface).await;
-    }
-}
-
-async fn stop_all<A: Actor>(map: &mut HashMap<String, ActorRef<A>>) {
-    for (_, actor) in map.drain() {
-        let _ = actor.stop_gracefully().await;
     }
 }
 

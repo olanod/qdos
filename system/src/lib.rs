@@ -155,16 +155,15 @@ fn run_system() {
 
         // hw must start next — it mounts /dev, /proc, /sys, /run
         // and loads kernel modules (including GPU drivers).
-        let hw = hw::device_manager(broker.clone(), net_tx).await;
-        if tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            hw.wait_for_startup(),
-        )
-        .await
-        .is_err()
-        {
-            tracing::warn!("Hardware init timed out after 30s — continuing with partial boot");
-        }
+        let devices = hw::start(broker.clone(), net_tx).await.unwrap_or_else(|e| {
+            tracing::error!("Hardware init failed: {e}");
+            exit(1)
+        });
+        let hw = tokio::spawn(async move {
+            if let Err(e) = devices.run().await {
+                tracing::error!("Device manager stopped: {e}");
+            }
+        });
 
         // These actors need /run to be mounted.
 

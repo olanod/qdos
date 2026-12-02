@@ -3,7 +3,7 @@ use qdos_system_api::{Envelope, display};
 
 use crate::BrokerRef;
 use tokio::{fs, io};
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 
 /// Manages a single DRM GPU card. Probes connectors via sysfs on startup
 /// and publishes display events to the broker.
@@ -111,8 +111,8 @@ impl Actor for Display {
         this.connectors = Self::probe_connectors(&this.card).await;
 
         let info = this.make_display_info();
-        debug!(
-            "DRM {}: {} connector(s), {} connected",
+        info!(
+            "Display {} ready: {} connector(s), {} connected",
             this.card,
             info.connectors.len(),
             info.connectors.iter().filter(|c| c.connected).count(),
@@ -209,12 +209,13 @@ fn parse_preferred_mode(content: &str) -> Option<&str> {
 }
 
 /// Extract a DRM card name from a uevent's devname or sysfs path.
-/// Returns None for render nodes (renderD*) or unparseable inputs.
+/// Returns None for render nodes (renderD*), connectors (card0-HDMI-A-1) or
+/// unparseable inputs.
 pub(crate) fn extract_card_name<'a>(devname: Option<&'a str>, path: &'a str) -> Option<&'a str> {
     let name = devname
         .and_then(|d| d.strip_prefix("dri/"))
         .or_else(|| std::path::Path::new(path).file_name()?.to_str())?;
-    if name.starts_with("card") {
+    if name.starts_with("card") && !name.contains('-') {
         Some(name)
     } else {
         None
@@ -329,6 +330,14 @@ mod tests {
     fn card_name_from_path_render_node() {
         assert_eq!(
             extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/renderD128"),
+            None,
+        );
+    }
+
+    #[test]
+    fn card_name_filters_connector() {
+        assert_eq!(
+            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/card0/card0-Virtual-1"),
             None,
         );
     }
