@@ -242,12 +242,12 @@ fn make_dev_extent(chunk_tree: u64, chunk_objectid: u64, chunk_offset: u64, leng
     d
 }
 
-fn make_root_item(bytenr: u64, objectid: u64) -> Vec<u8> {
+fn make_root_item(bytenr: u64, root_dirid: u64) -> Vec<u8> {
     // Root item is 439 bytes. Mostly zeros for an empty tree.
     let mut r = vec![0u8; 439];
     // Embedded inode item (160 bytes) at offset 0 — all zeros is fine.
     put_u64(&mut r, 160, GENERATION); // generation
-    put_u64(&mut r, 168, objectid); // root_dirid (6 for FS_TREE, 0 for others)
+    put_u64(&mut r, 168, root_dirid); // 256 for trees with a root directory, else 0
     put_u64(&mut r, 176, bytenr); // bytenr
     put_u64(&mut r, 184, 0); // byte_limit
     put_u64(&mut r, 192, NODE_SIZE as u64); // bytes_used (one node per tree)
@@ -342,12 +342,6 @@ fn write_btrfs_structures(f: &File, offset: u64, label: &str, dev_size: u64) -> 
     // ── Build tree leaves ───────────────────────────────────────
 
     // Root tree: references to all trees + root directory entries.
-    let empty_root_item = |bytenr| -> Vec<u8> {
-        let mut ri = make_root_item(bytenr, 0);
-        ri[192..200].copy_from_slice(&0u64.to_le_bytes()); // bytes_used = 0
-        ri
-    };
-
     let mut root = Leaf::new(&fs_uuid, &chunk_tree_uuid, BLK_ROOT, ROOT_TREE_OBJECTID);
     root.push(EXTENT_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_EXTENT, 0))?;
     root.push(DEV_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_DEV, 0))?;
@@ -362,11 +356,7 @@ fn write_btrfs_structures(f: &File, offset: u64, label: &str, dev_size: u64) -> 
         iref[10..10 + name.len()].copy_from_slice(name);
         root.push(FS_TREE_OBJECTID, INODE_REF_KEY, ROOT_TREE_DIR_OBJECTID, &iref)?;
     }
-    root.push(FS_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &{
-        let mut ri = make_root_item(BLK_FS, 256);
-        ri[192..200].copy_from_slice(&(NODE_SIZE as u64).to_le_bytes()); // bytes_used = nodesize
-        ri
-    })?;
+    root.push(FS_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_FS, 256))?;
 
     // ROOT_TREE_DIR (objectid=6) — inode for the root tree's directory.
     {
@@ -407,9 +397,9 @@ fn write_btrfs_structures(f: &File, offset: u64, label: &str, dev_size: u64) -> 
         root.push(ROOT_TREE_DIR_OBJECTID, DIR_ITEM_KEY, name_hash, &di)?;
     }
 
-    root.push(CSUM_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &empty_root_item(BLK_CSUM))?;
-    root.push(UUID_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &empty_root_item(BLK_UUID))?;
-    root.push(DATA_RELOC_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &empty_root_item(BLK_DATA_RELOC))?;
+    root.push(CSUM_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_CSUM, 0))?;
+    root.push(UUID_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_UUID, 0))?;
+    root.push(DATA_RELOC_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_DATA_RELOC, 256))?;
     let root_leaf = root.finish();
 
     // Extent tree: block groups + metadata extents with inline backrefs.
@@ -635,14 +625,16 @@ pub fn probe(dev_path: impl AsRef<Path>) -> io::Result<Option<Info>> {
 // ── Mount ───────────────────────────────────────────────────────────
 
 /// Mount a btrfs filesystem. Thin wrapper over the kernel mount syscall with
-/// `fstype="btrfs"` and empty data. Caller picks flags (e.g., `NOSUID`,
-/// `NODEV`, `RDONLY`).
+/// `fstype="btrfs"`. Caller picks flags (e.g., `NOSUID`, `NODEV`, `RDONLY`).
+///
+/// `format` writes no free-space tree; `space_cache=v2` makes the kernel build
+/// one on the first read-write mount instead of using the deprecated v1 cache.
 pub fn mount(
     dev: &str,
     mount_point: &str,
     flags: rustix::mount::MountFlags,
 ) -> io::Result<()> {
-    rustix::mount::mount(dev, mount_point, "btrfs", flags, c"")
+    rustix::mount::mount(dev, mount_point, "btrfs", flags, c"space_cache=v2")
         .map_err(io::Error::from)
 }
 
@@ -710,14 +702,12 @@ mod tests {
         format(&create_image(path, size), 0, size, "qdos-test").expect("format");
 
         match Command::new("btrfs").args(["check", path]).output() {
-            Ok(o) => {
-                let out = String::from_utf8_lossy(&o.stdout);
-                let err = String::from_utf8_lossy(&o.stderr);
-                // data_reloc tree's ".." inode_ref triggers "link count wrong"
-                // in btrfs-check but the kernel mounts fine. Accept this.
-                let fatal = err.contains("corrupt") || out.contains("corrupt");
-                assert!(!fatal, "btrfs check found corruption:\n{out}\n{err}");
-            }
+            Ok(o) => assert!(
+                o.status.success(),
+                "btrfs check failed:\n{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr),
+            ),
             Err(e) => println!("btrfs not available ({e}), skipping"),
         }
         std::fs::remove_file(path).ok();

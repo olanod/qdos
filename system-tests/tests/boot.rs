@@ -1,5 +1,6 @@
 //! Boot smoke test: boots the x86 image in `out/` under QEMU with KVM, waits
-//! for the boot markers on the serial console, then shuts the machine down
+//! for the boot markers on the serial console, hot-plugs a second disk that
+//! claims to be the root and checks it is refused, then shuts the machine down
 //! with ctrl-alt-del and checks that the system stopped cleanly.
 //!
 //! Needs `/dev/kvm` and a packed image; run it with `just smoke`.
@@ -20,10 +21,13 @@ const BOOT_MARKERS: &[&str] = &[
     "Configured eth0 via DHCP",
     "Mounted root vda2 at /qdos (read-write)",
 ];
+/// The daemon's refusal of the hot-plugged disk carrying the root label.
+const HOTPLUG_MARKER: &str = "also carries the root label, not mounted";
 /// The supervisor's line after the system process exited with status 0.
 const STOP_MARKER: &str = "supervisor: powering off (code=0)";
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Kills QEMU when the test ends early.
@@ -53,8 +57,13 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let monitor = work.join("monitor.sock");
     let _ = fs::remove_file(&serial);
     let _ = fs::remove_file(&monitor);
+    let spare = work.join("spare.img");
+    let size = 64 << 20;
+    let file = fs::File::create(&spare).unwrap();
+    file.set_len(size).unwrap();
+    btrfs::format(&file, 0, size, "qdos").unwrap();
 
-    let mut vm = Vm(qemu(&out, &serial, &monitor));
+    let mut vm = Vm(qemu(&out, &serial, &monitor, &spare));
     // Kernel and daemon output interleave on the console and may split UTF-8.
     let read_log = || String::from_utf8_lossy(&fs::read(&serial).unwrap_or_default()).into_owned();
 
@@ -65,6 +74,10 @@ fn boots_and_stops_on_ctrl_alt_del() {
     // Stop even after a boot timeout, so the shutdown path is still checked.
     if !vm.exited() {
         let mut mon = UnixStream::connect(&monitor).expect("connect to the qemu monitor");
+        mon.write_all(b"device_add virtio-blk-pci,drive=spare,bus=port1\n").unwrap();
+        let plugged = Instant::now();
+        wait_until(HOTPLUG_TIMEOUT, || read_log().contains(HOTPLUG_MARKER) || vm.exited());
+        println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
         mon.write_all(b"sendkey ctrl-alt-delete\n").unwrap();
         // Keep the monitor connection open until QEMU exits.
         wait_until(STOP_TIMEOUT, || vm.exited());
@@ -73,7 +86,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let log = read_log();
     let missing: Vec<_> = BOOT_MARKERS
         .iter()
-        .chain([&STOP_MARKER])
+        .chain([&HOTPLUG_MARKER, &STOP_MARKER])
         .filter(|m| !log.contains(**m))
         .collect();
     let lines: Vec<_> = log.lines().collect();
@@ -88,7 +101,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
     );
 }
 
-fn qemu(out: &Path, serial: &Path, monitor: &Path) -> Child {
+fn qemu(out: &Path, serial: &Path, monitor: &Path, spare: &Path) -> Child {
     let file = |name: &str| out.join(name).into_os_string().into_string().unwrap();
     Command::new("qemu-system-x86_64")
         .args(["-M", "q35", "-cpu", "host", "-enable-kvm", "-m", "1024", "-smp", "2"])
@@ -96,6 +109,10 @@ fn qemu(out: &Path, serial: &Path, monitor: &Path) -> Child {
         .args(["-device", "virtio-gpu-pci", "-vga", "none"])
         .arg("-drive")
         .arg(format!("file={},if=virtio,format=raw,snapshot=on", file("qdos-qemux86.img")))
+        // An empty PCIe slot and the disk to plug into it once the system is up.
+        .args(["-device", "pcie-root-port,id=port1,chassis=1"])
+        .arg("-drive")
+        .arg(format!("file={},if=none,id=spare,format=raw", spare.display()))
         .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
         .args(["-display", "none", "-no-reboot"])
         .arg("-serial")

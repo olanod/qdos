@@ -95,14 +95,15 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
      `nosuid,nodev,noexec`. Once mounted it cannot be displaced or shadowed; a second
      filesystem with that label is refused with a warning. No other filesystem is
      mounted automatically any more.
-   - Found on the way, to fix next:
-     - **Hot-plug events arrive late or never.** The uevent socket is read through a
-       tokio stream type that stops after one message, so queued events wait for the
-       next one. This affects every hot-plug path, displays included, and it means the
-       refusal of a later-plugged `qdos` disk is tested only for disks present at boot.
-     - `btrfs check` reports a wrong link count in a filesystem our formatter just wrote
-       (the kernel mounts it without complaint).
-     - The kernel warns that the filesystem uses the deprecated space cache v1.
+   - Found and fixed on the way: hot-plug events arrived late or never (the uevent
+     socket was read through a stream type that stalls after one message); `btrfs check`
+     rejected a filesystem our formatter had just written; the kernel warned about the
+     deprecated space cache. The smoke test now hot-plugs a second `qdos` disk and
+     requires the refusal.
+   - Still open, for the devices task in B3: **a device plugged in after boot gets no
+     driver.** Modules are loaded by modalias only during the boot-time scan, so a USB
+     stick or keyboard that appears later is ignored unless its driver happens to be
+     loaded already.
 3. **Tasks instead of actors** (see below).
 4. **Hardening the update path depends on:** supervisor policy (restart with backoff;
    crash during a trial boot → reboot → bootcount), `sync` + unmount before reboot,
@@ -255,8 +256,8 @@ event-injection hole stays open until slice 4 of B3.
 
 ## Next
 
-The three findings under B2 (hot-plug events first), then slice 1 of B3. In qdboot, the
-board profiles with version pins (A1). Track C waits on the four
+Slice 1 of B3, and the A/B boot design (A2 to A4) once its research is in. In qdboot,
+the board profiles with version pins (A1). Track C waits on the four
 decisions at the end of its design.
 
 ## Open questions

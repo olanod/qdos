@@ -5,9 +5,10 @@ use qdos_system_api::{Envelope, device};
 
 use crate::BrokerRef;
 use rustix::{
+    io::Errno,
     mount::{MountFlags, mount},
     net::{
-        self, AddressFamily, SocketFlags, SocketType,
+        self, AddressFamily, RecvFlags, SocketFlags, SocketType,
         netlink::{KOBJECT_UEVENT, SocketAddrNetlink},
     },
     system,
@@ -15,15 +16,14 @@ use rustix::{
 use std::{
     collections::{HashMap, HashSet},
     io::Read,
-    os::unix::net::UnixStream as StdUnixStream,
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     str,
     sync::Arc,
 };
 use tokio::{
     fs,
-    io::{self, AsyncReadExt},
-    net::UnixStream,
+    io::{self, Interest, unix::AsyncFd},
     sync::{Semaphore, mpsc},
     task::{AbortHandle, JoinSet},
 };
@@ -99,7 +99,7 @@ pub struct Devices {
     ifaces: HashMap<String, ActorRef<network::NetIface>>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
-    mon_socket: StdUnixStream,
+    mon_socket: OwnedFd,
     mon_abort: Option<AbortHandle>,
 }
 
@@ -286,7 +286,7 @@ impl Devices {
             ifaces: HashMap::new(),
             mod_db,
             modules: HashSet::new(),
-            mon_socket: StdUnixStream::from(socket),
+            mon_socket: socket,
             mon_abort: None,
         }
     }
@@ -316,30 +316,46 @@ impl Devices {
     }
 
     fn device_monitor(
-        socket: StdUnixStream,
+        socket: OwnedFd,
     ) -> io::Result<(impl Stream<Item = device::Event>, AbortHandle)> {
-        let mut sock_stream = UnixStream::from_std(socket)?;
+        let socket = AsyncFd::with_interest(socket, Interest::READABLE)?;
         let (tx, rx) = mpsc::channel(10);
         let handle = tokio::spawn(async move {
-            {
-                let mut buf = vec![0u8; 8192];
-                loop {
-                    let Ok(n) = sock_stream
-                        .read(&mut buf)
-                        .await
-                        .inspect_err(|e| warn!("{e}"))
-                    else {
-                        break;
+            let mut buf = vec![0u8; 8192];
+            // Fails only when the runtime shuts down.
+            while let Ok(mut ready) = socket.readable().await {
+                // Each receive returns one datagram: drain the queue before waiting again.
+                while let Ok(received) = ready.try_io(|fd| {
+                    net::recvfrom(fd, &mut buf[..], RecvFlags::empty()).map_err(io::Error::from)
+                }) {
+                    let (n, from) = match received {
+                        Ok((n, _, from)) => (n, from),
+                        // Rescanning for the lost events belongs to the device-handling redesign.
+                        Err(e) if e.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
+                            warn!("uevents lost, receive buffer overflowed");
+                            continue;
+                        }
+                        Err(e) => {
+                            warn!("uevent monitor stopped: {e}");
+                            return;
+                        }
                     };
+                    let from_kernel = from
+                        .and_then(|addr| SocketAddrNetlink::try_from(addr).ok())
+                        .is_some_and(|addr| addr.pid() == 0);
+                    if !from_kernel {
+                        debug!("dropped a uevent not sent by the kernel");
+                        continue;
+                    }
                     let Some(uevent) = parse_uevent(&buf[..n]) else {
                         warn!("failed to parse uevent");
                         continue;
                     };
-                    tx.send(uevent).await.map_err(io::Error::other)?;
+                    if tx.send(uevent).await.is_err() {
+                        return;
+                    }
                 }
-                Ok::<_, io::Error>(())
             }
-            .inspect_err(|e| debug!("uevent monitor err: {e}"))
         });
         Ok((ReceiverStream::new(rx), handle.abort_handle()))
     }
