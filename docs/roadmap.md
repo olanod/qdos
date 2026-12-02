@@ -28,6 +28,7 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | Suspend does not work on that kernel: design for fast cold boot | 2026-12-02 |
 | Companion firmware supports several boards, ESP32-S3 ones first; a Rust base for the BL808 (Sipeed M1s) is a separate side project | 2026-12-02 |
 | Bootloader and updates (system and firmware) come first, so iteration is easy | 2026-12-02 |
+| Delete `hw/audio` for now; keep the container mode (`just rc`) until B3 shows whether a host-process harness replaces it | 2026-12-02 |
 
 ## Tracks
 
@@ -167,8 +168,9 @@ and the smoke test green:
 Tests that depend on the broker today (the display hotplug chain, the IPC tests) are
 rewritten to assert the same behaviour, not deleted.
 
-Not ported unless a decision says otherwise: `hw/audio` and the audio API (a sysfs probe
-with no consumer), the WiFi stub that reports success without connecting.
+Not ported: `hw/audio` and the audio API (a sysfs probe with no consumer) are deleted
+before the migration and return when a feature needs them; the WiFi stub that reports
+success without connecting goes too.
 
 ## Rules across SBC and MCU
 
@@ -216,6 +218,5 @@ its uevent loop stops on any read error.
 ## Open questions
 
 - Which companion board first, and how is it wired and powered next to the PiSugar?
-- Is the non-VM mode (`just rc`, fake hardware) worth keeping once the smoke test is
-  fast, or does a host-process harness replace it?
-- Does `hw/audio` go now?
+- Does a host-process test harness replace the container mode (`just rc`)? Decided
+  during B3.
