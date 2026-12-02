@@ -43,30 +43,26 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    (A733: blob at 128 KiB, partition 1 at 16 MiB), module list. Outputs: `image`,
    `initrd` (QEMU direct boot), later `bundle`. Packages are verified first, on their
    own (see "Package verification"); version pins arrive with the profiles.
-2. **Image layout:** bootloader blob, redundant U-Boot env, FAT boot partition with
-   `/A/{Image,initrd,dtb}` and `/B/…`, and a btrfs data partition
-   **pre-formatted by qdboot** (shared with B2).
-3. **QEMU boot-chain mode:** U-Boot boots the real image, with an emulated watchdog. This
-   is where A/B is tested.
-4. **A/B with rollback:** a U-Boot script picks the trial or the committed slot; U-Boot's
-   bootcount + `altbootcmd` fall back. Only Linux writes the env (a small Rust writer);
-   the env flip is the one commit point. The bootcount backend is swappable (env in QEMU,
-   RTC register on the A733).
+2. **Image layout:** bootloader blob, a `boot` partition holding only the boot script,
+   two raw state copies, a FAT partition per slot (`Image`, `initrd`, `dtb`, `cmdline`),
+   and a btrfs data partition **pre-formatted by qdboot** (shared with B2).
+3. **QEMU boot-chain mode:** Alpine's U-Boot boots the real image on emulated aarch64,
+   with an emulated watchdog. This is where A/B is tested.
+4. **A/B with rollback:** a new slot gets one attempt. Linux arms it, the boot script
+   consumes it before booting the trial slot, and Linux commits it when healthy. A
+   normal boot writes nothing.
 5. **Daemon side** (new code, written as plain tasks): open `/dev/watchdog` early; commit
    a trial boot only when healthy; apply a bundle to the inactive slot.
-6. **Update bundle:** manifest + kernel + initrd + DTB + optional MCU firmware, signed
-   (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
+6. **Update bundle:** manifest + the image of a slot partition + optional MCU firmware,
+   signed (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
    since WiFi is an open risk on the target. Security review before it lands.
 7. **MCU leg:** flash the companion from the SBC (depends on track C).
 
-Open in A2: the pre-formatted filesystem is as large as the image, so on real media it
-has to grow to fill the card at first boot (GPT entry, then a btrfs resize). And the
-root filesystem is found by its label, which any plugged-in disk can carry: the boot
-chain should name the root by UUID on the kernel command line.
+Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), a proposal: the parts
+of the scheme the research did not run are being tested in QEMU now.
 
-To settle in A3: which architecture runs boot-chain mode and where its U-Boot binary
-comes from (Alpine packages one for QEMU); and whether the slot logic lives in the env
-image qdboot writes (as script variables) or in a `boot.scr`, which needs an image header.
+Open in A2: the pre-formatted filesystem is as large as the image, so on real media it
+has to grow to fill the card at first boot (GPT entry, then a btrfs resize).
 
 ### B. Daemon
 
@@ -280,15 +276,16 @@ other clients.
 
 ## Next
 
-Slice 2 of B3 (display, then the device actor), and the A/B boot design (A2 to A4),
-whose research is in `target/research/uboot-ab.md`. In qdboot, the board profiles with
-version pins (A1). Track C waits on the four
+Slice 2 of B3 (display, then the device actor). For track A: the results of the QEMU
+experiment go into [boot-updates.md](boot-updates.md), then its first milestone (the
+image boots through U-Boot), together with the board profiles and version pins (A1). Track C waits on the four
 decisions at the end of its design.
 
 ## Open questions
 
 - The four companion decisions in [companion-firmware.md](companion-firmware.md):
   update model, first board, power, and which USB port.
+- The five boot and update decisions at the end of [boot-updates.md](boot-updates.md).
 - Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
   pinned.
 - Does a host-process test harness replace the container mode (`just rc`)? Decided
