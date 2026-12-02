@@ -1,9 +1,15 @@
 use flate2::bufread::GzDecoder;
 use kameo::{message::StreamMessage, prelude::*};
 use modules_db::ModulesDb;
-use qdos_system_api::{Envelope, Msg, device};
+use qdos_system_api::{
+    Envelope, Msg, device,
+    network::{self, Event::InterfaceUp, LinkState},
+};
 
-use crate::BrokerRef;
+use crate::{
+    BrokerRef,
+    network::{Iface, read_iface},
+};
 use rustix::{
     io::Errno,
     mount::{MountFlags, mount},
@@ -33,7 +39,6 @@ use tracing::{debug, trace, warn};
 pub(crate) mod display;
 pub mod input;
 mod modules_db;
-pub(crate) mod network;
 pub(crate) mod storage;
 
 /// Read a sysfs file and trim whitespace. Returns empty string on failure.
@@ -85,10 +90,10 @@ const BOARD_MODULES: &[&str] = {
     { &[] }
 };
 
-pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
+pub async fn device_manager(broker: BrokerRef, net: mpsc::Sender<Iface>) -> ActorRef<Devices> {
     let kernel_ver = crate::kernel::release().await;
     let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
-    Devices::spawn(Devices::new(mod_db, broker))
+    Devices::spawn(Devices::new(mod_db, broker, net))
 }
 
 pub struct Devices {
@@ -100,7 +105,9 @@ pub struct Devices {
     /// the mount outlives the device node.
     root: Option<String>,
     displays: HashMap<String, ActorRef<display::Display>>,
-    ifaces: HashMap<String, ActorRef<network::NetIface>>,
+    /// Network interfaces and their last link state.
+    ifaces: HashMap<String, LinkState>,
+    net: mpsc::Sender<Iface>,
     modules: HashSet<PathBuf>,
     mod_db: ModulesDb,
     mon_socket: OwnedFd,
@@ -263,7 +270,7 @@ impl Message<DeviceDetected> for Devices {
 }
 
 impl Devices {
-    pub fn new(mod_db: ModulesDb, broker: BrokerRef) -> Self {
+    pub fn new(mod_db: ModulesDb, broker: BrokerRef, net: mpsc::Sender<Iface>) -> Self {
         let socket = net::socket_with(
             AddressFamily::NETLINK,
             SocketType::RAW,
@@ -278,6 +285,7 @@ impl Devices {
             root: None,
             displays: HashMap::new(),
             ifaces: HashMap::new(),
+            net,
             mod_db,
             modules: HashSet::new(),
             mon_socket: socket,
@@ -425,7 +433,6 @@ impl Actor for Devices {
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), Self::Error> {
-        stop_all(&mut self.ifaces).await;
         stop_all(&mut self.displays).await;
         if let Some(task) = self.mon_abort.as_ref() {
             trace!("Stopping monitor stream");
@@ -518,15 +525,27 @@ impl Devices {
         match &event {
             device::Event::Added(_) => self.add_iface(iface_name).await,
             device::Event::Removed(_) => {
-                if let Some(actor) = self.ifaces.remove(iface_name) {
+                if self.ifaces.remove(iface_name).is_some() {
                     debug!("Network interface removed: {iface_name}");
-                    let _ = actor.stop_gracefully().await;
+                    let event = network::Event::InterfaceDown(iface_name.into());
+                    self.report_iface("network/interface_down", event, Iface::Removed(iface_name.into()))
+                        .await;
                 }
             }
             device::Event::Changed(_) => {
-                if let Some(actor) = self.ifaces.get(iface_name) {
-                    let _ = actor.tell(network::LinkChanged).await;
+                let Some(link) = self.ifaces.get_mut(iface_name) else {
+                    return;
+                };
+                let info = read_iface(iface_name).await;
+                if *link == info.link_state {
+                    return;
                 }
+                *link = info.link_state.clone();
+                let topic = match info.link_state {
+                    LinkState::Up => "network/link_up",
+                    _ => "network/link_down",
+                };
+                self.report_iface(topic, InterfaceUp(info.clone()), Iface::Updated(info)).await;
             }
         }
     }
@@ -573,10 +592,15 @@ impl Devices {
             return;
         }
         debug!("Network interface added: {name}");
-        let actor =
-            network::NetIface::spawn(network::NetIface::new(self.broker.clone(), name.to_owned()));
-        actor.wait_for_startup().await;
-        self.ifaces.insert(name.to_owned(), actor);
+        let info = read_iface(name).await;
+        self.ifaces.insert(name.to_owned(), info.link_state.clone());
+        self.report_iface("network/interface_up", InterfaceUp(info.clone()), Iface::Updated(info)).await;
+    }
+
+    /// Publishes `event` for IPC clients and reports the interface to the network task.
+    async fn report_iface(&self, topic: &str, event: network::Event, iface: Iface) {
+        self.publish(topic, network::Msg::Event(event));
+        let _ = self.net.send(iface).await;
     }
 }
 

@@ -5,17 +5,17 @@ use qdos_system_api::msg::log as log_msg;
 use qdos_system_api::{Envelope, Msg as WireMsg, system as sys_msg};
 
 use crate::BrokerRef;
-use tokio::io;
-use tracing::info;
+use std::time::Duration;
+use tokio::{io, task::JoinHandle, time::timeout};
+use tracing::{info, warn};
 
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
-use crate::network::NetworkManager;
 
 #[derive(Actor)]
 pub struct System {
     hw: ActorRef<Devices>,
-    net: ActorRef<NetworkManager>,
+    net: JoinHandle<()>,
     broker: BrokerRef,
     ipc: ActorRef<IpcBridge>,
 }
@@ -53,10 +53,12 @@ impl Message<Cmd> for System {
 
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
-                let _ = self.net.stop_gracefully().await;
-                self.net.wait_for_shutdown().await;
                 let _ = self.hw.stop_gracefully().await;
                 self.hw.wait_for_shutdown().await;
+                // Stopping hw closed the network task's inbox.
+                if timeout(Duration::from_millis(200), &mut self.net).await.is_err() {
+                    warn!("Network task did not stop");
+                }
                 cx.stop();
             }
         };
@@ -101,7 +103,7 @@ impl System {
     pub fn new(
         broker: BrokerRef,
         hw: ActorRef<Devices>,
-        net: ActorRef<NetworkManager>,
+        net: JoinHandle<()>,
         ipc: ActorRef<IpcBridge>,
     ) -> Self {
         System {

@@ -204,22 +204,24 @@ shape:
 Slices land one at a time (they share `lib.rs` and `system.rs`), each with `just test`
 and the smoke test green on both profiles:
 
-1. **Storage and network, end to end.** Sets the pattern; reviewed for elegance before
-   it is repeated.
-   - Probing a block device or a network interface becomes a plain function called by
-     the device actor. The `Storage` and `NetIface` actors go, and with them the
-     process-wide "root claimed" flag: the device actor owns that state.
-   - The network manager becomes a task, `async fn run(inbox, …)`, fed by the device
-     actor over a bounded typed channel. It no longer listens to the broker, so a client
-     can no longer make it configure an interface by publishing a forged event. The
-     ordering workaround in `lib.rs` goes too: the channel buffers.
-   - Its request handlers, which no client can reach, and the WiFi, Bluetooth and LoRa
-     stubs go.
-   - It stops when its inbox closes, after the device actor has stopped.
+1. **Storage and network, end to end** — done. It sets the pattern for the rest.
+   - Probing a block device or reading a network interface is a plain function called
+     by the device actor. The `Storage` and `NetIface` actors are gone, and with them
+     the process-wide "root claimed" flag: the device actor owns that state.
+   - The network manager is a task, `network::run(inbox, broker)`, fed by the device
+     actor over a bounded typed channel. It no longer listens to the broker. The
+     ordering workaround in `lib.rs` is gone too: the channel buffers.
+   - Its request handlers, which no client could reach, and the WiFi, Bluetooth and
+     LoRa stubs are deleted.
+   - It stops when its inbox closes, after the device actor has stopped. DHCP is now
+     async, so a stop while a request is waiting takes about 20 ms; before, the
+     blocking request made the supervisor kill the process after 2 s.
    - Events for IPC clients still go through the broker until slice 4.
-   - Markers: root mounted, DHCP configured, the hot-plugged disk refused.
    - No `watch` for the root yet: since the installer went nothing in the daemon waits
      for it. It arrives with its first consumer.
+   - Left as it was, for the network work: DHCP is tried once per interface and
+     retried only when the kernel reports a change for it; an interface that loses its
+     link stays "connected"; leases are not renewed.
 2. Display, then the device actor itself becomes a task. It also starts loading modules
    for devices plugged in after boot.
 3. Input manager.
@@ -255,10 +257,12 @@ fd handout, MCU flashing and recovery, anything that touches secure boot or eFus
 Known issues in the current code:
 
 - **Authorisation is by topic, dispatch is by payload.** A client may publish to any
-  topic ending in `/request`, and services match on the message type. So a client can
-  send a `network::Event::InterfaceUp` on `network/request`, and the root daemon brings
-  up and configures an interface of the client's choosing. Fixed by construction in B3
-  (typed requests), completed in B5.
+  topic ending in `/request`, with any message type as the payload. The one service
+  that acted on such events, the network manager, no longer reads the broker (slice 1
+  of B3), so a forged `InterfaceUp` no longer makes the daemon configure an interface.
+  What stays open until slice 4: a forged event still reaches the other IPC clients as
+  if the daemon had sent it. The only service still reading the broker is `System`
+  (shutdown, reboot and log queries), which matches on the topic.
 - **The root filesystem is found by its label,** which any disk can carry. A disk
   present at boot can win the race against the real one (A2: name the root by UUID on
   the kernel command line).
@@ -270,13 +274,15 @@ Known issues in the current code:
   that (A1).
 - **Any crash powers the device off** (B4).
 
-Until B5 lands, no less-privileged or network-reachable client talks to the daemon. The
-event-injection hole stays open until slice 4 of B3.
+Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
+any client can still shut the system down or reboot it, and can forge events for the
+other clients.
 
 ## Next
 
-Slice 1 of B3, and the A/B boot design (A2 to A4) once its research is in. In qdboot,
-the board profiles with version pins (A1). Track C waits on the four
+Slice 2 of B3 (display, then the device actor), and the A/B boot design (A2 to A4),
+whose research is in `target/research/uboot-ab.md`. In qdboot, the board profiles with
+version pins (A1). Track C waits on the four
 decisions at the end of its design.
 
 ## Open questions

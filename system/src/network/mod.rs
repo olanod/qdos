@@ -1,231 +1,133 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::net::Ipv4Addr;
-use std::sync::Arc;
 
-use kameo::prelude::*;
-use qdos_system_api::{Envelope, Msg, network};
+use qdos_system_api::{Envelope, network};
 
 use crate::BrokerRef;
-use tokio::io;
-use tracing::{debug, info, trace, warn};
+use network::{InterfaceInfo, InterfaceKind, LinkState};
+use tokio::{
+    fs, io,
+    sync::mpsc,
+    task::{AbortHandle, JoinSet},
+};
+use tracing::{debug, info, warn};
 
 mod dhcp;
 mod link;
 
-/// System-level network manager. Coordinates higher-level networking concerns
-/// across all interface types: wired, wifi, bluetooth, lora.
-///
-/// Subscribes to `network/*` broker events from `hw::NetIface` actors to
-/// track known interfaces. Auto-configures Ethernet interfaces via DHCP.
-pub struct NetworkManager {
-    broker: BrokerRef,
-    interfaces: HashMap<String, network::InterfaceInfo>,
-    connections: HashMap<String, network::ConnectionInfo>,
+/// What the device side reports about a network interface.
+pub enum Iface {
+    /// It appeared, or its link state changed.
+    Updated(InterfaceInfo),
+    Removed(String),
 }
 
-pub fn network_manager(broker: BrokerRef) -> ActorRef<NetworkManager> {
-    NetworkManager::spawn(NetworkManager {
-        broker,
-        interfaces: HashMap::new(),
-        connections: HashMap::new(),
-    })
-}
-
-#[messages]
-impl NetworkManager {
-    /// List all known network interfaces.
-    #[message]
-    pub fn list_interfaces(&self) -> Vec<network::InterfaceInfo> {
-        self.interfaces.values().cloned().collect()
-    }
-
-    /// Get info for a specific interface.
-    #[message]
-    pub fn interface(&self, name: String) -> Option<network::InterfaceInfo> {
-        self.interfaces.get(&name).cloned()
-    }
-
-    /// List all active connections.
-    #[message]
-    pub fn list_connections(&self) -> Vec<network::ConnectionInfo> {
-        self.connections.values().cloned().collect()
-    }
-
-    /// Get connection info for a specific interface.
-    #[message]
-    pub fn connection(&self, interface: String) -> Option<network::ConnectionInfo> {
-        self.connections.get(&interface).cloned()
-    }
-
-    /// Called when auto-configure completes for an interface.
-    #[message]
-    async fn configured(&mut self, interface: String, conn: network::ConnectionInfo) {
-        self.connections.insert(interface, conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn));
-
-    }
-
-    /// Request a wifi connection.
-    #[message]
-    pub async fn connect_wifi(
-        &mut self,
-        interface: String,
-        ssid: String,
-        _passphrase: String,
-    ) -> io::Result<()> {
-        info!("Connecting wifi on {interface} to {ssid}");
-        // TODO: wpa_supplicant or iwd integration, then DHCP
-        let conn = network::ConnectionInfo {
-            interface: interface.clone(),
-            details: network::ConnectionDetails::Wifi {
-                ssid,
-                signal_dbm: 0,
+/// Configures Ethernet interfaces reported by `inbox` via DHCP, one configuration
+/// per interface at a time, and publishes `network/connected` for each one done.
+/// Returns when `inbox` closes, dropping the configurations in flight.
+pub async fn run(mut inbox: mpsc::Receiver<Iface>, broker: BrokerRef) {
+    // Ethernet interfaces being configured or connected, with their configuration.
+    let mut wired: HashMap<String, AbortHandle> = HashMap::new();
+    let mut configs = JoinSet::new();
+    loop {
+        tokio::select! {
+            msg = inbox.recv() => match msg {
+                None => return,
+                Some(Iface::Updated(info)) => {
+                    if info.kind == InterfaceKind::Ethernet
+                        && let Entry::Vacant(slot) = wired.entry(info.name.clone())
+                    {
+                        slot.insert(configs.spawn(async move {
+                            let result = auto_configure(&info).await;
+                            (info.name, result)
+                        }));
+                    }
+                }
+                Some(Iface::Removed(name)) => {
+                    if let Some(config) = wired.remove(&name) {
+                        config.abort();
+                    }
+                }
             },
-        };
-        self.connections.insert(interface.clone(), conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn));
-
-        Ok(())
-    }
-
-    /// Request a bluetooth network connection.
-    #[message]
-    pub async fn connect_bluetooth(
-        &mut self,
-        interface: String,
-        peer_mac: String,
-    ) -> io::Result<()> {
-        info!("Connecting bluetooth on {interface} to {peer_mac}");
-        // TODO: bluetoothctl / BlueZ integration
-        let conn = network::ConnectionInfo {
-            interface: interface.clone(),
-            details: network::ConnectionDetails::Bluetooth {
-                peer_name: String::new(),
-                peer_mac,
-            },
-        };
-        self.connections.insert(interface.clone(), conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn));
-
-        Ok(())
-    }
-
-    /// Request a LoRa connection.
-    #[message]
-    pub async fn connect_lora(
-        &mut self,
-        interface: String,
-        frequency_hz: u32,
-        spreading_factor: u8,
-    ) -> io::Result<()> {
-        info!("Connecting LoRa on {interface} freq={frequency_hz}Hz sf={spreading_factor}");
-        // TODO: LoRa radio configuration
-        let conn = network::ConnectionInfo {
-            interface: interface.clone(),
-            details: network::ConnectionDetails::Lora {
-                frequency_hz,
-                spreading_factor,
-            },
-        };
-        self.connections.insert(interface.clone(), conn.clone());
-        self.publish("network/connected", network::Event::Connected(conn));
-
-        Ok(())
-    }
-
-    /// Disconnect an interface.
-    #[message]
-    pub async fn disconnect(&mut self, interface: String) -> io::Result<()> {
-        if self.connections.remove(&interface).is_some() {
-            debug!("Disconnecting {interface}");
-            self.publish(
-                "network/disconnected",
-                network::Event::Disconnected {
-                    interface,
-                    reason: "requested".into(),
-                },
-            );
-
-        }
-        Ok(())
-    }
-}
-
-/// Receive network events delivered by the broker.
-impl Message<Arc<Envelope>> for NetworkManager {
-    type Reply = ();
-
-    async fn handle(&mut self, msg: Arc<Envelope>, ctx: &mut Context<Self, Self::Reply>) {
-        let envelope = Arc::unwrap_or_clone(msg);
-        let Msg::Network(network::Msg::Event(event)) = envelope.msg else {
-            return;
-        };
-        trace!("network event: {event:?}");
-        match event {
-            network::Event::InterfaceUp(info) => {
-                let should_configure = matches!(info.kind, network::InterfaceKind::Ethernet)
-                    && !self.connections.contains_key(&info.name);
-                self.interfaces.insert(info.name.clone(), info.clone());
-                if should_configure {
-                    let actor_ref = ctx.actor_ref().clone();
-                    tokio::spawn(async move {
-                        match auto_configure(&info).await {
-                            Ok(conn) => {
-                                let _ = actor_ref
-                                    .tell(Configured {
-                                        interface: info.name,
-                                        conn,
-                                    })
-                                    .await;
-                            }
-                            Err(e) => warn!("auto-configure {} failed: {e}", info.name),
-                        }
-                    });
+            Some(done) = configs.join_next_with_id() => {
+                // Aborted: its interface was removed.
+                let Ok((id, (name, result))) = done else { continue };
+                // Finished just before its interface was removed.
+                if wired.get(&name).is_none_or(|config| config.id() != id) {
+                    continue;
+                }
+                match result {
+                    Ok(conn) => {
+                        let topic = "network/connected";
+                        let event = network::Msg::Event(network::Event::Connected(conn));
+                        let message = Envelope::new(topic, event);
+                        let _ = broker.tell(qdos_broker::Publish { topic: topic.into(), message }).try_send();
+                    }
+                    Err(e) => {
+                        warn!("auto-configure {name} failed: {e}");
+                        wired.remove(&name);
+                    }
                 }
             }
-            network::Event::InterfaceDown(name) => {
-                self.interfaces.remove(&name);
-                self.connections.remove(&name);
-            }
-            _ => {}
         }
     }
 }
 
-impl Actor for NetworkManager {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(this: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        let _ = this.broker.ask(qdos_broker::Subscribe {
-            pattern: "network/*".into(),
-            recipient: actor_ref.clone().recipient(),
-            policy: qdos_broker::Policy::BestEffort,
-        }).await.map_err(|e| io::Error::other(e.to_string()))?;
-        debug!("Network manager started");
-        Ok(this)
-    }
-
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        _reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        debug!(
-            "Network manager stopping, {} active connections",
-            self.connections.len()
-        );
-        self.connections.clear();
-        Ok(())
-    }
+/// Reads the network interface `name` from sysfs.
+pub async fn read_iface(name: &str) -> InterfaceInfo {
+    let sys = format!("/sys/class/net/{name}");
+    let info = InterfaceInfo {
+        name: name.into(),
+        mac: sysfs(&sys, "address").await,
+        kind: iface_kind(&sys).await,
+        link_state: match sysfs(&sys, "operstate").await.as_str() {
+            "up" => LinkState::Up,
+            "down" => LinkState::Down,
+            "dormant" => LinkState::Dormant,
+            _ => LinkState::Unknown,
+        },
+        index: sysfs(&sys, "ifindex").await.parse().unwrap_or(0),
+        mtu: sysfs(&sys, "mtu").await.parse().unwrap_or(1500),
+    };
+    debug!(
+        "Interface {name} ({:?}) link={:?} mac={}",
+        info.kind, info.link_state, info.mac
+    );
+    info
 }
 
-impl NetworkManager {
-    fn publish(&self, topic: &str, event: network::Event) {
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, network::Msg::Event(event)) })
-            .try_send();
+async fn sysfs(sys: &str, attr: &str) -> String {
+    fs::read_to_string(format!("{sys}/{attr}"))
+        .await
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+async fn iface_kind(sys: &str) -> InterfaceKind {
+    let exists = async |path: &str| {
+        fs::try_exists(format!("{sys}/{path}"))
+            .await
+            .unwrap_or(false)
+    };
+    // ARPHRD_* type
+    match sysfs(sys, "type").await.parse::<u32>().unwrap_or(0) {
+        772 => InterfaceKind::Loopback,
+        1 if exists("wireless").await || exists("phy80211").await => InterfaceKind::Wifi,
+        1 if fs::read_link(format!("{sys}/device/subsystem"))
+            .await
+            .is_ok_and(|s| s.ends_with("bluetooth")) =>
+        {
+            InterfaceKind::Bluetooth
+        }
+        1 => InterfaceKind::Ethernet,
+        _ if sysfs(sys, "device/uevent")
+            .await
+            .to_lowercase()
+            .contains("lora") =>
+        {
+            InterfaceKind::Lora
+        }
+        n => InterfaceKind::Other(format!("type_{n}")),
     }
 }
 

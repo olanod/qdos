@@ -1,11 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, device, network};
 
-use crate::BrokerRef;
-use tokio::{fs, io};
-use tracing::debug;
+use crate::{
+    BrokerRef,
+    network::{Iface, read_iface},
+};
+use tokio::{fs, io, sync::mpsc};
 
 pub type Devices = ContainerHw;
 
@@ -13,6 +15,7 @@ pub type Devices = ContainerHw;
 /// Scans sysfs for pre-configured network interfaces on startup.
 pub struct ContainerHw {
     broker: BrokerRef,
+    net: mpsc::Sender<Iface>,
 }
 
 #[messages]
@@ -39,61 +42,23 @@ impl Actor for ContainerHw {
             if name == "lo" {
                 continue;
             }
-            let sys = format!("/sys/class/net/{name}");
-            let info = network::InterfaceInfo {
-                name,
-                mac: sysfs(&sys, "address").await,
-                kind: iface_kind(&sys).await,
-                link_state: operstate(&sys).await,
-                index: sysfs(&sys, "ifindex").await.parse().unwrap_or(0),
-                mtu: sysfs(&sys, "mtu").await.parse().unwrap_or(1500),
-            };
-            debug!(
-                "{} ({:?}) link={:?} mac={}",
-                info.name, info.kind, info.link_state, info.mac
-            );
+            let info = read_iface(&name).await;
             let topic = "network/interface_up";
+            let event = network::Msg::Event(network::Event::InterfaceUp(info.clone()));
+            let message = Envelope::new(topic, event);
             let _ = this
                 .broker
                 .tell(qdos_broker::Publish {
                     topic: topic.into(),
-                    message: Envelope::new(
-                        topic,
-                        network::Msg::Event(network::Event::InterfaceUp(info)),
-                    ),
+                    message,
                 })
                 .try_send();
-
+            let _ = this.net.send(Iface::Updated(info)).await;
         }
         Ok(this)
     }
 }
 
-pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
-    Devices::spawn(ContainerHw { broker })
-}
-
-async fn sysfs(sys_path: &str, attr: &str) -> String {
-    fs::read_to_string(format!("{sys_path}/{attr}"))
-        .await
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
-
-async fn iface_kind(sys: &str) -> network::InterfaceKind {
-    match sysfs(sys, "type").await.parse::<u32>().unwrap_or(0) {
-        772 => network::InterfaceKind::Loopback,
-        1 if Path::new(&format!("{sys}/wireless")).exists() => network::InterfaceKind::Wifi,
-        1 => network::InterfaceKind::Ethernet,
-        n => network::InterfaceKind::Other(format!("type_{n}")),
-    }
-}
-
-async fn operstate(sys: &str) -> network::LinkState {
-    match sysfs(sys, "operstate").await.as_str() {
-        "up" => network::LinkState::Up,
-        "down" => network::LinkState::Down,
-        "dormant" => network::LinkState::Dormant,
-        _ => network::LinkState::Unknown,
-    }
+pub async fn device_manager(broker: BrokerRef, net: mpsc::Sender<Iface>) -> ActorRef<Devices> {
+    Devices::spawn(ContainerHw { broker, net })
 }

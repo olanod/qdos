@@ -148,14 +148,14 @@ fn run_system() {
     rt.block_on(async {
         let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
 
-        // The network manager only subscribes to the broker; it must be
-        // listening before hw reports the interfaces it finds.
-        let net = network::network_manager(broker.clone());
-        net.wait_for_startup().await;
+        // hw reports network interfaces to the network task; the task stops
+        // once hw has stopped and dropped its sender.
+        let (net_tx, net_rx) = tokio::sync::mpsc::channel(16);
+        let net = tokio::spawn(network::run(net_rx, broker.clone()));
 
         // hw must start next — it mounts /dev, /proc, /sys, /run
         // and loads kernel modules (including GPU drivers).
-        let hw = hw::device_manager(broker.clone()).await;
+        let hw = hw::device_manager(broker.clone(), net_tx).await;
         if tokio::time::timeout(
             std::time::Duration::from_secs(30),
             hw.wait_for_startup(),

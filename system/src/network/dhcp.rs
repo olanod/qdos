@@ -8,9 +8,9 @@ use etherparse::{PacketBuilder, SlicedPacket, TransportSlice};
 use rustix::net::addr::SocketAddrStorage;
 use rustix::net::{
     self, AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketFlags, SocketType,
-    sockopt::Timeout,
 };
-use tokio::io;
+use tokio::io::{self, Interest, unix::AsyncFd};
+use tokio::time::timeout;
 use tracing::{debug, trace};
 
 const PARAM_REQUEST_LIST: &[u8] = &[1, 3, 51]; // subnet, router, lease time
@@ -27,46 +27,39 @@ pub struct Lease {
 
 /// Run a full DHCP handshake on the given interface, returns a lease.
 pub async fn request_lease(iface: &str, mac: &[u8; 6], ifindex: u32) -> io::Result<Lease> {
-    let iface = iface.to_owned();
-    let mac = *mac;
+    let fd = AsyncFd::new(bind_packet_socket(ifindex)?)?;
+    let dest = sockaddr_ll_broadcast(ifindex);
+    let xid = random_xid()?;
 
-    tokio::task::spawn_blocking(move || {
-        let fd = bind_packet_socket(ifindex)?;
-        let dest = sockaddr_ll_broadcast(ifindex);
-        let xid = random_xid()?;
+    // DISCOVER → OFFER
+    let discover = build_dhcp(xid, mac, &[DhcpOption::MessageType(MessageType::DISCOVER)])?;
+    let offer = exchange(&fd, &wrap_udp(&discover), &dest, xid, MessageType::OFFER).await?;
+    let offered_ip = Ipv4Addr::from(*offer.yiaddr());
+    let server_id = find_option(&offer, |o| match o {
+        DhcpOption::ServerIdentifier(a) => Some(Ipv4Addr::from(*a)),
+        _ => None,
+    });
+    debug!("DHCP offer on {iface}: {offered_ip} from {server_id:?}");
 
-        // DISCOVER → OFFER
-        let discover = build_dhcp(xid, &mac, &[DhcpOption::MessageType(MessageType::DISCOVER)])?;
-        let offer = exchange(&fd, &wrap_udp(&discover), &dest, xid, MessageType::OFFER)?;
-        let offered_ip = Ipv4Addr::from(*offer.yiaddr());
-        let server_id = find_option(&offer, |o| match o {
-            DhcpOption::ServerIdentifier(a) => Some(Ipv4Addr::from(*a)),
-            _ => None,
-        });
-        debug!("DHCP offer on {iface}: {offered_ip} from {server_id:?}");
+    // REQUEST → ACK
+    let req_addr = Addr::from(offered_ip);
+    let srv_addr = server_id.map(Addr::from);
+    let mut opts: Vec<DhcpOption<'_>> = vec![
+        DhcpOption::MessageType(MessageType::REQUEST),
+        DhcpOption::RequestedIpAddress(&req_addr),
+    ];
+    if let Some(ref a) = srv_addr {
+        opts.push(DhcpOption::ServerIdentifier(a));
+    }
+    let request = build_dhcp(xid, mac, &opts)?;
+    let ack = exchange(&fd, &wrap_udp(&request), &dest, xid, MessageType::ACK).await?;
+    let lease = parse_lease(&ack);
+    debug!(
+        "DHCP ack on {iface}: {} lease={}s",
+        lease.client_ip, lease.lease_secs
+    );
 
-        // REQUEST → ACK
-        let req_addr = Addr::from(offered_ip);
-        let srv_addr = server_id.map(Addr::from);
-        let mut opts: Vec<DhcpOption<'_>> = vec![
-            DhcpOption::MessageType(MessageType::REQUEST),
-            DhcpOption::RequestedIpAddress(&req_addr),
-        ];
-        if let Some(ref a) = srv_addr {
-            opts.push(DhcpOption::ServerIdentifier(a));
-        }
-        let request = build_dhcp(xid, &mac, &opts)?;
-        let ack = exchange(&fd, &wrap_udp(&request), &dest, xid, MessageType::ACK)?;
-        let lease = parse_lease(&ack);
-        debug!(
-            "DHCP ack on {iface}: {} lease={}s",
-            lease.client_ip, lease.lease_secs
-        );
-
-        Ok(lease)
-    })
-    .await
-    .map_err(io::Error::other)?
+    Ok(lease)
 }
 
 fn build_dhcp(xid: u32, mac: &[u8; 6], options: &[DhcpOption<'_>]) -> io::Result<Vec<u8>> {
@@ -146,7 +139,7 @@ fn bind_packet_socket(ifindex: u32) -> io::Result<OwnedFd> {
     let fd = net::socket_with(
         AddressFamily::PACKET,
         SocketType::DGRAM,
-        SocketFlags::CLOEXEC,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
         Some(protocol),
     )?;
     net::bind(&fd, &sockaddr_ll(ifindex, &[0; 6]))?;
@@ -179,53 +172,62 @@ fn sockaddr_ll(ifindex: u32, dest_mac: &[u8; 6]) -> SocketAddrAny {
 
 // --- exchange loop ---
 
-/// Send a packet and wait for a matching DHCP response (blocking, exponential backoff).
-fn exchange(
-    fd: &OwnedFd,
+/// Send a packet and wait for a matching DHCP response (exponential backoff).
+async fn exchange(
+    fd: &AsyncFd<OwnedFd>,
     pkt: &[u8],
     dest: &SocketAddrAny,
     xid: u32,
     expected: MessageType,
 ) -> io::Result<Message<Vec<u8>>> {
-    let mut buf = vec![0u8; 1500];
-
     for attempt in 0..4u32 {
         net::sendto(fd, pkt, SendFlags::empty(), dest)?;
-        net::sockopt::set_socket_timeout(
-            fd,
-            Timeout::Recv,
-            Some(Duration::from_secs(1 << attempt)),
-        )?;
-
-        loop {
-            let (_, n) = match net::recv(fd, &mut buf, RecvFlags::empty()) {
-                Ok(r) => r,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e.into()),
-            };
-            let Some(payload) = unwrap_udp(&buf[..n]) else {
-                trace!("DHCP: ignoring non-UDP packet");
-                continue;
-            };
-            let Ok(msg) = Message::new(payload) else {
-                trace!("DHCP: ignoring malformed packet");
-                continue;
-            };
-            if msg.op() != Ok(OpCode::BootReply) || msg.xid() != xid {
-                continue;
-            }
-            let is_match = find_option(&msg, |o| match o {
-                DhcpOption::MessageType(t) if t == expected => Some(()),
-                _ => None,
-            });
-            if is_match.is_some() {
-                return Message::new(payload.to_vec()).map_err(io::Error::other);
-            }
+        match timeout(
+            Duration::from_secs(1 << attempt),
+            receive(fd, xid, expected),
+        )
+        .await
+        {
+            Ok(reply) => return reply,
+            Err(_) => trace!("DHCP: timeout attempt {attempt}, retrying"),
         }
-        trace!("DHCP: timeout attempt {attempt}, retrying");
     }
 
     Err(io::Error::new(io::ErrorKind::TimedOut, "DHCP timeout"))
+}
+
+/// Wait for the DHCP reply of type `expected` to transaction `xid`.
+async fn receive(
+    fd: &AsyncFd<OwnedFd>,
+    xid: u32,
+    expected: MessageType,
+) -> io::Result<Message<Vec<u8>>> {
+    let mut buf = vec![0u8; 1500];
+    loop {
+        let (_, n) = fd
+            .async_io(Interest::READABLE, |fd| {
+                net::recv(fd, &mut buf, RecvFlags::empty()).map_err(io::Error::from)
+            })
+            .await?;
+        let Some(payload) = unwrap_udp(&buf[..n]) else {
+            trace!("DHCP: ignoring non-UDP packet");
+            continue;
+        };
+        let Ok(msg) = Message::new(payload) else {
+            trace!("DHCP: ignoring malformed packet");
+            continue;
+        };
+        if msg.op() != Ok(OpCode::BootReply) || msg.xid() != xid {
+            continue;
+        }
+        let is_match = find_option(&msg, |o| match o {
+            DhcpOption::MessageType(t) if t == expected => Some(()),
+            _ => None,
+        });
+        if is_match.is_some() {
+            return Message::new(payload.to_vec()).map_err(io::Error::other);
+        }
+    }
 }
 
 fn random_xid() -> io::Result<u32> {
