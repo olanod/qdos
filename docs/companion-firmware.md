@@ -1,0 +1,190 @@
+# Companion firmware
+
+Design proposal for track C of the [roadmap](roadmap.md), 2026-12-02. Nothing here is
+built. The facts come from [research/esp32-s3.md](research/esp32-s3.md), which cites its
+sources and marks what is unconfirmed; section numbers below (§) refer to it.
+
+## What the companion is
+
+An always-on microcontroller with a small screen, next to the SBC in the same case. It
+
+- decides when the SBC has power, and shows something useful while the SBC boots;
+- is the low-power way to use the device when the SBC is off;
+- becomes an input device and a status display once the SBC is up.
+
+It holds no secrets and its radios stay off for now. First chip: ESP32-S3, on LilyGO
+boards. The firmware is bare-metal Rust on embassy.
+
+## Invariants
+
+Everything else follows from these four.
+
+1. **A silent MCU means a powered SBC.** The power-enable line has an external pull that
+   keeps the SBC on whenever the MCU pin is not driven: in reset, in download mode,
+   erased, or crashed. The MCU cannot guarantee this itself (§5: resets clear pad hold,
+   and esp-hal releases a held pin when a driver takes it).
+2. **The SBC can always put the MCU into the ROM's download mode, with nobody pressing a
+   button.** The ROM cannot be erased, so this is the recovery floor.
+3. **Trust flows from the SBC to the MCU.** MCU firmware arrives inside the signed system
+   bundle; the SBC verifies the bundle and flashes. The MCU verifies nothing and stores
+   nothing worth stealing.
+4. **No eFuse is burned.** Each one is irreversible and most of them remove a recovery
+   path (§1.4). Secure boot and flash encryption stay off until a security review says
+   otherwise.
+
+Together, 1 and 2 make the pair self-healing: a dead MCU leaves the SBC powered, the SBC
+boots, finds the MCU silent or wrong, and reflashes it.
+
+## Link
+
+**Proposal: one USB cable**, from the MCU's native USB port to a host port on the SBC.
+The ESP32-S3's built-in USB-Serial-JTAG device gives three things over that cable:
+
+- a serial port (CDC-ACM) for the application link;
+- download mode forced by hardware: a DTR/RTS sequence from the host sets a download
+  flag and resets the chip, with no cooperation from the firmware (§1.2), so it works
+  when the firmware has crashed;
+- JTAG, so the chip can be debugged through the same cable.
+
+This holds only while the firmware leaves the port alone. Firmware rules:
+
+- never use GPIO19/20 for anything else, and never start the USB-OTG driver (it takes
+  the USB PHY away from this device);
+- no deep sleep while the SBC is on (the port disappears); light sleep only after a bench
+  test shows the host survives it.
+
+A firmware bug that breaks those rules locks the SBC out. So does a firmware that
+crash-loops faster than the host can connect; whether that can happen is unconfirmed.
+The second floor is therefore **two wires from SBC GPIOs to the chip's EN and GPIO0**,
+which force download mode by a full chip reset whatever the firmware did (§1.5). It
+needs soldering to button pads on the T4-S3, so it comes with the final assembly, not
+with the first prototype.
+
+**Protocol.** A shared `no_std` crate (`link`) defines two enums, `ToMcu` and `ToSbc`,
+sent as postcard in COBS frames over any byte stream. No request/response machinery:
+messages carry state ("the SBC is shutting down", "battery at 71 %", "touch at x,y") and
+the latest one wins. postcard-rpc is not used until we find ourselves rebuilding it; its
+released version also trails embassy-usb (§6).
+
+Only the first message is frozen: a handshake with a magic number, the protocol version
+and the firmware's identity (a hash of the image). Everything after it may change
+between releases, because the SBC always carries the MCU firmware that matches it and
+reflashes on a mismatch.
+
+Logs travel as link frames. Early-boot and panic output goes to UART0, which both boards
+expose.
+
+## Updates
+
+The decision that shapes the firmware most. Two models:
+
+| | A. The SBC is the bootloader | B. A/B slots in the MCU |
+|---|---|---|
+| Normal update | SBC forces download mode, writes the one app partition, verifies it, resets | Running firmware receives the image, writes the other slot, flips, resets |
+| Update code in the firmware | none | flash writer, slot switching, a second, frozen protocol |
+| Protocol on the wire | the ROM's, which is already frozen and already has a Rust host implementation (`espflash`) | ours |
+| Screen during the update | dark for some seconds | alive |
+| Power lost mid-update | MCU has no valid firmware; invariant 1 keeps the SBC on, it reflashes | old slot still boots |
+| Rollback | SBC keeps the last good image and reflashes it if the handshake does not arrive | needs a bootloader built with rollback, or trial counting in the app (§2.2) |
+| Recovery path | the same path as every update, so it is exercised constantly | separate, rarely run |
+
+**Recommendation: A.** The firmware contains no update code at all, and the path that
+has to work when everything else has failed is the path used every time. B can be added
+later without undoing anything, if the dark screen or the dependence on the SBC becomes a
+problem.
+
+Flow, on the SBC, after its own system slot has committed:
+
+1. Handshake says the MCU runs something other than the bundled firmware (or says
+   nothing).
+2. Force download mode, write, verify by checksum, reset.
+3. Wait for the handshake with the expected identity. On timeout, reflash the last good
+   image kept on the SBC. If that also fails, leave the MCU in download mode and report:
+   the SBC still works without it.
+
+The chip still boots through Espressif's second-stage bootloader, a prebuilt C binary
+that `espflash` ships; nothing maintained replaces it in Rust (§2.2). On the SBC,
+`espflash` works as a library without libudev (§2.3). To settle: whether it builds and
+runs under eyra, and how heavy it is. The subset we need (sync, write, checksum, reset)
+is small enough to write ourselves if not.
+
+## Power
+
+Hardware, to be settled on the bench; the firmware only assumes invariant 1.
+
+- **Requirement:** the MCU switches the SBC's supply; the default with the pin undriven
+  is on.
+- **Pin:** one the ROM and power-up glitches leave alone. On the T4-S3 that is GPIO21,
+  47 or 48; not GPIO38–40, which the ROM drives in download mode (§1.1).
+- **MCU sleep:** with the SBC off, light sleep with the display off, woken by touch or a
+  button (about 240 µA for the chip, §5). Deep sleep is possible then too, since the USB
+  link has no peer.
+- **Unknown:** what switches the SBC (a load switch after the PiSugar, the PiSugar's own
+  I2C control, or a power pin on the A7Z), and whether the MCU runs from its own battery
+  or from the PiSugar. The PiSugar 3's register map was not found online.
+
+## Structure
+
+The ESP32-S3 is an Xtensa chip, and Xtensa still needs Espressif's fork of the Rust
+compiler, installed with `espup`. So the firmware is its own workspace with its own
+toolchain file, outside the main one.
+
+```
+support/link/            shared messages, no_std; a path dependency of both workspaces
+firmware/
+  app/                   board-independent: link task, power policy, UI state; no_std
+  boards/t4-s3/          pins and drivers for one board; the binary
+  boards/t-watch-s3/     later, to prove the split
+  sim/                   host binary: the app with a fake board
+```
+
+- `app` sees a board through a few traits (draw target, touch, SBC power pin, battery,
+  link stream). It builds for the host, so its logic is tested with `cargo test`.
+- **`sim` is the development loop without hardware:** it runs the real `app` on the
+  laptop with its link on a Unix socket, connected to a serial port of the QEMU machine
+  that runs the real daemon. Protocol, handshake and the daemon's side of the update
+  flow are developed there. Flashing itself needs the board.
+- Stack: esp-hal 1.2 with esp-rtos for embassy (§3). The display and sleep drivers are
+  in esp-hal's unstable part, so esp-hal is pinned exactly.
+
+A BL808 board would slot in as another board crate. Its recovery floor is the ROM's UART
+download mode, which needs two pins that the M1s dock does not bring out.
+
+## Security
+
+- Anyone who can reach the MCU's USB port can reflash it, and a reflashed MCU can cut
+  the SBC's power and inject input. Accepted for now: the port is inside the case, and
+  the alternative is eFuses (invariant 4).
+- The SBC treats everything from the MCU as untrusted input except in one respect: it is
+  an input device. Link frames are parsed by the less-privileged process when there is
+  one, not by PID1.
+- The flasher runs on the SBC with access to one serial device. It is not PID1's job
+  either, once there is a second process to give it to.
+- Radios stay off: nothing in this design needs them, and they are the MCU's only
+  remote attack surface.
+
+## Milestones
+
+Updates first, as on the SBC side.
+
+1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Bench-test
+   what opening and closing the serial port on Linux does to DTR/RTS, since a line-state
+   change can reset the chip (§1.2).
+2. **Recovery from the laptop:** a small Rust tool forces download mode and flashes.
+   Prove it against firmware that hangs, panics in a loop, and is half-written.
+3. **Link:** the `link` crate, the handshake, `sim`, and the daemon's side in QEMU.
+4. **SBC-driven update** with rollback to the last good image, with faults injected.
+5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.
+6. **UI:** display and touch, then what the screen is for.
+
+## Decisions for Daniel
+
+1. **Update model:** A (recommended) or B.
+2. **Board first:** the T4-S3 is the easier start (UART and spare GPIOs on a header, a
+   Rust display driver with a T4-S3 example, powered whenever USB or battery is present).
+   The T-Watch S3 has what a remote wants (IMU, haptics, microphone, speaker, IR, LoRa)
+   but its debug pins are on an internal 0.3 mm flex cable, its UART0 is taken by the
+   microphone, and a 6 s press on the crown cuts the MCU's power. Recommended: T4-S3
+   first, T-Watch second.
+3. **Power:** one battery or two, and what switches the SBC.
+4. **USB:** which SBC port the MCU gets, given that the glasses need the DisplayPort one.
