@@ -154,11 +154,19 @@ signatures were checked by hand with `openssl` (2026-12-02), not taken from memo
 - **Everything is verified on every use,** downloaded or cached, on the same bytes that
   are then unpacked. The cache holds bytes, not trust, and is keyed by repository,
   architecture, name and version.
-- **Pins (with the board profiles):** a profile names a release branch and the version
-  of each package. A cached index that satisfies the pins is used without touching the
-  network; an index offering another version is an error that says what to bump. That
-  makes an image a function of the repository, and it stops a replayed old index, which
-  a signature alone does not.
+- **Pins (with the board profiles), proposed as a lock file,** the way Cargo does it. A
+  profile names a release branch and the packages it wants. A generated lock records
+  the version and the SHA-256 of each package file.
+  - A build uses exactly what the lock names and checks that hash; it needs neither the
+    index nor the network when the files are cached.
+  - Updating the lock is a separate, deliberate command. That is where the signed index
+    is fetched and the chain below is checked.
+  - An image becomes a function of the repository. A replayed old index, which a
+    signature alone does not stop, can no longer change a build, and the SHA-1 links in
+    Alpine's chain matter only at the moment the lock is updated.
+  - Alpine's mirrors keep only the newest version of a package on a release branch, so
+    a locked version that is neither cached nor on the mirror is an error that says to
+    update the lock.
 - Transport stays HTTP: authenticity comes from the signatures.
 - The chain is as strong as Alpine's package format: SHA-1 in two places. Replacing a
   package needs a second preimage, which is out of reach, but nothing else should be
@@ -218,9 +226,19 @@ and the smoke test green on both profiles:
    - Left as it was, for the network work: DHCP is tried once per interface and
      retried only when the kernel reports a change for it; an interface that loses its
      link stays "connected"; leases are not renewed.
-2. Display, then the device actor itself becomes a task. It also starts loading modules
-   for devices plugged in after boot.
-3. Input manager.
+2. **The device actor becomes a task,** in three steps:
+   - Its init (mounts, uevent socket, essential modules) is awaited and the loop is a
+     task that reads the socket itself. An init failure ends the system process. The
+     30 s "partial boot" timeout goes: a hung init is the watchdog's job (A5). Marker
+     added first: the display card is found.
+   - The per-card `Display` actor becomes functions, with one refresh path for a
+     `change` event and for the QEMU poll.
+   - Drivers are loaded for devices plugged in after boot. Marker added first: a USB
+     stick labelled `qdos` is hot-plugged and refused, which needs `usb_storage` and
+     `sd_mod` loaded on the way.
+   - To record when it lands: plugging in a device can then load any driver in the
+     initrd. The per-board module list (A1) is the allowlist.
+3. Input manager. It has a uevent socket of its own today; one reader should remain.
 4. IPC bridge and proxies; the broadcast bus replaces the broker; current state is
    replayed on subscribe (which removes the 2 s sleep in the container build); `kameo`
    and `qdos-broker` go.
