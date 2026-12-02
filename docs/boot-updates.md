@@ -258,6 +258,9 @@ For the review:
 1. **The image boots through U-Boot.** The `bootstate` crate; qdboot writes the layout,
    the factory state, `boot.scr` and the raw kernel; a boot-chain test sees slot A come
    up with no disk write.
+   - qdboot's FAT writer has a fixed 4 KiB cluster. At 64 and 256 MiB that gives fewer
+     than the 65525 clusters FAT32 requires, so the cluster size has to follow the
+     partition size.
 2. **Trial and rollback.** Arm and commit in the daemon; fault hooks; the harness runs
    the update, the rollback and the unloadable-kernel cases.
 3. **Watchdog and supervisor policy,** with B4.
