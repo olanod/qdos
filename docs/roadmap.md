@@ -227,17 +227,21 @@ and the smoke test green on both profiles:
      retried only when the kernel reports a change for it; an interface that loses its
      link stays "connected"; leases are not renewed.
 2. **The device actor becomes a task,** in three steps:
-   - Its init (mounts, uevent socket, essential modules) is awaited and the loop is a
-     task that reads the socket itself. An init failure ends the system process. The
-     30 s "partial boot" timeout goes: a hung init is the watchdog's job (A5). Marker
-     added first: the display card is found.
+   - Done: its init (mounts, uevent socket, essential modules) is awaited and the loop
+     is a task that reads the socket itself. An init failure ends the system process
+     (that path has not been exercised). The 30 s "partial boot" timeout is gone: a
+     hung init is the watchdog's job (A5). The socket is bound before the first module
+     load, and one scan after coldplug covers disks, interfaces and displays. Marker:
+     the display card is found.
    - The per-card `Display` actor becomes functions, with one refresh path for a
      `change` event and for the QEMU poll.
    - Drivers are loaded for devices plugged in after boot. Marker added first: a USB
      stick labelled `qdos` is hot-plugged and refused, which needs `usb_storage` and
-     `sd_mod` loaded on the way.
+     `sd_mod` loaded on the way. A receive-buffer overflow reruns the scan.
    - To record when it lands: plugging in a device can then load any driver in the
      initrd. The per-board module list (A1) is the allowlist.
+   - Until slice 5, a device loop that ends with an error is only logged, and the
+     system runs on without device handling.
 3. Input manager. It has a uevent socket of its own today; one reader should remain.
 4. IPC bridge and proxies; the broadcast bus replaces the broker; current state is
    replayed on subscribe (which removes the 2 s sleep in the container build); `kameo`
