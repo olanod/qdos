@@ -58,8 +58,9 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    since WiFi is an open risk on the target. Security review before it lands.
 7. **MCU leg:** flash the companion from the SBC (depends on track C).
 
-Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), a proposal: the parts
-of the scheme the research did not run are being tested in QEMU now.
+Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), a proposal. The scheme
+has been run in QEMU on Alpine's stock U-Boot, with the boot script that came out of it
+(`research/uboot-ab-exp5.md`).
 
 Open in A2: the pre-formatted filesystem is as large as the image. Either qdboot writes
 the card itself and sizes it then (proposed), or the device grows it at first boot.
@@ -281,6 +282,11 @@ Known issues in the current code:
   What stays open until slice 4: a forged event still reaches the other IPC clients as
   if the daemon had sent it. The only service still reading the broker is `System`
   (shutdown, reboot and log queries), which matches on the topic.
+- **Fixed: a malformed DHCP reply could crash the daemon.** The parser crate
+  (`dhcparse` 1.0.0) panics on an address option shorter than 4 bytes, and any machine
+  on the local network could send one while DHCP ran. The client now parses the few
+  fields it needs itself, with nothing that can panic on packet contents, and its tests
+  fuzz the whole receive path. Not reported upstream yet.
 - **The root filesystem is found by its label,** which any disk can carry. A disk
   present at boot can win the race against the real one (A2: name the root by UUID on
   the kernel command line).
@@ -298,9 +304,10 @@ other clients.
 
 ## Next
 
-Slice 2 of B3 (display, then the device actor). For track A: the results of the QEMU
-experiment go into [boot-updates.md](boot-updates.md), then its first milestone (the
-image boots through U-Boot), together with the board profiles and version pins (A1). Track C waits on the four
+The rest of slice 2 of B3 (display, then drivers for devices plugged in later). For
+track A: the board profiles with the lock file (A1) and the state crate, which do not
+depend on the open decisions; then the first milestone of
+[boot-updates.md](boot-updates.md), the image booting through U-Boot. Track C waits on the four
 decisions at the end of its design.
 
 ## Open questions
