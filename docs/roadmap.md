@@ -65,28 +65,23 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
 
 ### B. Daemon
 
-1. **Dev loop and boot smoke test** (x86 with KVM; aarch64 emulation is too slow to run
-   per change).
-   - Offline and repeatable: qdboot caches the packages it downloads and verifies them.
-     Packing an image takes about 2.5 s, so the initrd needs no splitting.
-   - The slow step is the daemon's release build (about 2 minutes with LTO): a dev
-     profile that skips LTO and keeps symbols, still with `panic = "abort"`.
-   - A headless run recipe: serial on stdio and a gdb stub. A data disk that survives
-     rebuilds comes with B2.
-   - `QDOS_LOG=<level>` on the kernel command line (the kernel hands it to init as an
-     environment variable) sets the serial log level, so a failing boot can be read
-     without rebuilding.
-   - The smoke test passes or fails on serial markers, since QEMU's exit status says
-     nothing (a crash and a clean stop both power off). It requires "System ready", one
-     INFO marker per behaviour it guards (root mounted, network configured, …), a stop
-     with `code=0`, and no `PANIC`. A step that changes a behaviour names its marker,
-     and adds it first if there is none.
-   - Shutdown is triggered from outside the VM: PID1 disables the kernel's
-     ctrl-alt-del hard reboot so the key combination reaches the supervisor as SIGINT.
-     That path has never run, so its first failures are findings.
-   - Later, when the update work needs it: push a new daemon into a running system and
-     restart it without a reboot. Any such dev-only path is compiled out of release
-     images.
+1. **Dev loop and boot smoke test** — done.
+   - `just run [cmdline…]`: headless x86 QEMU with KVM, serial on stdio, gdb stub. It
+     builds with the `quick` profile (no LTO, line tables, still `panic = "abort"`): an
+     edit rebuilds in about 1.5 s, against about 35 s for release.
+   - `QDOS_LOG=<level>` on the kernel command line sets the serial log level (the kernel
+     hands it to init as an environment variable).
+   - qdboot caches the packages it downloads, so packing works offline. They are not
+     verified yet (see Security).
+   - `just smoke` (about 3 s) boots the image, stops it with ctrl-alt-del from outside
+     the VM and judges the serial log, since QEMU's exit status says nothing (a crash
+     and a clean stop both power off). It requires "System ready", one INFO marker per
+     behaviour it guards (today: DHCP configured), the supervisor's stop with `code=0`,
+     and no `PANIC`. **A step that changes a behaviour names its marker, and adds it
+     first if there is none.**
+   - Not built yet: a data disk that survives rebuilds (comes with B2), and pushing a
+     new daemon into a running system (when the update work needs it; any such
+     dev-only path is compiled out of release images).
 2. **Remove the installer.** It formats whole disks from offset 0 (it can wipe the boot
    device) and any IPC client can reach it. qdboot pre-formats the data partition
    instead; storage learns to mount a partition, not only a whole disk.
@@ -120,16 +115,15 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
 
 ## Baseline
 
-First boot after the cut (`b7af7d6`, x86 QEMU with KVM, 2026-12-02), the reference for
-what follows:
+x86 QEMU with KVM on an idle host (2026-12-02, after B1):
 
-- It boots. Kernel start → `/init`: 4.0 s (a 33 MB uncompressed initrd, ACPI). `/init` →
-  "System ready": 2.4 s, of which about 1 s is loading btrfs and its raid6 benchmark.
+- Kernel start → `/init`: 0.7 s. `/init` → "System ready": 0.3 s, a third of it loading
+  btrfs. DHCP is configured 0.1 s later. Ctrl-alt-del → power off: 20 ms.
 - Storage probes only the whole disk (`vda`), not its partitions, so nothing is mounted
-  and after 15 s the installer is "triggered" with nobody listening.
-- The network is never configured and nothing says why: the relevant logs are at debug
-  level and the level cannot be raised at boot.
-- ctrl-alt-del is not handled: the kernel hard-reboots without telling PID1.
+  and after 15 s the installer is "triggered" with nobody listening (B2).
+- Fixed in B1: network interfaces that existed before the daemon listened for uevents
+  were never registered, so the network stayed down; ctrl-alt-del hard-rebooted without
+  telling PID1.
 
 ## Tasks instead of actors (B3)
 
@@ -207,13 +201,10 @@ event-injection hole stays open until slice 4 of B3.
 
 ## Next
 
-B1, then B2 together with A2's pre-formatted data partition, then slice 1 of B3. A1 can
-run alongside, since it lives in qdboot. Before the track C design doc: research the
-ESP32-S3 download mode and bootloader options (this session only researched the BL808).
-
-Lead for the dead network, to check in B1 with the log parameter: after loading modules
-the devices actor rescans DRM, sound and block devices but not network interfaces, and
-its uevent loop stops on any read error.
+Delete `hw/audio`, then B2 together with A2's pre-formatted data partition, then slice 1
+of B3. A1 can run alongside, since it lives in qdboot. Before the track C design doc:
+research the ESP32-S3 download mode and bootloader options (so far only the BL808 was
+researched).
 
 ## Open questions
 

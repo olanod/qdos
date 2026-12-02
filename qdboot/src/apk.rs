@@ -3,16 +3,15 @@ use flate2::read::MultiGzDecoder;
 use std::{
     fs,
     io::{self, BufWriter, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
-use ureq::BodyReader;
 
 const ALPINE_MIRROR: &str = "http://ftp.halifax.rwth-aachen.de/alpine";
 const ALPINE_CHANNEL: &str = "latest-stable";
 const PMOS_MIRROR: &str = "http://mirror.postmarketos.org/postmarketos";
 const PMOS_CHANNEL: &str = "v25.06";
 
-pub type File<'a> = tar::Entry<'a, MultiGzDecoder<BodyReader<'a>>>;
+pub type File<'a> = tar::Entry<'a, MultiGzDecoder<&'a fs::File>>;
 
 /// An entry from an Alpine package — either a regular file or a symlink.
 pub enum Entry<'a> {
@@ -20,14 +19,14 @@ pub enum Entry<'a> {
     Symlink { target: PathBuf },
 }
 
-pub struct Package(ureq::Body);
+pub struct Package(fs::File);
 
 impl Package {
     pub fn process_entries<F>(&mut self, mut callback: F) -> Result<(), io::Error>
     where
         F: FnMut(PathBuf, Entry<'_>) -> Result<(), io::Error>,
     {
-        let mut tar = tar::Archive::new(MultiGzDecoder::new(self.0.as_reader()));
+        let mut tar = tar::Archive::new(MultiGzDecoder::new(&self.0));
 
         for entry in tar.entries()? {
             let entry = entry?;
@@ -75,26 +74,39 @@ pub fn fetch_pmos_package(arch: &str, pkg: &str) -> Result<Package, ureq::Error>
 }
 
 fn fetch_from_repos(arch: &str, pkg: &str, repos: &[Repo]) -> Result<Package, ureq::Error> {
+    let cache_dir = cache_dir(arch)?;
     for repo in repos {
-        let Ok(index) = get_index(arch, repo) else {
+        let Ok(index) = get_index(arch, repo, &cache_dir) else {
             continue;
         };
         let Some(PackageInfo { version, .. }) = index.find(pkg) else {
             continue;
         };
-        let url = format!("{}/{}/{}/{arch}/{pkg}-{version}.apk",
-            repo.mirror, repo.channel, repo.name);
-        let (_head, body) = ureq::get(url).call()?.into_parts();
-        return Ok(Package(body));
+        let path = cache_dir.join(format!("{pkg}-{version}.apk"));
+        if !path.exists() {
+            let url = format!("{}/{}/{}/{arch}/{pkg}-{version}.apk",
+                repo.mirror, repo.channel, repo.name);
+            // TODO(security): unverified download over plain HTTP, see docs/roadmap.md (Security).
+            let mut body = ureq::get(url).call()?.into_body().into_reader();
+            // Download next to the final name so an interrupted fetch is never cached.
+            let partial = path.with_extension("apk.part");
+            io::copy(&mut body, &mut fs::File::create(&partial)?)?;
+            fs::rename(&partial, &path)?;
+        }
+        return Ok(Package(fs::File::open(path)?));
     }
     Err(ureq::Error::StatusCode(404))
 }
 
-fn get_index(arch: &str, repo: &Repo) -> Result<Index, ureq::Error> {
+/// Per-arch cache: package names and versions are the same across arches.
+fn cache_dir(arch: &str) -> io::Result<PathBuf> {
     let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
-    let cache_dir = dirs.cache_dir();
-    fs::create_dir_all(cache_dir)?;
+    let dir = dirs.cache_dir().join(arch);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
 
+fn get_index(arch: &str, repo: &Repo, cache_dir: &Path) -> Result<Index, ureq::Error> {
     let cache_key = format!("{}_{}", repo.name,
         repo.mirror.split("//").nth(1).unwrap_or(repo.name).replace('/', "_"));
     let last_index_path = cache_dir.join(format!("last_index_{cache_key}"));
@@ -102,8 +114,14 @@ fn get_index(arch: &str, repo: &Repo) -> Result<Index, ureq::Error> {
 
     let url = format!("{}/{}/{}/{arch}/APKINDEX.tar.gz",
         repo.mirror, repo.channel, repo.name);
-    let index = ureq::head(&url).call()?;
-    let modified = index.headers().get("last-modified").expect("header");
+    let modified = match ureq::head(&url).call() {
+        Ok(index) => index.headers().get("last-modified").expect("header").clone(),
+        Err(e) => {
+            eprintln!("qdboot: {url}: {e}, using the cached index");
+            let archive = fs::read(&cached_archive_path).map_err(|_| e)?;
+            return parse_index(&archive);
+        }
+    };
 
     let maybe_cached = last_index_path
         .exists()
@@ -124,20 +142,24 @@ fn get_index(arch: &str, repo: &Repo) -> Result<Index, ureq::Error> {
             archive
         }
     };
-    let mut tar = tar::Archive::new(MultiGzDecoder::new(apkindex.as_slice()));
-    let Some(apkindex) = tar.entries()?.find_map(|e| {
-        let mut entry = e.ok()?;
-        let path = entry.path().ok()?;
-        path.to_str()?.eq("APKINDEX").then(|| {
-            let mut index = String::with_capacity(entry.size() as usize);
-            entry.read_to_string(&mut index).expect("APKINDEX is UTF8");
-            Index(index)
-        })
-    }) else {
-        return Err(ureq::Error::Io(io::Error::other("failed getting apkindex")));
-    };
+    let apkindex = parse_index(&apkindex)?;
     fs::File::create(&last_index_path)?.write_all(modified.as_bytes())?;
     Ok(apkindex)
+}
+
+fn parse_index(archive: &[u8]) -> Result<Index, ureq::Error> {
+    let mut tar = tar::Archive::new(MultiGzDecoder::new(archive));
+    tar.entries()?
+        .find_map(|e| {
+            let mut entry = e.ok()?;
+            let path = entry.path().ok()?;
+            path.to_str()?.eq("APKINDEX").then(|| {
+                let mut index = String::with_capacity(entry.size() as usize);
+                entry.read_to_string(&mut index).expect("APKINDEX is UTF8");
+                Index(index)
+            })
+        })
+        .ok_or_else(|| ureq::Error::Io(io::Error::other("failed getting apkindex")))
 }
 
 #[derive(Debug)]

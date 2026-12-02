@@ -48,6 +48,18 @@ pub fn set_serial_level(level: Level) {
     SERIAL_LEVEL.store(level as u8, Ordering::Relaxed);
 }
 
+/// Apply `QDOS_LOG=<level>` to serial output. The kernel passes unknown
+/// command-line parameters to init as environment variables.
+pub fn set_serial_level_from_env() {
+    let Ok(value) = std::env::var("QDOS_LOG") else {
+        return;
+    };
+    match value.parse() {
+        Ok(level) => set_serial_level(map_level(level)),
+        Err(_) => tracing::warn!("QDOS_LOG: ignoring unknown level {value:?}"),
+    }
+}
+
 /// The sole tracing layer. Captures events to the ring and writes
 /// events at or above the serial level to stderr.
 pub struct CaptureLayer;

@@ -14,6 +14,7 @@ fn main() {
                 .with_filter(qdos_system::logs::DynamicLevelFilter),
         )
         .init();
+    qdos_system::logs::set_serial_level_from_env();
 
     qdos_system::boot();
 }

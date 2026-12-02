@@ -233,6 +233,17 @@ impl Devices {
         }
     }
 
+    async fn scan_net_ifaces(&mut self) {
+        let Ok(mut entries) = fs::read_dir("/sys/class/net").await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if let Some(name) = entry.file_name().to_str() {
+                self.add_iface(name).await;
+            }
+        }
+    }
+
     async fn scan_drm_devices(&mut self) {
         let Ok(mut entries) = fs::read_dir("/sys/class/drm").await else {
             return;
@@ -282,6 +293,9 @@ impl Message<DeviceDetected> for Devices {
                 // are registered before scanning block devices.
                 self.load_modules(modules).await?;
                 self.scan_block_devices().await;
+                // Interfaces that existed before the uevent socket was bound
+                // (built-in drivers, modules loaded in on_start) sent no event.
+                self.scan_net_ifaces().await;
             }
             StreamMessage::Next(event) => {
                 let (topic, subsystem) = match &event {
@@ -603,18 +617,7 @@ impl Devices {
         }
 
         match &event {
-            device::Event::Added(_) => {
-                if self.ifaces.contains_key(iface_name) {
-                    return;
-                }
-                debug!("Network interface added: {iface_name}");
-                let actor = network::NetIface::spawn(network::NetIface::new(
-                    self.broker.clone(),
-                    iface_name.to_owned(),
-                ));
-                actor.wait_for_startup().await;
-                self.ifaces.insert(iface_name.to_owned(), actor);
-            }
+            device::Event::Added(_) => self.add_iface(iface_name).await,
             device::Event::Removed(_) => {
                 if let Some(actor) = self.ifaces.remove(iface_name) {
                     debug!("Network interface removed: {iface_name}");
@@ -627,6 +630,17 @@ impl Devices {
                 }
             }
         }
+    }
+
+    async fn add_iface(&mut self, name: &str) {
+        if self.ifaces.contains_key(name) {
+            return;
+        }
+        debug!("Network interface added: {name}");
+        let actor =
+            network::NetIface::spawn(network::NetIface::new(self.broker.clone(), name.to_owned()));
+        actor.wait_for_startup().await;
+        self.ifaces.insert(name.to_owned(), actor);
     }
 }
 

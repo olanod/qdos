@@ -62,6 +62,9 @@ pub fn boot() {
 
 /// PID1 supervisor: reap the system child, relay signals with escalation.
 fn supervise(sys_pid: Pid, mut signals: Signals) {
+    // Have the kernel send ctrl-alt-del to us as SIGINT instead of rebooting.
+    // Not permitted in a container or as an unprivileged user.
+    let _ = reboot(RebootCommand::CadOff);
     let mut shutdown_started = false;
     for signal in signals.forever() {
         match Signal::from_named_raw(signal) {
@@ -144,7 +147,12 @@ fn run_system() {
     rt.block_on(async {
         let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
 
-        // hw must start first — it mounts /dev, /proc, /sys, /run, /data
+        // The network manager only subscribes to the broker; it must be
+        // listening before hw reports the interfaces it finds.
+        let net = network::network_manager(broker.clone());
+        net.wait_for_startup().await;
+
+        // hw must start next — it mounts /dev, /proc, /sys, /run, /data
         // and loads kernel modules (including GPU drivers).
         let hw = hw::device_manager(broker.clone()).await;
         if tokio::time::timeout(
@@ -165,7 +173,6 @@ fn run_system() {
         #[cfg(feature = "distro")]
         let _input = hw::input::input_manager(broker.clone());
 
-        let net = network::network_manager(broker.clone());
         let ipc = ipc::IpcBridge::spawn(broker.clone());
 
         #[cfg(feature = "distro")]

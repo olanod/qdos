@@ -32,10 +32,15 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | Recipe | Does |
 |---|---|
 | `just t` / `just test` | every test that needs no VM |
-| `just b` / `just build [target] [features]` | build the system daemon (default `x86_64-unknown-linux-gnu`, `distro-linux`) |
-| `just i` / `just install [target]` | build + pack an image into `out/` (`qemu-x86`, `qemu-aarch64`, `rpi-zero2w`, `librem5`) |
-| `just r` / `just run_qemu_x86` | run under x86 QEMU with KVM |
-| `just run_qemu` | run under aarch64 QEMU (emulated) |
+| `just b` / `just build [target] [features] [profile]` | build the system daemon (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`) |
+| `just i` / `just install [target] [profile]` | build + pack an image into `out/` (`qemu-x86`, `qemu-aarch64`, `rpi-zero2w`, `librem5`) |
+| `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug` |
+| `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
+| `just smoke` | boot the x86 image, stop it with ctrl-alt-del and check the serial log |
 | `just rc` | run the daemon in a podman container |
+
+The `quick` profile skips LTO and keeps line tables for fast rebuilds; images for
+hardware use `release`. qdboot caches the packages it downloads (per arch, in the user
+cache dir), so packing works offline after the first run.
 
 Primary hardware target is **aarch64**; x86 QEMU is for dev testing.

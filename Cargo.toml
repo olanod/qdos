@@ -26,3 +26,12 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 trim-paths = "object"
+
+# Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+debug = "line-tables-only"
+strip = "none"
