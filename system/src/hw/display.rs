@@ -6,8 +6,7 @@ use tokio::{fs, io};
 use tracing::{debug, trace};
 
 /// Manages a single DRM GPU card. Probes connectors via sysfs on startup
-/// and publishes display events to the broker. Does not own the UI process —
-/// that is the responsibility of the System actor.
+/// and publishes display events to the broker.
 pub struct Display {
     broker: BrokerRef,
     card: String,

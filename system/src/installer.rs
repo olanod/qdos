@@ -145,14 +145,12 @@ impl Installer {
             "Creating directories...".into()
         )).await;
 
-        for dir in ["/qdos/aipes", "/qdos/config", "/qdos/log", "/qdos/p2p_key"] {
+        for dir in ["/qdos/config", "/qdos/log"] {
             let _ = fs::create_dir_all(dir).await;
         }
         info!("installer: directory structure created");
 
         // Signal that persistent storage is now available.
-        // Publish to storage/root — the IPC bridge handles this
-        // to set storage_ready and transition the UI.
         use qdos_system_api::msg::storage;
         let _ = self.broker
             .tell(qdos_broker::Publish {

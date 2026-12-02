@@ -1,6 +1,6 @@
 use criterion::{Criterion, criterion_group, criterion_main, black_box};
 use kameo::prelude::*;
-use qdos_broker::{Broker, Publish, Subscribe};
+use qdos_broker::{Broker, Policy, Publish, Subscribe};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -28,6 +28,7 @@ fn bench_publish_exact(c: &mut Criterion) {
             broker.ask(Subscribe {
                 pattern: "bench/topic".into(),
                 recipient: s.clone().recipient(),
+                policy: Policy::BestEffort,
             }).await.unwrap();
             sinks.push(s);
         }
@@ -58,6 +59,7 @@ fn bench_publish_glob(c: &mut Criterion) {
             broker.ask(Subscribe {
                 pattern: "bench/*".into(),
                 recipient: s.clone().recipient(),
+                policy: Policy::BestEffort,
             }).await.unwrap();
             sinks.push(s);
         }
@@ -86,6 +88,7 @@ fn bench_publish_no_match(c: &mut Criterion) {
         broker.ask(Subscribe {
             pattern: "other/*".into(),
             recipient: s.recipient(),
+            policy: Policy::BestEffort,
         }).await.unwrap();
         broker
     });
@@ -114,6 +117,7 @@ fn bench_publish_fanout(c: &mut Criterion) {
             broker.ask(Subscribe {
                 pattern: "bench/topic".into(),
                 recipient: s.clone().recipient(),
+                policy: Policy::BestEffort,
             }).await.unwrap();
             sinks.push(s);
         }

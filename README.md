@@ -1,45 +1,29 @@
 # qdos
 
-A personal, Rust-only operating-system experiment — a minimal Linux-kernel-based system
-that boots as its own PID1, manages hardware, and runs a 3D Wayland UI for interacting
-with agents ("aipes") organized into "spaces". Not a distro for distribution; a
-playground for rethinking human–computer interaction. The vision and build journal live
-in [DEVELOPMENT.md](DEVELOPMENT.md).
+A personal, Rust-only operating-system experiment: a minimal Linux userspace whose own
+PID1 boots the machine, manages hardware and hands it to a less-privileged
+VOS light node. Not a distro; a playground for rethinking
+human–computer interaction. The vision and build journal live in
+[DEVELOPMENT.md](DEVELOPMENT.md).
 
-## Framework: VOS
-
-The agent / collaboration framework moved to a separate project, **VOS**
-(`../virto/vos`), which replaces the retired `bonzo`/`aipex` runtime. qdos is the OS
-layer that hosts **one in-process VOS node per space**. Design and status:
-[docs/vos-integration.md](docs/vos-integration.md).
+The first target is a handheld "remote": an aarch64 SBC (Radxa Cubie A7Z, Allwinner
+A733; Pi Zero class boards too) that cold-boots on demand, paired with an always-on
+companion MCU with a screen. A Vulkan 3D UI will be designed later.
 
 ## Workspace
 
 Cargo workspace, Rust nightly (see [`rust-toolchain`](rust-toolchain), edition 2024 /
 resolver 3).
 
-### System
-- **`system`** — the monolithic system daemon: PID1, hardware detection, IPC broker,
-  containers, surface/compositor plumbing, networking, installer. Runs an actor system
-  (kameo) on tokio, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
-  libc.
-- **`system-api`** — client API + wire protocol to the daemon (aipe / space / surface /
-  device / network / …).
-- **`system-tests`** — integration tests.
-- **`qdboot`** — ratatui installer + single-image GPT/FAT32 boot tooling.
-
-### UI
-- **`ui/system`** — the always-on Slint system shell with an embedded Wayland
-  compositor.
-- **`ui/planet-aipe`** — Bevy hex-grid 3D UI (a Wayland client of `ui/system`) for
-  managing aipes.
-
-### support/
-- **`conduits`** — shared-memory ring buffers + `SCM_RIGHTS` fd passing for surfaces.
-- **`broker`** — in-process pub/sub message broker.
-- **`btrfs`** — pure-Rust btrfs (format / mount).
-- **`rusty-alsa`**, **`rusty-input`**, **`rusty-v4l2`** — pure-Rust audio / input /
-  video drivers.
+- **`system`** — the system daemon: PID1, hardware detection, IPC, networking, storage,
+  installer. Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a
+  Rust-native libc.
+- **`system-api`** — client API + wire protocol to the daemon.
+- **`system-tests`** — integration tests that run on the host.
+- **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32.
+- **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings),
+  `broker` (in-process pub/sub), `btrfs` (pure-Rust format/mount), `rusty-input`,
+  `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
 ## Build & run
 
@@ -47,16 +31,11 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 
 | Recipe | Does |
 |---|---|
+| `just t` / `just test` | every test that needs no VM |
 | `just b` / `just build [target] [features]` | build the system daemon (default `x86_64-unknown-linux-gnu`, `distro-linux`) |
-| `just i` / `just ri` | install / reinstall to a QEMU x86 image |
-| `just r` | run under QEMU (x86) |
-| `just rc` | run the container build |
-| `just d` / `just ds` | dev run / stop |
+| `just i` / `just install [target]` | build + pack an image into `out/` (`qemu-x86`, `qemu-aarch64`, `rpi-zero2w`, `librem5`) |
+| `just r` / `just run_qemu_x86` | run under x86 QEMU with KVM |
+| `just run_qemu` | run under aarch64 QEMU (emulated) |
+| `just rc` | run the daemon in a podman container |
 
 Primary hardware target is **aarch64**; x86 QEMU is for dev testing.
-
-## Status
-
-Boots on virtual hardware, detects devices, manages its own lifecycle, and runs the
-compositor + UI. The daemon↔VOS integration is designed but deferred until VOS
-runtime-v2 stabilizes — see [docs/vos-integration.md](docs/vos-integration.md).

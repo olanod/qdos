@@ -15,43 +15,17 @@ use tracing::{trace, warn};
 
 use crate::system::{Cmd, System};
 
-// Audio capture gated behind a dedicated feature — requires working
-// ALSA hardware (not available in qemu dev builds).
-// #[cfg(feature = "audio-capture")]
-// mod audio_capture;
 #[cfg(feature = "distro")]
 pub mod installer;
-pub mod aipe;
-pub mod container;
-pub mod surface;
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
 pub mod hw;
 #[cfg(feature = "distro")]
 pub mod hw;
 pub mod logs;
-#[cfg(feature = "eyra")]
-mod libc_shim;
 mod ipc;
-mod machine_adapter;
 mod network;
-#[cfg(feature = "p2p")]
-mod p2p;
-#[cfg(not(feature = "p2p"))]
-mod p2p {
-    use qdos_system_api::msg::H3Cell;
-    /// Stub for space module compatibility when p2p is disabled.
-    pub enum SwarmCmd {
-        Subscribe(H3Cell),
-        Unsubscribe(H3Cell),
-        Publish { cell: H3Cell, data: Vec<u8> },
-    }
-}
-mod sandbox;
-mod space;
 mod system;
-#[cfg(feature = "vos")]
-pub mod vos;
 
 /// Broker actor ref used throughout the system.
 pub type BrokerRef = kameo::prelude::ActorRef<qdos_broker::Broker<qdos_system_api::Envelope>>;
@@ -146,50 +120,6 @@ fn supervise(sys_pid: Pid, mut signals: Signals) {
     let _ = reboot(RebootCommand::Halt);
 }
 
-#[cfg(feature = "distro")]
-async fn wait_for_drm() {
-    use tokio::fs;
-    for _ in 0..100 {
-        if let Ok(mut entries) = fs::read_dir("/dev/dri").await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.starts_with("card") {
-                        return;
-                    }
-                }
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    tracing::warn!("No DRM device found after 5s, launching UI anyway");
-}
-
-#[cfg(feature = "distro")]
-fn launch_ui() {
-    use tracing::info;
-    match std::process::Command::new("/bin/qdos-ui-system")
-        .env_clear()
-        .env("HOME", "/run/qdos")
-        .env("XDG_RUNTIME_DIR", "/run/qdos")
-        .env("XDG_CACHE_HOME", "/run/qdos/cache")
-        .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
-        .env("PATH", "/bin:/sbin")
-        .spawn()
-    {
-        Ok(mut child) => {
-            info!("Launched qdos-ui-system (pid {})", child.id());
-            std::thread::spawn(move || {
-                if let Ok(status) = child.wait() {
-                    if !status.success() {
-                        tracing::warn!("qdos-ui-system exited: {status}");
-                    }
-                }
-            });
-        }
-        Err(e) => tracing::warn!("Failed to launch qdos-ui-system: {e}"),
-    }
-}
-
 fn run_system() {
     // Install a panic hook so tokio task panics are visible in the serial
     // console instead of being swallowed silently.
@@ -213,7 +143,6 @@ fn run_system() {
         .expect("tokio runtime");
     rt.block_on(async {
         let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
-        let broker_table = space::BrokerTable::new();
 
         // hw must start first — it mounts /dev, /proc, /sys, /run, /data
         // and loads kernel modules (including GPU drivers).
@@ -228,66 +157,20 @@ fn run_system() {
             tracing::warn!("Hardware init timed out after 30s — continuing with partial boot");
         }
 
-        // /data is now mounted — attach the persistent log store and drain
-        // the early-boot ring buffer into it.
-
-
-
-        // P2P needs /proc and network interfaces, so it must start after HW.
-        #[cfg(feature = "p2p")]
-        let swarm_tx = {
-            let (tx, rx) = p2p::spawn_swarm().await;
-            p2p::drain_swarm_events(rx, broker.clone(), broker_table.clone());
-            Some(tx)
-        };
-        #[cfg(not(feature = "p2p"))]
-        let swarm_tx: Option<tokio::sync::mpsc::UnboundedSender<p2p::SwarmCmd>> = None;
-
-        // Wait for a DRM device to appear (GPU module loaded), then launch UI.
-        // Only on real hardware — containers have no GPU or system UI.
-        #[cfg(feature = "distro")]
-        tokio::spawn(async {
-            wait_for_drm().await;
-            launch_ui();
-        });
-
         // These actors need /run and /data to be mounted
         #[cfg(feature = "distro")]
         let _audio = hw::audio::audio_manager(broker.clone());
-        // Audio capture: mic → ring buffer, activated on card detection.
-        // Disabled until ALSA trait bounds are resolved for the container build.
-        // #[cfg(feature = "audio-capture")]
-        // let _audio_capture = audio_capture::AudioCapture::spawn(
-        //     audio_capture::AudioCapture::new(broker.clone()),
-        // );
         // Input devices: read /dev/input/event* directly, publish to input/*.
         // Only meaningful on real hardware where /dev/input exists.
         #[cfg(feature = "distro")]
         let _input = hw::input::input_manager(broker.clone());
 
         let net = network::network_manager(broker.clone());
+        let ipc = ipc::IpcBridge::spawn(broker.clone());
 
-        let containers = container::container_manager(broker.clone());
-        // Spawn the surface manager before IpcBridge so each ClientProxy
-        // can hold its ActorRef and route surface/request directly to it
-        // (bypassing the broker for fd-bearing responses).
-        let surfaces = surface::SurfaceManager::spawn(surface::SurfaceManager::new(broker.clone()));
-        let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone(), surfaces.clone()));
-
-        let spaces = space::space_manager(broker.clone(), containers.clone(), swarm_tx.clone(), broker_table.clone());
-        let _machine_adapter = machine_adapter::MachineAdapter::spawn(
-            machine_adapter::MachineAdapter::new(broker.clone(), broker_table.clone()),
-        );
-        #[cfg(feature = "p2p")]
-        let _p2p_handler = p2p::handler::P2pHandler::spawn(p2p::handler::P2pHandler::new(
-            broker.clone(),
-            swarm_tx.unwrap(),
-            broker_table,
-        ));
         #[cfg(feature = "distro")]
         let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
-        let _surfaces = surfaces;
-        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
+        let sys = System::spawn(System::new(broker, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.

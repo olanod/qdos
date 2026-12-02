@@ -1,5 +1,11 @@
 # qdos ↔ VOS integration design
 
+> **Superseded (2026-12-02).** qdos no longer runs a VOS node in-process: a VOS light
+> node will run as a separate, less-privileged process, and the in-process spike
+> (`system/src/vos/`) was removed. Its identity/genesis code is in git history
+> (commit `21bc445`). The VOS-side findings below (space_id collision per operator,
+> DEBUG_WRITE sink) still apply.
+
 **Status:** P0 spike **implemented** (2026-07-24, see "P0 spike results" below);
 P1+ (backend swap) deferred until VOS runtime-v2 stabilizes.
 **Decision date:** 2026-07-23.

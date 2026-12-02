@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use rusty_input::{
-    Device, DeviceKind, InputEvent, codes, enumerate_input_devices,
+    Device, InputEvent, codes, enumerate_input_devices,
 };
 
 fn main() -> rusty_input::Result<()> {

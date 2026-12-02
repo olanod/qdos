@@ -20,35 +20,15 @@ flate2 = { workspace = true }
 signal-hook = "0.4.3"
 glob = "0.3"
 dhcparse = "1"
-libcontainer = { version = "0.5", default-features = false, features = ["v2"] }
-nix = { version = "0.29", features = ["signal"] }
-serde_json = "1"
-qdos-system-api = { path = "../system-api", features = ["aipex", "log"] }
+qdos-system-api = { path = "../system-api", features = ["log"] }
 rusty-input = { path = "../support/rusty-input" }
-conduits = { path = "../support/conduits", default-features = false, features = ["audio"] }
-rkyv = "0.8"
-rancor = "0.1"
+conduits = { path = "../support/conduits" }
 btrfs = { path = "../support/btrfs" }
 etherparse = "0.19"
-libp2p = { version = "0.54", optional = true, features = [
-    "tokio", "gossipsub", "mdns", "identify",
-    "noise", "yamux", "tcp", "ed25519", "macros"
-] }
-# No `network` feature: keeps vos's libp2p 0.56 subtree out of the graph
-# (it exact-pin-conflicts with our libp2p 0.54 via libp2p-swarm-derive).
-vos = { path = "../../../virto/vos/vos", optional = true, default-features = false, features = ["std", "storage"] }
-redb = { version = "2", optional = true }
-ed25519-dalek = { version = "2", optional = true }
-blake2b_simd = { version = "1", optional = true }
-getrandom = { version = "0.2", optional = true }
 
 [features]
-default = ["eyra", "south-linux", "p2p"]
-p2p = ["dep:libp2p"]
-vos = ["dep:vos", "dep:redb", "dep:ed25519-dalek", "dep:blake2b_simd", "dep:getrandom"]
+default = ["eyra"]
 eyra = ["dep:std"]
-south-linux = []
-south-snp = []
 distro = []
 distro-linux = ["distro"]
 # Board profiles — preload critical modules for fast boot

@@ -4,18 +4,15 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Separate crate for system integration tests.
-# qdos-system uses eyra (no-libc) which makes in-crate tests segfault.
-# This crate links against standard libc so tokio + kameo work normally.
+# Integration tests for the daemon; they link it against the regular libc
+# (no eyra).
 
 [dependencies]
-qdos-system = { path = "../system", default-features = false, features = ["distro-linux", "hw-qemu-x86", "south-linux", "vos"] }
-vos = { path = "../../../virto/vos/vos", default-features = false, features = ["std", "storage"] }
+qdos-system = { path = "../system", default-features = false, features = ["distro-linux", "hw-qemu-x86"] }
 qdos-system-api = { path = "../system-api", features = ["log"] }
 qdos-broker = { path = "../support/broker" }
 btrfs = { path = "../support/btrfs" }
 rusty-input = { path = "../support/rusty-input", features = ["uinput"] }
 kameo = "0.19.2"
-rustix = { workspace = true, features = ["pipe", "stdio"] }
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
 tempfile = "3"

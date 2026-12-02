@@ -1,6 +1,5 @@
 target/
 out/
-out-peer*/
 .wt_*
 *.db
 *.db-wal

@@ -643,85 +643,19 @@ mod target {
             }
         }
 
-        const COMMON: &[&str] = &[
-            // "alpine-baselayout-data",
-        ];
-
-        /// Runtime libraries needed by qdos-ui-system (Slint linuxkms + femtovg)
-        const UI_RUNTIME: &[&str] = &[
-            "musl",               // dynamic linker
-            "libstdc++",          // C++ runtime (mesa gallium)
-            "libgcc",             // GCC runtime
-            "libxkbcommon",       // keyboard maps
-            "libinput-libs",      // input devices
-            "eudev-libs",         // libudev
-            "libevdev",           // evdev (libinput dep)
-            "mtdev",              // multitouch (libinput dep)
-            "libexpat",           // XML parsing
-            "zlib",               // compression (mesa dep)
-            "libdrm",             // DRM userspace
-            // fonts embedded in binary, no fontconfig/freetype packages needed
-            // Mesa (FemtoVG OpenGL needs EGL/GBM)
-            "mesa",               // base mesa (dri_gbm.so)
-            "mesa-gbm",           // GBM buffer management
-            "mesa-dri-gallium",   // DRI drivers
-            "mesa-egl",           // EGL
-            "mesa-gl",            // OpenGL ES
-            "llvm21-libs",        // LLVM (gallium backend)
-            "spirv-tools",        // SPIR-V
-            "libelf",             // ELF (LLVM dep)
-            "libxml2",            // XML (mesa dep)
-            "xz-libs",            // LZMA
-            "zstd-libs",          // Zstd
-            "libffi",             // FFI
-            "libxcb",             // X11 protocol (mesa dep)
-            "libx11",             // X11 (mesa dep)
-            "libxau",             // X11 auth
-            "libxdmcp",           // X11 display manager
-            "libmd",              // message digest
-            "libbsd",             // BSD compat
-            "libpciaccess",       // PCI access
-            "hwdata-pci",         // PCI IDs
-            "libxshmfence",       // X shared memory fence
-            // Compositor + keyboard
-            "xkeyboard-config",   // XKB keyboard layouts
-            "wayland-libs-server", // libwayland-server
-            "wayland-libs-client", // libwayland-client
-            "wayland-libs-egl",   // libwayland-egl (EGL ↔ Wayland surface bridge)
-            "vulkan-loader",      // libvulkan.so.1
-        ];
-
-        /// QEMU-only: wgpu can't discover virgl (surfaceless EGL enumeration),
-        /// so we use lavapipe (software Vulkan) for client rendering.
-        /// Not installed on real hardware — native GPU Vulkan is used instead.
-        const QEMU_EXTRAS: &[&str] = &[
-            "mesa-vulkan-swrast", // lavapipe ICD
-        ];
-
-        pub fn packages(&self) -> impl Iterator<Item = &'static str> {
-            let (base_pkgs, ui, extras): (&[&str], &[&str], &[&str]) = match self {
-                Target::Container => (&[], &[], &[]),
-                Target::Qemu | Target::QemuX86 => (
-                    &["linux-virt"], Self::UI_RUNTIME, Self::QEMU_EXTRAS,
-                ),
-                Target::RpiZero2W => (&[
-                    "linux-rpi",
-                    "linux-firmware-brcm",
-                ], Self::UI_RUNTIME, &[]),
-                Target::Librem5 => (&[
+        /// Alpine packages providing the kernel, modules and firmware.
+        pub fn packages(&self) -> &'static [&'static str] {
+            match self {
+                Target::Container => &[],
+                Target::Qemu | Target::QemuX86 => &["linux-virt"],
+                Target::RpiZero2W => &["linux-rpi", "linux-firmware-brcm"],
+                Target::Librem5 => &[
                     "linux-lts",
                     "linux-firmware-imx",
                     "linux-firmware-brcm",
                     "linux-firmware-nxp",
-                ], Self::UI_RUNTIME, &[]),
-            };
-
-            Self::COMMON
-                .iter()
-                .copied()
-                .chain(base_pkgs.iter().copied())
-                .chain(ui.iter().copied())
-                .chain(extras.iter().copied())
+                ],
+            }
         }
     }
 }

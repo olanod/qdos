@@ -9,19 +9,6 @@
 //! - **[`channel`]** — Reliable control plane. Length-prefixed
 //!   [rkyv](https://rkyv.org) framing over Unix sockets. The [`Channel`]
 //!   trait provides ordered, message-oriented delivery.
-//!
-//! # Quick start
-//!
-//! ```no_run
-//! # async fn example() -> Result<(), conduits::Error> {
-//! use conduits::{Source, stream::audio::{AudioSource, AudioConfig}};
-//!
-//! let mut src = AudioSource::open(0, 0, AudioConfig::speech())?;
-//! let mut buf = vec![0i16; src.block_size()];
-//! let n = src.read(&mut buf).await?;
-//! # Ok(())
-//! # }
-//! ```
 
 pub mod channel;
 pub mod stream;

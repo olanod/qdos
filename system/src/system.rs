@@ -2,24 +2,20 @@ use std::sync::Arc;
 
 use kameo::prelude::*;
 use qdos_system_api::msg::log as log_msg;
-use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
+use qdos_system_api::{Envelope, Msg as WireMsg, system as sys_msg};
 
 use crate::BrokerRef;
 use tokio::io;
 use tracing::info;
 
-use crate::container::ContainerManager;
 use crate::hw::Devices;
 use crate::ipc::IpcBridge;
 use crate::network::NetworkManager;
-use crate::space::SpaceRegistry;
 
 #[derive(Actor)]
 pub struct System {
     hw: ActorRef<Devices>,
     net: ActorRef<NetworkManager>,
-    containers: ActorRef<ContainerManager>,
-    spaces: ActorRef<SpaceRegistry>,
     broker: BrokerRef,
     ipc: ActorRef<IpcBridge>,
 }
@@ -57,11 +53,6 @@ impl Message<Cmd> for System {
 
                 let _ = self.ipc.stop_gracefully().await;
                 self.ipc.wait_for_shutdown().await;
-                let _ = self.spaces.stop_gracefully().await;
-                self.spaces.wait_for_shutdown().await;
-                // Containers after spaces: spaces release machines during their shutdown.
-                let _ = self.containers.stop_gracefully().await;
-                self.containers.wait_for_shutdown().await;
                 let _ = self.net.stop_gracefully().await;
                 self.net.wait_for_shutdown().await;
                 let _ = self.hw.stop_gracefully().await;
@@ -73,7 +64,7 @@ impl Message<Cmd> for System {
     }
 }
 
-/// Handle display events delivered by the broker.
+/// Handle power and log requests delivered by the broker.
 impl Message<Arc<Envelope>> for System {
     type Reply = ();
 
@@ -82,11 +73,9 @@ impl Message<Arc<Envelope>> for System {
         match envelope.topic.as_str() {
             "system/shutdown" => {
                 let _ = ctx.actor_ref().tell(Cmd::Stop).await;
-                return;
             }
             "system/reboot" => {
                 let _ = ctx.actor_ref().tell(Cmd::Reboot).await;
-                return;
             }
             "log/request" => {
                 if let WireMsg::Log(log_msg::Msg::Request(log_msg::Request::Query(filter))) =
@@ -102,19 +91,8 @@ impl Message<Arc<Envelope>> for System {
                         .try_send();
 
                 }
-                return;
             }
             _ => {}
-        }
-        let WireMsg::Display(event) = envelope.msg else {
-            return;
-        };
-        match event {
-            display::Event::Ready(_)
-            | display::Event::ConnectorChanged(_)
-            | display::Event::CompositorReady { .. }
-            | display::Event::Modesetting { .. }
-            | display::Event::Lost { .. } => {}
         }
     }
 }
@@ -124,27 +102,21 @@ impl System {
         broker: BrokerRef,
         hw: ActorRef<Devices>,
         net: ActorRef<NetworkManager>,
-        containers: ActorRef<ContainerManager>,
         ipc: ActorRef<IpcBridge>,
-        spaces: ActorRef<SpaceRegistry>,
     ) -> Self {
         System {
             hw,
             net,
-            containers,
-            spaces,
             broker,
             ipc,
         }
     }
 
     async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        // Subscribe to display events, power control, and log queries.
-        // display/* is high-frequency (hotplug events) and safe to drop under load.
-        // Power/log are user-initiated requests — must not drop.
+        // Subscribe to power control and log queries: user-initiated
+        // requests that must not drop.
         let recipient = actor_ref.clone().recipient();
         let subs: &[(&str, qdos_broker::Policy)] = &[
-            ("display/*", qdos_broker::Policy::BestEffort),
             ("system/shutdown", qdos_broker::Policy::Reliable),
             ("system/reboot", qdos_broker::Policy::Reliable),
             ("log/request", qdos_broker::Policy::Reliable),
@@ -170,7 +142,7 @@ impl System {
         // Container / non-distro builds: /qdos is already a writable
         // bind-mount or tmpfs from the host; there's no disk to format.
         // Publish storage/root after a short delay so any IPC client
-        // (ui-system) that connects on startup has time to subscribe to
+        // that connects on startup has time to subscribe to
         // storage/* before the event is broadcast — broker subscriptions
         // only receive future events, not retained state.
         #[cfg(not(feature = "distro-linux"))]
@@ -201,12 +173,12 @@ impl System {
 
         // Wait for storage/root (persistent partition found) or timeout.
         // Subscribe to storage/* to detect when the root partition mounts.
-        let (root_tx, mut root_rx) = tokio::sync::oneshot::channel::<()>();
+        let (root_tx, root_rx) = tokio::sync::oneshot::channel::<()>();
         let root_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(root_tx)));
         let broker_sub = self.broker.clone();
         let root_tx_clone = root_tx.clone();
         // Subscribe to storage events via a small drain task.
-        let mut storage_sub = broker_sub.ask(qdos_broker::Subscribe {
+        broker_sub.ask(qdos_broker::Subscribe {
             pattern: "storage/*".into(),
             policy: qdos_broker::Policy::BestEffort,
             recipient: {

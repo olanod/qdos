@@ -2,7 +2,7 @@ use std::io;
 
 use conduits::Channel;
 
-use crate::msg::{ClientMsg, Envelope, H3Cell, Msg, ServerMsg};
+use crate::msg::{ClientMsg, Envelope, Msg, ServerMsg};
 
 /// qdos IPC protocol over a [`Channel`].
 ///
@@ -31,30 +31,11 @@ pub trait Transport: Channel<Send = ClientMsg, Recv = ServerMsg> {
             .await
     }
 
-    async fn set_context(&mut self, space: H3Cell) -> io::Result<H3Cell> {
-        self.send(&ClientMsg::SetContext { space }).await?;
-        // Drain broker deliveries that arrive before ContextSet — the daemon's
-        // client proxy mailbox can interleave them.
-        loop {
-            match self.recv().await? {
-                Some(ServerMsg::ContextSet(cell)) => return Ok(cell),
-                Some(ServerMsg::Error(e)) => return Err(io::Error::other(e)),
-                Some(ServerMsg::Delivery(_)) | Some(ServerMsg::Ack) => continue,
-                None => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "connection closed while awaiting ContextSet",
-                    ));
-                }
-            }
-        }
-    }
-
     async fn recv_msg(&mut self) -> io::Result<Option<Envelope>> {
         match self.recv().await? {
             Some(ServerMsg::Delivery(envelope)) => Ok(Some(envelope)),
             Some(ServerMsg::Error(e)) => Err(io::Error::other(e)),
-            Some(ServerMsg::Ack) | Some(ServerMsg::ContextSet(_)) | None => Ok(None),
+            Some(ServerMsg::Ack) | None => Ok(None),
         }
     }
 
@@ -67,7 +48,7 @@ pub trait Transport: Channel<Send = ClientMsg, Recv = ServerMsg> {
             match self.recv().await? {
                 Some(ServerMsg::Ack) => return Ok(()),
                 Some(ServerMsg::Error(e)) => return Err(io::Error::other(e)),
-                Some(ServerMsg::Delivery(_)) | Some(ServerMsg::ContextSet(_)) => continue,
+                Some(ServerMsg::Delivery(_)) => continue,
                 None => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,

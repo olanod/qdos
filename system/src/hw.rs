@@ -266,7 +266,7 @@ impl Message<DeviceDetected> for Devices {
     async fn handle(
         &mut self,
         msg: DeviceDetected,
-        ctx: &mut Context<Self, Self::Reply>,
+        _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         match msg {
             StreamMessage::Started(initial) => {

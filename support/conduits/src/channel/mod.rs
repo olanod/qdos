@@ -8,7 +8,7 @@
 //! # Example
 //!
 //! ```rust,no_run
-//! use conduits::channel::UnixChannel;
+//! use conduits::{Channel, channel::UnixChannel};
 //! # use std::io;
 //! # async fn example() -> io::Result<()> {
 //! // Types must implement rkyv Archive + Serialize + Deserialize.

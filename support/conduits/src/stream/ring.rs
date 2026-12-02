@@ -1,7 +1,7 @@
 //! Shared ring buffer for zero-copy frame passing between producers and consumers.
 //!
 //! Uses anonymous shared memory (memfd) so buffers can be passed to other
-//! processes (aipes) by fd. The producer writes frames, consumers read at
+//! processes by fd. The producer writes frames, consumers read at
 //! their own pace. Slow consumers see frame drops, not backpressure — this
 //! is the right trade-off for real-time media.
 

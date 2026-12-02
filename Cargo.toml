@@ -7,8 +7,6 @@ members = [
   "system-api",
   "system-tests",
   "qdboot",
-  "ui/planet-aipe",
-  "ui/system",
   "support/conduits",
   "support/rusty-alsa",
   "support/rusty-input",
@@ -20,11 +18,6 @@ members = [
 [workspace.dependencies]
 flate2 = "1.1.5"
 rustix = "1.1"
-
-# Disable system font discovery (fontconfig C dependency) — fonts are embedded.
-[patch.crates-io]
-fontique = { git = "https://github.com/olanod/fontique.git", rev = "59d4802" }
-parley = { git = "https://github.com/olanod/parley-lite.git" }
 
 [profile.release]
 strip = "symbols"

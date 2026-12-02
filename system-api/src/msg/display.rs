@@ -6,14 +6,6 @@ pub enum Event {
     Ready(DisplayInfo),
     /// A connector's status changed (hotplug).
     ConnectorChanged(ConnectorInfo),
-    /// The compositor has taken over the DRM device and set a mode.
-    Modesetting {
-        card: String,
-        connector: String,
-        mode: String,
-    },
-    /// The Wayland compositor is ready and listening on a socket.
-    CompositorReady { socket: String },
     /// The DRM device was removed.
     Lost { card: String },
 }

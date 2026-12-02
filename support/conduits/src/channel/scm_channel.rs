@@ -3,9 +3,8 @@
 //! silently dropped.
 //!
 //! Use this when *any* message on the channel may carry a file
-//! descriptor (e.g. a conduit ring memfd handed to the OS in a Surface
-//! declaration). For pure data-only channels, plain
-//! [`super::UnixChannel`] is fine.
+//! descriptor (e.g. a conduit ring memfd or a device fd). For pure
+//! data-only channels, plain [`super::UnixChannel`] is fine.
 //!
 //! # Threading model
 //!
