@@ -216,7 +216,7 @@ pub mod installer {
             // Process packages
             let arch = target.get_str("arch").expect("target arch");
             for pkg in target.packages() {
-                let mut package = apk::fetch_package(arch, pkg)?;
+                let package = apk::fetch_package(arch, pkg)?;
                 package.process_entries(|path, entry| {
                     if let Some(fname) = path.file_name()
                         && fname.to_str().unwrap().starts_with('.')
@@ -263,7 +263,7 @@ pub mod installer {
 
             // Fetch postmarketOS packages (e.g. u-boot firmware)
             for pkg in target.pmos_packages() {
-                let mut package = apk::fetch_pmos_package(arch, pkg)?;
+                let package = apk::fetch_pmos_package(arch, pkg)?;
                 package.process_entries(|path, entry| {
                     if let apk::Entry::File(mut file) = entry {
                         // Extract firmware files directly to out_dir

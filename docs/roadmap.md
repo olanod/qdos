@@ -76,8 +76,8 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
      edit rebuilds in about 1.5 s, against about 35 s for release.
    - `QDOS_LOG=<level>` on the kernel command line sets the serial log level (the kernel
      hands it to init as an environment variable).
-   - qdboot caches the packages it downloads, so packing works offline. They are not
-     verified yet (see Security).
+   - qdboot caches the packages it downloads, so packing works offline. They are
+     verified on every use (see "Package verification").
    - `just smoke` (about 3 s) boots the image, stops it with ctrl-alt-del from outside
      the VM and judges the serial log, since QEMU's exit status says nothing (a crash
      and a clean stop both power off). It requires "System ready", one INFO marker per
@@ -135,7 +135,7 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
 
 ## Package verification (A1)
 
-The layout below was read off the cached x86_64 and aarch64 files and the index
+Implemented, except the pins. The layout below was read off the cached x86_64 and aarch64 files and the index
 signatures were checked by hand with `openssl` (2026-12-02), not taken from memory.
 
 - **Trust roots:** Alpine's signing keys for the architectures in use, compiled into
@@ -244,10 +244,10 @@ Known issues in the current code:
   the kernel command line).
 - **The IPC socket checks nobody:** no peer credentials, the `chmod` result is ignored,
   and reliable subscriptions queue without bound (B5).
-- **qdboot fetches the kernel and firmware over plain HTTP, unverified,** from an
-  unpinned `latest-stable` channel. Anyone on the network path can replace what goes into
-  the image, and the package cache keeps what was fetched. Fix: "Package verification".
-  **Until then no image built by qdboot goes onto hardware.**
+- **qdboot's packages are verified but not pinned.** It takes whatever version the
+  `latest-stable` index offers, and someone on the network path can still serve an old
+  index that Alpine signed (an older kernel). Version pins in the board profiles close
+  that (A1).
 - **Any crash powers the device off** (B4).
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon. The
@@ -255,8 +255,8 @@ event-injection hole stays open until slice 4 of B3.
 
 ## Next
 
-The three findings under B2 (hot-plug events first), then slice 1 of B3. Package
-verification (A1) is being merged. Track C waits on the four
+The three findings under B2 (hot-plug events first), then slice 1 of B3. In qdboot, the
+board profiles with version pins (A1). Track C waits on the four
 decisions at the end of its design.
 
 ## Open questions
