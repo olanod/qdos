@@ -1,7 +1,7 @@
 use flate2::bufread::GzDecoder;
 use kameo::{message::StreamMessage, prelude::*};
 use modules_db::ModulesDb;
-use qdos_system_api::{Envelope, device};
+use qdos_system_api::{Envelope, Msg, device};
 
 use crate::BrokerRef;
 use rustix::{
@@ -94,7 +94,11 @@ pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
 pub struct Devices {
     broker: BrokerRef,
     devices: HashMap<String, device::Info>,
-    disks: HashMap<String, ActorRef<storage::Storage>>,
+    /// Block devices already looked at: the scan and a uevent can both report one.
+    disks: HashSet<String>,
+    /// The device the root filesystem was mounted from. Kept after its removal:
+    /// the mount outlives the device node.
+    root: Option<String>,
     displays: HashMap<String, ActorRef<display::Display>>,
     ifaces: HashMap<String, ActorRef<network::NetIface>>,
     modules: HashSet<PathBuf>,
@@ -113,13 +117,6 @@ impl Devices {
     #[message]
     pub fn list_modules(&self) -> Vec<PathBuf> {
         self.modules.iter().cloned().collect()
-    }
-
-    /// Query mount point for a disk by name (e.g. "vda").
-    #[message]
-    pub async fn disk_mount(&self, name: String) -> Option<PathBuf> {
-        let disk = self.disks.get(&name)?;
-        disk.ask(storage::MountPoint).await.ok().flatten()
     }
 
     #[message]
@@ -257,11 +254,7 @@ impl Message<DeviceDetected> for Devices {
                     Some("drm") => self.handle_drm_event(&event).await,
                     _ => {}
                 }
-                let _ = self
-                    .broker
-                    .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
-                    .try_send();
-
+                self.publish(topic, event);
             }
             StreamMessage::Finished(_) => debug!("Device stream finished"),
         }
@@ -281,7 +274,8 @@ impl Devices {
         Devices {
             broker,
             devices: HashMap::new(),
-            disks: HashMap::new(),
+            disks: HashSet::new(),
+            root: None,
             displays: HashMap::new(),
             ifaces: HashMap::new(),
             mod_db,
@@ -433,7 +427,6 @@ impl Actor for Devices {
     ) -> Result<(), Self::Error> {
         stop_all(&mut self.ifaces).await;
         stop_all(&mut self.displays).await;
-        stop_all(&mut self.disks).await;
         if let Some(task) = self.mon_abort.as_ref() {
             trace!("Stopping monitor stream");
             task.abort()
@@ -453,9 +446,13 @@ impl Devices {
                 devname: Some(devname),
                 ..
             }) => {
-                if let Some(actor) = self.disks.remove(devname) {
+                if !self.disks.remove(devname) {
+                    return;
+                }
+                if self.root.as_ref() == Some(devname) {
+                    warn!("Root device {devname} removed, /qdos stays mounted");
+                } else {
                     debug!("Block device removed: {devname}");
-                    let _ = actor.stop_gracefully().await;
                 }
             }
             _ => {}
@@ -534,11 +531,11 @@ impl Devices {
         }
     }
 
-    /// Starts a storage actor for a disk or partition. Skips virtual devices
-    /// and whole disks that have partitions.
+    /// Probes a disk or partition and mounts it if it is the first root
+    /// filesystem. Skips virtual devices and whole disks that have partitions.
     async fn add_block(&mut self, name: &str) {
         const VIRTUAL: [&str; 4] = ["loop", "ram", "zram", "dm-"];
-        if self.disks.contains_key(name)
+        if self.disks.contains(name)
             || VIRTUAL.iter().any(|prefix| name.starts_with(prefix))
             || storage::has_partitions(name).await
         {
@@ -549,13 +546,26 @@ impl Devices {
             return;
         }
         debug!("Block device added: {name} ({} MB)", size_bytes / (1024 * 1024));
-        let actor = storage::Storage::spawn(storage::Storage::new(
-            self.broker.clone(),
-            name.to_owned(),
-            size_bytes,
-        ));
-        actor.wait_for_startup().await;
-        self.disks.insert(name.to_owned(), actor);
+        self.disks.insert(name.to_owned());
+        let Some(fs) = storage::probe_root(name).await else {
+            return;
+        };
+        if self.root.is_some() {
+            warn!("{name} also carries the root label, not mounted (uuid={})", fs.uuid);
+            return;
+        }
+        match storage::mount_root(name, size_bytes, fs).await {
+            Ok(info) => {
+                self.root = Some(name.to_owned());
+                self.publish("storage/root", qdos_system_api::storage::Event::Root(info));
+            }
+            Err(e) => warn!("Failed to mount {name}: {e}"),
+        }
+    }
+
+    fn publish(&self, topic: &str, msg: impl Into<Msg>) {
+        let message = Envelope::new(topic, msg);
+        let _ = self.broker.tell(qdos_broker::Publish { topic: topic.into(), message }).try_send();
     }
 
     async fn add_iface(&mut self, name: &str) {
