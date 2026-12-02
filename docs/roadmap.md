@@ -40,7 +40,8 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
 1. **qdboot board profiles as data** (`boards/*.toml`): kernel source (Alpine package or
    a local build), DTB, cmdline, firmware blobs with offsets, first-partition offset
    (A733: blob at 128 KiB, partition 1 at 16 MiB), module list. Outputs: `image`,
-   `initrd` (QEMU direct boot), later `bundle`.
+   `initrd` (QEMU direct boot), later `bundle`. Package signatures are verified and
+   versions pinned (see Security).
 2. **Image layout:** bootloader blob, redundant U-Boot env, FAT boot partition with
    `/A/{Image,initrd,dtb}` and `/B/…`, and a btrfs data partition
    **pre-formatted by qdboot** (shared with B2).
@@ -193,6 +194,10 @@ Known issues in the current code:
 - **The installer is reachable by any client** and formats the device it is given (B2).
 - **The IPC socket checks nobody:** no peer credentials, the `chmod` result is ignored,
   and reliable subscriptions queue without bound (B5).
+- **qdboot fetches the kernel and firmware over plain HTTP, unverified,** from an
+  unpinned `latest-stable` channel. Anyone on the network path can replace what goes into
+  the image. Fix in A1: pin Alpine's signing keys and verify the signed index and each
+  package against it (this also makes the package cache trustworthy), and pin versions.
 - **Any crash powers the device off** (B4).
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon. The
