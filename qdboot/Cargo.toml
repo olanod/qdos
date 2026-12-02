@@ -15,6 +15,7 @@ walkdir = "2"
 # Disk image
 crc32fast = "1"
 getrandom = "0.3"
+btrfs = { path = "../support/btrfs" }
 
 # TUI
 color-eyre = "0.6.5"

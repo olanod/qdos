@@ -28,7 +28,7 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 use tokio_stream::{Stream, wrappers::ReceiverStream};
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, trace, warn};
 
 pub(crate) mod display;
 pub mod input;
@@ -171,35 +171,13 @@ impl Devices {
     }
 
     async fn scan_block_devices(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/block").await else {
+        let Ok(mut entries) = fs::read_dir("/sys/class/block").await else {
             return;
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else { continue };
-            // Skip non-storage devices.
-            if name_str.starts_with("loop")
-                || name_str.starts_with("ram")
-                || name_str.starts_with("zram")
-                || name_str.starts_with("dm-")
-            {
-                continue;
+            if let Some(name) = entry.file_name().to_str() {
+                self.add_block(name).await;
             }
-            if self.disks.contains_key(name_str) {
-                continue;
-            }
-            let size_bytes = storage::read_dev_size(name_str).await;
-            if size_bytes < 1024 * 1024 {
-                continue;
-            }
-            info!("Block device found during scan: {name_str} ({} MB)", size_bytes / (1024 * 1024));
-            let actor = storage::Storage::spawn(storage::Storage::new(
-                self.broker.clone(),
-                name_str.to_owned(),
-                size_bytes,
-            ));
-            actor.wait_for_startup().await;
-            self.disks.insert(name_str.to_owned(), actor);
         }
     }
 
@@ -368,7 +346,8 @@ impl Devices {
 
     async fn mount_essential() -> io::Result<()> {
         trace!("mounting essential");
-        for dir in ["/proc", "/sys", "/run", "/qdos", "/data"] {
+        // /qdos is only a mount point here: the root filesystem goes there.
+        for dir in ["/proc", "/sys", "/run", "/qdos"] {
             fs::create_dir(dir).await.or_else(|e| {
                 if e.kind() == io::ErrorKind::AlreadyExists {
                     Ok(())
@@ -378,24 +357,20 @@ impl Devices {
             })?;
         }
 
-        const NSD: MountFlags = MountFlags::from_bits_truncate(
-            MountFlags::NOSUID.bits() | MountFlags::NODEV.bits(),
+        const NSDX: MountFlags = MountFlags::from_bits_truncate(
+            MountFlags::NOSUID.bits() | MountFlags::NODEV.bits() | MountFlags::NOEXEC.bits(),
         );
-        const NSDX: MountFlags =
-            MountFlags::from_bits_truncate(NSD.bits() | MountFlags::NOEXEC.bits());
 
         let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
             ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),
             ("proc",     "/proc", "proc",     NSDX,                c"hidepid=2"),
             ("sysfs",    "/sys",  "sysfs",    MountFlags::empty(), c""),
             ("tmpfs",    "/run",  "tmpfs",    NSDX,                c"size=8m,mode=755"),
-            ("tmpfs",    "/data", "tmpfs",    NSDX,                c"size=1m,mode=755"),
-            ("tmpfs",    "/qdos", "tmpfs",    NSD,                 c"size=32m,mode=755"),
         ];
         for &(src, target, fstype, flags, data) in mounts {
             mount(src, target, fstype, flags, data)?;
         }
-        debug!("mounted /dev /proc /sys /run /data /qdos");
+        debug!("mounted /dev /proc /sys /run");
 
         // Rootfs is the initramfs — remount read-only now that the
         // directories for mount points have been created.
@@ -457,23 +432,7 @@ impl Devices {
             device::Event::Added(device::Info {
                 devname: Some(devname),
                 ..
-            }) => {
-                if self.disks.contains_key(devname) {
-                    return;
-                }
-                let size_bytes = storage::read_dev_size(devname).await;
-                if size_bytes < 1024 * 1024 {
-                    return;
-                }
-                debug!("Block device added: {devname}");
-                let actor = storage::Storage::spawn(storage::Storage::new(
-                    self.broker.clone(),
-                    devname.to_owned(),
-                    size_bytes,
-                ));
-                actor.wait_for_startup().await;
-                self.disks.insert(devname.to_owned(), actor);
-            }
+            }) => self.add_block(devname).await,
             device::Event::Removed(device::Info {
                 devname: Some(devname),
                 ..
@@ -557,6 +516,30 @@ impl Devices {
                 }
             }
         }
+    }
+
+    /// Starts a storage actor for a disk or partition. Skips virtual devices
+    /// and whole disks that have partitions.
+    async fn add_block(&mut self, name: &str) {
+        const VIRTUAL: [&str; 4] = ["loop", "ram", "zram", "dm-"];
+        if self.disks.contains_key(name)
+            || VIRTUAL.iter().any(|prefix| name.starts_with(prefix))
+            || storage::has_partitions(name).await
+        {
+            return;
+        }
+        let size_bytes = storage::read_dev_size(name).await;
+        if size_bytes < 1024 * 1024 {
+            return;
+        }
+        debug!("Block device added: {name} ({} MB)", size_bytes / (1024 * 1024));
+        let actor = storage::Storage::spawn(storage::Storage::new(
+            self.broker.clone(),
+            name.to_owned(),
+            size_bytes,
+        ));
+        actor.wait_for_startup().await;
+        self.disks.insert(name.to_owned(), actor);
     }
 
     async fn add_iface(&mut self, name: &str) {

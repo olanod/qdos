@@ -15,7 +15,11 @@ use std::{
 };
 
 /// Serial lines every boot must print before it is shut down.
-const BOOT_MARKERS: &[&str] = &["System ready", "Configured eth0 via DHCP"];
+const BOOT_MARKERS: &[&str] = &[
+    "System ready",
+    "Configured eth0 via DHCP",
+    "Mounted root vda2 at /qdos (read-write)",
+];
 /// The supervisor's line after the system process exited with status 0.
 const STOP_MARKER: &str = "supervisor: powering off (code=0)";
 

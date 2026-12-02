@@ -2,14 +2,8 @@ use rkyv::{Archive, Deserialize, Serialize};
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Event {
-    /// The primary qdos system partition (label "qdos") was found and mounted at /qdos.
+    /// The root filesystem (btrfs labelled "qdos") was mounted at /qdos.
     Root(MountInfo),
-    /// A data btrfs partition was found and mounted under /data/.
-    Data(MountInfo),
-    /// A partition was found but has no recognized filesystem.
-    Unformatted(PartInfo),
-    /// No suitable block devices or partitions were found.
-    NoneFound,
 }
 
 /// A block device or partition.

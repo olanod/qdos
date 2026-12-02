@@ -10,7 +10,7 @@ repository = 'https://codeberg.org/olanod/qdos'
 [dependencies]
 kameo = { version = "0.19.2", features = [] }
 qdos-broker = { path = "../support/broker" }
-rustix = { workspace = true, features = ["mount", "net", "process", "system", "thread"] }
+rustix = { workspace = true, features = ["fs", "mount", "net", "process", "system", "thread"] }
 std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"], optional = true }
 tokio = { version = "1.49.0", features = ["full"] }
 tokio-stream = "0.1.18"

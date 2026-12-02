@@ -39,6 +39,12 @@ impl GptLayout {
         self.disk_size / SECTOR - 1 - 32 - 1
     }
 
+    /// Byte offset and size of the data partition (partition 2).
+    pub fn data_range(&self) -> (u64, u64) {
+        let start = self.data_start_lba * SECTOR;
+        (start, (self.last_usable_lba() + 1) * SECTOR - start)
+    }
+
     /// Write protective MBR + primary GPT + backup GPT.
     pub fn write(&self, f: &mut (impl Write + Seek)) -> io::Result<()> {
         let disk_guid = gen_guid();
@@ -57,7 +63,7 @@ impl GptLayout {
             self.boot_start_lba + self.boot_size_bytes / SECTOR - 1,
             b"boot");
 
-        // Entry 1: qdos data (Linux filesystem, empty initially)
+        // Entry 1: qdos root (Linux filesystem data, btrfs)
         write_entry(&mut entries, 1, &LINUX_TYPE, &data_guid,
             self.data_start_lba,
             data_end_lba,

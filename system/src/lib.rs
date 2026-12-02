@@ -2,6 +2,7 @@ use std::{process::exit, thread, time::Duration};
 
 use kameo::actor::Spawn;
 use rustix::{
+    fs::sync,
     process::{Signal, WaitOptions, kill_process, wait},
     system::{RebootCommand, reboot},
     thread::Pid,
@@ -15,8 +16,6 @@ use tracing::{trace, warn};
 
 use crate::system::{Cmd, System};
 
-#[cfg(feature = "distro")]
-pub mod installer;
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
 pub mod hw;
@@ -92,6 +91,7 @@ fn supervise(sys_pid: Pid, mut signals: Signals) {
                         tracing::warn!("supervisor: powering off (code={exit_code})");
                         RebootCommand::PowerOff
                     };
+                    sync();
                     let _ = reboot(cmd);
                     exit(exit_code);
                 }
@@ -120,6 +120,7 @@ fn supervise(sys_pid: Pid, mut signals: Signals) {
         }
     }
     trace!("bye!");
+    sync();
     let _ = reboot(RebootCommand::Halt);
 }
 
@@ -152,7 +153,7 @@ fn run_system() {
         let net = network::network_manager(broker.clone());
         net.wait_for_startup().await;
 
-        // hw must start next — it mounts /dev, /proc, /sys, /run, /data
+        // hw must start next — it mounts /dev, /proc, /sys, /run
         // and loads kernel modules (including GPU drivers).
         let hw = hw::device_manager(broker.clone()).await;
         if tokio::time::timeout(
@@ -165,7 +166,7 @@ fn run_system() {
             tracing::warn!("Hardware init timed out after 30s — continuing with partial boot");
         }
 
-        // These actors need /run and /data to be mounted.
+        // These actors need /run to be mounted.
 
         // Input devices: read /dev/input/event* directly, publish to input/*.
         // Only meaningful on real hardware where /dev/input exists.
@@ -173,9 +174,6 @@ fn run_system() {
         let _input = hw::input::input_manager(broker.clone());
 
         let ipc = ipc::IpcBridge::spawn(broker.clone());
-
-        #[cfg(feature = "distro")]
-        let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
         let sys = System::spawn(System::new(broker, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;
 

@@ -87,9 +87,22 @@ image qdboot writes (as script variables) or in a `boot.scr`, which needs an ima
    - Not built yet: a data partition that survives rebuilds (when something keeps
      state worth preserving), and pushing a new daemon into a running system (when the
      update work needs it; any such dev-only path is compiled out of release images).
-2. **Remove the installer.** It formats whole disks from offset 0 (it can wipe the boot
-   device) and any IPC client can reach it. qdboot pre-formats the data partition
-   instead; storage learns to mount a partition, not only a whole disk.
+2. **Remove the installer** — done. qdboot pre-formats the data partition and the
+   daemon mounts it at `/qdos`; PID1 can no longer format anything.
+   - Storage scans `/sys/class/block`, so partitions are found whatever the device is
+     called (`vda2`, `mmcblk0p2`, `nvme0n1p2`).
+   - Only the root filesystem is mounted: the first btrfs labelled `qdos`, with
+     `nosuid,nodev,noexec`. Once mounted it cannot be displaced or shadowed; a second
+     filesystem with that label is refused with a warning. No other filesystem is
+     mounted automatically any more.
+   - Found on the way, to fix next:
+     - **Hot-plug events arrive late or never.** The uevent socket is read through a
+       tokio stream type that stops after one message, so queued events wait for the
+       next one. This affects every hot-plug path, displays included, and it means the
+       refusal of a later-plugged `qdos` disk is tested only for disks present at boot.
+     - `btrfs check` reports a wrong link count in a filesystem our formatter just wrote
+       (the kernel mounts it without complaint).
+     - The kernel warns that the filesystem uses the deprecated space cache v1.
 3. **Tasks instead of actors** (see below).
 4. **Hardening the update path depends on:** supervisor policy (restart with backoff;
    crash during a trial boot → reboot → bootcount), `sync` + unmount before reboot,
@@ -157,15 +170,12 @@ signatures were checked by hand with `openssl` (2026-12-02), not taken from memo
 
 ## Baseline
 
-x86 QEMU with KVM on an idle host (2026-12-02, after B1):
+x86 QEMU with KVM on an idle host (2026-12-02, after B2):
 
 - Kernel start → `/init`: 0.7 s. `/init` → "System ready": 0.3 s, a third of it loading
-  btrfs. DHCP is configured 0.1 s later. Ctrl-alt-del → power off: 20 ms.
-- Storage probes only the whole disk (`vda`), not its partitions, so nothing is mounted
-  and after 15 s the installer is "triggered" with nobody listening (B2).
-- Fixed in B1: network interfaces that existed before the daemon listened for uevents
-  were never registered, so the network stayed down; ctrl-alt-del hard-rebooted without
-  telling PID1.
+  btrfs. The root filesystem is mounted and DHCP configured 0.1 s later. Ctrl-alt-del →
+  power off: 20 ms.
+- The smoke test requires all of that, on the `quick` and the `release` profile.
 
 ## Tasks instead of actors (B3)
 
@@ -229,7 +239,9 @@ Known issues in the current code:
   send a `network::Event::InterfaceUp` on `network/request`, and the root daemon brings
   up and configures an interface of the client's choosing. Fixed by construction in B3
   (typed requests), completed in B5.
-- **The installer is reachable by any client** and formats the device it is given (B2).
+- **The root filesystem is found by its label,** which any disk can carry. A disk
+  present at boot can win the race against the real one (A2: name the root by UUID on
+  the kernel command line).
 - **The IPC socket checks nobody:** no peer credentials, the `chmod` result is ignored,
   and reliable subscriptions queue without bound (B5).
 - **qdboot fetches the kernel and firmware over plain HTTP, unverified,** from an
@@ -243,8 +255,8 @@ event-injection hole stays open until slice 4 of B3.
 
 ## Next
 
-B2 together with A2's pre-formatted data partition, then slice 1 of B3. Package
-verification (A1) runs alongside, since it lives in qdboot. Track C waits on the four
+The three findings under B2 (hot-plug events first), then slice 1 of B3. Package
+verification (A1) is being merged. Track C waits on the four
 decisions at the end of its design.
 
 ## Open questions

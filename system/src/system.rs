@@ -171,65 +171,6 @@ impl System {
             });
         }
 
-        // Wait for storage/root (persistent partition found) or timeout.
-        // Subscribe to storage/* to detect when the root partition mounts.
-        let (root_tx, root_rx) = tokio::sync::oneshot::channel::<()>();
-        let root_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(root_tx)));
-        let broker_sub = self.broker.clone();
-        let root_tx_clone = root_tx.clone();
-        // Subscribe to storage events via a small drain task.
-        broker_sub.ask(qdos_broker::Subscribe {
-            pattern: "storage/*".into(),
-            policy: qdos_broker::Policy::BestEffort,
-            recipient: {
-                // Inline actor that watches for Root event.
-                #[derive(kameo::Actor)]
-                struct RootWatcher(std::sync::Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>);
-                impl kameo::message::Message<std::sync::Arc<Envelope>> for RootWatcher {
-                    type Reply = ();
-                    async fn handle(&mut self, env: std::sync::Arc<Envelope>, _ctx: &mut kameo::message::Context<Self, Self::Reply>) {
-                        if env.topic == "storage/root" {
-                            if let Some(tx) = self.0.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        }
-                    }
-                }
-                let watcher = RootWatcher::spawn(RootWatcher(root_tx_clone));
-                watcher.recipient()
-            },
-        }).await.map_err(|e| io::Error::other(e.to_string()))?;
-
-        let broker_install = self.broker.clone();
-        tokio::spawn(async move {
-            // Wait up to 15s for the root partition or timeout. On
-            // distro-linux builds, the timeout triggers the installer;
-            // on container builds we already published storage/root above
-            // so this resolves immediately and the installer path is
-            // never reached.
-            let found = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                root_rx,
-            ).await;
-            #[cfg(feature = "distro-linux")]
-            if found.is_err() || found.unwrap().is_err() {
-                info!("system: no persistent root found, triggering installer");
-                let _ = broker_install
-                    .tell(qdos_broker::Publish {
-                        topic: "install/needed".into(),
-                        message: Envelope::new(
-                            "install/needed",
-                            qdos_system_api::msg::install::Msg::Event(
-                                qdos_system_api::msg::install::Event::Needed,
-                            ),
-                        ),
-                    })
-                    .try_send();
-            }
-            #[cfg(not(feature = "distro-linux"))]
-            let _ = (found, broker_install);
-        });
-
         Ok(())
     }
 }

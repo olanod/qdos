@@ -15,9 +15,9 @@ companion MCU with a screen. A Vulkan 3D UI will be designed later.
 Cargo workspace, Rust nightly (see [`rust-toolchain`](rust-toolchain), edition 2024 /
 resolver 3).
 
-- **`system`** — the system daemon: PID1, hardware detection, IPC, networking, storage,
-  installer. Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a
-  Rust-native libc.
+- **`system`** — the system daemon: PID1, hardware detection, IPC, networking, storage.
+  Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
+  libc.
 - **`system-api`** — client API + wire protocol to the daemon.
 - **`system-tests`** — integration tests that run on the host.
 - **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32.

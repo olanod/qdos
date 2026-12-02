@@ -9,7 +9,7 @@ pub use conduits::channel::frame;
 pub mod unix;
 
 pub use msg::{
-    ClientMsg, Envelope, Msg, ServerMsg, device, display, input, install, network, storage, system,
+    ClientMsg, Envelope, Msg, ServerMsg, device, display, input, network, storage, system,
 };
 pub use transport::Transport;
 

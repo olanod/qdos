@@ -4,7 +4,6 @@ mod tests {
 
     use kameo::prelude::*;
     use qdos_broker::{Broker, Policy, Subscribe, Publish};
-    use qdos_system_api::msg::install;
     use qdos_system_api::Envelope;
 
     // ── Helper: sink actor that captures deliveries ──────────────
@@ -27,17 +26,9 @@ mod tests {
         let path = dir.path().join("test.img");
         let size = 256 * 1024 * 1024u64; // 256 MB
 
-        // Create file
-        std::fs::write(&path, []).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(size)
-            .unwrap();
-
-        // Format
-        btrfs::format_btrfs_image(&path, "test-label", size).expect("format");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
+        btrfs::format(&file, 0, size, "test-label").expect("format");
 
         // Probe
         let info = btrfs::probe(&path).expect("probe").expect("should find btrfs");
@@ -62,64 +53,12 @@ mod tests {
     fn btrfs_format_rejects_bad_labels() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.img");
-        std::fs::write(&path, []).unwrap();
-        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(256 * 1024 * 1024).unwrap();
+        let size = 256 * 1024 * 1024;
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
 
-        assert!(btrfs::format_btrfs_image(&path, "has/slash", 256 * 1024 * 1024).is_err());
-        assert!(btrfs::format_btrfs_image(&path, "has\0null", 256 * 1024 * 1024).is_err());
-        assert!(btrfs::format_btrfs_image(&path, "..", 256 * 1024 * 1024).is_err());
-        assert!(btrfs::format_btrfs_image(&path, ".", 256 * 1024 * 1024).is_err());
-        assert!(btrfs::format_btrfs_image(&path, "has\\backslash", 256 * 1024 * 1024).is_err());
-    }
-
-    // ── Installer actor: ListDisks request → response ───────────
-
-    #[tokio::test]
-    async fn installer_responds_to_list_disks() {
-        let broker = Broker::spawn(Broker::new());
-
-        // Spawn installer
-        let _installer = qdos_system::installer::Installer::spawn(
-            qdos_system::installer::Installer::new(broker.clone()),
-        );
-
-        // Subscribe to install/* to catch the response
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sink = Sink::spawn(Sink(tx));
-        let _ = broker.ask(Subscribe {
-            pattern: "install/*".into(),
-            recipient: sink.clone().recipient(),
-            policy: Policy::Reliable,
-        }).await.unwrap();
-
-        // Wait for installer to finish on_start
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // Send ListDisks request
-        broker.tell(Publish {
-            topic: "install/request".into(),
-            message: Envelope::new("install/request",
-                install::Msg::Request(install::Request::ListDisks)),
-        }).send().await.unwrap();
-
-        // Wait for response
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let msg = tokio::time::timeout_at(deadline, rx.recv())
-                .await
-                .expect("timeout waiting for install response")
-                .expect("channel closed");
-
-            if let qdos_system_api::Msg::Install(install::Msg::Response(
-                install::Response::Disks(disks),
-            )) = msg.msg
-            {
-                // In a test environment, /sys/block may or may not have disks.
-                // The important thing is we got a Response::Disks back.
-                println!("got {} disk(s)", disks.len());
-                break;
-            }
-            // Skip non-response messages (e.g., the request echo)
+        for label in ["has/slash", "has\0null", "..", ".", "has\\backslash"] {
+            assert!(btrfs::format(&file, 0, size, label).is_err(), "{label:?}");
         }
     }
 

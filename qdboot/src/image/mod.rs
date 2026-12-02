@@ -1,5 +1,6 @@
 //! Disk image builder: assembles a GPT-partitioned raw image with a FAT32
-//! boot partition containing the kernel, initrd, and device trees.
+//! boot partition containing the kernel, initrd, and device trees, and an
+//! empty btrfs root partition.
 //!
 //! The output is a single `.img` file that can be:
 //! - Flashed to an SD card: `dd if=qdos.img of=/dev/sdX bs=4M`
@@ -20,6 +21,8 @@ use fat32::Fat32Writer;
 const SECTOR: u64 = 512;
 const DEFAULT_DISK_SIZE: u64 = 1024 * 1024 * 1024; // 1 GB
 const BOOT_PARTITION_SIZE: u64 = 512 * 1024 * 1024; // 512 MB (fits ~300MB initrd + kernel + dtbs)
+/// The label the daemon mounts as the root filesystem (`ROOT_LABEL` in `system/src/hw/storage.rs`).
+const ROOT_LABEL: &str = "qdos";
 
 /// A disk image under construction.
 pub struct DiskImage {
@@ -66,10 +69,9 @@ impl DiskImage {
         self.gpt.write(&mut self.file)?;
         // Write FAT32 boot partition
         self.fat.write(&mut self.file)?;
-        // Data partition (partition 2) is left empty — the qdos
-        // installer formats it as btrfs on first boot.
         self.file.flush()?;
-        Ok(())
+        let (offset, size) = self.gpt.data_range();
+        btrfs::format(self.file.get_ref(), offset, size, ROOT_LABEL)
     }
 }
 

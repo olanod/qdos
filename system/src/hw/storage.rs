@@ -1,19 +1,24 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kameo::prelude::*;
 use qdos_system_api::{Envelope, storage};
 
 use crate::BrokerRef;
-use rustix::mount::MountFlags;
+use rustix::{io::Errno, mount::MountFlags};
 use tokio::{fs, io};
 use tracing::{debug, info, trace, warn};
 
-const QDOS_LABEL: &str = "qdos";
-const QDOS_MOUNT: &str = "/qdos";
-const DATA_MOUNT_BASE: &str = "/data";
+/// The root filesystem's label (`ROOT_LABEL` in `qdboot/src/image/mod.rs`).
+const ROOT_LABEL: &str = "qdos";
+const ROOT_MOUNT: &str = "/qdos";
 
-/// Manages a single block device or partition. Probes for btrfs on startup
-/// and mounts it based on its label.
+/// Taken by the first root filesystem to mount and kept once it has, so that a
+/// disk plugged in later with the same label cannot shadow it.
+static ROOT_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// Manages a single block device or partition: probes it for btrfs and mounts
+/// it if it is the root filesystem.
 pub struct Storage {
     broker: BrokerRef,
     name: String,
@@ -31,16 +36,16 @@ impl Storage {
         }
     }
 
-    fn dev_path(&self) -> PathBuf {
+    fn dev_path(&self) -> String {
         // name comes from uevent DEVNAME — must be a simple filename
         debug_assert!(!self.name.contains('/') && !self.name.contains(".."));
-        Path::new("/dev").join(&self.name)
+        format!("/dev/{}", self.name)
     }
 
     fn part_info(&self) -> storage::PartInfo {
         storage::PartInfo {
             name: self.name.clone(),
-            dev_path: self.dev_path().to_string_lossy().into(),
+            dev_path: self.dev_path(),
             size_bytes: self.size_bytes,
         }
     }
@@ -50,6 +55,39 @@ impl Storage {
             .broker
             .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
             .try_send();
+    }
+
+    async fn mount_root(&mut self, fs: btrfs::Info) {
+        if ROOT_CLAIMED.swap(true, Ordering::SeqCst) {
+            warn!("{} also carries the root label, not mounted (uuid={})", self.name, fs.uuid);
+            return;
+        }
+        let dev = self.dev_path();
+        let mounted = tokio::task::spawn_blocking(move || {
+            let flags = MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+            btrfs::mount(&dev, ROOT_MOUNT, flags).map(|()| true).or_else(|e| {
+                warn!("Mounting {dev} read-write failed ({e}), trying read-only");
+                btrfs::mount(&dev, ROOT_MOUNT, flags | MountFlags::RDONLY).map(|()| false)
+            })
+        });
+        match mounted.await.map_err(io::Error::other) {
+            Ok(Ok(writable)) => {
+                let mode = if writable { "read-write" } else { "read-only" };
+                info!("Mounted root {} at {ROOT_MOUNT} ({mode})", self.name);
+                self.mount_point = Some(ROOT_MOUNT.into());
+                let mount_info = storage::MountInfo {
+                    part: self.part_info(),
+                    label: fs.label,
+                    fs_uuid: fs.uuid,
+                    mount_point: ROOT_MOUNT.into(),
+                };
+                self.publish("storage/root", storage::Event::Root(mount_info));
+            }
+            Ok(Err(e)) | Err(e) => {
+                ROOT_CLAIMED.store(false, Ordering::SeqCst);
+                warn!("Failed to mount {}: {e}", self.name);
+            }
+        }
     }
 }
 
@@ -78,52 +116,13 @@ impl Actor for Storage {
             .await
             .map_err(io::Error::other)?;
         match probe_result {
-            Ok(Some(btrfs)) => {
-                let is_root = btrfs.label == QDOS_LABEL;
-                let mount_point = if is_root {
-                    Path::new(QDOS_MOUNT).into()
-                } else if btrfs.label.is_empty() {
-                    Path::new(DATA_MOUNT_BASE).join(&this.name)
-                } else if is_safe_label(&btrfs.label) {
-                    Path::new(DATA_MOUNT_BASE).join(&btrfs.label)
-                } else {
-                    warn!("Unsafe btrfs label {:?} on {}, using device name", btrfs.label, this.name);
-                    Path::new(DATA_MOUNT_BASE).join(&this.name)
-                };
-
-                debug!(
-                    "btrfs on {} label={:?} uuid={}",
-                    &this.name, &btrfs.label, &btrfs.uuid
-                );
-                match do_mount(&this.dev_path(), &mount_point, is_root).await {
-                    Ok(()) => {
-                        let mount = mount_point.to_string_lossy().into_owned();
-                        if is_root {
-                            info!("Mounted root {} at {}", this.name, mount);
-                        } else {
-                            debug!("Mounted {} at {}", this.name, mount);
-                        }
-                        this.mount_point = Some(mount_point);
-                        let mount_info = storage::MountInfo {
-                            part: this.part_info(),
-                            label: btrfs.label,
-                            fs_uuid: btrfs.uuid,
-                            mount_point: mount,
-                        };
-                        let (topic, event) = if is_root {
-                            ("storage/root", storage::Event::Root(mount_info))
-                        } else {
-                            ("storage/data", storage::Event::Data(mount_info))
-                        };
-                        this.publish(topic, event);
-                    }
-                    Err(e) => warn!("Failed to mount {}: {e}", this.name),
-                }
+            Ok(Some(fs)) if fs.label == ROOT_LABEL => this.mount_root(fs).await,
+            Ok(Some(fs)) => {
+                debug!("btrfs on {} label={:?} uuid={}, not mounted", this.name, fs.label, fs.uuid)
             }
-            Ok(None) => {
-                info!("No filesystem on {}", this.name);
-                let event = storage::Event::Unformatted(this.part_info());
-                this.publish("storage/unformatted", event);
+            Ok(None) => debug!("No btrfs on {}", this.name),
+            Err(e) if e.raw_os_error() == Some(Errno::NOMEDIUM.raw_os_error()) => {
+                debug!("No medium in {}", this.name)
             }
             Err(e) => warn!("Failed to probe {}: {e}", this.name),
         }
@@ -132,65 +131,24 @@ impl Actor for Storage {
     }
 }
 
-/// Read the size of a block device from sysfs.
-/// `devname` is the kernel name like "vda", "vda1", "sda2".
-pub async fn read_dev_size(devname: &str) -> u64 {
-    // For whole disks: /sys/block/vda/size
-    // For partitions: /sys/block/vda/vda1/size
-    // Try partition path first (parent disk is the prefix without trailing digits)
-    let disk = devname.trim_end_matches(|c: char| c.is_ascii_digit());
-    let path = if disk != devname {
-        format!("/sys/block/{disk}/{devname}/size")
-    } else {
-        format!("/sys/block/{devname}/size")
-    };
-
-    fs::read_to_string(&path)
+/// Size in bytes of the disk or partition `name`, 0 if unknown.
+pub async fn read_dev_size(name: &str) -> u64 {
+    fs::read_to_string(format!("/sys/class/block/{name}/size"))
         .await
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|sectors| sectors * 512)
-        .unwrap_or(0)
+        .map_or(0, |sectors| sectors * 512)
 }
 
-/// Reject labels that could cause path traversal or mount confusion.
-fn is_safe_label(label: &str) -> bool {
-    !label.contains('/')
-        && !label.contains('\\')
-        && !label.contains('\0')
-        && label != "."
-        && label != ".."
-        && !label.starts_with('.')
-}
-
-async fn do_mount(dev_path: &Path, mount_point: &Path, is_root: bool) -> io::Result<()> {
-    fs::create_dir_all(mount_point).await?;
-
-    let dev_path = dev_path.to_owned();
-    let mount_point = mount_point.to_owned();
-    tokio::task::spawn_blocking(move || {
-        // Data volumes get nosuid+nodev to prevent privilege escalation
-        // via setuid binaries or device nodes on untrusted media.
-        // The root volume needs device nodes for /dev bind-mounts.
-        let flags = if is_root {
-            MountFlags::NOSUID
-        } else {
-            MountFlags::NOSUID | MountFlags::NODEV
-        };
-        // Unmount any existing tmpfs at the mount point first.
-        let _ = rustix::mount::unmount(&mount_point, rustix::mount::UnmountFlags::DETACH);
-
-        let dev = dev_path.to_str().ok_or_else(|| io::Error::other("invalid device path"))?;
-        let mnt = mount_point.to_str().ok_or_else(|| io::Error::other("invalid mount point"))?;
-        // Try read-write first, fall back to read-only.
-        if let Err(e) = btrfs::mount(dev, mnt, flags) {
-            debug!("mount rw failed: {e}, trying read-only");
-            btrfs::mount(dev, mnt, flags | MountFlags::RDONLY).inspect_err(|e| {
-                warn!("mount {dev}: {e}");
-            })?;
+/// Whether `name` is a whole disk with partitions.
+pub async fn has_partitions(name: &str) -> bool {
+    let Ok(mut entries) = fs::read_dir(format!("/sys/class/block/{name}")).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if fs::try_exists(entry.path().join("partition")).await.unwrap_or(false) {
+            return true;
         }
-        Ok(())
-    })
-    .await
-    .map_err(io::Error::other)?
+    }
+    false
 }

@@ -27,7 +27,7 @@ cargo run -p qdboot -- --patch out/initrd.cpio \
 
 - **Hardware targets**: `out/qdos-<target>.img` — raw GPT disk image
   - Partition 1: FAT32 boot (kernel + initrd + DTBs + extlinux.conf)
-  - Partition 2: empty (qdos installer formats as btrfs on first boot)
+  - Partition 2: btrfs labelled `qdos`, empty (the root filesystem the daemon mounts at `/qdos`)
 - **Container target**: `out/` directory with OCI-compatible rootfs
 
 ## Supported targets

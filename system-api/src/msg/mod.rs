@@ -1,7 +1,6 @@
 pub mod device;
 pub mod display;
 pub mod input;
-pub mod install;
 #[cfg(feature = "log")]
 pub mod log;
 pub mod network;
@@ -52,7 +51,6 @@ pub enum Msg {
     Network(network::Msg),
     Display(display::Event),
     Input(input::Msg),
-    Install(install::Msg),
     #[cfg(feature = "log")]
     Log(log::Msg),
 }
