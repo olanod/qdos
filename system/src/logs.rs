@@ -68,7 +68,7 @@ pub struct CaptureLayer;
 /// Per-layer filter that reads the max of ring_level and serial_level
 /// from atomics. Events below both thresholds are rejected BEFORE
 /// on_event is called — avoiding the dispatch overhead that caused OOM
-/// with high-frequency TRACE events from kameo/tokio.
+/// with high-frequency TRACE events from tokio.
 ///
 /// Use with `CaptureLayer.with_filter(DynamicLevelFilter)` so it
 /// counts as a single layer on the registry.

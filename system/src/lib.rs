@@ -1,6 +1,5 @@
 use std::{process::exit, thread, time::Duration};
 
-use kameo::actor::Spawn;
 use rustix::{
     fs::sync,
     process::{Signal, WaitOptions, kill_process, wait},
@@ -11,10 +10,10 @@ use signal_hook::{
     consts::{SIGCHLD, SIGINT, SIGTERM},
     iterator::Signals,
 };
-use tokio::{runtime::Builder, signal::unix};
+use tokio::runtime::Builder;
 use tracing::{trace, warn};
 
-use crate::system::{Cmd, System};
+use crate::system::Outcome;
 
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
@@ -143,65 +142,15 @@ fn run_system() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    rt.block_on(async {
-        let bus = bus::Bus::new(256);
-
-        // hw reports network interfaces to the network task; the task stops
-        // once hw has stopped and dropped its sender.
-        let (net_tx, net_rx) = tokio::sync::mpsc::channel(16);
-        let net = tokio::spawn(network::run(net_rx, bus.clone()));
-
-        // hw must start next — it mounts /dev, /proc, /sys, /run
-        // and loads kernel modules (including GPU drivers).
-        let devices = hw::start(bus.clone(), net_tx).await.unwrap_or_else(|e| {
-            tracing::error!("Hardware init failed: {e}");
-            exit(1)
-        });
-        let hw = tokio::spawn(async move {
-            if let Err(e) = devices.run().await {
-                tracing::error!("Device manager stopped: {e}");
-            }
-        });
-
-        // The socket lives in /run, mounted by hw. Requests from clients: one is
-        // enough, so the queue holds one.
-        let (requests_tx, mut requests) = tokio::sync::mpsc::channel(1);
-        let ipc = tokio::spawn({
-            let bus = bus.clone();
-            async move {
-                let path = qdos_system_api::socket_path();
-                if let Err(e) = ipc::run(path.as_ref(), bus, requests_tx).await {
-                    tracing::error!("IPC stopped: {e}");
-                }
-            }
-        });
-        let sys = System::spawn(System::new(bus, hw, net, ipc));
-        let _ = sys.tell(Cmd::Init).await;
-
-        // Wait for SIGINT, SIGTERM or a client's request, then stop or reboot.
-        let sys_ref = sys.clone();
-        tokio::spawn(async move {
-            let mut sigterm =
-                unix::signal(unix::SignalKind::terminate()).expect("register SIGTERM");
-            let cmd = tokio::select! {
-                _ = tokio::signal::ctrl_c() => Cmd::Stop,
-                _ = sigterm.recv() => Cmd::Stop,
-                Some(request) = requests.recv() => match request {
-                    ipc::Request::Shutdown => Cmd::Stop,
-                    ipc::Request::Reboot => Cmd::Reboot,
-                },
-            };
-            let _ = sys_ref.tell(cmd).await;
-        });
-
-        sys.wait_for_shutdown().await;
-    });
-
-    // If the System actor asked for a reboot, exit with a sentinel code
-    // so the supervisor maps it to RebootCommand::Restart.
-    if system::REBOOT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
-        exit(42);
-    }
+    let code = match rt.block_on(system::run()) {
+        Outcome::Stop => 0,
+        // The supervisor restarts the machine on this code.
+        Outcome::Reboot => 42,
+        Outcome::Failure(_) => 1,
+    };
+    // Without waiting for the runtime: a blocking call still running, such as a
+    // driver being loaded, must not hold up the power-off.
+    exit(code);
 }
 
 #[cfg(feature = "distro-linux")]
