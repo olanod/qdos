@@ -326,7 +326,7 @@ track A: the board profiles with the lock file (A1), and in qdboot the pieces th
 not depend on the open decisions (the raw kernel, `boot.scr`, FAT cluster size). The
 state crate (`support/bootstate`) has landed. Then the first milestone of
 [boot-updates.md](boot-updates.md), the image booting through U-Boot, which needs the
-layout decisions.
+layout decisions. Track C waits on the four decisions at the end of its design.
 
 ## Open questions
 
