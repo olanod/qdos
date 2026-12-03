@@ -249,7 +249,12 @@ and the smoke test green on both profiles:
      `modules.dep`; a name that misses is one WARN and a board without that driver.
    - Until slice 5, a device loop that ends with an error is only logged, and the
      system runs on without device handling.
-3. Input manager. It has a uevent socket of its own today; one reader should remain.
+3. **Input devices** — done. They are state of the device task, which is now the only
+   uevent reader; keyboard readers stop with it. The input manager's own socket, its
+   coldplug re-trigger and its retries are gone. A keyboard whose reader ended counts
+   as unknown, which covers a lost `remove`. Input aliases load no modules: they name
+   only handlers, and `evdev` is loaded at boot. Marker: a keyboard is opened at boot.
+   - Key events go to every IPC client that subscribes to `input/*` (see Security).
 4. IPC bridge and proxies; the broadcast bus replaces the broker; current state is
    replayed on subscribe (which removes the 2 s sleep in the container build); `kameo`
    and `qdos-broker` go.
@@ -311,15 +316,17 @@ Known issues in the current code:
 - **Any crash powers the device off** (B4).
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
-any client can still shut the system down or reboot it, and can forge events for the
-other clients.
+any client can still shut the system down or reboot it, can forge events for the
+other clients, and can read every key typed.
 
 ## Next
 
-Slice 3 of B3 (the input manager). For track A: the board profiles with the lock file (A1) and the state crate, which do not
-depend on the open decisions; then the first milestone of
-[boot-updates.md](boot-updates.md), the image booting through U-Boot. Track C waits on the four
-decisions at the end of its design.
+Slice 4 of B3 (the IPC bridge and the broadcast bus; the broker and `kameo` go). For
+track A: the board profiles with the lock file (A1), and in qdboot the pieces that do
+not depend on the open decisions (the raw kernel, `boot.scr`, FAT cluster size). The
+state crate (`support/bootstate`) has landed. Then the first milestone of
+[boot-updates.md](boot-updates.md), the image booting through U-Boot, which needs the
+layout decisions.
 
 ## Open questions
 
