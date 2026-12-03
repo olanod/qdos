@@ -291,12 +291,16 @@ impl Vm {
             .arg(&kernel)
             .arg("-initrd")
             .arg(kernel.with_file_name("initrd.cpio"))
+            // cache=unsafe: QEMU ignores the guest's flushes. On a loaded host one can
+            // wait tens of seconds for the host's writeback, and the supervisor's sync
+            // after a killed system process has one watchdog timeout to finish in. No
+            // test can see a flush: the snapshot is dropped when QEMU exits.
             .arg("-drive")
-            .arg(format!("file={},if=virtio,format=raw,snapshot=on", image.display()))
+            .arg(format!("file={},if=virtio,format=raw,snapshot=on,cache=unsafe", image.display()))
             // A USB controller and the stick to plug into it once the system is up.
             .args(["-device", "qemu-xhci,id=xhci"])
             .arg("-drive")
-            .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on", image.display()))
+            .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on,cache=unsafe", image.display()))
             .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
             .arg("-no-reboot")
             .arg("-append")
