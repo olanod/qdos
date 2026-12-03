@@ -12,7 +12,6 @@ use std::{
 
 use rustix::{
     fs::{FileType, Mode, OFlags},
-    io::Errno,
     ioctl::{Opcode, Updater, opcode},
 };
 
@@ -182,19 +181,14 @@ pub fn set_crtc(card: impl AsFd, crtc: u32, fb: u32, connectors: &[u32], mode: &
     unsafe { update::<SETCRTC, _>(card.as_fd(), &mut set) }
 }
 
-/// Runs ioctl `OPCODE`, which reads and writes `value`, again if interrupted,
-/// as `libdrm` does.
+/// Runs ioctl `OPCODE`, which reads and writes `value`. Not repeated when
+/// interrupted, as `libdrm` would: that is the caller's to decide.
 ///
 /// # Safety
 /// `T` is the struct `OPCODE` takes, and its pointers are valid for its counts.
 unsafe fn update<const OPCODE: Opcode, T>(card: BorrowedFd, value: &mut T) -> io::Result<()> {
-    loop {
-        // SAFETY: as the caller ensures.
-        match unsafe { rustix::ioctl::ioctl(card, Updater::<OPCODE, T>::new(value)) } {
-            Err(Errno::INTR | Errno::AGAIN) => continue,
-            done => return Ok(done?),
-        }
-    }
+    // SAFETY: as the caller ensures.
+    Ok(unsafe { rustix::ioctl::ioctl(card, Updater::<OPCODE, T>::new(value)) }?)
 }
 
 const D: u8 = b'd';
