@@ -89,6 +89,10 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      - The kernel's own requests for a module (`request_module`) find no helper to
        run, as before: what a driver asks for at run time has to be in the list.
        `brcmfmac` asks for a vendor module that way.
+     - Once the list is loaded the daemon sets `kernel.modules_disabled`: nothing
+       loads a module after that, the daemon included, until the next boot. The
+       stand-in reads the value back. Not in the container, where the kernel is
+       the host's.
      - How a new board's list is made: boot a general-purpose distribution on it
        and read `/proc/modules`, or build the board's drivers into its own kernel
        (the A733's is ours to configure). The `Loading` lines the QEMU lists came
@@ -248,12 +252,14 @@ table.
      hands it to init as an environment variable).
    - qdboot caches the packages it downloads, so packing works offline. They are
      verified on every use (see "Package verification").
-   - `just smoke` (about 3 s) boots the image four times in parallel and judges each
+   - `just smoke` (about 3 s) boots the image seven times in parallel and judges each
      serial log, since QEMU's exit status says nothing (a crash and a clean stop both
      power off). One VM is stopped with ctrl-alt-del from outside; in two the system
      process is killed with sysrq, one of them booted without `qd.root`; in one the
      kernel's OOM killer takes the system process alone, and the supervisor has to
-     kill what is left. The
+     kill what is left; in two the user process ends early, by breaking the protocol
+     and by exiting, each after starting a process of its own, and the system has to
+     run on with neither; in one it ignores SIGTERM, and the stop has to kill it. The
      first requires "System ready", one INFO marker per behaviour it guards, and the
      supervisor's stop with `code=0`; the others require the supervisor's line for
      their ending; none may print `PANIC`. **A step that changes a behaviour names its
@@ -629,13 +635,14 @@ is the path that needs nothing new from the process.
 - The daemon starts `/user`, if the image has one, with one end of a `socketpair`
   as fd 3 and nothing else of its own: no groups, an empty capability bounding set,
   uid and gid 1000 (real, effective, saved), `no_new_privs`, an empty environment,
-  `/dev/null` on stdin and stdout. If any of that fails the program is not run.
+  `/dev/null` on stdin and stdout, in a cgroup of its own. If any of that fails the
+  program is not run.
 - Its stderr is logged line by line as `INFO user: …`: decoded lossily, control
   characters escaped, cut at 4 KiB. The daemon's own lines about it come from
   `user_process`, so the process cannot write a line that reads as the daemon's.
 - When it ends, the daemon warns and goes on: it is not restarted yet, and it
   cannot end the system. At a stop it is told so, then gets 200 ms, SIGTERM, 200 ms
-  and SIGKILL.
+  and the kill of its cgroup.
 - The stand-in is `user-test`, named by a board profile (`user = "qdos-user-test"`)
   and packed by qdboot at `/user`. The two QEMU boards carry it, in the release
   cargo profile too, so that the spawner is tested as hardware would run it; the
@@ -645,7 +652,8 @@ is the path that needs nothing new from the process.
 - A smoke test requires the stand-in's whole report, line by line: all four uids
   and gids 1000, no groups, the five capability sets zero, fds 0 to 3 and what each
   is, only its own pid visible in `/proc`, no file created in `/`, `/run` or
-  `/qdos`, no socket of the daemon's to connect to, no user namespace.
+  `/qdos`, no socket of the daemon's to connect to, no user namespace, module
+  loading off, its cgroup with the limit read back, and no way out of it.
 - `tokio::process` cannot be used under eyra: it calls a system call eyra's libc
   does not pass on, and the daemon aborts. std's `Command` does the fork and exec,
   and the daemon waits on a pidfd, which also means it never signals a reused pid.
@@ -673,15 +681,16 @@ is the path that needs nothing new from the process.
   length, not cut; a message must use the whole datagram (postcard alone accepts
   trailing bytes); descriptors sent along are closed by the kernel; the first message
   must be a Hello of this build's version, and there is no second. Any fault, or the
-  connection closed, is one WARN, and the daemon kills the process through its pidfd:
-  a live process with no connection is worse than a dead one. It is not restarted
+  connection closed, is one WARN, and the daemon kills the process and whatever it
+  started: a live process with no connection is worse than a dead one. It is not restarted
   yet. Tests feed 200 000 arbitrary datagrams and every prefix of the valid ones to
   the decoder.
-- The stop is bounded: `Stopping`, 200 ms, SIGTERM, 200 ms, SIGKILL, 100 ms; then the
+- The stop is bounded: `Stopping`, 200 ms, SIGTERM, 200 ms, the kill, 100 ms; then the
   device task 300 ms and the network task 100 ms. That is 900 ms, inside the
-  supervisor's kill 2 s after ctrl-alt-del and 1 s after a SIGTERM to PID 1. Run once
-  by hand with a stand-in that blocks SIGTERM: killed 402 ms after `Stopping`, and the
-  system still ended with code 0.
+  supervisor's kill 2 s after ctrl-alt-del and 1 s after a SIGTERM to PID 1. A smoke
+  test runs all of it, with a stand-in that ignores SIGTERM: killed 402 ms after
+  `Stopping` on x86 and about 415 ms on emulated aarch64, and the system still ends
+  with code 0.
 - Deleted with the listening socket: the accept loop and its per-client tasks, topic
   strings and glob patterns, `QDOS_SOCKET` and `/run/qdos`, `rkyv` in the daemon, the
   log query and the structured log ring only it read, and the network requests
@@ -780,6 +789,55 @@ is the path that needs nothing new from the process.
   closing its master may take far longer there, and the close can run a mode set of
   the console inside the stop, which has 100 ms to spare.
 
+**Built: the process is its cgroup** (`hw::user_cgroup`, `system/src/user_process.rs`).
+
+- Seen first, in a new VM test: a process the stand-in had forked survived both the
+  kill after a protocol fault and the stand-in's own exit. It ran on as uid 1000,
+  unwatched, until the supervisor's last kill (`reaped what was left: 1
+  process(es)`).
+- The daemon mounts cgroup v2 and makes the cgroup `user`, limited to 1024 processes
+  (threads count too; the figure is a guess). The process joins between fork and
+  exec, before it drops its privileges, by writing itself into a `cgroup.procs` the
+  daemon opened; if it cannot, the program is not run. As uid 1000 it cannot leave:
+  the stand-in tries to move to the root cgroup and is refused.
+- Every kill is the cgroup's (`cgroup.kill`): after a protocol fault, as the last
+  step of a stop, and whenever the first process has ended, by itself or on
+  SIGTERM. Nothing it started outlives it. The daemon does not wait for the cgroup to
+  empty; the supervisor's last kill stays behind it.
+- The set-up is in the hardware layer, which the container build and the host tests
+  do not have: no test reaches for the host's cgroups. Three fallbacks, each one
+  WARN: without cgroup v2 the kill is of the first process alone, as before;
+  without the process controller the limit is missing; without `cgroup.kill`
+  (before Linux 5.14) the kill falls back the same way. None of the three was run:
+  both QEMU kernels have all of it, and the A733's kernel is not known.
+- Three smoke tests, each with a word on the kernel command line. For two the
+  stand-in forks a child that only waits, then sends a second Hello
+  (`qd.user-test=second-hello`) or exits (`=exit`). They require the daemon's lines
+  for that ending, the supervisor's reap of the child before the stop, a clean stop,
+  and nothing left over at it. Both seen to fail against the daemon without the
+  cgroup. For the third it ignores SIGTERM (`=ignore-term`), and the stop must end
+  with `User process stopped: signal 9`: seen to fail with `signal 15`. The
+  stand-in's report gained its cgroup (`0::/user`), the limit read back and the
+  refused move, seen to fail without the join; and how many pids the root cgroup's
+  list shows it, some 80.
+- How long a kill takes to show as an exit: after a fault 0 to 40 ms on x86 and 15
+  to 64 ms on emulated aarch64 (41 runs), at a stop 2 to 3 ms and 13 to 17 ms (12
+  runs), where the stand-in has closed its devices by then. The likely cause: a
+  process's end closes what it holds, and for each input device closed the kernel
+  waits out an RCU grace period (`evdev_release`, read in v6.18; timed on the
+  development host, closing one takes 4 to 9 ms). Not isolated in the VM: the x86
+  board has two input devices and the aarch64 board one, and what the stand-in held
+  at each kill is not known. So after a fault the daemon waits for the exit without
+  a limit, and gives up only if the system stops; the limit was 100 ms. At a stop
+  the kill keeps its 100 ms, after which the WARN is `did not stop` and the
+  supervisor reaps. A process with many input devices open can overrun that.
+- The stop's total is unchanged: about 204 ms on x86 and 240 ms on emulated aarch64.
+- Not tested: the three fallbacks; a join that fails; the limit being reached; a
+  stop that arrives while a killed process has not ended (`did not end`); any
+  hardware. No run overran the old 100 ms, so the wait without a limit was not seen
+  to fail first. A spawn that fails half-way, with the program already running,
+  kills the first process only.
+
 Open after these slices:
 
 - A read-only descriptor cannot set a keyboard's LEDs or play force feedback. A
@@ -793,17 +851,15 @@ Open after these slices:
 - Overlay planes are not leased (a CRTC brings its primary and cursor plane), and a
   connector that appears after the lease was made, as with DisplayPort MST, is not
   in it.
-- No resource limits: the process can fork without bound and use all memory. The
-  OOM killer then takes the largest process, which is the system process only while
-  the user process is small.
+- No memory limit: the process can use all memory. The OOM killer then takes the
+  largest process, which is the system process only while the user process is
+  small. The figure waits on a decision; the limit of 1024 processes is a guess.
 - Its stderr is not throttled, and the logger writes the serial port synchronously,
   so it can slow the daemon by logging; its lines also fill the failure log's ring.
 - Nothing limits how often it sends requests, beyond the one pending reply, and there
   is no deadline for its Hello: a process that never says it runs on, unserved.
 - A process that exits on its own can be logged as having closed its connection, and
   as killed, before its real exit status.
-- The kill after a protocol fault and the SIGTERM and SIGKILL of the stop were run by
-  hand only.
 - After a SIGTERM to PID 1 the supervisor kills at 1 s, which leaves 100 ms over the
   stop's bound.
 - `support/conduits` has no user: the daemon hands out descriptors with a plain
@@ -871,7 +927,9 @@ Known issues in the current code:
   The daemon now loads the board's fixed list at boot and reads no modalias (A1):
   the image holds no other module, and nothing a device sends picks one. What is
   left is the drivers in the list themselves, each of which binds to whatever
-  matching device is plugged in.
+  matching device is plugged in. Once the list is loaded the daemon switches module
+  loading off until the next boot (`kernel.modules_disabled`): the daemon itself
+  cannot load one then, from the image or from a file written later.
 - **Fixed: any keyboard could end the system.** The kernel's sysrq keys were all
   enabled, on the serial console too: one kills every process, and others reboot or
   crash the machine at once. On the device that is any keyboard plugged in, or
@@ -894,7 +952,15 @@ Known issues in the current code:
   random ones. **Fixed on the way:** it could become root of a user namespace of its
   own, which exposes much more of the kernel; the daemon now sets
   `max_user_namespaces` to 0 at boot. Its own mount and network namespaces are a
-  later step.
+  later step. Since it has a cgroup, the cgroup tree is mounted, and it can read it:
+  the stand-in counts some 80 pids in the root cgroup's list, the daemon's
+  processes and the kernel's threads, which `/proc` hides. It can write none of it
+  (tried for the one file that would move it out).
+- **Fixed: what the user process started could outlive it.** The daemon killed one
+  process, by its pidfd. A process that one had started ran on as uid 1000 after a
+  protocol fault, with the devices revoked but everything else it had, and after
+  the first process's own exit too. The process now runs in a cgroup it cannot
+  leave, limited to 1024 processes, and every kill takes the whole cgroup (B5).
 - **Fixed: the uevent socket was inherited by any process the daemon started.** It
   was not close-on-exec.
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
@@ -923,8 +989,8 @@ plan reviewed first:
    the bundle's format and the slot write are built; the updater waits on three
    decisions (A6).
 5. **B5:** done: the spawner with the test process, the protocol, input as
-   descriptors and the display as a lease. What each leaves open is listed in its
-   section.
+   descriptors, the display as a lease, and the process's cgroup. What each leaves
+   open is listed in its section.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace. Of milestone 3,
    the link crate's frames and hello are built.
 
@@ -965,6 +1031,12 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 - The companion link sends a hello about once a second in each direction while the
   SBC is on: it is the heartbeat, and what resynchronises after a reset (C).
 - `support/conduits` has no user left; it stays only if the VOS node wants it.
+- The user process can read the cgroup tree, and so the pids of every other
+  process, which `/proc` hides from it. Hiding the tree would take the stand-in's
+  proof of its limit and of the refused move with it (B5).
+- After a protocol fault the daemon waits for the killed process's exit without a
+  time limit; only a stop ends the wait (B5).
+- The user process may run 1024 processes and threads: a guess (B5).
 
 **Open:**
 
