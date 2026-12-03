@@ -97,11 +97,13 @@ fn a_restart_under_the_same_id_whose_first_hello_was_lost_is_not_seen() {
     assert_eq!(a.receive(Frame::Hello(hello(2, 1))), None);
 }
 
-/// Not in the design: another identity under the same id is not a restart either.
+/// Another identity is another peer, whatever its id: the SBC must not miss a new
+/// firmware because the MCU's random source repeated.
 #[test]
-fn another_identity_under_the_same_id_is_not_seen() {
+fn another_identity_under_the_same_id_is_a_restart() {
     let mut a = up();
-    assert_eq!(a.receive(Frame::Hello(Hello { identity: [0x77; 32], ..hello(2, 1) })), None);
+    let other = Hello { identity: [0x77; 32], ..hello(2, 1) };
+    assert_eq!(a.receive(Frame::Hello(other)), Some(Event::Peer { hello: other, up: true }));
 }
 
 /// This side restarted under the same id: it holds nothing, so the peer's hello is new,

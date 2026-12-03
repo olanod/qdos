@@ -11,7 +11,7 @@ use crate::{Frame, Hello, VERSION};
 /// What a received frame means to the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event<'a> {
-    /// The peer started, restarted or changed version: forget what it said. If
+    /// The peer started, restarted, or changed version or identity: forget what it said. If
     /// `hello.version` is not [`VERSION`], no message is delivered until it is. `up`
     /// replaces [`Event::Up`] and [`Event::Down`] here: if it is set, send your state,
     /// even if this side was up before; if not, this side is down.
@@ -58,7 +58,8 @@ impl Session {
                 let was_up = self.is_up();
                 let held = self.peer.replace(hello);
                 let up = self.is_up();
-                if held.map(|p| (p.session, p.version)) != Some((hello.session, hello.version)) {
+                // The same peer says the same of itself; what it heard may change.
+                if held.map(|p| Hello { heard: None, ..p }) != Some(Hello { heard: None, ..hello }) {
                     Some(Event::Peer { hello, up })
                 } else {
                     (was_up != up).then_some(if up { Event::Up } else { Event::Down })
