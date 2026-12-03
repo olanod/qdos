@@ -1827,6 +1827,7 @@ dependencies = [
 name = "qdos-system-tests"
 version = "0.1.0"
 dependencies = [
+ "bootstate",
  "btrfs",
  "qdos-system",
  "qdos-system-api",

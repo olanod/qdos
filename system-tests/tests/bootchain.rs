@@ -1,29 +1,43 @@
 //! The boot chain of the aarch64 image as a board runs it: QEMU starts Alpine's
 //! U-Boot as its firmware, U-Boot runs the image's `boot.scr`, and the script
 //! boots a slot. Each test runs on a copy of the image in `target/bootchain/<test>/`,
-//! without `snapshot=on`, so what the boot writes stays there.
+//! without `snapshot=on`, so what the boot writes stays there, and without
+//! `-no-reboot`, so a reset boots again: each test counts the script's runs.
 //!
 //! Run with `just bootchain [profile]`, which names the image and U-Boot in
 //! `QDOS_IMAGE` and `QDOS_BIOS`, both in `out/`.
 
 mod common;
 
+use bootstate::{Copies, Position, Seq, Slot, State, Write, env::Blob};
 use common::Vm;
 use std::{
     env,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::Path,
+    ops::Range,
+    os::unix::fs::FileExt,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
 
-const BOOT_MARKERS: &[&str] = &[
+/// The first line of every run of the script.
+const SCRIPT_RUN: &str = "QD: boot.scr on";
+/// A run of the script that booted slot A.
+const SLOT_A: &[&str] = &[
     "QD: booting slot A",
     "Booted slot A",
     "System ready",
     "Mounted root vda6 at /qdos (read-write)",
 ];
+/// A run of the script that consumed a trial of B and booted it.
+const TRIAL_B: &[&str] = &["QD: trial of B consumed", "QD: booting slot B", "Booted slot B", "System ready"];
+/// A run of the script that consumed a trial of B whose kernel `booti` refused,
+/// before it went on to A.
+const B_REFUSED: &[&str] = &["QD: trial of B consumed", "Bad Linux ARM64 Image magic!", "QD: slot B failed"];
+/// How a system stopped by ctrl-alt-del ends.
+const ENDING: &[&str] = &["Unmounted /qdos", "supervisor: powering off (code=0)"];
 /// Emulated.
 const SLOWDOWN: u32 = 4;
 /// The smoke test's 30 s, and 5 s for U-Boot, which waits 2 s for a key; times the slowdown.
@@ -34,76 +48,272 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(35);
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn boots_slot_a_and_writes_nothing() {
-    let var = |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just bootchain`"));
-    let out = common::root().join("out");
-    let image = out.join(var("QDOS_IMAGE"));
-    let work = common::work_dir("bootchain", "boots_slot_a_and_writes_nothing");
-    let disk = work.join("disk.img");
-    fs::copy(&image, &disk).unwrap();
-
-    let mut qemu = Command::new("qemu-system-aarch64");
-    // Pointer authentication is slow unless QEMU may use its own algorithm. A reset
-    // ends QEMU: a normal boot has none. No network card, which U-Boot would boot
-    // from when the disk fails it.
-    qemu.args(["-M", "virt", "-cpu", "max,pauth-impdef=on", "-m", "1024", "-smp", "2", "-no-reboot"])
-        .args(["-nic", "none", "-device", "virtio-keyboard-pci"])
-        .arg("-bios")
-        .arg(out.join(var("QDOS_BIOS")))
-        .arg("-drive")
-        .arg(format!("file={},if=virtio,format=raw", disk.display()));
-    let mut vm = Vm::start(qemu, &work, SLOWDOWN);
-
-    let started = Instant::now();
-    let booted = |log: &str| BOOT_MARKERS.iter().all(|m| log.contains(m));
-    vm.wait_until(BOOT_TIMEOUT, booted);
-    println!("waited {:?} for the boot markers", started.elapsed());
-    // A VM that did not boot is not stopped: the check reports how far it got.
-    if !vm.exited() && booted(&vm.log()) {
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
+    let (mut chain, ()) = Chain::boot("boots_slot_a_and_writes_nothing", |_, _| ());
+    if chain.reached(1, SLOT_A) {
+        chain.stop();
     }
     // Printed first, so a failure of the log check still shows it.
-    let written = first_write(&image, &disk).unwrap();
-    println!("before the data partition: {}", written.as_deref().unwrap_or("unchanged"));
-    vm.check(BOOT_MARKERS, &["Unmounted /qdos", "supervisor: powering off (code=0)"]);
+    let written = chain.first_write(&[]);
+    chain.check(&[SLOT_A]);
     assert!(written.is_none(), "the boot wrote before the data partition: {}", written.unwrap());
 }
 
-/// Where `copy` first differs from `image` before the image's `data` partition, by
-/// partition, or `None` if it does not.
-fn first_write(image: &Path, copy: &Path) -> io::Result<Option<String>> {
-    let partitions = gpt(image)?;
-    let data = partitions.iter().find(|p| p.0 == "data").expect("a data partition").1;
-    let (mut a, mut b) = (File::open(image)?.take(data), File::open(copy)?.take(data));
-    let (mut abuf, mut bbuf) = (vec![0; 1 << 20], vec![0; 1 << 20]);
-    let mut at = 0;
-    loop {
-        let n = a.read(&mut abuf)?;
-        b.read_exact(&mut bbuf[..n])?;
-        if n == 0 {
-            return Ok(None);
+/// A trial of B is reset before it commits, as by a power cut: the next boot is A,
+/// and it writes no state.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_trial_cut_short_boots_the_committed_slot() {
+    let (mut chain, armed) = Chain::boot("a_trial_cut_short_boots_the_committed_slot", arm_b);
+    if chain.reached(1, TRIAL_B) {
+        chain.vm.monitor("system_reset");
+        if chain.reached(2, SLOT_A) {
+            chain.stop();
         }
-        if let Some(i) = (0..n).find(|&i| abuf[i] != bbuf[i]) {
-            let byte = at + i as u64;
-            let part = partitions.iter().rev().find(|p| p.1 <= byte).map_or("the partition table", |p| &p.0);
-            return Ok(Some(format!("byte {byte} differs first, in {part}")));
+    }
+    let state = chain.state();
+    let written = chain.first_write(&["state1", "state2"]);
+    chain.check(&[TRIAL_B, SLOT_A]);
+    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
+    assert_eq!(chain.copy(armed.position), armed.blob, "the second boot wrote the state");
+    assert!(written.is_none(), "the boots wrote outside the state and data partitions: {}", written.unwrap());
+}
+
+/// `booti` refuses the trial's kernel, and the script boots A in the same run.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn an_unloadable_kernel_falls_back_in_the_same_boot() {
+    let (mut chain, _) = Chain::boot("an_unloadable_kernel_falls_back_in_the_same_boot", |disk, parts| {
+        break_kernel_b(disk, parts);
+        arm_b(disk, parts)
+    });
+    let fallback = [B_REFUSED, SLOT_A].concat();
+    if chain.reached(1, &fallback) {
+        chain.stop();
+    }
+    let state = chain.state();
+    chain.check(&[&fallback]);
+    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
+}
+
+/// A VM booting a copy of the image.
+struct Chain {
+    vm: Vm,
+    work: PathBuf,
+    image: PathBuf,
+    disk: File,
+    parts: Partitions,
+    /// The image's current state.
+    factory: State,
+}
+
+impl Chain {
+    /// Copies the image to the test's directory, lets `prepare` change the copy and
+    /// boots it. Returns what `prepare` did.
+    fn boot<T>(test: &str, prepare: impl FnOnce(&File, &Partitions) -> T) -> (Chain, T) {
+        let var = |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just bootchain`"));
+        let out = common::root().join("out");
+        let image = out.join(var("QDOS_IMAGE"));
+        let work = common::work_dir("bootchain", test);
+        let path = work.join("disk.img");
+        fs::copy(&image, &path).unwrap();
+        let parts = Partitions::read(&image).unwrap();
+        let factory = current(&copies(&File::open(&image).unwrap(), &parts));
+        let disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let prepared = prepare(&disk, &parts);
+
+        let mut qemu = Command::new("qemu-system-aarch64");
+        // Pointer authentication is slow unless QEMU may use its own algorithm. No
+        // network card, which U-Boot would boot from when the disk fails it.
+        qemu.args(["-M", "virt", "-cpu", "max,pauth-impdef=on", "-m", "1024", "-smp", "2"])
+            .args(["-nic", "none", "-device", "virtio-keyboard-pci"])
+            .arg("-bios")
+            .arg(out.join(var("QDOS_BIOS")))
+            .arg("-drive")
+            .arg(format!("file={},if=virtio,format=raw", path.display()));
+        let vm = Vm::start(qemu, &work, SLOWDOWN);
+        (Chain { vm, work, image, disk, parts, factory }, prepared)
+    }
+
+    /// Waits until the `run`th run of the script (from 1) has printed `markers`, and
+    /// tells whether it has and the VM still runs.
+    fn reached(&mut self, run: usize, markers: &[&str]) -> bool {
+        let started = Instant::now();
+        let done = |log: &str| runs(log).get(run - 1).is_some_and(|text| markers.iter().all(|m| text.contains(m)));
+        self.vm.wait_until(BOOT_TIMEOUT, done);
+        println!("waited {:?} for run {run} of the script", started.elapsed());
+        done(&self.vm.log()) && !self.vm.exited()
+    }
+
+    /// Stops the system with ctrl-alt-del.
+    fn stop(&mut self) {
+        self.vm.monitor("sendkey ctrl-alt-delete");
+        self.vm.wait_for_exit();
+    }
+
+    /// Requires one run of the script for each item of `expected`, each with its
+    /// markers, then the [`ENDING`] of the last.
+    fn check(&mut self, expected: &[&[&str]]) {
+        let log = self.vm.log();
+        let seen = runs(&log);
+        let missing: Vec<_> = expected
+            .iter()
+            .zip(&seen)
+            .enumerate()
+            .flat_map(|(i, (markers, run))| markers.iter().filter(|m| !run.contains(**m)).map(move |m| (i + 1, *m)))
+            .collect();
+        println!("{} runs of the script, {} expected; missing (run, marker): {missing:?}", seen.len(), expected.len());
+        self.vm.check(&[], ENDING);
+        assert!(
+            seen.len() == expected.len() && missing.is_empty(),
+            "expected {} runs of the script, saw {}; missing (run, marker): {missing:?}; serial log in {}",
+            expected.len(),
+            seen.len(),
+            self.work.display(),
+        );
+    }
+
+    /// The copy's current state, printed.
+    fn state(&self) -> State {
+        let state = current(&copies(&self.disk, &self.parts));
+        println!("state: {state:?}");
+        state
+    }
+
+    /// One state copy of the disk.
+    fn copy(&self, at: Position) -> Blob {
+        let [first, second] = copies(&self.disk, &self.parts);
+        match at {
+            Position::First => first,
+            Position::Second => second,
         }
-        at += n as u64;
+    }
+
+    /// The state `writes` state writes after the factory's.
+    fn factory_plus(&self, writes: u32, slot: Slot, next: Slot) -> State {
+        State { seq: Seq::new(self.factory.seq.get() + writes).unwrap(), slot, next }
+    }
+
+    /// Where the copy first differs from the image before the `data` partition, outside
+    /// the partitions named in `skip`, printed.
+    fn first_write(&self, skip: &[&str]) -> Option<String> {
+        let written = first_write(&self.image, &self.disk, &self.parts, skip).unwrap();
+        println!("before the data partition: {}", written.as_deref().unwrap_or("unchanged"));
+        written
     }
 }
 
-/// The names and byte offsets of the partitions in the image's primary GPT.
-fn gpt(image: &Path) -> io::Result<Vec<(String, u64)>> {
-    let mut table = vec![0; 34 * 512];
-    File::open(image)?.read_exact(&mut table)?;
-    let entries = &table[1024..];
-    Ok(entries
-        .chunks(128)
-        .filter(|e| e[..16] != [0; 16])
-        .map(|e| {
-            let first = u64::from_le_bytes(e[32..40].try_into().unwrap());
-            let name: Vec<u16> = e[56..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
-            (String::from_utf16_lossy(&name), first * 512)
+/// The log of each run of the script, from its first line.
+fn runs(log: &str) -> Vec<&str> {
+    log.split(SCRIPT_RUN).skip(1).collect()
+}
+
+/// Arms a trial of B, as the updater will: committed A, B next, written to the copy
+/// that is not current. Returns the write.
+fn arm_b(disk: &File, parts: &Partitions) -> Write {
+    let [first, second] = copies(disk, parts);
+    let write = Copies::read(&first, &second).write(Slot::A, Slot::B).unwrap();
+    disk.write_all_at(&write.blob, parts.state(write.position).start).unwrap();
+    write
+}
+
+/// Both state copies.
+fn copies(disk: &File, parts: &Partitions) -> [Blob; 2] {
+    [Position::First, Position::Second].map(|at| {
+        let mut blob = [0; bootstate::env::SIZE];
+        disk.read_exact_at(&mut blob, parts.state(at).start).unwrap();
+        blob
+    })
+}
+
+fn current([first, second]: &[Blob; 2]) -> State {
+    Copies::read(first, second).current().expect("a valid state copy").1
+}
+
+/// Overwrites the magic of slot B's arm64 `Image`, so `booti` refuses it. Both slots
+/// hold the same filesystem, so slot A must have the same header at the same place.
+fn break_kernel_b(disk: &File, parts: &Partitions) {
+    let (a, b) = (parts.get("slot-a").start, parts.get("slot-b"));
+    let at = kernel(disk, b.clone());
+    let header = |at| {
+        let mut header = [0; 64];
+        disk.read_exact_at(&mut header, at).unwrap();
+        header
+    };
+    assert_eq!(header(at), header(a + at - b.start), "slot A's kernel is elsewhere");
+    disk.write_all_at(b"QDOS", at + 56).unwrap();
+}
+
+/// The offset of the one arm64 `Image` header in `range`, without reading the
+/// filesystem: a file's data starts on a sector, and the header has `ARMd` at 56.
+fn kernel(disk: &File, range: Range<u64>) -> u64 {
+    let mut buf = vec![0; 1 << 20];
+    let mut found = vec![];
+    for at in range.clone().step_by(buf.len()) {
+        let n = buf.len().min((range.end - at) as usize);
+        disk.read_exact_at(&mut buf[..n], at).unwrap();
+        found.extend((0..n).step_by(512).filter(|&i| &buf[i + 56..i + 60] == b"ARMd").map(|i| at + i as u64));
+    }
+    assert_eq!(found.len(), 1, "one arm64 Image header in {range:?}, found {found:?}");
+    found[0]
+}
+
+/// Where `copy` first differs from `image` before the image's `data` partition, by
+/// partition, outside the partitions in `skip`; `None` if it does not.
+fn first_write(image: &Path, copy: &File, parts: &Partitions, skip: &[&str]) -> io::Result<Option<String>> {
+    let image = File::open(image)?;
+    let end = parts.get("data").start;
+    let (mut a, mut b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    for at in (0..end).step_by(a.len()) {
+        let n = a.len().min((end - at) as usize);
+        image.read_exact_at(&mut a[..n], at)?;
+        copy.read_exact_at(&mut b[..n], at)?;
+        if a[..n] == b[..n] {
+            continue;
+        }
+        let mut differs = (0..n).filter(|&i| a[i] != b[i]).map(|i| at + i as u64);
+        if let Some(byte) = differs.find(|&byte| !skip.contains(&parts.of(byte))) {
+            return Ok(Some(format!("byte {byte} differs first, in {}", parts.of(byte))));
+        }
+    }
+    Ok(None)
+}
+
+/// The names and byte ranges of the partitions in the image's primary GPT.
+struct Partitions(Vec<(String, Range<u64>)>);
+
+impl Partitions {
+    fn read(image: &Path) -> io::Result<Self> {
+        let mut table = vec![0; 34 * 512];
+        File::open(image)?.read_exact(&mut table)?;
+        let lba = |e: &[u8], at: usize| u64::from_le_bytes(e[at..at + 8].try_into().unwrap()) * 512;
+        let entries = &table[1024..];
+        Ok(Self(
+            entries
+                .chunks(128)
+                .filter(|e| e[..16] != [0; 16])
+                .map(|e| {
+                    let name: Vec<u16> =
+                        e[56..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                    (String::from_utf16_lossy(&name), lba(e, 32)..lba(e, 40) + 512)
+                })
+                .collect(),
+        ))
+    }
+
+    fn get(&self, name: &str) -> Range<u64> {
+        let found = self.0.iter().find(|p| p.0 == name);
+        found.unwrap_or_else(|| panic!("no partition {name}")).1.clone()
+    }
+
+    fn state(&self, at: Position) -> Range<u64> {
+        self.get(match at {
+            Position::First => "state1",
+            Position::Second => "state2",
         })
-        .collect())
+    }
+
+    /// The partition holding `byte`.
+    fn of(&self, byte: u64) -> &str {
+        self.0.iter().find(|p| p.1.contains(&byte)).map_or("no partition", |p| &p.0)
+    }
 }

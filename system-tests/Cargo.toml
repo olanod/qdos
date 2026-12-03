@@ -14,3 +14,6 @@ btrfs = { path = "../support/btrfs" }
 rusty-input = { path = "../support/rusty-input", features = ["uinput"] }
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
 tempfile = "3"
+
+[dev-dependencies]
+bootstate = { path = "../support/bootstate" }
