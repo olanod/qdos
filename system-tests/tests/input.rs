@@ -41,20 +41,32 @@ impl Harness {
 
     /// Creates a virtual keyboard, adds it and waits for its `DeviceAdded`.
     async fn add_keyboard(&mut self, name: &str) -> (VirtualKeyboard, DeviceId) {
-        let kbd = VirtualKeyboard::create(name).expect("create virtual keyboard");
-        let id = DeviceId(kbd.event_index().expect("event number of the virtual keyboard"));
+        let (kbd, id) = keyboard(name);
+        self.added(id, name).await;
+        (kbd, id)
+    }
+
+    /// Adds keyboard `id` and waits for its `DeviceAdded`, as `name`.
+    async fn added(&mut self, id: DeviceId, name: &str) {
         // udev on a dev host sets the node's permissions a moment after it appears.
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             input::add(&self.bus, id);
             if let Some(api::Event::DeviceAdded(info)) = self.event().await {
                 assert_eq!((info.id.0, info.name.as_str(), info.kind), (id.0, name, api::DeviceKind::Keyboard));
-                return (kbd, id);
+                return;
             }
             assert!(Instant::now() < deadline, "{name} was never added");
             sleep(Duration::from_millis(10)).await;
         }
     }
+}
+
+/// A virtual keyboard and its event number.
+fn keyboard(name: &str) -> (VirtualKeyboard, DeviceId) {
+    let kbd = VirtualKeyboard::create(name).expect("create virtual keyboard");
+    let id = DeviceId(kbd.event_index().expect("event number of the virtual keyboard"));
+    (kbd, id)
 }
 
 /// A number already announced is not announced again: the scan at boot and the
@@ -78,4 +90,21 @@ async fn remove_publishes_device_removed_once() {
     }
     input::remove(&h.bus, id);
     assert!(h.event().await.is_none(), "an unknown device removed");
+}
+
+/// After lost uevents every device is taken back, for the scan to announce what
+/// exists: a keyboard that went unseen, its number taken by another, comes back
+/// as the new one.
+#[tokio::test]
+async fn after_lost_uevents_a_replaced_keyboard_is_announced_afresh() {
+    let Some(mut h) = setup() else { return };
+    let (gone, first) = h.add_keyboard("qdos-input-gone").await;
+    // No `remove` reaches the daemon: the number stays known.
+    drop(gone);
+    let (_back, second) = keyboard("qdos-input-back");
+    assert_eq!(first, second, "the kernel gave the new keyboard another number");
+
+    input::forget_all(&h.bus);
+    assert!(matches!(h.event().await, Some(api::Event::DeviceRemoved(id)) if id.0 == first.0), "not taken back");
+    h.added(second, "qdos-input-back").await;
 }

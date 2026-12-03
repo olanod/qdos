@@ -190,6 +190,8 @@ impl Devices {
                         self.handle(event).await;
                     }
                     if lost {
+                        // The daemon reads no input device, so it would never notice.
+                        input::forget_all(&self.bus);
                         self.scan().await;
                     }
                 },
