@@ -190,6 +190,38 @@ fn what_the_system_leaves_is_killed() {
     vm.check_board(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
 }
 
+/// The stand-in forks a child, then sends a second Hello: the daemon kills it,
+/// and the system runs on and stops cleanly.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_breaks_the_protocol_is_killed() {
+    let ended = ["user_process: User process sent a second Hello: killing it", "User process ended: signal 9"];
+    user_process_ends("a_user_process_that_breaks_the_protocol_is_killed", "second-hello", &ended);
+}
+
+/// The stand-in forks a child, then exits: the system runs on and stops cleanly.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_exits_leaves_the_system_running() {
+    let ended = ["user_process: User process ended: exit code 0"];
+    user_process_ends("a_user_process_that_exits_leaves_the_system_running", "exit", &ended);
+}
+
+/// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
+/// order, before the system stops on ctrl-alt-del. Only the daemon's lines: the
+/// stand-in prints nothing after its end, and what it prints races its kill.
+fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
+    let mut vm = Vm::boot(test, &format!("{} qd.user-test={word}", var("QDOS_CMDLINE")));
+    if vm.booted() {
+        let last = ended.last().expect("a line");
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(last));
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    let ending = [ended, &["System shutting down", UNMOUNT_MARKER, "supervisor: powering off (code=0)"]].concat();
+    vm.check_board(BOOT_MARKERS, &ending);
+}
+
 /// As above, once the system process has run past the supervisor's 30 s: the
 /// failure reboots, which ends QEMU since it runs with `-no-reboot`. The only test
 /// that outlives the watchdog's timeout, so the only guard on its feeding.

@@ -2,7 +2,8 @@
 //! fact per line, what it was given and what it can reach, then each message its
 //! connection brings and what the devices and leases it was given allow, and
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
-//! serial console.
+//! serial console. With `qd.user-test=second-hello` or `=exit` on the kernel
+//! command line it forks a child that only waits, then breaks the protocol or exits.
 
 use std::{
     collections::BTreeMap,
@@ -106,8 +107,24 @@ fn main() {
 /// `read: …`, until the connection closes. Then reads each device once more,
 /// and sets each lease's mode again: by then the daemon has taken them all back.
 fn talk(connection: &OwnedFd) {
-    if let Err(e) = net::send(connection, &encode(&FromUser::Hello { version: VERSION }), SendFlags::NOSIGNAL) {
+    let hello = encode(&FromUser::Hello { version: VERSION });
+    if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
         return eprintln!("got: error {e}");
+    }
+    // What a VM test asks of it: leave a process of its own behind, then break
+    // the protocol, or exit.
+    match test_word().as_deref() {
+        Some("second-hello") => {
+            fork_idle();
+            if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
+                eprintln!("got: error {e}");
+            }
+        }
+        Some("exit") => {
+            fork_idle();
+            std::process::exit(0);
+        }
+        _ => {}
     }
     let mut buf = vec![0; MAX_TO_USER];
     // By id, each with whether it is still read: one that failed is only held.
@@ -351,6 +368,28 @@ fn open_first(dir: &str, prefix: &str) {
             Err(e) => eprintln!("open {path}: {e}"),
         },
         None => eprintln!("open {dir}/{prefix}*: none"),
+    }
+}
+
+/// The last `qd.user-test=` word on the kernel command line.
+fn test_word() -> Option<String> {
+    let cmdline = fs::read_to_string("/proc/cmdline").ok()?;
+    cmdline.split_ascii_whitespace().filter_map(|word| word.strip_prefix("qd.user-test=")).last().map(Into::into)
+}
+
+unsafe extern "C" {
+    fn fork() -> i32;
+}
+
+/// Starts a child that only waits, and prints its pid as `child: …`.
+fn fork_idle() {
+    // SAFETY: the process has one thread, and the child makes system calls only.
+    match unsafe { fork() } {
+        0 => loop {
+            rustix::event::pause();
+        },
+        -1 => eprintln!("child: {}", std::io::Error::last_os_error()),
+        pid => eprintln!("child: {pid}"),
     }
 }
 
