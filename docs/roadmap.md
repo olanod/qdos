@@ -45,6 +45,12 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    packages (see "Package verification"). A key the builder does not know is an error.
    - Still to come with the image layout: a local kernel build as a source (A733), the
      per-board module list, and the outputs `initrd` and `bundle`.
+   - The FAT32 writer picks the cluster size `mkfs.fat` would for the partition's
+     size, so slot partitions smaller than today's 512 MiB are valid FAT32 (at least
+     33 MiB). Its volumes pass `fsck.fat` at 64 MiB, 256 MiB, 512 MiB and 2 GiB: the
+     old ones had a wrong `..`, no volume label, a wrong free count, short names
+     that collided, and directories limited to one cluster. Files that do not fit are
+     an error.
    - Open: the Pi Zero 2 W image cannot load a module. Its kernel ships modules
      compressed with xz, the daemon reads only gzip, and neither kernel can decompress
      modules itself (`CONFIG_MODULE_DECOMPRESS` is off). Either qdboot recompresses
@@ -87,6 +93,10 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
      behaviour it guards (today: DHCP configured), the supervisor's stop with `code=0`,
      and no `PANIC`. **A step that changes a behaviour names its marker, and adds it
      first if there is none.**
+   - `just smoke [profile] [board]` boots `qemu-x86` (the default, with KVM) or
+     `qemu-aarch64` (emulated, 5 to 10 s) and requires the same markers of both.
+   - The container build (`just rc`) is the quick way to exercise a path the VM does
+     not reach: `QDOS_SOCKET` set to a path that cannot exist makes the IPC task fail.
    - Not built yet: a data partition that survives rebuilds (when something keeps
      state worth preserving), and pushing a new daemon into a running system (when the
      update work needs it; any such dev-only path is compiled out of release images).
@@ -202,8 +212,9 @@ x86 QEMU with KVM on an idle host (2026-12-02, after B2):
 Most actors are not actors: `Storage` probes and mounts once and then idles. The target
 shape:
 
-- **Services are `async fn(Ctx) -> io::Result<()>`** running in one `JoinSet`. One-shot
-  work (probe a disk, read a connector) is a plain function called by the devices task.
+- **Services are tasks** (`network::run`, `Devices::run`, `ipc::run`), held by name in
+  `system::run()`, which also owns the ordered shutdown. One-shot work (probe a disk,
+  read a connector) is a plain function called by the devices task.
 - **State is retained:** the bus keeps the last event of each thing that has a state
   (the root, each display, each connected interface, each input device, "ready"), and
   a subscriber gets those that match its pattern as ordinary events, then the changes.
@@ -236,7 +247,6 @@ and the smoke test green on both profiles:
    - It stops when its inbox closes, after the device actor has stopped. DHCP is now
      async, so a stop while a request is waiting takes about 20 ms; before, the
      blocking request made the supervisor kill the process after 2 s.
-   - Events for IPC clients still go through the broker until slice 4.
    - No `watch` for the root yet: since the installer went nothing in the daemon waits
      for it. It arrives with its first consumer.
    - Left as it was, for the network work: DHCP is tried once per interface and
@@ -264,8 +274,6 @@ and the smoke test green on both profiles:
      (booted), aarch64, and the Pi Zero 2 W, where `vc4` and `brcmfmac` exist and
      `bcm2835_dma`, `sdhci_iproc` and `evdev` are built in (each a "not found" WARN at
      boot, nothing more). Not checked: the Librem 5, whose packages cannot be locked.
-   - Until slice 5, a device loop that ends with an error is only logged, and the
-     system runs on without device handling.
 3. **Input devices** — done. They are state of the device task, which is now the only
    uevent reader; keyboard readers stop with it. The input manager's own socket, its
    coldplug re-trigger and its retries are gone. A keyboard whose reader ended counts
@@ -287,19 +295,31 @@ and the smoke test green on both profiles:
      `Unsubscribe` removes the pattern it names; at most 32 patterns of 128 bytes; a
      client that lags gets an `Error` naming how many events it missed, then the state
      again; `system/stopping` is delivered and then the connection closes.
-5. `System` becomes the `run()` that owns the services and the ordered shutdown;
-   `kameo` goes. A service that ends then takes the system process down, which today
-   powers the device off (B4 changes that).
+5. **`System` is a function** — done. `system::run()` starts the services, announces
+   the system ready, and waits for a signal, a client's request, or a service ending on
+   its own. It returns how the system ended, and that becomes the exit code: 0 stop,
+   42 reboot, 1 failure. `kameo` is gone from the workspace.
+   - A service that ends before a stop was asked for is an error naming it, then the
+     same ordered shutdown, then exit code 1, which today powers the device off (B4
+     changes that). Until this step a failed device loop or IPC socket was only
+     logged. When the device task takes the network task with it, the device task is
+     the one reported.
+   - The shutdown announces `system/stopping`, gives the IPC task 1 s, aborts the
+     device task, and gives the network task 200 ms. Every wait is bounded, and the
+     process exits without waiting for blocking calls still running. Stop takes 10 to
+     20 ms.
+   - Exercised by hand in the container: an IPC socket that cannot be bound ends with
+     `IPC task failed` and `powering off (code=1)`. Not exercised: a failing hardware
+     init, which exits with code 1 before anything needs an ordered stop.
 
-Tests that depend on the broker today (the display hotplug chain, the IPC tests) are
+The tests that depended on the broker (the display hotplug chain, the IPC tests) were
 rewritten to assert the same behaviour, not deleted.
 
 `hw/audio` and the audio API (a sysfs probe with no consumer) are already deleted and
 return when a feature needs them.
 
-With `panic = "abort"` a panicking service already takes the process down, and the
-supervisor acts on that. So "a service that dies" needs no code until slice 5, where a
-service that returns an error is handled.
+With `panic = "abort"` a panicking service takes the process down at once, without the
+ordered shutdown, and the supervisor acts on that.
 
 ## Rules across SBC and MCU
 
@@ -343,7 +363,7 @@ Known issues in the current code:
   capacity.
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
   what the board's lock file names (A1).
-- **Any crash powers the device off** (B4).
+- **Any crash, and any service that ends, powers the device off** (B4).
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
 any client can still shut the system down or reboot it, read the log, and read every
@@ -351,12 +371,20 @@ key typed.
 
 ## Next
 
-Slice 4 of B3 (the IPC bridge and the broadcast bus; the broker and `kameo` go). For
-track A: the board profiles with the lock file (A1), and in qdboot the pieces that do
-not depend on the open decisions (the raw kernel, `boot.scr`, FAT cluster size). The
-state crate (`support/bootstate`) has landed. Then the first milestone of
-[boot-updates.md](boot-updates.md), the image booting through U-Boot, which needs the
-layout decisions. Track C waits on the four decisions at the end of its design.
+B3 is done: the daemon is plain tasks, and neither the broker nor `kameo` is left.
+Two things can start without a decision:
+
+- **B4, hardening:** what the supervisor does when the system process fails (today it
+  powers off), `sync` and unmount before a reboot, no boot-time `expect`s, persistent
+  logs.
+- **B5, the IPC redesign:** peer credentials on the socket, requests with replies that
+  can be told apart, and handing device file descriptors to the less-privileged
+  process. Security review before it lands.
+
+Track A waits on decisions 1, 2 and 6 of [boot-updates.md](boot-updates.md) for its
+first milestone, the image booting through U-Boot: the state crate
+(`support/bootstate`), the board profiles with their lock, and the FAT writer are
+ready for it. Track C waits on the four decisions at the end of its design.
 
 ## Open questions
 
@@ -365,5 +393,6 @@ layout decisions. Track C waits on the four decisions at the end of its design.
 - The six boot and update decisions at the end of [boot-updates.md](boot-updates.md).
 - Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
   pinned.
-- Does a host-process test harness replace the container mode (`just rc`)? Decided
-  during B3.
+- `DEVELOPMENT.md` still describes the actor design with `kameo`. Rewrite it, or keep
+  it as the history of how the project started?
+- The Pi Zero 2 W's modules (A1): recompress them in qdboot, or decode xz in the daemon?
