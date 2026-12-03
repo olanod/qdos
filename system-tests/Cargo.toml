@@ -17,3 +17,4 @@ tempfile = "3"
 
 [dev-dependencies]
 bootstate = { path = "../support/bootstate" }
+bundle = { path = "../support/bundle" }

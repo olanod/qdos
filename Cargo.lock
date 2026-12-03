@@ -1867,6 +1867,7 @@ version = "0.1.0"
 dependencies = [
  "bootstate",
  "btrfs",
+ "bundle",
  "qdos-system",
  "qdos-system-api",
  "rusty-input",

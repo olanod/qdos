@@ -10,6 +10,7 @@
 mod common;
 
 use bootstate::{Copies, Position, Seq, Slot, State, Write, env::Blob};
+use bundle::{Accept, FileSlot, SigningKey, Versions};
 use common::Vm;
 use std::{
     env,
@@ -42,6 +43,8 @@ const KILLED: &[&str] = &[
 ];
 /// How a system stopped by ctrl-alt-del ends.
 const ENDING: &[&str] = &["Unmounted /qdos", "supervisor: powering off (code=0)"];
+/// The board name in the bundles the tests make.
+const BOARD: &str = "qemu-aarch64";
 /// Emulated.
 const SLOWDOWN: u32 = 4;
 /// The smoke test's 30 s, and 5 s for U-Boot, which waits 2 s for a key; times the slowdown.
@@ -101,6 +104,53 @@ fn an_unloadable_kernel_falls_back_in_the_same_boot() {
     chain.check(&[&fallback]);
     assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
     assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    assert_eq!(chain.trial(1, "A"), Some(false), "the fallback in the same run is flagged as a trial");
+}
+
+/// A bundle of slot A's image is applied to slot B over zeros, as the updater will, and
+/// B is armed: the trial boots what `apply` wrote.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn an_applied_bundle_boots() {
+    let (mut chain, _) = Chain::boot("an_applied_bundle_boots", |disk, parts| {
+        let image = slot_a_image(disk, parts);
+        let b = parts.get("slot-b");
+        disk.write_all_at(&vec![0; image.len()], b.start).unwrap();
+        apply_bundle(disk, b, &bundle_of(&image)).unwrap();
+        arm_b(disk, parts)
+    });
+    let booted = [TRIAL_B, &[ROOT]].concat();
+    if chain.reached(1, &booted) {
+        chain.stop();
+    }
+    let state = chain.state();
+    chain.check(&[&booted]);
+    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "armed and consumed, not yet committed");
+    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+}
+
+/// A bundle that ends in the middle of its image: `apply` fails after it wiped slot B's
+/// first block and wrote part of the rest. An updater that arms B anyway leaves a slot
+/// U-Boot cannot load, and the script boots A in the same run.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn an_update_cut_short_falls_back_in_the_same_boot() {
+    let (mut chain, _) = Chain::boot("an_update_cut_short_falls_back_in_the_same_boot", |disk, parts| {
+        let image = slot_a_image(disk, parts);
+        let whole = bundle_of(&image);
+        let cut = &whole[..whole.len() - image.len() / 2];
+        let error = apply_bundle(disk, parts.get("slot-b"), cut).unwrap_err();
+        assert!(matches!(error, bundle::Error::Truncated), "{error}");
+        arm_b(disk, parts)
+    });
+    let fallback = [&["QD: trial of B consumed", "QD: slot B failed"], SLOT_A].concat();
+    if chain.reached(1, &fallback) {
+        chain.stop();
+    }
+    let state = chain.state();
+    chain.check(&[&fallback]);
+    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
+    assert_eq!(chain.trial(1, "B"), None, "slot B was booted");
     assert_eq!(chain.trial(1, "A"), Some(false), "the fallback in the same run is flagged as a trial");
 }
 
@@ -338,6 +388,39 @@ fn arm_b(disk: &File, parts: &Partitions) -> Write {
     let write = Copies::read(&first, &second).write(Slot::A, Slot::B).unwrap();
     disk.write_all_at(&write.blob, parts.state(write.position).start).unwrap();
     write
+}
+
+/// Slot A up to its last block that is not all zeros, as an update would carry it.
+/// qdboot cuts at its last used block, which is later if a file ends in a block of
+/// zeros; here that makes no difference, since what follows the cut in slot B is zeros
+/// too: zeroed by the test, or the factory's bytes, which are slot A's.
+fn slot_a_image(disk: &File, parts: &Partitions) -> Vec<u8> {
+    let a = parts.get("slot-a");
+    let mut image = vec![0; (a.end - a.start) as usize];
+    disk.read_exact_at(&mut image, a.start).unwrap();
+    let block = bundle::BLOCK as usize;
+    let used = image.chunks(block).rposition(|b| b.iter().any(|&x| x != 0)).expect("slot A is empty");
+    image.truncate((used + 1) * block);
+    image
+}
+
+/// The test's own key; a fixed one is as good as any.
+fn bundle_key() -> SigningKey {
+    SigningKey::from_bytes(&[1; 32])
+}
+
+/// A bundle of `image` for this board.
+fn bundle_of(image: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    bundle::write(&mut out, BOARD, 1, image, &bundle_key()).unwrap();
+    out
+}
+
+/// Applies `bundle` to the slot at `range` of `disk`, as the updater will.
+fn apply_bundle(disk: &File, range: Range<u64>, bundle: &[u8]) -> Result<bundle::Manifest, bundle::Error> {
+    let key = bundle_key().verifying_key();
+    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    bundle::apply(bundle, &accept, &mut FileSlot::new(disk, range))
 }
 
 /// Both state copies.
