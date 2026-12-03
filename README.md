@@ -26,7 +26,8 @@ resolver 3).
 - **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32.
 - **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings; unused
   by the daemon until it hands out fds),
-  `btrfs` (pure-Rust format/mount), `bootstate` (the A/B boot state), `rusty-input`,
+  `btrfs` (pure-Rust format/mount), `bootstate` (the A/B boot state), `bundle` (signed
+  update bundles and the slot write), `rusty-input`,
   `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
 ## Build & run
@@ -43,7 +44,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
 | `just smoke [profile] [board]` | boot the image four times (a clean stop, a failure without a root, a killed system process, a user process left behind) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots (about 35 s) |
-| `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: a normal boot that writes nothing, a trial cut short, an unloadable kernel, and a failing trial that rolls back (about 12 s) |
+| `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: a normal boot that writes nothing, a trial cut short, an unloadable kernel, a failing trial that rolls back, an applied update bundle, and an update cut short (about 20 s) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit: an armed slot is committed, and lost state is written again (about 80 s) |
 | `just rc` | run the daemon in a podman container |
 

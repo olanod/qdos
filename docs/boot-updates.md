@@ -249,7 +249,7 @@ on the locked 6.18 kernels of both QEMU boards).
 
 | Failure | Caught by | Outcome | Tested in |
 |---|---|---|---|
-| Power cut while the inactive slot is written | nothing is armed, and the slot has no first block | current slot boots; the update starts over | verified, E12 |
+| Power cut while the inactive slot is written | nothing is armed, and the slot has no first block | current slot boots; the update starts over | verified, E12; the order of writes is a host test, and a slot cut short is a boot-chain test |
 | Power cut during arm, consume or commit | CRC; the other copy | the change is lost: not armed, trial still pending, or not committed. All three boot a good slot | verified, E4d |
 | New kernel does not load | the script | committed slot, in the same boot | verified, E4c; a kernel `booti` refuses is a boot-chain test |
 | New kernel panics, or its init dies | kernel reboots (`panic=`, set by the script) | committed slot at the next boot | verified, E13 |
@@ -294,24 +294,69 @@ the last-but-one row, and the reason the script should stay small.
   flushes. Otherwise the first one, the root's mount, waits for the host to write
   back the whole fresh 1 GiB copy, which took over 30 s with the cases in parallel
   and broke a time bound. No case can see a flush anyway.
-- Separate recipes, not part of `just smoke`: `just bootchain` (about 12 s: a normal
-  boot, a trial cut short, an unloadable kernel, a failing trial) and
+- Separate recipes, not part of `just smoke`: `just bootchain` (about 20 s: a normal
+  boot, a trial cut short, an unloadable kernel, a failing trial, an applied bundle,
+  an update cut short) and
   `just bootchain_slow` (about 80 s: a commit, and lost state, which wait 30 s of
   guest time). One emulated boot cycle takes about 5.5 s, of which 2 s is stock
   U-Boot's key delay (E6).
 
-## The update bundle (sketch)
+## The update bundle
 
-Designed in A6, with a security review before it lands.
+Designed in A6, with a security review before it lands. The format, its reader and
+the slot write are built (`support/bundle`, 2026-12-03); nothing in the daemon uses
+them yet.
 
-- A bundle is a manifest, a signature over it, a slot image, and optionally the MCU
-  firmware. The slot image is the same bytes qdboot puts in the factory image, so what
-  ships in an update is what was tested as an image.
+- A bundle is a manifest, a signature, a slot image, and later optionally the MCU
+  firmware. The slot image is what qdboot puts in the factory image, cut after its
+  last used block: a slot's filesystem is that prefix followed only by zeros (a
+  qdboot test holds it to that). So what ships in an update is what was tested as an
+  image, 48 MiB for the QEMU aarch64 board's release build in a 256 MiB slot. After
+  an update the rest of the slot keeps old bytes that nothing reads.
 - Applying: check the signature (ed25519; the public key is compiled into the daemon),
   the board and the version; write the image to the inactive slot as described under
   "Writing a slot"; read it back and compare the hash; record the trial; arm. Arming is
   the only step that changes what boots.
 - How a bundle arrives (network, USB stick, the MCU link) is a separate matter.
+
+As built:
+
+| bytes | content |
+|---|---|
+| 8 | the tag `QDSLOT01` |
+| 2 | the manifest's length, at most 1024 |
+| n | the manifest in `postcard`: board, version, the image's length and SHA-256 |
+| 64 | an ed25519 signature over the tag followed by the manifest |
+| the rest | the image, whole 4 KiB blocks |
+
+- The tag is signed with the manifest, so that a signature the same key makes over
+  another kind of object, the MCU's firmware for one, cannot pass for a slot image.
+- Nothing but the 10-byte header is read before the signature holds. Then the
+  manifest must decode with no byte left over, name the caller's board and a version
+  the caller takes, and give a length of whole blocks that fits the slot. Any refusal
+  comes before the first write to the slot.
+- `apply` then wipes the first block and syncs, writes the rest while hashing it,
+  syncs, compares the hash, reads the written range back and compares again, and
+  writes the first block last. A stream that ends early, has a byte too many or does
+  not match the hash leaves the slot without its first block. One exception is in
+  the nature of the order: a failure of the very last sync leaves the first block
+  written but perhaps not on the medium.
+- The caller says which key, board and versions it accepts. Where the key lives and
+  whether an equal or older version is refused are not decided.
+- qdboot writes `out/<image>.bundle` when given `--bundle-key` (the 32 raw bytes of an
+  ed25519 seed) and `--bundle-version`. No recipe passes them and no key is in the
+  tree.
+- Tests: about 54 000 inputs to the reader (random bytes, random signed manifests,
+  every prefix of a valid bundle, and every header, manifest and signature byte set to
+  every other value), of which only the original is accepted; a fake slot that records
+  the order of writes and syncs and fails each of them in turn. In the boot chain, a
+  bundle of slot A applied to a zeroed slot B boots as a trial, and a bundle cut
+  halfway leaves a slot B that U-Boot refuses, with slot A booted in the same run.
+  Both were seen to fail: without the apply, and with an apply that skips the wipe.
+- Not shown: the read-back on a `File` reads the page cache, so it cannot catch a bad
+  medium, and the first block is never read back; no block device, SD card or power
+  cut has been tried; the bundle qdboot writes was compared with slot A by hand but
+  never applied by a test; the crate has not been built against eyra.
 
 For the review:
 
@@ -349,7 +394,9 @@ For the review:
    daemon, and the record that lets a cut-short trial be armed again, come with the
    updater (milestone 4).
 3. **Watchdog and supervisor policy,** with B4.
-4. **Bundle:** format, signing, apply. Security review.
+4. **Bundle:** format, signing, apply. Security review. The format, the reader and the
+   slot write are built; the updater in the daemon, the record of a trial and arming
+   are not.
 5. **Hardware:** our own U-Boot for the A733, which arms the watchdog, and the boot
    counter for a committed slot. The cases of E2 are run again on that U-Boot, the hex
    comparison (`9` against `a`) first.

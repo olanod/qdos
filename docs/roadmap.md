@@ -199,6 +199,16 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
 6. **Update bundle:** manifest + the image of a slot partition + optional MCU firmware,
    signed (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
    since WiFi is an open risk on the target. Security review before it lands.
+   - Built: `support/bundle`, with the format, a reader that parses nothing but a
+     10-byte header before the signature holds, and the slot write in the order of
+     "Writing a slot"; qdboot writes a bundle next to the image when given a key.
+     Two boot-chain cases: an applied bundle boots as a trial, and an update cut
+     short leaves a slot U-Boot refuses. Details and what is not shown:
+     `docs/boot-updates.md`, "The update bundle".
+   - To come: the updater in the daemon (find the inactive slot, apply, record the
+     trial on `/qdos`, arm, arm again after a trial cut short), and with it three
+     decisions: how a bundle arrives, where the keys live, and which versions are
+     refused.
 7. **MCU leg:** flash the companion from the SBC (depends on track C).
 
 Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), whose decisions are
@@ -758,6 +768,9 @@ plan reviewed first:
 3. **B4:** done.
 4. **A, milestone 2: trial and rollback:** done, but for arming from the daemon,
    which comes with the updater.
+   Since then, of milestone 4: the bundle's format and the slot write are built; the
+   updater waits on three decisions (A6). Of milestone 3: the watchdog is measured
+   and being built.
 5. **B5:** the spawner with the test process and the protocol are done; then the
    fds.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.

@@ -61,6 +61,8 @@ so that board cannot be locked.
     the partition's UUID and mounts at `/qdos`
 - `out/direct.cmdline`: `qd.root=<the data partition's UUID>`, the argument the boot
   script adds and a direct kernel boot (`just run`, the smoke tests) has to pass itself
+- `out/<image stem>.bundle`, only with `--bundle-key` and `--bundle-version`: the signed
+  update bundle of the slot, the same bytes as `slot-a` up to its last used block
 - A board's `bootloader` file, if it names one, is copied next to the image
   (`out/u-boot.bin` for the aarch64 QEMU board)
 - **Container**: `out/` directory with OCI-compatible rootfs
