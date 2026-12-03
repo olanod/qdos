@@ -97,10 +97,8 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
      rejected a filesystem our formatter had just written; the kernel warned about the
      deprecated space cache. The smoke test now hot-plugs a second `qdos` disk and
      requires the refusal.
-   - Still open, for the devices task in B3: **a device plugged in after boot gets no
-     driver.** Modules are loaded by modalias only during the boot-time scan, so a USB
-     stick or keyboard that appears later is ignored unless its driver happens to be
-     loaded already.
+   - Fixed in B3: a device plugged in after boot got no driver, because modules were
+     loaded by modalias only during the boot-time scan.
 3. **Tasks instead of actors** (see below).
 4. **Hardening the update path depends on:** supervisor policy (restart with backoff;
    crash during a trial boot → reboot → bootcount), `sync` + unmount before reboot,
@@ -238,11 +236,13 @@ and the smoke test green on both profiles:
      task. A `change` event and the QEMU poll share one refresh, which publishes only
      the connectors that changed. A connector that vanishes is reported once as
      disconnected, because the protocol has no event for its removal.
-   - Drivers are loaded for devices plugged in after boot. Marker added first: a USB
-     stick labelled `qdos` is hot-plugged and refused, which needs `usb_storage` and
-     `sd_mod` loaded on the way. A receive-buffer overflow reruns the scan.
-   - To record when it lands: plugging in a device can then load any driver in the
-     initrd. The per-board module list (A1) is the allowlist.
+   - Done: drivers are loaded for devices plugged in after boot. The smoke test plugs
+     in a USB stick labelled `qdos` and requires the refusal, which needs `usb_storage`
+     and `sd_mod` loaded on the way (about 1.4 s, most of it the kernel's own settle
+     delay). One function decides what may be loaded: blocked modules are left out, as
+     dependencies too, and a module that fails is not tried again until reboot. When
+     the uevent buffer overflows, the coldplug runs again; a lost `remove` is not
+     recovered.
    - Until slice 5, a device loop that ends with an error is only logged, and the
      system runs on without device handling.
 3. Input manager. It has a uevent socket of its own today; one reader should remain.
@@ -289,6 +289,12 @@ Known issues in the current code:
   on the local network could send one while DHCP ran. The client now parses the few
   fields it needs itself, with nothing that can panic on packet contents, and its tests
   fuzz the whole receive path. Not reported upstream yet.
+- **Plugging in a device can load any driver in the initrd.** The device names the
+  driver through its modalias, as on any Linux system with udev, so each module in the
+  image is attack surface for whoever can plug something in. The per-board module list
+  (A1) is the allowlist: a module that is not in the image cannot be loaded. Matching a
+  long alias against every pattern runs inline in the device loop, so a hostile device
+  can also slow device handling down.
 - **The root filesystem is found by its label,** which any disk can carry. A disk
   present at boot can win the race against the real one (A2: name the root by UUID on
   the kernel command line).
@@ -306,8 +312,7 @@ other clients.
 
 ## Next
 
-The rest of slice 2 of B3 (display, then drivers for devices plugged in later). For
-track A: the board profiles with the lock file (A1) and the state crate, which do not
+Slice 3 of B3 (the input manager). For track A: the board profiles with the lock file (A1) and the state crate, which do not
 depend on the open decisions; then the first milestone of
 [boot-updates.md](boot-updates.md), the image booting through U-Boot. Track C waits on the four
 decisions at the end of its design.
