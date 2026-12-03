@@ -4,6 +4,20 @@ features = ["distro-linux", "hw-qemu-aarch64"]
 alpine = "v3.24"
 packages = ["linux-virt"]
 
+# The only modules packed, with what they need (their modules.dep). The virtio PCI
+# transport is built into the kernel; the keyboard is a virtio input device.
+modules = [
+    # The root disk and its filesystem. btrfs asks for "crc32c" at mount time, and
+    # modules.dep does not reach the module behind that alias.
+    "virtio_blk", "btrfs", "crc32c_cryptoapi",
+    "virtio_gpu",
+    # The network, and the packet socket DHCP uses.
+    "virtio_net", "af_packet",
+    "virtio_input", "evdev",
+    # The USB stick the smoke test plugs in.
+    "xhci_pci", "usb_storage", "sd_mod",
+]
+
 [boot]
 image = "qdos-qemu.img"
 kernel = "vmlinuz-virt"
