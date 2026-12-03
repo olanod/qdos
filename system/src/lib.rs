@@ -111,7 +111,8 @@ fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals, lines: Option
                             warn!("supervisor: system stopped by signal {s}");
                         }
                         let ran = started.elapsed();
-                        if let Some((code, cmd)) = ending(exit_status, signal, ran, shutdown_started) {
+                        let ended = ending(exit_status, signal, ran, shutdown_started, consumed_trial());
+                        if let Some((code, cmd)) = ended {
                             if !matches!(code, 0 | 42) {
                                 let log = lines.as_ref().map(LineRing::tail).unwrap_or_default();
                                 hw::keep_failure_log(&failure_header(exit_status, signal, ran), &log);
@@ -153,23 +154,33 @@ const SETTLED: Duration = Duration::from_secs(30);
 /// The supervisor's exit code and what becomes of the machine, for a system
 /// process that ran for `ran` and exited with `exit_status` or was killed by
 /// `signal`: 0 powers off, 42 restarts, and any other code is a failure, which
-/// restarts only once the system has settled. A system that fails while it is
-/// `stopping` was asked to stop, so the machine powers off. Nothing if it has
-/// not ended.
+/// restarts once the system has settled, or at once in a `trial` the boot script
+/// consumed, since the next boot is the committed slot. A system that fails while
+/// it is `stopping` was asked to stop, so the machine powers off. Nothing if it
+/// has not ended.
 fn ending(
     exit_status: Option<i32>,
     signal: Option<i32>,
     ran: Duration,
     stopping: bool,
+    trial: bool,
 ) -> Option<(i32, RebootCommand)> {
     let code = exit_status.or(signal.map(|s| 128 + s))?;
     let cmd = match code {
         0 => RebootCommand::PowerOff,
         42 => RebootCommand::Restart,
-        _ if ran >= SETTLED && !stopping => RebootCommand::Restart,
+        _ if (ran >= SETTLED || trial) && !stopping => RebootCommand::Restart,
         _ => RebootCommand::PowerOff,
     };
     Some((code, cmd))
+}
+
+/// Whether the boot script consumed a trial for this boot (`qd.trial`), so that
+/// rebooting boots another slot. Without `/proc/cmdline` it is not: the system
+/// process mounts `/proc`, and one that dies before powers off, the side that
+/// cannot loop.
+fn consumed_trial() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|c| c.split_ascii_whitespace().any(|w| w == "qd.trial"))
 }
 
 /// The failure log's header: when the system process, which ran for `ran`,
@@ -255,31 +266,41 @@ mod tests {
 
     #[test]
     fn stop_and_restart_requests_hold_whenever_they_come() {
-        for ran in [Duration::ZERO, SETTLED] {
-            assert_eq!(ending(Some(0), None, ran, false), Some((0, RebootCommand::PowerOff)));
-            assert_eq!(ending(Some(42), None, ran, false), Some((42, RebootCommand::Restart)));
+        for (ran, trial) in [(Duration::ZERO, false), (SETTLED, false), (Duration::ZERO, true)] {
+            assert_eq!(ending(Some(0), None, ran, false, trial), Some((0, RebootCommand::PowerOff)));
+            assert_eq!(ending(Some(42), None, ran, false, trial), Some((42, RebootCommand::Restart)));
         }
     }
 
     #[test]
     fn a_failure_powers_off_before_the_system_settles_and_reboots_after() {
         let early = SETTLED - Duration::from_millis(1);
-        assert_eq!(ending(Some(1), None, early, false), Some((1, RebootCommand::PowerOff)));
-        assert_eq!(ending(None, Some(9), early, false), Some((137, RebootCommand::PowerOff)));
-        assert_eq!(ending(Some(1), None, SETTLED, false), Some((1, RebootCommand::Restart)));
-        assert_eq!(ending(None, Some(9), SETTLED, false), Some((137, RebootCommand::Restart)));
+        assert_eq!(ending(Some(1), None, early, false, false), Some((1, RebootCommand::PowerOff)));
+        assert_eq!(ending(None, Some(9), early, false, false), Some((137, RebootCommand::PowerOff)));
+        assert_eq!(ending(Some(1), None, SETTLED, false, false), Some((1, RebootCommand::Restart)));
+        assert_eq!(ending(None, Some(9), SETTLED, false, false), Some((137, RebootCommand::Restart)));
+    }
+
+    /// The next boot is the committed slot, without `qd.trial`: this cannot loop.
+    #[test]
+    fn a_failure_in_a_consumed_trial_reboots_at_once() {
+        assert_eq!(ending(Some(1), None, Duration::ZERO, false, true), Some((1, RebootCommand::Restart)));
+        assert_eq!(ending(None, Some(9), Duration::ZERO, false, true), Some((137, RebootCommand::Restart)));
     }
 
     /// The supervisor kills a system that does not stop when asked: that is the
     /// stop the user wanted, not a reason to start again.
     #[test]
     fn a_failure_while_stopping_powers_off() {
-        assert_eq!(ending(None, Some(9), SETTLED, true), Some((137, RebootCommand::PowerOff)));
-        assert_eq!(ending(Some(1), None, SETTLED, true), Some((1, RebootCommand::PowerOff)));
+        for trial in [false, true] {
+            assert_eq!(ending(None, Some(9), SETTLED, true, trial), Some((137, RebootCommand::PowerOff)));
+            assert_eq!(ending(Some(1), None, SETTLED, true, trial), Some((1, RebootCommand::PowerOff)));
+        }
     }
 
     #[test]
     fn nothing_while_the_system_runs() {
-        assert_eq!(ending(None, None, SETTLED, false), None);
+        assert_eq!(ending(None, None, SETTLED, false, false), None);
+        assert_eq!(ending(None, None, Duration::ZERO, false, true), None);
     }
 }
