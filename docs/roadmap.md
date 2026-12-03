@@ -38,11 +38,17 @@ The tracks are independent enough to interleave. Within a track, steps are in or
 
 Developed entirely in QEMU first; hardware only swaps the board profile.
 
-1. **qdboot board profiles as data** (`boards/*.toml`): kernel source (Alpine package or
-   a local build), DTB, cmdline, firmware blobs with offsets, first-partition offset
-   (A733: blob at 128 KiB, partition 1 at 16 MiB), module list. Outputs: `image`,
-   `initrd` (QEMU direct boot), later `bundle`. Packages are verified first, on their
-   own (see "Package verification"); version pins arrive with the profiles.
+1. **qdboot board profiles as data** — done for what exists today. `boards/<name>.toml`
+   holds the architecture, the daemon's target and features, the Alpine release, the
+   packages, kernel, DTB, cmdline, firmware blob with its offset and the first
+   partition's offset; the justfile reads the same file. `boards/<name>.lock` pins the
+   packages (see "Package verification"). A key the builder does not know is an error.
+   - Still to come with the image layout: a local kernel build as a source (A733), the
+     per-board module list, and the outputs `initrd` and `bundle`.
+   - Open: the Pi Zero 2 W image cannot load a module. Its kernel ships modules
+     compressed with xz, the daemon reads only gzip, and neither kernel can decompress
+     modules itself (`CONFIG_MODULE_DECOMPRESS` is off). Either qdboot recompresses
+     them when it packs the image, or the daemon gets an xz decoder.
 2. **Image layout:** bootloader blob, a `boot` partition holding only the boot script,
    two raw state copies, a FAT partition per slot (`Image`, `initrd`, `dtb`, `cmdline`),
    and a btrfs data partition **pre-formatted by qdboot** (shared with B2).
@@ -131,8 +137,9 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
 
 ## Package verification (A1)
 
-Implemented, except the pins. The layout below was read off the cached x86_64 and aarch64 files and the index
-signatures were checked by hand with `openssl` (2026-12-02), not taken from memory.
+Implemented. The layout below was read off the cached x86_64 and aarch64 files and the
+index signatures were checked by hand with `openssl` (2026-12-02), not taken from
+memory.
 
 - **Trust roots:** Alpine's signing keys for the architectures in use, compiled into
   qdboot and looked up by the exact signer name. Both were fetched from alpinelinux.org
@@ -150,22 +157,31 @@ signatures were checked by hand with `openssl` (2026-12-02), not taken from memo
   the SHA-1 of the control member, and the control's `.PKGINFO` carries `datahash`, the
   SHA-256 of the rest of the file. So a package is checked against the signed index
   alone (`C:` → control → `datahash` → data); its own signature is not needed.
-- **Everything is verified on every use,** downloaded or cached, on the same bytes that
-  are then unpacked. The cache holds bytes, not trust, and is keyed by repository,
-  architecture, name and version.
-- **Pins (with the board profiles), proposed as a lock file,** the way Cargo does it. A
-  profile names a release branch and the packages it wants. A generated lock records
-  the version and the SHA-256 of each package file.
-  - A build uses exactly what the lock names and checks that hash; it needs neither the
-    index nor the network when the files are cached.
-  - Updating the lock is a separate, deliberate command. That is where the signed index
-    is fetched and the chain below is checked.
-  - An image becomes a function of the repository. A replayed old index, which a
-    signature alone does not stop, can no longer change a build, and the SHA-1 links in
-    Alpine's chain matter only at the moment the lock is updated.
+- **Pins: a lock file per board,** the way Cargo does it. A profile names a release
+  branch (`v3.24`, never `latest-stable`) and the packages it wants. `qdboot lock`
+  writes `boards/<name>.lock`: for each package its version, repository, size and the
+  SHA-256 of the whole file.
+  - **A build trusts only the lock.** It takes exactly the file the lock names, from
+    the cache or the mirror, and checks its size and SHA-256. It reads no index, and
+    with the files cached it needs no network. A package without a lock entry is an
+    error, never a fallback to what the index offers. A cached file that does not
+    match is deleted.
+  - **Locking is where Alpine's chain is checked:** the index signature against the
+    pinned keys, then each package against its index entry (`C:` → control →
+    `datahash` → data). An index signed for another release or another architecture
+    carries an equally valid signature, so locking also requires the index's own
+    description to name the profile's release and each entry its architecture.
+  - An image is now a function of the repository. The SHA-1 links in Alpine's chain
+    matter only at the moment the lock is updated.
   - Alpine's mirrors keep only the newest version of a package on a release branch, so
     a locked version that is neither cached nor on the mirror is an error that says to
     update the lock.
+  - Not covered: an older index of the same release, replayed while locking, is
+    accepted. It shows as a version going down in the lock's diff, which is reviewed
+    like any other change to the repository.
+  - Downloads do not follow redirects, so a build talks only to the mirrors named in
+    the source. The Librem 5 cannot be locked: postmarketOS's key is not pinned, and
+    its mirror redirects.
 - Transport stays HTTP: authenticity comes from the signatures.
 - The chain is as strong as Alpine's package format: SHA-1 in two places. Replacing a
   package needs a second preimage, which is out of reach, but nothing else should be
@@ -188,11 +204,12 @@ shape:
 
 - **Services are `async fn(Ctx) -> io::Result<()>`** running in one `JoinSet`. One-shot
   work (probe a disk, read a connector) is a plain function called by the devices task.
-- **State is retained and typed:** `watch` channels for storage root, displays, network
-  and lifecycle. A late subscriber sees the current value, which removes the 2 s sleep
-  and the inline `RootWatcher` actor in `system.rs`. For IPC clients the same holds
-  without a wire change: on subscribe, the current state is delivered as ordinary
-  events.
+- **State is retained:** the bus keeps the last event of each thing that has a state
+  (the root, each display, each connected interface, each input device, "ready"), and
+  a subscriber gets those that match its pattern as ordinary events, then the changes.
+  This removes the 2 s sleep in the container build. Raw `device/*` events are not
+  retained. Typed `watch` channels, as first sketched here, wait for the first task
+  inside the daemon that has to wait on a state.
 - **Events to IPC clients:** one bounded `broadcast` of envelopes, filtered per client
   by its glob patterns. This replaces `support/broker`.
 - **Requests are typed at the IPC edge:** the IPC task turns a client's request into a
@@ -201,8 +218,8 @@ shape:
 - **The wire protocol stays frozen** during the migration; its redesign is B5.
 - **Policies:** a service that dies is logged and the system process exits (restart
   policy is B4). A subscriber that lags gets an error naming how many events it missed,
-  followed by the current state again (storage, device and display have no query
-  request to re-read with); memory per client is bounded by the broadcast capacity.
+  followed by the retained state again (there is no query request to re-read with);
+  memory per client is bounded by the broadcast capacity.
 
 Slices land one at a time (they share `lib.rs` and `system.rs`), each with `just test`
 and the smoke test green on both profiles:
@@ -243,10 +260,10 @@ and the smoke test green on both profiles:
      dependencies too, and a module that fails is not tried again until reboot. When
      the uevent buffer overflows, the coldplug runs again; a lost `remove` is not
      recovered.
-   - Not verified: module names now match whole file names, and only the QEMU kernels
-     (x86 booted, aarch64 checked against its package) were looked at. The lists for
-     the Pi Zero 2 W and the Librem 5 have to be checked against their kernels'
-     `modules.dep`; a name that misses is one WARN and a board without that driver.
+   - Module names now match whole file names. Checked against the kernel packages: x86
+     (booted), aarch64, and the Pi Zero 2 W, where `vc4` and `brcmfmac` exist and
+     `bcm2835_dma`, `sdhci_iproc` and `evdev` are built in (each a "not found" WARN at
+     boot, nothing more). Not checked: the Librem 5, whose packages cannot be locked.
    - Until slice 5, a device loop that ends with an error is only logged, and the
      system runs on without device handling.
 3. **Input devices** — done. They are state of the device task, which is now the only
@@ -255,10 +272,16 @@ and the smoke test green on both profiles:
    as unknown, which covers a lost `remove`. Input aliases load no modules: they name
    only handlers, and `evdev` is loaded at boot. Marker: a keyboard is opened at boot.
    - Key events go to every IPC client that subscribes to `input/*` (see Security).
-4. IPC bridge and proxies; the broadcast bus replaces the broker; current state is
-   replayed on subscribe (which removes the 2 s sleep in the container build); `kameo`
-   and `qdos-broker` go.
-5. `System` becomes the `run()` that owns the `JoinSet` and the ordered shutdown.
+4. **IPC and the bus,** in three steps with slice 5:
+   - Done: requests are typed at the IPC edge (see Security). `System` no longer reads
+     the broker. A log reply larger than a frame used to be dropped whole; the query
+     now returns the newest entries that fit.
+   - The bus replaces the broker: one bounded `broadcast` plus the retained state
+     events, replayed on subscribe (which removes the 2 s sleep in the container
+     build). Each client is a task with its own patterns. `qdos-broker` goes.
+5. `System` becomes the `run()` that owns the services and the ordered shutdown;
+   `kameo` goes. A service that ends then takes the system process down, which today
+   powers the device off (B4 changes that).
 
 Tests that depend on the broker today (the display hotplug chain, the IPC tests) are
 rewritten to assert the same behaviour, not deleted.
@@ -286,13 +309,12 @@ fd handout, MCU flashing and recovery, anything that touches secure boot or eFus
 
 Known issues in the current code:
 
-- **Authorisation is by topic, dispatch is by payload.** A client may publish to any
-  topic ending in `/request`, with any message type as the payload. The one service
-  that acted on such events, the network manager, no longer reads the broker (slice 1
-  of B3), so a forged `InterfaceUp` no longer makes the daemon configure an interface.
-  What stays open until slice 4: a forged event still reaches the other IPC clients as
-  if the daemon had sent it. The only service still reading the broker is `System`
-  (shutdown, reboot and log queries), which matches on the topic.
+- **Fixed: a client could forge events.** It could publish any payload to any topic
+  ending in `/request`, and the daemon and the other clients received it as an event.
+  Now nothing a client sends is published: shutdown and reboot become typed requests,
+  a log query is answered to the client that asked, and everything else is refused
+  (slice 4 of B3). Seen from a client, two things changed: other `*/request` publishes
+  are refused, and a log reply no longer reaches other subscribers of `log/response`.
 - **Fixed: a malformed DHCP reply could crash the daemon.** The parser crate
   (`dhcparse` 1.0.0) panics on an address option shorter than 4 bytes, and any machine
   on the local network could send one while DHCP ran. The client now parses the few
@@ -309,15 +331,13 @@ Known issues in the current code:
   the kernel command line).
 - **The IPC socket checks nobody:** no peer credentials, the `chmod` result is ignored,
   and reliable subscriptions queue without bound (B5).
-- **qdboot's packages are verified but not pinned.** It takes whatever version the
-  `latest-stable` index offers, and someone on the network path can still serve an old
-  index that Alpine signed (an older kernel). Version pins in the board profiles close
-  that (A1).
+- **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
+  what the board's lock file names (A1).
 - **Any crash powers the device off** (B4).
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
-any client can still shut the system down or reboot it, can forge events for the
-other clients, and can read every key typed.
+any client can still shut the system down or reboot it, read the log, and read every
+key typed.
 
 ## Next
 
