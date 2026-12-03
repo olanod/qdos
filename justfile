@@ -84,12 +84,17 @@ _vm_tests profile board filter: (install board profile)
     cargo test -p qdos-system-tests --test boot -- --ignored {{ filter }}
 
 # aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.
-# Boot the aarch64 image through U-Boot, as a board does: slot A comes up and nothing is written.
-bootchain profile="quick": (install "qemu-aarch64" profile)
+# Boot the aarch64 image through U-Boot, as a board does: a normal boot, trials and a rollback.
+bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again")
+
+# The boot-chain cases that wait for a commit, 30 s into a boot; too slow for `bootchain`.
+bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again")
+
+_bootchain profile filter: (install "qemu-aarch64" profile)
     let boot = (open boards/qemu-aarch64.toml).boot; \
     $env.QDOS_IMAGE = $boot.image; \
     $env.QDOS_BIOS = ($boot.bootloader.file | path basename); \
-    cargo test -p qdos-system-tests --test bootchain -- --ignored
+    cargo test -p qdos-system-tests --test bootchain -- --ignored {{ filter }}
 
 # Build the daemon without hw drivers and pack it into out-container/.
 _pack_container:

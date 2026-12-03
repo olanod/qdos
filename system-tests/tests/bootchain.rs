@@ -19,23 +19,27 @@ use std::{
     os::unix::fs::FileExt,
     path::{Path, PathBuf},
     process::Command,
+    thread::sleep,
     time::{Duration, Instant},
 };
 
 /// The first line of every run of the script.
 const SCRIPT_RUN: &str = "QD: boot.scr on";
+/// The root mounted, which starts the 30 s after which a trial commits.
+const ROOT: &str = "Mounted root vda6 at /qdos (read-write)";
 /// A run of the script that booted slot A.
-const SLOT_A: &[&str] = &[
-    "QD: booting slot A",
-    "Booted slot A",
-    "System ready",
-    "Mounted root vda6 at /qdos (read-write)",
-];
+const SLOT_A: &[&str] = &["QD: booting slot A", "Booted slot A", "System ready", ROOT];
 /// A run of the script that consumed a trial of B and booted it.
 const TRIAL_B: &[&str] = &["QD: trial of B consumed", "QD: booting slot B", "Booted slot B", "System ready"];
 /// A run of the script that consumed a trial of B whose kernel `booti` refused,
 /// before it went on to A.
 const B_REFUSED: &[&str] = &["QD: trial of B consumed", "Bad Linux ARM64 Image magic!", "QD: slot B failed"];
+/// A system process killed by sysrq, in a trial: the supervisor reboots at once.
+const KILLED: &[&str] = &[
+    "supervisor: system stopped by signal 9",
+    "supervisor: failure log: kept (",
+    "supervisor: rebooting after a failure (code=137)",
+];
 /// How a system stopped by ctrl-alt-del ends.
 const ENDING: &[&str] = &["Unmounted /qdos", "supervisor: powering off (code=0)"];
 /// Emulated.
@@ -56,6 +60,7 @@ fn boots_slot_a_and_writes_nothing() {
     let written = chain.first_write(&[]);
     chain.check(&[SLOT_A]);
     assert!(written.is_none(), "the boot wrote before the data partition: {}", written.unwrap());
+    assert!(!chain.vm.log().contains("qd.trial"), "a normal boot is flagged as a trial");
 }
 
 /// A trial of B is reset before it commits, as by a power cut: the next boot is A,
@@ -76,6 +81,8 @@ fn a_trial_cut_short_boots_the_committed_slot() {
     assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
     assert_eq!(chain.copy(armed.position), armed.blob, "the second boot wrote the state");
     assert!(written.is_none(), "the boots wrote outside the state and data partitions: {}", written.unwrap());
+    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    assert_eq!(chain.trial(2, "A"), Some(false), "the committed slot is flagged as a trial");
 }
 
 /// `booti` refuses the trial's kernel, and the script boots A in the same run.
@@ -93,6 +100,102 @@ fn an_unloadable_kernel_falls_back_in_the_same_boot() {
     let state = chain.state();
     chain.check(&[&fallback]);
     assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
+    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    assert_eq!(chain.trial(1, "A"), Some(false), "the fallback in the same run is flagged as a trial");
+}
+
+/// The system process of a trial of B is killed before it commits: the supervisor
+/// reboots at once, though the system ran for less than its 30 s, and the next boot
+/// is A, which finds the failure log.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_failing_trial_rolls_back() {
+    let (mut chain, _) = Chain::boot("a_failing_trial_rolls_back", arm_b);
+    let failed = [TRIAL_B, &[ROOT], KILLED].concat();
+    let rolled_back = [SLOT_A, &["An earlier boot ended in a failure, its log is at /qdos/log/failure"]].concat();
+    let mut rebooted = None;
+    if chain.reached(1, &[TRIAL_B, &[ROOT]].concat()) {
+        chain.vm.monitor("sendkey alt-sysrq-i");
+        if chain.reached(1, &failed) {
+            rebooted = Some(chain.started.elapsed());
+            if chain.reached(2, &rolled_back) {
+                chain.stop();
+            }
+        }
+    }
+    println!("the reboot was seen {rebooted:?} after the VM started");
+    let state = chain.state();
+    chain.check(&[&failed, &rolled_back]);
+    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "the trial is consumed and not committed");
+    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    assert_eq!(chain.trial(2, "A"), Some(false), "the committed slot is flagged as a trial");
+    // The system process started after the VM: it ran for less than this.
+    assert!(
+        rebooted.is_some_and(|t| t < Duration::from_secs(30)),
+        "the reboot came {rebooted:?} after the start, so the 30 s rule alone could explain it",
+    );
+}
+
+/// A trial of B that stays healthy for 30 s commits B, and the reset right after keeps
+/// it: the next boot is B, not a trial, and writes nothing, also past its 30 s.
+#[test]
+#[ignore = "boots a VM through U-Boot for over 30 s; run with `just bootchain_slow`"]
+fn an_armed_slot_is_committed() {
+    let (mut chain, _) = Chain::boot("an_armed_slot_is_committed", arm_b);
+    let committed = [TRIAL_B, &[ROOT, "Committed slot B"]].concat();
+    let again: &[&str] = &["QD: booting slot B", "Booted slot B", "System ready", ROOT];
+    if chain.reached(1, &committed) {
+        // Not a clean stop, which would hide a commit that never left the guest.
+        chain.vm.monitor("system_reset");
+        if chain.reached(2, again) {
+            // The root was mounted before it was seen.
+            sleep(Duration::from_secs(35));
+            chain.stop();
+        }
+    }
+    let written = chain.first_write(&["state1", "state2"]);
+    chain.check(&[&committed, again]);
+    let state = chain.state();
+    assert_eq!(state, chain.factory_plus(3, Slot::B, Slot::B), "armed, consumed and committed, nothing more");
+    assert!(written.is_none(), "the boots wrote outside the state and data partitions: {}", written.unwrap());
+    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    assert_eq!(chain.trial(2, "B"), Some(false), "the committed slot is flagged as a trial");
+    let log = chain.vm.log();
+    let quiet = runs(&log).get(1).is_some_and(|run| !run.contains("Committed slot") && !run.contains("uncommitted"));
+    assert!(quiet, "the normal boot after the commit logged about committing");
+}
+
+/// With both state copies unreadable, the script boots A, and the daemon commits it,
+/// which writes the state afresh.
+#[test]
+#[ignore = "boots a VM through U-Boot for over 30 s; run with `just bootchain_slow`"]
+fn lost_state_is_written_again() {
+    let blank = [0; bootstate::env::SIZE];
+    let (mut chain, ()) = Chain::boot("lost_state_is_written_again", |disk, parts| {
+        for at in [Position::First, Position::Second] {
+            disk.write_all_at(&blank, parts.state(at).start).unwrap();
+        }
+    });
+    let lost = [
+        &["QD: no valid state copy"],
+        SLOT_A,
+        &["Booted slot A, the boot state was lost", "Committed slot A"],
+    ]
+    .concat();
+    if chain.reached(1, &lost) {
+        chain.stop();
+    }
+    chain.check(&[&lost]);
+    let fresh = Copies::read(&blank, &blank).write(Slot::A, Slot::A).unwrap();
+    let copies = [Position::First, Position::Second].map(|at| chain.copy(at));
+    println!("state: {:?}", Copies::read(&copies[0], &copies[1]).current());
+    let expected = match fresh.position {
+        Position::First => [fresh.blob, blank],
+        Position::Second => [blank, fresh.blob],
+    };
+    assert!(copies == expected, "the copies are not a first write of {:?}", fresh.state);
+    let lost_arg = chain.booting(1, "A").is_some_and(|args| args.iter().any(|a| a == "qd.state=lost"));
+    assert!(lost_arg, "slot A was not booted with qd.state=lost");
 }
 
 /// A VM booting a copy of the image.
@@ -104,6 +207,8 @@ struct Chain {
     parts: Partitions,
     /// The image's current state.
     factory: State,
+    /// When the VM was started.
+    started: Instant,
 }
 
 impl Chain {
@@ -130,8 +235,9 @@ impl Chain {
             .arg(out.join(var("QDOS_BIOS")))
             .arg("-drive")
             .arg(format!("file={},if=virtio,format=raw", path.display()));
+        let started = Instant::now();
         let vm = Vm::start(qemu, &work, SLOWDOWN);
-        (Chain { vm, work, image, disk, parts, factory }, prepared)
+        (Chain { vm, work, image, disk, parts, factory, started }, prepared)
     }
 
     /// Waits until the `run`th run of the script (from 1) has printed `markers`, and
@@ -186,6 +292,19 @@ impl Chain {
             Position::First => first,
             Position::Second => second,
         }
+    }
+
+    /// The kernel arguments on the `run`th run's `QD: booting slot <slot>:` line, if
+    /// it printed one.
+    fn booting(&self, run: usize, slot: &str) -> Option<Vec<String>> {
+        let log = self.vm.log();
+        let line = runs(&log).get(run - 1)?.lines().find_map(|l| l.strip_prefix(&format!("QD: booting slot {slot}: ")))?;
+        Some(line.split_ascii_whitespace().map(str::to_owned).collect())
+    }
+
+    /// Whether the `run`th run booted `slot` with `qd.trial`; `None` if it did not boot it.
+    fn trial(&self, run: usize, slot: &str) -> Option<bool> {
+        self.booting(run, slot).map(|args| args.iter().any(|a| a == "qd.trial"))
     }
 
     /// The state `writes` state writes after the factory's.
