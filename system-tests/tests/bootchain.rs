@@ -233,8 +233,13 @@ impl Chain {
             .args(["-nic", "none", "-device", "virtio-keyboard-pci"])
             .arg("-bios")
             .arg(out.join(var("QDOS_BIOS")))
+            // cache=unsafe: QEMU ignores the guest's flushes. Otherwise the first one
+            // (the root's mount) waits for the host to write back the whole fresh copy,
+            // which takes tens of seconds with the cases in parallel. No case can see
+            // a flush: a reset keeps QEMU's own view of the disk, and the file is read
+            // after QEMU exits.
             .arg("-drive")
-            .arg(format!("file={},if=virtio,format=raw", path.display()));
+            .arg(format!("file={},if=virtio,format=raw,cache=unsafe", path.display()));
         let started = Instant::now();
         let vm = Vm::start(qemu, &work, SLOWDOWN);
         (Chain { vm, work, image, disk, parts, factory, started }, prepared)
