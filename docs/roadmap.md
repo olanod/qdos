@@ -193,7 +193,9 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      medium; a system that never gets ready, which nothing detects before the
      watchdog.
 5. **Daemon side** (new code, written as plain tasks): open `/dev/watchdog` early; commit
-   a trial boot only when healthy (done); apply a bundle to the inactive slot.
+   a trial boot only when healthy (done); apply a bundle to the inactive slot. What
+   the watchdog does when its holder ends in each way was measured before building
+   it: `docs/research/watchdog.md`.
 6. **Update bundle:** manifest + the image of a slot partition + optional MCU firmware,
    signed (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
    since WiFi is an open risk on the target. Security review before it lands.
@@ -217,10 +219,12 @@ table.
      hands it to init as an environment variable).
    - qdboot caches the packages it downloads, so packing works offline. They are
      verified on every use (see "Package verification").
-   - `just smoke` (about 3 s) boots the image three times in parallel and judges each
+   - `just smoke` (about 3 s) boots the image four times in parallel and judges each
      serial log, since QEMU's exit status says nothing (a crash and a clean stop both
-     power off). One VM is stopped with ctrl-alt-del from outside, one has an IPC task
-     that cannot start, and in one the kernel kills the system process (sysrq). The
+     power off). One VM is stopped with ctrl-alt-del from outside; in two the system
+     process is killed with sysrq, one of them booted without `qd.root`; in one the
+     kernel's OOM killer takes the system process alone, and the supervisor has to
+     kill what is left. The
      first requires "System ready", one INFO marker per behaviour it guards, and the
      supervisor's stop with `code=0`; the others require the supervisor's line for
      their ending; none may print `PANIC`. **A step that changes a behaviour names its
@@ -257,11 +261,12 @@ table.
      driver is loaded at boot.
 3. **Tasks instead of actors** (see below).
 4. **Hardening the update path depends on,** in this order:
-   - Done, markers first: `just smoke` also boots a system whose IPC task fails
-     (`QDOS_SOCKET` names a path that cannot exist) and one whose system process is
-     killed from outside (sysrq, no hook in the daemon). The second is the gate for
-     the supervisor on every profile. The first loses its trigger if B5 removes the
-     listening socket; what replaces it is decided there.
+   - Done, markers first: `just smoke` also boots a system whose system process is
+     killed from outside (sysrq, no hook in the daemon): the gate for the supervisor
+     on every profile. Until B5 it also booted one whose IPC socket could not be
+     bound. That case lost its trigger with the listening socket and is now a kill on
+     a boot without `qd.root`; a service that fails on its own, and exit code 1, keep
+     unit tests only (`system.rs`).
    - Done: the supervisor reaps every child that ended and ignores one that merely
      stopped (a stopped system process used to read as "exited with 0" and powered
      the device off). It unmounts the root before the reboot or power-off, and `sync`
@@ -422,25 +427,25 @@ x86 QEMU with KVM on an idle host (2026-12-02, after B2):
 Most actors are not actors: `Storage` probes and mounts once and then idles. The target
 shape:
 
-- **Services are tasks** (`network::run`, `Devices::run`, `ipc::run`), held by name in
+- **Services are tasks** (`network::run`, `Devices::run`; until B5 also `ipc::run`), held by name in
   `system::run()`, which also owns the ordered shutdown. One-shot work (probe a disk,
   read a connector) is a plain function called by the devices task.
 - **State is retained:** the bus keeps the last event of each thing that has a state
   (the root, each display, each connected interface, each input device, "ready"), and
-  a subscriber gets those that match its pattern as ordinary events, then the changes.
-  This removes the 2 s sleep in the container build. Raw `device/*` events are not
-  retained. Typed `watch` channels, as first sketched here, wait for the first task
+  the user process gets them as ordinary events when it says Hello, then the changes.
+  This removes the 2 s sleep in the container build. Raw device events are not
+  retained, and since B5 not published at all. Typed `watch` channels, as first sketched here, wait for the first task
   inside the daemon that has to wait on a state.
-- **Events to IPC clients:** one bounded `broadcast` of envelopes, filtered per client
-  by its glob patterns. This replaces `support/broker`.
-- **Requests are typed at the IPC edge:** the IPC task turns a client's request into a
-  command on the owning service's bounded `mpsc`. Clients can no longer inject events
-  (see Security).
-- **The wire protocol stays frozen** during the migration; its redesign is B5.
+- **Events:** one bounded `broadcast`, which replaced `support/broker`. Until B5 it
+  carried envelopes with topic strings, filtered per IPC client by glob patterns; now
+  it carries the typed events of the one user process.
+- **Requests are typed at the edge:** a request becomes a command on a bounded `mpsc`.
+  Nothing the other side sends is published as an event (see Security).
+- **The wire protocol stayed frozen** during the migration; B5 redesigned it.
 - **Policies:** a service that dies is logged and the system process exits (restart
-  policy is B4). A subscriber that lags gets an error naming how many events it missed,
-  followed by the retained state again (there is no query request to re-read with);
-  memory per client is bounded by the broadcast capacity.
+  policy is B4). A reader that lags is told so and gets the retained state again (there
+  is no query request to re-read with); what the daemon holds for it is bounded by the
+  broadcast capacity.
 
 Slices land one at a time (they share `lib.rs` and `system.rs`), each with `just test`
 and the smoke test green on both profiles:
@@ -482,8 +487,10 @@ and the smoke test green on both profiles:
    uevent reader; keyboard readers stop with it. The input manager's own socket, its
    coldplug re-trigger and its retries are gone. A keyboard whose reader ended counts
    as unknown, which covers a lost `remove`. Marker: a keyboard is opened at boot.
-   - Key events go to every IPC client that subscribes to `input/*` (see Security).
-4. **IPC and the bus,** in three steps with slice 5:
+   - Key events go to the user process, as typed events, until it gets the devices
+     as fds (B5).
+4. **IPC and the bus,** in three steps with slice 5. B5 has since deleted the IPC side
+   (the accept task, the per-client tasks, the patterns, the log query); the bus stays:
    - Done: requests are typed at the IPC edge (see Security). `System` no longer reads
      the broker. A log reply larger than a frame used to be dropped whole; the query
      now returns the newest entries that fit.
@@ -507,13 +514,14 @@ and the smoke test green on both profiles:
      changes that). Until this step a failed device loop or IPC socket was only
      logged. When the device task takes the network task with it, the device task is
      the one reported.
-   - The shutdown announces `system/stopping`, gives the IPC task 1 s, aborts the
-     device task, and gives the network task 200 ms. Every wait is bounded, and the
-     process exits without waiting for blocking calls still running. Stop takes 10 to
-     20 ms.
-   - A smoke test since B4: an IPC socket that cannot be bound ends with
-     `IPC task failed` and `powering off (code=1)`. Not exercised: a failing hardware
-     init, which exits with code 1 before anything needs an ordered stop.
+   - The shutdown announces that the system is stopping, stops the user process (B5),
+     aborts the device task and waits for the network task. Every wait is bounded,
+     900 ms together, and the process exits without waiting for blocking calls still
+     running. Without a user process a stop takes 10 to 20 ms; with the stand-in about
+     210 ms, since it stays until its SIGTERM.
+   - Not exercised in a VM since the listening socket went (B5): a service that fails
+     on its own, and exit code 1. Nor a failing hardware init, which exits with code 1
+     before anything needs an ordered stop.
 
 The tests that depended on the broker (the display hotplug chain, the IPC tests) were
 rewritten to assert the same behaviour, not deleted.
@@ -526,9 +534,10 @@ ordered shutdown, and the supervisor acts on that.
 
 ## The user process and its connection (B5)
 
-No client of the IPC socket exists in the tree any more: the UIs are gone, and the
-client helpers in `system-api` have no caller. So the protocol is free to change, and
-the question becomes what the one real client, the less-privileged process, needs.
+No client of the IPC socket was left in the tree once the UIs were gone, so the
+protocol was free to change, and the question became what the one real client, the
+less-privileged process, needs. The design follows; the spawner and the protocol are
+built, the fds are next.
 
 - **The connection is the identity.** The daemon starts that process and gives it one
   end of a `socketpair`. There is no listening socket, no path, no permission bits, no
@@ -538,7 +547,7 @@ the question becomes what the one real client, the less-privileged process, need
   an enum, not topic strings matched by globs. The process gets the state on connect
   and then the changes, as the bus already does. One codec for both links: `postcard`,
   which the SBC ↔ MCU messages will use, replaces `rkyv`. Frames from the process are
-  small and bounded (today a client can make the daemon allocate 1 MiB per frame).
+  small and bounded (until B5 a client could make the daemon allocate 1 MiB per frame).
 - **Devices are file descriptors** sent over the connection, and the daemon keeps
   discovery and revocation:
   - Input: an evdev fd opened read-only. The daemon keeps its own handle to the same
@@ -573,18 +582,18 @@ Still open, and last in the build order: how the companion's input arrives, as a
 `uinput` device made by the daemon (the process then sees one more evdev fd) or as
 typed events.
 
-**Built so far: the spawner** (`system/src/user_process.rs`).
+**Built: the spawner** (`system/src/user_process.rs`).
 
 - The daemon starts `/user`, if the image has one, with one end of a `socketpair`
   as fd 3 and nothing else of its own: no groups, an empty capability bounding set,
   uid and gid 1000 (real, effective, saved), `no_new_privs`, an empty environment,
   `/dev/null` on stdin and stdout. If any of that fails the program is not run.
-  Nothing is said over the socket yet.
 - Its stderr is logged line by line as `INFO user: …`: decoded lossily, control
   characters escaped, cut at 4 KiB. The daemon's own lines about it come from
   `user_process`, so the process cannot write a line that reads as the daemon's.
 - When it ends, the daemon warns and goes on: it is not restarted yet, and it
-  cannot end the system. At a stop it gets SIGTERM, a second, then SIGKILL.
+  cannot end the system. At a stop it is told so, then gets 200 ms, SIGTERM, 200 ms
+  and SIGKILL.
 - The stand-in is `user-test`, named by a board profile (`user = "qdos-user-test"`)
   and packed by qdboot at `/user`. The two QEMU boards carry it, in the release
   cargo profile too, so that the spawner is tested as hardware would run it; the
@@ -594,7 +603,7 @@ typed events.
 - A smoke test requires the stand-in's whole report, line by line: all four uids
   and gids 1000, no groups, the five capability sets zero, fds 0 to 3 and what each
   is, only its own pid visible in `/proc`, no file created in `/`, `/run` or
-  `/qdos`, the daemon's listening socket refused, no user namespace.
+  `/qdos`, no socket of the daemon's to connect to, no user namespace.
 - `tokio::process` cannot be used under eyra: it calls a system call eyra's libc
   does not pass on, and the daemon aborts. std's `Command` does the fork and exec,
   and the daemon waits on a pidfd, which also means it never signals a reused pid.
@@ -603,23 +612,65 @@ typed events.
 - Every descriptor the daemon opens was checked to be close-on-exec, in the source
   and in the VM. One was not: the uevent socket, now fixed.
 
-Open after this slice:
+**Built: the protocol** (`system-api`, `system/src/user_process/connection.rs`).
+
+- `system-api` is now this protocol and nothing else: serde types encoded with
+  `postcard`, one message per datagram of the socket pair.
+  - From the process: `Hello { version }`, then `Request { id, Shutdown | Reboot }`.
+    None varies in length; the largest takes 7 bytes and the limit is 16.
+  - To the process: `Hello`, `Reply { id, Ok | Refused }`, `Event`, and `Lagged`. The
+    limit is 64 KiB, room for a display with a thousand connectors.
+- At its Hello the process gets the state as events (the root, each display, each
+  input device, each interface, "ready"), then the changes, never an event older than
+  the state it got. "Stopping" is state as well, so a process that fell behind still
+  learns of it.
+- The daemon never waits for the process. When its socket is full, events are dropped,
+  and once it reads again it gets `Lagged` and the state. The daemon holds one reply
+  or one state for it at most, and reads no further request while it does.
+- What the process sends is checked: a datagram over the limit is seen at its full
+  length, not cut; a message must use the whole datagram (postcard alone accepts
+  trailing bytes); descriptors sent along are closed by the kernel; the first message
+  must be a Hello of this build's version, and there is no second. Any fault, or the
+  connection closed, is one WARN, and the daemon kills the process through its pidfd:
+  a live process with no connection is worse than a dead one. It is not restarted
+  yet. Tests feed 200 000 arbitrary datagrams and every prefix of the valid ones to
+  the decoder.
+- The stop is bounded: `Stopping`, 200 ms, SIGTERM, 200 ms, SIGKILL, 100 ms; then the
+  device task 300 ms and the network task 100 ms. That is 900 ms, inside the
+  supervisor's kill 2 s after ctrl-alt-del and 1 s after a SIGTERM to PID 1. Run once
+  by hand with a stand-in that blocks SIGTERM: killed 402 ms after `Stopping`, and the
+  system still ended with code 0.
+- Deleted with the listening socket: the accept loop and its per-client tasks, topic
+  strings and glob patterns, `QDOS_SOCKET` and `/run/qdos`, `rkyv` in the daemon, the
+  log query and the structured log ring only it read, and the network requests
+  nothing sent. The two commits remove 582 lines net, and the release daemon is 65 KB
+  smaller. The failure log holds the same lines as before, compared on a killed boot:
+  only the IPC task's own line is gone.
+- The stand-in says Hello once `/qdos` is mounted and prints what it gets. The smoke
+  tests require, in any order: the Hello, "ready", the root, the display, the
+  keyboard, and the network connected; and at a stop `system stopping` before the
+  process is stopped. The interfaces and other input devices are left out: they
+  differ between boots and boards.
+
+Open after these slices:
 
 - No resource limits: the process can fork without bound and use all memory. The
   OOM killer then takes the largest process, which is the system process only while
   the user process is small.
 - Its stderr is not throttled, and the logger writes the serial port synchronously,
   so it can slow the daemon by logging; its lines also fill the failure log's ring.
-- A user process that ignores SIGTERM uses a second of the stop, the IPC task may
-  use another, and the supervisor kills the system process two seconds after
-  ctrl-alt-del. The stop then ends with code 137, though the root is still
-  unmounted. The budgets are to be set together when the listening socket goes.
+- Nothing limits how often it sends requests, beyond the one pending reply, and there
+  is no deadline for its Hello: a process that never says it runs on, unserved.
+- A process that exits on its own can be logged as having closed its connection, and
+  as killed, before its real exit status.
+- The kill after a protocol fault and the SIGTERM and SIGKILL of the stop were run by
+  hand only.
+- After a SIGTERM to PID 1 the supervisor kills at 1 s, which leaves 100 ms over the
+  stop's bound.
+- `support/conduits` has no user in the daemon until it hands out fds.
 - The spawn relies on fd 3 being in use in the system process (the supervisor's
   signal socket is there). A fork and exec of our own would not, and would drop
   std's process code (about 60 KB of the daemon).
-
-With the listening socket goes `QDOS_SOCKET`, and with it the trigger of the
-failing-service smoke test, which needs a new one when the protocol lands.
 
 ## Rules across SBC and MCU
 
@@ -637,12 +688,17 @@ fd handout, MCU flashing and recovery, anything that touches secure boot or eFus
 
 Known issues in the current code:
 
-- **Fixed: a client could forge events.** It could publish any payload to any topic
-  ending in `/request`, and the daemon and the other clients received it as an event.
-  Now nothing a client sends is published: shutdown and reboot become typed requests,
-  a log query is answered to the client that asked, and everything else is refused
-  (slice 4 of B3). Seen from a client, two things changed: other `*/request` publishes
-  are refused, and a log reply no longer reaches other subscribers of `log/response`.
+- **Gone: any local process could connect, and a client could forge events.** The
+  listening socket had no peer check, took its path from PID 1's environment
+  (`QDOS_SOCKET`), and until B3 published whatever a client sent to a request topic.
+  All of it is deleted (B5). The daemon's only peer is the user process it starts,
+  over a socket pair, and what that process sends is two typed requests, checked as
+  described under B5.
+- **New: the user process can stop the device.** `Shutdown` and `Reboot` are requests
+  it may send, where before only root could ask. One that sends `Reboot` within 30 s
+  of each boot keeps a trial from ever committing, and so holds back every update;
+  one that sends it at any time makes the device unusable. Nothing limits this yet.
+  It also receives every key typed, as events, until input is handed to it as fds.
 - **Fixed: a malformed DHCP reply could crash the daemon.** The parser crate
   (`dhcparse` 1.0.0) panics on an address option shorter than 4 bytes, and any machine
   on the local network could send one while DHCP ran. The client now parses the few
@@ -681,15 +737,6 @@ Known issues in the current code:
   later step.
 - **Fixed: the uevent socket was inherited by any process the daemon started.** It
   was not close-on-exec.
-- **The IPC socket checks nobody:** there are no peer credentials, and the socket gets
-  its mode after it is bound, not before (B5). The user process cannot connect: the
-  socket is root's, mode 0660, and a smoke test requires the refusal. Fixed with the bus: a failed `chmod` is
-  an error, and what the daemon holds for a slow client is bounded by the broadcast's
-  capacity.
-- **PID1 takes the socket path from its environment** (`QDOS_SOCKET`), in release
-  builds too, and the kernel hands unknown `name=value` words of its command line to
-  init as environment. Whoever sets the command line owns the device anyway, but the
-  variable is a test hook and belongs to dev builds only (B5).
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
   what the board's lock file names (A1).
 - **Fixed: any crash, and any service that ends, powered the device off.** It now
@@ -697,9 +744,8 @@ Known issues in the current code:
   A system that fails every time after those 30 s reboots for as long as the battery
   lasts.
 
-Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
-any client can still shut the system down or reboot it, read the log, and read every
-key typed.
+The daemon's one client is the user process. It can shut the system down or reboot
+it and it reads every key typed; it can no longer read the log.
 
 ## Next
 
@@ -712,7 +758,7 @@ plan reviewed first:
 3. **B4:** done.
 4. **A, milestone 2: trial and rollback:** done, but for arming from the daemon,
    which comes with the updater.
-5. **B5:** the spawner with the test process is done; then the protocol; then the
+5. **B5:** the spawner with the test process and the protocol are done; then the
    fds.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
 

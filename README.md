@@ -15,15 +15,17 @@ companion MCU with a screen. A Vulkan 3D UI will be designed later.
 Cargo workspace, Rust nightly (see [`rust-toolchain`](rust-toolchain), edition 2024 /
 resolver 3).
 
-- **`system`** — the system daemon: PID1, hardware detection, IPC, networking, storage.
+- **`system`** — the system daemon: PID1, hardware detection, the user process, networking,
+  storage.
   Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
   libc.
-- **`system-api`** — client API + wire protocol to the daemon.
+- **`system-api`** — the protocol between the daemon and the user process (`postcard`).
 - **`user-test`** — the stand-in for the less-privileged user process the daemon
   starts; packed into the QEMU images, where the smoke tests read its report.
 - **`system-tests`** — integration tests that run on the host.
 - **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32.
-- **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings),
+- **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings; unused
+  by the daemon until it hands out fds),
   `btrfs` (pure-Rust format/mount), `bootstate` (the A/B boot state), `rusty-input`,
   `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
@@ -39,7 +41,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
 | `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
-| `just smoke [profile] [board]` | boot the image four times (a clean stop, a failing service, a killed system process, a user process left behind) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
+| `just smoke [profile] [board]` | boot the image four times (a clean stop, a failure without a root, a killed system process, a user process left behind) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: a normal boot that writes nothing, a trial cut short, an unloadable kernel, and a failing trial that rolls back (about 12 s) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit: an armed slot is committed, and lost state is written again (about 80 s) |
