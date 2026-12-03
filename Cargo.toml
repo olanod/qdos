@@ -15,6 +15,7 @@ members = [
   "support/btrfs",
   "support/bootstate",
   "support/bundle",
+  "support/link",
   "user-test",
 ]
 
