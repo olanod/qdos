@@ -23,3 +23,5 @@ image = "qdos-qemu.img"
 kernel = "vmlinuz-virt"
 cmdline = "quiet console=ttyAMA0 vt.global_cursor_default=0"
 first_partition = 2048
+# Not in the image: QEMU starts it as the firmware in `just bootchain`.
+bootloader = { package = "u-boot-qemu", file = "usr/share/u-boot/qemu_arm64/u-boot.bin" }
