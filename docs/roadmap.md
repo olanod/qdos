@@ -361,6 +361,10 @@ Known issues in the current code:
   its mode after it is bound, not before (B5). Fixed with the bus: a failed `chmod` is
   an error, and what the daemon holds for a slow client is bounded by the broadcast's
   capacity.
+- **PID1 takes the socket path from its environment** (`QDOS_SOCKET`), in release
+  builds too, and the kernel hands unknown `name=value` words of its command line to
+  init as environment. Whoever sets the command line owns the device anyway, but the
+  variable is a test hook and belongs to dev builds only (B5).
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
   what the board's lock file names (A1).
 - **Any crash, and any service that ends, powers the device off** (B4).
@@ -393,6 +397,10 @@ ready for it. Track C waits on the four decisions at the end of its design.
 - The six boot and update decisions at the end of [boot-updates.md](boot-updates.md).
 - Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
   pinned.
+- Does a host-process test harness replace the container mode (`just rc`)? B3 did not
+  need one, and the container was the only way the failure of a service was exercised.
+- May qdboot's interactive TUI go? Every build path now takes `--board`.
+- The `dhcparse` panic (see Security) is not reported upstream. Draft a report?
 - `DEVELOPMENT.md` still describes the actor design with `kameo`. Rewrite it, or keep
   it as the history of how the project started?
 - The Pi Zero 2 W's modules (A1): recompress them in qdboot, or decode xz in the daemon?
