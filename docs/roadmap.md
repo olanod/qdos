@@ -294,11 +294,15 @@ table.
      - Left out: the kernel's own log buffer, which is where an out-of-memory kill
        is explained. Anything logged at DEBUG ends up on flash after a failure, so
        nothing secret may be logged at any level (checked for typed keys).
-   - Deferred until something needs them: killing the processes left behind (there are
-     none until the less-privileged process exists; only as PID 1), and remounting
-     read-only when the unmount is refused.
+   - Done with the user process (B5): before it unmounts, the supervisor kills and
+     reaps whatever is left, only as PID 1, and syncs after that. If the unmount is
+     still refused it remounts the root read-only. Marker:
+     `supervisor: reaped what was left: N process(es)`, required by a smoke test
+     that has the OOM killer take the system process alone (`alt-sysrq-f`), which
+     leaves the user process inside `/qdos`. Without the kill that unmount was seen
+     to fail as busy. The read-only remount was run once by hand and has no test.
 5. **The user process and its connection** (security reviewed): decided, see below.
-   Nothing of it is built yet.
+   The spawner is built; the protocol and the device fds are not.
 
 ### C. Companion firmware
 
@@ -549,6 +553,51 @@ Still open, and last in the build order: how the companion's input arrives, as a
 `uinput` device made by the daemon (the process then sees one more evdev fd) or as
 typed events.
 
+**Built so far: the spawner** (`system/src/user_process.rs`).
+
+- The daemon starts `/user`, if the image has one, with one end of a `socketpair`
+  as fd 3 and nothing else of its own: no groups, an empty capability bounding set,
+  uid and gid 1000 (real, effective, saved), `no_new_privs`, an empty environment,
+  `/dev/null` on stdin and stdout. If any of that fails the program is not run.
+  Nothing is said over the socket yet.
+- Its stderr is logged line by line as `INFO user: …`: decoded lossily, control
+  characters escaped, cut at 4 KiB. The daemon's own lines about it come from
+  `user_process`, so the process cannot write a line that reads as the daemon's.
+- When it ends, the daemon warns and goes on: it is not restarted yet, and it
+  cannot end the system. At a stop it gets SIGTERM, a second, then SIGKILL.
+- The stand-in is `user-test`, named by a board profile (`user = "qdos-user-test"`)
+  and packed by qdboot at `/user`. The two QEMU boards carry it, in the release
+  cargo profile too, so that the spawner is tested as hardware would run it; the
+  hardware boards and the container have none and log
+  `No user process in this image`. (Decision 4 said release images do not carry it:
+  read here as images for hardware.)
+- A smoke test requires the stand-in's whole report, line by line: all four uids
+  and gids 1000, no groups, the five capability sets zero, fds 0 to 3 and what each
+  is, only its own pid visible in `/proc`, no file created in `/`, `/run` or
+  `/qdos`, the daemon's listening socket refused, no user namespace.
+- `tokio::process` cannot be used under eyra: it calls a system call eyra's libc
+  does not pass on, and the daemon aborts. std's `Command` does the fork and exec,
+  and the daemon waits on a pidfd, which also means it never signals a reused pid.
+- The smoke tests now boot with `quiet`, as the boards do: kernel lines cut into
+  the report otherwise. It hides the kernel's own line about an OOM kill.
+- Every descriptor the daemon opens was checked to be close-on-exec, in the source
+  and in the VM. One was not: the uevent socket, now fixed.
+
+Open after this slice:
+
+- No resource limits: the process can fork without bound and use all memory. The
+  OOM killer then takes the largest process, which is the system process only while
+  the user process is small.
+- Its stderr is not throttled, and the logger writes the serial port synchronously,
+  so it can slow the daemon by logging; its lines also fill the failure log's ring.
+- A user process that ignores SIGTERM uses a second of the stop, the IPC task may
+  use another, and the supervisor kills the system process two seconds after
+  ctrl-alt-del. The stop then ends with code 137, though the root is still
+  unmounted. The budgets are to be set together when the listening socket goes.
+- The spawn relies on fd 3 being in use in the system process (the supervisor's
+  signal socket is there). A fork and exec of our own would not, and would drop
+  std's process code (about 60 KB of the daemon).
+
 With the listening socket goes `QDOS_SOCKET`, and with it the trigger of the
 failing-service smoke test, which needs a new one when the protocol lands.
 
@@ -599,8 +648,22 @@ Known issues in the current code:
   one image file has the same UUID, and the running system shows it in
   `/proc/cmdline`. A disk made to carry it and attached before the scan can still be
   seen first. Closing that takes knowing which device the board boots from.
+- **What the uid boundary leaves the user process** (measured with the stand-in,
+  B5). It shares the daemon's network, mount and pid namespaces. It can read
+  `/proc/cmdline` (the root's UUID), `/proc/mounts`, `/proc/net`, `/sys`, and every
+  file of the initramfs, the daemon's binary included. It can open network sockets
+  and listen on high ports, read routes over netlink, and receive every hot-plug
+  event. It cannot read the kernel log, open a raw or packet socket, see another
+  process in `/proc`, or open any device node but `null`, `zero`, `full` and the
+  random ones. **Fixed on the way:** it could become root of a user namespace of its
+  own, which exposes much more of the kernel; the daemon now sets
+  `max_user_namespaces` to 0 at boot. Its own mount and network namespaces are a
+  later step.
+- **Fixed: the uevent socket was inherited by any process the daemon started.** It
+  was not close-on-exec.
 - **The IPC socket checks nobody:** there are no peer credentials, and the socket gets
-  its mode after it is bound, not before (B5). Fixed with the bus: a failed `chmod` is
+  its mode after it is bound, not before (B5). The user process cannot connect: the
+  socket is root's, mode 0660, and a smoke test requires the refusal. Fixed with the bus: a failed `chmod` is
   an error, and what the daemon holds for a slow client is bounded by the broadcast's
   capacity.
 - **PID1 takes the socket path from its environment** (`QDOS_SOCKET`), in release
@@ -626,11 +689,11 @@ plan reviewed first:
 1. **A, milestone 1:** done. The image boots through U-Boot and the daemon mounts
    the partition `qd.root` names and no other.
 2. **Fixed module list:** done.
-3. **B4** is done but for what waits on the user process: killing what it leaves
-   behind, and remounting read-only when the unmount is refused.
+3. **B4:** done.
 4. **A, milestone 2: trial and rollback.** Arm and commit in the daemon, fault hooks,
    and the harness runs the update, the rollback and the unloadable-kernel cases.
-5. **B5:** the spawner with the test process; then the protocol; then the fds.
+5. **B5:** the spawner with the test process is done; then the protocol; then the
+   fds.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.

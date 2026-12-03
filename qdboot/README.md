@@ -19,12 +19,15 @@ cargo run -p qdboot -- --patch out/initrd.cpio --board boards/qemu-x86.toml \
     --bin target/release/some-tool
 ```
 
-Without `--board` it asks for the board interactively.
+Without `--board` it asks for the board interactively. `--user <path>` packs that
+program at `/user`, where the daemon starts it as the less-privileged user process;
+`just install` passes it when the board's profile names one.
 
 ## Boards
 
 A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
-target and features (read by the justfile), the Alpine release branch, the
+target and features and the package of its user process, if any (read by the
+justfile), the Alpine release branch, the
 packages, the kernel modules the daemon loads, and the boot section (image name,
 kernel, device tree, command line, first partition, firmware blob, bootloader
 file). The container profile has no boot section and

@@ -19,10 +19,12 @@ resolver 3).
   Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
   libc.
 - **`system-api`** — client API + wire protocol to the daemon.
+- **`user-test`** — the stand-in for the less-privileged user process the daemon
+  starts; packed into the QEMU images, where the smoke tests read its report.
 - **`system-tests`** — integration tests that run on the host.
 - **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32.
 - **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings),
-  `broker` (in-process pub/sub), `btrfs` (pure-Rust format/mount), `rusty-input`,
+  `btrfs` (pure-Rust format/mount), `bootstate` (the A/B boot state), `rusty-input`,
   `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
 ## Build & run
@@ -32,12 +34,12 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | Recipe | Does |
 |---|---|
 | `just t` / `just test` | every test that needs no VM |
-| `just b` / `just build [target] [features] [profile]` | build the system daemon (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`) |
+| `just b` / `just build [target] [features] [profile] [package]` | build the system daemon, or another package the same way (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`, `qdos-system`) |
 | `just i` / `just install [board] [profile]` | build + pack an image into `out/` for a profile in `boards/` (`qemu-x86`, `qemu-aarch64`, `rpi-zero2w`, `librem5`) |
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
 | `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
-| `just smoke [profile] [board]` | boot the image three times (a clean stop, a failing service, a killed system process) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
+| `just smoke [profile] [board]` | boot the image four times (a clean stop, a failing service, a killed system process, a user process left behind) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does, and check that nothing before the data partition was written |
 | `just rc` | run the daemon in a podman container |
