@@ -1,12 +1,12 @@
 use flate2::bufread::GzDecoder;
 use modules_db::ModulesDb;
 use qdos_system_api::{
-    Envelope, Msg, device,
-    network::{self, Event::InterfaceUp, LinkState},
+    device,
+    network::LinkState,
 };
 
 use crate::{
-    BrokerRef,
+    bus::Bus,
     network::{Iface, read_iface},
 };
 use rustix::{
@@ -92,7 +92,7 @@ const BOARD_MODULES: &[&str] = {
 };
 
 /// Mounts /dev, /proc, /sys and /run, then loads the board and essential modules.
-pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
+pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     mount_essential().await?;
     // Bound before the first module load, so no uevent is missed.
     let socket = net::socket_with(
@@ -104,9 +104,9 @@ pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<De
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let kernel_ver = crate::kernel::release().await;
     let mut hw = Devices {
-        displays: display::Displays::new(broker.clone(), "/sys/class/drm"),
-        inputs: input::Inputs::new(broker.clone()),
-        broker,
+        displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
+        inputs: input::Inputs::new(bus.clone()),
+        bus,
         disks: HashSet::new(),
         root: None,
         ifaces: HashMap::new(),
@@ -124,7 +124,7 @@ pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<De
 }
 
 pub struct Devices {
-    broker: BrokerRef,
+    bus: Bus,
     /// Block devices already looked at: the scan and a uevent can both report one.
     disks: HashSet<String>,
     /// The device the root filesystem was mounted from. Kept after its removal:
@@ -232,7 +232,7 @@ impl Devices {
             Some("input") => self.handle_input_event(&event),
             _ => {}
         }
-        self.publish(topic, event);
+        self.bus.lock().publish(topic, event);
     }
 
     /// Acts on `input/eventN` devices only: the subsystem also reports `inputN`,
@@ -424,9 +424,7 @@ impl Devices {
             device::Event::Removed(_) => {
                 if self.ifaces.remove(iface_name).is_some() {
                     debug!("Network interface removed: {iface_name}");
-                    let event = network::Event::InterfaceDown(iface_name.into());
-                    self.report_iface("network/interface_down", event, Iface::Removed(iface_name.into()))
-                        .await;
+                    let _ = self.net.send(Iface::Removed(iface_name.into())).await;
                 }
             }
             device::Event::Changed(_) => {
@@ -438,11 +436,7 @@ impl Devices {
                     return;
                 }
                 *link = info.link_state.clone();
-                let topic = match info.link_state {
-                    LinkState::Up => "network/link_up",
-                    _ => "network/link_down",
-                };
-                self.report_iface(topic, InterfaceUp(info.clone()), Iface::Updated(info)).await;
+                let _ = self.net.send(Iface::Changed(info)).await;
             }
         }
     }
@@ -473,15 +467,11 @@ impl Devices {
         match storage::mount_root(name, size_bytes, fs).await {
             Ok(info) => {
                 self.root = Some(name.to_owned());
-                self.publish("storage/root", qdos_system_api::storage::Event::Root(info));
+                let root = qdos_system_api::storage::Event::Root(info);
+                self.bus.lock().retain("storage/root", "storage/root", root);
             }
             Err(e) => warn!("Failed to mount {name}: {e}"),
         }
-    }
-
-    fn publish(&self, topic: &str, msg: impl Into<Msg>) {
-        let message = Envelope::new(topic, msg);
-        let _ = self.broker.tell(qdos_broker::Publish { topic: topic.into(), message }).try_send();
     }
 
     async fn add_iface(&mut self, name: &str) {
@@ -491,13 +481,7 @@ impl Devices {
         debug!("Network interface added: {name}");
         let info = read_iface(name).await;
         self.ifaces.insert(name.to_owned(), info.link_state.clone());
-        self.report_iface("network/interface_up", InterfaceUp(info.clone()), Iface::Updated(info)).await;
-    }
-
-    /// Publishes `event` for IPC clients and reports the interface to the network task.
-    async fn report_iface(&self, topic: &str, event: network::Event, iface: Iface) {
-        self.publish(topic, network::Msg::Event(event));
-        let _ = self.net.send(iface).await;
+        let _ = self.net.send(Iface::Added(info)).await;
     }
 }
 

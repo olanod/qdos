@@ -1,4 +1,4 @@
-//! Input subsystem: evdev devices → key events on the broker.
+//! Input subsystem: evdev devices → key events on the bus.
 //!
 //! Uses [`rusty_input`] for kernel access (no libudev/libinput/udevd) and
 //! publishes translated [`qdos_system_api::input::KeyEvent`]s to `input/*`
@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 
-use qdos_system_api::{Envelope, input as api};
+use qdos_system_api::input as api;
 
-use crate::BrokerRef;
+use crate::bus::Bus;
 use rusty_input::{Device, DeviceId, DeviceKind, KeyState as RawKeyState, codes};
 use tokio::io::unix::AsyncFd;
 use tokio::task::{AbortHandle, JoinSet};
@@ -18,15 +18,16 @@ pub mod keymap;
 
 /// The input devices, and a reader for each keyboard. Dropping it stops the readers.
 pub struct Inputs {
-    broker: BrokerRef,
-    /// Known devices, with the reader of each keyboard.
+    bus: Bus,
+    /// Known devices, each retained on the bus as its `input/device_added`, with
+    /// the reader of each keyboard.
     devices: HashMap<DeviceId, Option<AbortHandle>>,
     readers: JoinSet<()>,
 }
 
 impl Inputs {
-    pub fn new(broker: BrokerRef) -> Self {
-        Inputs { broker, devices: HashMap::new(), readers: JoinSet::new() }
+    pub fn new(bus: Bus) -> Self {
+        Inputs { bus, devices: HashMap::new(), readers: JoinSet::new() }
     }
 
     /// Opens a new device, publishes `input/device_added` and starts reading it if it
@@ -43,12 +44,13 @@ impl Inputs {
         info!("Input {id} ready: {} {:?}", format!("{:?}", info.kind).to_lowercase(), info.name);
         let api_id = api::DeviceId(id.0);
         let api_info = api::DeviceInfo { id: api_id, name: info.name, kind: wire_kind(info.kind) };
-        publish(&self.broker, "input/device_added", api::Event::DeviceAdded(api_info));
+        let added = api::Msg::Event(api::Event::DeviceAdded(api_info));
+        self.bus.lock().retain(format!("input/{id}"), "input/device_added", added);
         // Only keyboards are read today; other devices are announced.
         let reader = (info.kind == DeviceKind::Keyboard).then(|| {
-            let broker = self.broker.clone();
+            let bus = self.bus.clone();
             self.readers.spawn(async move {
-                if let Err(e) = read_keyboard_loop(device, api_id, broker).await {
+                if let Err(e) = read_keyboard_loop(device, api_id, bus).await {
                     debug!("Input {id} reader ended: {e}");
                 }
             })
@@ -63,7 +65,8 @@ impl Inputs {
         if let Some(reader) = reader {
             reader.abort();
         }
-        publish(&self.broker, "input/device_removed", api::Event::DeviceRemoved(api::DeviceId(id.0)));
+        let removed = api::Msg::Event(api::Event::DeviceRemoved(api::DeviceId(id.0)));
+        self.bus.lock().forget(&format!("input/{id}"), "input/device_removed", removed);
     }
 }
 
@@ -75,7 +78,7 @@ pub fn device_id(name: &str) -> Option<DeviceId> {
 async fn read_keyboard_loop(
     device: Device,
     api_id: api::DeviceId,
-    broker: BrokerRef,
+    bus: Bus,
 ) -> std::io::Result<()> {
     let async_fd = AsyncFd::with_interest(device, tokio::io::Interest::READABLE)?;
 
@@ -104,7 +107,7 @@ async fn read_keyboard_loop(
                         mods,
                         state: api_state,
                     };
-                    publish(&broker, "input/key", api::Event::Key(key));
+                    bus.lock().publish("input/key", api::Msg::Event(api::Event::Key(key)));
                 }
                 guard.clear_ready();
             }
@@ -118,12 +121,6 @@ async fn read_keyboard_loop(
             }
         }
     }
-}
-
-fn publish(broker: &BrokerRef, topic: &str, event: api::Event) {
-    let _ = broker
-        .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, api::Msg::Event(event)) })
-        .try_send();
 }
 
 fn wire_kind(k: rusty_input::DeviceKind) -> api::DeviceKind {

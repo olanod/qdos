@@ -1,23 +1,5 @@
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use kameo::prelude::*;
-    use qdos_broker::{Broker, Policy, Subscribe, Publish};
-    use qdos_system_api::Envelope;
-
-    // ── Helper: sink actor that captures deliveries ──────────────
-
-    #[derive(Actor)]
-    struct Sink(tokio::sync::mpsc::UnboundedSender<Envelope>);
-
-    impl Message<Arc<Envelope>> for Sink {
-        type Reply = ();
-        async fn handle(&mut self, msg: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
-            let _ = self.0.send(Arc::unwrap_or_clone(msg));
-        }
-    }
-
     // ── btrfs format → probe roundtrip ──────────────────────────
 
     #[test]
@@ -60,89 +42,5 @@ mod tests {
         for label in ["has/slash", "has\0null", "..", ".", "has\\backslash"] {
             assert!(btrfs::format(&file, 0, size, label).is_err(), "{label:?}");
         }
-    }
-
-    // ── Broker Reliable delivery ────────────────────────────────
-
-    #[tokio::test]
-    async fn broker_reliable_never_drops() {
-        let broker = Broker::spawn(Broker::new());
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sink = Sink::spawn(Sink(tx));
-
-        // Subscribe with Reliable policy
-        let _ = broker.ask(Subscribe {
-            pattern: "test/*".into(),
-            recipient: sink.clone().recipient(),
-            policy: Policy::Reliable,
-        }).await.unwrap();
-
-        // Flood the broker with 200 messages
-        for i in 0..200u32 {
-            broker.tell(Publish {
-                topic: "test/flood".into(),
-                message: Envelope::new("test/flood",
-                    qdos_system_api::msg::system::Event::Status(
-                        qdos_system_api::msg::system::Status {
-                            uptime_secs: i as u64,
-                            device_count: 0,
-                            module_count: 0,
-                        }
-                    )),
-            }).send().await.unwrap();
-        }
-
-        // Give drain tasks time to forward
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-        // Count received — should be exactly 200 with Reliable
-        let mut count = 0;
-        while rx.try_recv().is_ok() {
-            count += 1;
-        }
-        assert_eq!(count, 200, "Reliable should deliver all 200 messages");
-    }
-
-    #[tokio::test]
-    async fn broker_best_effort_may_drop_under_pressure() {
-        let broker = Broker::spawn(Broker::new());
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sink = Sink::spawn(Sink(tx));
-
-        // Subscribe with BestEffort (default 64 mailbox)
-        let _ = broker.ask(Subscribe {
-            pattern: "test/*".into(),
-            recipient: sink.clone().recipient(),
-            policy: Policy::BestEffort,
-        }).await.unwrap();
-
-        // Flood faster than the sink can drain
-        for i in 0..200u32 {
-            let _ = broker.tell(Publish {
-                topic: "test/flood".into(),
-                message: Envelope::new("test/flood",
-                    qdos_system_api::msg::system::Event::Status(
-                        qdos_system_api::msg::system::Status {
-                            uptime_secs: i as u64,
-                            device_count: 0,
-                            module_count: 0,
-                        }
-                    )),
-            }).try_send();
-        }
-
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-        let mut count = 0;
-        while rx.try_recv().is_ok() {
-            count += 1;
-        }
-        // BestEffort may drop some — the exact count depends on scheduling.
-        // Just verify it received some but potentially not all.
-        println!("BestEffort delivered {count}/200");
-        assert!(count > 0, "should receive at least some messages");
-        // Don't assert count < 200 — under low load, all might arrive
     }
 }

@@ -1,9 +1,9 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::net::Ipv4Addr;
 
-use qdos_system_api::{Envelope, network};
+use qdos_system_api::network;
 
-use crate::BrokerRef;
+use crate::bus::Bus;
 use network::{InterfaceInfo, InterfaceKind, LinkState};
 use tokio::{
     fs, io,
@@ -17,36 +17,48 @@ mod link;
 
 /// What the device side reports about a network interface.
 pub enum Iface {
-    /// It appeared, or its link state changed.
-    Updated(InterfaceInfo),
+    /// It appeared.
+    Added(InterfaceInfo),
+    /// Its link state changed.
+    Changed(InterfaceInfo),
     Removed(String),
 }
 
-/// Configures Ethernet interfaces reported by `inbox` via DHCP, one configuration
-/// per interface at a time, and publishes `network/connected` for each one done.
-/// Returns when `inbox` closes, dropping the configurations in flight.
-pub async fn run(mut inbox: mpsc::Receiver<Iface>, broker: BrokerRef) {
+/// Publishes what `inbox` reports about the interfaces, in the order reported,
+/// and configures the Ethernet ones via DHCP, one configuration per interface at a
+/// time. `network/connected` is retained for each one done until
+/// `network/interface_down` says it is gone. Returns when `inbox` closes, dropping
+/// the configurations in flight.
+pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
     // Ethernet interfaces being configured or connected, with their configuration.
     let mut wired: HashMap<String, AbortHandle> = HashMap::new();
     let mut configs = JoinSet::new();
     loop {
         tokio::select! {
-            msg = inbox.recv() => match msg {
-                None => return,
-                Some(Iface::Updated(info)) => {
-                    if info.kind == InterfaceKind::Ethernet
-                        && let Entry::Vacant(slot) = wired.entry(info.name.clone())
-                    {
-                        slot.insert(configs.spawn(async move {
-                            let result = auto_configure(&info).await;
-                            (info.name, result)
-                        }));
+            msg = inbox.recv() => {
+                let (topic, info) = match msg {
+                    None => return,
+                    Some(Iface::Added(info)) => ("network/interface_up", info),
+                    Some(Iface::Changed(info)) if info.link_state == LinkState::Up => ("network/link_up", info),
+                    Some(Iface::Changed(info)) => ("network/link_down", info),
+                    Some(Iface::Removed(name)) => {
+                        if let Some(config) = wired.remove(&name) {
+                            config.abort();
+                        }
+                        let event = network::Msg::Event(network::Event::InterfaceDown(name.clone()));
+                        bus.lock().forget(&format!("network/{name}"), "network/interface_down", event);
+                        continue;
                     }
-                }
-                Some(Iface::Removed(name)) => {
-                    if let Some(config) = wired.remove(&name) {
-                        config.abort();
-                    }
+                };
+                let event = network::Msg::Event(network::Event::InterfaceUp(info.clone()));
+                bus.lock().publish(topic, event);
+                if info.kind == InterfaceKind::Ethernet
+                    && let Entry::Vacant(slot) = wired.entry(info.name.clone())
+                {
+                    slot.insert(configs.spawn(async move {
+                        let result = auto_configure(&info).await;
+                        (info.name, result)
+                    }));
                 }
             },
             Some(done) = configs.join_next_with_id() => {
@@ -58,10 +70,8 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, broker: BrokerRef) {
                 }
                 match result {
                     Ok(conn) => {
-                        let topic = "network/connected";
                         let event = network::Msg::Event(network::Event::Connected(conn));
-                        let message = Envelope::new(topic, event);
-                        let _ = broker.tell(qdos_broker::Publish { topic: topic.into(), message }).try_send();
+                        bus.lock().retain(format!("network/{name}"), "network/connected", event);
                     }
                     Err(e) => {
                         warn!("auto-configure {name} failed: {e}");
@@ -178,4 +188,46 @@ fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {
 
 fn mask_to_prefix(mask: Ipv4Addr) -> u8 {
     u32::from(mask).leading_ones() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wifi(link_state: LinkState) -> InterfaceInfo {
+        InterfaceInfo {
+            name: "wlan0".into(),
+            mac: String::new(),
+            kind: InterfaceKind::Wifi,
+            link_state,
+            index: 3,
+            mtu: 1500,
+        }
+    }
+
+    /// One task publishes everything about an interface, so a quick unplug and
+    /// replug cannot reach clients as "up" then "down".
+    #[tokio::test]
+    async fn events_keep_the_order_reported() {
+        let bus = Bus::new(16);
+        let mut rx = bus.subscribe();
+        let (tx, inbox) = mpsc::channel(8);
+        let task = tokio::spawn(run(inbox, bus));
+        for report in [
+            Iface::Added(wifi(LinkState::Down)),
+            Iface::Changed(wifi(LinkState::Up)),
+            Iface::Changed(wifi(LinkState::Dormant)),
+            Iface::Removed("wlan0".into()),
+            Iface::Added(wifi(LinkState::Up)),
+        ] {
+            tx.send(report).await.unwrap();
+        }
+        drop(tx);
+        task.await.unwrap();
+        let topics: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|(_, e)| e.topic.clone()).collect();
+        assert_eq!(
+            topics,
+            ["interface_up", "link_up", "link_down", "interface_down", "interface_up"].map(|t| format!("network/{t}")),
+        );
+    }
 }

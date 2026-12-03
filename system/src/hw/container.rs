@@ -1,7 +1,5 @@
-use qdos_system_api::{Envelope, network};
-
 use crate::{
-    BrokerRef,
+    bus::Bus,
     network::{Iface, read_iface},
 };
 use tokio::{fs, io, sync::mpsc};
@@ -9,12 +7,11 @@ use tokio::{fs, io, sync::mpsc};
 /// Lightweight hardware layer for container deployments: reports the
 /// pre-configured network interfaces.
 pub struct Devices {
-    broker: BrokerRef,
     net: mpsc::Sender<Iface>,
 }
 
-pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
-    Ok(Devices { broker, net })
+pub async fn start(_bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
+    Ok(Devices { net })
 }
 
 impl Devices {
@@ -26,18 +23,7 @@ impl Devices {
             if name == "lo" {
                 continue;
             }
-            let info = read_iface(&name).await;
-            let topic = "network/interface_up";
-            let event = network::Msg::Event(network::Event::InterfaceUp(info.clone()));
-            let message = Envelope::new(topic, event);
-            let _ = self
-                .broker
-                .tell(qdos_broker::Publish {
-                    topic: topic.into(),
-                    message,
-                })
-                .try_send();
-            let _ = self.net.send(Iface::Updated(info)).await;
+            let _ = self.net.send(Iface::Added(read_iface(&name).await)).await;
         }
         std::future::pending().await
     }

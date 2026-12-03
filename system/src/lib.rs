@@ -21,13 +21,11 @@ use crate::system::{Cmd, System};
 pub mod hw;
 #[cfg(feature = "distro")]
 pub mod hw;
+pub mod bus;
 pub mod logs;
 mod ipc;
 mod network;
 mod system;
-
-/// Broker actor ref used throughout the system.
-pub type BrokerRef = kameo::prelude::ActorRef<qdos_broker::Broker<qdos_system_api::Envelope>>;
 
 unsafe extern "C" {
     fn fork() -> i32;
@@ -146,16 +144,16 @@ fn run_system() {
         .build()
         .expect("tokio runtime");
     rt.block_on(async {
-        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
+        let bus = bus::Bus::new(256);
 
         // hw reports network interfaces to the network task; the task stops
         // once hw has stopped and dropped its sender.
         let (net_tx, net_rx) = tokio::sync::mpsc::channel(16);
-        let net = tokio::spawn(network::run(net_rx, broker.clone()));
+        let net = tokio::spawn(network::run(net_rx, bus.clone()));
 
         // hw must start next — it mounts /dev, /proc, /sys, /run
         // and loads kernel modules (including GPU drivers).
-        let devices = hw::start(broker.clone(), net_tx).await.unwrap_or_else(|e| {
+        let devices = hw::start(bus.clone(), net_tx).await.unwrap_or_else(|e| {
             tracing::error!("Hardware init failed: {e}");
             exit(1)
         });
@@ -165,11 +163,19 @@ fn run_system() {
             }
         });
 
-        // These actors need /run to be mounted.
-        // Requests from clients; one is enough, so the queue holds one.
+        // The socket lives in /run, mounted by hw. Requests from clients: one is
+        // enough, so the queue holds one.
         let (requests_tx, mut requests) = tokio::sync::mpsc::channel(1);
-        let ipc = ipc::IpcBridge::spawn((broker.clone(), requests_tx));
-        let sys = System::spawn(System::new(broker, hw, net, ipc));
+        let ipc = tokio::spawn({
+            let bus = bus.clone();
+            async move {
+                let path = qdos_system_api::socket_path();
+                if let Err(e) = ipc::run(path.as_ref(), bus, requests_tx).await {
+                    tracing::error!("IPC stopped: {e}");
+                }
+            }
+        });
+        let sys = System::spawn(System::new(bus, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;
 
         // Wait for SIGINT, SIGTERM or a client's request, then stop or reboot.
@@ -195,24 +201,6 @@ fn run_system() {
     // so the supervisor maps it to RebootCommand::Restart.
     if system::REBOOT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
         exit(42);
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_util {
-    use std::sync::Arc;
-    use kameo::prelude::*;
-    use qdos_system_api::Envelope;
-
-    /// Test actor that forwards received envelopes to an unbounded channel.
-    #[derive(Actor)]
-    pub struct Sink(pub tokio::sync::mpsc::UnboundedSender<Envelope>);
-
-    impl Message<Arc<Envelope>> for Sink {
-        type Reply = ();
-        async fn handle(&mut self, msg: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
-            let _ = self.0.send(Arc::unwrap_or_clone(msg));
-        }
     }
 }
 

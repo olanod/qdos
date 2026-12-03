@@ -1,40 +1,24 @@
 //! The daemon's input devices, driven with virtual keyboards from `/dev/uinput`:
-//! each test adds its keyboard to an `Inputs` and checks what a broker
-//! subscriber to `input/*` receives. The tests run one at a time, so a freed
+//! each test adds its keyboard to an `Inputs` and checks the `input/*` events a
+//! bus receiver gets. The tests run one at a time, so a freed
 //! event number is the next one the kernel hands out.
 //!
 //! Skips when `/dev/uinput` is not writable.
 
 use std::time::Duration;
 
-use kameo::prelude::*;
-use qdos_broker::{Broker, Policy, Subscribe};
-use qdos_system::hw::input::Inputs;
-use qdos_system_api::{Envelope, Msg, input};
+use qdos_system::{bus::Bus, hw::input::Inputs};
+use qdos_system_api::{Msg, input};
 use rusty_input::uinput::VirtualKeyboard;
 use rusty_input::{DeviceId, codes};
-use tokio::sync::{Mutex, MutexGuard, mpsc};
+use tokio::sync::{Mutex, MutexGuard, broadcast};
 use tokio::time::{Instant, sleep, timeout};
 
 static SERIAL: Mutex<()> = Mutex::const_new(());
 
-/// Actor that forwards the `input/*` events it receives.
-#[derive(Actor)]
-struct InputSink(mpsc::UnboundedSender<input::Event>);
-
-impl Message<std::sync::Arc<Envelope>> for InputSink {
-    type Reply = ();
-    async fn handle(&mut self, msg: std::sync::Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
-        if let Msg::Input(input::Msg::Event(event)) = std::sync::Arc::unwrap_or_clone(msg).msg {
-            let _ = self.0.send(event);
-        }
-    }
-}
-
 struct Harness {
     inputs: Inputs,
-    rx: mpsc::UnboundedReceiver<input::Event>,
-    _sink: ActorRef<InputSink>,
+    rx: broadcast::Receiver<qdos_system::bus::Sent>,
     _serial: MutexGuard<'static, ()>,
 }
 
@@ -45,21 +29,21 @@ async fn setup() -> Option<Harness> {
         return None;
     }
     let serial = SERIAL.lock().await;
-    let broker = Broker::spawn(Broker::new());
-    let (tx, rx) = mpsc::unbounded_channel();
-    let sink = InputSink::spawn(InputSink(tx));
-    broker
-        .ask(Subscribe {
-            pattern: "input/*".into(),
-            recipient: sink.clone().recipient(),
-            policy: Policy::Reliable,
-        })
-        .await
-        .expect("subscribe sink");
-    Some(Harness { inputs: Inputs::new(broker), rx, _sink: sink, _serial: serial })
+    let bus = Bus::new(256);
+    Some(Harness { rx: bus.subscribe(), inputs: Inputs::new(bus), _serial: serial })
 }
 
 impl Harness {
+    /// The next input event on the bus.
+    async fn event(&mut self) -> Option<input::Event> {
+        loop {
+            let (_, envelope) = self.rx.recv().await.ok()?;
+            if let Msg::Input(input::Msg::Event(event)) = &envelope.msg {
+                return Some(event.clone());
+            }
+        }
+    }
+
     /// Creates a virtual keyboard, adds it and waits for its `DeviceAdded`.
     async fn add_keyboard(&mut self, name: &str) -> (VirtualKeyboard, input::DeviceId) {
         let kbd = VirtualKeyboard::create(name).expect("create virtual keyboard");
@@ -69,13 +53,13 @@ impl Harness {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let _ = self.inputs.add(id);
-            match timeout(Duration::from_millis(20), self.rx.recv()).await {
+            match timeout(Duration::from_millis(20), self.event()).await {
                 Ok(Some(input::Event::DeviceAdded(info))) if info.name == name => {
                     assert_eq!(info.kind, input::DeviceKind::Keyboard);
                     return (kbd, info.id);
                 }
                 Ok(Some(_)) => {}
-                Ok(None) => panic!("sink closed"),
+                Ok(None) => panic!("bus closed or lagged"),
                 Err(_) => assert!(Instant::now() < deadline, "{name} was never added"),
             }
             sleep(Duration::from_millis(10)).await;
@@ -86,7 +70,7 @@ impl Harness {
     async fn next_key(&mut self, device: input::DeviceId, wait: Duration) -> Option<input::KeyEvent> {
         let deadline = Instant::now() + wait;
         loop {
-            match timeout(deadline - Instant::now(), self.rx.recv()).await.ok()?? {
+            match timeout(deadline - Instant::now(), self.event()).await.ok()?? {
                 input::Event::Key(key) if key.device == device => return Some(key),
                 _ => {}
             }
@@ -134,7 +118,7 @@ async fn remove_publishes_and_stops_the_reader() {
     let (kbd, device) = h.add_keyboard("qdos-input-remove").await;
 
     h.inputs.remove(DeviceId(device.0));
-    match timeout(Duration::from_secs(1), h.rx.recv()).await {
+    match timeout(Duration::from_secs(1), h.event()).await {
         Ok(Some(input::Event::DeviceRemoved(id))) => assert_eq!(id, device),
         other => panic!("expected DeviceRemoved, got {other:?}"),
     }

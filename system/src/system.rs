@@ -1,19 +1,17 @@
 use kameo::prelude::*;
-use qdos_system_api::{Envelope, system as sys_msg};
+use qdos_system_api::system as sys_msg;
 
-use crate::BrokerRef;
+use crate::bus::Bus;
 use std::time::Duration;
 use tokio::{task::JoinHandle, time::timeout};
 use tracing::{info, warn};
-
-use crate::ipc::IpcBridge;
 
 #[derive(Actor)]
 pub struct System {
     hw: JoinHandle<()>,
     net: JoinHandle<()>,
-    broker: BrokerRef,
-    ipc: ActorRef<IpcBridge>,
+    bus: Bus,
+    ipc: JoinHandle<()>,
 }
 
 pub enum Cmd {
@@ -42,13 +40,12 @@ impl Message<Cmd> for System {
             }
             Cmd::Stop => {
                 info!("System shutting down");
-                let _ = self
-                    .broker
-                    .tell(qdos_broker::Publish { topic: "system/stopping".into(), message: Envelope::new("system/stopping", sys_msg::Event::Stopping) })
-                    .try_send();
-
-                let _ = self.ipc.stop_gracefully().await;
-                self.ipc.wait_for_shutdown().await;
+                self.bus.lock().forget("system/ready", "system/stopping", sys_msg::Event::Stopping);
+                // The IPC task gives its clients a moment to receive `stopping`.
+                if timeout(Duration::from_secs(1), &mut self.ipc).await.is_err() {
+                    warn!("IPC task did not stop");
+                    self.ipc.abort();
+                }
                 self.hw.abort();
                 let _ = (&mut self.hw).await;
                 // Dropping the devices closed the network task's inbox.
@@ -62,61 +59,27 @@ impl Message<Cmd> for System {
 }
 
 impl System {
-    pub fn new(
-        broker: BrokerRef,
-        hw: JoinHandle<()>,
-        net: JoinHandle<()>,
-        ipc: ActorRef<IpcBridge>,
-    ) -> Self {
-        System {
-            hw,
-            net,
-            broker,
-            ipc,
-        }
+    pub fn new(bus: Bus, hw: JoinHandle<()>, net: JoinHandle<()>, ipc: JoinHandle<()>) -> Self {
+        System { hw, net, bus, ipc }
     }
 
     fn boot(&self) {
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish {
-                topic: "system/ready".into(),
-                message: Envelope::new("system/ready", sys_msg::Event::Ready),
-            })
-            .try_send();
-
+        self.bus.lock().retain("system/ready", "system/ready", sys_msg::Event::Ready);
         info!("System ready");
 
-        // Container / non-distro builds: /qdos is already a writable
-        // bind-mount or tmpfs from the host; there's no disk to format.
-        // Publish storage/root after a short delay so any IPC client
-        // that connects on startup has time to subscribe to
-        // storage/* before the event is broadcast — broker subscriptions
-        // only receive future events, not retained state.
+        // Container builds: /qdos is already a writable bind mount or tmpfs from
+        // the host.
         #[cfg(not(feature = "distro-linux"))]
         {
-            let broker_storage = self.broker.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                use qdos_system_api::msg::storage;
-                let _ = broker_storage
-                    .tell(qdos_broker::Publish {
-                        topic: "storage/root".into(),
-                        message: Envelope::new("storage/root",
-                            storage::Event::Root(storage::MountInfo {
-                                part: storage::PartInfo {
-                                    name: "host".into(),
-                                    dev_path: "/qdos".into(),
-                                    size_bytes: 0,
-                                },
-                                label: "qdos".into(),
-                                fs_uuid: String::new(),
-                                mount_point: "/qdos".into(),
-                            })),
-                    })
-                    .try_send();
-                info!("system: container mode, /qdos is the persistent root");
-            });
+            use qdos_system_api::msg::storage;
+            let root = storage::MountInfo {
+                part: storage::PartInfo { name: "host".into(), dev_path: "/qdos".into(), size_bytes: 0 },
+                label: "qdos".into(),
+                fs_uuid: String::new(),
+                mount_point: "/qdos".into(),
+            };
+            self.bus.lock().retain("storage/root", "storage/root", storage::Event::Root(root));
+            info!("system: container mode, /qdos is the persistent root");
         }
     }
 }

@@ -10,9 +10,7 @@ publish = false
 [dependencies]
 qdos-system = { path = "../system", default-features = false, features = ["distro-linux", "hw-qemu-x86"] }
 qdos-system-api = { path = "../system-api", features = ["log"] }
-qdos-broker = { path = "../support/broker" }
 btrfs = { path = "../support/btrfs" }
 rusty-input = { path = "../support/rusty-input", features = ["uinput"] }
-kameo = "0.19.2"
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
 tempfile = "3"

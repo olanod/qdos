@@ -1,271 +1,195 @@
-use core::ops::ControlFlow;
-use std::sync::Arc;
+//! The IPC socket: clients subscribe to the bus's events by pattern, and send
+//! requests.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::pin::pin;
+use std::time::Duration;
+use std::{fs, io};
 
 use conduits::channel::ScmChannel;
-use kameo::prelude::*;
+use glob::{MatchOptions, Pattern};
 use qdos_system_api::{ClientMsg, Envelope, Msg, ServerMsg, msg::log};
-use std::os::unix::fs::PermissionsExt;
-use std::{collections::HashMap, io, path::Path};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tracing::{debug, warn};
 
-use crate::BrokerRef;
-use qdos_broker::SubscriptionId;
-use tokio::{
-    fs,
-    net::{UnixListener, UnixStream},
-    sync::mpsc,
-};
-use tracing::{debug, trace, warn};
+use crate::bus::{Bus, Sent};
 
-/// SCM_RIGHTS-aware channel from the daemon's perspective: we send
-/// `ServerMsg`, receive `ClientMsg`. Cheap to clone — the underlying
-/// stream is `Arc`'d, and the channel serialises sends/recvs with
-/// internal mutexes so a reader task and the actor's send-side handle
-/// can share one connection.
+/// SCM_RIGHTS-aware channel from the daemon's side: we send `ServerMsg` and
+/// receive `ClientMsg`.
 type IpcChannel = ScmChannel<ServerMsg, ClientMsg>;
 
 const MAX_IPC_CLIENTS: usize = 64;
+const MAX_PATTERNS: usize = 32;
+const MAX_PATTERN_LEN: usize = 128;
+/// How long the clients get to receive `system/stopping` before they are dropped.
+const STOP_GRACE: Duration = Duration::from_millis(500);
+const STOPPING: &str = "system/stopping";
+/// `*` matches within a level, `**` any number of whole levels.
+const MATCH: MatchOptions = MatchOptions {
+    case_sensitive: true,
+    require_literal_separator: true,
+    require_literal_leading_dot: false,
+};
 
-/// What a client may ask of the daemon besides log queries, which its proxy answers.
+/// What a client may ask of the daemon besides log queries, which are answered
+/// on its connection.
 #[derive(Debug, PartialEq)]
 pub enum Request {
     Shutdown,
     Reboot,
 }
 
-/// The bridge lets clients in other processes subscribe to the system broker's
-/// events and send requests.
-///
-/// Each connected client gets its own ClientProxy that forwards messages
-/// to/from the external process using the ipc API.
-pub struct IpcBridge {
-    broker: BrokerRef,
+/// Serves clients on `path` until `system/stopping` is published, then gives
+/// them a moment to receive it and removes the socket.
+pub async fn run(path: &Path, bus: Bus, requests: mpsc::Sender<Request>) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _ = fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    // Owner and group only: a process must be in the owning group to connect.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    debug!("IPC listening on {}", path.display());
+
+    let mut events = bus.subscribe();
+    let mut clients = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => {
+                while clients.try_join_next().is_some() {}
+                match accepted {
+                    Ok((stream, _)) if clients.len() < MAX_IPC_CLIENTS => {
+                        clients.spawn(serve(stream, bus.subscribe(), bus.clone(), requests.clone()));
+                    }
+                    Ok(_) => warn!("IPC connection rejected: max clients ({MAX_IPC_CLIENTS}) reached"),
+                    Err(e) => warn!("IPC accept error: {e}"),
+                }
+            }
+            event = events.recv() => match event {
+                Ok((_, envelope)) if envelope.topic == STOPPING => break,
+                Err(RecvError::Closed) => break,
+                _ => {}
+            },
+        }
+    }
+    drop(listener);
+    let _ = timeout(STOP_GRACE, async { while clients.join_next().await.is_some() {} }).await;
+    let _ = fs::remove_file(path);
+    Ok(())
+}
+
+/// Serves one client. `events` is created when it connects, so nothing published
+/// after that escapes its patterns.
+async fn serve(
+    stream: UnixStream,
+    events: broadcast::Receiver<Sent>,
+    bus: Bus,
     requests: mpsc::Sender<Request>,
-    clients: HashMap<ActorId, ActorRef<ClientProxy>>,
-}
-
-struct Connected(UnixStream);
-
-impl Actor for IpcBridge {
-    type Args = (BrokerRef, mpsc::Sender<Request>);
-    type Error = io::Error;
-
-    async fn on_start(
-        (broker, requests): Self::Args,
-        actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
-        let sock = qdos_system_api::socket_path();
-        let sock_path = Path::new(&sock);
-        if let Some(parent) = sock_path.parent() {
-            fs::create_dir_all(parent).await.ok();
-        }
-        fs::remove_file(sock_path).await.ok();
-
-        let listener = UnixListener::bind(sock_path)?;
-
-        // Restrict socket to owner+group only (0660). Processes must be in the
-        // owning group to connect. Prevents unauthorized IPC access.
-        let _ = std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o660));
-
-        debug!("IPC listening on {sock}");
-
-        tokio::spawn(async move {
-            loop {
-                let stream = match listener.accept().await {
-                    Ok((stream, _)) => stream,
-                    Err(e) => {
-                        warn!("IPC accept error: {e}");
-                        continue;
-                    }
-                };
-                let _ = actor_ref.tell(Connected(stream)).await;
-            }
-        });
-
-        Ok(Self {
-            broker,
-            requests,
-            clients: HashMap::new(),
-        })
-    }
-
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        _reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        for (_, proxy) in self.clients.drain() {
-            let _ = proxy.stop_gracefully().await;
-        }
-        fs::remove_file(qdos_system_api::socket_path()).await.ok();
-        debug!("IpcBridge stopped");
-        Ok(())
-    }
-
-    async fn on_link_died(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        id: ActorId,
-        _reason: ActorStopReason,
-    ) -> Result<ControlFlow<ActorStopReason>, Self::Error> {
-        if self.clients.remove(&id).is_some() {
-            trace!("IPC client disconnected (proxy {id})");
-        }
-        Ok(ControlFlow::Continue(()))
+) {
+    let chan = IpcChannel::from_stream(stream);
+    if let Err(e) = client(&chan, events, &bus, &requests).await
+        && !benign(&e)
+    {
+        warn!("IPC connection error: {e}");
     }
 }
 
-impl Message<Connected> for IpcBridge {
-    type Reply = ();
+/// A client's pattern, and the sequence number of the snapshot it was sent:
+/// the events up to it are in that state.
+type Subscription = (String, Pattern, u64);
 
-    async fn handle(&mut self, Connected(stream): Connected, cx: &mut Context<Self, Self::Reply>) {
-        if self.clients.len() >= MAX_IPC_CLIENTS {
-            warn!("IPC connection rejected: max clients ({MAX_IPC_CLIENTS}) reached");
-            drop(stream);
-            return;
-        }
-        let proxy = ClientProxy::spawn((stream, self.broker.clone(), self.requests.clone()));
-        cx.actor_ref().link(&proxy).await;
-        let proxy_id = proxy.id();
-        self.clients.insert(proxy_id, proxy.clone());
-        trace!("IPC client connected (proxy {proxy_id})");
-    }
-}
-
-pub struct ClientProxy {
-    chan: IpcChannel,
-}
-
-impl Actor for ClientProxy {
-    type Args = (UnixStream, BrokerRef, mpsc::Sender<Request>);
-    type Error = io::Error;
-
-    async fn on_start(
-        (stream, broker, requests): Self::Args,
-        actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
-        let chan = IpcChannel::from_stream(stream);
-        let reader_chan = chan.clone();
-        tokio::spawn(async move {
-            if let Err(e) =
-                Self::read_client_messages(actor_ref.clone(), reader_chan, broker, requests).await
-                && !benign(&e)
-            {
-                warn!("IPC connection error: {e}");
-            }
-            let _ = actor_ref.stop_gracefully().await;
-        });
-        Ok(ClientProxy { chan })
-    }
-}
-
-impl Message<ServerMsg> for ClientProxy {
-    type Reply = ();
-    async fn handle(
-        &mut self,
-        msg: ServerMsg,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        if let Err(e) = self.chan.send(&msg).await
-            && !benign(&e)
-        {
-            warn!("Proxy write error: {e}");
-        }
-    }
-}
-
-/// Broker delivers `Arc<Envelope>` to subscribed actors.
-impl Message<Arc<Envelope>> for ClientProxy {
-    type Reply = ();
-    async fn handle(
-        &mut self,
-        env: Arc<Envelope>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) {
-        let env = Arc::unwrap_or_clone(env);
-        if let Err(e) = self.chan.send(&ServerMsg::Delivery(env)).await
-            && !benign(&e)
-        {
-            warn!("Proxy write error: {e}");
-        }
-    }
-}
-
-impl ClientProxy {
-    async fn read_client_messages(
-        proxy_ref: ActorRef<Self>,
-        chan: IpcChannel,
-        broker: BrokerRef,
-        requests: mpsc::Sender<Request>,
-    ) -> io::Result<()> {
-        // Track subscription IDs so we can unsubscribe.
-        let mut sub_ids: Vec<SubscriptionId> = Vec::new();
-
-        loop {
-            // recv_with_fds keeps fds attached to *this* frame paired with
-            // the message. No client request carries fds today, so any are
-            // dropped (closed) at the end of the iteration.
-            let Some((msg, frame_fds)) = chan.recv_with_fds().await? else {
-                break;
-            };
-            if !frame_fds.is_empty() {
-                warn!("ipc: dropping {} fd(s) attached to a client frame", frame_fds.len());
-            }
-            match msg {
-                ClientMsg::Subscribe { pattern } => {
-                    // Validate the pattern
-                    if glob::Pattern::new(&pattern).is_err() {
-                        let _ = proxy_ref
-                            .tell(ServerMsg::Error(format!("bad pattern: {pattern}")))
-                            .await;
-                        continue;
-                    }
-                    // Reliable delivery for IPC clients: the socket is the
-                    // single consumer, so dropped messages break request/
-                    // response flows. Per-subscriber queue absorbs bursts.
-                    match broker.ask(qdos_broker::Subscribe {
-                        pattern: pattern.clone(),
-                        recipient: proxy_ref.clone().recipient(),
-                        policy: qdos_broker::Policy::Reliable,
-                    }).await {
-                        Ok(id) => {
-                            sub_ids.push(id);
-                            let _ = proxy_ref.tell(ServerMsg::Ack).await;
+async fn client(
+    chan: &IpcChannel,
+    mut events: broadcast::Receiver<Sent>,
+    bus: &Bus,
+    requests: &mpsc::Sender<Request>,
+) -> io::Result<()> {
+    let mut subs: Vec<Subscription> = Vec::new();
+    // Not cancel safe: kept across iterations, and armed again only once it is done.
+    let mut frame = pin!(chan.recv_with_fds());
+    loop {
+        tokio::select! {
+            received = &mut frame => {
+                let Some((msg, fds)) = received? else { return Ok(()) };
+                frame.set(chan.recv_with_fds());
+                if !fds.is_empty() {
+                    warn!("ipc: dropping {} fd(s) attached to a client frame", fds.len());
+                }
+                match msg {
+                    ClientMsg::Subscribe { pattern } => {
+                        subs.retain(|(p, ..)| *p != pattern);
+                        match parse(&pattern, subs.len()) {
+                            Ok(glob) => {
+                                let (seq, state) = bus.lock().snapshot();
+                                chan.send(&ServerMsg::Ack).await?;
+                                for envelope in state.iter().filter(|e| glob.matches_with(&e.topic, MATCH)) {
+                                    deliver(chan, envelope).await?;
+                                }
+                                subs.push((pattern, glob, seq));
+                            }
+                            Err(e) => chan.send(&ServerMsg::Error(e)).await?,
                         }
-                        Err(_) => {
-                            let _ = proxy_ref.tell(ServerMsg::Error(format!("subscribe failed: {pattern}"))).await;
+                    }
+                    ClientMsg::Unsubscribe { pattern } => {
+                        subs.retain(|(p, ..)| *p != pattern);
+                        chan.send(&ServerMsg::Ack).await?;
+                    }
+                    ClientMsg::Publish(envelope) => {
+                        if let Some(reply) = answer(envelope, requests) {
+                            chan.send(&reply).await?;
                         }
                     }
                 }
-                ClientMsg::Unsubscribe { pattern } => {
-                    if glob::Pattern::new(&pattern).is_err() {
-                        let _ = proxy_ref
-                            .tell(ServerMsg::Error(format!("bad pattern: {pattern}")))
-                            .await;
-                        continue;
-                    }
-                    // Unsubscribe the most recently added subscription.
-                    // A more precise impl would track pattern→id.
-                    if let Some(id) = sub_ids.pop() {
-                        let _ = broker.tell(qdos_broker::Unsubscribe { id }).try_send();
-                    }
-                    let _ = proxy_ref.tell(ServerMsg::Ack).await;
-                }
-                ClientMsg::Publish(envelope) => {
-                    if let Some(reply) = answer(envelope, &requests) {
-                        let _ = proxy_ref.tell(reply).await;
-                    }
-                }
             }
+            received = events.recv() => match received {
+                Ok((seq, envelope)) => {
+                    // Once, however many patterns match.
+                    if subs.iter().any(|(_, glob, since)| seq > *since && glob.matches_with(&envelope.topic, MATCH)) {
+                        deliver(chan, &envelope).await?;
+                    }
+                    if envelope.topic == STOPPING {
+                        return Ok(());
+                    }
+                }
+                Err(RecvError::Lagged(missed)) => {
+                    chan.send(&ServerMsg::Error(format!("lagged: {missed} events missed"))).await?;
+                    let (seq, state) = bus.lock().snapshot();
+                    for envelope in &state {
+                        if subs.iter().any(|(_, glob, _)| glob.matches_with(&envelope.topic, MATCH)) {
+                            deliver(chan, envelope).await?;
+                        }
+                    }
+                    for (.., since) in &mut subs {
+                        *since = seq;
+                    }
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            },
         }
-        // Cleanup: unsubscribe all on disconnect.
-        for id in sub_ids {
-            let _ = broker.tell(qdos_broker::Unsubscribe { id }).try_send();
-        }
-        Ok(())
     }
 }
 
-/// Turns a client's publish into a request; it never reaches the broker. A
+/// A client's new pattern, given how many it has.
+fn parse(pattern: &str, count: usize) -> Result<Pattern, String> {
+    if count >= MAX_PATTERNS {
+        return Err(format!("too many patterns (max {MAX_PATTERNS})"));
+    }
+    if pattern.len() > MAX_PATTERN_LEN {
+        return Err(format!("pattern longer than {MAX_PATTERN_LEN} bytes"));
+    }
+    Pattern::new(pattern).map_err(|_| format!("bad pattern: {pattern}"))
+}
+
+async fn deliver(chan: &IpcChannel, envelope: &Envelope) -> io::Result<()> {
+    chan.send(&ServerMsg::Delivery(envelope.clone())).await
+}
+
+/// Turns a client's publish into a request; it never reaches the bus. A
 /// shutdown or reboot gets no reply (one is enough, so a full queue drops it), a
 /// log query is answered to this client only, anything else is denied.
 fn answer(envelope: Envelope, requests: &mpsc::Sender<Request>) -> Option<ServerMsg> {
@@ -296,23 +220,26 @@ fn benign(e: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kameo::actor::Spawn;
-    use qdos_system_api::{frame, network, system as sys_msg};
+    use qdos_system_api::{display, frame, network, storage, system as sys_msg};
     use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-    use tokio::time::{Duration, timeout};
+    use tokio::time::{Duration, sleep};
 
     struct Client {
         reader: OwnedReadHalf,
         writer: OwnedWriteHalf,
-        _proxy: ActorRef<ClientProxy>,
     }
 
     impl Client {
-        fn connect(broker: &BrokerRef, requests: &mpsc::Sender<Request>) -> Self {
-            let (client, proxy) = UnixStream::pair().unwrap();
-            let proxy = ClientProxy::spawn((proxy, broker.clone(), requests.clone()));
-            let (reader, writer) = client.into_split();
-            Client { reader, writer, _proxy: proxy }
+        fn new(stream: UnixStream) -> Self {
+            let (reader, writer) = stream.into_split();
+            Client { reader, writer }
+        }
+
+        /// A client served by its own task, as the accept loop would.
+        fn connect(bus: &Bus, requests: &mpsc::Sender<Request>) -> Self {
+            let (client, server) = UnixStream::pair().unwrap();
+            tokio::spawn(serve(server, bus.subscribe(), bus.clone(), requests.clone()));
+            Client::new(client)
         }
 
         async fn send(&mut self, msg: ClientMsg) {
@@ -328,8 +255,27 @@ mod tests {
             timeout(wait, frame::read(&mut self.reader)).await.ok().map(|r| r.unwrap().unwrap())
         }
 
+        /// The topic of the next frame, which must be a delivery.
+        async fn delivery(&mut self) -> String {
+            match self.read(Duration::from_millis(500)).await {
+                Some(ServerMsg::Delivery(envelope)) => envelope.topic,
+                other => panic!("expected Delivery, got {other:?}"),
+            }
+        }
+
+        async fn closed(&mut self) -> bool {
+            let read = timeout(Duration::from_secs(1), frame::read::<_, ServerMsg>(&mut self.reader));
+            matches!(read.await, Ok(Ok(None)))
+        }
+
         async fn subscribe(&mut self, pattern: &str) {
             self.send(ClientMsg::Subscribe { pattern: pattern.into() }).await;
+            let reply = self.read(Duration::from_millis(500)).await;
+            assert!(matches!(reply, Some(ServerMsg::Ack)), "expected Ack, got {reply:?}");
+        }
+
+        async fn unsubscribe(&mut self, pattern: &str) {
+            self.send(ClientMsg::Unsubscribe { pattern: pattern.into() }).await;
             let reply = self.read(Duration::from_millis(500)).await;
             assert!(matches!(reply, Some(ServerMsg::Ack)), "expected Ack, got {reply:?}");
         }
@@ -337,23 +283,157 @@ mod tests {
 
     const QUIET: Duration = Duration::from_millis(200);
 
-    fn setup() -> (BrokerRef, mpsc::Sender<Request>, mpsc::Receiver<Request>) {
+    fn setup() -> (Bus, mpsc::Sender<Request>, mpsc::Receiver<Request>) {
         let (tx, rx) = mpsc::channel(4);
-        (qdos_broker::Broker::spawn(qdos_broker::Broker::new()), tx, rx)
+        (Bus::new(64), tx, rx)
     }
 
     fn query() -> log::Msg {
         log::Msg::Request(log::Request::Query(log::Filter::default()))
     }
 
+    #[test]
+    fn patterns() {
+        for (pattern, topic, matches) in [
+            ("system/ready", "system/ready", true),
+            ("system/*", "system/ready", true),
+            ("system/*", "network/up", false),
+            ("aipe/*", "aipe/123/log", false),
+            ("aipe/**", "aipe/123/log", true),
+            ("system/**", "system", false),
+            ("**", "system/ready", true),
+            ("**/ready", "a/b/ready", true),
+        ] {
+            let glob = parse(pattern, 0).unwrap();
+            assert_eq!(glob.matches_with(topic, MATCH), matches, "{pattern} on {topic}");
+        }
+        assert!(parse("sys**", 0).is_err(), "** must be a whole level");
+    }
+
+    #[tokio::test]
+    async fn state_on_subscribe() {
+        let (bus, tx, _rx) = setup();
+        let root = storage::MountInfo {
+            part: storage::PartInfo { name: "vda2".into(), dev_path: "/dev/vda2".into(), size_bytes: 0 },
+            label: "qdos".into(),
+            fs_uuid: String::new(),
+            mount_point: "/qdos".into(),
+        };
+        bus.lock().retain("storage/root", "storage/root", storage::Event::Root(root));
+        let info = display::DisplayInfo { card: "card0".into(), dev_path: String::new(), connectors: vec![] };
+        bus.lock().retain("display/card0", "display/ready", display::Event::Ready(info));
+        let mut client = Client::connect(&bus, &tx);
+
+        client.subscribe("**").await;
+        assert_eq!(client.delivery().await, "display/ready");
+        assert_eq!(client.delivery().await, "storage/root");
+        client.subscribe("storage/*").await;
+        assert_eq!(client.delivery().await, "storage/root");
+        assert!(client.read(QUIET).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn overlapping_patterns_deliver_once() {
+        let (bus, tx, _rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
+        client.subscribe("system/*").await;
+        client.subscribe("**").await;
+
+        bus.lock().publish("system/ready", sys_msg::Event::Ready);
+
+        assert_eq!(client.delivery().await, "system/ready");
+        assert!(client.read(QUIET).await.is_none(), "delivered twice");
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_removes_that_pattern() {
+        let (bus, tx, _rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
+        client.subscribe("a/*").await;
+        client.subscribe("b/*").await;
+        client.unsubscribe("a/*").await;
+        client.unsubscribe("never/subscribed").await;
+
+        bus.lock().publish("a/x", sys_msg::Event::Ready);
+        bus.lock().publish("b/x", sys_msg::Event::Ready);
+
+        assert_eq!(client.delivery().await, "b/x");
+        assert!(client.read(QUIET).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn pattern_count_and_length_are_limited() {
+        let (bus, tx, _rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
+        for i in 0..MAX_PATTERNS {
+            client.subscribe(&format!("p/{i}")).await;
+        }
+        client.send(ClientMsg::Subscribe { pattern: "p/one-too-many".into() }).await;
+        assert!(matches!(client.read(QUIET).await, Some(ServerMsg::Error(_))));
+
+        let mut client = Client::connect(&bus, &tx);
+        client.subscribe(&"x".repeat(MAX_PATTERN_LEN)).await;
+        client.send(ClientMsg::Subscribe { pattern: "x".repeat(MAX_PATTERN_LEN + 1) }).await;
+        assert!(matches!(client.read(QUIET).await, Some(ServerMsg::Error(_))));
+    }
+
+    /// The client's task runs only after all ten events are sent, by then six
+    /// past what a receiver holds.
+    #[tokio::test]
+    async fn a_client_that_lags_is_told_and_gets_the_state_again() {
+        let bus = Bus::new(4);
+        let (tx, _rx) = mpsc::channel(4);
+        bus.lock().retain("system/ready", "system/ready", sys_msg::Event::Ready);
+        let mut client = Client::connect(&bus, &tx);
+        client.subscribe("**").await;
+        assert_eq!(client.delivery().await, "system/ready");
+
+        for _ in 0..10 {
+            bus.lock().publish("test/flood", sys_msg::Event::Ready);
+        }
+
+        match client.read(QUIET).await {
+            Some(ServerMsg::Error(e)) => assert!(e.contains("6 events"), "{e}"),
+            other => panic!("expected Error, got {other:?}"),
+        }
+        assert_eq!(client.delivery().await, "system/ready");
+        assert!(client.read(QUIET).await.is_none(), "events covered by the state delivered");
+    }
+
+    #[tokio::test]
+    async fn stopping_reaches_the_clients_and_closes_the_socket() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/ipc-test");
+        let path = dir.join("stopping.sock");
+        let bus = Bus::new(16);
+        let (tx, _rx) = mpsc::channel(4);
+        let server = tokio::spawn({
+            let (path, bus) = (path.clone(), bus.clone());
+            async move { run(&path, bus, tx).await }
+        });
+        while !path.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        let mut subscribed = Client::new(UnixStream::connect(&path).await.unwrap());
+        subscribed.subscribe("system/*").await;
+        let mut other = Client::new(UnixStream::connect(&path).await.unwrap());
+        other.unsubscribe("system/*").await;
+
+        bus.lock().forget("system/ready", STOPPING, sys_msg::Event::Stopping);
+
+        assert_eq!(subscribed.delivery().await, STOPPING);
+        assert!(subscribed.closed().await);
+        assert!(other.closed().await);
+        server.await.unwrap().unwrap();
+        assert!(!path.exists());
+    }
+
     #[tokio::test]
     async fn subscribe_then_receive_delivery() {
-        let (broker, tx, _rx) = setup();
-        let mut client = Client::connect(&broker, &tx);
+        let (bus, tx, _rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
         client.subscribe("system/*").await;
 
-        let message = Envelope::new("system/ready", sys_msg::Event::Ready);
-        let _ = broker.tell(qdos_broker::Publish { topic: "system/ready".into(), message }).try_send();
+        bus.lock().publish("system/ready", sys_msg::Event::Ready);
 
         match client.read(Duration::from_millis(500)).await {
             Some(ServerMsg::Delivery(env)) => assert_eq!(env.topic, "system/ready"),
@@ -363,8 +443,8 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_and_reboot_are_requests_without_a_reply() {
-        let (broker, tx, mut rx) = setup();
-        let mut client = Client::connect(&broker, &tx);
+        let (bus, tx, mut rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
 
         client.publish("system/shutdown", sys_msg::Event::Stopping).await;
         client.publish("system/reboot", query()).await;
@@ -377,10 +457,10 @@ mod tests {
 
     #[tokio::test]
     async fn forged_event_on_a_request_topic_is_denied() {
-        let (broker, tx, mut rx) = setup();
-        let mut listener = Client::connect(&broker, &tx);
+        let (bus, tx, mut rx) = setup();
+        let mut listener = Client::connect(&bus, &tx);
         listener.subscribe("**").await;
-        let mut forger = Client::connect(&broker, &tx);
+        let mut forger = Client::connect(&bus, &tx);
 
         let iface = network::InterfaceInfo {
             name: "eth0".into(),
@@ -401,10 +481,10 @@ mod tests {
 
     #[tokio::test]
     async fn log_query_is_answered_to_the_requester_only() {
-        let (broker, tx, _rx) = setup();
-        let mut listener = Client::connect(&broker, &tx);
+        let (bus, tx, _rx) = setup();
+        let mut listener = Client::connect(&bus, &tx);
         listener.subscribe("log/*").await;
-        let mut client = Client::connect(&broker, &tx);
+        let mut client = Client::connect(&bus, &tx);
 
         client.publish("log/request", query()).await;
 
@@ -428,8 +508,8 @@ mod tests {
                 message: format!("{i:01000}"),
             });
         }
-        let (broker, tx, _rx) = setup();
-        let mut client = Client::connect(&broker, &tx);
+        let (bus, tx, _rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
 
         client.publish("log/request", query()).await;
 
@@ -445,8 +525,8 @@ mod tests {
 
     #[tokio::test]
     async fn publish_to_event_topic_is_denied() {
-        let (broker, tx, _rx) = setup();
-        let mut client = Client::connect(&broker, &tx);
+        let (bus, tx, _rx) = setup();
+        let mut client = Client::connect(&bus, &tx);
 
         client.publish("system/ready", sys_msg::Event::Ready).await;
 
