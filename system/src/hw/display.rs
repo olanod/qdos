@@ -18,11 +18,18 @@ pub struct Displays {
     /// Where the cards' connectors are listed: `/sys/class/drm` outside tests.
     class: PathBuf,
     cards: HashMap<String, Vec<ConnectorInfo>>,
+    /// Whether a card was added whose connectors must be polled.
+    poll: bool,
 }
 
 impl Displays {
     pub fn new(bus: Bus, class: impl Into<PathBuf>) -> Self {
-        Displays { bus, class: class.into(), cards: HashMap::new() }
+        Displays { bus, class: class.into(), cards: HashMap::new(), poll: false }
+    }
+
+    /// Whether the cards need [`Displays::refresh`] called now and then.
+    pub fn polled(&self) -> bool {
+        self.poll
     }
 
     /// Probes a new card and publishes `display/ready`.
@@ -30,6 +37,7 @@ impl Displays {
         if self.cards.contains_key(card) {
             return;
         }
+        self.poll |= needs_poll(&self.class, card).await;
         let connectors = probe(&self.class, card).await;
         info!(
             "Display {card} ready: {} connector(s), {} connected",
@@ -100,6 +108,21 @@ fn changes(old: &[ConnectorInfo], new: &[ConnectorInfo]) -> Vec<ConnectorInfo> {
 
 fn key(c: &ConnectorInfo) -> (&str, bool, Option<&str>) {
     (&c.name, c.connected, c.preferred_mode.as_deref())
+}
+
+/// Whether `card` is QEMU's virtio-gpu, which sends no connector uevent while DRM
+/// master is held. Its card hangs off the transport's device (`virtio-pci`), and
+/// the virtio device below that is the one bound to `virtio_gpu`.
+async fn needs_poll(class: &Path, card: &str) -> bool {
+    let Ok(mut children) = fs::read_dir(class.join(card).join("device")).await else {
+        return false;
+    };
+    while let Ok(Some(child)) = children.next_entry().await {
+        if fs::read_link(child.path().join("driver")).await.is_ok_and(|d| d.ends_with("virtio_gpu")) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The connectors of `card` listed in `class`.
@@ -363,6 +386,22 @@ mod tests {
             std::fs::write(dir.join("modes"), modes).unwrap();
         }
         class
+    }
+
+    #[tokio::test]
+    async fn virtio_gpu_cards_are_polled() {
+        let class = fake_class("poll");
+        // As sysfs has it, with the PCI device a directory here.
+        let device = class.join("card0/device");
+        std::fs::create_dir_all(device.join("virtio0")).unwrap();
+        std::os::unix::fs::symlink("../../../bus/pci/drivers/virtio-pci", device.join("driver")).unwrap();
+        let driver = "../../../../bus/virtio/drivers/virtio_gpu";
+        std::os::unix::fs::symlink(driver, device.join("virtio0/driver")).unwrap();
+        let mut displays = Displays::new(Bus::new(16), &class);
+        displays.add("card1").await;
+        assert!(!displays.polled());
+        displays.add("card0").await;
+        assert!(displays.polled());
     }
 
     #[tokio::test]

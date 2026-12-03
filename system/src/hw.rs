@@ -67,10 +67,6 @@ const ESSENTIAL_MODULES: &[&str] = &["af_packet", "btrfs", "evdev"];
 /// evdev device that we can route to whoever wants it.
 const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
 
-/// virtio-gpu in QEMU sends no connector uevent while DRM master is held, so
-/// QEMU builds poll the connectors.
-const POLL_DISPLAYS: bool = cfg!(any(feature = "hw-qemu-x86", feature = "hw-qemu-aarch64"));
-
 /// Board-specific modules loaded before hardware scanning for fast boot.
 /// These are the critical drivers (GPU, storage, input) for each board.
 const BOARD_MODULES: &[&str] = {
@@ -162,7 +158,7 @@ impl Devices {
                         self.coldplug().await?;
                     }
                 },
-                _ = poll.tick(), if POLL_DISPLAYS => self.displays.refresh().await,
+                _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
             }
         }
     }
