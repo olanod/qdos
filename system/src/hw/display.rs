@@ -174,11 +174,10 @@ pub(crate) fn extract_card_name<'a>(devname: Option<&'a str>, path: &'a str) -> 
     let name = devname
         .and_then(|d| d.strip_prefix("dri/"))
         .or_else(|| std::path::Path::new(path).file_name()?.to_str())?;
-    if name.starts_with("card") && !name.contains('-') {
-        Some(name)
-    } else {
-        None
-    }
+    // `card` and its number, nothing else: the name becomes part of the path
+    // the card is opened by.
+    let number = name.strip_prefix("card")?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(name)
 }
 
 /// Read the first mode from a sysfs modes file as the "preferred" mode.
@@ -265,6 +264,15 @@ mod tests {
     }
 
     // -- card name extraction --
+
+    /// The name is opened as `/dev/dri/{name}`.
+    #[test]
+    fn card_name_is_card_and_a_number() {
+        for name in ["dri/card0/../../sda", "dri/card", "dri/card0x", "dri/cardinal"] {
+            assert_eq!(extract_card_name(Some(name), ""), None, "{name}");
+        }
+        assert_eq!(extract_card_name(Some("dri/card12"), ""), Some("card12"));
+    }
 
     #[test]
     fn card_name_from_devname() {
