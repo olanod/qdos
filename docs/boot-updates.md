@@ -105,9 +105,20 @@ differs from `slot` only while a trial is pending) and `seq` (a counter).
 - All the bytes that matter sit in the copy's first 512-byte sector, so a write torn
   between sectors cannot damage a copy at all (E4d). The two copies are for a sector
   that goes bad or is torn inside.
-- **One crate owns the format** (`support/bootstate`: parse, serialise, choose), used by
-  the image builder for the factory state and by the daemon. Its tests read blobs that
-  U-Boot wrote (`research/uboot-ab/*.bin`).
+- **`seq` is written in hex without a prefix,** because that is what U-Boot's `setexpr`
+  produces. The script compares two of them with `test 0x… -gt 0x…`, which is a signed
+  comparison, so `seq` stops at `0x7fffffff`: three writes per update make that out of
+  reach.
+- **The script needs a U-Boot whose `test` reads `0x` numbers as hex.** Alpine's builds
+  do (verified, E2). The 2018.07 vendor U-Boot that Radxa ships for the A733 reads them
+  as decimal, so every comparison would see 0 against 0 and the first copy would always
+  win (unconfirmed: read in its source, not run). The comparison is part of the checks
+  on the board.
+- **One crate owns the format** (`support/bootstate`: parse, serialise, choose, plan a
+  write), used by the image builder for the factory state and by the daemon. Its tests
+  read blobs that U-Boot wrote and agree with the script on the 15 cases of E2. It is
+  stricter than the script in one place: the script accepts any non-empty `seq`, the
+  crate only hex. Neither writer produces anything else.
 
 The writes of an update:
 
@@ -304,7 +315,8 @@ For the review:
 3. **Watchdog and supervisor policy,** with B4.
 4. **Bundle:** format, signing, apply. Security review.
 5. **Hardware:** our own U-Boot for the A733, which arms the watchdog, and the boot
-   counter for a committed slot.
+   counter for a committed slot. The cases of E2 are run again on that U-Boot, the hex
+   comparison (`9` against `a`) first.
 
 ## Decisions for Daniel
 
