@@ -119,6 +119,10 @@ pub mod installer {
         modules::{self, Pack, Selection},
     };
 
+    /// The kernel arguments a boot without `boot.scr` needs, for `just run` and the
+    /// smoke tests.
+    const DIRECT_CMDLINE: &str = "direct.cmdline";
+
     /// The slot image, from the files `install` put in `out_dir`.
     pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
         let read = |path: &Path| fs::read(out_dir.join(path)).map_err(|e| eyre!("{}: {e}", path.display()));
@@ -373,7 +377,10 @@ pub mod installer {
                     fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset))
                 });
                 let path = out_dir.join(&*boot.image);
-                image::create(&path, boot.first_partition, &slot(out_dir, &board, boot)?, firmware.transpose()?)?;
+                let root = image::create(&path, boot.first_partition, &slot(out_dir, &board, boot)?, firmware.transpose()?)?;
+                // What the boot script adds and QEMU's direct kernel boot does not.
+                fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
+                let _ = self.updater.send(Update::File(DIRECT_CMDLINE.into()));
             }
 
             Ok(())

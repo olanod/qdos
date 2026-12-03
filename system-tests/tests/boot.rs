@@ -4,7 +4,8 @@
 //!
 //! Needs a packed image, and `/dev/kvm` for x86; run them with
 //! `just smoke [profile] [board]`, which names the board, its image and its
-//! kernel in `QDOS_BOARD`, `QDOS_IMAGE` and `QDOS_KERNEL`.
+//! kernel in `QDOS_BOARD`, `QDOS_IMAGE` and `QDOS_KERNEL`, and puts the arguments
+//! the boot script would add (`out/direct.cmdline`) in `QDOS_CMDLINE`.
 
 mod common;
 
@@ -41,7 +42,7 @@ const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn boots_and_stops_on_ctrl_alt_del() {
-    let mut vm = Vm::boot("boots_and_stops_on_ctrl_alt_del", "");
+    let mut vm = Vm::boot("boots_and_stops_on_ctrl_alt_del", &var("QDOS_CMDLINE"));
     if vm.booted() {
         vm.monitor("sendkey alt-sysrq-i");
         vm.wait_until(SYSRQ_GRACE, |_| false);
@@ -79,7 +80,8 @@ fn a_failing_service_powers_off() {
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_killed_system_process_powers_off() {
     // Overrides the daemon's restriction of sysrq.
-    let mut vm = Vm::boot("a_killed_system_process_powers_off", "sysrq_always_enabled");
+    let cmdline = format!("{} sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot("a_killed_system_process_powers_off", &cmdline);
     if vm.booted() {
         vm.monitor("sendkey alt-sysrq-i");
         vm.wait_for_exit();
@@ -98,7 +100,8 @@ fn a_killed_system_process_powers_off() {
 #[test]
 #[ignore = "boots a VM for over 30 s; run with `just smoke_slow`"]
 fn a_late_failure_reboots() {
-    let mut vm = Vm::boot("a_late_failure_reboots", "sysrq_always_enabled");
+    let cmdline = format!("{} sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot("a_late_failure_reboots", &cmdline);
     if vm.booted() {
         // The system process started before the boot markers appeared.
         sleep(Duration::from_secs(31));
@@ -112,6 +115,10 @@ fn a_late_failure_reboots() {
         "supervisor: rebooting after a failure (code=137)",
     ];
     vm.check(BOOT_MARKERS, &ending);
+}
+
+fn var(name: &str) -> String {
+    env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just smoke`"))
 }
 
 /// What differs between the boards the tests boot.
@@ -151,7 +158,6 @@ fn board(name: &str) -> Board {
 impl Vm {
     /// Boots the board's image with `cmdline` added to the kernel command line.
     fn boot(test: &str, cmdline: &str) -> Vm {
-        let var = |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just smoke`"));
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
         let spare = work.join("spare.img");

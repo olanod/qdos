@@ -5,7 +5,7 @@
 //! | 1 | `boot` | FAT32 holding `boot.scr` |
 //! | 2, 3 | `state1`, `state2` | the two copies of the boot state |
 //! | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `cmdline` and maybe `dtb` |
-//! | 6 | `data` | btrfs labelled `qdos`, empty: the root the daemon mounts |
+//! | 6 | `data` | btrfs labelled `qdos`, empty: the root, which `qd.root` names by partition UUID |
 //!
 //! The output is a single `.img` file that can be flashed to an SD card or booted in
 //! QEMU. No external tools needed.
@@ -44,7 +44,7 @@ const STATE2: usize = 2;
 const SLOT_A: usize = 3;
 const SLOT_B: usize = 4;
 const DATA: usize = 5;
-/// The label the daemon mounts as the root filesystem (`ROOT_LABEL` in `system/src/hw/storage.rs`).
+/// The root filesystem's label, for people: the daemon goes by the partition UUID.
 const ROOT_LABEL: &str = "qdos";
 
 /// The byte offset of each partition of [`PARTITIONS`], then of `data`.
@@ -77,13 +77,13 @@ impl SlotImage {
 
 /// Writes a new image at `path`: the partition table, `firmware` (bytes and their
 /// offset) before the first partition, `boot.scr`, the factory state, `slot` in both
-/// slots and an empty `data`.
+/// slots and an empty `data`. Returns the partition UUID of `data`.
 pub fn create(
     path: &Path,
     first_partition: u64,
     slot: &SlotImage,
     firmware: Option<(Vec<u8>, u64)>,
-) -> io::Result<()> {
+) -> io::Result<String> {
     let at = offsets(first_partition);
     let last = gpt::last_usable(DISK_SIZE);
     if at[BOOT] < TABLE_END || at[DATA] / SECTOR >= last {
@@ -101,7 +101,7 @@ pub fn create(
     let file = File::create(path)?;
     file.set_len(DISK_SIZE)?;
     let mut f = BufWriter::with_capacity(MIB as usize, file);
-    gpt::write(&mut f, DISK_SIZE, &partitions)?;
+    let guids = gpt::write(&mut f, DISK_SIZE, &partitions)?;
 
     if let Some((data, offset)) = firmware {
         if offset < TABLE_END || offset + data.len() as u64 > at[BOOT] {
@@ -134,7 +134,8 @@ pub fn create(
 
     slot.write_both(&mut f, &at)?;
     f.flush()?;
-    btrfs::format(f.get_ref(), at[DATA], (last + 1) * SECTOR - at[DATA], ROOT_LABEL)
+    btrfs::format(f.get_ref(), at[DATA], (last + 1) * SECTOR - at[DATA], ROOT_LABEL)?;
+    Ok(gpt::guid_text(&guids[DATA]))
 }
 
 /// Rewrites both slots of the image at `path`, made by [`create`] with the same

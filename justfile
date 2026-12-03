@@ -43,23 +43,25 @@ lock board:
 # the kernel command line, e.g. `just run QDOS_LOG=debug`.
 # Build, pack and boot the x86 image headless with KVM.
 run *cmdline: (install "qemu-x86" "quick")
+    let direct = (open --raw out/direct.cmdline | str trim); \
     qemu-system-x86_64 -M q35 -cpu host -enable-kvm -m 1024 -smp 2 \
         -kernel out/vmlinuz-virt -initrd out/initrd.cpio \
         -device virtio-gpu-pci -vga none \
         -drive file=out/qdos-qemux86.img,if=virtio,format=raw \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
         -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
-        -append "console=ttyS0 panic=-1 {{ cmdline }}"
+        -append ("console=ttyS0 panic=-1 " + $direct + " {{ cmdline }}")
 
 # Same as `run` for the aarch64 image (software emulated, slow).
 run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
+    let direct = (open --raw out/direct.cmdline | str trim); \
     qemu-system-aarch64 -M virt -cpu max -m 1024 -smp 2 \
         -kernel out/vmlinuz-virt -initrd out/initrd.cpio \
         -device virtio-gpu-pci -device virtio-keyboard-pci \
         -drive file=out/qdos-qemu.img,if=virtio,format=raw \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
         -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
-        -append "console=ttyAMA0 panic=-1 {{ cmdline }}"
+        -append ("console=ttyAMA0 panic=-1 " + $direct + " {{ cmdline }}")
 
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
@@ -74,6 +76,7 @@ _vm_tests profile board filter: (install board profile)
     $env.QDOS_BOARD = "{{ board }}"; \
     $env.QDOS_IMAGE = $boot.image; \
     $env.QDOS_KERNEL = $boot.kernel; \
+    $env.QDOS_CMDLINE = (open --raw out/direct.cmdline | str trim); \
     cargo test -p qdos-system-tests --test boot -- --ignored {{ filter }}
 
 # aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.

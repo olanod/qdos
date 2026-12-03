@@ -39,12 +39,13 @@ pub fn last_usable(disk_size: u64) -> u64 {
 }
 
 /// Writes the protective MBR, the primary GPT and the backup GPT, which ends at the
-/// disk's last sector. Partition GUIDs are drawn at random.
-pub fn write(f: &mut (impl Write + Seek), disk_size: u64, partitions: &[Partition]) -> io::Result<()> {
+/// disk's last sector. Partition GUIDs are drawn at random; returns them in order.
+pub fn write(f: &mut (impl Write + Seek), disk_size: u64, partitions: &[Partition]) -> io::Result<Vec<[u8; 16]>> {
+    let guids: Vec<_> = partitions.iter().map(|_| gen_guid()).collect();
     let mut entries = vec![0u8; ENTRIES_BYTES];
-    for (p, entry) in partitions.iter().zip(entries.chunks_mut(ENTRY_SIZE)) {
+    for ((p, guid), entry) in partitions.iter().zip(&guids).zip(entries.chunks_mut(ENTRY_SIZE)) {
         entry[0..16].copy_from_slice(&p.kind);
-        entry[16..32].copy_from_slice(&gen_guid());
+        entry[16..32].copy_from_slice(guid);
         put_u64(entry, 32, p.first);
         put_u64(entry, 40, p.last);
         // UTF-16LE, at most 36 code units.
@@ -77,7 +78,8 @@ pub fn write(f: &mut (impl Write + Seek), disk_size: u64, partitions: &[Partitio
     f.write_all(&entries)?;
     f.seek(SeekFrom::Start(backup_entries_lba * SECTOR))?;
     f.write_all(&entries)?;
-    f.write_all(&header(last_lba, 1, backup_entries_lba))
+    f.write_all(&header(last_lba, 1, backup_entries_lba))?;
+    Ok(guids)
 }
 
 fn build_header(
@@ -131,6 +133,17 @@ const fn guid(a: u32, b: u16, c: u16, d: u16, e: u64) -> [u8; 16] {
     [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], e[2], e[3], e[4], e[5], e[6], e[7]]
 }
 
+/// `guid`, stored in GPT's byte order, as the kernel lists it: lowercase
+/// `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`.
+pub fn guid_text(guid: &[u8; 16]) -> String {
+    let a = u32::from_le_bytes([guid[0], guid[1], guid[2], guid[3]]);
+    let b = u16::from_le_bytes([guid[4], guid[5]]);
+    let c = u16::from_le_bytes([guid[6], guid[7]]);
+    let d = u16::from_be_bytes([guid[8], guid[9]]);
+    let e: String = guid[10..].iter().map(|x| format!("{x:02x}")).collect();
+    format!("{a:08x}-{b:04x}-{c:04x}-{d:04x}-{e}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +173,6 @@ mod tests {
         // EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 as the UEFI specification stores it.
         let bytes = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
         assert_eq!(BASIC_DATA, bytes);
+        assert_eq!(guid_text(&BASIC_DATA), "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7");
     }
 }
