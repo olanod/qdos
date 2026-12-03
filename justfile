@@ -69,7 +69,15 @@ smoke profile="quick" board="qemu-x86": (install board profile)
     $env.QDOS_BOARD = "{{ board }}"; \
     $env.QDOS_IMAGE = $boot.image; \
     $env.QDOS_KERNEL = $boot.kernel; \
-    cargo test -p qdos-system-tests --test boot -- --ignored
+    cargo test -p qdos-system-tests --test boot -- --ignored --skip a_late_failure_reboots
+
+# Boot the image of `board` and check a failure after 30 s reboots; too slow for `smoke`.
+smoke_slow profile="quick" board="qemu-x86": (install board profile)
+    let boot = (open boards/{{ board }}.toml).boot; \
+    $env.QDOS_BOARD = "{{ board }}"; \
+    $env.QDOS_IMAGE = $boot.image; \
+    $env.QDOS_KERNEL = $boot.kernel; \
+    cargo test -p qdos-system-tests --test boot -- --ignored a_late_failure_reboots
 
 # Build the daemon without hw drivers and pack it into out-container/.
 _pack_container:

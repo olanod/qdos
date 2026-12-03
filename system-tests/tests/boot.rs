@@ -87,6 +87,28 @@ fn a_killed_system_process_powers_off() {
     vm.check(BOOT_MARKERS, &ending);
 }
 
+/// As above, once the system process has run past the supervisor's 30 s: the
+/// failure reboots, which ends QEMU since it runs with `-no-reboot`.
+#[test]
+#[ignore = "boots a VM for over 30 s; run with `just smoke_slow`"]
+fn a_late_failure_reboots() {
+    let mut vm = Vm::boot("a_late_failure_reboots", "sysrq_always_enabled");
+    if vm.booted() {
+        // The system process started before the boot markers appeared.
+        sleep(Duration::from_secs(31));
+        // Kept open until QEMU exits.
+        let mut mon = vm.monitor();
+        mon.write_all(b"sendkey alt-sysrq-i\n").unwrap();
+        vm.wait_for_exit();
+    }
+    let ending = [
+        "supervisor: system stopped by signal 9",
+        UNMOUNT_MARKER,
+        "supervisor: rebooting after a failure (code=137)",
+    ];
+    vm.check(BOOT_MARKERS, &ending);
+}
+
 /// What differs between the boards the tests boot.
 struct Board {
     qemu: &'static str,

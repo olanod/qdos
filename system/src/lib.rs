@@ -1,4 +1,9 @@
-use std::{io, process::exit, thread, time::Duration};
+use std::{
+    io,
+    process::exit,
+    thread,
+    time::{Duration, Instant},
+};
 
 use rustix::{
     fs::sync,
@@ -56,6 +61,7 @@ pub fn boot() -> ! {
             end(1, RebootCommand::PowerOff);
         }
     };
+    let started = Instant::now();
     // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
     let pid = unsafe { fork() };
     if pid == -1 {
@@ -65,12 +71,12 @@ pub fn boot() -> ! {
     let Some(sys_pid) = Pid::from_raw(pid) else {
         run_system(); // child (pid == 0)
     };
-    supervise(sys_pid, signals)
+    supervise(sys_pid, started, signals)
 }
 
 /// PID1 supervisor: reap the children, relay signals with escalation, and end
-/// the machine when the system process ends.
-fn supervise(sys_pid: Pid, mut signals: Signals) -> ! {
+/// the machine when the system process, started at `started`, ends.
+fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals) -> ! {
     // Have the kernel send ctrl-alt-del to us as SIGINT instead of rebooting.
     // Not permitted in a container or as an unprivileged user.
     let _ = reboot(RebootCommand::CadOff);
@@ -92,7 +98,7 @@ fn supervise(sys_pid: Pid, mut signals: Signals) -> ! {
                         if let Some(s) = signal {
                             warn!("supervisor: system stopped by signal {s}");
                         }
-                        if let Some((code, cmd)) = ending(exit_status, signal) {
+                        if let Some((code, cmd)) = ending(exit_status, signal, started.elapsed()) {
                             end(code, cmd);
                         }
                     }
@@ -123,12 +129,22 @@ fn supervise(sys_pid: Pid, mut signals: Signals) -> ! {
     }
 }
 
+/// How long the system process must have run for its failure to reboot the
+/// machine. An earlier failure powers off, so a system that cannot run does not loop.
+const SETTLED: Duration = Duration::from_secs(30);
+
 /// The supervisor's exit code and what becomes of the machine, for a system
-/// process that exited with `exit_status` or was killed by `signal`: exit code 42
-/// restarts it, anything else powers it off. Nothing if it has not ended.
-fn ending(exit_status: Option<i32>, signal: Option<i32>) -> Option<(i32, RebootCommand)> {
+/// process that ran for `ran` and exited with `exit_status` or was killed by
+/// `signal`: 0 powers off, 42 restarts, and any other code is a failure, which
+/// restarts only once the system has settled. Nothing if it has not ended.
+fn ending(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) -> Option<(i32, RebootCommand)> {
     let code = exit_status.or(signal.map(|s| 128 + s))?;
-    let cmd = if code == 42 { RebootCommand::Restart } else { RebootCommand::PowerOff };
+    let cmd = match code {
+        0 => RebootCommand::PowerOff,
+        42 => RebootCommand::Restart,
+        _ if ran >= SETTLED => RebootCommand::Restart,
+        _ => RebootCommand::PowerOff,
+    };
     Some((code, cmd))
 }
 
@@ -137,10 +153,10 @@ fn ending(exit_status: Option<i32>, signal: Option<i32>) -> Option<(i32, RebootC
 fn end(code: i32, cmd: RebootCommand) -> ! {
     sync();
     hw::unmount_root();
-    if cmd == RebootCommand::Restart {
-        warn!("supervisor: restart requested by system");
-    } else {
-        warn!("supervisor: powering off (code={code})");
+    match (cmd, code) {
+        (RebootCommand::Restart, 42) => warn!("supervisor: restart requested by system"),
+        (RebootCommand::Restart, _) => warn!("supervisor: rebooting after a failure (code={code})"),
+        _ => warn!("supervisor: powering off (code={code})"),
     }
     let _ = reboot(cmd);
     exit(code)
@@ -170,11 +186,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_code_42_restarts_anything_else_powers_off() {
-        assert_eq!(ending(Some(42), None), Some((42, RebootCommand::Restart)));
-        assert_eq!(ending(Some(0), None), Some((0, RebootCommand::PowerOff)));
-        assert_eq!(ending(Some(1), None), Some((1, RebootCommand::PowerOff)));
-        assert_eq!(ending(None, Some(9)), Some((137, RebootCommand::PowerOff)));
-        assert_eq!(ending(None, None), None);
+    fn stop_and_restart_requests_hold_whenever_they_come() {
+        for ran in [Duration::ZERO, SETTLED] {
+            assert_eq!(ending(Some(0), None, ran), Some((0, RebootCommand::PowerOff)));
+            assert_eq!(ending(Some(42), None, ran), Some((42, RebootCommand::Restart)));
+        }
+    }
+
+    #[test]
+    fn a_failure_powers_off_before_the_system_settles_and_reboots_after() {
+        let early = SETTLED - Duration::from_millis(1);
+        assert_eq!(ending(Some(1), None, early), Some((1, RebootCommand::PowerOff)));
+        assert_eq!(ending(None, Some(9), early), Some((137, RebootCommand::PowerOff)));
+        assert_eq!(ending(Some(1), None, SETTLED), Some((1, RebootCommand::Restart)));
+        assert_eq!(ending(None, Some(9), SETTLED), Some((137, RebootCommand::Restart)));
+    }
+
+    #[test]
+    fn nothing_while_the_system_runs() {
+        assert_eq!(ending(None, None, SETTLED), None);
     }
 }
