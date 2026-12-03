@@ -2,7 +2,7 @@ use rkyv::{Archive, Deserialize, Serialize};
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub enum Event {
-    /// The root filesystem (btrfs labelled "qdos") was mounted at /qdos.
+    /// The root filesystem, on the partition `qd.root` names, was mounted at /qdos.
     Root(MountInfo),
 }
 

@@ -12,7 +12,6 @@ mod common;
 use common::Vm;
 use std::{
     env,
-    fs,
     process::Command,
     thread::sleep,
     time::{Duration, Instant},
@@ -26,8 +25,8 @@ const BOOT_MARKERS: &[&str] = &[
     "Display card0 ready",
     "ready: keyboard",
 ];
-/// The daemon's refusal of the hot-plugged disk carrying the root label.
-const HOTPLUG_MARKER: &str = "also carries the root label, not mounted";
+/// The daemon's refusal of the hot-plugged copy of the image.
+const HOTPLUG_MARKER: &str = "also has the root's UUID, not mounted";
 /// The supervisor's unmount of the root, before it ends the machine.
 const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 // Under KVM; an emulated board gets `slowdown` times as long.
@@ -37,8 +36,8 @@ const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
 const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 
 /// Boots, checks the keyboard's sysrq cannot kill the system, plugs in a USB
-/// stick that claims to be the root and checks it is refused, then shuts the
-/// machine down with ctrl-alt-del.
+/// stick holding the same image, whose partitions have the same UUIDs, and checks
+/// it is refused, then shuts the machine down with ctrl-alt-del.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn boots_and_stops_on_ctrl_alt_del() {
@@ -60,17 +59,17 @@ fn boots_and_stops_on_ctrl_alt_del() {
     vm.check(&markers, &[UNMOUNT_MARKER, "supervisor: powering off (code=0)"]);
 }
 
-/// The IPC task cannot bind its socket, so the system stops by itself.
+/// The IPC task cannot bind its socket, so the system stops by itself. Booted
+/// without `qd.root`: the image's label alone mounts nothing.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_failing_service_powers_off() {
     let mut vm = Vm::boot("a_failing_service_powers_off", "QDOS_SOCKET=/proc/qdos/system.sock");
     vm.wait_for_exit();
-    vm.check(&[], &[
+    vm.check(&["No qd.root on the kernel command line: no root is mounted"], &[
         "IPC task failed",
         "System shutting down",
-        // With or without a root to keep it on: the root is mounted about then.
-        "supervisor: failure log: ",
+        "supervisor: failure log: no root to keep it",
         "supervisor: powering off (code=1)",
     ]);
 }
@@ -160,14 +159,9 @@ impl Vm {
     fn boot(test: &str, cmdline: &str) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
-        let spare = work.join("spare.img");
-        let size = 64 << 20;
-        let file = fs::File::create(&spare).unwrap();
-        file.set_len(size).unwrap();
-        btrfs::format(&file, 0, size, "qdos").unwrap();
-
         let out = common::root().join("out");
         let kernel = out.join(var("QDOS_KERNEL"));
+        let image = out.join(var("QDOS_IMAGE"));
         let mut qemu = Command::new(board.qemu);
         qemu.args(board.machine)
             .args(["-m", "1024", "-smp", "2"])
@@ -176,11 +170,11 @@ impl Vm {
             .arg("-initrd")
             .arg(kernel.with_file_name("initrd.cpio"))
             .arg("-drive")
-            .arg(format!("file={},if=virtio,format=raw,snapshot=on", out.join(var("QDOS_IMAGE")).display()))
+            .arg(format!("file={},if=virtio,format=raw,snapshot=on", image.display()))
             // A USB controller and the stick to plug into it once the system is up.
             .args(["-device", "qemu-xhci,id=xhci"])
             .arg("-drive")
-            .arg(format!("file={},if=none,id=spare,format=raw", spare.display()))
+            .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on", image.display()))
             .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
             .arg("-no-reboot")
             .arg("-append")

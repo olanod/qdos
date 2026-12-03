@@ -30,7 +30,7 @@ use tokio::{
     task,
     time::{self, Duration},
 };
-use tracing::{debug, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 pub(crate) mod display;
 pub mod input;
@@ -46,9 +46,20 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Mounts /dev, /proc, /sys and /run, then loads the board's modules.
+/// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
+/// the board's modules.
 pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     mount_essential().await?;
+    let cmdline = fs::read_to_string("/proc/cmdline").await.unwrap_or_default();
+    let args = BootArgs::parse(&cmdline);
+    match args.slot {
+        Some(slot) if args.state_lost => info!("Booted slot {slot}, the boot state was lost"),
+        Some(slot) => info!("Booted slot {slot}"),
+        None => {}
+    }
+    if args.root.is_none() {
+        warn!("No qd.root on the kernel command line: no root is mounted");
+    }
     // Bound before the first module load, so no uevent is missed.
     let socket = net::socket_with(
         AddressFamily::NETLINK,
@@ -64,11 +75,36 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         inputs: input::Inputs::new(bus.clone()),
         bus,
         disks: HashSet::new(),
+        root_uuid: args.root.map(str::to_owned),
         root: None,
         ifaces: HashMap::new(),
         net,
         uevents,
     })
+}
+
+/// What the boot script adds to the kernel command line. It appends its words after
+/// the slot's own text, so the last of each wins.
+#[derive(Debug, Default, PartialEq)]
+struct BootArgs<'a> {
+    /// The partition UUID of the root filesystem.
+    root: Option<&'a str>,
+    slot: Option<&'a str>,
+    /// Neither copy of the boot state could be read.
+    state_lost: bool,
+}
+
+impl<'a> BootArgs<'a> {
+    fn parse(cmdline: &'a str) -> Self {
+        let words = || cmdline.split_ascii_whitespace();
+        // An empty last value is none: it must not match, nor fall back to an earlier one.
+        let last = |key| words().filter_map(|word| word.strip_prefix(key)).last().filter(|v| !v.is_empty());
+        BootArgs {
+            root: last("qd.root="),
+            slot: last("qd.slot="),
+            state_lost: words().any(|word| word == "qd.state=lost"),
+        }
+    }
 }
 
 /// Loads the modules `/lib/modules/order` names, in its order. They are the only
@@ -98,6 +134,8 @@ pub struct Devices {
     bus: Bus,
     /// Block devices already looked at: the scan and a uevent can both report one.
     disks: HashSet<String>,
+    /// The partition UUID `qd.root` names: the only device read.
+    root_uuid: Option<String>,
     /// The device the root filesystem was mounted from. Kept after its removal:
     /// the mount outlives the device node.
     root: Option<String>,
@@ -361,30 +399,25 @@ impl Devices {
         }
     }
 
-    /// Probes a disk or partition and mounts it if it is the first root
-    /// filesystem. Skips virtual devices and whole disks that have partitions.
+    /// Mounts the partition `name` as the root if `qd.root` names it and no root is
+    /// mounted yet. Nothing on any other device is read.
     async fn add_block(&mut self, name: &str) {
-        const VIRTUAL: [&str; 4] = ["loop", "ram", "zram", "dm-"];
-        if self.disks.contains(name)
-            || VIRTUAL.iter().any(|prefix| name.starts_with(prefix))
-            || storage::has_partitions(name).await
-        {
+        if !self.disks.insert(name.to_owned()) {
             return;
         }
-        let size_bytes = storage::read_dev_size(name).await;
-        if size_bytes < 1024 * 1024 {
-            return;
-        }
-        debug!("Block device added: {name} ({} MB)", size_bytes / (1024 * 1024));
-        self.disks.insert(name.to_owned());
-        let Some(fs) = storage::probe_root(name).await else {
+        debug!("Block device added: {name}");
+        let Some(root_uuid) = &self.root_uuid else {
             return;
         };
-        if self.root.is_some() {
-            warn!("{name} also carries the root label, not mounted (uuid={})", fs.uuid);
+        if !storage::part_uuid(name).await.is_some_and(|uuid| uuid.eq_ignore_ascii_case(root_uuid)) {
             return;
         }
-        match storage::mount_root(name, size_bytes, fs).await {
+        // A copy of the same card: the first one seen stays the root.
+        if self.root.is_some() {
+            warn!("{name} also has the root's UUID, not mounted");
+            return;
+        }
+        match storage::mount_root(name).await {
             Ok(info) => {
                 self.root = Some(name.to_owned());
                 let root = qdos_system_api::storage::Event::Root(info);
@@ -425,4 +458,33 @@ fn parse_uevent(data: &[u8]) -> Option<device::Event> {
     };
 
     Some(event)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BootArgs;
+
+    #[test]
+    fn boot_args_take_the_last_of_each() {
+        let cmdline = "qd.root=old qd.slot=B quiet qd.slot=A qd.root=AbC-1 qd.state=lost\n";
+        let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), state_lost: true };
+        assert_eq!(BootArgs::parse(cmdline), args);
+    }
+
+    #[test]
+    fn boot_args_absent_empty_or_merely_alike() {
+        assert_eq!(BootArgs::parse(""), BootArgs::default());
+        assert_eq!(BootArgs::parse("quiet console=ttyS0"), BootArgs::default());
+        assert_eq!(BootArgs::parse("qd.root=x qd.slot=A qd.root= qd.slot="), BootArgs::default());
+        let alike = "xqd.root=a qd.rootfs=b qd.root QD.ROOT=c qd.state=lostx qd.state=found";
+        assert_eq!(BootArgs::parse(alike), BootArgs::default());
+    }
+
+    #[test]
+    fn boot_args_take_any_text() {
+        for cmdline in ["=", " = ", "qd.root==", "qd.root=\0", "\u{a0}qd.root=é\u{a0}", "qd.", "\n\t\r"] {
+            BootArgs::parse(cmdline);
+        }
+        assert_eq!(BootArgs::parse("qd.root==").root, Some("="));
+    }
 }

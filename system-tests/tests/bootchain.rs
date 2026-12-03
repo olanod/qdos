@@ -20,6 +20,7 @@ use std::{
 
 const BOOT_MARKERS: &[&str] = &[
     "QD: booting slot A",
+    "Booted slot A",
     "System ready",
     "Mounted root vda6 at /qdos (read-write)",
 ];
