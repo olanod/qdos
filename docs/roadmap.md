@@ -113,8 +113,9 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
      marker, and adds it first if there is none.**
    - `just smoke [profile] [board]` boots `qemu-x86` (the default, with KVM) or
      `qemu-aarch64` (emulated, about 5 s) and requires the same of both.
-   - The container build (`just rc`) is the quick way to exercise a path the VM does
-     not reach: `QDOS_SOCKET` set to a path that cannot exist makes the IPC task fail.
+   - The container build (`just rc`) runs the daemon without its hardware layer on the
+     host's kernel: a second environment for the stop and the failure of a service,
+     with no VM.
    - Not built yet: a data partition that survives rebuilds (when something keeps
      state worth preserving), and pushing a new daemon into a running system (when the
      update work needs it; any such dev-only path is compiled out of release images).
@@ -346,7 +347,7 @@ and the smoke test green on both profiles:
      device task, and gives the network task 200 ms. Every wait is bounded, and the
      process exits without waiting for blocking calls still running. Stop takes 10 to
      20 ms.
-   - Exercised by hand in the container: an IPC socket that cannot be bound ends with
+   - A smoke test since B4: an IPC socket that cannot be bound ends with
      `IPC task failed` and `powering off (code=1)`. Not exercised: a failing hardware
      init, which exits with code 1 before anything needs an ordered stop.
 
@@ -437,6 +438,11 @@ Known issues in the current code:
   boards have one; the Pi and Librem 5 images still carry every module. Matching a
   long alias against every pattern runs inline in the device loop, so a hostile device
   can also slow device handling down.
+- **Any keyboard can end the system.** The kernel's sysrq keys are all enabled, on
+  the serial console too: the smoke test uses one to kill every process, and others
+  reboot or crash the machine at once. On the device that is any keyboard plugged in,
+  or anything that presents itself as one. The daemon should restrict sysrq at boot,
+  and the test then asks for it on the kernel command line.
 - **The root filesystem is found by its label,** which any disk can carry. A disk
   present at boot can win the race against the real one (A2: name the root by UUID on
   the kernel command line).
@@ -502,7 +508,8 @@ ready for it. Track C waits on the four decisions at the end of its design.
 - `support/rusty-alsa`, `support/rusty-v4l2` and the stream half of `conduits` have had
   no user since the audio code went. Keep them as libraries for later, or delete?
 - Does a host-process test harness replace the container mode (`just rc`)? B3 did not
-  need one, and the container was the only way the failure of a service was exercised.
+  need one. The smoke tests now cover the stop and the failure of a service in the VM;
+  what the container still gives is a run on the host's kernel without one.
 - May qdboot's interactive TUI go? Every build path now takes `--board`.
 - The `dhcparse` panic (see Security) is not reported upstream. Draft a report?
 - `DEVELOPMENT.md` still describes the actor design with `kameo`. Rewrite it, or keep
