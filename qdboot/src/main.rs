@@ -37,10 +37,14 @@ fn main() -> Result<()> {
         ([], Some(profile), Some(cpio_path)) => {
             let board = board::Board::load(&profile)?;
             installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
-            // After patching the cpio, rebuild the image in the same directory.
+            // After patching the cpio, rewrite the slots of the image next to it.
             match (cpio_path.parent(), &board.boot) {
                 (Some(out_dir), Some(boot)) => {
-                    installer::QDboot::rebuild_boot_partition(out_dir, boot)
+                    let slot = installer::slot(out_dir, &board, boot)?;
+                    let path = out_dir.join(&*boot.image);
+                    image::write_slots(&path, boot.first_partition, &slot)?;
+                    eprintln!("  updated the slots of {}", path.display());
+                    Ok(())
                 }
                 _ => Ok(()),
             }
@@ -110,9 +114,28 @@ pub mod installer {
 
     use crate::{
         apk::{self, Lock, Mirror},
-        board::{Board, Boot},
+        board::{Board, Boot, PackageFile},
+        image::{self, SlotImage},
         modules::{Pack, Selection},
     };
+
+    /// The slot image, from the files `install` put in `out_dir`.
+    pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
+        let read = |path: &Path| fs::read(out_dir.join(path)).map_err(|e| eyre!("{}: {e}", path.display()));
+        let kernel = read(Path::new(&*boot.kernel))?;
+        // U-Boot reads the slots of arm64 boards only; QEMU starts the x86 kernel itself.
+        let kernel = match &*board.arch {
+            "aarch64" => image::kernel::arm64_image(&kernel).map_err(|e| eyre!("{}: {e}", boot.kernel))?,
+            _ => kernel,
+        };
+        let initrd = read(Path::new("initrd.cpio"))?;
+        // Read by the boot script with `env import -t`.
+        let cmdline = format!("bootargs={}\n", boot.cmdline);
+        let dtb = boot.dtb.as_ref().map(|dtb| read(&dtb.0)).transpose()?;
+        let mut files = vec![("Image", &kernel[..]), ("initrd", &initrd[..]), ("cmdline", cmdline.as_bytes())];
+        files.extend(dtb.as_deref().map(|dtb| ("dtb", dtb)));
+        Ok(SlotImage::new(&files)?)
+    }
 
     pub struct QDboot {
         init_binary: PathBuf,
@@ -303,12 +326,36 @@ pub mod installer {
                 })?;
             }
 
+            if let Some(bootloader) = board.boot.as_ref().and_then(|b| b.bootloader.as_ref()) {
+                let PackageFile { package, file } = bootloader;
+                let name = Path::new(file.0.file_name().expect("a relative path has a file name"));
+                let mut found = false;
+                mirror.package(&lock, package)?.process_entries(|path, entry| {
+                    if let apk::Entry::File(mut data) = entry
+                        && path == file.0
+                    {
+                        Self::copy_to_dir(out_dir, name, &mut data)?;
+                        found = true;
+                    }
+                    Ok(())
+                })?;
+                if !found {
+                    return Err(eyre!("{package} has no {}", file.0.display()));
+                }
+                let _ = self.updater.send(Update::BootFile(name.into()));
+            }
+
             if let Some((out, _, _)) = archive {
                 trailer(out)?;
             }
 
             if let Some(boot) = &board.boot {
-                Self::create_disk_image(out_dir, boot, &self.updater)?;
+                let _ = self.updater.send(Update::File((&*boot.image).into()));
+                let firmware = boot.firmware.as_ref().map(|f| {
+                    fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset))
+                });
+                let path = out_dir.join(&*boot.image);
+                image::create(&path, boot.first_partition, &slot(out_dir, &board, boot)?, firmware.transpose()?)?;
             }
 
             Ok(())
@@ -394,100 +441,6 @@ pub mod installer {
                 *ino += 1;
                 writer.finish()?;
             }
-            Ok(())
-        }
-    }
-
-    impl QDboot {
-        /// Create a GPT disk image with FAT32 boot partition containing
-        /// kernel, initrd, and DTBs. No external tools needed.
-        fn create_disk_image(out_dir: &Path, boot: &Boot, updater: &Sender<Update>) -> Result<()> {
-            let img_path = out_dir.join(&*boot.image);
-            let _ = updater.send(Update::File((&*boot.image).into()));
-
-            let mut image = crate::image::DiskImage::create(&img_path, boot, None)?;
-
-            // Embed board firmware (e.g., U-Boot for Librem5)
-            if let Some(firmware) = &boot.firmware {
-                let src = out_dir.join(&firmware.file.0);
-                if src.exists() {
-                    image.embed_firmware(&fs::read(&src)?, firmware.offset)?;
-                }
-            }
-
-            // Add kernel
-            for entry in fs::read_dir(out_dir)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if name_str.starts_with("vmlinuz") {
-                    image.add_boot_file(&name_str, &fs::read(entry.path())?)?;
-                }
-            }
-
-            // Add initrd
-            let initrd = out_dir.join("initrd.cpio");
-            if initrd.exists() {
-                image.add_boot_file("initrd.cpio", &fs::read(&initrd)?)?;
-            }
-
-            // Add DTBs
-            for entry in fs::read_dir(out_dir)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if name_str.starts_with("dtbs") && entry.path().is_dir() {
-                    for dtb in walkdir::WalkDir::new(entry.path()).into_iter().flatten() {
-                        if dtb.file_type().is_file() {
-                            let rel = dtb.path().strip_prefix(out_dir).unwrap_or(dtb.path());
-                            image.add_boot_file(&rel.to_string_lossy(), &fs::read(dtb.path())?)?;
-                        }
-                    }
-                }
-            }
-
-            // Add extlinux.conf for U-Boot
-            let conf = crate::image::extlinux_conf(boot);
-            image.add_boot_file("extlinux/extlinux.conf", conf.as_bytes())?;
-
-            image.finalize()?;
-            Ok(())
-        }
-
-        /// After patching initrd.cpio, rebuild the boot partition of the image in the
-        /// same dir.
-        pub fn rebuild_boot_partition(out_dir: &Path, boot: &Boot) -> Result<()> {
-            let img_path = out_dir.join(&*boot.image);
-            let boot_start = boot.first_partition * 512;
-            let mut fat = crate::image::fat32_for_boot(boot_start)?;
-
-            for entry in fs::read_dir(out_dir)?.flatten() {
-                let name_str = entry.file_name().to_string_lossy().to_string();
-                if name_str.starts_with("vmlinuz") && entry.path().is_file() {
-                    fat.add_file(&name_str, &fs::read(entry.path())?)?;
-                }
-            }
-            let initrd = out_dir.join("initrd.cpio");
-            if initrd.exists() {
-                fat.add_file("initrd.cpio", &fs::read(&initrd)?)?;
-            }
-            for entry in fs::read_dir(out_dir)?.flatten() {
-                let name_str = entry.file_name().to_string_lossy().to_string();
-                if name_str.starts_with("dtbs") && entry.path().is_dir() {
-                    for dtb in walkdir::WalkDir::new(entry.path()).into_iter().flatten() {
-                        if dtb.file_type().is_file() {
-                            let rel = dtb.path().strip_prefix(out_dir).unwrap_or(dtb.path());
-                            fat.add_file(&rel.to_string_lossy(), &fs::read(dtb.path())?)?;
-                        }
-                    }
-                }
-            }
-            let conf = crate::image::extlinux_conf(boot);
-            fat.add_file("extlinux/extlinux.conf", conf.as_bytes())?;
-
-            let mut f = std::fs::OpenOptions::new().write(true).open(&img_path)?;
-            fat.write(&mut f)?;
-            eprintln!("  updated boot partition in {}", img_path.display());
             Ok(())
         }
     }

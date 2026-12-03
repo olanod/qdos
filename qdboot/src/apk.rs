@@ -113,9 +113,11 @@ const PMOS: &[Repo] = &[Repo::Postmarketos];
 /// The packages `board` consumes and the repositories each may come from.
 fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
     let pmos = board.postmarketos.iter().flat_map(|p| &p.packages);
+    let bootloader = board.boot.iter().flat_map(|b| &b.bootloader).map(|b| &b.package);
     board
         .packages
         .iter()
+        .chain(bootloader)
         .map(|n| (n, ALPINE))
         .chain(pmos.map(|n| (n, PMOS)))
 }

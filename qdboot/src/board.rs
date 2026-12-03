@@ -36,12 +36,24 @@ pub struct Boot {
     pub image: Name,
     /// The kernel's file name in the package's `boot/`.
     pub kernel: Name,
-    /// Relative to the boot partition.
+    /// Its path in the kernel package's `boot/`; it becomes the slot's `dtb`.
     pub dtb: Option<RelativePath>,
     pub cmdline: String,
     /// In 512-byte sectors.
     pub first_partition: u64,
     pub firmware: Option<Firmware>,
+    /// Copied next to the image and kept out of the initrd: the U-Boot that
+    /// `just bootchain` starts the image with.
+    pub bootloader: Option<PackageFile>,
+}
+
+/// One file of an Alpine package.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackageFile {
+    pub package: Name,
+    /// Its path in the package.
+    pub file: RelativePath,
 }
 
 /// A blob written raw before the first partition.

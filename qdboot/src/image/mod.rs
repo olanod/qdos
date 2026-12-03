@@ -1,114 +1,197 @@
-//! Disk image builder: assembles a GPT-partitioned raw image with a FAT32
-//! boot partition containing the kernel, initrd, and device trees, and an
-//! empty btrfs root partition.
+//! Disk image builder: a GPT image laid out as in `docs/boot-updates.md`, "Layout".
 //!
-//! The output is a single `.img` file that can be:
-//! - Flashed to an SD card: `dd if=qdos.img of=/dev/sdX bs=4M`
-//! - Booted in QEMU: `qemu-system-aarch64 -drive file=qdos.img,if=virtio,format=raw`
-//! - Used as a container rootfs (OCI bundle)
+//! | # | name | content |
+//! |---|---|---|
+//! | 1 | `boot` | FAT32 holding `boot.scr` |
+//! | 2, 3 | `state1`, `state2` | the two copies of the boot state |
+//! | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `cmdline` and maybe `dtb` |
+//! | 6 | `data` | btrfs labelled `qdos`, empty: the root the daemon mounts |
+//!
+//! The output is a single `.img` file that can be flashed to an SD card or booted in
+//! QEMU. No external tools needed.
 
 mod fat32;
 mod gpt;
+pub mod kernel;
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::board::Boot;
-use gpt::GptLayout;
+use bootstate::{Copies, Position, env};
 use fat32::Fat32Writer;
+use gpt::{BASIC_DATA, BOOT_STATE, LINUX, Partition};
 
 const SECTOR: u64 = 512;
+const MIB: u64 = 1 << 20;
 /// The protective MBR, the GPT header and its entries take the first 34 sectors.
 const TABLE_END: u64 = 34 * SECTOR;
-const DEFAULT_DISK_SIZE: u64 = 1024 * 1024 * 1024; // 1 GB
-const BOOT_PARTITION_SIZE: u64 = 512 * 1024 * 1024; // 512 MB (fits ~300MB initrd + kernel + dtbs)
+const DISK_SIZE: u64 = 1 << 30;
+const SLOT_SIZE: u64 = 256 * MIB;
+/// The partitions before `data`, which takes the rest, in table order. Their sizes are
+/// whole MiB, so all stay aligned when the first is. A state copy is one 4 KiB blob in
+/// a partition of that alignment.
+const PARTITIONS: [(&str, [u8; 16], u64); 5] = [
+    ("boot", BASIC_DATA, 64 * MIB),
+    ("state1", BOOT_STATE, MIB),
+    ("state2", BOOT_STATE, MIB),
+    ("slot-a", BASIC_DATA, SLOT_SIZE),
+    ("slot-b", BASIC_DATA, SLOT_SIZE),
+];
+const BOOT: usize = 0;
+const STATE1: usize = 1;
+const STATE2: usize = 2;
+const SLOT_A: usize = 3;
+const SLOT_B: usize = 4;
+const DATA: usize = 5;
 /// The label the daemon mounts as the root filesystem (`ROOT_LABEL` in `system/src/hw/storage.rs`).
 const ROOT_LABEL: &str = "qdos";
 
-/// A disk image under construction.
-pub struct DiskImage {
-    file: BufWriter<File>,
-    gpt: GptLayout,
-    fat: Fat32Writer,
-    /// Byte offset of the first partition.
-    boot_start: u64,
+/// The byte offset of each partition of [`PARTITIONS`], then of `data`.
+fn offsets(first_partition: u64) -> [u64; 6] {
+    let mut at = [first_partition * SECTOR; 6];
+    for (i, (_, _, size)) in PARTITIONS.iter().enumerate() {
+        at[i + 1] = at[i] + size;
+    }
+    at
 }
 
-impl DiskImage {
-    /// Create a new disk image file at `path`.
-    pub fn create(path: &Path, boot: &Boot, size: Option<u64>) -> io::Result<Self> {
-        let disk_size = size.unwrap_or(DEFAULT_DISK_SIZE);
-        let boot_start_lba = boot.first_partition;
-        if boot_start_lba * SECTOR < TABLE_END {
-            return Err(io::Error::other("the first partition starts inside the partition table"));
+/// The filesystem of a slot. It is built once and written to both slots, and its bytes
+/// do not depend on where it is written: an update writes the same bytes.
+pub struct SlotImage(Fat32Writer);
+
+impl SlotImage {
+    pub fn new(files: &[(&str, &[u8])]) -> io::Result<Self> {
+        let mut fat = Fat32Writer::new(SLOT_SIZE)?;
+        for (name, data) in files {
+            fat.add_file(name, data)?;
         }
-
-        let gpt = GptLayout::new(disk_size, boot_start_lba, BOOT_PARTITION_SIZE);
-        let fat = Fat32Writer::new(
-            boot_start_lba * SECTOR,
-            BOOT_PARTITION_SIZE,
-        )?;
-
-        // Create the image file, pre-sized
-        let file = File::create(path)?;
-        file.set_len(disk_size)?;
-        let file = BufWriter::with_capacity(1024 * 1024, file);
-
-        Ok(Self { file, gpt, fat, boot_start: boot_start_lba * SECTOR })
+        Ok(Self(fat))
     }
 
-    /// Add a file to the boot partition.
-    pub fn add_boot_file(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.fat.add_file(path, data)
+    fn write_both(&self, f: &mut (impl Write + Seek), at: &[u64; 6]) -> io::Result<()> {
+        self.0.write(f, at[SLOT_A])?;
+        self.0.write(f, at[SLOT_B])
     }
+}
 
-    /// Writes a firmware blob at a byte offset between the partition table and the
-    /// first partition.
-    pub fn embed_firmware(&mut self, data: &[u8], offset: u64) -> io::Result<()> {
-        if offset < TABLE_END || offset + data.len() as u64 > self.boot_start {
+/// Writes a new image at `path`: the partition table, `firmware` (bytes and their
+/// offset) before the first partition, `boot.scr`, the factory state, `slot` in both
+/// slots and an empty `data`.
+pub fn create(
+    path: &Path,
+    first_partition: u64,
+    slot: &SlotImage,
+    firmware: Option<(Vec<u8>, u64)>,
+) -> io::Result<()> {
+    let at = offsets(first_partition);
+    let last = gpt::last_usable(DISK_SIZE);
+    if at[BOOT] < TABLE_END || at[DATA] / SECTOR >= last {
+        return Err(io::Error::other(format!(
+            "partitions from sector {first_partition} do not fit between the partition tables"
+        )));
+    }
+    let mut partitions: Vec<_> = PARTITIONS
+        .iter()
+        .zip(at.windows(2))
+        .map(|(&(name, kind, _), at)| Partition { name, kind, first: at[0] / SECTOR, last: at[1] / SECTOR - 1 })
+        .collect();
+    partitions.push(Partition { name: "data", kind: LINUX, first: at[DATA] / SECTOR, last });
+
+    let file = File::create(path)?;
+    file.set_len(DISK_SIZE)?;
+    let mut f = BufWriter::with_capacity(MIB as usize, file);
+    gpt::write(&mut f, DISK_SIZE, &partitions)?;
+
+    if let Some((data, offset)) = firmware {
+        if offset < TABLE_END || offset + data.len() as u64 > at[BOOT] {
             return Err(io::Error::other(format!(
                 "firmware of {} bytes at offset {offset} does not fit between the partition \
                  table and the first partition",
                 data.len()
             )));
         }
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.write_all(data)
+        f.seek(SeekFrom::Start(offset))?;
+        f.write_all(&data)?;
     }
 
-    /// Write all structures and finalize the image.
-    pub fn finalize(mut self) -> io::Result<()> {
-        // Write GPT (MBR + primary header + entries + backup)
-        self.gpt.write(&mut self.file)?;
-        // Write FAT32 boot partition
-        self.fat.write(&mut self.file)?;
-        self.file.flush()?;
-        let (offset, size) = self.gpt.data_range();
-        btrfs::format(self.file.get_ref(), offset, size, ROOT_LABEL)
-    }
+    let mut boot = Fat32Writer::new(PARTITIONS[BOOT].2)?;
+    boot.add_file("boot.scr", &boot_scr())?;
+    boot.write(&mut f, at[BOOT])?;
+
+    // As any writer finding no state would write it: committed A, nothing pending, in
+    // the first copy. The second stays blank, which the script reads as invalid.
+    let blank = [0; env::SIZE];
+    let factory = Copies::read(&blank, &blank)
+        .write(bootstate::Slot::A, bootstate::Slot::A)
+        .expect("a fresh seq");
+    let copy = match factory.position {
+        Position::First => STATE1,
+        Position::Second => STATE2,
+    };
+    f.seek(SeekFrom::Start(at[copy]))?;
+    f.write_all(&factory.blob)?;
+
+    slot.write_both(&mut f, &at)?;
+    f.flush()?;
+    btrfs::format(f.get_ref(), at[DATA], (last + 1) * SECTOR - at[DATA], ROOT_LABEL)
 }
 
-/// Create a FAT32 writer for a boot partition at the given byte offset.
-/// Used by `--patch` to update the boot partition in an existing image.
-pub fn fat32_for_boot(partition_offset: u64) -> io::Result<Fat32Writer> {
-    Fat32Writer::new(partition_offset, BOOT_PARTITION_SIZE)
+/// Rewrites both slots of the image at `path`, made by [`create`] with the same
+/// `first_partition`. Nothing else in it changes.
+pub fn write_slots(path: &Path, first_partition: u64, slot: &SlotImage) -> io::Result<()> {
+    let mut f = BufWriter::with_capacity(MIB as usize, OpenOptions::new().write(true).open(path)?);
+    slot.write_both(&mut f, &offsets(first_partition))?;
+    f.flush()
 }
 
-/// Generate extlinux.conf for U-Boot.
-pub fn extlinux_conf(boot: &Boot) -> String {
-    let (kernel, cmdline) = (&boot.kernel, &boot.cmdline);
-    let mut conf = format!(
-        "DEFAULT qdos\n\
-         TIMEOUT 1\n\
-         \n\
-         LABEL qdos\n\
-         \tKERNEL /{kernel}\n\
-         \tINITRD /initrd.cpio\n\
-         \tAPPEND {cmdline}\n"
-    );
-    if let Some(dtb) = &boot.dtb {
-        conf.push_str(&format!("\tFDT /{}\n", dtb.0.display()));
+/// `boot.cmd` as U-Boot's `source` takes it, and as `mkimage -A arm64 -O linux -T script
+/// -C none` would write it: a 64-byte legacy image header (`include/image.h`, all
+/// fields big-endian), then the script's length, a zero ending the list of lengths, and
+/// the script, padded to 4 bytes. The time is 0, so builds are reproducible.
+fn boot_scr() -> Vec<u8> {
+    const MAGIC: u32 = 0x2705_1956;
+    const OS_LINUX: u8 = 5;
+    const ARCH_ARM64: u8 = 22;
+    const TYPE_SCRIPT: u8 = 6;
+    const COMP_NONE: u8 = 0;
+    let script = include_bytes!("boot.cmd");
+    let mut payload = [(script.len() as u32).to_be_bytes(), [0; 4]].concat();
+    payload.extend_from_slice(script);
+    payload.resize(payload.len().next_multiple_of(4), 0);
+
+    let mut header = [0u8; 64];
+    header[0..4].copy_from_slice(&MAGIC.to_be_bytes());
+    header[12..16].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    header[24..28].copy_from_slice(&crc32fast::hash(&payload).to_be_bytes());
+    header[28..32].copy_from_slice(&[OS_LINUX, ARCH_ARM64, TYPE_SCRIPT, COMP_NONE]);
+    header[32..41].copy_from_slice(b"qdos boot");
+    let crc = crc32fast::hash(&header);
+    header[4..8].copy_from_slice(&crc.to_be_bytes());
+    [&header[..], &payload].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_scr_header() {
+        let scr = boot_scr();
+        let be32 = |at: usize| u32::from_be_bytes(scr[at..at + 4].try_into().unwrap());
+        let mut header = scr[..64].to_vec();
+        header[4..8].fill(0);
+        assert_eq!(be32(4), crc32fast::hash(&header));
+        assert_eq!(be32(12) as usize, scr.len() - 64);
+        assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
+        assert_eq!(be32(64) as usize, include_bytes!("boot.cmd").len());
+        assert_eq!(&scr[72..72 + 6], b"# qdOS");
     }
-    conf
+
+    #[test]
+    fn partitions_are_aligned() {
+        let at = offsets(2048);
+        assert!(at.iter().all(|a| a % MIB == 0), "{at:?}");
+        assert_eq!(at[DATA], (1 + 64 + 2 + 512) * MIB);
+    }
 }

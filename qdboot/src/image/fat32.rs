@@ -28,9 +28,9 @@ const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_LFN: u8 = 0x0F;
 
 /// A FAT32 filesystem builder. Collects files and directories in memory,
-/// then writes the complete filesystem in one pass.
+/// then writes the complete filesystem in one pass. Its bytes do not depend on
+/// where the partition sits, so one volume can be written at several offsets.
 pub struct Fat32Writer {
-    partition_offset: u64,   // byte offset in the disk image
     partition_sectors: u32,  // total sectors in the partition
     cluster_size: u32,
     fat_sectors: u32,        // sectors of one FAT copy
@@ -51,7 +51,7 @@ struct Dir {
 }
 
 impl Fat32Writer {
-    pub fn new(partition_offset: u64, partition_size: u64) -> io::Result<Self> {
+    pub fn new(partition_size: u64) -> io::Result<Self> {
         let partition_sectors = u32::try_from(partition_size / SECTOR as u64)
             .map_err(|_| io::Error::other("partition too large for FAT32"))?;
         // The cluster sizes `mkfs.fat -F 32` picks.
@@ -93,7 +93,6 @@ impl Fat32Writer {
         };
 
         Ok(Self {
-            partition_offset,
             partition_sectors,
             cluster_size,
             fat_sectors,
@@ -201,22 +200,20 @@ impl Fat32Writer {
     }
 
     /// Writes `data` to `clusters`, zero-filling the rest of the last one.
-    fn write_chain(&self, f: &mut (impl Write + Seek), clusters: &[u32], data: &[u8]) -> io::Result<()> {
+    fn write_chain(&self, f: &mut (impl Write + Seek), base: u64, clusters: &[u32], data: &[u8]) -> io::Result<()> {
         let mut buf = vec![0u8; self.cluster_size as usize];
         let chunks = data.chunks(buf.len()).chain(std::iter::repeat(&[][..]));
         for (&cluster, chunk) in clusters.iter().zip(chunks) {
             buf[..chunk.len()].copy_from_slice(chunk);
             buf[chunk.len()..].fill(0);
-            f.seek(SeekFrom::Start(self.partition_offset + self.cluster_offset(cluster)))?;
+            f.seek(SeekFrom::Start(base + self.cluster_offset(cluster)))?;
             f.write_all(&buf)?;
         }
         Ok(())
     }
 
-    /// Write the complete FAT32 filesystem to the image.
-    pub fn write(&self, f: &mut (impl Write + Seek)) -> io::Result<()> {
-        let base = self.partition_offset;
-
+    /// Writes the complete filesystem to `f`, starting at byte `base`.
+    pub fn write(&self, f: &mut (impl Write + Seek), base: u64) -> io::Result<()> {
         // ── BPB (Boot Parameter Block) ──────────────
         let mut bpb = [0u8; 512];
         bpb[0] = 0xEB; bpb[1] = 0x58; bpb[2] = 0x90; // jump + nop
@@ -279,10 +276,10 @@ impl Fat32Writer {
         }
 
         for dir in &self.dirs {
-            self.write_chain(f, &dir.clusters, &dir.entries)?;
+            self.write_chain(f, base, &dir.clusters, &dir.entries)?;
         }
         for (clusters, data) in &self.files {
-            self.write_chain(f, clusters, data)?;
+            self.write_chain(f, base, clusters, data)?;
         }
         Ok(())
     }
@@ -453,14 +450,14 @@ mod tests {
         // Create a 64MB partition image
         let size: u64 = 64 * 1024 * 1024;
         let mut buf = vec![0u8; size as usize];
-        let mut fat = Fat32Writer::new(0, size).unwrap();
+        let mut fat = Fat32Writer::new(size).unwrap();
 
         fat.add_file("vmlinuz", &[0x42; 1024]).unwrap();
         fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
         fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\nLABEL qdos\n  KERNEL /vmlinuz\n  INITRD /initrd.cpio\n").unwrap();
 
         let mut cursor = io::Cursor::new(&mut buf);
-        fat.write(&mut cursor).unwrap();
+        fat.write(&mut cursor, 0).unwrap();
 
         // Verify BPB
         assert_eq!(buf[510], 0x55);
@@ -470,14 +467,14 @@ mod tests {
 
     #[test]
     fn too_small_for_fat32() {
-        assert!(Fat32Writer::new(0, 0).is_err());
-        assert!(Fat32Writer::new(0, 32 << 20).is_err());
-        assert!(Fat32Writer::new(0, 33 << 20).is_ok());
+        assert!(Fat32Writer::new(0).is_err());
+        assert!(Fat32Writer::new(32 << 20).is_err());
+        assert!(Fat32Writer::new(33 << 20).is_ok());
     }
 
     #[test]
     fn a_full_partition_is_an_error() {
-        let mut fat = Fat32Writer::new(0, 33 << 20).unwrap();
+        let mut fat = Fat32Writer::new(33 << 20).unwrap();
         fat.add_file("fits", &vec![0; 16 << 20]).unwrap();
         let full = fat.add_file("dir/too-much", &vec![0; 17 << 20]).unwrap_err();
         assert_eq!(full.to_string(), "the files do not fit the 33 MiB FAT32 partition");
@@ -490,7 +487,7 @@ mod tests {
         let file = File::create(&path).unwrap();
         file.set_len(size).unwrap();
 
-        let mut fat = Fat32Writer::new(0, size).unwrap();
+        let mut fat = Fat32Writer::new(size).unwrap();
         let kernel: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
         fat.add_file("vmlinuz-virt", &kernel).unwrap();
         fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
@@ -500,7 +497,7 @@ mod tests {
             fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), &[n; 100]).unwrap();
         }
         let mut out = io::BufWriter::new(file);
-        fat.write(&mut out).unwrap();
+        fat.write(&mut out, 0).unwrap();
         out.flush().unwrap();
 
         let mut bpb = [0u8; 512];
