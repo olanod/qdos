@@ -29,9 +29,43 @@ const BOOT_MARKERS: &[&str] = &[
 const HOTPLUG_MARKER: &str = "also has the root's UUID, not mounted";
 /// The supervisor's unmount of the root, before it ends the machine.
 const UNMOUNT_MARKER: &str = "Unmounted /qdos";
+/// The stand-in user process's last line: its working directory holds /qdos.
+const USER_READY: &str = " INFO user: inside /qdos";
+/// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
+/// number. It runs as uid and gid 1000 with nothing more, and can reach none of
+/// the daemon's files nor its socket.
+const USER_REPORT: &[&str] = &[
+    "Uid: 1000 1000 1000 1000",
+    "Gid: 1000 1000 1000 1000",
+    "Groups:",
+    "CapInh: 0000000000000000",
+    "CapPrm: 0000000000000000",
+    "CapEff: 0000000000000000",
+    "CapBnd: 0000000000000000",
+    "CapAmb: 0000000000000000",
+    "NoNewPrivs: 1",
+    "env:",
+    "cwd: /",
+    "pid: {pid}",
+    "fd 0: /dev/null",
+    "fd 1: /dev/null",
+    "fd 2: pipe:[#]",
+    "fd 3: socket:[#]",
+    // The listing's own.
+    "fd 4: /proc/{pid}/fd",
+    // /proc is mounted with hidepid=2.
+    "pids: {pid}",
+    "create /run/user-test: Permission denied (os error 13)",
+    "create /user-test: Read-only file system (os error 30)",
+    "create /qdos/user-test: Permission denied (os error 13)",
+    "connect /run/qdos/system.sock: Permission denied (os error 13)",
+    "inside /qdos",
+];
 // Under KVM; an emulated board gets `slowdown` times as long.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
+/// For the stand-in to report, once the boot markers are in.
+const USER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Long enough for a sysrq kill to end the machine.
 const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 
@@ -51,12 +85,15 @@ fn boots_and_stops_on_ctrl_alt_del() {
             let plugged = Instant::now();
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
             println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY));
             vm.monitor("sendkey ctrl-alt-delete");
             vm.wait_for_exit();
         }
     }
+    check_user_report(&vm.log());
     let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
-    vm.check(&markers, &[UNMOUNT_MARKER, "supervisor: powering off (code=0)"]);
+    let ending = ["user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
+    vm.check(&markers, &ending);
 }
 
 /// The IPC task cannot bind its socket, so the system stops by itself. Booted
@@ -114,6 +151,32 @@ fn a_late_failure_reboots() {
         "supervisor: rebooting after a failure (code=137)",
     ];
     vm.check(BOOT_MARKERS, &ending);
+}
+
+/// Requires the stand-in's report, line by line, as `USER_REPORT` has it.
+fn check_user_report(log: &str) {
+    // A kernel line that cuts into one makes it match nothing.
+    let report: Vec<_> = log.lines().filter_map(|line| Some(line.split_once(" INFO user: ")?.1)).collect();
+    let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
+    let expected: Vec<_> = USER_REPORT.iter().map(|line| line.replace("{pid}", pid)).collect();
+    let same = report.len() == expected.len() && report.iter().zip(&expected).all(|(line, e)| matches(e, line));
+    assert!(same, "the user process reported\n{}\ninstead of\n{}", report.join("\n"), expected.join("\n"));
+}
+
+/// Whether `line` is `pattern`, where each `#` stands for a number.
+fn matches(pattern: &str, line: &str) -> bool {
+    let mut parts = pattern.split('#');
+    let Some(mut rest) = parts.next().and_then(|first| line.strip_prefix(first)) else {
+        return false;
+    };
+    for part in parts {
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        match rest[digits..].strip_prefix(part) {
+            Some(after) if digits > 0 => rest = after,
+            _ => return false,
+        }
+    }
+    rest.is_empty()
 }
 
 fn var(name: &str) -> String {
@@ -178,7 +241,8 @@ impl Vm {
             .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
             .arg("-no-reboot")
             .arg("-append")
-            .arg(format!("console={} panic=-1 {cmdline}", board.console));
+            // `quiet`, as the boards have it: the kernel's lines would cut into ours.
+            .arg(format!("console={} panic=-1 quiet {cmdline}", board.console));
         Vm::start(qemu, &work, board.slowdown)
     }
 

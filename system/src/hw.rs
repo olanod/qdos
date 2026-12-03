@@ -64,7 +64,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     let socket = net::socket_with(
         AddressFamily::NETLINK,
         SocketType::RAW,
-        SocketFlags::NONBLOCK,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
         Some(KOBJECT_UEVENT),
     )?;
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;

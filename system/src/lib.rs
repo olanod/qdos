@@ -31,6 +31,7 @@ mod ipc;
 mod line_ring;
 mod network;
 mod system;
+mod user_process;
 
 unsafe extern "C" {
     fn fork() -> i32;

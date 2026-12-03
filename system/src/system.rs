@@ -11,7 +11,7 @@ use tracing::{error, info, warn};
 
 use crate::bus::Bus;
 use crate::ipc::{self, Request};
-use crate::{hw, network};
+use crate::{hw, network, user_process::{self, User}};
 
 /// How the system ended.
 #[derive(Debug, PartialEq)]
@@ -27,6 +27,8 @@ struct Services {
     devices: JoinHandle<io::Result<()>>,
     ipc: JoinHandle<io::Result<()>>,
     network: JoinHandle<()>,
+    /// Not a service: its end is not the system's.
+    user: Option<User>,
 }
 
 /// Starts the services, announces the system ready and runs until a signal, a
@@ -59,6 +61,7 @@ pub async fn run() -> Outcome {
         let bus = bus.clone();
         async move { ipc::run(qdos_system_api::socket_path().as_ref(), bus, requests_tx).await }
     });
+    let user = user_process::start();
     ready(&bus);
 
     let stop_signal = async {
@@ -67,7 +70,7 @@ pub async fn run() -> Outcome {
             _ = sigterm.recv() => {}
         }
     };
-    let services = Services { devices, ipc, network };
+    let services = Services { devices, ipc, network, user };
     wait_and_stop(services, &bus, &mut requests, stop_signal).await
 }
 
@@ -116,6 +119,9 @@ async fn wait_and_stop(
     // The IPC task gives its clients a moment to receive `stopping`.
     stopped("IPC task", &mut services.ipc, Duration::from_secs(1)).await;
     services.ipc.abort();
+    if let Some(user) = services.user {
+        user.stop().await;
+    }
     services.devices.abort();
     stopped("device task", &mut services.devices, Duration::from_secs(1)).await;
     // Dropping the devices closed the network task's inbox.
@@ -154,6 +160,7 @@ mod tests {
             devices: tokio::spawn(pending()),
             ipc: tokio::spawn(pending()),
             network: tokio::spawn(pending()),
+            user: None,
         }
     }
 
