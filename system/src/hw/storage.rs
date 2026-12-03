@@ -1,8 +1,14 @@
-use std::{fs::File, io::Write, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::Write,
+    os::unix::fs::FileExt,
+    path::Path,
+};
 
+use bootstate::{Copies, Position, SeqExhausted, Slot, env};
 use qdos_system_api::storage::{MountInfo, PartInfo};
 use rustix::{
-    fs::{Mode, OFlags, fchmod, fstat, mkdir, open, openat, renameat, stat},
+    fs::{Mode, OFlags, StatVfsMountFlags, fchmod, fstat, mkdir, open, openat, renameat, stat, statvfs},
     io::Errno,
     mount::{MountFlags, UnmountFlags, mount_remount, unmount},
     process::geteuid,
@@ -110,6 +116,83 @@ fn write_failure_log(dir: &Path, header: &str, log: &[u8]) -> io::Result<()> {
     Ok(renameat(&dir, "failure.new", &dir, "failure")?)
 }
 
+/// Commits `running` if this boot is a trial, once the root, mounted from the
+/// partition `root`, has stayed mounted long enough. A normal boot logs nothing.
+pub async fn commit(root: &str, running: Slot) {
+    let root = root.to_owned();
+    let committed = spawn_blocking(move || write_commit(&root, running)).await;
+    match committed.map_err(io::Error::other).and_then(|written| written) {
+        Ok(true) => info!("Committed slot {running}"),
+        Ok(false) => {}
+        Err(e) => warn!("Slot {running} stays uncommitted: {e}"),
+    }
+}
+
+/// Writes the state that commits `running`, if this boot is a trial, to the copies
+/// on the disk of `root`, and tells whether it did. Returns only once the write is on
+/// the device.
+fn write_commit(root: &str, running: Slot) -> io::Result<bool> {
+    let parts = state_partitions(root)?;
+    let mut blobs = [[0; env::SIZE]; 2];
+    for (part, blob) in parts.iter().zip(&mut blobs) {
+        File::open(dev_path(part))
+            .and_then(|copy| copy.read_exact_at(blob, 0))
+            .map_err(|e| io::Error::other(format!("reading {part}: {e}")))?;
+    }
+    let Some(write) = trial_commit(&Copies::read(&blobs[0], &blobs[1]), running).map_err(io::Error::other)? else {
+        return Ok(false);
+    };
+    // btrfs turns read-only on an error.
+    if statvfs(ROOT_MOUNT)?.f_flag.contains(StatVfsMountFlags::RDONLY) {
+        return Err(io::Error::other("the root is read-only"));
+    }
+    let part = match write.position {
+        Position::First => &parts[0],
+        Position::Second => &parts[1],
+    };
+    // On the device, through its write cache, before the caller logs the commit.
+    let written = OpenOptions::new().write(true).open(dev_path(part)).and_then(|copy| {
+        copy.write_all_at(&write.blob, 0)?;
+        copy.sync_data()
+    });
+    written.map_err(|e| io::Error::other(format!("writing {part}: {e}")))?;
+    Ok(true)
+}
+
+/// The write that commits `running`, if this boot is a trial: the running slot is not
+/// the committed one, or no copy is valid.
+fn trial_commit(copies: &Copies, running: Slot) -> Result<Option<bootstate::Write>, SeqExhausted> {
+    match copies.current() {
+        Some((_, state)) if state.slot == running => Ok(None),
+        _ => copies.write(running, running).map(Some),
+    }
+}
+
+/// The partitions named `state1` and `state2` on the disk that holds the partition
+/// `root`, and on no other: a second disk cannot redirect the commit.
+fn state_partitions(root: &str) -> io::Result<[String; 2]> {
+    let part = std::fs::canonicalize(format!("/sys/class/block/{root}"))?;
+    let disk = part.parent().ok_or_else(|| io::Error::other("the root has no disk"))?;
+    let mut found = [None, None];
+    for entry in std::fs::read_dir(disk)? {
+        // Not every entry is a partition, nor even a directory.
+        let Ok(uevent) = std::fs::read_to_string(entry?.path().join("uevent")) else {
+            continue;
+        };
+        let field = |key| uevent.lines().find_map(|line| line.strip_prefix(key));
+        let at = match field("PARTNAME=") {
+            Some("state1") => 0,
+            Some("state2") => 1,
+            _ => continue,
+        };
+        found[at] = found[at].take().or(field("DEVNAME=").map(str::to_owned));
+    }
+    match found {
+        [Some(first), Some(second)] => Ok([first, second]),
+        _ => Err(io::Error::other("no state1 and state2 partitions on the root's disk")),
+    }
+}
+
 /// Size in bytes of the disk or partition `name`, 0 if unknown.
 async fn dev_size(name: &str) -> u64 {
     fs::read_to_string(format!("/sys/class/block/{name}/size"))
@@ -122,6 +205,8 @@ async fn dev_size(name: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    use bootstate::{Seq, State};
 
     use super::*;
 
@@ -144,5 +229,56 @@ mod tests {
         write_failure_log(&dir, "second\n\n", b"c\n").unwrap();
         assert_eq!(fs::read(dir.join("failure")).unwrap(), b"second\n\nc\n");
         assert!(!dir.join("failure.new").exists());
+    }
+
+    fn state(seq: u32, slot: Slot, next: Slot) -> State {
+        State { seq: Seq::new(seq).unwrap(), slot, next }
+    }
+
+    /// Two copies holding `states`; `None` is a blank copy.
+    fn copies(states: [Option<State>; 2]) -> [env::Blob; 2] {
+        states.map(|state| state.map_or([0; env::SIZE], |state| state.encode()))
+    }
+
+    /// Applies the commit of `running`, if there is one, and returns the current
+    /// copy read back.
+    fn commit_on(mut blobs: [env::Blob; 2], running: Slot) -> Option<(Position, State)> {
+        let write = trial_commit(&Copies::read(&blobs[0], &blobs[1]), running).unwrap()?;
+        let at = match write.position {
+            Position::First => 0,
+            Position::Second => 1,
+        };
+        blobs[at] = write.blob;
+        Copies::read(&blobs[0], &blobs[1]).current()
+    }
+
+    #[test]
+    fn a_normal_boot_commits_nothing() {
+        let (a, b) = (state(3, Slot::A, Slot::A), state(2, Slot::B, Slot::B));
+        assert_eq!(commit_on(copies([Some(a), Some(b)]), Slot::A), None);
+        assert_eq!(commit_on(copies([None, Some(b)]), Slot::B), None);
+        // A trial U-Boot could not consume stays pending.
+        assert_eq!(commit_on(copies([Some(state(3, Slot::A, Slot::B)), Some(b)]), Slot::A), None);
+    }
+
+    #[test]
+    fn a_trial_commits_the_running_slot_over_the_other_copy() {
+        let consumed = copies([Some(state(3, Slot::A, Slot::A)), Some(state(2, Slot::A, Slot::B))]);
+        assert_eq!(commit_on(consumed, Slot::B), Some((Position::Second, state(4, Slot::B, Slot::B))));
+        // A fallback from a committed slot that did not load.
+        let fell_back = copies([None, Some(state(7, Slot::B, Slot::B))]);
+        assert_eq!(commit_on(fell_back, Slot::A), Some((Position::First, state(8, Slot::A, Slot::A))));
+    }
+
+    #[test]
+    fn lost_state_is_committed_afresh() {
+        let committed = commit_on(copies([None, None]), Slot::B);
+        assert_eq!(committed, Some((Position::First, state(1, Slot::B, Slot::B))));
+    }
+
+    #[test]
+    fn an_exhausted_seq_is_an_error() {
+        let [first, second] = copies([Some(state(Seq::MAX.get(), Slot::A, Slot::A)), None]);
+        assert_eq!(trial_commit(&Copies::read(&first, &second), Slot::B), Err(SeqExhausted));
     }
 }

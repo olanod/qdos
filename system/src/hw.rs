@@ -7,6 +7,7 @@ use crate::{
     bus::Bus,
     network::{Iface, read_iface},
 };
+use bootstate::Slot;
 use rustix::{
     io::Errno,
     mount::{MountFlags, mount},
@@ -28,7 +29,7 @@ use tokio::{
     io::{self, Interest, unix::AsyncFd},
     sync::mpsc,
     task,
-    time::{self, Duration},
+    time::{self, Duration, Instant},
 };
 use tracing::{debug, info, trace, warn};
 
@@ -37,6 +38,10 @@ pub mod input;
 pub(crate) mod storage;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
+
+/// How long the root stays mounted before the running slot counts as healthy and a
+/// trial commits (docs/boot-updates.md, "Health and the watchdog").
+const HEALTHY: Duration = Duration::from_secs(30);
 
 /// Read a sysfs file and trim whitespace. Returns empty string on failure.
 pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
@@ -60,6 +65,13 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     if args.root.is_none() {
         warn!("No qd.root on the kernel command line: no root is mounted");
     }
+    // Without a slot from the boot script, the boot state is left alone.
+    let slot = args.slot.and_then(|name| {
+        Slot::parse(name).or_else(|| {
+            warn!("qd.slot={name} is neither A nor B: the boot state is left alone");
+            None
+        })
+    });
     // Bound before the first module load, so no uevent is missed.
     let socket = net::socket_with(
         AddressFamily::NETLINK,
@@ -77,6 +89,8 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
         root: None,
+        slot,
+        healthy_at: None,
         ifaces: HashMap::new(),
         net,
         uevents,
@@ -139,6 +153,10 @@ pub struct Devices {
     /// The device the root filesystem was mounted from. Kept after its removal:
     /// the mount outlives the device node.
     root: Option<String>,
+    /// The slot the boot script booted, if it named one: the update machinery is on.
+    slot: Option<Slot>,
+    /// When the slot counts as healthy and may commit; set when the root is mounted.
+    healthy_at: Option<Instant>,
     displays: display::Displays,
     inputs: input::Inputs,
     /// Network interfaces and their last link state.
@@ -165,6 +183,12 @@ impl Devices {
                     }
                 },
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
+                () = sleep_until(self.healthy_at) => {
+                    self.healthy_at = None;
+                    if let (Some(root), Some(slot)) = (&self.root, self.slot) {
+                        storage::commit(root, slot).await;
+                    }
+                },
             }
         }
     }
@@ -220,6 +244,14 @@ impl Devices {
             device::Event::Removed(_) => self.inputs.remove(id),
             device::Event::Changed(_) => {}
         }
+    }
+}
+
+/// Sleeps until `deadline`; without one, for ever.
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -424,6 +456,9 @@ impl Devices {
         match storage::mount_root(name).await {
             Ok(info) => {
                 self.root = Some(name.to_owned());
+                if self.slot.is_some() {
+                    self.healthy_at = Some(Instant::now() + HEALTHY);
+                }
                 let root = qdos_system_api::storage::Event::Root(info);
                 self.bus.lock().retain("storage/root", "storage/root", root);
             }

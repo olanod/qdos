@@ -1797,6 +1797,7 @@ dependencies = [
 name = "qdos-system"
 version = "0.1.0"
 dependencies = [
+ "bootstate",
  "btrfs",
  "conduits",
  "etherparse",

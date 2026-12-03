@@ -20,7 +20,8 @@ pub enum Slot {
 }
 
 impl Slot {
-    fn parse(s: &str) -> Option<Self> {
+    /// `A` or `B`, as the state and the kernel command line spell it.
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "A" => Some(Self::A),
             "B" => Some(Self::B),
@@ -33,6 +34,12 @@ impl Slot {
             Self::A => "A",
             Self::B => "B",
         }
+    }
+}
+
+impl fmt::Display for Slot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

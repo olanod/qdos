@@ -19,6 +19,7 @@ qdos-system-api = { path = "../system-api", features = ["log"] }
 rusty-input = { path = "../support/rusty-input" }
 conduits = { path = "../support/conduits" }
 btrfs = { path = "../support/btrfs" }
+bootstate = { path = "../support/bootstate", optional = true }
 etherparse = "0.19"
 
 [dev-dependencies]
@@ -27,5 +28,5 @@ tokio = { version = "1.49.0", features = ["test-util"] }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro = []
+distro = ["dep:bootstate"]
 distro-linux = ["distro"]
