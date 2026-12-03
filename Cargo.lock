@@ -173,6 +173,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bootstate"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
 name = "btrfs"
 version = "0.1.0"
 dependencies = [
