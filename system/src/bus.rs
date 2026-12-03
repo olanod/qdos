@@ -87,7 +87,7 @@ mod tests {
     use qdos_system_api::{display, system};
 
     fn ready() -> display::Event {
-        let info = display::DisplayInfo { card: "card0".into(), dev_path: String::new(), connectors: vec![] };
+        let info = display::DisplayInfo { card: "card0".into(), connectors: vec![] };
         display::Event::Ready(info)
     }
 

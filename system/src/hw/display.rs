@@ -85,11 +85,7 @@ fn retained_key(card: &str) -> String {
 }
 
 fn ready(card: &str, connectors: &[ConnectorInfo]) -> display::Event {
-    display::Event::Ready(display::DisplayInfo {
-        card: card.into(),
-        dev_path: format!("/dev/dri/{card}"),
-        connectors: connectors.to_vec(),
-    })
+    display::Event::Ready(display::DisplayInfo { card: card.into(), connectors: connectors.to_vec() })
 }
 
 /// The connectors of `new` that are not in `old` as they are. A connector that

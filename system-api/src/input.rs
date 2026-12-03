@@ -26,8 +26,8 @@ pub struct DeviceInfo {
 /// descriptors.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
-    /// Comes with the device's descriptor, opened read-only and non-blocking:
-    /// the one message that carries one.
+    /// Comes with the device's descriptor, opened read-only and non-blocking.
+    /// No message but this and a display's `Ready` carries one.
     DeviceAdded(DeviceInfo),
     /// Its descriptor, and every copy of it, was revoked before this was sent.
     DeviceRemoved(DeviceId),

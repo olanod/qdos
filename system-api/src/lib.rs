@@ -194,7 +194,6 @@ mod tests {
         };
         let info = display::DisplayInfo {
             card: "card99".into(),
-            dev_path: "/dev/dri/card99".into(),
             connectors: (0..1000).map(connector).collect(),
         };
         let display = encode(&ToUser::Event(Event::Display(display::Event::Ready(info))));

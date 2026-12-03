@@ -70,6 +70,7 @@ const USER_REPORT: &[&str] = &[
     "connect /run/qdos/system.sock: No such file or directory (os error 2)",
     // Devices come to it only as descriptors.
     "open /dev/input/event#: Permission denied (os error 13)",
+    "open /dev/dri/card#: Permission denied (os error 13)",
     // The daemon sets max_user_namespaces to 0.
     "unshare user namespace: No space left on device (os error 28)",
     "inside /qdos",
@@ -78,6 +79,11 @@ const USER_REPORT: &[&str] = &[
 const GOT: &str = " INFO user: got: ";
 /// Its prefix for what it reads from a device it was given.
 const READ: &str = " INFO user: read: ";
+/// Its line for the card's lease, tried once more after its connection ended:
+/// the daemon closed the card, its master, before it closed the connection. A new
+/// buffer can still be made, but the mode is refused and the lease holds nothing.
+const LEASE_ENDED: &str = " INFO user: read: display card0: mode 1280x800: CRTC: Permission denied (os error 13); \
+                           lease: 0 CRTC(s), no connector";
 // Under KVM; an emulated board gets `slowdown` times as long.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -117,7 +123,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
     let (key, stopping, revoked) = (key_a(&log), format!("{GOT}system stopping"), revoked(&log));
     let stopped = ["user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    let ending = [&[key.as_str(), &stopping, &revoked], &stopped[..]].concat();
+    let ending = [&[key.as_str(), &stopping, &revoked, LEASE_ENDED], &stopped[..]].concat();
     vm.check_board(&markers, &ending);
     // The system process stopped its watchdog: the ending ran unguarded.
     assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
@@ -269,7 +275,13 @@ fn missing_received(log: &str) -> Vec<String> {
         format!("hello {}", qdos_system_api::VERSION),
         "system ready".into(),
         "root vda6 at /qdos".into(),
-        "display card0 ready: Virtual-1 connected".into(),
+        // With its lease, which holds the card's CRTC and connector, and through
+        // which it sets the connector's first mode, QEMU's default size, with a
+        // buffer of its own. It cannot open the card again through /proc: no
+        // revoke would reach that open file.
+        "display card0 ready: Virtual-1 connected; lease: 1 CRTC(s), Virtual-1; mode 1280x800 set; \
+         opened again: Permission denied (os error 13)"
+            .into(),
         // With its descriptor, open read-only and of the same name. It cannot open
         // the device again through /proc: no revoke would reach that open file.
         format!(

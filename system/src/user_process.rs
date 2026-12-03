@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use qdos_system_api::{Request, input};
+use qdos_system_api::Request;
 use rustix::{
     io::{Errno, FdFlags, dup2, fcntl_setfd},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
@@ -36,7 +36,7 @@ use tokio::{
 use tracing::{error, info, warn};
 
 use crate::bus::Bus;
-use connection::Connection;
+use connection::{Connection, Device};
 
 mod connection;
 
@@ -107,7 +107,7 @@ fn spawn(program: &str) -> io::Result<Process> {
             Ok(Process {
                 pidfd: AsyncFd::with_interest(pidfd, Interest::READABLE)?,
                 stderr: pipe::Receiver::from_owned_fd(stderr.into())?,
-                connection: Connection::new(ours, Box::new(open_input))?,
+                connection: Connection::new(ours, Box::new(open))?,
             })
         });
     match &process {
@@ -121,9 +121,24 @@ fn spawn(program: &str) -> io::Result<Process> {
     process
 }
 
-/// Opens input device `id` for the process: read-only, non-blocking.
-fn open_input(id: input::DeviceId) -> io::Result<OwnedFd> {
-    rusty_input::open(rusty_input::DeviceId(id.0)).map_err(io::Error::other)
+/// Opens `device` for the process; returns the open file its grant keeps and
+/// the descriptor to send. An input device is opened read-only and
+/// non-blocking, and a copy of that open file is sent. A card's open file is
+/// its master, which leases every CRTC and connector the card has, and the
+/// lessee is sent.
+fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
+    match device {
+        Device::Input(id) => {
+            let file = rusty_input::open(rusty_input::DeviceId(id.0)).map_err(io::Error::other)?;
+            Ok((file.try_clone()?, file))
+        }
+        Device::Card(card) => {
+            let master = rusty_drm::open(format!("/dev/dri/{card}"))?;
+            let rusty_drm::Resources { crtcs, connectors } = rusty_drm::resources(&master)?;
+            let lessee = rusty_drm::create_lease(&master, &[crtcs, connectors].concat())?;
+            Ok((master, lessee))
+        }
+    }
 }
 
 /// In the child, between fork and exec, in this order: makes `connection` its

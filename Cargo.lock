@@ -1846,6 +1846,7 @@ dependencies = [
  "eyra",
  "qdos-system-api",
  "rustix",
+ "rusty-drm",
  "rusty-input",
  "signal-hook 0.4.4",
  "tokio",
@@ -1882,6 +1883,7 @@ dependencies = [
  "eyra",
  "qdos-system-api",
  "rustix",
+ "rusty-drm",
  "rusty-input",
 ]
 

@@ -1,7 +1,8 @@
 //! Stands in for the user process in development images: reports on stderr, one
 //! fact per line, what it was given and what it can reach, then each message its
-//! connection brings, and stays in `/qdos` until it is killed. The smoke tests
-//! read all of it from the serial console.
+//! connection brings and what the devices and leases it was given allow, and
+//! stays in `/qdos` until it is killed. The smoke tests read all of it from the
+//! serial console.
 
 use std::{
     collections::BTreeMap,
@@ -26,6 +27,7 @@ use rustix::{
     fs::OFlags,
     net::{self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendFlags},
 };
+use rusty_drm::ModeInfo;
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, InputEvent, KeyState, codes};
 
 fn main() {
@@ -78,15 +80,8 @@ fn main() {
         Err(e) => eprintln!("connect /run/qdos/system.sock: {e}"),
     }
     // Devices come only as descriptors: the nodes are root's.
-    let event = |entry: fs::DirEntry| entry.file_name().to_str()?.strip_prefix("event")?.parse::<u32>().ok();
-    let first = fs::read_dir("/dev/input").ok().and_then(|dir| dir.flatten().filter_map(event).min());
-    match first.map(|n| format!("/dev/input/event{n}")) {
-        Some(path) => match fs::File::open(&path) {
-            Ok(_) => eprintln!("open {path}: opened"),
-            Err(e) => eprintln!("open {path}: {e}"),
-        },
-        None => eprintln!("open /dev/input/event*: none"),
-    }
+    open_first("/dev/input", "event");
+    open_first("/dev/dri", "card");
     if let Err(e) = std::env::set_current_dir("/qdos") {
         return eprintln!("cd /qdos: {e}");
     }
@@ -107,8 +102,8 @@ fn main() {
 
 /// Says Hello, now that the state holds the root, and prints each message it
 /// gets as `got: …` and each key pressed or released on a device it was given as
-/// `read: …`, until the connection closes. Then reads each device once more:
-/// by then the daemon has revoked them all.
+/// `read: …`, until the connection closes. Then reads each device once more,
+/// and sets each lease's mode again: by then the daemon has taken them all back.
 fn talk(connection: &OwnedFd) {
     if let Err(e) = net::send(connection, &encode(&FromUser::Hello { version: VERSION }), SendFlags::NOSIGNAL) {
         return eprintln!("got: error {e}");
@@ -116,6 +111,7 @@ fn talk(connection: &OwnedFd) {
     let mut buf = vec![0; MAX_TO_USER];
     // By id, each with whether it is still read: one that failed is only held.
     let mut devices: BTreeMap<u32, (Device, bool)> = BTreeMap::new();
+    let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
     loop {
         let polled: Vec<u32> = devices.iter().filter(|(_, (_, read))| *read).map(|(id, _)| *id).collect();
         let fds = iter::once(connection.as_fd()).chain(polled.iter().map(|id| devices[id].0.as_fd()));
@@ -125,7 +121,7 @@ fn talk(connection: &OwnedFd) {
         }
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
         // The connection first: at a stop, `Stopping` is sent before the revoke.
-        if ready[0] && !receive(connection, &mut buf, &mut devices) {
+        if ready[0] && !receive(connection, &mut buf, &mut devices, &mut leases) {
             break;
         }
         for (id, _) in polled.iter().zip(&ready[1..]).filter(|(_, ready)| **ready) {
@@ -140,11 +136,77 @@ fn talk(connection: &OwnedFd) {
             Err(e) => eprintln!("read: input {id}: {}", std::io::Error::from(e)),
         }
     }
+    for (card, lease) in leases {
+        let set = set_mode(&lease.fd, lease.target);
+        eprintln!("read: display {card}: {set}; lease: {}", holds(&lease.fd).0);
+    }
 }
 
-/// Receives and prints one message, and keeps the device it gives. False at the
-/// connection's end.
-fn receive(connection: &OwnedFd, buf: &mut [u8], devices: &mut BTreeMap<u32, (Device, bool)>) -> bool {
+/// A card's lease, and where its mode was set, to set it again at the end.
+struct Lease {
+    fd: OwnedFd,
+    target: Option<Target>,
+}
+
+/// A CRTC, the connector it is to drive, and the mode.
+type Target = (u32, u32, ModeInfo);
+
+/// What `lease` holds, in short, and where to set a mode: the first CRTC, and
+/// the first connected connector with its first mode.
+fn holds(lease: &OwnedFd) -> (String, Option<Target>) {
+    let res = match rusty_drm::resources(lease) {
+        Ok(res) => res,
+        Err(e) => return (format!("resources: {e}"), None),
+    };
+    let (mut names, mut target) = (Vec::new(), None);
+    for &id in &res.connectors {
+        match rusty_drm::connector(lease, id) {
+            Ok(conn) => {
+                if let (None, true, Some(&crtc), Some(&mode)) =
+                    (target, conn.connected(), res.crtcs.first(), conn.modes.first())
+                {
+                    target = Some((crtc, id, mode));
+                }
+                names.push(conn.name());
+            }
+            Err(e) => names.push(format!("connector {id}: {e}")),
+        }
+    }
+    let names = if names.is_empty() { "no connector".into() } else { names.join(", ") };
+    (format!("{} CRTC(s), {names}", res.crtcs.len()), target)
+}
+
+/// Sets `target`'s mode with a new dumb buffer, as far as the lease allows.
+fn set_mode(lease: &OwnedFd, target: Option<Target>) -> String {
+    let Some((crtc, connector, mode)) = target else { return "no mode to set".into() };
+    let (width, height) = (mode.hdisplay.into(), mode.vdisplay.into());
+    let set = rusty_drm::create_dumb(lease, width, height)
+        .map_err(|e| format!("dumb buffer: {e}"))
+        .and_then(|dumb| rusty_drm::add_fb(lease, width, height, &dumb).map_err(|e| format!("framebuffer: {e}")))
+        .and_then(|fb| rusty_drm::set_crtc(lease, crtc, fb, &[connector], &mode).map_err(|e| format!("CRTC: {e}")));
+    match set {
+        Ok(()) => format!("mode {width}x{height} set"),
+        Err(e) => format!("mode {width}x{height}: {e}"),
+    }
+}
+
+/// Opens what `fd` is open on again, through `/proc`: a new open file, which no
+/// revoke would reach.
+fn open_again(fd: &OwnedFd) -> String {
+    match fs::File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())) {
+        Ok(_) => "opened".into(),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Receives and prints one message, and keeps the device or lease it gives.
+/// False at the connection's end.
+fn receive(
+    connection: &OwnedFd,
+    buf: &mut [u8],
+    devices: &mut BTreeMap<u32, (Device, bool)>,
+    leases: &mut BTreeMap<String, Lease>,
+) -> bool {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let flags = RecvFlags::TRUNC | RecvFlags::CMSG_CLOEXEC;
@@ -185,11 +247,7 @@ fn receive(connection: &OwnedFd, buf: &mut [u8], devices: &mut BTreeMap<u32, (De
                 Ok(_) => "read-write".into(),
                 Err(e) => e.to_string(),
             };
-            // A new open file of the device is one no revoke would reach.
-            let again = match fs::File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())) {
-                Ok(_) => "opened".to_string(),
-                Err(e) => e.to_string(),
-            };
+            let again = open_again(&fd);
             match Device::from_fd(DeviceId(info.id.0), fd) {
                 Ok(device) => {
                     let name = &device.info().name;
@@ -199,15 +257,25 @@ fn receive(connection: &OwnedFd, buf: &mut [u8], devices: &mut BTreeMap<u32, (De
                 Err(e) => eprintln!("got: {}; descriptor: {access}, {e}", line(&msg)),
             }
         }
-        (ToUser::Event(Event::Input(input::Event::DeviceAdded(_))), None) => {
+        (ToUser::Event(Event::Display(display::Event::Ready(info))), Some(fd)) => {
+            let (held, target) = holds(&fd);
+            let set = set_mode(&fd, target);
+            eprintln!("got: {}; lease: {held}; {set}; opened again: {}", line(&msg), open_again(&fd));
+            leases.insert(info.card.clone(), Lease { fd, target });
+        }
+        (ToUser::Event(Event::Input(input::Event::DeviceAdded(_)) | Event::Display(display::Event::Ready(_))), None) => {
             eprintln!("got: error: {} came without a descriptor", line(&msg))
         }
         (_, Some(_)) => eprintln!("got: error: {} came with a descriptor", line(&msg)),
         (_, None) => {
             match msg {
                 ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(devices.remove(&id.0)),
+                ToUser::Event(Event::Display(display::Event::Lost { ref card })) => drop(leases.remove(card)),
                 // The state that follows replaces what was known.
-                ToUser::Lagged => devices.clear(),
+                ToUser::Lagged => {
+                    devices.clear();
+                    leases.clear();
+                }
                 _ => {}
             }
             eprintln!("got: {}", line(&msg));
@@ -270,6 +338,19 @@ fn line(msg: &ToUser) -> String {
 /// `key:` and each of `values` after a space.
 fn report<T: Display>(key: &str, values: impl IntoIterator<Item = T>) {
     eprintln!("{key}:{}", values.into_iter().map(|v| format!(" {v}")).collect::<String>());
+}
+
+/// Opens the lowest-numbered `{dir}/{prefix}N`.
+fn open_first(dir: &str, prefix: &str) {
+    let number = |entry: fs::DirEntry| entry.file_name().to_str()?.strip_prefix(prefix)?.parse::<u32>().ok();
+    let first = fs::read_dir(dir).ok().and_then(|entries| entries.flatten().filter_map(number).min());
+    match first.map(|n| format!("{dir}/{prefix}{n}")) {
+        Some(path) => match fs::File::open(&path) {
+            Ok(_) => eprintln!("open {path}: opened"),
+            Err(e) => eprintln!("open {path}: {e}"),
+        },
+        None => eprintln!("open {dir}/{prefix}*: none"),
+    }
 }
 
 fn create(path: &str) {
