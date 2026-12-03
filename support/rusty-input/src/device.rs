@@ -1,6 +1,7 @@
 //! evdev device: opens `/dev/input/eventN`, queries capabilities, classifies.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
@@ -209,4 +210,33 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
     }
 
     Ok(DeviceKind::Other)
+}
+
+/// The `/dev/input/eventN` devices present, in order.
+pub fn enumerate_input_devices() -> Result<Vec<DeviceId>> {
+    use rustix::fs::{Dir, Mode, OFlags};
+
+    let dir_fd = rustix::fs::open(
+        "/dev/input",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(Error::from)?;
+
+    let mut dir = Dir::read_from(&dir_fd).map_err(Error::from)?;
+    let mut out = Vec::new();
+    while let Some(entry) = dir.next() {
+        let entry = entry.map_err(Error::from)?;
+        let name = entry.file_name().to_bytes();
+        let Ok(name) = core::str::from_utf8(name) else {
+            continue;
+        };
+        if let Some(idx) = name.strip_prefix("event")
+            && let Ok(idx) = idx.parse::<u32>()
+        {
+            out.push(DeviceId(idx));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
 }

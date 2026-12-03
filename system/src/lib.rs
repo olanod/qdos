@@ -166,12 +166,6 @@ fn run_system() {
         });
 
         // These actors need /run to be mounted.
-
-        // Input devices: read /dev/input/event* directly, publish to input/*.
-        // Only meaningful on real hardware where /dev/input exists.
-        #[cfg(feature = "distro")]
-        let _input = hw::input::input_manager(broker.clone());
-
         let ipc = ipc::IpcBridge::spawn(broker.clone());
         let sys = System::spawn(System::new(broker, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;

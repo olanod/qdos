@@ -11,7 +11,7 @@ std = ["alloc"]
 uinput = ["std"]
 
 [dependencies]
-rustix = { workspace = true, features = ["fs", "event", "net"] }
+rustix = { workspace = true, features = ["fs"] }
 
 [[example]]
 name = "dump"

@@ -1,15 +1,14 @@
 //! `rusty-input` — kernel-API input handling for Linux.
 //!
-//! Direct evdev + netlink uevent, no `libudev` / `libinput` / `udevd`.
+//! Direct evdev, no `libudev` / `libinput` / `udevd`.
 //!
 //! This crate intentionally exposes raw, untranslated events. Higher layers
-//! (the qdos system daemon's `InputActor`) handle keymapping, modifier
+//! (the qdos system daemon) handle keymapping, modifier
 //! tracking, hotkey routing, and similar policy.
 //!
 //! # Layering
 //!
 //! - [`Device`] — open `/dev/input/eventN`, query capabilities, read events
-//! - [`UeventSocket`] — kernel hotplug notifications
 //! - [`enumerate_input_devices`] — discover currently-present devices
 //!
 //! All file descriptors are non-blocking and exposed via `AsFd`, so the
@@ -27,15 +26,10 @@ mod error;
 mod sys;
 #[cfg(feature = "uinput")]
 pub mod uinput;
-mod uevent;
 
-pub use device::{Device, DeviceId, DeviceInfo, DeviceKind};
+pub use device::{Device, DeviceId, DeviceInfo, DeviceKind, enumerate_input_devices};
 pub use error::{Error, Result};
 pub use sys::{INPUT_EVENT_SIZE, InputEvent};
-pub use uevent::{
-    Uevent, UeventAction, UeventSocket, enumerate_input_devices, input_device_id,
-    trigger_input_coldplug,
-};
 
 /// Event-value semantics for an `EV_KEY` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

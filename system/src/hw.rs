@@ -52,7 +52,7 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
 ///
 /// `evdev` is the userspace input interface that exposes `/dev/input/eventN`
 /// character devices. Without it, input class devices exist in sysfs but
-/// never materialize under /dev — the input manager would see nothing.
+/// never materialize under /dev — no input device could be opened.
 const ESSENTIAL_MODULES: &[&str] = &["af_packet", "btrfs", "evdev"];
 
 /// Modules we never want loaded even if a modalias resolves to them.
@@ -61,7 +61,7 @@ const ESSENTIAL_MODULES: &[&str] = &["af_packet", "btrfs", "evdev"];
 /// `kernel_power_off()` immediately on the very first ACPI power-button
 /// press, with no chance for userspace to react. We use the regular
 /// `button` driver instead, which exposes the power button as a normal
-/// evdev device that our InputManager can route to whoever wants it.
+/// evdev device that we can route to whoever wants it.
 const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
 
 /// virtio-gpu in QEMU sends no connector uevent while DRM master is held, so
@@ -91,8 +91,7 @@ const BOARD_MODULES: &[&str] = {
     { &[] }
 };
 
-/// Mounts /dev, /proc, /sys and /run, then loads the board and essential
-/// modules, which the input manager needs before it starts.
+/// Mounts /dev, /proc, /sys and /run, then loads the board and essential modules.
 pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     mount_essential().await?;
     // Bound before the first module load, so no uevent is missed.
@@ -106,6 +105,7 @@ pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<De
     let kernel_ver = crate::kernel::release().await;
     let mut hw = Devices {
         displays: display::Displays::new(broker.clone(), "/sys/class/drm"),
+        inputs: input::Inputs::new(broker.clone()),
         broker,
         disks: HashSet::new(),
         root: None,
@@ -131,6 +131,7 @@ pub struct Devices {
     /// the mount outlives the device node.
     root: Option<String>,
     displays: display::Displays,
+    inputs: input::Inputs,
     /// Network interfaces and their last link state.
     ifaces: HashMap<String, LinkState>,
     net: mpsc::Sender<Iface>,
@@ -206,10 +207,16 @@ impl Devices {
                 self.displays.add(card).await;
             }
         }
+        for id in class_entries("input").await.iter().filter_map(|name| input::device_id(name)) {
+            let _ = self.inputs.add(id);
+        }
     }
 
     async fn handle(&mut self, event: device::Event) {
-        if let device::Event::Added(device::Info { modalias: Some(modalias), .. }) = &event {
+        // Input aliases name only handlers, and evdev, the one wanted, is essential.
+        if let device::Event::Added(device::Info { modalias: Some(modalias), subsystem, .. }) = &event
+            && subsystem.as_deref() != Some("input")
+        {
             let modules = self.mod_db.find_modules(modalias);
             self.load_modules(modules, modalias).await;
         }
@@ -222,9 +229,28 @@ impl Devices {
             Some("block") => self.handle_block_event(&event).await,
             Some("net") => self.handle_net_event(&event).await,
             Some("drm") => self.handle_drm_event(&event).await,
+            Some("input") => self.handle_input_event(&event),
             _ => {}
         }
         self.publish(topic, event);
+    }
+
+    /// Acts on `input/eventN` devices only: the subsystem also reports `inputN`,
+    /// `mouseN` and `mice`.
+    fn handle_input_event(&mut self, event: &device::Event) {
+        let (device::Event::Added(info) | device::Event::Removed(info) | device::Event::Changed(info)) =
+            event;
+        let devname = info.devname.as_deref().and_then(|name| name.strip_prefix("input/"));
+        let Some(id) = devname.and_then(input::device_id) else {
+            return;
+        };
+        match event {
+            device::Event::Added(_) => {
+                let _ = self.inputs.add(id);
+            }
+            device::Event::Removed(_) => self.inputs.remove(id),
+            device::Event::Changed(_) => {}
+        }
     }
 }
 
