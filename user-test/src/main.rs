@@ -65,6 +65,7 @@ fn main() {
         .unwrap_or_default();
     pids.sort();
     report("pids", pids);
+    show("modules_disabled", "/proc/sys/kernel/modules_disabled");
     create("/run/user-test");
     create("/user-test");
 
@@ -350,6 +351,14 @@ fn open_first(dir: &str, prefix: &str) {
             Err(e) => eprintln!("open {path}: {e}"),
         },
         None => eprintln!("open {dir}/{prefix}*: none"),
+    }
+}
+
+/// `key:` and what `path` holds, trimmed.
+fn show(key: &str, path: &str) {
+    match fs::read_to_string(path) {
+        Ok(value) => eprintln!("{key}: {}", value.trim()),
+        Err(e) => eprintln!("{key}: {e}"),
     }
 }
 

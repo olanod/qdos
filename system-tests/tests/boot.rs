@@ -42,7 +42,8 @@ const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 const USER_READY: &str = " INFO user: inside /qdos";
 /// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
 /// number. It runs as uid and gid 1000 with nothing more, can reach none of the
-/// daemon's files, finds no socket to connect to, and cannot make a user namespace.
+/// daemon's files, finds no socket to connect to, and cannot make a user namespace
+/// nor load a module.
 const USER_REPORT: &[&str] = &[
     "Uid: 1000 1000 1000 1000",
     "Gid: 1000 1000 1000 1000",
@@ -64,6 +65,8 @@ const USER_REPORT: &[&str] = &[
     "fd 4: /proc/{pid}/fd",
     // /proc is mounted with hidepid=2.
     "pids: {pid}",
+    // The daemon forbids loading modules once it has loaded the board's.
+    "modules_disabled: 1",
     "create /run/user-test: Permission denied (os error 13)",
     "create /user-test: Read-only file system (os error 30)",
     "create /qdos/user-test: Permission denied (os error 13)",

@@ -65,7 +65,7 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
 }
 
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
-/// the board's modules.
+/// the board's modules, the last that may be loaded.
 pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     mount_essential().await?;
     let cmdline = fs::read_to_string("/proc/cmdline").await.unwrap_or_default();
@@ -95,6 +95,12 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
     load_modules().await;
+    // The image holds no other module, and none may come from anywhere else: no
+    // driver to bind to what is plugged in, and no code in the kernel. Until the
+    // next boot.
+    if let Err(e) = fs::write("/proc/sys/kernel/modules_disabled", "1").await {
+        warn!("Disabling module loading failed: {e}");
+    }
     Ok(Devices {
         displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
         bus,
