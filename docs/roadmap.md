@@ -266,7 +266,7 @@ table.
      their ending; none may print `PANIC`. **A step that changes a behaviour names its
      marker, and adds it first if there is none.**
    - `just smoke [profile] [board]` boots `qemu-x86` (the default, with KVM) or
-     `qemu-aarch64` (emulated, about 5 s) and requires the same of both.
+     `qemu-aarch64` (emulated, about 10 s) and requires the same of both.
    - `just smoke_slow [profile] [board]` (about 35 s) kills the system process after
      it has run for 30 s and requires the reboot; on the x86 board it also panics the
      kernel and requires the watchdog's reset.
@@ -809,8 +809,10 @@ is the path that needs nothing new from the process.
   do not have: no test reaches for the host's cgroups. Three fallbacks, each one
   WARN: without cgroup v2 the kill is of the first process alone, as before;
   without the process controller the limit is missing; without `cgroup.kill`
-  (before Linux 5.14) the kill falls back the same way. None of the three was run:
-  both QEMU kernels have all of it, and the A733's kernel is not known.
+  (before Linux 5.14) the kill falls back the same way. The second runs in a smoke
+  test, booted with `cgroup_disable=pids`: the process is in its cgroup, has no
+  limit, and is killed at the stop. The other two were not run: both QEMU kernels
+  have what they need, and the A733's kernel is not known.
 - Three smoke tests, each with a word on the kernel command line. For two the
   stand-in forks a child that only waits, then sends a second Hello
   (`qd.user-test=second-hello`) or exits (`=exit`). They require the daemon's lines
@@ -833,7 +835,7 @@ is the path that needs nothing new from the process.
   the kill keeps its 100 ms, after which the WARN is `did not stop` and the
   supervisor reaps. A process with many input devices open can overrun that.
 - The stop's total is unchanged: about 204 ms on x86 and 240 ms on emulated aarch64.
-- Not tested: the three fallbacks; a join that fails; the limit being reached; a
+- Not tested: two of the three fallbacks; a join that fails; the limit being reached; a
   stop that arrives while a killed process has not ended (`did not end`); any
   hardware. One run took 122 ms, past the old limit, but after the change: the wait
   without a limit was not seen to fail first as a test. A spawn that fails half-way,
@@ -847,7 +849,8 @@ is the path that needs nothing new from the process.
   the logger's prefix and with control characters escaped. Past that the daemon
   leaves its pipe unread, so the process blocks in its write: no line is dropped,
   nothing counts drops, and the daemon spends no time reading a flood. A host test
-  with the clock paused pins the rate; seen to fail first.
+  with the clock paused pins the rate, and that an hour of quiet earns no more than
+  the burst; seen to fail without the limit, and without that cap.
 - Why: the log is the serial console, written as each line comes, and the ring kept
   for a failure. A console of 115200 baud carries about 11 KiB a second, and the
   stop has 1.1 s to spare inside the supervisor's 2 s: the burst and the rate take
