@@ -1,0 +1,12 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux", "hw-rpi-zero2w"]
+alpine = "v3.24"
+packages = ["linux-rpi", "linux-firmware-brcm"]
+
+[boot]
+image = "qdos-rpizero2w.img"
+kernel = "vmlinuz-rpi"
+dtb = "dtbs-rpi/broadcom/bcm2710-rpi-zero-2-w.dtb"
+cmdline = "quiet console=ttyS1,115200 vt.global_cursor_default=0"
+first_partition = 2048

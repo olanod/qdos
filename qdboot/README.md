@@ -1,44 +1,49 @@
 # qdboot
 
-`qdboot` creates bootable qdOS disk images. It downloads Alpine Linux
-packages, bundles the system binary and UI, and produces a single `.img`
-file that can be flashed to an SD card or booted in QEMU.
+`qdboot` creates bootable qdOS disk images. It fetches the Alpine Linux
+packages a board needs, packs the system binary into an initrd, and produces a
+single `.img` file that can be flashed to an SD card or booted in QEMU.
 
 ## Usage
 
 ```sh
-# Build for x86 QEMU
-cargo run -p qdboot -- --target QemuX86 \
-    --bin target/release/qdos-ui-system \
-    --bin target/release/planet-aipe \
+# Pack an image for a board (`just install <board>` builds the daemon first)
+cargo run -p qdboot -- --board boards/qemu-x86.toml \
     target/x86_64-unknown-linux-gnu/release/qdos-system
 
-# Build for Librem 5
-cargo run -p qdboot -- --target Librem5 \
-    --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
-    target/aarch64-unknown-linux-gnu/release/qdos-system
+# Pin the board's packages to what the signed index offers now
+cargo run -p qdboot -- lock --board boards/qemu-x86.toml
 
 # Patch binaries into an existing image (fast iteration)
-cargo run -p qdboot -- --patch out/initrd.cpio \
-    --bin target/release/qdos-ui-system
+cargo run -p qdboot -- --patch out/initrd.cpio --board boards/qemu-x86.toml \
+    --bin target/release/some-tool
 ```
+
+Without `--board` it asks for the board interactively.
+
+## Boards
+
+A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
+target and features (read by the justfile), the Alpine release branch, the
+packages, and the boot section (image name, kernel, device tree, command line,
+first partition, firmware blob). The container profile has no boot section and
+is packed as a directory.
+
+Next to it, `boards/<name>.lock` pins every package to a version, size and
+SHA-256. A build uses exactly what the lock names, from the cache or the
+mirror, and never reads the index. `qdboot lock` is the only command that reads
+the index: it verifies its signature, checks each package against it and
+rewrites the lock. Commit the lock.
+
+The Librem 5's U-Boot comes from postmarketOS, whose signing key is not pinned,
+so that board cannot be locked.
 
 ## Output
 
-- **Hardware targets**: `out/qdos-<target>.img` — raw GPT disk image
+- **Hardware targets**: `out/<image>` — raw GPT disk image
   - Partition 1: FAT32 boot (kernel + initrd + DTBs + extlinux.conf)
   - Partition 2: btrfs labelled `qdos`, empty (the root filesystem the daemon mounts at `/qdos`)
-- **Container target**: `out/` directory with OCI-compatible rootfs
-
-## Supported targets
-
-| Target | Arch | Description |
-|--------|------|-------------|
-| `QemuX86` | x86_64 | QEMU development VM |
-| `Qemu` | aarch64 | QEMU aarch64 VM |
-| `Librem5` | aarch64 | Purism Librem 5 phone |
-| `RpiZero2W` | aarch64 | Raspberry Pi Zero 2 W |
-| `Container` | x86_64 | Podman/Docker rootfs |
+- **Container**: `out/` directory with OCI-compatible rootfs
 
 ## No external tools
 

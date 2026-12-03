@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::target::Target;
+use crate::board::Boot;
 use gpt::GptLayout;
 use fat32::Fat32Writer;
 
@@ -34,9 +34,9 @@ pub struct DiskImage {
 
 impl DiskImage {
     /// Create a new disk image file at `path`.
-    pub fn create(path: &Path, target: &Target, size: Option<u64>) -> io::Result<Self> {
+    pub fn create(path: &Path, boot: &Boot, size: Option<u64>) -> io::Result<Self> {
         let disk_size = size.unwrap_or(DEFAULT_DISK_SIZE);
-        let boot_start_lba = target.boot_part_start();
+        let boot_start_lba = boot.first_partition;
 
         let gpt = GptLayout::new(disk_size, boot_start_lba, BOOT_PARTITION_SIZE);
         let fat = Fat32Writer::new(
@@ -82,9 +82,8 @@ pub fn fat32_for_boot(partition_offset: u64) -> Fat32Writer {
 }
 
 /// Generate extlinux.conf for U-Boot.
-pub fn extlinux_conf(target: &Target) -> String {
-    let kernel = target.kernel_filename();
-    let cmdline = target.cmdline();
+pub fn extlinux_conf(boot: &Boot) -> String {
+    let (kernel, cmdline) = (&boot.kernel, &boot.cmdline);
     let mut conf = format!(
         "DEFAULT qdos\n\
          TIMEOUT 1\n\
@@ -94,8 +93,8 @@ pub fn extlinux_conf(target: &Target) -> String {
          \tINITRD /initrd.cpio\n\
          \tAPPEND {cmdline}\n"
     );
-    if let Some(dtb) = target.dtb_path() {
-        conf.push_str(&format!("\tFDT /{dtb}\n"));
+    if let Some(dtb) = &boot.dtb {
+        conf.push_str(&format!("\tFDT /{}\n", dtb.0.display()));
     }
     conf
 }

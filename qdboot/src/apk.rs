@@ -1,23 +1,24 @@
-//! Alpine packages, verified against the signed repository index (see docs/roadmap.md,
-//! "Package verification").
+//! Alpine packages, pinned by a board's lock file. The lock is resolved against the
+//! signed repository index (see docs/roadmap.md, "Package verification").
 
+use crate::board::Board;
 use base64ct::{Base64, Encoding};
 use directories::ProjectDirs;
 use flate2::bufread::{GzDecoder, MultiGzDecoder};
 use rsa::{Pkcs1v15Sign, PublicKey, pkcs8::DecodePublicKey};
+use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::{
-    fs,
+    fmt, fs,
     io::{self, Read},
+    ops::Deref,
     path::{Path, PathBuf},
 };
 
-// Plain HTTP by design: authenticity comes from the index signature, not the transport.
+// Plain HTTP by design: authenticity comes from the index signature and the lock.
 const ALPINE_MIRROR: &str = "http://ftp.halifax.rwth-aachen.de/alpine";
-const ALPINE_CHANNEL: &str = "latest-stable";
 const PMOS_MIRROR: &str = "http://mirror.postmarketos.org/postmarketos";
-const PMOS_CHANNEL: &str = "v25.06";
 
 /// Trusted index signers: the name after `.SIGN.RSA.` and its PEM public key.
 type Keys<'a> = [(&'a str, &'a str)];
@@ -41,6 +42,354 @@ const SIGNATURE_MEMBER_MAX: u64 = 64 << 10;
 /// about 2.5 MiB).
 const INDEX_MAX: u64 = 16 << 20;
 
+/// A package name, version or architecture: these end up in paths and URLs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Name(String);
+
+impl TryFrom<String> for Name {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._+-".contains(&b);
+        if s.len() <= 128
+            && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && !s.contains("..")
+            && s.bytes().all(allowed)
+        {
+            Ok(Name(s))
+        } else {
+            Err(format!("{s:?} is not a valid name"))
+        }
+    }
+}
+
+/// A release branch such as `v3.24`; never a moving one like `latest-stable`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Branch(String);
+
+impl TryFrom<String> for Branch {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        let number =
+            |n: &str| !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit());
+        match s.strip_prefix('v').and_then(|v| v.split_once('.')) {
+            Some((major, minor)) if number(major) && number(minor) => Ok(Branch(s)),
+            _ => Err(format!("{s:?} is not a release branch like \"v3.24\"")),
+        }
+    }
+}
+
+macro_rules! as_str {
+    ($($t:ty),*) => {$(
+        impl Deref for $t {
+            type Target = str;
+            fn deref(&self) -> &str {
+                &self.0
+            }
+        }
+        impl fmt::Display for $t {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    )*};
+}
+as_str!(Name, Branch);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Repo {
+    Main,
+    Community,
+    Postmarketos,
+}
+
+const ALPINE: &[Repo] = &[Repo::Main, Repo::Community];
+const PMOS: &[Repo] = &[Repo::Postmarketos];
+
+/// The packages `board` consumes and the repositories each may come from.
+fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
+    let pmos = board.postmarketos.iter().flat_map(|p| &p.packages);
+    board
+        .packages
+        .iter()
+        .map(|n| (n, ALPINE))
+        .chain(pmos.map(|n| (n, PMOS)))
+}
+
+/// A board's pinned packages: `boards/<name>.lock`, written by `qdboot lock`.
+#[derive(Serialize, Deserialize)]
+pub struct Lock {
+    arch: Name,
+    alpine: Branch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    postmarketos: Option<Branch>,
+    #[serde(default, rename = "package", skip_serializing_if = "Vec::is_empty")]
+    packages: Vec<Locked>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Locked {
+    name: Name,
+    version: Name,
+    repo: Repo,
+    size: u64,
+    /// Of the whole `.apk` file.
+    sha256: String,
+}
+
+impl Locked {
+    fn open(&self, bytes: Vec<u8>) -> io::Result<Package> {
+        if bytes.len() as u64 != self.size {
+            return Err(io::Error::other(format!(
+                "size is {} bytes, the lock says {}",
+                bytes.len(),
+                self.size
+            )));
+        }
+        let sha256 = sha256_hex(&bytes);
+        if sha256 != self.sha256 {
+            return Err(io::Error::other(format!(
+                "SHA-256 is {sha256}, the lock says {}",
+                self.sha256
+            )));
+        }
+        Package::new(bytes)
+    }
+}
+
+impl Lock {
+    /// Reads the lock next to `profile`, which must have been made for `board`.
+    pub fn load(profile: &Path, board: &Board) -> io::Result<Lock> {
+        let path = profile.with_extension("lock");
+        let relock = |why: String| {
+            io::Error::other(format!(
+                "{}: {why}; run `qdboot lock --board {}`",
+                path.display(),
+                profile.display()
+            ))
+        };
+        let text = fs::read_to_string(&path).map_err(|e| relock(e.to_string()))?;
+        let lock: Lock = toml::from_str(&text)
+            .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+        match lock.stale(board) {
+            Some(why) => Err(relock(why)),
+            None => Ok(lock),
+        }
+    }
+
+    /// Why the lock does not fit `board`, if it does not.
+    fn stale(&self, board: &Board) -> Option<String> {
+        let pmos = board.postmarketos.as_ref().map(|p| &p.branch);
+        if self.arch != board.arch
+            || self.alpine != board.alpine
+            || self.postmarketos.as_ref() != pmos
+        {
+            return Some(format!(
+                "it was made for {}, the profile wants {}",
+                self.target(),
+                Lock::for_board(board).target()
+            ));
+        }
+        wanted(board)
+            .find(|(name, _)| !self.packages.iter().any(|p| p.name == **name))
+            .map(|(name, _)| format!("it has no entry for {name}"))
+    }
+
+    /// An empty lock for `board`.
+    fn for_board(board: &Board) -> Lock {
+        Lock {
+            arch: board.arch.clone(),
+            alpine: board.alpine.clone(),
+            postmarketos: board.postmarketos.as_ref().map(|p| p.branch.clone()),
+            packages: Vec::new(),
+        }
+    }
+
+    fn target(&self) -> String {
+        let pmos = self
+            .postmarketos
+            .as_ref()
+            .map(|b| format!(" + postmarketOS {b}"));
+        format!(
+            "{} Alpine {}{}",
+            self.arch,
+            self.alpine,
+            pmos.unwrap_or_default()
+        )
+    }
+
+    fn repo_url(&self, repo: Repo) -> io::Result<String> {
+        Ok(match repo {
+            Repo::Main => format!("{ALPINE_MIRROR}/{}/main/{}", self.alpine, self.arch),
+            Repo::Community => format!("{ALPINE_MIRROR}/{}/community/{}", self.alpine, self.arch),
+            Repo::Postmarketos => {
+                let branch = self.postmarketos.as_ref().ok_or_else(|| {
+                    io::Error::other("a postmarketOS package, but no postmarketOS branch")
+                })?;
+                format!("{PMOS_MIRROR}/{branch}/{}", self.arch)
+            }
+        })
+    }
+
+    pub fn to_toml(&self) -> String {
+        let body = toml::to_string(self).expect("a lock serializes");
+        format!("# Generated by `qdboot lock`. Do not edit.\n\n{body}")
+    }
+
+    /// What changed since `old`, one line each.
+    pub fn changes(&self, old: Option<&Lock>) -> Vec<String> {
+        let mut changes = Vec::new();
+        let old_packages = old.map_or(&[][..], |o| &o.packages);
+        if let Some(old) = old.filter(|o| o.target() != self.target()) {
+            changes.push(format!("{} -> {}", old.target(), self.target()));
+        }
+        for p in &self.packages {
+            match old_packages.iter().find(|o| o.name == p.name) {
+                None => changes.push(format!("{} {} (new)", p.name, p.version)),
+                Some(o) if o.version != p.version => {
+                    changes.push(format!("{} {} -> {}", p.name, o.version, p.version))
+                }
+                Some(o) if o.sha256 != p.sha256 || o.size != p.size => changes.push(format!(
+                    "{} {}: same version, different file",
+                    p.name, p.version
+                )),
+                Some(_) => {}
+            }
+        }
+        for o in old_packages {
+            if !self.packages.iter().any(|p| p.name == o.name) {
+                changes.push(format!("{} {} (removed)", o.name, o.version));
+            }
+        }
+        changes
+    }
+}
+
+/// Where packages come from: the cache, else the mirror.
+pub struct Mirror<'a> {
+    cache: PathBuf,
+    keys: &'a Keys<'a>,
+    get: &'a dyn Fn(&str, u64) -> io::Result<Vec<u8>>,
+}
+
+impl Default for Mirror<'static> {
+    fn default() -> Self {
+        let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
+        Mirror {
+            cache: dirs.cache_dir().into(),
+            keys: KEYS,
+            get: &get,
+        }
+    }
+}
+
+impl Mirror<'_> {
+    /// The package `lock` names, checked against the lock.
+    pub fn package(&self, lock: &Lock, name: &Name) -> io::Result<Package> {
+        let locked = lock
+            .packages
+            .iter()
+            .find(|p| p.name == *name)
+            .ok_or_else(|| io::Error::other(format!("{name} is not in the lock")))?;
+        let file = format!("{name}-{}.apk", locked.version);
+        let url = lock.repo_url(locked.repo)?;
+        self.fetch(&lock.arch, &url, &file, locked.size, |bytes| {
+            locked.open(bytes)
+        })
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::other(format!(
+                "{e}: the locked {name} {} is neither cached nor on the mirror, which \
+                     keeps only the newest version; update the lock with `qdboot lock`",
+                locked.version
+            )),
+            _ => e,
+        })
+    }
+
+    /// Resolves the packages `board` wants in the signed indexes and checks each
+    /// against its index entry.
+    pub fn lock(&self, board: &Board) -> io::Result<Lock> {
+        let mut lock = Lock::for_board(board);
+        let repos = [Repo::Main, Repo::Community, Repo::Postmarketos]
+            .into_iter()
+            .filter(|r| wanted(board).any(|(_, rs)| rs.contains(r)));
+        // Every index is verified before any package is fetched.
+        let mut indexes = Vec::new();
+        for repo in repos {
+            let url = format!("{}/APKINDEX.tar.gz", lock.repo_url(repo)?);
+            let archive = (self.get)(&url, INDEX_MAX)?;
+            indexes.push((repo, verify_index(&archive, self.keys).map_err(at(&url))?));
+        }
+        for (name, repos) in wanted(board) {
+            let (repo, info) = indexes
+                .iter()
+                .filter(|(r, _)| repos.contains(r))
+                .find_map(|(r, index)| Some((*r, index.find(name)?)))
+                .ok_or_else(|| io::Error::other(format!("{name}: not in the {repos:?} index")))?;
+            let version = Name::try_from(info.version.to_owned())
+                .map_err(|e| io::Error::other(format!("{name}: {e}")))?;
+            let url = lock.repo_url(repo)?;
+            let file = format!("{name}-{version}.apk");
+            let package = self.fetch(&lock.arch, &url, &file, info.size, |b| {
+                Package::verify(b, &info)
+            })?;
+            lock.packages.push(Locked {
+                name: name.clone(),
+                version,
+                repo,
+                size: info.size,
+                sha256: sha256_hex(&package.bytes),
+            });
+        }
+        Ok(lock)
+    }
+
+    /// `file` from the cache, else from `repo_url`, if `check` accepts it. A cached file
+    /// it rejects is deleted.
+    fn fetch(
+        &self,
+        arch: &Name,
+        repo_url: &str,
+        file: &str,
+        size: u64,
+        check: impl Fn(Vec<u8>) -> io::Result<Package>,
+    ) -> io::Result<Package> {
+        // Per repository and arch, so no repository can answer for another.
+        let repo = repo_url.trim_start_matches("http://").replace('/', "_");
+        let dir = self.cache.join(&**arch).join(repo);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(file);
+        if let Some(package) = from_cache(&path, &check) {
+            return package;
+        }
+        let url = format!("{repo_url}/{file}");
+        // ureq fails a body of exactly `limit` bytes, so allow one more: the size check
+        // reports the mismatch.
+        let bytes = (self.get)(&url, size + 1)?;
+        let package = check(bytes).map_err(at(&url))?;
+        store(&path, &package.bytes)?;
+        Ok(package)
+    }
+}
+
+/// Downloads at most `limit` bytes. A 404 is `NotFound`.
+fn get(url: &str, limit: u64) -> io::Result<Vec<u8>> {
+    ureq::get(url)
+        .call()
+        .and_then(|r| r.into_body().into_with_config().limit(limit).read_to_vec())
+        .map_err(|e| {
+            let kind = match e {
+                ureq::Error::StatusCode(404) => io::ErrorKind::NotFound,
+                _ => io::ErrorKind::Other,
+            };
+            io::Error::new(kind, format!("{url}: {e}"))
+        })
+}
+
 pub type File<'a> = tar::Entry<'a, MultiGzDecoder<&'a [u8]>>;
 
 /// An entry from an Alpine package — either a regular file or a symlink.
@@ -49,13 +398,25 @@ pub enum Entry<'a> {
     Symlink { target: PathBuf },
 }
 
-/// A package file that matched its index entry.
+/// A package file that matched its lock or index entry.
 pub struct Package {
     bytes: Vec<u8>,
+    control_start: usize,
     data_start: usize,
 }
 
 impl Package {
+    fn new(bytes: Vec<u8>) -> io::Result<Self> {
+        // The package's own signature member is not checked: the index vouches for it.
+        let control_start = member_len(&bytes)?;
+        let data_start = control_start + member_len(&bytes[control_start..])?;
+        Ok(Package {
+            bytes,
+            control_start,
+            data_start,
+        })
+    }
+
     /// Checks a package against its signed index entry: the size, the control member
     /// against `C:`, and everything after it against the control's `datahash`.
     fn verify(bytes: Vec<u8>, info: &PackageInfo) -> io::Result<Self> {
@@ -66,19 +427,17 @@ impl Package {
                 info.size
             )));
         }
-        // The package's own signature member is not checked: the index vouches for it.
-        let control_start = member_len(&bytes)?;
-        let data_start = control_start + member_len(&bytes[control_start..])?;
-        let control = &bytes[control_start..data_start];
+        let package = Package::new(bytes)?;
+        let control = &package.bytes[package.control_start..package.data_start];
         if checksum(control) != info.checksum {
             return Err(io::Error::other(
                 "control checksum does not match the index",
             ));
         }
-        if sha256_hex(&bytes[data_start..]) != datahash(control)? {
+        if sha256_hex(&package.bytes[package.data_start..]) != datahash(control)? {
             return Err(io::Error::other("data hash does not match the control"));
         }
-        Ok(Package { bytes, data_start })
+        Ok(package)
     }
 
     /// Visits the files and symlinks of the verified data part.
@@ -144,97 +503,19 @@ fn datahash(control: &[u8]) -> io::Result<String> {
     Err(io::Error::other("control has no .PKGINFO"))
 }
 
-/// Package source definition.
-struct Repo {
-    mirror: &'static str,
-    channel: &'static str,
-    name: &'static str,
-}
-
-impl Repo {
-    fn url(&self) -> String {
-        format!("{}/{}/{}", self.mirror, self.channel, self.name)
-    }
-}
-
-const ALPINE_REPOS: &[Repo] = &[
-    Repo { mirror: ALPINE_MIRROR, channel: ALPINE_CHANNEL, name: "main" },
-    Repo { mirror: ALPINE_MIRROR, channel: ALPINE_CHANNEL, name: "community" },
-];
-
-const PMOS_REPOS: &[Repo] = &[
-    Repo { mirror: PMOS_MIRROR, channel: PMOS_CHANNEL, name: "aarch64" },
-];
-
-/// Fetch a package from Alpine repos.
-pub fn fetch_package(arch: &str, pkg: &str) -> io::Result<Package> {
-    fetch_from_repos(arch, pkg, ALPINE_REPOS)
-}
-
-/// Fetch a package from postmarketOS repos. Its signer is not pinned yet, so this
-/// fails with an unknown signer error.
-pub fn fetch_pmos_package(arch: &str, pkg: &str) -> io::Result<Package> {
-    fetch_from_repos(arch, pkg, PMOS_REPOS)
-}
-
-fn fetch_from_repos(arch: &str, pkg: &str, repos: &[Repo]) -> io::Result<Package> {
-    for repo in repos {
-        let repo_url = repo.url();
-        let dir = cache_dir(arch, &repo_url)?;
-        let url = format!("{repo_url}/{arch}");
-        let index = get_index(&url, &dir)?;
-        let Some(info) = index.find(pkg) else {
-            continue;
-        };
-        let file = format!("{pkg}-{}.apk", info.version);
-        let path = dir.join(&file);
-        if let Some(package) = from_cache(&path, |bytes| Package::verify(bytes, &info)) {
-            return package;
-        }
-        let url = format!("{url}/{file}");
-        // ureq fails a body of exactly `limit` bytes, so allow one more: the size check
-        // reports the mismatch.
-        let bytes = ureq::get(&url)
-            .call()
-            .and_then(|r| {
-                r.into_body()
-                    .into_with_config()
-                    .limit(info.size + 1)
-                    .read_to_vec()
-            })
-            .map_err(at(&url))?;
-        let package = Package::verify(bytes, &info).map_err(at(&url))?;
-        store(&path, &package.bytes)?;
-        return Ok(package);
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("{pkg}: not in any repository index"),
-    ))
-}
-
 /// Prefixes an error with the URL it came from.
-fn at<E: std::fmt::Display>(url: &str) -> impl Fn(E) -> io::Error {
+fn at<E: fmt::Display>(url: &str) -> impl Fn(E) -> io::Error {
     move |e| io::Error::other(format!("{url}: {e}"))
 }
 
-/// Per repository and arch, so no repository can answer for another.
-fn cache_dir(arch: &str, repo_url: &str) -> io::Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "qdos", "qdboot").expect("project dir");
-    let repo = repo_url.trim_start_matches("http://").replace('/', "_");
-    let dir = dirs.cache_dir().join(arch).join(repo);
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-/// Reads and verifies a cached file. One that fails is deleted, so the next run fetches
+/// Reads and checks a cached file. One that fails is deleted, so the next run fetches
 /// it again, and the failure is returned.
 fn from_cache<T>(
     path: &Path,
-    verify: impl FnOnce(Vec<u8>) -> io::Result<T>,
+    check: impl FnOnce(Vec<u8>) -> io::Result<T>,
 ) -> Option<io::Result<T>> {
     let bytes = fs::read(path).ok()?;
-    Some(verify(bytes).or_else(|e| {
+    Some(check(bytes).or_else(|e| {
         fs::remove_file(path)?;
         Err(io::Error::other(format!(
             "{}: {e}; deleted it",
@@ -243,49 +524,11 @@ fn from_cache<T>(
     }))
 }
 
-/// Writes next to the final name first, so an interrupted write is never cached.
-fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes next to the final name first, so an interrupted write is never seen.
+pub fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let partial = path.with_extension("part");
     fs::write(&partial, bytes)?;
     fs::rename(&partial, path)
-}
-
-fn get_index(url: &str, dir: &Path) -> io::Result<Index> {
-    let path = dir.join("APKINDEX.tar.gz");
-    let stamp = dir.join("last-modified");
-    let url = format!("{url}/APKINDEX.tar.gz");
-
-    let (current, modified) = match ureq::head(&url).call() {
-        Ok(response) => {
-            let modified = response
-                .headers()
-                .get("last-modified")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            (
-                modified.is_some() && fs::read_to_string(&stamp).ok() == modified,
-                modified,
-            )
-        }
-        Err(e) => {
-            eprintln!("qdboot: {url}: {e}, using the cached index");
-            (true, None)
-        }
-    };
-    if current && let Some(index) = from_cache(&path, |bytes| verify_index(&bytes, KEYS)) {
-        return index;
-    }
-
-    let archive = ureq::get(&url)
-        .call()
-        .and_then(|r| r.into_body().into_with_config().limit(INDEX_MAX).read_to_vec())
-        .map_err(at(&url))?;
-    let index = verify_index(&archive, KEYS).map_err(at(&url))?;
-    store(&path, &archive)?;
-    if let Some(modified) = modified {
-        fs::write(&stamp, modified)?;
-    }
-    Ok(index)
 }
 
 /// Checks the signature in the first gzip member of an `APKINDEX.tar.gz` and reads the
@@ -372,7 +615,7 @@ mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
     use rsa::{PrivateKey, pkcs8::EncodePublicKey};
-    use std::sync::LazyLock;
+    use std::{collections::HashMap, sync::LazyLock};
 
     static KEY: LazyLock<PrivateKey> =
         LazyLock::new(|| PrivateKey::new(&mut getrandom_04::SysRng, 1024).unwrap());
@@ -543,28 +786,281 @@ mod tests {
         assert!(error(verify_package(bytes, &entry)).contains("data hash"));
     }
 
-    /// The real files in the user's cache, if a pack run put them there.
-    #[test]
-    #[ignore]
-    fn real_cache() {
-        for arch in ["x86_64", "aarch64"] {
-            let dir = cache_dir(arch, &ALPINE_REPOS[0].url()).unwrap();
-            let Ok(archive) = fs::read(dir.join("APKINDEX.tar.gz")) else {
-                println!("{arch}: no cached index in {}", dir.display());
-                continue;
-            };
-            let index = verify_index(&archive, KEYS).unwrap();
-            let info = index.find("linux-virt").unwrap();
-            let path = dir.join(format!("linux-virt-{}.apk", info.version));
-            let package = Package::verify(fs::read(&path).unwrap(), &info).unwrap();
-            let mut files = 0;
-            package
-                .process_entries(|_, _| {
-                    files += 1;
-                    Ok(())
-                })
-                .unwrap();
-            println!("{arch}: verified {} ({files} entries)", path.display());
+    // The lock.
+
+    const MAIN: &str = "http://ftp.halifax.rwth-aachen.de/alpine/v3.24/main/x86_64";
+    const COMMUNITY: &str = "http://ftp.halifax.rwth-aachen.de/alpine/v3.24/community/x86_64";
+    const PROFILE: &str = "arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = [\"linux-virt\"]\n";
+
+    fn board(profile: &str) -> Board {
+        toml::from_str(profile).unwrap()
+    }
+
+    /// An empty directory under the test binary's own, not in `/tmp`.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::current_exe()
+            .unwrap()
+            .with_file_name("qdboot-tests")
+            .join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Serves `files` by URL; anything else is a 404.
+    fn server(files: HashMap<String, Vec<u8>>) -> impl Fn(&str, u64) -> io::Result<Vec<u8>> {
+        move |url, _| {
+            files
+                .get(url)
+                .cloned()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{url}: 404")))
         }
+    }
+
+    /// A mirror whose main repository holds `package()` under an index signed by
+    /// `signer`, and whose community repository is empty.
+    fn mirror_files(signer: &str) -> HashMap<String, Vec<u8>> {
+        let (bytes, entry) = package();
+        let (main, _) = signed_index(signer, &[], &format!("{entry}\n"));
+        let (community, _) = signed_index(signer, &[], "");
+        HashMap::from([
+            (format!("{MAIN}/APKINDEX.tar.gz"), main),
+            (format!("{COMMUNITY}/APKINDEX.tar.gz"), community),
+            (format!("{MAIN}/linux-virt-1.0-r0.apk"), bytes),
+        ])
+    }
+
+    fn lock_with(signer: &str, cache: &Path) -> io::Result<Lock> {
+        let (keys, get) = (keys(), server(mirror_files(signer)));
+        let mirror = Mirror {
+            cache: cache.into(),
+            keys: &keys,
+            get: &get,
+        };
+        mirror.lock(&board(PROFILE))
+    }
+
+    /// A lock made from the signed fake mirror, and the path its package is cached at.
+    fn locked(test: &str) -> (Lock, PathBuf, PathBuf) {
+        let cache = scratch(test);
+        let lock = lock_with(".SIGN.RSA.test.rsa.pub", &cache).unwrap();
+        let path = cache
+            .join("x86_64/ftp.halifax.rwth-aachen.de_alpine_v3.24_main_x86_64")
+            .join("linux-virt-1.0-r0.apk");
+        assert!(path.exists());
+        (lock, cache, path)
+    }
+
+    /// A mirror that serves nothing: a build must work from the cache alone.
+    fn offline<T>(cache: &Path, test: impl FnOnce(&Mirror) -> T) -> T {
+        let (keys, get) = (keys(), server(HashMap::new()));
+        test(&Mirror {
+            cache: cache.into(),
+            keys: &keys,
+            get: &get,
+        })
+    }
+
+    fn linux_virt() -> Name {
+        Name::try_from("linux-virt".to_owned()).unwrap()
+    }
+
+    #[test]
+    fn lock_records_the_signed_index() {
+        let (lock, _, path) = locked("lock_records");
+        let (bytes, _) = package();
+        let [p] = &lock.packages[..] else {
+            panic!("one package")
+        };
+        assert_eq!(
+            (&*p.name, &*p.version, p.repo),
+            ("linux-virt", "1.0-r0", Repo::Main)
+        );
+        assert_eq!(
+            (p.size, &*p.sha256),
+            (bytes.len() as u64, &*sha256_hex(&bytes))
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+
+        let text = lock.to_toml();
+        let parsed: Lock = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.to_toml(), text);
+        assert!(parsed.stale(&board(PROFILE)).is_none());
+        assert!(lock.changes(Some(&parsed)).is_empty());
+    }
+
+    #[test]
+    fn lock_refuses_unknown_signer() {
+        let err = error(lock_with(
+            ".SIGN.RSA.other.rsa.pub",
+            &scratch("lock_unknown_signer"),
+        ));
+        assert!(
+            err.contains(MAIN) && err.contains("unknown signer"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn lock_refuses_unsigned_index() {
+        let mut files = mirror_files(".SIGN.RSA.test.rsa.pub");
+        let index = files.get_mut(&format!("{MAIN}/APKINDEX.tar.gz")).unwrap();
+        index.drain(..member_len(index).unwrap());
+        let (keys, get) = (keys(), server(files));
+        let mirror = Mirror {
+            cache: scratch("lock_unsigned"),
+            keys: &keys,
+            get: &get,
+        };
+        let err = error(mirror.lock(&board(PROFILE)));
+        assert!(
+            err.contains("unsupported index signature DESCRIPTION"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn lock_refuses_wrongly_signed_index() {
+        let mut files = mirror_files(".SIGN.RSA.test.rsa.pub");
+        let index = files.get_mut(&format!("{MAIN}/APKINDEX.tar.gz")).unwrap();
+        let last = index.len() - 1;
+        index[last] ^= 1;
+        let (keys, get) = (keys(), server(files));
+        let mirror = Mirror {
+            cache: scratch("lock_wrongly_signed"),
+            keys: &keys,
+            get: &get,
+        };
+        let err = error(mirror.lock(&board(PROFILE)));
+        assert!(err.contains("does not verify"), "{err}");
+    }
+
+    #[test]
+    fn locked_build_from_cache() {
+        let (lock, cache, _) = locked("locked_cache");
+        offline(&cache, |m| m.package(&lock, &linux_virt())).unwrap();
+    }
+
+    #[test]
+    fn locked_build_downloads_exactly_the_lock() {
+        let (lock, _, _) = locked("locked_download_src");
+        let cache = scratch("locked_download");
+        let (keys, get) = (keys(), server(mirror_files("unused")));
+        let mirror = Mirror {
+            cache: cache.clone(),
+            keys: &keys,
+            get: &get,
+        };
+        mirror.package(&lock, &linux_virt()).unwrap();
+        // The second time it is cached.
+        offline(&cache, |m| m.package(&lock, &linux_virt())).unwrap();
+    }
+
+    #[test]
+    fn locked_build_rejects_flipped_byte() {
+        let (lock, cache, path) = locked("locked_flipped");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[100] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt())));
+        assert!(err.contains("linux-virt-1.0-r0.apk: SHA-256"), "{err}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn locked_build_rejects_wrong_size() {
+        let (mut lock, cache, path) = locked("locked_size");
+        lock.packages[0].size += 1;
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt())));
+        assert!(err.contains("size is"), "{err}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn locked_version_gone_from_mirror() {
+        let (mut lock, cache, _) = locked("locked_gone");
+        lock.packages[0].version = Name::try_from("0.9-r0".to_owned()).unwrap();
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt())));
+        assert!(err.contains("neither cached nor on the mirror"), "{err}");
+        assert!(err.contains("qdboot lock"), "{err}");
+    }
+
+    /// `Lock::load` on `lock` for `profile`.
+    fn load(test: &str, lock: &str, profile: &str) -> String {
+        let dir = scratch(test);
+        fs::write(dir.join("board.lock"), lock).unwrap();
+        error(Lock::load(&dir.join("board.toml"), &board(profile)))
+    }
+
+    #[test]
+    fn lock_missing() {
+        let err = error(Lock::load(
+            &scratch("lock_missing").join("board.toml"),
+            &board(PROFILE),
+        ));
+        assert!(err.contains("run `qdboot lock --board"), "{err}");
+    }
+
+    #[test]
+    fn lock_missing_entry() {
+        let (mut lock, _, _) = locked("lock_missing_entry_src");
+        lock.packages.clear();
+        let err = load("lock_missing_entry", &lock.to_toml(), PROFILE);
+        assert!(err.contains("no entry for linux-virt"), "{err}");
+        assert!(err.contains("run `qdboot lock --board"), "{err}");
+    }
+
+    #[test]
+    fn lock_branch_mismatch() {
+        let (lock, _, _) = locked("lock_branch_src");
+        let err = load(
+            "lock_branch",
+            &lock.to_toml(),
+            &PROFILE.replace("v3.24", "v3.23"),
+        );
+        assert!(err.contains("made for x86_64 Alpine v3.24"), "{err}");
+        assert!(err.contains("run `qdboot lock --board"), "{err}");
+    }
+
+    #[test]
+    fn lock_arch_mismatch() {
+        let (lock, _, _) = locked("lock_arch_src");
+        let err = load(
+            "lock_arch",
+            &lock.to_toml(),
+            &PROFILE.replace("x86_64", "aarch64"),
+        );
+        assert!(err.contains("wants aarch64"), "{err}");
+    }
+
+    #[test]
+    fn bad_names() {
+        for bad in [
+            "", "../x", "a/b", "a..b", ".hidden", "-flag", "a b", "a\nb", "a%2f",
+        ] {
+            assert!(Name::try_from(bad.to_owned()).is_err(), "{bad:?}");
+        }
+        for good in [
+            "linux-virt",
+            "6.18.66-r0",
+            "libstdc++",
+            "x86_64",
+            "1.2_git20250101-r1",
+        ] {
+            assert!(Name::try_from(good.to_owned()).is_ok(), "{good:?}");
+        }
+        for bad in [
+            "latest-stable",
+            "edge",
+            "v3",
+            "v3.24/main",
+            "v3.24.1",
+            "3.24",
+        ] {
+            assert!(Branch::try_from(bad.to_owned()).is_err(), "{bad:?}");
+        }
+        let lock = "arch = \"x86_64\"\nalpine = \"v3.24\"\n\n[[package]]\nname = \"linux-virt\"\n\
+                    version = \"../../x\"\nrepo = \"main\"\nsize = 1\nsha256 = \"\"\n";
+        assert!(load("bad_names", lock, PROFILE).contains("not a valid name"));
     }
 }

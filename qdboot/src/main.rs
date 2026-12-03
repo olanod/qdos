@@ -1,16 +1,28 @@
-use color_eyre::Result;
-use std::{path::PathBuf, process::exit, str::FromStr, thread::spawn};
+use color_eyre::{Result, eyre::eyre};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::exit,
+    thread::spawn,
+};
 
 mod apk;
+mod board;
 pub mod image;
 mod tui;
+
+const USAGE: &str = "usage:
+  qdboot --board <profile> [--out <dir>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+  qdboot lock --board <profile>
+  qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
+  qdboot [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
 
 fn main() -> Result<()> {
     color_eyre::install()?;
     let mut args = pico_args::Arguments::from_env();
 
-    let target: Option<String> = args.opt_value_from_str("--target")?;
-    let out_dir: Option<String> = args.opt_value_from_str("--out")?;
+    let profile: Option<PathBuf> = args.opt_value_from_str("--board")?;
+    let out_dir: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let extra_bins: Vec<PathBuf> = args
         .values_from_str("--bin")
@@ -19,50 +31,57 @@ fn main() -> Result<()> {
         .values_from_str("--dir")
         .unwrap_or_default();
 
-    if let Some(cpio_path) = patch_path {
-        let out_dir = cpio_path.parent().map(|p| p.to_path_buf());
-        installer::patch_initrd(cpio_path, extra_bins, extra_dirs)?;
-        // After patching the cpio, rebuild any .img in the same directory.
-        if let Some(out_dir) = out_dir {
-            installer::QDboot::update_images(&out_dir)?;
+    match (&args.finish()[..], profile, patch_path) {
+        ([command], Some(profile), None) if command == "lock" => lock(&profile),
+        ([], Some(profile), Some(cpio_path)) => {
+            let board = board::Board::load(&profile)?;
+            installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
+            // After patching the cpio, rebuild the image in the same directory.
+            match (cpio_path.parent(), &board.boot) {
+                (Some(out_dir), Some(boot)) => {
+                    installer::QDboot::rebuild_boot_partition(out_dir, boot)
+                }
+                _ => Ok(()),
+            }
         }
-        return Ok(());
-    }
-
-    let init_path: PathBuf = args
-        .free_from_str()
-        .expect("Usage: qdboot [--target <Target>] [--bin <path>]... [--dir <src>:<dest>]... <init-binary>");
-
-    if let Some(target_name) = target {
-        let out = out_dir.unwrap_or_else(|| "./out".into());
-        run_headless(init_path, &target_name, &out, extra_bins, extra_dirs)
-    } else {
-        run_interactive(init_path, extra_bins, extra_dirs)
+        ([init_path], Some(profile), None) => {
+            let (qboot, _) = installer::QDboot::new(init_path.into(), extra_bins, extra_dirs)?;
+            qboot.install(&profile, &out_dir)
+        }
+        ([init_path], None, None) => run_interactive(init_path.into(), extra_bins, extra_dirs),
+        _ => Err(eyre!(USAGE)),
     }
 }
 
-fn run_headless(init_path: PathBuf, target_name: &str, out_dir: &str, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
-    use tui::Field;
-    let target = target::Target::from_str(target_name)
-        .unwrap_or_else(|_| panic!("Unknown target: {target_name}"));
-
-    let config = tui::Fields::from([
-        (Field::Target, target.as_ref().to_string()),
-        (Field::OutDir, out_dir.into()),
-        (Field::User, "user".into()),
-    ]);
-
-    let (qboot, _) = installer::QDboot::new(init_path, extra_bins, extra_dirs)?;
-    qboot.install(&config)
+/// Resolves the board's packages in the signed index and writes its lock file.
+fn lock(profile: &Path) -> Result<()> {
+    let board = board::Board::load(profile)?;
+    let path = profile.with_extension("lock");
+    let old = fs::read_to_string(&path).ok();
+    let lock = apk::Mirror::default().lock(&board)?;
+    let text = lock.to_toml();
+    if old.as_deref() == Some(&text) {
+        println!("{}: unchanged", path.display());
+        return Ok(());
+    }
+    let old = old.and_then(|old| toml::from_str(&old).ok());
+    for change in lock.changes(old.as_ref()) {
+        println!("  {change}");
+    }
+    apk::store(&path, text.as_bytes())?;
+    println!("{}: written", path.display());
+    Ok(())
 }
 
 fn run_interactive(init_path: PathBuf, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
+    use tui::Field;
     let (qboot, updates) = installer::QDboot::new(init_path, extra_bins, extra_dirs)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
         let config = start.recv().expect("UI start");
-        qboot.install(&config).expect("ok")
+        let profile = Path::new("boards").join(format!("{}.toml", config[&Field::Target]));
+        qboot.install(&profile, Path::new(&config[&Field::OutDir])).expect("ok")
     });
 
     let code = match ratatui::run(|terminal| app.run(terminal))? {
@@ -85,15 +104,12 @@ pub mod installer {
         iter::successors,
         os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
-        str::FromStr,
         sync::mpsc::{self, Receiver, Sender},
     };
-    use strum::{EnumProperty, VariantArray};
 
     use crate::{
-        apk,
-        target::Target,
-        tui::{Field, Fields},
+        apk::{self, Lock, Mirror},
+        board::{Board, Boot},
     };
 
     pub struct QDboot {
@@ -128,21 +144,14 @@ pub mod installer {
             ))
         }
 
-        pub fn install(self, config: &Fields) -> Result<()> {
-            let out_dir = config
-                .get(&Field::OutDir)
-                .map(PathBuf::from)
-                .expect("outdir");
+        pub fn install(self, profile: &Path, out_dir: &Path) -> Result<()> {
+            let board = Board::load(profile)?;
+            let lock = Lock::load(profile, &board)?;
             if out_dir.exists() {
-                fs::remove_dir_all(&out_dir)?;
+                fs::remove_dir_all(out_dir)?;
             }
-            fs::create_dir(&out_dir)?;
-
-            let target = config
-                .get(&Field::Target)
-                .and_then(|t| Target::from_str(t).ok())
-                .expect("target");
-            let container = matches!(target, Target::Container);
+            fs::create_dir(out_dir)?;
+            let container = board.boot.is_none();
 
             // Install init binary: copy to dir or add to archive
             let mut archive = if container {
@@ -206,7 +215,7 @@ pub mod installer {
                             Self::create_parent_dirs(out, &archive_path, ino, 0o40755, parents)?;
                             Self::save_file_to_archive(out, &archive_path, ino, 0o100644, &mut file, size)?;
                         } else {
-                            Self::copy_to_dir(&out_dir, &archive_path, &mut file)?;
+                            Self::copy_to_dir(out_dir, &archive_path, &mut file)?;
                         }
                         let _ = self.updater.send(Update::File(archive_path));
                     }
@@ -214,9 +223,9 @@ pub mod installer {
             }
 
             // Process packages
-            let arch = target.get_str("arch").expect("target arch");
-            for pkg in target.packages() {
-                let package = apk::fetch_package(arch, pkg)?;
+            let mirror = Mirror::default();
+            for pkg in &board.packages {
+                let package = mirror.package(&lock, pkg)?;
                 package.process_entries(|path, entry| {
                     if let Some(fname) = path.file_name()
                         && fname.to_str().unwrap().starts_with('.')
@@ -228,7 +237,7 @@ pub mod installer {
                         apk::Entry::File(mut file) => {
                             if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
                                 if let Ok(boot_file) = path.strip_prefix("boot/") {
-                                    Self::copy_to_dir(&out_dir, boot_file, &mut file)?;
+                                    Self::copy_to_dir(out_dir, boot_file, &mut file)?;
                                     let _ = self.updater.send(Update::BootFile(boot_file.into()));
                                 } else {
                                     let mode = file.header().mode()?;
@@ -238,7 +247,7 @@ pub mod installer {
                                     let _ = self.updater.send(Update::File(path));
                                 }
                             } else {
-                                Self::copy_to_dir(&out_dir, &path, &mut file)?;
+                                Self::copy_to_dir(out_dir, &path, &mut file)?;
                                 let _ = self.updater.send(Update::File(path));
                             }
                         }
@@ -262,12 +271,12 @@ pub mod installer {
             }
 
             // Fetch postmarketOS packages (e.g. u-boot firmware)
-            for pkg in target.pmos_packages() {
-                let package = apk::fetch_pmos_package(arch, pkg)?;
+            for pkg in board.postmarketos.iter().flat_map(|p| &p.packages) {
+                let package = mirror.package(&lock, pkg)?;
                 package.process_entries(|path, entry| {
                     if let apk::Entry::File(mut file) = entry {
                         // Extract firmware files directly to out_dir
-                        Self::copy_to_dir(&out_dir, &path, &mut file)?;
+                        Self::copy_to_dir(out_dir, &path, &mut file)?;
                         let _ = self.updater.send(Update::File(path));
                     }
                     Ok(())
@@ -278,8 +287,8 @@ pub mod installer {
                 trailer(out)?;
             }
 
-            if !container {
-                Self::create_disk_image(&out_dir, target, &self.updater)?;
+            if let Some(boot) = &board.boot {
+                Self::create_disk_image(out_dir, boot, &self.updater)?;
             }
 
             Ok(())
@@ -372,18 +381,17 @@ pub mod installer {
     impl QDboot {
         /// Create a GPT disk image with FAT32 boot partition containing
         /// kernel, initrd, and DTBs. No external tools needed.
-        fn create_disk_image(out_dir: &Path, target: Target, updater: &Sender<Update>) -> Result<()> {
-            let img_name = format!("qdos-{}.img", target.as_ref().to_lowercase());
-            let img_path = out_dir.join(&img_name);
-            let _ = updater.send(Update::File(img_name.into()));
+        fn create_disk_image(out_dir: &Path, boot: &Boot, updater: &Sender<Update>) -> Result<()> {
+            let img_path = out_dir.join(&*boot.image);
+            let _ = updater.send(Update::File((&*boot.image).into()));
 
-            let mut image = crate::image::DiskImage::create(&img_path, &target, None)?;
+            let mut image = crate::image::DiskImage::create(&img_path, boot, None)?;
 
             // Embed board firmware (e.g., U-Boot for Librem5)
-            if let Some((fw_path, offset)) = target.embed_firmware() {
-                let src = out_dir.join(fw_path);
+            if let Some(firmware) = &boot.firmware {
+                let src = out_dir.join(&firmware.file.0);
                 if src.exists() {
-                    image.embed_firmware(&fs::read(&src)?, offset)?;
+                    image.embed_firmware(&fs::read(&src)?, firmware.offset)?;
                 }
             }
 
@@ -422,39 +430,18 @@ pub mod installer {
             }
 
             // Add extlinux.conf for U-Boot
-            let conf = crate::image::extlinux_conf(&target);
+            let conf = crate::image::extlinux_conf(boot);
             image.add_boot_file("extlinux/extlinux.conf", conf.as_bytes());
 
             image.finalize()?;
             Ok(())
         }
 
-        /// After patching initrd.cpio, rebuild disk images in the same dir.
-        pub fn update_images(out_dir: &Path) -> Result<()> {
-            for entry in fs::read_dir(out_dir)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                if !name_str.starts_with("qdos-") || !name_str.ends_with(".img") {
-                    continue;
-                }
-                let target_name = name_str
-                    .trim_start_matches("qdos-")
-                    .trim_end_matches(".img");
-                // Case-insensitive target lookup
-                let target = Target::VARIANTS.iter()
-                    .find(|t| t.as_ref().eq_ignore_ascii_case(target_name));
-                let Some(&target) = target else {
-                    eprintln!("  skip {name_str}: unknown target");
-                    continue;
-                };
-                Self::rebuild_boot_partition(out_dir, &entry.path(), &target)?;
-            }
-            Ok(())
-        }
-
-        fn rebuild_boot_partition(out_dir: &Path, img_path: &Path, target: &Target) -> Result<()> {
-            let boot_start = target.boot_part_start() * 512;
+        /// After patching initrd.cpio, rebuild the boot partition of the image in the
+        /// same dir.
+        pub fn rebuild_boot_partition(out_dir: &Path, boot: &Boot) -> Result<()> {
+            let img_path = out_dir.join(&*boot.image);
+            let boot_start = boot.first_partition * 512;
             let mut fat = crate::image::fat32_for_boot(boot_start);
 
             for entry in fs::read_dir(out_dir)?.flatten() {
@@ -478,10 +465,10 @@ pub mod installer {
                     }
                 }
             }
-            let conf = crate::image::extlinux_conf(target);
+            let conf = crate::image::extlinux_conf(boot);
             fat.add_file("extlinux/extlinux.conf", conf.as_bytes());
 
-            let mut f = std::fs::OpenOptions::new().write(true).open(img_path)?;
+            let mut f = std::fs::OpenOptions::new().write(true).open(&img_path)?;
             fat.write(&mut f)?;
             eprintln!("  updated boot partition in {}", img_path.display());
             Ok(())
@@ -497,7 +484,7 @@ pub mod installer {
     /// Append updated binaries/dirs to an existing initrd cpio.
     /// The kernel uses the last entry for duplicate paths.
     pub fn patch_initrd(
-        cpio_path: PathBuf,
+        cpio_path: &Path,
         extra_bins: Vec<PathBuf>,
         extra_dirs: Vec<String>,
     ) -> Result<()> {
@@ -510,7 +497,7 @@ pub mod installer {
             .collect();
 
         // Read existing archive, strip its trailer (last 124+ bytes = TRAILER!!! entry)
-        let existing = fs::read(&cpio_path)?;
+        let existing = fs::read(cpio_path)?;
         let trailer_marker = b"TRAILER!!!";
         let trailer_pos = existing
             .windows(trailer_marker.len())
@@ -522,7 +509,7 @@ pub mod installer {
             .rposition(|w| w == b"070701")
             .expect("no newc header for trailer");
 
-        let mut out = BufWriter::new(File::create(&cpio_path)?);
+        let mut out = BufWriter::new(File::create(cpio_path)?);
         out.write_all(&existing[..header_pos])?;
 
         let mut ino = 10000u32; // high base to avoid collisions
@@ -562,100 +549,22 @@ pub mod installer {
 
 }
 
-// Supported targets and the alpine packages we need to install for each
+/// The boards the interactive installer offers, by profile name in `boards/`.
 mod target {
-    use strum::{AsRefStr, EnumProperty, EnumString, VariantArray};
+    use strum::{AsRefStr, VariantArray};
 
-    #[derive(Default, Clone, Copy, EnumString, VariantArray, EnumProperty, AsRefStr)]
+    #[derive(Default, Clone, Copy, VariantArray, AsRefStr)]
     pub enum Target {
         #[default]
-        #[strum(props(arch = "x86_64"))]
+        #[strum(serialize = "container")]
         Container,
-        #[strum(props(arch = "aarch64"))]
-        Qemu,
-        #[strum(props(arch = "x86_64"))]
+        #[strum(serialize = "qemu-aarch64")]
+        QemuAarch64,
+        #[strum(serialize = "qemu-x86")]
         QemuX86,
-        #[strum(props(arch = "aarch64"))]
+        #[strum(serialize = "rpi-zero2w")]
         RpiZero2W,
-        #[strum(props(arch = "aarch64"))]
+        #[strum(serialize = "librem5")]
         Librem5,
-    }
-
-    impl Target {
-        pub fn is_qemu(self) -> bool {
-            matches!(self, Target::Qemu | Target::QemuX86)
-        }
-
-        /// postmarketOS packages needed for this target (u-boot, device firmware).
-        pub fn pmos_packages(&self) -> &'static [&'static str] {
-            match self {
-                Target::Librem5 => &["u-boot-librem5"],
-                _ => &[],
-            }
-        }
-
-        /// Firmware to embed raw into the disk image before the first partition.
-        /// Returns (file_path_inside_package, offset_in_bytes).
-        /// Based on postmarketOS deviceinfo `sd_embed_firmware` field.
-        pub fn embed_firmware(&self) -> Option<(&'static str, u64)> {
-            match self {
-                // phone-boot.img at sector 33, step size 1024 bytes
-                Target::Librem5 => Some(("usr/share/u-boot/librem5/phone-boot.img", 33 * 1024)),
-                _ => None,
-            }
-        }
-
-        /// Sector offset where the boot partition starts (512-byte sectors).
-        /// postmarketOS deviceinfo `boot_part_start` field.
-        pub fn boot_part_start(&self) -> u64 {
-            match self {
-                Target::Librem5 => 4096,  // 2MB
-                _ => 2048,                // 1MB (default)
-            }
-        }
-
-        /// Kernel filename as installed by the Alpine package.
-        pub fn kernel_filename(&self) -> &'static str {
-            match self {
-                Target::RpiZero2W => "vmlinuz-rpi",
-                Target::Librem5 => "vmlinuz-lts",
-                _ => "vmlinuz-virt",
-            }
-        }
-
-        /// DTB path relative to the boot partition root.
-        pub fn dtb_path(&self) -> Option<&'static str> {
-            match self {
-                Target::Librem5 => Some("dtbs-lts/freescale/imx8mq-librem5-r4.dtb"),
-                Target::RpiZero2W => Some("dtbs-rpi/broadcom/bcm2710-rpi-zero-2-w.dtb"),
-                _ => None,
-            }
-        }
-
-        /// Kernel command line arguments.
-        pub fn cmdline(&self) -> &'static str {
-            match self {
-                Target::Librem5 => "quiet console=ttymxc0,115200 vt.global_cursor_default=0",
-                Target::RpiZero2W => "quiet console=ttyS1,115200 vt.global_cursor_default=0",
-                Target::Qemu => "quiet console=ttyAMA0 vt.global_cursor_default=0",
-                Target::QemuX86 => "quiet console=ttyS0 vt.global_cursor_default=0",
-                Target::Container => "",
-            }
-        }
-
-        /// Alpine packages providing the kernel, modules and firmware.
-        pub fn packages(&self) -> &'static [&'static str] {
-            match self {
-                Target::Container => &[],
-                Target::Qemu | Target::QemuX86 => &["linux-virt"],
-                Target::RpiZero2W => &["linux-rpi", "linux-firmware-brcm"],
-                Target::Librem5 => &[
-                    "linux-lts",
-                    "linux-firmware-imx",
-                    "linux-firmware-brcm",
-                    "linux-firmware-nxp",
-                ],
-            }
-        }
     }
 }

@@ -1,0 +1,11 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux", "hw-qemu-aarch64"]
+alpine = "v3.24"
+packages = ["linux-virt"]
+
+[boot]
+image = "qdos-qemu.img"
+kernel = "vmlinuz-virt"
+cmdline = "quiet console=ttyAMA0 vt.global_cursor_default=0"
+first_partition = 2048

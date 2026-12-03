@@ -7,7 +7,6 @@ alias r := run
 alias rc := run_container
 
 x86 := "x86_64-unknown-linux-gnu"
-aarch64 := "aarch64-unknown-linux-gnu"
 
 # ── Build ────────────────────────────────────────────────────────
 
@@ -26,24 +25,17 @@ test:
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
-# Targets: qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5
-# Build the daemon for `target` and pack it into an image at out/.
-install target="qemu-x86" profile="release":
-    let cfg = (just _install_config "{{ target }}" | from nuon); \
-    just build $cfg.rust $cfg.features {{ profile }}; \
-    cargo run -p qdboot --release -- --target $cfg.qd \
-        $"target/($cfg.rust)/{{ profile }}/qdos-system"
+# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)
+# Build the daemon for `board` and pack it into an image at out/.
+install board="qemu-x86" profile="release":
+    let cfg = (open boards/{{ board }}.toml); \
+    just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
+    cargo run -p qdboot --release -- --board boards/{{ board }}.toml \
+        $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
 
-# Print the install config matrix for `target` as a nu record (nuon).
-# Errors with the standard "column not found" message if `target` is unknown.
-@_install_config target:
-    let table = { \
-        "qemu-x86":     { rust: "{{ x86 }}",     features: "distro-linux,hw-qemu-x86",     qd: "QemuX86" }, \
-        "qemu-aarch64": { rust: "{{ aarch64 }}", features: "distro-linux,hw-qemu-aarch64", qd: "Qemu" }, \
-        "rpi-zero2w":   { rust: "{{ aarch64 }}", features: "distro-linux,hw-rpi-zero2w",   qd: "RpiZero2W" }, \
-        "librem5":      { rust: "{{ aarch64 }}", features: "distro-linux,hw-librem5",      qd: "Librem5" }, \
-    }; \
-    $table | get "{{ target }}" | to nuon
+# Pin the packages of `board` to what the signed index offers now.
+lock board:
+    cargo run -p qdboot --release -- lock --board boards/{{ board }}.toml
 
 # ── Run ──────────────────────────────────────────────────────────
 
@@ -76,9 +68,10 @@ smoke profile="quick": (install "qemu-x86" profile)
 
 # Build the daemon without hw drivers and pack it into out-container/.
 _pack_container:
-    just build {{ x86 }} ""
-    cargo run -p qdboot --release -- --target Container --out out-container \
-        target/{{ x86 }}/release/qdos-system
+    let cfg = (open boards/container.toml); \
+    just build $cfg.rust_target ($cfg.features | str join ","); \
+    cargo run -p qdboot --release -- --board boards/container.toml --out out-container \
+        $"target/($cfg.rust_target)/release/qdos-system"
 
 # Run the system daemon foregrounded in a podman container.
 run_container: _pack_container
