@@ -152,7 +152,8 @@ The script, in words:
    depend on, so that a slot cannot leave it out: `panic=`, `watchdog.open_timeout=`,
    `gpt`, `qd.slot=A|B` and `qd.root=<partition UUID of the data partition>` (verified,
    E7, E8, E13). A `--` in the slot's text would turn everything after it into
-   arguments for init, so the script removes it.
+   arguments for init, so the script removes it. (`gpt` was tested by hand in E11 and
+   is not in the experiment's script yet.)
 4. Boot. If loading fails, try the other slot (verified, E4c). If neither boots, reset.
 
 The logic lives in `boot.scr` because stock U-Boot runs it with no configuration
@@ -169,13 +170,19 @@ and no `qd.slot`, and the daemon keeps its update machinery off.
 
 **Naming the root.** With `qd.root` the daemon mounts that partition and no other,
 which closes the "any disk can carry the label" issue. The kernel lists each
-partition's UUID in sysfs, so the daemon reads no partition table (verified, E8). The state copies and the slots
-are the partitions with their fixed numbers on the same disk as `qd.root`. They are
-never looked up by name or label, so a second card cannot redirect the updater.
+partition's UUID in sysfs, so the daemon reads no partition table (verified, E8).
 
-Without `qd.root` the daemon looks for the label as today and updates are off. That
-fallback is compiled only into the QEMU builds; a board build refuses to mount. The
-data partition becomes partition 6, so the smoke test's marker stops naming `vda2`.
+- qdboot draws the partition UUIDs at random for every image, so only a copy of the
+  same card can carry the same one. If two partitions do, the first one seen is mounted
+  and the other refused, as with the label today.
+- The state copies and the slots are looked for only among the partitions of the disk
+  that holds `qd.root`, by partition name. Nothing is searched across disks, so a
+  second card cannot redirect the updater. (The experiment's test init searched every
+  disk; the daemon must not.)
+- Without `qd.root` the daemon looks for the label as today and updates are off. That
+  fallback is compiled only into the QEMU builds; a board build refuses to mount.
+- The data partition becomes partition 6, so the smoke test's marker stops naming
+  `vda2`.
 
 ## Health and the watchdog
 

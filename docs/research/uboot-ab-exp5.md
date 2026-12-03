@@ -1,5 +1,7 @@
 # exp5: A/B with raw two-copy state partitions on stock U-Boot (2026-12-03)
 
+The transcripts and tools this file cites (`exp5/t/`, `exp5/tools/`, under `target/research/uboot/`) are not in the repository; the final script is kept as `uboot-ab/boot-exp5.txt`. The disk images were deleted after the run.
+
 Everything below ran in QEMU 11.1.3 (`-M virt -cpu max,pauth-impdef=on -smp 2 -m 1024`, TCG) with two stock Alpine U-Boot builds, used as `-bios`:
 - **edge** `u-boot-qemu-2026.10-r2` (the earlier work)
 - **stable** `u-boot-qemu-2026.04-r1` (Alpine v3.24, `latest-stable`). Downloaded to `uboot/apk-stable-aarch64/`; apk size matches the APKINDEX (`S:582966`).
