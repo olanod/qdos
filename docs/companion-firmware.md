@@ -88,6 +88,52 @@ discards everything until a valid handshake frame, and frames have a small maxim
 size. A write with no host attached times out, so a dead link never stalls the UI or the
 power task.
 
+**As built** (`support/link`, 2026-12-03): the frames, the hello and the session's
+rules, with no message types yet. The crate is `no_std`, has no `unsafe`, allocates
+nothing and depends on nothing.
+
+- **A frame** on the wire is a zero byte, the COBS encoding of `kind | body | CRC-32`,
+  and a zero byte. The zero in front cuts off whatever came before, boot text
+  included. The CRC is there because boot text glued to a frame must not decode as a
+  real one. A decoded frame is at most 254 bytes, which leaves 249 for a message's
+  body. Kind 1 is a hello and kind 2 a message, whose body the crate does not read;
+  other kinds are skipped, for later.
+- **A bad frame is skipped, never fatal:** too long, cut, a failed CRC, an unknown
+  kind. Only a hello starts a session.
+- **The hello is the frozen part,** a fixed layout and not postcard: `QDLK`, the
+  protocol version, the sender's session id (random at each start, never 0), the
+  session id it last heard from the peer, and 32 bytes of identity (the MCU's is the
+  hash of its firmware image). A hello of another version is still read, so the SBC
+  can see what firmware it faces; messages pass only between equal versions.
+- **Both sides send it, when they start and then every period** (about a second),
+  forever. There are no replies and no acknowledgements; the "heard" field is the only
+  feedback. The hello rate is therefore fixed whatever the channel does, and the
+  hello doubles as a heartbeat. Silence is not an event: noticing a silent peer is a
+  timer of the caller's.
+- **A side is up** when it holds a hello of its own version that has heard its session
+  id: the peer then takes its messages, and it sends its state. A hello with another
+  session id, version or identity is another peer: what was known of it is dropped.
+  Messages are delivered only while a hello of our version is held.
+- **Limits.** A peer that restarts under the same session id, and whose first hello
+  is lost, looks like a heartbeat: this side never resends its state. The id must
+  therefore be new at each start. With the radios off the ESP32-S3's random numbers
+  are not truly random unless an entropy source is enabled, so the firmware has to
+  see to that, or keep a counter across resets. The serial port on the SBC must be
+  raw with no echo, or a side would take its own hellos for the peer's. Nothing tells
+  the two directions apart in a frame; whole-frame replay is not defended against,
+  and USB does not duplicate.
+- **Tests:** the hello's bytes are pinned literally. Every prefix and every
+  single-byte change of valid frames (175 185 of them) yields no frame that was not
+  sent. Random bytes and edited streams (20 000 each) yield none either. A model of
+  two endpoints runs 2000 rounds of a channel that damages, drops and inserts bytes,
+  injects boot text and resets either side (3971 resets), then turns clean: every
+  message delivered was sent, in order, once, and after the hello held; both sides
+  are up within two periods of a clean channel; and each side sent exactly one hello
+  per start and per period.
+- **Not verified:** the build with Espressif's toolchain, which is not installed. The
+  crate builds for a bare-metal target (`thumbv6m-none-eabi`), uses edition 2021, and
+  inherits nothing from the workspace.
+
 Logs travel as link frames. Early-boot and panic output goes to UART0 where the board
 exposes it: the T4-S3 does; on the T-Watch S3 only TX is reachable, on a test pad.
 
@@ -165,7 +211,8 @@ compiler, installed with `espup`. So the firmware is its own workspace with its 
 toolchain file, outside the main one.
 
 ```
-support/link/            shared messages, no_std; a path dependency of both workspaces
+support/link/            frames, hello and session (built); the messages later. no_std;
+                         a path dependency of both workspaces
 firmware/
   app/                   board-independent: link task, power policy, UI state; no_std
   boards/t4-s3/          pins and drivers for one board; the binary

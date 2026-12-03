@@ -370,7 +370,9 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   own workspace (the ESP32-S3 needs Espressif's Rust toolchain). ESP32-S3 boards first;
   the BL808 joins when its Rust base (side project) has a flash driver and timers.
 - A shared `no_std` crate defines the SBC ↔ MCU messages (postcard), used by firmware
-  and daemon alike.
+  and daemon alike. Built first, ahead of the milestones that need the board: its
+  frames, the frozen hello and the session's rules (`support/link`; see "Link" in the
+  proposal). The messages come with their first user.
 - The chip's ROM download mode is the recovery floor, and the SBC does every update
   through it, with no update code in the firmware (decided).
 - The T4-S3 is the first board and the T-Watch S3 the second. One battery feeds both
@@ -923,7 +925,8 @@ plan reviewed first:
 5. **B5:** done: the spawner with the test process, the protocol, input as
    descriptors and the display as a lease. What each leaves open is listed in its
    section.
-6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
+6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace. Of milestone 3,
+   the link crate's frames and hello are built.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.
 
