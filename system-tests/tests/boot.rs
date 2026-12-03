@@ -131,6 +131,28 @@ fn a_killed_system_process_powers_off() {
     vm.check(BOOT_MARKERS, &ending);
 }
 
+/// The OOM killer kills one process, the largest: the system process, as PID 1 is
+/// exempt. The user process is left, its working directory in /qdos, and would
+/// keep the root busy: the supervisor kills it before it unmounts.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn what_the_system_leaves_is_killed() {
+    let cmdline = format!("{} sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot("what_the_system_leaves_is_killed", &cmdline);
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY));
+        vm.monitor("sendkey alt-sysrq-f");
+        vm.wait_for_exit();
+    }
+    let ending = [
+        "supervisor: system stopped by signal 9",
+        "supervisor: killed what was left: 1 process(es)",
+        UNMOUNT_MARKER,
+        "supervisor: powering off (code=137)",
+    ];
+    vm.check(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
+}
+
 /// As above, once the system process has run past the supervisor's 30 s: the
 /// failure reboots, which ends QEMU since it runs with `-no-reboot`.
 #[test]

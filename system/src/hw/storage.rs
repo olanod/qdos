@@ -4,7 +4,7 @@ use qdos_system_api::storage::{MountInfo, PartInfo};
 use rustix::{
     fs::{Mode, OFlags, fchmod, fstat, mkdir, open, openat, renameat, stat},
     io::Errno,
-    mount::{MountFlags, UnmountFlags, unmount},
+    mount::{MountFlags, UnmountFlags, mount_remount, unmount},
     process::geteuid,
 };
 use tokio::{fs, io, task::spawn_blocking};
@@ -55,12 +55,20 @@ pub async fn mount_root(name: &str) -> io::Result<MountInfo> {
     })
 }
 
-/// Unmounts the root filesystem. One that was never mounted is no failure.
+/// Unmounts the root filesystem, or remounts it read-only if it is busy. One that
+/// was never mounted is no failure.
 pub fn unmount_root() {
     match unmount(ROOT_MOUNT, UnmountFlags::empty()) {
         Ok(()) => info!("Unmounted {ROOT_MOUNT}"),
         Err(Errno::INVAL | Errno::NOENT) => {}
-        Err(e) => warn!("Failed to unmount {ROOT_MOUNT}: {e}"),
+        Err(e) => {
+            warn!("Failed to unmount {ROOT_MOUNT}: {e}");
+            let flags = MountFlags::RDONLY | MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+            match mount_remount(ROOT_MOUNT, flags, c"") {
+                Ok(()) => warn!("Remounted {ROOT_MOUNT} read-only"),
+                Err(e) => warn!("Failed to remount {ROOT_MOUNT} read-only: {e}"),
+            }
+        }
     }
 }
 

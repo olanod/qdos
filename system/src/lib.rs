@@ -7,7 +7,7 @@ use std::{
 
 use rustix::{
     fs::sync,
-    process::{Signal, WaitOptions, kill_process, wait},
+    process::{Signal, WaitOptions, getpid, kill_process, wait},
     system::{RebootCommand, reboot, uname},
     thread::Pid,
 };
@@ -35,6 +35,7 @@ mod user_process;
 
 unsafe extern "C" {
     fn fork() -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 /// Entry point: fork a supervisor (PID1) and run the system in the child.
@@ -190,6 +191,7 @@ fn failure_header(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) 
 /// permitted.
 fn end(code: i32, cmd: RebootCommand) -> ! {
     sync();
+    kill_the_rest();
     hw::unmount_root();
     match (cmd, code) {
         (RebootCommand::Restart, 42) => warn!("supervisor: restart requested by system"),
@@ -198,6 +200,32 @@ fn end(code: i32, cmd: RebootCommand) -> ! {
     }
     let _ = reboot(cmd);
     exit(code)
+}
+
+/// Kills and reaps every process left, such as the user process when the system
+/// process died first: it could keep the root busy. Only as PID 1, where `kill(-1)`
+/// spares the caller; off it, that kills every process of the user, which is why no
+/// host test may reach this function, nor `end`. In a container, the supervisor is
+/// PID 1 of its own pid namespace, and kills what is in it.
+fn kill_the_rest() {
+    if !getpid().is_init() {
+        return;
+    }
+    // SAFETY: a system call with no pointers.
+    unsafe { kill(-1, Signal::KILL.as_raw()) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut reaped = 0;
+    while Instant::now() < deadline {
+        match wait(WaitOptions::NOHANG) {
+            Ok(Some(_)) => reaped += 1,
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            // No child left.
+            Err(_) => break,
+        }
+    }
+    if reaped > 0 {
+        warn!("supervisor: killed what was left: {reaped} process(es)");
+    }
 }
 
 fn run_system() -> ! {
