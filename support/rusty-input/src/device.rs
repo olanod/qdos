@@ -52,30 +52,14 @@ pub struct Device {
 }
 
 impl Device {
-    /// Open `/dev/input/eventN` non-blocking.
-    ///
-    /// Uses `O_NOFOLLOW` to refuse symlinks and validates via `fstat` that
-    /// the opened fd points at a character device — this protects against
-    /// an attacker replacing a device node with a symlink or regular file
-    /// to get us to read arbitrary content.
+    /// Open `/dev/input/eventN`, as [`open`] does, and read its name and kind.
     pub fn open(id: DeviceId) -> Result<Self> {
-        let mut path_buf = [0u8; EVENT_PATH_BUF];
-        let path = format_event_path(&mut path_buf, id.0);
-        let fd = rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(Error::from)?;
+        Self::from_fd(id, open(id)?)
+    }
 
-        // Confirm we actually opened a character device. Guards against
-        // someone having replaced /dev/input/eventN with a regular file
-        // or fifo between enumeration and open.
-        let stat = rustix::fs::fstat(&fd).map_err(Error::from)?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
-            return Err(Error::NotACharacterDevice);
-        }
-
+    /// The device `fd` is open on, which the caller knows as `id`: its name
+    /// and kind are read through `fd`.
+    pub fn from_fd(id: DeviceId, fd: OwnedFd) -> Result<Self> {
         let name = read_name(fd.as_fd())?;
         let kind = classify(fd.as_fd())?;
 
@@ -120,6 +104,40 @@ impl AsRawFd for Device {
     fn as_raw_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
+}
+
+/// Open `/dev/input/eventN` read-only, non-blocking and close-on-exec, and
+/// nothing more: no ioctl, no read.
+///
+/// Uses `O_NOFOLLOW` to refuse symlinks and validates via `fstat` that
+/// the opened fd points at a character device — this protects against
+/// an attacker replacing a device node with a symlink or regular file
+/// to get us to read arbitrary content.
+pub fn open(id: DeviceId) -> Result<OwnedFd> {
+    let mut path_buf = [0u8; EVENT_PATH_BUF];
+    let path = format_event_path(&mut path_buf, id.0);
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(Error::from)?;
+
+    // Confirm we actually opened a character device. Guards against
+    // someone having replaced /dev/input/eventN with a regular file
+    // or fifo between enumeration and open.
+    let stat = rustix::fs::fstat(&fd).map_err(Error::from)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
+        return Err(Error::NotACharacterDevice);
+    }
+    Ok(fd)
+}
+
+/// `EVIOCREVOKE`: from now on every descriptor of the open file `fd` is on,
+/// in any process, fails with `ENODEV`, and a grab through it is released.
+/// Fails with [`Error::Disconnected`] if it was already revoked.
+pub fn revoke(fd: impl AsFd) -> Result<()> {
+    sys::revoke(fd.as_fd())
 }
 
 /// Prefix of every `/dev/input/eventN` path.

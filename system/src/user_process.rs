@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use qdos_system_api::Request;
+use qdos_system_api::{Request, input};
 use rustix::{
     io::{Errno, FdFlags, dup2, fcntl_setfd},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
@@ -107,7 +107,7 @@ fn spawn(program: &str) -> io::Result<Process> {
             Ok(Process {
                 pidfd: AsyncFd::with_interest(pidfd, Interest::READABLE)?,
                 stderr: pipe::Receiver::from_owned_fd(stderr.into())?,
-                connection: Connection::new(ours)?,
+                connection: Connection::new(ours, Box::new(open_input))?,
             })
         });
     match &process {
@@ -119,6 +119,11 @@ fn spawn(program: &str) -> io::Result<Process> {
         }
     }
     process
+}
+
+/// Opens input device `id` for the process: read-only, non-blocking.
+fn open_input(id: input::DeviceId) -> io::Result<OwnedFd> {
+    rusty_input::open(rusty_input::DeviceId(id.0)).map_err(io::Error::other)
 }
 
 /// In the child, between fork and exec, in this order: makes `connection` its
@@ -160,6 +165,8 @@ impl Process {
             served = connection.serve(&bus, &requests) => if let Err(fault) = served {
                 // A live process with no connection is worse than a dead one.
                 warn!("User process {fault}: killing it");
+                // Its devices are revoked now, not after the kill.
+                drop(connection);
                 return match end(&pidfd, &[(Some(Signal::KILL), KILLED)]).await {
                     Some(ended) => warn!("User process ended: {}", how(ended)),
                     None => warn!("User process did not end"),

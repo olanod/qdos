@@ -2,14 +2,23 @@
 //! them. The process is less privileged than the daemon, so whatever it sends is
 //! checked, and nothing it does or fails to do can block the daemon or make it
 //! hold more than the bus's capacity of events.
+//!
+//! Each input device goes to the process as a descriptor, sent with its
+//! `DeviceAdded`, and the connection keeps a grant of it to take it back.
 
-use std::{collections::VecDeque, fmt, io, os::fd::OwnedFd};
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt,
+    io::{self, IoSlice},
+    mem::MaybeUninit,
+    os::fd::{AsFd, OwnedFd},
+};
 
 use qdos_system_api::{
     DecodeError, Event, FromUser, MAX_FROM_USER, MAX_TO_USER, Reply, Request, ToUser, VERSION, decode, encode,
-    system,
+    input, system,
 };
-use rustix::net::{self, RecvFlags, SendFlags};
+use rustix::net::{self, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{
@@ -20,9 +29,38 @@ use tokio::{
         mpsc,
     },
 };
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::bus::{Bus, Sent};
+
+/// Opens an input device for the process: a new open file, read-only and
+/// non-blocking. Given to the connection, so that tests can hand out pipes.
+pub type Open = Box<dyn FnMut(input::DeviceId) -> io::Result<OwnedFd> + Send>;
+
+/// An input device the process was given: the daemon's own descriptor of the
+/// open file it sent. Dropped, it is revoked (`EVIOCREVOKE`): every copy, in the
+/// process or its children, fails with `ENODEV` from then on.
+///
+/// The daemon never reads it, nor any copy of it: the process shares its file
+/// status flags and could clear `O_NONBLOCK`, and the read would block. A
+/// reader of the daemon's own, such as one for the power key, opens its own file.
+struct Grant {
+    id: input::DeviceId,
+    file: OwnedFd,
+}
+
+impl Drop for Grant {
+    fn drop(&mut self) {
+        match rusty_input::revoke(&self.file) {
+            // Already revoked, or the device is gone: no copy can read it.
+            Ok(()) | Err(rusty_input::Error::Disconnected) => {}
+            Err(e) => warn!("Revoking the user process's input event{} failed: {e}", self.id.0),
+        }
+    }
+}
+
+/// A message as one datagram, and the descriptor sent with it: a copy of a grant.
+type Datagram = (Vec<u8>, Option<OwnedFd>);
 
 /// Why the daemon gave up on the process.
 #[derive(Debug)]
@@ -60,19 +98,35 @@ pub struct Connection {
     /// Datagrams that must go out, in order, before any further event: `Hello`, a
     /// reply, `Lagged` and the state. While any is queued nothing more is read
     /// from the process or the bus, so this holds one reply or one state at most.
-    out: VecDeque<Vec<u8>>,
+    out: VecDeque<Datagram>,
     /// `Stopping` is queued: once it is out, there is nothing more to send.
     stopping: bool,
+    /// The input devices the process holds, or is about to, by id. A grant is
+    /// opened when its `DeviceAdded` is about to go out, and no grant outlives
+    /// its event: it is revoked when its `DeviceRemoved` goes out, when the
+    /// event is dropped, at `Lagged`, and at the connection's end.
+    grants: HashMap<input::DeviceId, Grant>,
+    open: Open,
+}
+
+impl Drop for Connection {
+    /// The grants are revoked before the socket closes: the process learns of
+    /// the end from its socket, and finds its devices dead by then.
+    fn drop(&mut self) {
+        self.grants.clear();
+    }
 }
 
 impl Connection {
-    pub fn new(socket: OwnedFd) -> io::Result<Self> {
+    pub fn new(socket: OwnedFd, open: Open) -> io::Result<Self> {
         Ok(Connection {
             socket: AsyncFd::new(socket)?,
             events: None,
             since: 0,
             out: VecDeque::new(),
             stopping: false,
+            grants: HashMap::new(),
+            open,
         })
     }
 
@@ -121,14 +175,11 @@ impl Connection {
     /// At a stop, what is queued and the events not sent yet, up to `Stopping`, go
     /// out as far as the socket takes them without waiting.
     pub fn finish(&mut self) {
-        if let Some(events) = &mut self.events {
+        // The last use of the events: the connection ends after this.
+        if let Some(mut events) = self.events.take() {
             while !self.stopping {
                 match events.try_recv() {
-                    Ok((seq, event)) if seq > self.since => {
-                        let msg = ToUser::Event(event);
-                        self.stopping = stops(&msg);
-                        self.out.extend(datagram(&msg));
-                    }
+                    Ok((seq, event)) if seq > self.since => self.queue(&ToUser::Event(event)),
                     Ok(_) | Err(TryRecvError::Lagged(_)) => {}
                     Err(_) => break,
                 }
@@ -150,9 +201,10 @@ impl Connection {
             self.queue(&msg);
             return Ok(());
         }
-        let Some(datagram) = datagram(&msg) else { return Ok(()) };
+        let Some(datagram) = self.datagram(&msg) else { return Ok(()) };
         match try_send(self.socket.get_ref(), &datagram) {
             Ok(()) => Ok(()),
+            // `Lagged` revokes every grant, and so the one just opened for this.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 self.queue_lagged(bus);
                 Ok(())
@@ -163,10 +215,14 @@ impl Connection {
 
     fn queue(&mut self, msg: &ToUser) {
         self.stopping |= stops(msg);
-        self.out.extend(datagram(msg));
+        let datagram = self.datagram(msg);
+        self.out.extend(datagram);
     }
 
     fn queue_lagged(&mut self, bus: &Bus) {
+        // While events were dropped a device may have gone and another taken its
+        // number: the state opens each afresh.
+        self.grants.clear();
         self.queue(&ToUser::Lagged);
         self.queue_state(bus);
     }
@@ -178,6 +234,34 @@ impl Connection {
         for event in state {
             self.queue(&ToUser::Event(event));
         }
+    }
+
+    /// `msg` as one datagram, with what goes with it: an input device announced
+    /// gets a new grant, and a copy of it is sent; one taken back is revoked
+    /// before the event goes out. None if it is not to be sent: a device that
+    /// cannot be opened is not announced, and one the process was not given is
+    /// not taken back.
+    fn datagram(&mut self, msg: &ToUser) -> Option<Datagram> {
+        let datagram = datagram(msg)?;
+        let fd = match msg {
+            ToUser::Event(Event::Input(input::Event::DeviceAdded(info))) => Some(self.grant(info.id)?),
+            ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => {
+                drop(self.grants.remove(id)?);
+                None
+            }
+            _ => None,
+        };
+        Some((datagram, fd))
+    }
+
+    /// Opens device `id` for the process and keeps the grant; returns the copy
+    /// to send. A grant it replaces is revoked: the number may be another
+    /// device's by now.
+    fn grant(&mut self, id: input::DeviceId) -> Option<OwnedFd> {
+        let opened = (self.open)(id).and_then(|file| Ok((file.try_clone()?, file)));
+        let (copy, file) = opened.inspect_err(|e| warn!("Input event{} not given to the user process: {e}", id.0)).ok()?;
+        self.grants.insert(id, Grant { id, file });
+        Some(copy)
     }
 }
 
@@ -222,35 +306,108 @@ async fn recv(socket: &AsyncFd<OwnedFd>) -> Result<FromUser, Fault> {
 }
 
 /// Waits until the socket takes `datagram`; never, if there is none.
-async fn send_when_writable(socket: &AsyncFd<OwnedFd>, datagram: Option<&Vec<u8>>) -> io::Result<()> {
+async fn send_when_writable(socket: &AsyncFd<OwnedFd>, datagram: Option<&Datagram>) -> io::Result<()> {
     match datagram {
         Some(datagram) => socket.async_io(Interest::WRITABLE, |fd| try_send(fd, datagram)).await,
         None => std::future::pending().await,
     }
 }
 
-/// Never waits: a full socket is `WouldBlock`.
-fn try_send(fd: &OwnedFd, datagram: &[u8]) -> io::Result<()> {
-    net::send(fd, datagram, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
+/// Never waits: a full socket is `WouldBlock`, and then nothing is sent, the
+/// descriptor neither.
+fn try_send(socket: &OwnedFd, (datagram, fd): &Datagram) -> io::Result<()> {
+    let fds = fd.as_ref().map(|fd| [fd.as_fd()]);
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if let Some(fds) = &fds {
+        control.push(SendAncillaryMessage::ScmRights(fds));
+    }
+    let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
+    net::sendmsg(socket, &[IoSlice::new(datagram)], &mut control, flags)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::{
+        cell::RefCell,
+        io::{IoSliceMut, Write},
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use qdos_system_api::display;
-    use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
+    use rustix::net::{
+        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, SocketFlags, SocketType, recvmsg, socketpair,
+    };
     use tokio::{task::JoinHandle, time::timeout};
 
-    /// The process's end.
-    struct Peer(AsyncFd<OwnedFd>);
+    /// The process's end, and the descriptors it received, in their order.
+    struct Peer {
+        socket: AsyncFd<OwnedFd>,
+        fds: RefCell<Vec<OwnedFd>>,
+    }
 
     fn pair() -> (Connection, Peer) {
+        pair_with(pipes(None).0)
+    }
+
+    fn pair_with(open: Open) -> (Connection, Peer) {
         let (ours, theirs) =
             socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        (Connection::new(ours).unwrap(), Peer(AsyncFd::new(theirs).unwrap()))
+        let peer = Peer { socket: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
+        (Connection::new(ours, open).unwrap(), peer)
+    }
+
+    /// The writing end of each pipe an opener of `pipes` handed out.
+    type Opened = Arc<Mutex<Vec<io::PipeWriter>>>;
+
+    /// An opener that hands out, for every device but `broken`, the reading end
+    /// of a new pipe, and keeps the writing end. It cannot revoke a pipe: these
+    /// tests show which copies are left open, not that a revoke works.
+    fn pipes(broken: Option<u32>) -> (Open, Opened) {
+        let opened = Opened::default();
+        let keep = opened.clone();
+        let open = move |id: input::DeviceId| {
+            if Some(id.0) == broken {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            let (reader, writer) = io::pipe()?;
+            keep.lock().unwrap().push(writer);
+            Ok(reader.into())
+        };
+        (Box::new(open), opened)
+    }
+
+    /// Requires, for each pipe handed out, whether a copy of its reading end is
+    /// still open: a write fails with `EPIPE` once none is. Waits up to a second,
+    /// as a test that spawns a process, running beside, holds a copy of every
+    /// descriptor from its fork to its exec.
+    async fn assert_read_ends(opened: &Opened, expected: &[bool]) {
+        let written = |writer: &mut io::PipeWriter| match writer.write(&[0]) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => false,
+            Err(e) => panic!("{e}"),
+        };
+        let mut open = Vec::new();
+        for _ in 0..100 {
+            open = opened.lock().unwrap().iter_mut().map(written).collect();
+            if open == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(open, expected);
+    }
+
+    /// As `setup`, with input devices from `pipes(broken)`.
+    fn setup_input(broken: Option<u32>) -> (Bus, Opened, Peer, JoinHandle<Result<(), Fault>>) {
+        let (open, opened) = pipes(broken);
+        let bus = Bus::new(16);
+        let (connection, peer) = pair_with(open);
+        let served = serve(connection, &bus, &mpsc::channel(1).0);
+        (bus, opened, peer, served)
     }
 
     fn setup() -> (Bus, mpsc::Sender<Request>, mpsc::Receiver<Request>, Peer, JoinHandle<Result<(), Fault>>) {
@@ -269,7 +426,7 @@ mod tests {
 
     impl Peer {
         fn send(&self, datagram: &[u8]) {
-            net::send(self.0.get_ref(), datagram, SendFlags::NOSIGNAL).unwrap();
+            net::send(self.socket.get_ref(), datagram, SendFlags::NOSIGNAL).unwrap();
         }
 
         fn hello(&self) {
@@ -281,13 +438,31 @@ mod tests {
         }
 
         /// The next message, in short, if one comes soon: `closed` at the end.
+        /// Each descriptor that came with it adds ` +fd`, and is kept.
         async fn next(&self) -> Option<String> {
             let mut buf = vec![0; MAX_TO_USER];
-            let read = self.0.async_io(Interest::READABLE, |fd| Ok(net::recv(fd, &mut buf, RecvFlags::DONTWAIT)?.0));
-            match timeout(Duration::from_millis(300), read).await.ok()?.unwrap() {
-                0 => Some("closed".into()),
-                len => Some(short(&decode(&buf[..len]).unwrap())),
+            // Room for two, to see that one comes, not more.
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+            let read = self.socket.async_io(Interest::READABLE, |fd| {
+                let mut control = RecvAncillaryBuffer::new(&mut space);
+                let flags = RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC;
+                let len = recvmsg(fd, &mut [IoSliceMut::new(&mut buf)], &mut control, flags)?.bytes;
+                let fds: Vec<OwnedFd> = control
+                    .drain()
+                    .flat_map(|msg| match msg {
+                        RecvAncillaryMessage::ScmRights(fds) => fds.collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect();
+                Ok((len, fds))
+            });
+            let (len, fds) = timeout(Duration::from_millis(300), read).await.ok()?.unwrap();
+            let mut msg = if len == 0 { "closed".into() } else { short(&decode(&buf[..len]).unwrap()) };
+            for fd in fds {
+                msg += " +fd";
+                self.fds.borrow_mut().push(fd);
             }
+            Some(msg)
         }
 
         /// The messages until none comes.
@@ -312,8 +487,19 @@ mod tests {
             ToUser::Event(Event::System(event)) => format!("{event:?}"),
             ToUser::Event(Event::Display(display::Event::Ready(info))) => format!("ready {}", info.card),
             ToUser::Event(Event::Display(display::Event::Lost { card })) => format!("lost {card}"),
+            ToUser::Event(Event::Input(input::Event::DeviceAdded(info))) => format!("added {}", info.id.0),
+            ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => format!("removed {}", id.0),
             ToUser::Event(event) => format!("{event:?}"),
         }
+    }
+
+    fn added(bus: &Bus, id: u32) {
+        let info = input::DeviceInfo { id: input::DeviceId(id), name: String::new(), kind: input::DeviceKind::Other };
+        bus.lock().retain(format!("input/event{id}"), input::Event::DeviceAdded(info));
+    }
+
+    fn removed(bus: &Bus, id: u32) {
+        bus.lock().forget(&format!("input/event{id}"), input::Event::DeviceRemoved(input::DeviceId(id)));
     }
 
     fn ready(bus: &Bus, card: &str) {
@@ -531,19 +717,130 @@ mod tests {
     /// of a pipe's writing end goes, and its reading end ends.
     #[tokio::test]
     async fn descriptors_sent_with_a_message_are_dropped() {
-        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, sendmsg};
         let (bus, _requests, _rx, peer, served) = setup();
         let (mut reader, writer) = io::pipe().unwrap();
         let hello = encode(&FromUser::Hello { version: VERSION });
-        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut control = SendAncillaryBuffer::new(&mut space);
-        let fds = [std::os::fd::AsFd::as_fd(&writer)];
-        control.push(SendAncillaryMessage::ScmRights(&fds));
-        sendmsg(peer.0.get_ref(), &[io::IoSlice::new(&hello)], &mut control, SendFlags::empty()).unwrap();
-        drop(writer);
+        try_send(peer.socket.get_ref(), &(hello, Some(writer.into()))).unwrap();
         assert_eq!(peer.all().await, ["hello 1"]);
         assert_eq!(io::Read::read(&mut reader, &mut [0; 1]).unwrap(), 0);
         stopping(&bus);
         assert!(served.await.unwrap().is_ok());
+    }
+
+    /// The descriptor comes with its `DeviceAdded`, in the state and after it,
+    /// and with nothing else, and it is a copy of the grant: the open file the
+    /// opener gave.
+    #[tokio::test]
+    async fn an_input_device_comes_with_a_copy_of_its_grant() {
+        let (bus, opened, peer, served) = setup_input(None);
+        added(&bus, 3);
+        system_ready(&bus);
+        peer.hello();
+        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd", "Ready"]);
+        added(&bus, 4);
+        assert_eq!(peer.all().await, ["added 4 +fd"]);
+
+        let fds = peer.fds.borrow();
+        for (i, writer) in opened.lock().unwrap().iter_mut().enumerate() {
+            writer.write_all(b"key").unwrap();
+            let mut read = [0; 4];
+            assert_eq!(rustix::io::read(&fds[i], &mut read), Ok(3));
+            assert_eq!(&read[..3], b"key");
+        }
+        served.abort();
+    }
+
+    /// One that the opener fails is not announced, nor taken back.
+    #[tokio::test]
+    async fn a_device_that_cannot_be_opened_is_not_announced() {
+        let (bus, opened, peer, served) = setup_input(Some(4));
+        added(&bus, 3);
+        added(&bus, 4);
+        peer.hello();
+        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd"]);
+        added(&bus, 4);
+        removed(&bus, 4);
+        removed(&bus, 3);
+        assert_eq!(peer.all().await, ["removed 3"]);
+        assert_eq!(opened.lock().unwrap().len(), 1);
+        served.abort();
+    }
+
+    /// Its grant is dropped before its `DeviceRemoved` goes out: once the
+    /// process closes its copy, none is left.
+    #[tokio::test]
+    async fn a_removed_device_is_taken_back() {
+        let (bus, opened, peer, served) = setup_input(None);
+        added(&bus, 3);
+        peer.hello();
+        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd"]);
+        peer.fds.borrow_mut().clear();
+        assert_read_ends(&opened, &[true]).await;
+        removed(&bus, 3);
+        assert_eq!(peer.all().await, ["removed 3"]);
+        assert_read_ends(&opened, &[false]).await;
+        served.abort();
+    }
+
+    /// At `Lagged` every grant is dropped, that of a device whose removal was
+    /// among the events lost too, and the state opens each device afresh: the
+    /// old one could be another device by now.
+    #[tokio::test]
+    async fn lagged_takes_back_every_device_and_the_state_opens_them_again() {
+        let (bus, opened, peer, served) = setup_input(None);
+        added(&bus, 3);
+        added(&bus, 4);
+        peer.hello();
+        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd", "added 4 +fd"]);
+        removed(&bus, 4);
+        for _ in 0..10 {
+            ready(&bus, "card0");
+            lost(&bus, "card0");
+        }
+        assert_eq!(peer.all().await, ["lagged", "added 3 +fd"]);
+        peer.fds.borrow_mut().clear();
+        assert_read_ends(&opened, &[false, false, true]).await;
+        served.abort();
+    }
+
+    /// The grant opened for a `DeviceAdded` the full socket refused is dropped
+    /// with it, by the `Lagged` that follows; the state opens the device again.
+    #[tokio::test]
+    async fn a_device_dropped_on_a_full_socket_holds_no_grant() {
+        let (open, opened) = pipes(None);
+        let bus = Bus::new(16);
+        let (mut connection, _peer) = pair_with(open);
+        while try_send(connection.socket.get_ref(), &(vec![0], None)).is_ok() {}
+        let mut events = bus.subscribe();
+        added(&bus, 3);
+        connection.send_event(events.try_recv().unwrap().1, &bus).unwrap();
+
+        let queued = connection.out.iter().map(|(datagram, fd)| (short(&decode(datagram).unwrap()), fd.is_some()));
+        assert_eq!(queued.collect::<Vec<_>>(), [("lagged".into(), false), ("added 3".into(), true)]);
+        assert_read_ends(&opened, &[false, true]).await;
+        drop(connection);
+        assert_read_ends(&opened, &[false, false]).await;
+    }
+
+    /// No grant outlives the connection, whichever way it ends: a stop, a fault,
+    /// the process closing its end.
+    #[tokio::test]
+    async fn no_grant_outlives_the_connection() {
+        for end in ["stop", "fault", "closed"] {
+            let (bus, opened, peer, served) = setup_input(None);
+            added(&bus, 3);
+            added(&bus, 4);
+            peer.hello();
+            assert_eq!(peer.all().await, ["hello 1", "added 3 +fd", "added 4 +fd"]);
+            peer.fds.borrow_mut().clear();
+            assert_read_ends(&opened, &[true, true]).await;
+            match end {
+                "stop" => stopping(&bus),
+                "fault" => peer.hello(),
+                _ => drop(peer),
+            }
+            let _ = served.await.unwrap();
+            assert_read_ends(&opened, &[false, false]).await;
+        }
     }
 }

@@ -129,6 +129,15 @@ pub(crate) fn read_bytes(fd: BorrowedFd<'_>, ioc: ReadBytes<'_>) -> Result<usize
     unsafe { rustix::ioctl::ioctl(fd, ioc) }.map_err(Error::from)
 }
 
+/// `_IOW('E', 0x91, int)`, as `<linux/input.h>` has it.
+const EVIOCREVOKE: Opcode = opcode::write::<core::ffi::c_int>(E, 0x91);
+
+/// `EVIOCREVOKE`: evdev refuses any argument but a null one.
+pub(crate) fn revoke(fd: BorrowedFd<'_>) -> Result<()> {
+    // SAFETY: the opcode is evdev's revoke, which takes no memory.
+    unsafe { rustix::ioctl::ioctl(fd, rustix::ioctl::NoArg::<EVIOCREVOKE>::new()) }.map_err(Error::from)
+}
+
 /// Test whether bit `n` is set in a little-endian byte bitmap.
 #[inline]
 pub(crate) fn bit_set(bits: &[u8], n: usize) -> bool {
@@ -150,5 +159,16 @@ pub(crate) fn read_event(fd: &impl AsFd) -> Result<Option<InputEvent>> {
         Ok(_) => Err(Error::ShortRead),
         Err(Errno::AGAIN) => Ok(None),
         Err(e) => Err(Error::from(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The value the C macro gives on x86_64 and aarch64.
+    #[test]
+    fn eviocrevoke_is_the_kernels() {
+        assert_eq!(EVIOCREVOKE, 0x4004_4591);
     }
 }

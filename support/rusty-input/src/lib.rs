@@ -27,7 +27,7 @@ mod sys;
 #[cfg(feature = "uinput")]
 pub mod uinput;
 
-pub use device::{Device, DeviceId, DeviceInfo, DeviceKind, enumerate_input_devices};
+pub use device::{Device, DeviceId, DeviceInfo, DeviceKind, enumerate_input_devices, open, revoke};
 pub use error::{Error, Result};
 pub use sys::{INPUT_EVENT_SIZE, InputEvent};
 

@@ -68,12 +68,16 @@ const USER_REPORT: &[&str] = &[
     "create /user-test: Read-only file system (os error 30)",
     "create /qdos/user-test: Permission denied (os error 13)",
     "connect /run/qdos/system.sock: No such file or directory (os error 2)",
+    // Devices come to it only as descriptors.
+    "open /dev/input/event#: Permission denied (os error 13)",
     // The daemon sets max_user_namespaces to 0.
     "unshare user namespace: No space left on device (os error 28)",
     "inside /qdos",
 ];
 /// The stand-in's prefix for each message it receives, after its report.
 const GOT: &str = " INFO user: got: ";
+/// Its prefix for what it reads from a device it was given.
+const READ: &str = " INFO user: read: ";
 // Under KVM; an emulated board gets `slowdown` times as long.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -99,6 +103,9 @@ fn boots_and_stops_on_ctrl_alt_del() {
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
             println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
             vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log).is_empty());
+            // Read through the keyboard's descriptor; ctrl-alt-del's own keys race the stop.
+            vm.monitor("sendkey a");
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(&key_a(log)));
             vm.monitor("sendkey ctrl-alt-delete");
             vm.wait_for_exit();
         }
@@ -108,8 +115,9 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let missing = missing_received(&log);
     assert!(missing.is_empty(), "the user process did not receive {missing:?}");
     let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
-    let stopping = format!("{GOT}system stopping");
-    let ending = [&stopping, "user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
+    let (key, stopping, revoked) = (key_a(&log), format!("{GOT}system stopping"), revoked(&log));
+    let stopped = ["user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
+    let ending = [&[key.as_str(), &stopping, &revoked], &stopped[..]].concat();
     vm.check_board(&markers, &ending);
     // The system process stopped its watchdog: the ending ran unguarded.
     assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
@@ -242,7 +250,7 @@ fn check_user_report(log: &str) {
     let report: Vec<_> = log
         .lines()
         .filter_map(|line| Some(line.split_once(" INFO user: ")?.1))
-        .filter(|line| !line.starts_with("got: "))
+        .filter(|line| !line.starts_with("got: ") && !line.starts_with("read: "))
         .collect();
     let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
     let expected: Vec<_> = USER_REPORT.iter().map(|line| line.replace("{pid}", pid)).collect();
@@ -262,12 +270,32 @@ fn missing_received(log: &str) -> Vec<String> {
         "system ready".into(),
         "root vda6 at /qdos".into(),
         "display card0 ready: Virtual-1 connected".into(),
-        format!("input # added: keyboard {keyboard:?}"),
+        // With its descriptor, open read-only and of the same name.
+        format!("input # added: keyboard {keyboard:?}; descriptor: read-only, {keyboard:?}"),
         // The tests wait for DHCP before they stop the system.
         "connected eth0".into(),
     ];
     let got: Vec<_> = log.lines().filter_map(|line| Some(line.split_once(GOT)?.1)).collect();
     expected.into_iter().filter(|e| !got.iter().any(|line| matches(e, line))).collect()
+}
+
+/// The stand-in's line for the key `a` pressed, read through the keyboard's
+/// descriptor.
+fn key_a(log: &str) -> String {
+    format!("{READ}input {}: key 30 pressed", keyboard_id(log))
+}
+
+/// Its line for the keyboard's descriptor, read once more after its connection
+/// ended: the daemon revoked it before it closed the connection.
+fn revoked(log: &str) -> String {
+    format!("{READ}input {}: No such device (os error 19)", keyboard_id(log))
+}
+
+/// The keyboard's id, as the stand-in was told it last.
+fn keyboard_id(log: &str) -> String {
+    let added = format!(" added: keyboard {:?};", board(&var("QDOS_BOARD")).keyboard);
+    let ids = log.lines().filter_map(|line| line.split_once(GOT)?.1.strip_prefix("input ")?.split_once(&added));
+    ids.last().map_or("none".into(), |(id, _)| id.into())
 }
 
 /// Whether `line` is `pattern`, where each `#` stands for a number.
