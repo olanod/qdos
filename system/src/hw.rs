@@ -351,6 +351,12 @@ async fn mount_essential() -> io::Result<()> {
     }
     debug!("mounted /dev /proc /sys /run");
 
+    // Any keyboard, or anything posing as one, could otherwise kill every
+    // process or reboot the machine. The kernel's `sysrq_always_enabled` wins.
+    if let Err(e) = fs::write("/proc/sys/kernel/sysrq", "0").await {
+        warn!("Disabling sysrq failed: {e}");
+    }
+
     // Rootfs is the initramfs — remount read-only now that the
     // directories for mount points have been created.
     // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain

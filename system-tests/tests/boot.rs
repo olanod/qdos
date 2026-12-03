@@ -33,9 +33,12 @@ const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Long enough for a sysrq kill to end the machine.
+const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 
-/// Boots, plugs in a USB stick that claims to be the root and checks it is
-/// refused, then shuts the machine down with ctrl-alt-del.
+/// Boots, checks the keyboard's sysrq cannot kill the system, plugs in a USB
+/// stick that claims to be the root and checks it is refused, then shuts the
+/// machine down with ctrl-alt-del.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn boots_and_stops_on_ctrl_alt_del() {
@@ -43,12 +46,17 @@ fn boots_and_stops_on_ctrl_alt_del() {
     if vm.booted() {
         // Kept open until QEMU exits.
         let mut mon = vm.monitor();
-        mon.write_all(b"device_add usb-storage,drive=spare,bus=xhci.0\n").unwrap();
-        let plugged = Instant::now();
-        vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
-        println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
-        mon.write_all(b"sendkey ctrl-alt-delete\n").unwrap();
-        vm.wait_for_exit();
+        mon.write_all(b"sendkey alt-sysrq-i\n").unwrap();
+        vm.wait_until(SYSRQ_GRACE, |_| false);
+        // If the system was killed, the check shows how it ended.
+        if !vm.exited() {
+            mon.write_all(b"device_add usb-storage,drive=spare,bus=xhci.0\n").unwrap();
+            let plugged = Instant::now();
+            vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
+            println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
+            mon.write_all(b"sendkey ctrl-alt-delete\n").unwrap();
+            vm.wait_for_exit();
+        }
     }
     let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
     vm.check(&markers, &[UNMOUNT_MARKER, "supervisor: powering off (code=0)"]);
@@ -67,7 +75,8 @@ fn a_failing_service_powers_off() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_killed_system_process_powers_off() {
-    let mut vm = Vm::boot("a_killed_system_process_powers_off", "");
+    // Overrides the daemon's restriction of sysrq.
+    let mut vm = Vm::boot("a_killed_system_process_powers_off", "sysrq_always_enabled");
     if vm.booted() {
         // Kept open until QEMU exits.
         let mut mon = vm.monitor();
