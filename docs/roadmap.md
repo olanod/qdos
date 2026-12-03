@@ -358,8 +358,8 @@ table.
      leaves the user process inside `/qdos`. Without the kill that unmount was seen
      to fail as busy. The read-only remount was run once by hand and has no test.
 5. **The user process and its connection** (security reviewed): decided, see below.
-   The spawner, the protocol and input as descriptors are built; the display lease
-   is not.
+   The spawner, the protocol, input as descriptors and the display as a lease are
+   built.
 
 ### C. Companion firmware
 
@@ -571,8 +571,8 @@ ordered shutdown, and the supervisor acts on that.
 
 No client of the IPC socket was left in the tree once the UIs were gone, so the
 protocol was free to change, and the question became what the one real client, the
-less-privileged process, needs. The design follows; the spawner, the protocol and
-input as descriptors are built, the display lease is next.
+less-privileged process, needs. The design follows, and all of it is built: the
+spawner, the protocol, input as descriptors and the display as a lease.
 
 - **The connection is the identity.** The daemon starts that process and gives it one
   end of a `socketpair`. There is no listening socket, no path, no permission bits, no
@@ -591,7 +591,9 @@ input as descriptors are built, the display lease is next.
     the power key. This closes "any client can read every key typed". As built, the
     daemon reads no device at all, the power key included (see below).
   - Display: PID1 stays DRM master, so it can draw the first frame, and gives the
-    process a lease on a connector, which it can revoke.
+    process a lease on a connector, which it can revoke. As built, the lease is of
+    the whole card, and the daemon is master only while the process holds one (see
+    below).
 - **Order:** the spawner first (drop to a fixed uid and gid, no new privileges, no
   capabilities, the socket as an inherited fd), with a small stand-in process in the
   dev image; then the protocol, which lands with that first user; then the fds.
@@ -609,6 +611,7 @@ Decided 2026-12-03:
    build, so the protocol needs no negotiation, only a version in the first message
    to fail loudly.
 3. Input reaches it as evdev fds and the display as a DRM lease, with PID1 as master.
+   (Built with one difference: the daemon is master only while a lease is out.)
 4. Until the VOS node exists, a tiny test process in the development image stands in:
    it connects, reports what it was given (uid, capabilities, the state it received)
    and stays alive, and the smoke tests use it to prove the spawner. Release images
@@ -693,7 +696,8 @@ is the path that needs nothing new from the process.
 `rusty-input`).
 
 - Each `DeviceAdded` comes with one descriptor in its datagram (`SCM_RIGHTS`): the
-  evdev device, opened read-only and non-blocking. No other message carries one.
+  evdev device, opened read-only and non-blocking. Only this and a display's `Ready`
+  carry one.
   `Key` events are gone from the protocol; its version stays 1, because the stand-in
   is its only speaker and ships in the same image.
 - The connection owns the grants. It opens a device when its `DeviceAdded` is about
@@ -729,6 +733,49 @@ is the path that needs nothing new from the process.
   stand-in reads after the end, so it would rarely see the other order. The recovery
   after lost uevents has a host test with virtual keyboards, not a VM one.
 
+**Built: the display as a lease** (`connection.rs`, `support/rusty-drm`).
+
+- Each card's `Ready` comes with one descriptor: a DRM lease of every CRTC and
+  connector the card has at that moment. `ConnectorChanged` and `Lost` carry none.
+  `DisplayInfo.dev_path` is gone: it named a node the process cannot open.
+- One grant mechanism serves input devices and cards. For a card the connection opens
+  `/dev/dri/cardN`, which makes that open file the card's master (the first open of
+  a card that has none is), leases through it, keeps the card's file as the grant
+  and sends the lessee. Closing the file ends the lease: the kernel revokes a
+  master's leases at its close, so there is no revoke call and no lease id. The
+  rules are those of input: before `Lost` goes out, on a dropped event, at `Lagged`,
+  at every end of the connection. A grant is dropped before its replacement is
+  opened, since a card's second open would not be its master. A card that cannot be
+  leased is not announced.
+- Two departures from the design above:
+  - The lease is of the whole card, not of one connector. The daemon's events are
+    per card, and it then needs no policy for pairing CRTCs with connectors.
+  - The daemon is master only while the process holds a lease, and it draws nothing.
+    An image without a user process never opens the card. A first frame from the
+    daemon would need a hand-over.
+- The DRM ioctls are written by hand in `rusty-drm`: resources, a connector, a lease,
+  a dumb buffer, a framebuffer, a mode set. A test pins each opcode and each struct's
+  size to the values of the host's kernel headers. The daemon calls three of them;
+  the rest is the stand-in's. A card's name, which becomes part of the path opened,
+  must be `card` and a number.
+- The stand-in, through the lease, lists what it holds (one CRTC, `Virtual-1`), sets
+  the connector's first mode with a dumb buffer of its own (1280x800 on both QEMU
+  boards), and tries to open the lease again through `/proc`, which is refused. It
+  also reports that it cannot open `/dev/dri/card0`. After its connection ended it
+  tries again: a new buffer and framebuffer can still be made, the mode set is
+  refused (`Permission denied`), and the lease lists no CRTC and no connector, the
+  same on both boards. The smoke tests require all of it, the last after the
+  keyboard's revoke. Seen to fail first: no descriptor sent; the card's file leaked
+  at the end, after which the mode still sets.
+- Measured in the VMs: dropping the card's grant at a stop takes 13 to 34 µs on x86
+  and about 1.5 ms on emulated aarch64, and the stop's total is unchanged (203 ms and
+  about 238 ms). Both kernels have the framebuffer console; nothing of it was seen
+  at the drop.
+- Not tested: `Lost` with a real card, `Lagged` with one, a second master and a card
+  that fails to lease (host tests with pipes only). No hardware: opening a card or
+  closing its master may take far longer there, and the close can run a mode set of
+  the console inside the stop, which has 100 ms to spare.
+
 Open after these slices:
 
 - A read-only descriptor cannot set a keyboard's LEDs or play force feedback. A
@@ -736,7 +783,12 @@ Open after these slices:
   (the console's ctrl-alt-del among them). Open until the remote has a vibration
   motor or a light on an input device.
 - Nothing reads the power key.
-
+- The daemon draws nothing. Until the process sets a mode the kernel's console owns
+  the screen, and it gets the screen back whenever no lease is out: between a
+  `Lagged` and the state that follows, and after a stop.
+- Overlay planes are not leased (a CRTC brings its primary and cursor plane), and a
+  connector that appears after the lease was made, as with DisplayPort MST, is not
+  in it.
 - No resource limits: the process can fork without bound and use all memory. The
   OOM killer then takes the largest process, which is the system process only while
   the user process is small.
@@ -795,6 +847,14 @@ Known issues in the current code:
   After the revoke every ioctl and read is refused. The process cannot open a device
   again by itself, by its node or through `/proc`. A system process that is killed
   revokes nothing: the descriptors live until the supervisor kills what is left.
+- **New: what a display lease allows** (B5; read in the kernel's `drm_auth.c`,
+  `drm_lease.c` and `drm_ioctl.c`, 6.18). While it holds the lease the process owns
+  the screen. Its descriptor is an open file of the card, so the driver's whole
+  ioctl surface is its to call, and stays so after the lease ended: only the outputs
+  are taken back (measured: buffers and framebuffers can still be made). Buffers are
+  kernel memory it can allocate without limit. It cannot lease further, make itself
+  master, or open the card by itself. If the system process is killed the lease ends
+  by itself, as the kernel closes the card's file (from the source; not run).
 - **Fixed: a malformed DHCP reply could crash the daemon.** The parser crate
   (`dhcparse` 1.0.0) panics on an address option shorter than 4 bytes, and any machine
   on the local network could send one while DHCP ran. The client now parses the few
@@ -841,8 +901,8 @@ Known issues in the current code:
   lasts.
 
 The daemon's one client is the user process. It can shut the system down or reboot
-it, and it reads every key typed, from the devices, which it can also grab; it can
-no longer read the log.
+it, and it reads every key typed, from the devices, which it can also grab. It owns
+the screen while it holds the card's lease. It can no longer read the log.
 
 ## Next
 
@@ -858,8 +918,9 @@ plan reviewed first:
    Since then, milestone 3: the watchdog is built, on the x86 board. Of milestone 4:
    the bundle's format and the slot write are built; the updater waits on three
    decisions (A6).
-5. **B5:** the spawner with the test process, the protocol and input as descriptors
-   are done; then the display lease.
+5. **B5:** done: the spawner with the test process, the protocol, input as
+   descriptors and the display as a lease. What each leaves open is listed in its
+   section.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.

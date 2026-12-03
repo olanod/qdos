@@ -27,7 +27,7 @@ resolver 3).
 - **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings; unused
   by the daemon),
   `btrfs` (pure-Rust format/mount), `bootstate` (the A/B boot state), `bundle` (signed
-  update bundles and the slot write), `rusty-input`,
+  update bundles and the slot write), `rusty-input`, `rusty-drm`,
   `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
 ## Build & run
