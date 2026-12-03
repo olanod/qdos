@@ -33,7 +33,7 @@ use tokio::{
     net::unix::pipe,
     sync::{mpsc, oneshot},
     task::JoinHandle,
-    time::timeout,
+    time::{Instant, sleep, timeout},
 };
 use tracing::{error, info, warn};
 
@@ -49,6 +49,14 @@ const ID: u32 = 1000;
 const CONNECTION: RawFd = 3;
 /// Its stderr is cut into lines of at most this many bytes.
 const MAX_LINE: usize = 4096;
+/// What it may log: `LOG_BURST` bytes at once, then `LOG_RATE` a second. Its log is
+/// the serial console, which is slow and written as each line comes, and the ring
+/// kept for a failure. The burst is what a stop can have ahead of its own lines on
+/// a console of 115200 baud and still end in time.
+const LOG_BURST: u32 = 8 << 10;
+const LOG_RATE: u32 = 2 << 10;
+/// What the logger puts before a line: its time, level and target.
+const LOG_PREFIX: u32 = 32;
 /// How long it has to end once told the system is stopping, and then after SIGTERM.
 const GRACE: Duration = Duration::from_millis(200);
 /// How long a stop waits for the kill to end it. Its end closes what it holds,
@@ -281,6 +289,11 @@ async fn exited(pidfd: &AsyncFd<OwnedFd>) -> io::Result<WaitIdStatus> {
     }
 }
 
+/// How long `bytes` of its log take at `LOG_RATE`.
+fn log_time(bytes: u32) -> Duration {
+    Duration::from_secs(1) * bytes / LOG_RATE
+}
+
 fn how(ended: io::Result<WaitIdStatus>) -> String {
     match ended.map(|status| (status.exit_status(), status.terminating_signal())) {
         Ok((Some(code), _)) => format!("exit code {code}"),
@@ -291,15 +304,26 @@ fn how(ended: io::Result<WaitIdStatus>) -> String {
 }
 
 /// Passes each line `from` sends to `each`, as untrusted bytes: decoded lossily,
-/// control characters escaped, and cut every `MAX_LINE` bytes.
+/// control characters escaped, and cut every `MAX_LINE` bytes. Past `LOG_BURST` it
+/// reads at `LOG_RATE`: the rest waits in the pipe, and its writer with it.
 async fn read_lines(from: impl AsyncRead + Unpin, mut each: impl FnMut(String)) {
     let mut from = BufReader::new(from);
     let mut line = Vec::with_capacity(MAX_LINE);
+    // When what was read so far is paid for at `LOG_RATE`.
+    let mut paid = Instant::now();
     loop {
+        let owed = paid.saturating_duration_since(Instant::now());
+        if let Some(over) = owed.checked_sub(log_time(LOG_BURST)) {
+            sleep(over).await;
+        }
         line.clear();
         match (&mut from).take(MAX_LINE as u64).read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => return,
-            Ok(_) => each(escape(line.strip_suffix(b"\n").unwrap_or(&line))),
+            Ok(_) => {
+                let line = escape(line.strip_suffix(b"\n").unwrap_or(&line));
+                paid = paid.max(Instant::now()) + log_time(line.len() as u32 + LOG_PREFIX);
+                each(line);
+            }
         }
     }
 }
@@ -327,7 +351,19 @@ mod tests {
         assert_eq!(escape(b"\xff\xfe!"), "\u{fffd}\u{fffd}!");
     }
 
-    #[tokio::test]
+    /// Past its burst a process is read at its rate, however fast it writes.
+    #[tokio::test(start_paused = true)]
+    async fn a_flood_is_read_at_the_rate() {
+        let input = b"flood\n".repeat(10_000);
+        let (started, mut logged) = (Instant::now(), 0);
+        read_lines(input.as_slice(), |line| logged += line.len() as u32 + LOG_PREFIX).await;
+        assert_eq!(logged, 10_000 * (5 + LOG_PREFIX));
+        let (took, at_the_rate) = (started.elapsed(), log_time(logged - LOG_BURST));
+        // The timer's grain is a millisecond.
+        assert!(took.abs_diff(at_the_rate) < Duration::from_millis(2), "{took:?}, not {at_the_rate:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn lines_are_cut_at_the_limit() {
         let long = vec![b'x'; MAX_LINE * 2 + 1];
         let input = [b"one\n".as_slice(), b"\n", &long, b"\nlast"].concat();
