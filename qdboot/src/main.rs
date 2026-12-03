@@ -116,7 +116,7 @@ pub mod installer {
         apk::{self, Lock, Mirror},
         board::{Board, Boot, PackageFile},
         image::{self, SlotImage},
-        modules::{Pack, Selection},
+        modules::{self, Pack, Selection},
     };
 
     /// The slot image, from the files `install` put in `out_dir`.
@@ -249,7 +249,8 @@ pub mod installer {
 
             // Process packages
             let mirror = Mirror::default();
-            let mut selected = false;
+            // The module names in load order, one per line.
+            let mut order = None::<String>;
             for pkg in &board.packages {
                 let package = mirror.package(&lock, pkg)?;
                 let selection = match &board.modules {
@@ -258,7 +259,7 @@ pub mod installer {
                     }
                     None => None,
                 };
-                selected |= selection.is_some();
+                let mut stored = HashSet::new();
                 package.process_entries(|path, entry| {
                     if let Some(fname) = path.file_name()
                         && fname.to_str().unwrap().starts_with('.')
@@ -266,16 +267,19 @@ pub mod installer {
                         let _ = self.updater.send(Update::Ignored(path));
                         return Ok(());
                     }
-                    match entry {
-                        apk::Entry::File(file) => {
+                    let pack = selection.as_ref().map_or(Pack::File, |s| s.pack(&path));
+                    match (entry, pack) {
+                        (_, Pack::Skip) => {}
+                        (apk::Entry::File(file), Pack::Module(name)) => {
+                            let ko = modules::unpack(&path, file)?;
+                            let path = PathBuf::from(format!("lib/modules/{name}.ko"));
+                            Self::put(&mut archive, out_dir, &path, 0o100644, &ko)?;
+                            stored.insert(name);
+                            let _ = self.updater.send(Update::File(path));
+                        }
+                        (apk::Entry::File(mut file), _) => {
                             let mode = file.header().mode()?;
                             let size = file.size();
-                            let (mut file, size): (Box<dyn Read>, _) =
-                                match selection.as_ref().map_or(Pack::File, |s| s.pack(&path)) {
-                                    Pack::File => (Box::new(file), size),
-                                    Pack::Text(text) => (Box::new(text.as_bytes()), text.len() as u64),
-                                    Pack::Skip => return Ok(()),
-                                };
                             if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
                                 if let Ok(boot_file) = path.strip_prefix("boot/") {
                                     Self::copy_to_dir(out_dir, boot_file, &mut file)?;
@@ -290,7 +294,7 @@ pub mod installer {
                                 let _ = self.updater.send(Update::File(path));
                             }
                         }
-                        apk::Entry::Symlink { target } => {
+                        (apk::Entry::Symlink { target }, _) => {
                             if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
                                 Self::create_parent_dirs(out, &path, ino, 0o40755, parents)?;
                                 Self::save_symlink_to_archive(out, &path, &target, ino)?;
@@ -307,10 +311,24 @@ pub mod installer {
                     }
                     Ok(())
                 })?;
+                if let Some(selection) = &selection {
+                    let missing: Vec<_> = selection.names().filter(|m| !stored.contains(m)).collect();
+                    if !missing.is_empty() {
+                        return Err(eyre!("{pkg}: modules.dep names files it lacks: {}", missing.join(", ")));
+                    }
+                    let names = order.get_or_insert_default();
+                    names.extend(selection.names().flat_map(|m| [m, "\n"]));
+                }
             }
-            if board.modules.is_some() && !selected {
-                let profile = profile.display();
-                return Err(eyre!("{profile}: lists modules, but no package has a modules.dep"));
+            match (&board.modules, order) {
+                (Some(_), None) => {
+                    let profile = profile.display();
+                    return Err(eyre!("{profile}: lists modules, but no package has a modules.dep"));
+                }
+                (_, Some(order)) => {
+                    Self::put(&mut archive, out_dir, Path::new("lib/modules/order"), 0o100644, order.as_bytes())?;
+                }
+                (None, None) => {}
             }
 
             // Fetch postmarketOS packages (e.g. u-boot firmware)
@@ -402,6 +420,24 @@ pub mod installer {
             io::copy(file, &mut writer)?;
             writer.finish()?;
             Ok(())
+        }
+
+        /// Writes `bytes` at `path` in the archive, or in `out_dir` without one.
+        fn put(
+            archive: &mut Option<(BufWriter<File>, u32, HashSet<PathBuf>)>,
+            out_dir: &Path,
+            path: &Path,
+            mode: u32,
+            mut bytes: &[u8],
+        ) -> Result<(), io::Error> {
+            match archive {
+                Some((out, ino, parents)) => {
+                    Self::create_parent_dirs(out, path, ino, 0o40755, parents)?;
+                    let size = bytes.len() as u64;
+                    Self::save_file_to_archive(out, path, ino, mode, &mut bytes, size)
+                }
+                None => Self::copy_to_dir(out_dir, path, &mut bytes),
+            }
         }
 
         fn copy_to_dir(

@@ -8,7 +8,7 @@ publish = false
 # (no eyra).
 
 [dependencies]
-qdos-system = { path = "../system", default-features = false, features = ["distro-linux", "hw-qemu-x86"] }
+qdos-system = { path = "../system", default-features = false, features = ["distro-linux"] }
 qdos-system-api = { path = "../system-api", features = ["log"] }
 btrfs = { path = "../support/btrfs" }
 rusty-input = { path = "../support/rusty-input", features = ["uinput"] }

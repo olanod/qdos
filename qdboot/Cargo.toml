@@ -11,6 +11,8 @@ cpio = "0.4.1"
 ureq = { version = "3.1.4", default-features = false }
 tar = "0.4.44"
 flate2 = { workspace = true }
+# The Pi kernel's modules are xz. Pure Rust, and no crate qdboot lacks (sha2).
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
 sha1 = { version = "0.11", default-features = false, features = ["oid"] }
 sha2 = { version = "0.11", default-features = false }
@@ -36,3 +38,5 @@ tui-widget-list = "0.15.0"
 [dev-dependencies]
 # The OS RNG for a throwaway test key; rsa 0.10 takes a rand_core 0.10 RNG.
 getrandom_04 = { package = "getrandom", version = "0.4", features = ["sys_rng"] }
+# To compress the test modules.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }

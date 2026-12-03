@@ -1,13 +1,16 @@
-//! The kernel modules a board packs: the ones its profile lists, and what they need
-//! according to the package's own `modules.dep`. A module left out cannot be loaded,
-//! whatever a device plugged in asks for.
+//! The kernel modules a board loads: the ones its profile lists, each after what it
+//! needs according to the package's own `modules.dep`. They are stored unpacked as
+//! `lib/modules/<name>.ko`, with `lib/modules/order` naming them in load order: the
+//! daemon loads exactly those, whatever a device plugged in asks for.
 
 use crate::{
     apk::{Entry, Package},
     board::Module,
 };
+use flate2::read::GzDecoder;
+use lzma_rust2::XzReader;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -16,8 +19,8 @@ use std::{
 pub enum Pack<'a> {
     /// The file as the package has it.
     File,
-    /// This text in its place.
-    Text(&'a str),
+    /// The module of this name, unpacked.
+    Module(&'a str),
     Skip,
 }
 
@@ -25,123 +28,112 @@ pub enum Pack<'a> {
 pub struct Selection {
     /// `lib/modules/<release>`; the paths below are relative to it.
     dir: PathBuf,
-    packed: HashSet<String>,
-    /// `modules.dep` and `modules.alias`, filtered to the packed modules.
-    dep: String,
-    alias: String,
+    /// Names and paths, in load order.
+    modules: Vec<(String, String)>,
 }
 
 impl Selection {
     /// Selects `wanted` in `package`, or None if it has no `modules.dep`. Reads the
     /// whole package: `modules.dep` comes after the module files it describes.
     pub fn of(package: &Package, wanted: &[Module]) -> io::Result<Option<Selection>> {
-        let (mut dir, mut dep, mut alias) = (None, String::new(), String::new());
+        let (mut dir, mut dep) = (None, String::new());
         package.process_entries(|path, entry| {
-            let Entry::File(mut file) = entry else {
-                return Ok(());
-            };
-            let parent = path
-                .parent()
-                .filter(|p| p.parent() == Some(Path::new("lib/modules")));
-            match (parent, path.file_name().and_then(|n| n.to_str())) {
-                (Some(parent), Some("modules.dep")) => {
-                    dir = Some(parent.to_path_buf());
-                    file.read_to_string(&mut dep)?;
-                }
-                (Some(_), Some("modules.alias")) => _ = file.read_to_string(&mut alias)?,
-                _ => {}
+            if let Entry::File(mut file) = entry
+                && path.file_name().is_some_and(|n| n == "modules.dep")
+                && let Some(parent) = path.parent().filter(|p| p.parent() == Some(Path::new("lib/modules")))
+            {
+                dir = Some(parent.to_path_buf());
+                file.read_to_string(&mut dep)?;
             }
             Ok(())
         })?;
-        dir.map(|dir| Selection::new(dir, &dep, &alias, wanted).map_err(io::Error::other))
+        dir.map(|dir| Selection::new(dir, &dep, wanted).map_err(io::Error::other))
             .transpose()
     }
 
-    /// `wanted` and their dependencies, given the texts of `modules.dep` and
-    /// `modules.alias`. Fails naming the wanted modules `modules.dep` does not have.
-    fn new(dir: PathBuf, dep: &str, alias: &str, wanted: &[Module]) -> Result<Selection, String> {
-        let deps: Vec<(&str, &str)> = dep.lines().filter_map(|l| l.split_once(':')).collect();
-        let find = |name: &str| deps.iter().find(|(m, _)| module_name(m) == name);
-        let unknown: Vec<&str> = wanted
-            .iter()
-            .map(|m| &**m)
-            .filter(|m| find(m).is_none())
+    /// `wanted` and their dependencies in load order, given the text of
+    /// `modules.dep`. Fails naming the wanted modules it does not have.
+    fn new(dir: PathBuf, dep: &str, wanted: &[Module]) -> Result<Selection, String> {
+        // A module's line lists every dependency, theirs too, but not in load order.
+        let deps: HashMap<String, (&str, Vec<&str>)> = dep
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .map(|(m, deps)| (module_name(m), (m, deps.split_whitespace().collect())))
             .collect();
+        let unknown: Vec<&str> = wanted.iter().map(|m| &**m).filter(|m| !deps.contains_key(*m)).collect();
         if !unknown.is_empty() {
-            return Err(format!(
-                "not in the kernel's modules.dep: {}",
-                unknown.join(", ")
-            ));
+            return Err(format!("not in the kernel's modules.dep: {}", unknown.join(", ")));
         }
-        // modules.dep lists every dependency of a module, theirs included.
-        let packed: HashSet<String> = wanted
-            .iter()
-            .filter_map(|m| find(m))
-            .flat_map(|(m, deps)| deps.split_whitespace().chain([*m]))
-            .map(str::to_string)
-            .collect();
-        let names: HashSet<String> = packed.iter().map(|m| module_name(m)).collect();
-        let dep = lines(dep, |l| {
-            l.split_once(':').is_some_and(|(m, _)| packed.contains(m))
-        });
-        let alias = lines(alias, |l| {
-            let module = l.strip_prefix("alias ").and_then(|l| l.rsplit_once(' '));
-            module.is_some_and(|(_, m)| names.contains(&m.replace('-', "_")))
-        });
-        Ok(Selection {
-            dir,
-            packed,
-            dep,
-            alias,
-        })
+        let mut selection = Selection { dir, modules: Vec::new() };
+        let mut seen = HashSet::new();
+        for module in wanted {
+            selection.add(&deps, module, &mut seen);
+        }
+        Ok(selection)
     }
 
-    /// What to pack for the package's file at `path`. Below the modules directory:
-    /// the selected modules, the filtered `modules.dep` and `modules.alias`, none of
-    /// the other `modules.*` files (the daemon reads none), and every other file.
+    /// Adds `module` after its dependencies, unless `seen` has it: marked before
+    /// they are visited, so a cycle ends.
+    fn add(&mut self, deps: &HashMap<String, (&str, Vec<&str>)>, module: &str, seen: &mut HashSet<String>) {
+        let Some((path, needs)) = deps.get(module) else { return };
+        if !seen.insert(module.to_string()) {
+            return;
+        }
+        for need in needs {
+            self.add(deps, &module_name(need), seen);
+        }
+        self.modules.push((module.to_string(), path.to_string()));
+    }
+
+    /// What to pack for the package's file at `path`: below the modules directory,
+    /// only the selected modules.
     pub fn pack(&self, path: &Path) -> Pack<'_> {
-        let Some(rel) = path.strip_prefix(&self.dir).ok().and_then(Path::to_str) else {
+        let Ok(rel) = path.strip_prefix(&self.dir) else {
             return Pack::File;
         };
-        match rel {
-            "modules.dep" => Pack::Text(&self.dep),
-            "modules.alias" => Pack::Text(&self.alias),
-            _ if rel.starts_with("modules.") => Pack::Skip,
-            _ if is_module(rel) && !self.packed.contains(rel) => Pack::Skip,
-            _ => Pack::File,
+        match self.modules.iter().find(|(_, p)| Path::new(p) == rel) {
+            Some((name, _)) => Pack::Module(name),
+            None => Pack::Skip,
         }
+    }
+
+    /// The names, in load order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.modules.iter().map(|(name, _)| name.as_str())
     }
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+/// The module file at `path`, unpacked: neither kernel can decompress a module
+/// itself. Fails on a compression it does not know and on what is not ELF.
+pub fn unpack(path: &Path, mut file: impl Read) -> io::Result<Vec<u8>> {
+    let mut ko = Vec::new();
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    match name.rsplit_once(".ko").map(|(_, ext)| ext) {
+        Some("") => file.read_to_end(&mut ko)?,
+        Some(".gz") => GzDecoder::new(file).read_to_end(&mut ko)?,
+        Some(".xz") => XzReader::new(file, false).read_to_end(&mut ko)?,
+        _ => return Err(io::Error::other(format!("{}: not a module file qdboot can unpack", path.display()))),
+    };
+    if !ko.starts_with(b"\x7fELF") {
+        return Err(io::Error::other(format!("{}: not an ELF file once unpacked", path.display())));
+    }
+    Ok(ko)
 }
 
-/// As the daemon reads it: `kernel/drivers/usb/storage/usb-storage.ko.gz` is `usb_storage`.
+/// As the kernel names it: `kernel/drivers/usb/storage/usb-storage.ko.gz` is `usb_storage`.
 fn module_name(path: &str) -> String {
-    file_name(path)
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .replace('-', "_")
-}
-
-fn is_module(path: &str) -> bool {
-    file_name(path).split('.').nth(1) == Some("ko")
-}
-
-/// The lines of `text` that `keep` accepts.
-fn lines(text: &str, keep: impl Fn(&str) -> bool) -> String {
-    text.lines()
-        .filter(|l| keep(l))
-        .flat_map(|l| [l, "\n"])
-        .collect()
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.split('.').next().unwrap_or_default().replace('-', "_")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::{Compression, write::GzEncoder};
+    use lzma_rust2::{XzOptions, XzWriter};
+    use std::io::Write;
 
+    // As depmod writes it: the dependencies of a line are not in load order.
     const DEP: &str = "\
 kernel/fs/btrfs/btrfs.ko.gz: kernel/crypto/xor.ko.gz kernel/lib/raid6/raid6_pq.ko.gz
 kernel/crypto/xor.ko.gz:
@@ -151,105 +143,111 @@ kernel/drivers/usb/common/usb-common.ko.gz:
 kernel/drivers/usb/core/usbcore.ko.gz: kernel/drivers/usb/common/usb-common.ko.gz
 kernel/drivers/usb/storage/usb-storage.ko.gz: kernel/drivers/usb/core/usbcore.ko.gz kernel/drivers/usb/common/usb-common.ko.gz
 kernel/drivers/usb/storage/uas.ko.gz: kernel/drivers/usb/storage/usb-storage.ko.gz kernel/drivers/usb/core/usbcore.ko.gz kernel/drivers/usb/common/usb-common.ko.gz
-";
-    const ALIAS: &str = "\
-# Aliases extracted from modules themselves.
-alias crypto-crc32c crc32c_cryptoapi
-alias crc32c crc32c_cryptoapi
-alias usb:v*p*d*dc*dsc*dp*ic08isc06ip50in* usb_storage
-alias usb:v*p*d*dc*dsc*dp*ic08isc06ip50in* uas
-alias fs-btrfs btrfs
+kernel/a.ko.gz: kernel/b.ko.gz
+kernel/b.ko.gz: kernel/a.ko.gz
 ";
 
     fn select(wanted: &[&str]) -> Result<Selection, String> {
-        let wanted: Vec<Module> = wanted
-            .iter()
-            .map(|m| m.to_string().try_into().unwrap())
-            .collect();
-        Selection::new("lib/modules/6.18".into(), DEP, ALIAS, &wanted)
+        let wanted: Vec<Module> = wanted.iter().map(|m| m.to_string().try_into().unwrap()).collect();
+        Selection::new("lib/modules/6.18".into(), DEP, &wanted)
     }
 
-    fn packed(selection: &Selection, path: &str) -> bool {
-        !matches!(
-            selection.pack(&Path::new("lib/modules/6.18").join(path)),
-            Pack::Skip
-        )
+    fn order(wanted: &[&str]) -> Vec<String> {
+        select(wanted).unwrap().names().map(str::to_string).collect()
     }
 
     #[test]
-    fn listed_modules_and_their_dependencies() {
-        let selection = select(&["btrfs", "crc32c_cryptoapi", "usb-storage"]).unwrap();
-        let mut files: Vec<_> = DEP
-            .lines()
-            .filter_map(|l| l.split_once(':'))
-            .map(|(m, _)| m)
-            .collect();
-        files.retain(|m| packed(&selection, m));
+    fn dependencies_first_profile_order_otherwise() {
         assert_eq!(
-            files,
-            [
-                "kernel/fs/btrfs/btrfs.ko.gz",
-                "kernel/crypto/xor.ko.gz",
-                "kernel/lib/raid6/raid6_pq.ko.gz",
-                "kernel/crypto/crc32c-cryptoapi.ko.gz",
-                "kernel/drivers/usb/common/usb-common.ko.gz",
-                "kernel/drivers/usb/core/usbcore.ko.gz",
-                "kernel/drivers/usb/storage/usb-storage.ko.gz",
-            ]
-        );
-        assert_eq!(
-            selection.dep,
-            DEP.lines()
-                .filter(|l| !l.contains("uas"))
-                .map(|l| format!("{l}\n"))
-                .collect::<String>()
-        );
-        assert_eq!(
-            selection.alias,
-            "alias crypto-crc32c crc32c_cryptoapi\n\
-             alias crc32c crc32c_cryptoapi\n\
-             alias usb:v*p*d*dc*dsc*dp*ic08isc06ip50in* usb_storage\n\
-             alias fs-btrfs btrfs\n"
+            order(&["uas", "crc32c_cryptoapi", "btrfs", "usb-storage"]),
+            ["usb_common", "usbcore", "usb_storage", "uas", "crc32c_cryptoapi", "xor", "raid6_pq", "btrfs"]
         );
     }
 
     #[test]
-    fn dependencies_are_not_listed_twice() {
-        let selection = select(&["uas", "usb_storage"]).unwrap();
-        assert_eq!(selection.dep.lines().count(), 4);
-        assert_eq!(selection.alias.lines().count(), 2);
+    fn a_cycle_ends() {
+        assert_eq!(order(&["a"]), ["b", "a"]);
     }
 
     #[test]
     fn unknown_names() {
-        let err = select(&["btrfs", "virtio_gpo", "usb_storag"])
-            .err()
-            .unwrap();
-        assert_eq!(
-            err,
-            "not in the kernel's modules.dep: virtio_gpo, usb_storag"
-        );
+        let err = select(&["btrfs", "virtio_gpo", "usb_storag"]).err().unwrap();
+        assert_eq!(err, "not in the kernel's modules.dep: virtio_gpo, usb_storag");
     }
 
     #[test]
     fn files_of_the_package() {
         let selection = select(&["btrfs"]).unwrap();
         let pack = |path: &str| match selection.pack(Path::new(path)) {
-            Pack::File => "file",
-            Pack::Text(_) => "text",
-            Pack::Skip => "skip",
+            Pack::File => "file".to_string(),
+            Pack::Module(name) => name.to_string(),
+            Pack::Skip => "skip".to_string(),
         };
-        assert_eq!(pack("lib/modules/6.18/modules.dep"), "text");
-        assert_eq!(pack("lib/modules/6.18/modules.alias"), "text");
-        assert_eq!(pack("lib/modules/6.18/modules.order"), "skip");
-        assert_eq!(pack("lib/modules/6.18/modules.dep.bin"), "skip");
-        assert_eq!(
-            pack("lib/modules/6.18/kernel/drivers/usb/storage/uas.ko.gz"),
-            "skip"
-        );
-        assert_eq!(pack("lib/modules/6.18/kernel/fs/btrfs/btrfs.ko.gz"), "file");
-        assert_eq!(pack("lib/modules/6.18/kernel-suffix"), "file");
-        assert_eq!(pack("lib/modules/6.18/vmlinuz"), "file");
+        assert_eq!(pack("lib/modules/6.18/kernel/fs/btrfs/btrfs.ko.gz"), "btrfs");
+        assert_eq!(pack("lib/modules/6.18/kernel/crypto/xor.ko.gz"), "xor");
+        for skipped in [
+            "lib/modules/6.18/modules.dep",
+            "lib/modules/6.18/modules.alias",
+            "lib/modules/6.18/kernel/drivers/usb/storage/uas.ko.gz",
+            "lib/modules/6.18/kernel-suffix",
+            "lib/modules/6.18/vmlinuz",
+        ] {
+            assert_eq!(pack(skipped), "skip", "{skipped}");
+        }
         assert_eq!(pack("usr/share/kernel/virt/kernel.release"), "file");
+        assert_eq!(pack("boot/vmlinuz-virt"), "file");
+    }
+
+    const ELF: &[u8] = b"\x7fELF\x02\x01\x01 a module";
+
+    #[test]
+    fn unpacks_each_compression() {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(ELF).unwrap();
+        let gz = gz.finish().unwrap();
+        let mut xz = XzWriter::new(Vec::new(), XzOptions::default()).unwrap();
+        xz.write_all(ELF).unwrap();
+        let xz = xz.finish().unwrap();
+        for (name, bytes) in [("a.ko", ELF), ("a.ko.gz", &gz), ("a.ko.xz", &xz)] {
+            assert_eq!(unpack(Path::new(name), bytes).unwrap(), ELF, "{name}");
+        }
+        let err = unpack(Path::new("a.ko.zst"), ELF).unwrap_err().to_string();
+        assert!(err.contains("not a module file"), "{err}");
+    }
+
+    #[test]
+    fn refuses_what_is_not_elf() {
+        let err = unpack(Path::new("a.ko"), &b"\x7fELG"[..]).unwrap_err().to_string();
+        assert!(err.contains("not an ELF file"), "{err}");
+    }
+
+    /// Every module of the locked Pi kernel, which ships them xz-compressed, unpacks
+    /// to ELF. Needs the package in qdboot's cache, which `just install rpi-zero2w`
+    /// fills.
+    #[test]
+    #[ignore = "reads the cached linux-rpi package"]
+    fn unpacks_the_pi_kernel() {
+        use crate::{
+            apk::{Lock, Mirror},
+            board::Board,
+        };
+        let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards/rpi-zero2w.toml");
+        let board = Board::load(&profile).unwrap();
+        let lock = Lock::load(&profile, &board).unwrap();
+        let package = Mirror::default().package(&lock, &"linux-rpi".to_string().try_into().unwrap()).unwrap();
+        let mut count = 0;
+        package
+            .process_entries(|path, entry| {
+                if let Entry::File(file) = entry
+                    && path.to_str().is_some_and(|p| p.ends_with(".ko.xz"))
+                {
+                    unpack(&path, file)?;
+                    count += 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        println!("{count} modules unpacked");
+        assert!(count > 1000, "{count}");
     }
 }

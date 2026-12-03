@@ -20,7 +20,7 @@ build target=x86 features="distro-linux" profile="release":
 # crates built for the regular libc.
 # Run every test that needs no VM.
 test:
-    cargo test -p qdos-system --features distro-linux,hw-qemu-x86
+    cargo test -p qdos-system --features distro-linux
     cargo test --workspace --exclude qdos-system
 
 # ── Install (build + pack initrd) ───────────────────────────────

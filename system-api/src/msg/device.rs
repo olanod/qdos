@@ -10,7 +10,6 @@ pub enum Event {
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub struct Info {
     pub path: String,
-    pub modalias: Option<String>,
     pub subsystem: Option<String>,
     pub devname: Option<String>,
 }

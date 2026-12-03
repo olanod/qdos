@@ -1,5 +1,3 @@
-use flate2::bufread::GzDecoder;
-use modules_db::ModulesDb;
 use qdos_system_api::{
     device,
     network::LinkState,
@@ -20,11 +18,9 @@ use rustix::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsStr,
     fs::File,
-    io::{BufReader, Read},
-    os::{fd::OwnedFd, unix::ffi::OsStrExt},
-    path::{Path, PathBuf},
+    os::fd::OwnedFd,
+    path::Path,
     str,
 };
 use tokio::{
@@ -38,7 +34,6 @@ use tracing::{debug, trace, warn};
 
 pub(crate) mod display;
 pub mod input;
-mod modules_db;
 pub(crate) mod storage;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
@@ -51,46 +46,7 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Modules required by the OS that aren't discoverable via hardware modalias.
-///
-/// `evdev` is the userspace input interface that exposes `/dev/input/eventN`
-/// character devices. Without it, input class devices exist in sysfs but
-/// never materialize under /dev — no input device could be opened.
-const ESSENTIAL_MODULES: &[&str] = &["af_packet", "btrfs", "evdev"];
-
-/// Modules we never want loaded even if a modalias resolves to them.
-///
-/// `tiny_power_button` is a kernel debug helper that calls
-/// `kernel_power_off()` immediately on the very first ACPI power-button
-/// press, with no chance for userspace to react. We use the regular
-/// `button` driver instead, which exposes the power button as a normal
-/// evdev device that we can route to whoever wants it.
-const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
-
-/// Board-specific modules loaded before hardware scanning for fast boot.
-/// These are the critical drivers (GPU, storage, input) for each board.
-const BOARD_MODULES: &[&str] = {
-    #[cfg(feature = "hw-qemu-x86")]
-    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
-    #[cfg(feature = "hw-qemu-aarch64")]
-    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
-    #[cfg(feature = "hw-rpi4")]
-    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
-    #[cfg(feature = "hw-rpi5")]
-    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2"] }
-    #[cfg(feature = "hw-rpi-zero2w")]
-    { &["vc4", "bcm2835_dma", "sdhci_iproc", "brcmfmac"] }
-    #[cfg(feature = "hw-librem5")]
-    { &["etnaviv", "imx_dcss", "dwc3_imx8mp", "brcmfmac"] }
-    #[cfg(not(any(
-        feature = "hw-qemu-x86", feature = "hw-qemu-aarch64",
-        feature = "hw-rpi4", feature = "hw-rpi5",
-        feature = "hw-rpi-zero2w", feature = "hw-librem5",
-    )))]
-    { &[] }
-};
-
-/// Mounts /dev, /proc, /sys and /run, then loads the board and essential modules.
+/// Mounts /dev, /proc, /sys and /run, then loads the board's modules.
 pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     mount_essential().await?;
     // Bound before the first module load, so no uevent is missed.
@@ -101,8 +57,9 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         Some(KOBJECT_UEVENT),
     )?;
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
-    let modules = Path::new("/lib/modules").join(OsStr::from_bytes(system::uname().release().to_bytes()));
-    let mut hw = Devices {
+    let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
+    load_modules().await;
+    Ok(Devices {
         displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
         inputs: input::Inputs::new(bus.clone()),
         bus,
@@ -110,16 +67,31 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         root: None,
         ifaces: HashMap::new(),
         net,
-        tried: HashSet::new(),
-        mod_db: ModulesDb::new(modules).await,
-        uevents: AsyncFd::with_interest(socket, Interest::READABLE)?,
-    };
-    let boot_mods = BOARD_MODULES.iter().chain(ESSENTIAL_MODULES).map(|m| m.to_string());
-    // btrfs asks the kernel for "crc32c". The module behind that alias has a
-    // different name in each kernel version, and may be built in.
-    let boot_mods = boot_mods.chain(hw.mod_db.find_modules("crc32c")).collect::<Vec<_>>();
-    hw.load_modules(boot_mods, "boot").await;
-    Ok(hw)
+        uevents,
+    })
+}
+
+/// Loads the modules `/lib/modules/order` names, in its order. They are the only
+/// ones in the image, and nothing a device sends picks one.
+async fn load_modules() {
+    let loaded = task::spawn_blocking(|| {
+        let order = match std::fs::read_to_string("/lib/modules/order") {
+            Ok(order) => order,
+            Err(e) => return warn!("No modules: /lib/modules/order: {e}"),
+        };
+        for name in order.lines() {
+            let module = File::open(format!("/lib/modules/{name}.ko"));
+            match module.and_then(|ko| Ok(system::finit_module(ko, c"", 0)?)) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                    warn!("Failed loading {name}: {e}")
+                }
+                _ => {}
+            }
+        }
+    });
+    if let Err(e) = loaded.await {
+        warn!("Loading modules failed: {e}");
+    }
 }
 
 pub struct Devices {
@@ -134,17 +106,13 @@ pub struct Devices {
     /// Network interfaces and their last link state.
     ifaces: HashMap<String, LinkState>,
     net: mpsc::Sender<Iface>,
-    /// Module files tried, loaded or not.
-    tried: HashSet<PathBuf>,
-    mod_db: ModulesDb,
     uevents: AsyncFd<OwnedFd>,
 }
 
 impl Devices {
-    /// Loads the drivers for the devices present, looks at what exists, then
-    /// handles uevents. Returns only if listing the buses or receiving fails.
+    /// Looks at what exists, then handles uevents. Returns only if receiving fails.
     pub async fn run(mut self) -> io::Result<()> {
-        self.coldplug().await?;
+        self.scan().await;
         let mut buf = vec![0u8; 8192];
         let mut poll = time::interval(Duration::from_secs(2));
         loop {
@@ -155,39 +123,10 @@ impl Devices {
                         self.handle(event).await;
                     }
                     if lost {
-                        self.coldplug().await?;
+                        self.scan().await;
                     }
                 },
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
-            }
-        }
-    }
-
-    /// Loads the drivers for the devices present and looks at what exists.
-    async fn coldplug(&mut self) -> io::Result<()> {
-        let modaliases = modaliases().await?;
-        let modules = self.mod_db.find_all_modules(modaliases.iter().map(String::as_str));
-        self.load_modules(modules, &format!("{} modaliases", modaliases.len())).await;
-        self.scan().await;
-        Ok(())
-    }
-
-    /// Loads `modules` and their dependencies, each file once whether it loads or not.
-    async fn load_modules(&mut self, modules: impl IntoIterator<Item = String>, why: &str) {
-        let files = self.mod_db.files_to_load(modules, BLACKLISTED_MODULES, &mut self.tried);
-        if files.is_empty() {
-            return;
-        }
-        let names: Vec<_> = files.iter().map(|file| modules_db::module_name(file)).collect();
-        debug!("Loading {} for {why}", names.join(" "));
-        for (file, name) in files.into_iter().zip(names) {
-            let loaded = task::spawn_blocking(move || {
-                let mut buf = Vec::new();
-                GzDecoder::new(BufReader::new(File::open(file)?)).read_to_end(&mut buf)?;
-                system::init_module(&buf, c"").map_err(io::Error::from)
-            });
-            if let Ok(Err(e)) = loaded.await {
-                warn!("Failed loading {name}: {e}");
             }
         }
     }
@@ -212,13 +151,6 @@ impl Devices {
     }
 
     async fn handle(&mut self, event: device::Event) {
-        // Input aliases name only handlers, and evdev, the one wanted, is essential.
-        if let device::Event::Added(device::Info { modalias: Some(modalias), subsystem, .. }) = &event
-            && subsystem.as_deref() != Some("input")
-        {
-            let modules = self.mod_db.find_modules(modalias);
-            self.load_modules(modules, modalias).await;
-        }
         let (topic, subsystem) = match &event {
             device::Event::Added(i) => ("device/added", &i.subsystem),
             device::Event::Removed(i) => ("device/removed", &i.subsystem),
@@ -263,23 +195,6 @@ async fn class_entries(class: &str) -> Vec<String> {
         names.extend(entry.file_name().into_string());
     }
     names
-}
-
-/// The modaliases of the devices on every bus.
-async fn modaliases() -> io::Result<Vec<String>> {
-    let mut modaliases = Vec::new();
-    let mut buses = fs::read_dir("/sys/bus").await?;
-    while let Ok(Some(bus)) = buses.next_entry().await {
-        let Ok(mut devices) = fs::read_dir(bus.path().join("devices")).await else {
-            continue;
-        };
-        while let Ok(Some(device)) = devices.next_entry().await {
-            if let Ok(modalias) = fs::read_to_string(device.path().join("modalias")).await {
-                modaliases.push(modalias.trim().to_owned());
-            }
-        }
-    }
-    Ok(modaliases)
 }
 
 /// Waits for the socket to be readable and receives the uevents queued, dropping
@@ -499,7 +414,6 @@ fn parse_uevent(data: &[u8]) -> Option<device::Event> {
 
     let info = device::Info {
         path: format!("/sys/{}", fields.get("DEVPATH")?.trim_start_matches('/')),
-        modalias: fields.get("MODALIAS").map(|s| s.to_string()),
         subsystem: fields.get("SUBSYSTEM").map(|s| s.to_string()),
         devname: fields.get("DEVNAME").map(|s| s.to_string()),
     };

@@ -22,7 +22,8 @@ pub struct Board {
     /// The Alpine release branch the packages come from.
     pub alpine: Branch,
     pub packages: Vec<Name>,
-    /// The kernel modules to pack, with what they depend on; None packs them all.
+    /// The kernel modules the daemon loads, in this order after what they depend
+    /// on. Required with `boot`: no others are packed.
     pub modules: Option<Vec<Module>>,
     /// None for the container, which is packed as a directory instead of an image.
     pub boot: Option<Boot>,
@@ -121,7 +122,15 @@ impl Board {
     pub fn load(profile: &Path) -> io::Result<Board> {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
-        toml::from_str(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))
+        let board: Board = toml::from_str(&text)
+            .map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
+        if board.boot.is_some() && board.modules.is_none() {
+            return Err(io::Error::other(format!(
+                "{}: no `modules`; a board with [boot] must list the kernel modules it loads",
+                profile.display()
+            )));
+        }
+        Ok(board)
     }
 }
 
