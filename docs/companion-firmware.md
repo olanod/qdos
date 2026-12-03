@@ -134,9 +134,10 @@ nothing and depends on nothing.
   message delivered was sent, in order, once, and after the hello held; both sides
   are up within two periods of a clean channel; and each side sent exactly one hello
   per start and per period.
-- **Not verified:** the build with Espressif's toolchain, which is not installed. The
-  crate builds for a bare-metal target (`thumbv6m-none-eabi`), uses edition 2021, and
-  inherits nothing from the workspace.
+- **Builds for the ESP32-S3** with Espressif's toolchain (`cargo +esp check -p link
+  --target xtensa-esp32s3-none-elf -Zbuild-std=core`, with the `esp` toolchain found
+  on the development host: Rust 1.93 of 2026-01-27), and for `thumbv6m-none-eabi`.
+  It uses edition 2021 and inherits nothing from the workspace. Not run on a chip.
 
 Logs travel as link frames. Early-boot and panic output goes to UART0 where the board
 exposes it: the T4-S3 does; on the T-Watch S3 only TX is reachable, on a test pad.
@@ -231,7 +232,9 @@ firmware/
   that runs the real daemon. Protocol, handshake and the daemon's side of the update
   flow are developed there. Flashing itself needs the board.
 - Stack: esp-hal 1.2 with esp-rtos for embassy (§3). The display and sleep drivers are
-  in esp-hal's unstable part, so esp-hal is pinned exactly.
+  in esp-hal's unstable part, so esp-hal is pinned exactly. esp-hal 1.2.3 and its
+  companion crates need Rust 1.95; the `esp` toolchain on the development host is
+  1.93, so the firmware waits for it to be updated or for a second one beside it.
 
 A BL808 board would slot in as another board crate. Its recovery floor is the ROM's UART
 download mode, which needs two pins that the M1s dock does not bring out.
