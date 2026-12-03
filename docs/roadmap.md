@@ -871,9 +871,21 @@ is the path that needs nothing new from the process.
 - After the process ends, what is left in its pipe is still read at the rate: a
   process that flooded and then crashed has its last words up to half a minute late
   (the pipe holds 64 KiB), or not at all if the system stops first.
-- Not measured: a stop during a flood on a slow console. The limit bounds the
-  process's share of it, but the daemon's own lines still wait for the port, and
-  for the logger's lock, which is not fair. No hardware.
+- Measured on a slow console, by hand: the x86 VM's serial port as a pipe of one
+  page, which a script drains at 11.5 KB a second (115200 baud). The guest is held
+  back as by a real port: the flood's 4 KiB lines are logged 356 ms apart.
+  - Without the limit (a build with the burst unbounded) the daemon's own lines wait
+    their turn: the keyboard's `ready` line came 1.4 s late. A stop did not finish:
+    the supervisor killed the system process at its 2 s, with the watchdog left
+    running.
+  - With the limit and ctrl-alt-del at the first flood line, 13 runs: the stop took
+    0.42 to 0.89 s, the longer ones with the daemon's lines waiting behind the
+    burst. None came near the 2 s.
+  - In 3 of the 13 the last lines, the supervisor's `powering off` among them,
+    never left the machine: the kernel powers off with bytes still in the tty's
+    buffer, and nothing waits for the console to drain.
+  - Not kept as a test: for that reason its ending cannot be read reliably. The
+    aarch64 board was not run this way. No hardware.
 
 Open after these slices:
 
@@ -893,6 +905,9 @@ Open after these slices:
   small. The figure waits on a decision; the limit of 1024 processes is a guess.
 - The logger writes the serial port synchronously, from whichever task logs: a slow
   console slows the daemon, whoever fills it.
+- At power-off nothing waits for the console. On a slow console that is behind, the
+  last lines are lost (seen in the VM, during a flood). A bounded wait for it to
+  drain, in the supervisor's ending, would keep them.
 - Nothing limits how often it sends requests, beyond the one pending reply, and there
   is no deadline for its Hello: a process that never says it runs on, unserved.
 - A process that exits on its own can be logged as having closed its connection, and
@@ -1004,7 +1019,8 @@ Known issues in the current code:
   within a second. On the x86 VM such a flood left the machine deaf to its
   keyboard. Its log is now read at 2 KiB a second past a burst of 8 KiB, and it
   waits in its write for the rest (B5). What is left: on a slow console the
-  daemon's own lines wait their turn too, and that was not measured.
+  daemon's own lines wait their turn behind its burst, and a stop then takes up to
+  0.9 s instead of 0.4 s (measured in a VM).
 - **Fixed: the uevent socket was inherited by any process the daemon started.** It
   was not close-on-exec.
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
@@ -1057,6 +1073,13 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   driver loads.
 - **Loading a bootloader into the A7Z's RAM over FEL** (unblocks track D without an
   SD card being written first): wanted or not.
+- **The Espressif toolchain on the development host** (unblocks the firmware's build,
+  the part of track C's first milestone that needs no board): esp-hal 1.2 needs
+  Rust 1.95 and the `esp` toolchain there is 1.93. Update it in place, or install a
+  second one beside it under another name. A second install would by default
+  rewrite `~/export-esp.sh`, which puts the cross-compiler in the shell's path; it
+  can be given another file (`espup install --name … --export-file …`; read in its
+  help, not tried).
 - **A memory limit for the user process** (unblocks the last of its containment: today
   it can use all memory, and the kernel then kills the largest process): how much of
   the RAM the VOS node and its UI may take.
