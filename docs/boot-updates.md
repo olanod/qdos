@@ -1,7 +1,8 @@
 # Boot and updates
 
-Design proposal for track A of the [roadmap](roadmap.md), 2026-12-03. Nothing here is
-built. The facts come from two sets of notes:
+Design for track A of the [roadmap](roadmap.md), 2026-12-03. Its decisions were made
+the same day (see the end); what is built is tracked in the roadmap. The facts come
+from two sets of notes:
 
 - [research/uboot-ab.md](research/uboot-ab.md), the research; "§" below refers to it;
 - [research/uboot-ab-exp5.md](research/uboot-ab-exp5.md), an experiment that ran this
@@ -300,7 +301,7 @@ For the review:
 - A4: one attempt per update, consumed by U-Boot, replaces "bootcount + `altbootcmd`,
   only Linux writes the env". Stock U-Boot has no bootcount (verified, §1).
 - "To settle in A3" is settled: aarch64, Alpine's U-Boot, logic in `boot.scr`.
-- "Open in A2" (grow the filesystem at first boot) becomes decision 6 below.
+- "Open in A2" (grow the filesystem at first boot) became decision 6 below.
 
 ## Milestones
 
@@ -318,17 +319,18 @@ For the review:
    counter for a committed slot. The cases of E2 are run again on that U-Boot, the hex
    comparison (`9` against `a`) first.
 
-## Decisions for Daniel
+## Decisions
 
-1. **One attempt and no write on a normal boot** (recommended), or RAUC-style counters:
-   three attempts and a guard for the committed slot, for two state writes per boot.
-2. **A partition per slot, updates as partition images** (recommended), or files in one
-   shared FAT as the roadmap had it.
-3. **Boot chain tested on emulated aarch64 with Alpine's U-Boot** (recommended), and no
+Made by Daniel, 2026-12-03:
+
+1. **One attempt and no write on a normal boot.** Not RAUC-style counters (three
+   attempts and a guard for the committed slot, for two state writes per boot).
+2. **A partition per slot, updates as partition images.** Not files in one shared FAT.
+3. **The boot chain is tested on emulated aarch64 with Alpine's U-Boot,** with no
    U-Boot build of our own before the board.
-4. **What "healthy" means.** Proposed: ready, root read-write, 30 s, and up to three
-   attempts when a trial is cut short. Should anything else be required, such as the
-   network or the MCU answering?
-5. **The bootloader is not updated in the field,** for now. Agreed?
-6. **qdboot writes the card and sizes the data partition** (recommended), or the device
-   grows it at first boot, which means PID1 rewrites the partition table once.
+4. **Healthy means** ready with the root read-write for 30 s, and up to three attempts
+   when a trial is cut short. Nothing else is required: not the network, not the MCU,
+   not the user process.
+5. **The bootloader is not updated in the field,** for now.
+6. **qdboot writes the card and sizes the data partition.** The device never rewrites
+   the partition table.

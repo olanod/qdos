@@ -1,7 +1,7 @@
 # Companion firmware
 
-Design proposal for track C of the [roadmap](roadmap.md), 2026-12-02. Nothing here is
-built. The facts come from [research/esp32-s3.md](research/esp32-s3.md), which cites its
+Design for track C of the [roadmap](roadmap.md), 2026-12-02; its decisions were made
+on 2026-12-03 (see the end). Nothing here is built. The facts come from [research/esp32-s3.md](research/esp32-s3.md), which cites its
 sources and marks what is unconfirmed; section numbers below (§) refer to it.
 
 ## What the companion is
@@ -109,7 +109,7 @@ The decision that shapes the firmware most. Two models:
 | Rollback | SBC keeps the last good image and reflashes it if the handshake does not arrive | needs a bootloader built with rollback, or trial counting in the app (§2.2) |
 | Recovery path | the same path as every update, so it is exercised constantly | separate, rarely run |
 
-**Recommendation: A.** The firmware contains no update code at all, and the path that
+**Decided: A.** The firmware contains no update code at all, and the path that
 has to work when everything else has failed is the path used every time. B can be added
 later without undoing anything, if the dark screen or the dependence on the SBC becomes a
 problem.
@@ -153,9 +153,10 @@ Hardware, to be settled on the bench; the firmware only assumes invariant 1.
 - **MCU sleep:** with the SBC off, light sleep with the display off, woken by touch or a
   button (about 240 µA for the chip, §5). Deep sleep is possible then too, since the USB
   link has no peer.
+- **Decided:** one battery. The MCU runs from the PiSugar, like the SBC.
 - **Unknown:** what switches the SBC (a load switch after the PiSugar, the PiSugar's own
-  I2C control, or a power pin on the A7Z), and whether the MCU runs from its own battery
-  or from the PiSugar. The PiSugar 3's register map was not found online.
+  I2C control, or a power pin on the A7Z). The PiSugar 3's register map was not found
+  online.
 
 ## Structure
 
@@ -217,14 +218,19 @@ Updates first, as on the SBC side.
 5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.
 6. **UI:** display and touch, then what the screen is for.
 
-## Decisions for Daniel
+## Decisions
 
-1. **Update model:** A (recommended) or B.
-2. **Board first:** the T4-S3 is the easier start (UART and spare GPIOs on a header, a
-   Rust display driver with a T4-S3 example, powered whenever USB or battery is present).
-   The T-Watch S3 has what a remote wants (IMU, haptics, microphone, speaker, IR, LoRa)
-   but its debug pins are on an internal 0.3 mm flex cable, its UART0 is taken by the
-   microphone, and a 6 s press on the crown cuts the MCU's power. Recommended: T4-S3
-   first, T-Watch second.
-3. **Power:** one battery or two, and what switches the SBC.
-4. **USB:** which SBC port the MCU gets, given that the glasses need the DisplayPort one.
+Made by Daniel, 2026-12-03:
+
+1. **Update model A:** the SBC is the MCU's bootloader, through the chip's ROM. The
+   firmware holds no update code.
+2. **The T4-S3 is the first board,** the T-Watch S3 the second.
+3. **One battery** (the PiSugar) feeds both sides, so the MCU's sleep current counts
+   against the SBC's battery. Milestone 1 checks whether the SBC's USB power charges a
+   cell on the T4-S3; with one battery there is none to charge.
+
+Still to settle on the bench:
+
+- What switches the SBC: a load switch after the PiSugar, the PiSugar's own I2C
+  control, or a power pin on the A7Z.
+- Which SBC USB port the MCU gets, given that the glasses need the DisplayPort one.

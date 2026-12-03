@@ -3,8 +3,8 @@
 A personal, Rust-only operating-system experiment: a minimal Linux userspace whose own
 PID1 boots the machine, manages hardware and hands it to a less-privileged
 VOS light node. Not a distro; a playground for rethinking
-human–computer interaction. The vision and build journal live in
-[DEVELOPMENT.md](DEVELOPMENT.md).
+human–computer interaction. The plan, and what was decided on the way, live in
+[docs/roadmap.md](docs/roadmap.md).
 
 The first target is a handheld "remote": an aarch64 SBC (Radxa Cubie A7Z, Allwinner
 A733; Pi Zero class boards too) that cold-boots on demand, paired with an always-on

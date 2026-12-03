@@ -29,6 +29,14 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | Companion firmware supports several boards, ESP32-S3 ones first; a Rust base for the BL808 (Sipeed M1s) is a separate side project | 2026-12-02 |
 | Bootloader and updates (system and firmware) come first, so iteration is easy | 2026-12-02 |
 | Delete `hw/audio` for now; keep the container mode (`just rc`) until B3 shows whether a host-process harness replaces it | 2026-12-02 |
+| Updates: a new slot gets one try and a normal boot writes nothing; a FAT partition per slot, updated as a partition image; qdboot writes the card and sizes the data partition; healthy means ready with the root read-write for 30 s and nothing more | 2026-12-03 |
+| The boot chain is tested on Alpine's U-Boot; the bootloader is not updated in the field for now | 2026-12-03 |
+| When the system process fails, the supervisor reboots the machine, and powers it off instead when the failure came within about 30 s of the start | 2026-12-03 |
+| Persistent logs keep only the log of a failure | 2026-12-03 |
+| The daemon loads a fixed list of modules per board and matches no aliases | 2026-12-03 |
+| The user process is started by the daemon and talks over an inherited `socketpair`, with no listening socket; it ships in the slot; it gets input and the display as file descriptors; a tiny test process stands in for the VOS node | 2026-12-03 |
+| Companion: the SBC flashes the MCU through the chip's ROM; T4-S3 first, T-Watch later; one battery | 2026-12-03 |
+| The Librem 5 stays a target, with packages that are not locked; `rusty-alsa`, `rusty-v4l2`, the stream half of `conduits` and qdboot's TUI stay; `DEVELOPMENT.md` is deleted | 2026-12-03 |
 
 ## Tracks
 
@@ -64,13 +72,15 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      and the smoke test fails.
    - A profile without the key packs every module, as before: the Pi and Librem 5
      lists cannot be checked without the hardware.
-   - Possible next, see Open questions: qdboot stores the listed modules uncompressed
-     and the daemon loads them with `finit_module`, so PID1 needs no decompressor
-     whatever compression the kernel package uses.
-   - Open: the Pi Zero 2 W image cannot load a module. Its kernel ships modules
-     compressed with xz, the daemon reads only gzip, and neither kernel can decompress
-     modules itself (`CONFIG_MODULE_DECOMPRESS` is off). Either qdboot recompresses
-     them when it packs the image, or the daemon gets an xz decoder.
+   - Next (decided): qdboot resolves the list's dependencies and stores the modules
+     uncompressed in load order, and the daemon loads them at boot with
+     `finit_module`. The alias database, the decompressor and the `hw-*` features go.
+     A board then runs only what its profile lists, so a profile without a list is
+     an error.
+   - That also settles the Pi Zero 2 W, whose image cannot load a module today: its
+     kernel ships modules compressed with xz, the daemon reads only gzip, and neither
+     kernel can decompress modules itself (`CONFIG_MODULE_DECOMPRESS` is off). qdboot
+     needs an xz decoder for it.
 2. **Image layout:** bootloader blob, a `boot` partition holding only the boot script,
    two raw state copies, a FAT partition per slot (`Image`, `initrd`, `dtb`, `cmdline`),
    and a btrfs data partition **pre-formatted by qdboot** (shared with B2).
@@ -86,12 +96,13 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    since WiFi is an open risk on the target. Security review before it lands.
 7. **MCU leg:** flash the companion from the SBC (depends on track C).
 
-Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), a proposal. The scheme
-has been run in QEMU on Alpine's stock U-Boot, with the boot script that came out of it
-(`research/uboot-ab-exp5.md`).
+Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), whose decisions are
+made. The scheme has been run in QEMU on Alpine's stock U-Boot, with the boot script
+that came out of it (`research/uboot-ab-exp5.md`).
 
-Open in A2: the pre-formatted filesystem is as large as the image. Either qdboot writes
-the card itself and sizes it then (proposed), or the device grows it at first boot.
+qdboot writes the card itself and sizes the data partition for it; an image file keeps
+a data partition of the image's size. Nothing on the device rewrites the partition
+table.
 
 ### B. Daemon
 
@@ -154,13 +165,20 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
    - Seen once and not explained: the ctrl-alt-del test failed on the implementer's
      first run after the supervisor change, with no log kept. About 200 runs since
      passed, on both boards and profiles.
-   - Waiting on a decision (see Open questions): what the supervisor does when the
-     system process fails, and what "persistent logs" keeps.
+   - Next (decided): when the system process fails, the supervisor reboots the
+     machine, and powers it off instead when the failure came within about 30 s of
+     the start, so a system that cannot run does not loop. A crash during a trial
+     boot then rolls back by itself, because the boot script consumed the trial.
+   - Next (decided): persistent logs keep only the log of a failure. The log ring
+     lives in memory shared with the supervisor, which writes it to the root
+     filesystem when the system process failed. To design: a format that stays
+     readable when the writer is killed mid-entry, and what happens when no root is
+     mounted. Checked: nothing typed is logged at any level.
    - Deferred until something needs them: killing the processes left behind (there are
      none until the less-privileged process exists; only as PID 1), and remounting
      read-only when the unmount is refused.
-5. **The user process and its connection** (security reviewed): a proposal, see below.
-   Nothing of it is built before its questions are answered.
+5. **The user process and its connection** (security reviewed): decided, see below.
+   Nothing of it is built yet.
 
 ### C. Companion firmware
 
@@ -172,11 +190,15 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   the BL808 joins when its Rust base (side project) has a flash driver and timers.
 - A shared `no_std` crate defines the SBC ↔ MCU messages (postcard), used by firmware
   and daemon alike.
-- The chip's ROM download mode is the recovery floor, and the proposal is that the SBC
-  does every update through it, with no update code in the firmware. Waiting on four
-  decisions listed at the end of the design.
+- The chip's ROM download mode is the recovery floor, and the SBC does every update
+  through it, with no update code in the firmware (decided).
+- The T4-S3 is the first board and the T-Watch S3 the second. One battery feeds both
+  sides. What switches the SBC, and which of its USB ports the MCU gets, are settled
+  on the bench.
 
-### D. Hardware bring-up (waiting on the bench)
+### D. Hardware bring-up
+
+On the desk since 2026-12-03: the Cubie A7Z with a serial console, and the T4-S3.
 
 - Boot the A7Z with Radxa's stock image first: serial console, DP Alt Mode with the
   glasses, power draw with the PiSugar.
@@ -360,7 +382,7 @@ return when a feature needs them.
 With `panic = "abort"` a panicking service takes the process down at once, without the
 ordered shutdown, and the supervisor acts on that.
 
-## The user process and its connection (B5, proposal)
+## The user process and its connection (B5)
 
 No client of the IPC socket exists in the tree any more: the UIs are gone, and the
 client helpers in `system-api` have no caller. So the protocol is free to change, and
@@ -392,17 +414,25 @@ the question becomes what the one real client, the less-privileged process, need
 - If the system process is rebooted on failure (an open question), restart with
   backoff belongs here: the user process is the one worth restarting in place.
 
-To answer before it is built:
+Decided 2026-12-03:
 
-1. Is a device with no listening socket acceptable? Logs and reboot from a
-   development host then need another way in (the serial console today).
-2. Does the user process ship in the slot with the daemon? Then both are always the
-   same build and the protocol needs no negotiation, only a version in the first
-   message to fail loudly. If it is updated on its own, compatibility is a feature.
-3. Input as evdev fds, as above? And the companion's input: a `uinput` device made by
-   the daemon (the process then sees one more evdev fd) or typed events?
-4. Display by DRM lease, with PID1 as master?
-5. What stands in for the VOS node until it exists?
+1. The device has no listening socket. Logs and reboot from a development host go
+   through the serial console.
+2. The user process ships in the slot with the daemon. Both are always the same
+   build, so the protocol needs no negotiation, only a version in the first message
+   to fail loudly.
+3. Input reaches it as evdev fds and the display as a DRM lease, with PID1 as master.
+4. Until the VOS node exists, a tiny test process in the development image stands in:
+   it connects, reports what it was given (uid, capabilities, the state it received)
+   and stays alive, and the smoke tests use it to prove the spawner. Release images
+   do not carry it.
+
+Still open, and last in the build order: how the companion's input arrives, as a
+`uinput` device made by the daemon (the process then sees one more evdev fd) or as
+typed events.
+
+With the listening socket goes `QDOS_SOCKET`, and with it the trigger of the
+failing-service smoke test, which needs a new one when the protocol lands.
 
 ## Rules across SBC and MCU
 
@@ -430,14 +460,16 @@ Known issues in the current code:
   (`dhcparse` 1.0.0) panics on an address option shorter than 4 bytes, and any machine
   on the local network could send one while DHCP ran. The client now parses the few
   fields it needs itself, with nothing that can panic on packet contents, and its tests
-  fuzz the whole receive path. Not reported upstream yet.
+  fuzz the whole receive path. The crate is no longer a dependency. It is not
+  expected to be fixed upstream, so no report is planned.
 - **Plugging in a device can load any driver in the initrd.** The device names the
   driver through its modalias, as on any Linux system with udev, so each module in the
   image is attack surface for whoever can plug something in. The per-board module list
   (A1) is the allowlist: a module that is not in the image cannot be loaded. The QEMU
   boards have one; the Pi and Librem 5 images still carry every module. Matching a
   long alias against every pattern runs inline in the device loop, so a hostile device
-  can also slow device handling down.
+  can also slow device handling down. Decided: the daemon loads a fixed list at boot
+  and matches nothing, which removes both.
 - **Any keyboard can end the system.** The kernel's sysrq keys are all enabled, on
   the serial console too: the smoke test uses one to kill every process, and others
   reboot or crash the machine at once. On the device that is any keyboard plugged in,
@@ -456,7 +488,8 @@ Known issues in the current code:
   variable is a test hook and belongs to dev builds only (B5).
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
   what the board's lock file names (A1).
-- **Any crash, and any service that ends, powers the device off** (B4).
+- **Any crash, and any service that ends, powers the device off** (B4). Decided: it
+  reboots, and powers off only when the failure came right after the start.
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
 any client can still shut the system down or reboot it, read the log, and read every
@@ -464,55 +497,37 @@ key typed.
 
 ## Next
 
-B3 is done: the daemon is plain tasks, and neither the broker nor `kameo` is left.
-The parts of B4 and A1 that needed no decision are done too. Everything that is left
-starts with an answer:
+The decisions of 2026-12-03 unblock every track. In this order, each step with its
+plan reviewed first:
 
-- **B4:** what the supervisor does when the system process fails, and what persistent
-  logs keep.
-- **B5:** the five questions of its proposal; nothing of it is built yet.
-- **Modules:** whether the daemon keeps matching aliases, and the lists for the boards
-  that need hardware to check.
+1. **A, milestone 1: the image boots through U-Boot.** qdboot writes the layout (boot,
+   two state copies, a FAT partition per slot, data), the factory state, `boot.scr`
+   and the raw kernel; a boot-chain test on emulated aarch64 sees slot A come up with
+   no disk write. `qd.root` names the data partition, which closes "the root is found
+   by its label".
+2. **Fixed module list:** qdboot stores the listed modules uncompressed in load order
+   and the daemon loads them with `finit_module`. The alias database, the
+   decompressor and the `hw-*` features go.
+3. **B4, the rest:** the supervisor's failure policy, then the failure log. Sysrq is
+   restricted at boot, and the test that needs it asks on the kernel command line.
+4. **A, milestone 2: trial and rollback.** Arm and commit in the daemon, fault hooks,
+   and the harness runs the update, the rollback and the unloadable-kernel cases.
+5. **B5:** the spawner with the test process; then the protocol; then the fds.
+6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
 
-Track A waits on decisions 1, 2 and 6 of [boot-updates.md](boot-updates.md) for its
-first milestone, the image booting through U-Boot: the state crate
-(`support/bootstate`), the board profiles with their lock, and the FAT writer are
-ready for it. Track C waits on the four decisions at the end of its design.
+Track D can start beside them: the A7Z is on the desk with a serial console.
 
 ## Open questions
 
-- The four companion decisions in [companion-firmware.md](companion-firmware.md):
-  update model, first board, power, and which USB port.
-- The six boot and update decisions at the end of [boot-updates.md](boot-updates.md).
-- Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
-  pinned.
-- **When the system process fails,** does the supervisor power the device off (today),
-  restart the process in place with backoff (the first sketch), or reboot the machine?
-  Recommended: reboot, and power off instead when the failure came within about 30 s
-  of the start, so a system that cannot run does not loop. A reboot is a clean slate
-  that needs no restartable init, cold boot is meant to be fast, and a crash during a
-  trial boot then rolls back by itself, because the boot script consumed the trial.
-- **What do persistent logs keep?** Recommended: only the log of a failure. The log
-  ring lives in memory shared with the supervisor, which writes it to the root
-  filesystem when the system process failed. A normal boot writes nothing to flash,
-  and the lines before a crash survive it. Checked: nothing typed is logged at any
-  level. To design: a format that stays readable when the writer is killed mid-entry,
-  and what happens when no root is mounted.
-- **Should the daemon stop matching module aliases?** With a module list per board,
-  qdboot could resolve the dependencies and store the modules uncompressed in load
-  order, and PID1 would load that list at boot with `finit_module`. The alias
-  database, the decompressor and the `hw-*` features would go, and a device could no
-  longer pick its driver. The price is autodetection: a board runs only what its
-  profile lists. This also settles the Pi's xz modules.
-- The five questions of the B5 proposal (the user process and its connection).
-- `support/rusty-alsa`, `support/rusty-v4l2` and the stream half of `conduits` have had
-  no user since the audio code went. Keep them as libraries for later, or delete?
+- Companion power on the bench: what switches the SBC (a load switch after the
+  PiSugar, the PiSugar's own I2C control, or a power pin on the A7Z), and which SBC
+  USB port the MCU gets, given that the glasses need the DisplayPort one.
+- How the companion's input reaches the user process: a `uinput` device made by the
+  daemon, or typed events (B5).
 - Does a host-process test harness replace the container mode (`just rc`)? B3 did not
   need one. The smoke tests now cover the stop and the failure of a service in the VM;
   what the container still gives is a run on the host's kernel without one.
-- May qdboot's interactive TUI go? Every build path now takes `--board`.
-- The `dhcparse` panic (see Security) is not reported upstream. Draft a report?
-- `DEVELOPMENT.md` still describes the actor design with `kameo`. Rewrite it, or keep
-  it as the history of how the project started?
-- The Pi Zero 2 W's modules (A1), if the daemon keeps matching aliases: recompress them
-  in qdboot, or decode xz in the daemon?
+- The module lists of the Pi and Librem 5 boards need the hardware to check. With the
+  fixed list a profile without one cannot be built, so they need a first guess.
+- The Librem 5's packages are not locked: its U-Boot comes from postmarketOS, whose
+  key is not pinned. It stays a target as it is.
