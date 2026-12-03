@@ -343,6 +343,7 @@ fn escape(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn control_characters_are_escaped() {
@@ -351,12 +352,20 @@ mod tests {
         assert_eq!(escape(b"\xff\xfe!"), "\u{fffd}\u{fffd}!");
     }
 
-    /// Past its burst a process is read at its rate, however fast it writes.
+    /// Past its burst a process is read at its rate, however fast it writes and
+    /// however long it was quiet before: what it did not log is not saved up.
     #[tokio::test(start_paused = true)]
     async fn a_flood_is_read_at_the_rate() {
-        let input = b"flood\n".repeat(10_000);
-        let (started, mut logged) = (Instant::now(), 0);
-        read_lines(input.as_slice(), |line| logged += line.len() as u32 + LOG_PREFIX).await;
+        let (mut theirs, ours) = tokio::io::duplex(64);
+        let flood = tokio::spawn(async move {
+            sleep(Duration::from_secs(3600)).await;
+            let started = Instant::now();
+            theirs.write_all(&b"flood\n".repeat(10_000)).await.unwrap();
+            started
+        });
+        let mut logged = 0;
+        read_lines(ours, |line| logged += line.len() as u32 + LOG_PREFIX).await;
+        let started = flood.await.unwrap();
         assert_eq!(logged, 10_000 * (5 + LOG_PREFIX));
         let (took, at_the_rate) = (started.elapsed(), log_time(logged - LOG_BURST));
         // The timer's grain is a millisecond.

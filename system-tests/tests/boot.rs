@@ -215,12 +215,15 @@ fn a_user_process_that_exits_leaves_the_system_running() {
     user_process_ends("a_user_process_that_exits_leaves_the_system_running", "exit", &ended);
 }
 
-/// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly.
+/// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted
+/// without the kernel's process controller: its cgroup then has no limit, which the
+/// daemon warns of, and serves all the same.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_user_process_that_ignores_the_stop_is_killed() {
     let test = "a_user_process_that_ignores_the_stop_is_killed";
-    let mut vm = Vm::boot(test, &format!("{} qd.user-test=ignore-term", var("QDOS_CMDLINE")));
+    let words = "cgroup_disable=pids qd.user-test=ignore-term";
+    let mut vm = Vm::boot(test, &format!("{} {words}", var("QDOS_CMDLINE")));
     if vm.booted() {
         // It ignores the signal before it reads the daemon's Hello.
         vm.wait_until(USER_TIMEOUT, |log| log.contains(&format!("{GOT}hello")));
@@ -229,7 +232,8 @@ fn a_user_process_that_ignores_the_stop_is_killed() {
     }
     let stopped = "user_process: User process stopped: signal 9";
     let ending = ["System shutting down", stopped, UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    vm.check_board(BOOT_MARKERS, &ending);
+    let unlimited = [" WARN hw: No limit on the user process's processes", " INFO user: cgroup: 0::/user"];
+    vm.check_board(&[BOOT_MARKERS, &unlimited].concat(), &ending);
 }
 
 /// The stand-in writes to its stderr without pause and ignores SIGTERM: the stop
