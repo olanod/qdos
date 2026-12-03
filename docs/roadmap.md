@@ -51,6 +51,10 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      old ones had a wrong `..`, no volume label, a wrong free count, short names
      that collided, and directories limited to one cluster. Files that do not fit are
      an error.
+   - The initrd carries every module of the kernel package: 887 files, 24.6 MB, for
+     the QEMU boards. With a module list per board, qdboot can store the few that are
+     left uncompressed and the daemon loads them with `finit_module`: no decompressor
+     in PID1, whatever compression the kernel package uses.
    - Open: the Pi Zero 2 W image cannot load a module. Its kernel ships modules
      compressed with xz, the daemon reads only gzip, and neither kernel can decompress
      modules itself (`CONFIG_MODULE_DECOMPRESS` is off). Either qdboot recompresses
@@ -116,10 +120,23 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
    - Fixed in B3: a device plugged in after boot got no driver, because modules were
      loaded by modalias only during the boot-time scan.
 3. **Tasks instead of actors** (see below).
-4. **Hardening the update path depends on:** supervisor policy (restart with backoff;
-   crash during a trial boot → reboot → bootcount), `sync` + unmount before reboot,
-   `WNOHANG` reaper, no boot-time `expect`s (module files optional, decompressor by
-   extension, kernel release from `uname`), persistent logs.
+4. **Hardening the update path depends on,** in this order:
+   - Markers first: `just smoke` also boots a system whose IPC task fails
+     (`QDOS_SOCKET` names a path that cannot exist) and one whose system process is
+     killed from outside (sysrq, no hook in the daemon). Both triggers were tried by
+     hand on both boards. When B5 confines `QDOS_SOCKET` to dev builds, the first runs
+     on `quick` only; the second is the gate for the supervisor on every profile.
+   - The supervisor reaps every child that ended and ignores one that merely stopped
+     (today a stopped system process reads as "exited with 0" and powers the device
+     off). It unmounts the root before the reboot or power-off; `sync` stays.
+   - Nothing the image or the environment can lack panics at boot: missing module
+     files mean no modules, the kernel release comes from `uname`, and a runtime or a
+     signal handler that cannot be set up ends with the failure code.
+   - Waiting on a decision (see Open questions): what the supervisor does when the
+     system process fails, and what "persistent logs" keeps.
+   - Deferred until something needs them: killing the processes left behind (there are
+     none until the less-privileged process exists; only as PID 1), and remounting
+     read-only when the unmount is refused.
 5. **IPC redesign** (security reviewed): who may connect (`SO_PEERCRED`), typed requests
    with correlation, bounded queues, handing out device fds to the VOS node.
 
@@ -378,9 +395,8 @@ key typed.
 B3 is done: the daemon is plain tasks, and neither the broker nor `kameo` is left.
 Two things can start without a decision:
 
-- **B4, hardening:** what the supervisor does when the system process fails (today it
-  powers off), `sync` and unmount before a reboot, no boot-time `expect`s, persistent
-  logs.
+- **B4, hardening:** in progress, in the order listed under track B. Its last two
+  pieces wait on a decision each.
 - **B5, the IPC redesign:** peer credentials on the socket, requests with replies that
   can be told apart, and handing device file descriptors to the less-privileged
   process. Security review before it lands.
@@ -397,6 +413,18 @@ ready for it. Track C waits on the four decisions at the end of its design.
 - The six boot and update decisions at the end of [boot-updates.md](boot-updates.md).
 - Is the Librem 5 still a target? Its U-Boot comes from postmarketOS, whose key is not
   pinned.
+- **When the system process fails,** does the supervisor power the device off (today),
+  restart the process in place with backoff (the first sketch), or reboot the machine?
+  Recommended: reboot, and power off instead when the failure came within about 30 s
+  of the start, so a system that cannot run does not loop. A reboot is a clean slate
+  that needs no restartable init, cold boot is meant to be fast, and a crash during a
+  trial boot then rolls back by itself, because the boot script consumed the trial.
+- **What do persistent logs keep?** Recommended: only the log of a failure. The log
+  ring lives in memory shared with the supervisor, which writes it to the root
+  filesystem when the system process failed. A normal boot writes nothing to flash,
+  and the lines before a crash survive it. Checked: nothing typed is logged at any
+  level. To design: a format that stays readable when the writer is killed mid-entry,
+  and what happens when no root is mounted.
 - Does a host-process test harness replace the container mode (`just rc`)? B3 did not
   need one, and the container was the only way the failure of a service was exercised.
 - May qdboot's interactive TUI go? Every build path now takes `--board`.
