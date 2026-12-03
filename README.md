@@ -35,9 +35,11 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just b` / `just build [target] [features] [profile]` | build the system daemon (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`) |
 | `just i` / `just install [board] [profile]` | build + pack an image into `out/` for a profile in `boards/` (`qemu-x86`, `qemu-aarch64`, `rpi-zero2w`, `librem5`) |
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
-| `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug` |
+| `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
-| `just smoke [profile]` | boot the x86 image, stop it with ctrl-alt-del and check the serial log (`quick` by default; `release` is what hardware gets) |
+| `just smoke [profile] [board]` | boot the image three times (a clean stop, a failing service, a killed system process) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
+| `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots (about 35 s) |
+| `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does, and check that nothing before the data partition was written |
 | `just rc` | run the daemon in a podman container |
 
 The `quick` profile skips LTO and keeps line tables for fast rebuilds; images for

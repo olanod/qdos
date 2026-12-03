@@ -51,7 +51,10 @@ so that board cannot be locked.
   - `state1`, `state2`: the two raw copies of the boot state
   - `slot-a`, `slot-b`: FAT32 holding `Image`, `initrd`, `cmdline` and the board's `dtb`;
     both get the same bytes
-  - `data`: btrfs labelled `qdos`, empty (the root filesystem the daemon mounts at `/qdos`)
+  - `data`: btrfs labelled `qdos`, empty: the root filesystem, which the daemon finds by
+    the partition's UUID and mounts at `/qdos`
+- `out/direct.cmdline`: `qd.root=<the data partition's UUID>`, the argument the boot
+  script adds and a direct kernel boot (`just run`, the smoke tests) has to pass itself
 - A board's `bootloader` file, if it names one, is copied next to the image
   (`out/u-boot.bin` for the aarch64 QEMU board)
 - **Container**: `out/` directory with OCI-compatible rootfs

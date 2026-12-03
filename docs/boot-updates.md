@@ -177,24 +177,29 @@ key on the serial console, and when it finds no `boot.scr` it tries to boot from
 network and then stops at its prompt (E9). On the board, our build sets the delay to
 zero and boots from the card only.
 
-**The x86 dev loop is unchanged:** QEMU loads the kernel directly, there is no U-Boot
-and no `qd.slot`, and the daemon keeps its update machinery off.
+**The dev loop boots the kernel directly:** there is no U-Boot and no `qd.slot`, and
+the daemon keeps its update machinery off. qdboot writes the one argument such a boot
+needs, `qd.root=<UUID>`, to `out/direct.cmdline`, and `just run` and the smoke tests
+pass it on.
 
-**Naming the root.** With `qd.root` the daemon mounts that partition and no other,
-which closes the "any disk can carry the label" issue. The kernel lists each
-partition's UUID in sysfs, so the daemon reads no partition table (verified, E8).
+**Naming the root** (landed 2026-12-03). The daemon mounts the partition `qd.root`
+names and no other, and reads nothing from any other device. The kernel lists each
+partition's UUID in sysfs, so the daemon reads no partition table (verified, E8, and
+on the locked 6.18 kernels of both QEMU boards).
 
+- It takes the last `qd.root` on the command line: the script appends its own after
+  the slot's text.
 - qdboot draws the partition UUIDs at random for every image, so only a copy of the
   same card can carry the same one. If two partitions do, the first one seen is mounted
-  and the other refused, as with the label today.
+  and the other refused. That narrows "any disk can carry the label" without closing
+  it: a copy attached before the scan can be seen first.
 - The state copies and the slots are looked for only among the partitions of the disk
   that holds `qd.root`, by partition name. Nothing is searched across disks, so a
   second card cannot redirect the updater. (The experiment's test init searched every
   disk; the daemon must not.)
-- Without `qd.root` the daemon looks for the label as today and updates are off. That
-  fallback is compiled only into the QEMU builds; a board build refuses to mount.
-- The data partition becomes partition 6, so the smoke test's marker stops naming
-  `vda2`.
+- Without `qd.root` the daemon mounts no root, in any build. This proposal kept the
+  label as a fallback compiled into the QEMU builds; it was dropped, since the dev
+  loop can pass the argument as easily.
 
 ## Health and the watchdog
 
@@ -305,10 +310,10 @@ For the review:
 
 ## Milestones
 
-1. **The image boots through U-Boot** (done 2026-12-03, except the daemon reading
-   `qd.root`). The `bootstate` crate; qdboot writes the layout,
-   the factory state, `boot.scr` and the raw kernel; a boot-chain test sees slot A come
-   up with no disk write.
+1. **The image boots through U-Boot** (done 2026-12-03). The `bootstate` crate; qdboot
+   writes the layout, the factory state, `boot.scr` and the raw kernel; a boot-chain
+   test sees slot A come up with no disk write; the daemon mounts the partition
+   `qd.root` names.
    - qdboot's FAT writer has a fixed 4 KiB cluster. At 64 and 256 MiB that gives fewer
      than the 65525 clusters FAT32 requires, so the cluster size has to follow the
      partition size.

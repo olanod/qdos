@@ -134,6 +134,25 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      may not fit a 256 MiB slot until its module list exists.
    - Open: `--patch` trusts that the image has this layout and writes the slots at
      the offsets it computes.
+   - Done: the root is the partition `qd.root` names, which the script sets to the
+     `data` partition's UUID. The daemon takes the last `qd.root` on the command
+     line (the script appends its own after the slot's text), compares it with the
+     `PARTUUID` the kernel lists in sysfs, and opens no other device: it reads no
+     partition table and no other disk's filesystem. The label decides nothing.
+     - Without `qd.root` no root is mounted, in any build. The design kept the
+       label as a fallback for QEMU builds; that is gone. A direct kernel boot gets
+       the argument from `out/direct.cmdline`, which qdboot writes next to the
+       image, through `just run` and the smoke tests.
+     - Markers: `Mounted root vda6`; `also has the root's UUID, not mounted` for
+       the image itself plugged in a second time as a USB stick; `No qd.root on the
+       kernel command line: no root is mounted` in the failing-service test, which
+       boots without it and so shows that the label alone mounts nothing; `Booted
+       slot A` in the boot-chain test.
+     - By hand only: a `qd.root` no partition has boots, mounts nothing and says
+       nothing more, since nothing can know when to stop waiting; an uppercase one
+       matches. The line for `qd.state=lost` has only the parser's unit test.
+     - If the partition `qd.root` names holds no btrfs, a later partition with the
+       same UUID is tried.
 3. **QEMU boot-chain mode:** `just bootchain [profile]` (about 16 s) boots the real
    aarch64 image with Alpine's U-Boot as QEMU's firmware, on a copy of the image.
    The first test is in: slot A comes up, the system stops cleanly, and nothing
@@ -194,15 +213,16 @@ table.
    daemon mounts it at `/qdos`; PID1 can no longer format anything.
    - Storage scans `/sys/class/block`, so partitions are found whatever the device is
      called (`vda2`, `mmcblk0p2`, `nvme0n1p2`).
-   - Only the root filesystem is mounted: the first btrfs labelled `qdos`, with
-     `nosuid,nodev,noexec`. Once mounted it cannot be displaced or shadowed; a second
-     filesystem with that label is refused with a warning. No other filesystem is
-     mounted automatically any more.
+   - Only the root filesystem is mounted, with `nosuid,nodev,noexec`: at first the
+     first btrfs labelled `qdos`, now the partition `qd.root` names (A2). Once
+     mounted it cannot be displaced or shadowed; a second partition that qualifies
+     is refused with a warning. No other filesystem is mounted automatically any
+     more.
    - Found and fixed on the way: hot-plug events arrived late or never (the uevent
      socket was read through a stream type that stalls after one message); `btrfs check`
      rejected a filesystem our formatter had just written; the kernel warned about the
-     deprecated space cache. The smoke test now hot-plugs a second `qdos` disk and
-     requires the refusal.
+     deprecated space cache. The smoke test now hot-plugs a second disk that
+     qualifies as the root and requires the refusal.
    - Fixed in B3: a device plugged in after boot got no driver, because modules were
      loaded by modalias only during the boot-time scan. With the fixed list every
      driver is loaded at boot.
@@ -417,8 +437,8 @@ and the smoke test green on both profiles:
      disconnected, because the protocol has no event for its removal.
    - Done, and since replaced by the fixed module list (A1): drivers were loaded
      for devices plugged in after boot. The smoke test still plugs in a USB stick
-     labelled `qdos` and requires the refusal (about 1.4 s, most of it the kernel's
-     own settle delay). When the uevent buffer overflows, the scan runs again; a
+     that qualifies as the root and requires the refusal (about 1.4 s, most of it
+     the kernel's own settle delay). When the uevent buffer overflows, the scan runs again; a
      lost `remove` is not recovered.
 3. **Input devices** — done. They are state of the device task, which is now the only
    uevent reader; keyboard readers stop with it. The input manager's own socket, its
@@ -559,9 +579,12 @@ Known issues in the current code:
   anything that presents itself as one. The daemon now turns them off at boot (B4).
   Whoever sets the kernel command line can turn them back on, and owns the device
   anyway.
-- **The root filesystem is found by its label,** which any disk can carry. A disk
-  present at boot can win the race against the real one (A2: name the root by UUID on
-  the kernel command line).
+- **Narrowed: the root filesystem was found by its label,** which any disk can
+  carry. It is now the partition whose UUID the boot script passes, and the daemon
+  reads nothing from any other device (A2). What is left: every card written from
+  one image file has the same UUID, and the running system shows it in
+  `/proc/cmdline`. A disk made to carry it and attached before the scan can still be
+  seen first. Closing that takes knowing which device the board boots from.
 - **The IPC socket checks nobody:** there are no peer credentials, and the socket gets
   its mode after it is bound, not before (B5). Fixed with the bus: a failed `chmod` is
   an error, and what the daemon holds for a slow client is bounded by the broadcast's
@@ -586,10 +609,8 @@ key typed.
 The decisions of 2026-12-03 unblock every track. In this order, each step with its
 plan reviewed first:
 
-1. **A, milestone 1:** the image boots through U-Boot (done). Left of it: the daemon
-   mounts the partition `qd.root` names and no other, which closes "the root is found
-   by its label". It takes the last `qd.root` on the command line, since the script
-   appends its own after the slot's text.
+1. **A, milestone 1:** done. The image boots through U-Boot and the daemon mounts
+   the partition `qd.root` names and no other.
 2. **Fixed module list:** done.
 3. **B4** is done but for what waits on the user process: killing what it leaves
    behind, and remounting read-only when the unmount is refused.
