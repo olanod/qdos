@@ -947,6 +947,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   driver loads.
 - **Loading a bootloader into the A7Z's RAM over FEL** (unblocks track D without an
   SD card being written first): wanted or not.
+- **A memory limit for the user process** (unblocks the last of its containment: today
+  it can use all memory, and the kernel then kills the largest process): how much of
+  the RAM the VOS node and its UI may take.
 
 **Built one way, reversible, to confirm or turn around:**
 
