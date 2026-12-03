@@ -1,5 +1,4 @@
 use flate2::bufread::GzDecoder;
-use kameo::prelude::*;
 use modules_db::ModulesDb;
 use qdos_system_api::{
     Envelope, Msg, device,
@@ -32,6 +31,7 @@ use tokio::{
     io::{self, Interest, unix::AsyncFd},
     sync::{Semaphore, mpsc},
     task::JoinSet,
+    time::{self, Duration},
 };
 use tracing::{debug, trace, warn};
 
@@ -63,6 +63,10 @@ const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs", "evdev"];
 /// `button` driver instead, which exposes the power button as a normal
 /// evdev device that our InputManager can route to whoever wants it.
 const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
+
+/// virtio-gpu in QEMU sends no connector uevent while DRM master is held, so
+/// QEMU builds poll the connectors.
+const POLL_DISPLAYS: bool = cfg!(any(feature = "hw-qemu-x86", feature = "hw-qemu-aarch64"));
 
 /// Board-specific modules loaded before hardware scanning for fast boot.
 /// These are the critical drivers (GPU, storage, input) for each board.
@@ -101,10 +105,10 @@ pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<De
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
     let kernel_ver = crate::kernel::release().await;
     let mut hw = Devices {
+        displays: display::Displays::new(broker.clone(), "/sys/class/drm"),
         broker,
         disks: HashSet::new(),
         root: None,
-        displays: HashMap::new(),
         ifaces: HashMap::new(),
         net,
         modules: HashSet::new(),
@@ -123,7 +127,7 @@ pub struct Devices {
     /// The device the root filesystem was mounted from. Kept after its removal:
     /// the mount outlives the device node.
     root: Option<String>,
-    displays: HashMap<String, ActorRef<display::Display>>,
+    displays: display::Displays,
     /// Network interfaces and their last link state.
     ifaces: HashMap<String, LinkState>,
     net: mpsc::Sender<Iface>,
@@ -147,9 +151,13 @@ impl Devices {
         self.scan().await;
 
         let mut buf = vec![0u8; 8192];
+        let mut poll = time::interval(Duration::from_secs(2));
         loop {
-            for event in recv_uevents(&self.uevents, &mut buf).await? {
-                self.handle(event).await;
+            tokio::select! {
+                events = recv_uevents(&self.uevents, &mut buf) => for event in events? {
+                    self.handle(event).await;
+                },
+                _ = poll.tick(), if POLL_DISPLAYS => self.displays.refresh().await,
             }
         }
     }
@@ -204,7 +212,7 @@ impl Devices {
         }
         for name in class_entries("drm").await {
             if let Some(card) = display::extract_card_name(None, &name) {
-                self.add_display(card).await;
+                self.displays.add(card).await;
             }
         }
     }
@@ -255,7 +263,8 @@ async fn modaliases() -> io::Result<Vec<String>> {
 }
 
 /// Waits for the socket to be readable and receives the uevents queued, dropping
-/// those not sent by the kernel.
+/// those not sent by the kernel. Cancel safe: nothing is awaited once the socket
+/// is readable.
 async fn recv_uevents(socket: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<Vec<device::Event>> {
     let mut ready = socket.readable().await?;
     let mut events = Vec::new();
@@ -363,29 +372,10 @@ impl Devices {
         };
 
         match &event {
-            device::Event::Added(_) => self.add_display(card_name).await,
-            device::Event::Removed(_) => {
-                if let Some(actor) = self.displays.remove(card_name) {
-                    debug!("DRM device removed: {card_name}");
-                    let _ = actor.stop_gracefully().await;
-                }
-            }
-            device::Event::Changed(_) => {
-                if let Some(actor) = self.displays.get(card_name) {
-                    let _ = actor.tell(display::ConnectorChanged).await;
-                }
-            }
+            device::Event::Added(_) => self.displays.add(card_name).await,
+            device::Event::Removed(_) => self.displays.remove(card_name),
+            device::Event::Changed(_) => self.displays.refresh().await,
         }
-    }
-
-    async fn add_display(&mut self, card: &str) {
-        if self.displays.contains_key(card) {
-            return;
-        }
-        debug!("DRM device added: {card}");
-        let actor = display::Display::spawn(display::Display::new(self.broker.clone(), card.to_owned()));
-        actor.wait_for_startup().await;
-        self.displays.insert(card.to_owned(), actor);
     }
 
     async fn handle_net_event(&mut self, event: &device::Event) {

@@ -1,189 +1,124 @@
-use kameo::prelude::*;
-use qdos_system_api::{Envelope, display};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use qdos_system_api::{
+    Envelope,
+    display::{self, ConnectorInfo},
+};
 
 use crate::BrokerRef;
-use tokio::{fs, io};
-use tracing::{debug, info, trace};
+use tokio::fs;
+use tracing::{debug, info};
 
-/// Manages a single DRM GPU card. Probes connectors via sysfs on startup
-/// and publishes display events to the broker.
-pub struct Display {
+use super::read_sysfs_trimmed;
+
+/// The DRM cards and their last known connectors.
+pub struct Displays {
     broker: BrokerRef,
-    card: String,
-    connectors: Vec<display::ConnectorInfo>,
+    /// Where the cards' connectors are listed: `/sys/class/drm` outside tests.
+    class: PathBuf,
+    cards: HashMap<String, Vec<ConnectorInfo>>,
 }
 
-impl Display {
-    pub fn new(broker: BrokerRef, card: String) -> Self {
-        Display {
-            broker,
-            card,
-            connectors: Vec::new(),
+impl Displays {
+    pub fn new(broker: BrokerRef, class: impl Into<PathBuf>) -> Self {
+        Displays { broker, class: class.into(), cards: HashMap::new() }
+    }
+
+    /// Probes a new card and publishes `display/ready`.
+    pub async fn add(&mut self, card: &str) {
+        if self.cards.contains_key(card) {
+            return;
         }
-    }
-
-    fn publish(&self, topic: &str, event: display::Event) {
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
-            .try_send();
-    }
-
-    /// Probe all connectors for a card under /sys/class/drm/{card}-*
-    async fn probe_connectors(card: &str) -> Vec<display::ConnectorInfo> {
-        let mut connectors = Vec::new();
-        let drm_class = "/sys/class/drm";
-
-        let Ok(mut entries) = fs::read_dir(drm_class).await else {
-            return connectors;
-        };
-
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            let Some(connector_name) = parse_connector_name(name_str, card) else {
-                continue;
-            };
-
-            let base = entry.path();
-            let status = read_sysfs_trimmed(&base.join("status").to_string_lossy()).await;
-            let connected = parse_connector_status(&status);
-
-            let preferred_mode = if connected {
-                read_preferred_mode_from_file(&base.join("modes").to_string_lossy()).await
-            } else {
-                None
-            };
-
-            connectors.push(display::ConnectorInfo {
-                name: connector_name.to_owned(),
-                connected,
-                preferred_mode,
-            });
-        }
-
-        connectors
-    }
-
-    fn make_display_info(&self) -> display::DisplayInfo {
-        display::DisplayInfo {
-            card: self.card.clone(),
-            dev_path: format!("/dev/dri/{}", self.card),
-            connectors: self.connectors.clone(),
-        }
-    }
-}
-
-#[messages]
-impl Display {
-    #[message]
-    pub fn display_info(&self) -> Option<display::DisplayInfo> {
-        Some(self.make_display_info())
-    }
-
-    /// Called on uevent "change" for any connector on this card.
-    #[message]
-    pub async fn connector_changed(&mut self) {
-        self.connectors = Self::probe_connectors(&self.card).await;
-
-        for conn in &self.connectors {
-            self.publish(
-                "display/connector_changed",
-                display::Event::ConnectorChanged(conn.clone()),
-            );
-
-        }
-    }
-}
-
-impl Actor for Display {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(
-        mut this: Self::Args,
-        _actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
-        debug!("Display actor started for {}", this.card);
-        trace!("Probing DRM card {}", this.card);
-        this.connectors = Self::probe_connectors(&this.card).await;
-
-        let info = this.make_display_info();
+        let connectors = probe(&self.class, card).await;
         info!(
-            "Display {} ready: {} connector(s), {} connected",
-            this.card,
-            info.connectors.len(),
-            info.connectors.iter().filter(|c| c.connected).count(),
+            "Display {card} ready: {} connector(s), {} connected",
+            connectors.len(),
+            connectors.iter().filter(|c| c.connected).count(),
         );
-
-        this.publish("display/ready", display::Event::Ready(info));
-
-        // virtio-gpu in qemu doesn't generate connector hotplug uevents
-        // while DRM master is held, so we fall back to polling sysfs there.
-        // Real hardware delivers uevents via the netlink monitor in `hw.rs`,
-        // which calls `connector_changed` on this actor — no polling needed.
-        #[cfg(any(feature = "hw-qemu-x86", feature = "hw-qemu-aarch64"))]
-        {
-            let card = this.card.clone();
-            let broker = this.broker.clone();
-            let last_modes: std::sync::Arc<std::sync::Mutex<Vec<(String, bool, Option<String>)>>> = {
-                let snapshot: Vec<_> = this.connectors.iter()
-                    .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
-                    .collect();
-                std::sync::Arc::new(std::sync::Mutex::new(snapshot))
-            };
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
-                loop {
-                    interval.tick().await;
-                    let new = Self::probe_connectors(&card).await;
-                    let mut last = last_modes.lock().unwrap();
-                    for conn in &new {
-                        let key = (conn.name.clone(), conn.connected, conn.preferred_mode.clone());
-                        let is_new = !last.iter().any(|old| *old == key);
-                        if is_new {
-                            tracing::info!("display: {} → {:?} (connected={})",
-                                conn.name, conn.preferred_mode, conn.connected);
-                            let _ = broker
-                                .tell(qdos_broker::Publish {
-                                    topic: "display/connector_changed".into(),
-                                    message: Envelope::new(
-                                        "display/connector_changed",
-                                        display::Event::ConnectorChanged(conn.clone()),
-                                    ),
-                                })
-                                .try_send();
-                        }
-                    }
-                    *last = new.iter()
-                        .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
-                        .collect();
-                }
-            });
-        }
-
-        Ok(this)
+        let info = display::DisplayInfo {
+            card: card.into(),
+            dev_path: format!("/dev/dri/{card}"),
+            connectors: connectors.clone(),
+        };
+        publish(&self.broker, "display/ready", display::Event::Ready(info));
+        self.cards.insert(card.into(), connectors);
     }
 
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        _reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        debug!("Display actor stopped");
-        {
-            self.publish(
-                "display/lost",
-                display::Event::Lost {
-                    card: self.card.clone(),
-                },
-            );
-
+    pub fn remove(&mut self, card: &str) {
+        if self.cards.remove(card).is_some() {
+            debug!("DRM device removed: {card}");
+            publish(&self.broker, "display/lost", display::Event::Lost { card: card.into() });
         }
-        Ok(())
     }
+
+    /// Probes every card again and publishes `display/connector_changed` for each
+    /// connector that changed.
+    pub async fn refresh(&mut self) {
+        for (card, known) in &mut self.cards {
+            let connectors = probe(&self.class, card).await;
+            let changed = changes(known, &connectors);
+            debug!("Display {card} probed, {} change(s)", changed.len());
+            for conn in changed {
+                info!(
+                    "Display {card} {}: connected={}, mode={:?}",
+                    conn.name, conn.connected, conn.preferred_mode,
+                );
+                let event = display::Event::ConnectorChanged(conn);
+                publish(&self.broker, "display/connector_changed", event);
+            }
+            *known = connectors;
+        }
+    }
+}
+
+fn publish(broker: &BrokerRef, topic: &str, event: display::Event) {
+    let message = Envelope::new(topic, event);
+    let _ = broker.tell(qdos_broker::Publish { topic: topic.into(), message }).try_send();
+}
+
+/// The connectors of `new` that are not in `old` as they are. A connector that
+/// vanished counts as disconnected: the protocol has no event for its removal.
+fn changes(old: &[ConnectorInfo], new: &[ConnectorInfo]) -> Vec<ConnectorInfo> {
+    let vanished = old
+        .iter()
+        .filter(|o| new.iter().all(|n| n.name != o.name))
+        .map(|o| ConnectorInfo { name: o.name.clone(), connected: false, preferred_mode: None });
+    new.iter()
+        .cloned()
+        .chain(vanished)
+        .filter(|c| !old.iter().any(|o| key(o) == key(c)))
+        .collect()
+}
+
+fn key(c: &ConnectorInfo) -> (&str, bool, Option<&str>) {
+    (&c.name, c.connected, c.preferred_mode.as_deref())
+}
+
+/// The connectors of `card` listed in `class`.
+async fn probe(class: &Path, card: &str) -> Vec<ConnectorInfo> {
+    let mut connectors = Vec::new();
+    let Ok(mut entries) = fs::read_dir(class).await else {
+        return connectors;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().and_then(|n| parse_connector_name(n, card)) else {
+            continue;
+        };
+        let base = entry.path();
+        let status = read_sysfs_trimmed(&base.join("status").to_string_lossy()).await;
+        let connected = parse_connector_status(&status);
+        let preferred_mode = if connected {
+            read_preferred_mode_from_file(&base.join("modes").to_string_lossy()).await
+        } else {
+            None
+        };
+        connectors.push(ConnectorInfo { name: name.to_owned(), connected, preferred_mode });
+    }
+    connectors
 }
 
 /// Extract the connector name from a sysfs directory name given the card prefix.
@@ -228,8 +163,7 @@ async fn read_preferred_mode_from_file(path: &str) -> Option<String> {
     parse_preferred_mode(&content).map(|s| s.to_owned())
 }
 
-use super::read_sysfs_trimmed;
-
+#[cfg(test)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,112 +293,133 @@ mod tests {
         );
     }
 
-    // -- integration: Display actor → broker → subscriber --
 
-    use std::sync::Arc;
+    // -- changes --
 
-    #[derive(kameo::Actor)]
-    struct DisplaySink {
-        events: Vec<Arc<Envelope>>,
+    fn conn(name: &str, connected: bool, mode: Option<&str>) -> ConnectorInfo {
+        ConnectorInfo { name: name.into(), connected, preferred_mode: mode.map(Into::into) }
     }
 
-    impl kameo::message::Message<Arc<Envelope>> for DisplaySink {
-        type Reply = ();
-        async fn handle(
-            &mut self,
-            msg: Arc<Envelope>,
-            _ctx: &mut kameo::message::Context<Self, Self::Reply>,
-        ) {
-            self.events.push(msg);
+    fn keys(connectors: &[ConnectorInfo]) -> Vec<(&str, bool, Option<&str>)> {
+        let mut keys: Vec<_> = connectors.iter().map(key).collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn changes_none_when_unchanged() {
+        let old = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None)];
+        assert!(changes(&old, &old.clone()).is_empty());
+    }
+
+    #[test]
+    fn changes_status_flip() {
+        let old = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None)];
+        let new = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", true, Some("800x600"))];
+        assert_eq!(keys(&changes(&old, &new)), [("DP-1", true, Some("800x600"))]);
+    }
+
+    #[test]
+    fn changes_mode() {
+        let old = [conn("HDMI-A-1", true, Some("1920x1080"))];
+        let new = [conn("HDMI-A-1", true, Some("1280x720"))];
+        assert_eq!(keys(&changes(&old, &new)), [("HDMI-A-1", true, Some("1280x720"))]);
+    }
+
+    #[test]
+    fn changes_new_connector() {
+        let old = [conn("HDMI-A-1", true, Some("1920x1080"))];
+        let new = [old[0].clone(), conn("DP-2", false, None)];
+        assert_eq!(keys(&changes(&old, &new)), [("DP-2", false, None)]);
+    }
+
+    #[test]
+    fn changes_vanished_connector_is_disconnected() {
+        let old = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None)];
+        assert_eq!(keys(&changes(&old, &[])), [("HDMI-A-1", false, None)]);
+    }
+
+    // -- probe and the events, on a fake sysfs class --
+
+    /// A fake `/sys/class/drm` under `target/`: card0 with a connected and a
+    /// disconnected connector, and card1 with one connector.
+    fn fake_class(name: &str) -> PathBuf {
+        let class = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-drm").join(name);
+        let _ = std::fs::remove_dir_all(&class);
+        std::fs::create_dir_all(class.join("card0")).unwrap();
+        for (dir, status, modes) in [
+            ("card0-HDMI-A-1", "connected\n", "1920x1080\n1280x720\n"),
+            ("card0-Virtual-1", "disconnected\n", ""),
+            ("card1-DP-1", "connected\n", "800x600\n"),
+        ] {
+            let dir = class.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("status"), status).unwrap();
+            std::fs::write(dir.join("modes"), modes).unwrap();
         }
+        class
     }
 
-    struct GetEvents;
-    impl kameo::message::Message<GetEvents> for DisplaySink {
-        type Reply = Vec<Arc<Envelope>>;
-        async fn handle(
-            &mut self,
-            _: GetEvents,
-            _ctx: &mut kameo::message::Context<Self, Self::Reply>,
-        ) -> Vec<Arc<Envelope>> {
-            self.events.clone()
-        }
-    }
-
-    /// Proves the full hotplug chain: Display actor → broker → subscriber.
-    /// Creates a fake sysfs tree, spawns a Display actor, triggers
-    /// connector_changed, and verifies the subscriber receives the event.
     #[tokio::test]
-    async fn hotplug_chain_display_to_subscriber() {
+    async fn probe_reads_the_cards_connectors() {
+        let class = fake_class("probe");
+        assert_eq!(
+            keys(&probe(&class, "card0").await),
+            [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", false, None)],
+        );
+        assert_eq!(keys(&probe(&class, "card1").await), [("DP-1", true, Some("800x600"))]);
+    }
+
+    /// Fake class → add → `display/ready`; a status change → refresh → one
+    /// `display/connector_changed`; remove → `display/lost`.
+    #[tokio::test]
+    async fn events_reach_a_subscriber() {
+        use crate::test_util::Sink;
         use kameo::actor::Spawn;
+        use qdos_system_api::Msg;
+        use std::time::Duration;
+        use tokio::time::timeout;
 
-        let broker = qdos_broker::Broker::<Envelope>::spawn(qdos_broker::Broker::new());
-
-        // Subscribe to display events.
-        let sink = DisplaySink::spawn(DisplaySink { events: Vec::new() });
-        let _id = broker
+        let class = fake_class("events");
+        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Sink::spawn(Sink(tx));
+        broker
             .ask(qdos_broker::Subscribe {
                 pattern: "display/*".into(),
-                recipient: sink.clone().recipient(),
-                policy: qdos_broker::Policy::BestEffort,
+                recipient: sink.recipient(),
+                policy: qdos_broker::Policy::Reliable,
             })
             .await
             .unwrap();
-
-        // Create a Display actor for a nonexistent card — probe returns
-        // empty connectors, which is fine.
-        let display = Display::spawn(Display::new(broker.clone(), "card99".into()));
-
-        // Trigger connector_changed — probes sysfs (returns empty since
-        // card99 doesn't exist), publishes events for any connectors found.
-        // On a real system this would find real connectors.
-        display.tell(ConnectorChanged).await.unwrap();
-
-        // Give the broker time to deliver.
-        tokio::task::yield_now().await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // The Display actor publishes Ready on startup. Wait for it.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let initial = sink.ask(GetEvents).await.unwrap();
-        assert!(
-            initial.iter().any(|e| e.topic == "display/ready"),
-            "should receive display/ready on startup"
-        );
-        let before_count = initial.len();
-
-        // Publish a ConnectorChanged event (simulates a hotplug).
-        let info = display::ConnectorInfo {
-            name: "HDMI-A-1".into(),
-            connected: true,
-            preferred_mode: Some("1920x1080".into()),
+        let mut next = async || {
+            let envelope = timeout(Duration::from_secs(1), rx.recv()).await.unwrap().unwrap();
+            let Msg::Display(event) = envelope.msg else { panic!("not a display event") };
+            (envelope.topic, event)
         };
-        let _ = broker
-            .tell(qdos_broker::Publish {
-                topic: "display/connector_changed".into(),
-                message: Envelope::new(
-                    "display/connector_changed",
-                    display::Event::ConnectorChanged(info),
-                ),
-            })
-            .try_send();
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let all = sink.ask(GetEvents).await.unwrap();
-        assert!(
-            all.len() > before_count,
-            "subscriber should receive ConnectorChanged after Ready"
+        let mut displays = Displays::new(broker, &class);
+        displays.add("card0").await;
+        let (topic, display::Event::Ready(info)) = next().await else { panic!("not ready") };
+        assert_eq!(topic, "display/ready");
+        assert_eq!(info.card, "card0");
+        assert_eq!(
+            keys(&info.connectors),
+            [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", false, None)],
         );
 
-        // Find the ConnectorChanged event.
-        let hotplug = all.iter().find(|e| e.topic == "display/connector_changed")
-            .expect("ConnectorChanged event not found");
-        if let qdos_system_api::Msg::Display(display::Event::ConnectorChanged(ref conn)) = hotplug.msg {
-            assert_eq!(conn.name, "HDMI-A-1");
-            assert!(conn.connected);
-            assert_eq!(conn.preferred_mode, Some("1920x1080".into()));
-        } else {
-            panic!("wrong event type: {:?}", hotplug.msg);
-        }
+        std::fs::write(class.join("card0-Virtual-1/status"), "connected\n").unwrap();
+        displays.refresh().await;
+        let (topic, display::Event::ConnectorChanged(conn)) = next().await else {
+            panic!("not a connector change")
+        };
+        assert_eq!(topic, "display/connector_changed");
+        assert_eq!(key(&conn), ("Virtual-1", true, None));
+
+        // Published after the change, so nothing else came in between.
+        displays.remove("card0");
+        let (topic, display::Event::Lost { card }) = next().await else { panic!("not lost") };
+        assert_eq!(topic, "display/lost");
+        assert_eq!(card, "card0");
     }
 }
