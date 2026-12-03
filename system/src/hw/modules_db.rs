@@ -1,8 +1,7 @@
 use core::iter;
 use std::{
     collections::{HashMap, HashSet},
-    fmt::Debug,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use tokio::fs;
 
@@ -35,13 +34,14 @@ pub struct ModulesDb {
 
 impl ModulesDb {
     pub async fn new(base_path: PathBuf) -> Self {
-        let modalias = fs::read_to_string(base_path.join("modules.alias"))
-            .await
-            .expect("modules.alias db");
+        let read = async |name| fs::read_to_string(base_path.join(name)).await.expect(name);
+        let (alias, dep) = (read("modules.alias").await, read("modules.dep").await);
+        Self::parse(base_path, &alias, &dep)
+    }
+
+    fn parse(base_path: PathBuf, modalias: &str, dep: &str) -> Self {
         let mut moddep: HashMap<PathBuf, Vec<PathBuf>> =
-            fs::read_to_string(base_path.join("modules.dep"))
-                .await
-                .expect("modules.dep db")
+            dep
                 .lines()
                 .fold(HashMap::new(), |mut map, l| {
                     let (m, deps) = l.split_once(':').expect("':' in every line");
@@ -59,7 +59,7 @@ impl ModulesDb {
             *moddep.get_mut(&key).expect("key exists") = ordered;
         }
 
-        let modalias = Self::parse_modalias(&modalias);
+        let modalias = Self::parse_modalias(modalias);
         ModulesDb {
             base_path,
             modalias,
@@ -98,12 +98,34 @@ impl ModulesDb {
             .collect()
     }
 
-    pub fn resolve(&self, module: &str) -> Option<impl Iterator<Item = PathBuf> + '_> {
-        let module_b = module.replace("_", "-");
-        let (m, deps) = self.moddep.iter().find(|(m, _)| {
-            let m = m.to_str().expect("unicode");
-            m.contains(module) || m.contains(module_b.as_str())
-        })?;
+    /// The files to load for `modules`, each after its dependencies, leaving out
+    /// the `blocked` modules (as dependencies too) and the files in `tried`. The
+    /// files returned are added to `tried`, so a module that fails to load is not
+    /// tried again.
+    pub fn files_to_load(
+        &self,
+        modules: impl IntoIterator<Item = String>,
+        blocked: &[&str],
+        tried: &mut HashSet<PathBuf>,
+    ) -> Vec<PathBuf> {
+        modules
+            .into_iter()
+            .flat_map(|module| {
+                let files = self.resolve(&module);
+                if files.is_none() {
+                    tracing::warn!("Module not found: {module}");
+                }
+                files.into_iter().flatten()
+            })
+            .filter(|file| !blocked.contains(&module_name(file).as_str()))
+            .filter(|file| tried.insert(file.clone()))
+            .collect()
+    }
+
+    /// The files of `module`'s dependencies, then its own.
+    fn resolve(&self, module: &str) -> Option<impl Iterator<Item = PathBuf> + use<'_>> {
+        let module = module.replace('-', "_");
+        let (m, deps) = self.moddep.iter().find(|(m, _)| module_name(m) == module)?;
         Some(
             deps.iter()
                 .chain(iter::once(m))
@@ -127,15 +149,6 @@ impl ModulesDb {
         }
     }
 
-    pub fn stats(&self) -> HashMap<&'static str, usize> {
-        PREFIXES
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name.trim_end_matches(':'), self.modalias[idx].len()))
-            .chain(std::iter::once(("other", self.modalias[15].len())))
-            .collect()
-    }
-
     fn parse_modalias(content: &str) -> Patterns {
         let mut patterns: Patterns = Default::default();
         content
@@ -156,12 +169,10 @@ impl ModulesDb {
     }
 }
 
-impl Debug for ModulesDb {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModulesDb")
-            .field("stats", &self.stats())
-            .finish()
-    }
+/// The module name of a file: `kernel/drivers/usb/storage/usb-storage.ko.gz` is `usb_storage`.
+pub fn module_name(file: &Path) -> String {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    name.split('.').next().unwrap_or_default().replace('-', "_")
 }
 
 fn modalias_matches(modalias: &str, pattern: &str) -> bool {
@@ -190,7 +201,7 @@ fn modalias_matches(modalias: &str, pattern: &str) -> bool {
                 p = &p[pc.len_utf8()..];
             }
             (None, None) => return true,
-            (None, Some(_)) => return can_match_empty(p),
+            (None, Some(_)) => return p.bytes().all(|c| c == b'*'),
             _ => match star {
                 Some((m_star, p_star)) => {
                     if let Some(mc) = m_star.chars().next() {
@@ -207,20 +218,94 @@ fn modalias_matches(modalias: &str, pattern: &str) -> bool {
     }
 }
 
-fn can_match_empty(pattern: &str) -> bool {
-    let mut p = pattern;
-    while !p.is_empty() {
-        match p.chars().next() {
-            Some('*') => p = &p[1..],
-            Some('?') => return false,
-            Some(c) => {
-                let Some(next_p) = p[c.len_utf8()..].strip_prefix('*') else {
-                    return false;
-                };
-                p = next_p;
-            }
-            None => break,
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALIAS: &str = "\
+alias usb:v*p*d*dc*dsc*dp*ic08isc06ip50in* usb_storage
+alias usb:v*p*d*dc*dsc*dp*ic08isc06ip62in* uas
+alias scsi:t-0x00* sd_mod
+alias acpi*:PNP0C0C:* button
+alias acpi*:PNP0C0C:* tiny_power_button
+";
+    const DEP: &str = "\
+kernel/drivers/usb/common/usb-common.ko.gz:
+kernel/drivers/usb/core/usbcore.ko.gz: kernel/drivers/usb/common/usb-common.ko.gz
+kernel/drivers/usb/storage/usb-storage.ko.gz: kernel/drivers/usb/core/usbcore.ko.gz kernel/drivers/usb/common/usb-common.ko.gz
+kernel/drivers/usb/storage/uas.ko.gz: kernel/drivers/usb/storage/usb-storage.ko.gz kernel/drivers/usb/core/usbcore.ko.gz kernel/drivers/usb/common/usb-common.ko.gz
+kernel/drivers/scsi/sd_mod.ko.gz:
+kernel/drivers/acpi/button.ko.gz:
+kernel/drivers/acpi/tiny-power-button.ko.gz:
+kernel/drivers/acpi/needs-tiny.ko.gz: kernel/drivers/acpi/tiny-power-button.ko.gz
+kernel/net/packet/af_packet.ko.gz:
+kernel/net/packet/af_packet_diag.ko.gz: kernel/net/packet/af_packet.ko.gz
+";
+    const STICK: &str = "usb:v46F4p0001d0000dc00dsc00dp00ic08isc06ip50in00";
+
+    fn db() -> ModulesDb {
+        ModulesDb::parse(PathBuf::from("/lib/modules/test"), ALIAS, DEP)
     }
-    true
+
+    /// The module names of the files to load for `modalias`.
+    fn to_load(db: &ModulesDb, modalias: &str, tried: &mut HashSet<PathBuf>) -> Vec<String> {
+        let files = db.files_to_load(db.find_modules(modalias), &["tiny_power_button"], tried);
+        files.iter().map(|file| module_name(file)).collect()
+    }
+
+    #[test]
+    fn dependencies_first() {
+        let names = to_load(&db(), STICK, &mut HashSet::new());
+        assert_eq!(names, ["usb_common", "usbcore", "usb_storage"]);
+    }
+
+    #[test]
+    fn tried_files_are_not_tried_again() {
+        let db = db();
+        let mut tried = HashSet::new();
+        to_load(&db, STICK, &mut tried);
+        assert!(to_load(&db, STICK, &mut tried).is_empty());
+        assert_eq!(to_load(&db, "scsi:t-0x00", &mut tried), ["sd_mod"]);
+    }
+
+    #[test]
+    fn shared_dependencies_once() {
+        let db = db();
+        let mut tried = HashSet::new();
+        to_load(&db, STICK, &mut tried);
+        let uas = STICK.replace("ip50", "ip62");
+        assert_eq!(to_load(&db, &uas, &mut tried), ["uas"]);
+    }
+
+    #[test]
+    fn blocked_modules_left_out() {
+        assert_eq!(to_load(&db(), "acpi:PNP0C0C:", &mut HashSet::new()), ["button"]);
+    }
+
+    #[test]
+    fn blocked_dependencies_left_out() {
+        let files = db().files_to_load(["needs_tiny".into()], &["tiny_power_button"], &mut HashSet::new());
+        assert_eq!(files.iter().map(|file| module_name(file)).collect::<Vec<_>>(), ["needs_tiny"]);
+    }
+
+    #[test]
+    fn alias_patterns() {
+        assert!(modalias_matches("acpi:PNP0C0C:", "acpi*:PNP0C0C:*"));
+        assert!(modalias_matches("usb:v1p2", "usb:v*p*"));
+        assert!(!modalias_matches("usb:v1p2", "usb:v*p*d"));
+        // An alias cut short matches nothing that goes on.
+        assert!(!modalias_matches("usb:v1", "usb:v1p*"));
+        assert!(!modalias_matches("usb:v1", "usb:v1?"));
+    }
+
+    #[test]
+    fn names_match_whole_files() {
+        let files = db().files_to_load(["af_packet".into()], &[], &mut HashSet::new());
+        assert_eq!(files, [PathBuf::from("/lib/modules/test/kernel/net/packet/af_packet.ko.gz")]);
+    }
+
+    #[test]
+    fn unknown_module_loads_nothing() {
+        assert!(db().files_to_load(["nope".into()], &[], &mut HashSet::new()).is_empty());
+    }
 }

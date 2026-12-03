@@ -1,5 +1,5 @@
 //! Boot smoke test: boots the x86 image in `out/` under QEMU with KVM, waits
-//! for the boot markers on the serial console, hot-plugs a second disk that
+//! for the boot markers on the serial console, plugs in a USB stick that
 //! claims to be the root and checks it is refused, then shuts the machine down
 //! with ctrl-alt-del and checks that the system stopped cleanly.
 //!
@@ -75,7 +75,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
     // Stop even after a boot timeout, so the shutdown path is still checked.
     if !vm.exited() {
         let mut mon = UnixStream::connect(&monitor).expect("connect to the qemu monitor");
-        mon.write_all(b"device_add virtio-blk-pci,drive=spare,bus=port1\n").unwrap();
+        mon.write_all(b"device_add usb-storage,drive=spare,bus=xhci.0\n").unwrap();
         let plugged = Instant::now();
         wait_until(HOTPLUG_TIMEOUT, || read_log().contains(HOTPLUG_MARKER) || vm.exited());
         println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
@@ -110,8 +110,8 @@ fn qemu(out: &Path, serial: &Path, monitor: &Path, spare: &Path) -> Child {
         .args(["-device", "virtio-gpu-pci", "-vga", "none"])
         .arg("-drive")
         .arg(format!("file={},if=virtio,format=raw,snapshot=on", file("qdos-qemux86.img")))
-        // An empty PCIe slot and the disk to plug into it once the system is up.
-        .args(["-device", "pcie-root-port,id=port1,chassis=1"])
+        // A USB controller and the stick to plug into it once the system is up.
+        .args(["-device", "qemu-xhci,id=xhci"])
         .arg("-drive")
         .arg(format!("file={},if=none,id=spare,format=raw", spare.display()))
         .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])

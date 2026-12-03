@@ -20,17 +20,17 @@ use rustix::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    io::Read,
+    fs::File,
+    io::{BufReader, Read},
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     str,
-    sync::Arc,
 };
 use tokio::{
     fs,
     io::{self, Interest, unix::AsyncFd},
-    sync::{Semaphore, mpsc},
-    task::JoinSet,
+    sync::mpsc,
+    task,
     time::{self, Duration},
 };
 use tracing::{debug, trace, warn};
@@ -53,7 +53,7 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
 /// `evdev` is the userspace input interface that exposes `/dev/input/eventN`
 /// character devices. Without it, input class devices exist in sysfs but
 /// never materialize under /dev — the input manager would see nothing.
-const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs", "evdev"];
+const ESSENTIAL_MODULES: &[&str] = &["af_packet", "btrfs", "evdev"];
 
 /// Modules we never want loaded even if a modalias resolves to them.
 ///
@@ -111,12 +111,15 @@ pub async fn start(broker: BrokerRef, net: mpsc::Sender<Iface>) -> io::Result<De
         root: None,
         ifaces: HashMap::new(),
         net,
-        modules: HashSet::new(),
+        tried: HashSet::new(),
         mod_db: ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await,
         uevents: AsyncFd::with_interest(socket, Interest::READABLE)?,
     };
-    let boot_mods = BOARD_MODULES.iter().chain(ESSENTIAL_MODULES);
-    hw.load_modules(boot_mods.map(|m| m.to_string()).collect()).await;
+    let boot_mods = BOARD_MODULES.iter().chain(ESSENTIAL_MODULES).map(|m| m.to_string());
+    // btrfs asks the kernel for "crc32c". The module behind that alias has a
+    // different name in each kernel version, and may be built in.
+    let boot_mods = boot_mods.chain(hw.mod_db.find_modules("crc32c")).collect::<Vec<_>>();
+    hw.load_modules(boot_mods, "boot").await;
     Ok(hw)
 }
 
@@ -131,7 +134,8 @@ pub struct Devices {
     /// Network interfaces and their last link state.
     ifaces: HashMap<String, LinkState>,
     net: mpsc::Sender<Iface>,
-    modules: HashSet<PathBuf>,
+    /// Module files tried, loaded or not.
+    tried: HashSet<PathBuf>,
     mod_db: ModulesDb,
     uevents: AsyncFd<OwnedFd>,
 }
@@ -140,65 +144,52 @@ impl Devices {
     /// Loads the drivers for the devices present, looks at what exists, then
     /// handles uevents. Returns only if listing the buses or receiving fails.
     pub async fn run(mut self) -> io::Result<()> {
-        let modaliases = modaliases().await?;
-        debug!("Initial scan: {} modaliases", modaliases.len());
-        let mut modules = self.mod_db.find_all_modules(modaliases.iter().map(String::as_str));
-        for blocked in BLACKLISTED_MODULES {
-            modules.remove(*blocked);
-        }
-        debug!("Loading {} modules", modules.len());
-        self.load_modules(modules).await;
-        self.scan().await;
-
+        self.coldplug().await?;
         let mut buf = vec![0u8; 8192];
         let mut poll = time::interval(Duration::from_secs(2));
         loop {
             tokio::select! {
-                events = recv_uevents(&self.uevents, &mut buf) => for event in events? {
-                    self.handle(event).await;
+                received = recv_uevents(&self.uevents, &mut buf) => {
+                    let (events, lost) = received?;
+                    for event in events {
+                        self.handle(event).await;
+                    }
+                    if lost {
+                        self.coldplug().await?;
+                    }
                 },
                 _ = poll.tick(), if POLL_DISPLAYS => self.displays.refresh().await,
             }
         }
     }
 
-    async fn load_modules(&mut self, modules: HashSet<String>) {
-        for module in modules.into_iter() {
-            let Some(mod_paths) = self.mod_db.resolve(&module) else {
-                warn!("Module not found: {module}");
-                continue;
-            };
-            debug!("Loading module: {module}");
-            let mut set = JoinSet::<io::Result<_>>::new();
-            let semaphore = Arc::new(Semaphore::new(1));
-            for path in mod_paths {
-                if self.modules.contains(&path) {
-                    continue;
-                }
-                let permit = semaphore.clone().acquire_owned().await.expect("opened");
-                set.spawn_blocking(move || {
-                    use std::{fs::File, io::BufReader};
-                    let _p = permit;
-                    let mut file = GzDecoder::new(BufReader::new(File::open(&path)?));
-                    let mut buf = Vec::new();
-                    file.read_to_end(&mut buf)?;
-                    trace!("Loading module {:?}", path.file_stem());
-                    system::init_module(&buf, c"")
-                        .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))?;
-                    Ok(path)
-                });
-            }
-            while let Some(Ok(res)) = set.join_next().await {
-                match res {
-                    Ok(mod_path) => {
-                        trace!("Loaded {:?}", mod_path.file_stem());
-                        self.modules.insert(mod_path);
-                    }
-                    Err(e) => warn!("Failed loading {e}"),
-                }
+    /// Loads the drivers for the devices present and looks at what exists.
+    async fn coldplug(&mut self) -> io::Result<()> {
+        let modaliases = modaliases().await?;
+        let modules = self.mod_db.find_all_modules(modaliases.iter().map(String::as_str));
+        self.load_modules(modules, &format!("{} modaliases", modaliases.len())).await;
+        self.scan().await;
+        Ok(())
+    }
+
+    /// Loads `modules` and their dependencies, each file once whether it loads or not.
+    async fn load_modules(&mut self, modules: impl IntoIterator<Item = String>, why: &str) {
+        let files = self.mod_db.files_to_load(modules, BLACKLISTED_MODULES, &mut self.tried);
+        if files.is_empty() {
+            return;
+        }
+        let names: Vec<_> = files.iter().map(|file| modules_db::module_name(file)).collect();
+        debug!("Loading {} for {why}", names.join(" "));
+        for (file, name) in files.into_iter().zip(names) {
+            let loaded = task::spawn_blocking(move || {
+                let mut buf = Vec::new();
+                GzDecoder::new(BufReader::new(File::open(file)?)).read_to_end(&mut buf)?;
+                system::init_module(&buf, c"").map_err(io::Error::from)
+            });
+            if let Ok(Err(e)) = loaded.await {
+                warn!("Failed loading {name}: {e}");
             }
         }
-        debug!("Module loading complete ({} loaded)", self.modules.len());
     }
 
     /// Looks at the devices that exist. Those of built-in drivers sent their
@@ -218,6 +209,10 @@ impl Devices {
     }
 
     async fn handle(&mut self, event: device::Event) {
+        if let device::Event::Added(device::Info { modalias: Some(modalias), .. }) = &event {
+            let modules = self.mod_db.find_modules(modalias);
+            self.load_modules(modules, modalias).await;
+        }
         let (topic, subsystem) = match &event {
             device::Event::Added(i) => ("device/added", &i.subsystem),
             device::Event::Removed(i) => ("device/removed", &i.subsystem),
@@ -263,20 +258,23 @@ async fn modaliases() -> io::Result<Vec<String>> {
 }
 
 /// Waits for the socket to be readable and receives the uevents queued, dropping
-/// those not sent by the kernel. Cancel safe: nothing is awaited once the socket
-/// is readable.
-async fn recv_uevents(socket: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<Vec<device::Event>> {
+/// those not sent by the kernel, and whether some were lost to a full receive
+/// buffer. Cancel safe: nothing is awaited once the socket is readable.
+async fn recv_uevents(
+    socket: &AsyncFd<OwnedFd>,
+    buf: &mut [u8],
+) -> io::Result<(Vec<device::Event>, bool)> {
     let mut ready = socket.readable().await?;
-    let mut events = Vec::new();
+    let (mut events, mut lost) = (Vec::new(), false);
     // Each receive returns one datagram: drain the queue before waiting again.
     while let Ok(received) = ready.try_io(|fd| {
         net::recvfrom(fd, &mut *buf, RecvFlags::empty()).map_err(io::Error::from)
     }) {
         let (n, from) = match received {
             Ok((n, _, from)) => (n, from),
-            // Rescanning for the lost events belongs to the device-handling redesign.
             Err(e) if e.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
                 warn!("uevents lost, receive buffer overflowed");
+                lost = true;
                 continue;
             }
             Err(e) => return Err(e),
@@ -293,7 +291,7 @@ async fn recv_uevents(socket: &AsyncFd<OwnedFd>, buf: &mut [u8]) -> io::Result<V
             None => warn!("failed to parse uevent"),
         }
     }
-    Ok(events)
+    Ok((events, lost))
 }
 
 async fn mount_essential() -> io::Result<()> {
