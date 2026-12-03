@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use conduits::channel::ScmChannel;
 use kameo::prelude::*;
-use qdos_system_api::{ClientMsg, Envelope, ServerMsg};
+use qdos_system_api::{ClientMsg, Envelope, Msg, ServerMsg, msg::log};
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, io, path::Path};
 
@@ -12,6 +12,7 @@ use qdos_broker::SubscriptionId;
 use tokio::{
     fs,
     net::{UnixListener, UnixStream},
+    sync::mpsc,
 };
 use tracing::{debug, trace, warn};
 
@@ -24,24 +25,32 @@ type IpcChannel = ScmChannel<ServerMsg, ClientMsg>;
 
 const MAX_IPC_CLIENTS: usize = 64;
 
-/// The bridge allows clients in different processes to publish/subscribe
-/// to messages of the system broker transparently.
+/// What a client may ask of the daemon besides log queries, which its proxy answers.
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Shutdown,
+    Reboot,
+}
+
+/// The bridge lets clients in other processes subscribe to the system broker's
+/// events and send requests.
 ///
 /// Each connected client gets its own ClientProxy that forwards messages
 /// to/from the external process using the ipc API.
 pub struct IpcBridge {
     broker: BrokerRef,
+    requests: mpsc::Sender<Request>,
     clients: HashMap<ActorId, ActorRef<ClientProxy>>,
 }
 
 struct Connected(UnixStream);
 
 impl Actor for IpcBridge {
-    type Args = BrokerRef;
+    type Args = (BrokerRef, mpsc::Sender<Request>);
     type Error = io::Error;
 
     async fn on_start(
-        broker: Self::Args,
+        (broker, requests): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let sock = qdos_system_api::socket_path();
@@ -74,6 +83,7 @@ impl Actor for IpcBridge {
 
         Ok(Self {
             broker,
+            requests,
             clients: HashMap::new(),
         })
     }
@@ -113,7 +123,7 @@ impl Message<Connected> for IpcBridge {
             drop(stream);
             return;
         }
-        let proxy = ClientProxy::spawn((stream, self.broker.clone()));
+        let proxy = ClientProxy::spawn((stream, self.broker.clone(), self.requests.clone()));
         cx.actor_ref().link(&proxy).await;
         let proxy_id = proxy.id();
         self.clients.insert(proxy_id, proxy.clone());
@@ -126,17 +136,18 @@ pub struct ClientProxy {
 }
 
 impl Actor for ClientProxy {
-    type Args = (UnixStream, BrokerRef);
+    type Args = (UnixStream, BrokerRef, mpsc::Sender<Request>);
     type Error = io::Error;
 
     async fn on_start(
-        (stream, broker): Self::Args,
+        (stream, broker, requests): Self::Args,
         actor_ref: ActorRef<Self>,
     ) -> Result<Self, Self::Error> {
         let chan = IpcChannel::from_stream(stream);
         let reader_chan = chan.clone();
         tokio::spawn(async move {
-            if let Err(e) = Self::read_client_messages(actor_ref.clone(), reader_chan, broker).await
+            if let Err(e) =
+                Self::read_client_messages(actor_ref.clone(), reader_chan, broker, requests).await
                 && !benign(&e)
             {
                 warn!("IPC connection error: {e}");
@@ -184,6 +195,7 @@ impl ClientProxy {
         proxy_ref: ActorRef<Self>,
         chan: IpcChannel,
         broker: BrokerRef,
+        requests: mpsc::Sender<Request>,
     ) -> io::Result<()> {
         // Track subscription IDs so we can unsubscribe.
         let mut sub_ids: Vec<SubscriptionId> = Vec::new();
@@ -239,23 +251,9 @@ impl ClientProxy {
                     let _ = proxy_ref.tell(ServerMsg::Ack).await;
                 }
                 ClientMsg::Publish(envelope) => {
-                    if !is_allowed_publish_topic(&envelope.topic) {
-                        tracing::warn!(
-                            "ipc: publish denied for topic {}",
-                            envelope.topic
-                        );
-                        let _ = proxy_ref
-                            .tell(ServerMsg::Error(format!(
-                                "publish denied: topic {:?}",
-                                envelope.topic
-                            )))
-                            .await;
-                        continue;
+                    if let Some(reply) = answer(envelope, &requests) {
+                        let _ = proxy_ref.tell(reply).await;
                     }
-                    let topic = envelope.topic.clone();
-                    let _ = broker
-                        .tell(qdos_broker::Publish { topic, message: envelope })
-                        .try_send();
                 }
             }
         }
@@ -267,13 +265,25 @@ impl ClientProxy {
     }
 }
 
-/// Topics that IPC clients are allowed to publish to.
-/// Clients may only send *requests*; event/status topics are daemon-internal.
-fn is_allowed_publish_topic(topic: &str) -> bool {
-    // Allow request-style topics where the daemon is the handler
-    topic.ends_with("/request")
-        || topic == "system/shutdown"
-        || topic == "system/reboot"
+/// Turns a client's publish into a request; it never reaches the broker. A
+/// shutdown or reboot gets no reply (one is enough, so a full queue drops it), a
+/// log query is answered to this client only, anything else is denied.
+fn answer(envelope: Envelope, requests: &mpsc::Sender<Request>) -> Option<ServerMsg> {
+    let request = match (envelope.topic.as_str(), envelope.msg) {
+        ("system/shutdown", _) => Request::Shutdown,
+        ("system/reboot", _) => Request::Reboot,
+        ("log/request", Msg::Log(log::Msg::Request(log::Request::Query(filter)))) => {
+            let entries = crate::logs::query(&filter);
+            let response = log::Msg::Response(log::Response::Entries(entries));
+            return Some(ServerMsg::Delivery(Envelope::new("log/response", response)));
+        }
+        (topic, _) => {
+            warn!("ipc: publish denied for topic {topic}");
+            return Some(ServerMsg::Error(format!("publish denied: topic {topic:?}")));
+        }
+    };
+    let _ = requests.try_send(request);
+    None
 }
 
 fn benign(e: &io::Error) -> bool {
@@ -287,77 +297,160 @@ fn benign(e: &io::Error) -> bool {
 mod tests {
     use super::*;
     use kameo::actor::Spawn;
-    use qdos_system_api::{Envelope, frame, system as sys_msg};
-    use tokio::net::UnixStream;
+    use qdos_system_api::{frame, network, system as sys_msg};
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
     use tokio::time::{Duration, timeout};
+
+    struct Client {
+        reader: OwnedReadHalf,
+        writer: OwnedWriteHalf,
+        _proxy: ActorRef<ClientProxy>,
+    }
+
+    impl Client {
+        fn connect(broker: &BrokerRef, requests: &mpsc::Sender<Request>) -> Self {
+            let (client, proxy) = UnixStream::pair().unwrap();
+            let proxy = ClientProxy::spawn((proxy, broker.clone(), requests.clone()));
+            let (reader, writer) = client.into_split();
+            Client { reader, writer, _proxy: proxy }
+        }
+
+        async fn send(&mut self, msg: ClientMsg) {
+            frame::write(&mut self.writer, &msg).await.unwrap();
+        }
+
+        async fn publish(&mut self, topic: &str, msg: impl Into<Msg>) {
+            self.send(ClientMsg::Publish(Envelope::new(topic, msg))).await;
+        }
+
+        /// The next frame, if one arrives within `wait`.
+        async fn read(&mut self, wait: Duration) -> Option<ServerMsg> {
+            timeout(wait, frame::read(&mut self.reader)).await.ok().map(|r| r.unwrap().unwrap())
+        }
+
+        async fn subscribe(&mut self, pattern: &str) {
+            self.send(ClientMsg::Subscribe { pattern: pattern.into() }).await;
+            let reply = self.read(Duration::from_millis(500)).await;
+            assert!(matches!(reply, Some(ServerMsg::Ack)), "expected Ack, got {reply:?}");
+        }
+    }
+
+    const QUIET: Duration = Duration::from_millis(200);
+
+    fn setup() -> (BrokerRef, mpsc::Sender<Request>, mpsc::Receiver<Request>) {
+        let (tx, rx) = mpsc::channel(4);
+        (qdos_broker::Broker::spawn(qdos_broker::Broker::new()), tx, rx)
+    }
+
+    fn query() -> log::Msg {
+        log::Msg::Request(log::Request::Query(log::Filter::default()))
+    }
 
     #[tokio::test]
     async fn subscribe_then_receive_delivery() {
-        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
-        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, broker.clone()));
-        let (mut reader, mut writer) = client_stream.into_split();
+        let (broker, tx, _rx) = setup();
+        let mut client = Client::connect(&broker, &tx);
+        client.subscribe("system/*").await;
 
-        frame::write(&mut writer, &ClientMsg::Subscribe { pattern: "system/*".into() })
-            .await
-            .unwrap();
-        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
-        assert!(matches!(resp, ServerMsg::Ack), "expected Ack, got {resp:?}");
+        let message = Envelope::new("system/ready", sys_msg::Event::Ready);
+        let _ = broker.tell(qdos_broker::Publish { topic: "system/ready".into(), message }).try_send();
 
-        let _ = broker
-            .tell(qdos_broker::Publish {
-                topic: "system/ready".into(),
-                message: Envelope::new("system/ready", sys_msg::Event::Ready),
-            })
-            .try_send();
-
-        let resp = timeout(Duration::from_millis(500), frame::read::<_, ServerMsg>(&mut reader))
-            .await
-            .expect("timed out")
-            .unwrap()
-            .unwrap();
-        match resp {
-            ServerMsg::Delivery(env) => assert_eq!(env.topic, "system/ready"),
+        match client.read(Duration::from_millis(500)).await {
+            Some(ServerMsg::Delivery(env)) => assert_eq!(env.topic, "system/ready"),
             other => panic!("expected Delivery, got {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn publish_reaches_broker() {
-        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
+    async fn shutdown_and_reboot_are_requests_without_a_reply() {
+        let (broker, tx, mut rx) = setup();
+        let mut client = Client::connect(&broker, &tx);
 
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sink = crate::test_util::Sink::spawn(crate::test_util::Sink(tx));
-        let _ = broker.ask(qdos_broker::Subscribe {
-            pattern: "**".into(),
-            recipient: sink.clone().recipient(),
-            policy: qdos_broker::Policy::BestEffort,
-        }).await.unwrap();
+        client.publish("system/shutdown", sys_msg::Event::Stopping).await;
+        client.publish("system/reboot", query()).await;
+        // Its Ack is the first frame: the requests sent nothing back.
+        client.subscribe("system/*").await;
 
-        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, broker));
-        let (_reader, mut writer) = client_stream.into_split();
+        assert_eq!(rx.try_recv(), Ok(Request::Shutdown));
+        assert_eq!(rx.try_recv(), Ok(Request::Reboot));
+    }
 
-        let envelope = Envelope::new("system/shutdown", sys_msg::Event::Stopping);
-        frame::write(&mut writer, &ClientMsg::Publish(envelope)).await.unwrap();
+    #[tokio::test]
+    async fn forged_event_on_a_request_topic_is_denied() {
+        let (broker, tx, mut rx) = setup();
+        let mut listener = Client::connect(&broker, &tx);
+        listener.subscribe("**").await;
+        let mut forger = Client::connect(&broker, &tx);
 
-        let msg = timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .expect("timed out")
-            .expect("channel closed");
-        assert_eq!(msg.topic, "system/shutdown");
+        let iface = network::InterfaceInfo {
+            name: "eth0".into(),
+            mac: String::new(),
+            kind: network::InterfaceKind::Ethernet,
+            link_state: network::LinkState::Up,
+            index: 2,
+            mtu: 1500,
+        };
+        let event = network::Msg::Event(network::Event::InterfaceUp(iface));
+        forger.publish("network/request", event).await;
+
+        let reply = forger.read(QUIET).await;
+        assert!(matches!(reply, Some(ServerMsg::Error(_))), "expected Error, got {reply:?}");
+        assert!(listener.read(QUIET).await.is_none(), "the forged event reached a client");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn log_query_is_answered_to_the_requester_only() {
+        let (broker, tx, _rx) = setup();
+        let mut listener = Client::connect(&broker, &tx);
+        listener.subscribe("log/*").await;
+        let mut client = Client::connect(&broker, &tx);
+
+        client.publish("log/request", query()).await;
+
+        match client.read(Duration::from_millis(500)).await {
+            Some(ServerMsg::Delivery(env)) => {
+                assert_eq!(env.topic, "log/response");
+                assert!(matches!(env.msg, Msg::Log(log::Msg::Response(log::Response::Entries(_)))));
+            }
+            other => panic!("expected Delivery, got {other:?}"),
+        }
+        assert!(listener.read(QUIET).await.is_none(), "the reply reached another client");
+    }
+
+    #[tokio::test]
+    async fn full_ring_reply_fits_in_a_frame() {
+        for i in 0..crate::logs::RING_CAPACITY {
+            crate::logs::record(log::LogEntry {
+                ts_ns: i as u64,
+                level: log::Level::Info,
+                target: "test".into(),
+                message: format!("{i:01000}"),
+            });
+        }
+        let (broker, tx, _rx) = setup();
+        let mut client = Client::connect(&broker, &tx);
+
+        client.publish("log/request", query()).await;
+
+        let Some(ServerMsg::Delivery(env)) = client.read(Duration::from_secs(2)).await else {
+            panic!("no reply");
+        };
+        let Msg::Log(log::Msg::Response(log::Response::Entries(entries))) = env.msg else {
+            panic!("not log entries");
+        };
+        assert!(entries.len() > 900, "only {} entries", entries.len());
+        assert_eq!(entries.last().unwrap().ts_ns, crate::logs::RING_CAPACITY as u64 - 1);
     }
 
     #[tokio::test]
     async fn publish_to_event_topic_is_denied() {
-        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
-        let (client_stream, proxy_stream) = UnixStream::pair().unwrap();
-        let _proxy = ClientProxy::spawn((proxy_stream, broker));
-        let (mut reader, mut writer) = client_stream.into_split();
+        let (broker, tx, _rx) = setup();
+        let mut client = Client::connect(&broker, &tx);
 
-        let envelope = Envelope::new("system/ready", sys_msg::Event::Ready);
-        frame::write(&mut writer, &ClientMsg::Publish(envelope)).await.unwrap();
-        let resp: ServerMsg = frame::read(&mut reader).await.unwrap().unwrap();
-        assert!(matches!(resp, ServerMsg::Error(_)), "expected Error, got {resp:?}");
+        client.publish("system/ready", sys_msg::Event::Ready).await;
+
+        let reply = client.read(QUIET).await;
+        assert!(matches!(reply, Some(ServerMsg::Error(_))), "expected Error, got {reply:?}");
     }
 }

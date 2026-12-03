@@ -23,11 +23,10 @@ use rkyv::{Archive, Deserialize, api::high::HighValidator, de::Pool, util::Align
 use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
+use super::frame::MAX_FRAME;
 use super::scm;
 use super::Channel;
 
-/// Maximum frame size — matches `super::frame::MAX_FRAME`.
-const MAX_FRAME: u32 = 1024 * 1024;
 
 /// SCM_RIGHTS-safe channel over a Unix domain socket.
 pub struct ScmChannel<S, R> {

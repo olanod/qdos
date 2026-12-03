@@ -18,13 +18,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use conduits::channel::frame::MAX_FRAME;
 use qdos_system_api::msg::log::{Filter as LogFilter, Level, LogEntry};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, Filter as LayerFilter};
 
 /// Max entries in the ring buffer.
-const RING_CAPACITY: usize = 4096;
+pub(crate) const RING_CAPACITY: usize = 4096;
 
 static RING: Mutex<VecDeque<LogEntry>> = Mutex::new(VecDeque::new());
 
@@ -106,19 +107,8 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
         event.record(&mut visitor);
         let ts_ns = now_ns();
 
-        // Ring capture.
         if level_u8 <= ring_level {
-            if let Ok(mut ring) = RING.try_lock() {
-                if ring.len() >= RING_CAPACITY {
-                    ring.pop_front();
-                }
-                ring.push_back(LogEntry {
-                    ts_ns,
-                    level,
-                    target: target.into(),
-                    message: visitor.message.clone(),
-                });
-            }
+            record(LogEntry { ts_ns, level, target: target.into(), message: visitor.message.clone() });
         }
 
         // Serial output.
@@ -180,7 +170,24 @@ fn now_ns() -> u64 {
         .unwrap_or(0)
 }
 
-/// Query the ring with a filter.
+/// Adds `entry` to the ring, dropping the oldest when it is full. Skipped if
+/// the ring is busy: an event logged while querying must not deadlock.
+pub(crate) fn record(entry: LogEntry) {
+    if let Ok(mut ring) = RING.try_lock() {
+        if ring.len() >= RING_CAPACITY {
+            ring.pop_front();
+        }
+        ring.push_back(entry);
+    }
+}
+
+/// Bytes the entries of one reply may take: a frame carries at most `MAX_FRAME`,
+/// and the envelope around them is far smaller than the rest.
+const REPLY_BUDGET: usize = MAX_FRAME as usize - 4096;
+/// An archived entry's size besides its strings, rounded up.
+const ENTRY_OVERHEAD: usize = 64;
+
+/// Query the ring with a filter. Returns the newest entries that fit in a reply.
 pub fn query(filter: &LogFilter) -> Vec<LogEntry> {
     let limit = if filter.limit == 0 {
         usize::MAX
@@ -196,6 +203,10 @@ pub fn query(filter: &LogFilter) -> Vec<LogEntry> {
         .rev()
         .filter(|e| passes_filter(e, filter))
         .take(limit)
+        .scan(REPLY_BUDGET, |budget, e| {
+            *budget = budget.checked_sub(ENTRY_OVERHEAD + e.target.len() + e.message.len())?;
+            Some(e)
+        })
         .cloned()
         .collect();
     rows.reverse();

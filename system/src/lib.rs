@@ -166,20 +166,26 @@ fn run_system() {
         });
 
         // These actors need /run to be mounted.
-        let ipc = ipc::IpcBridge::spawn(broker.clone());
+        // Requests from clients; one is enough, so the queue holds one.
+        let (requests_tx, mut requests) = tokio::sync::mpsc::channel(1);
+        let ipc = ipc::IpcBridge::spawn((broker.clone(), requests_tx));
         let sys = System::spawn(System::new(broker, hw, net, ipc));
         let _ = sys.tell(Cmd::Init).await;
 
-        // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.
+        // Wait for SIGINT, SIGTERM or a client's request, then stop or reboot.
         let sys_ref = sys.clone();
         tokio::spawn(async move {
             let mut sigterm =
                 unix::signal(unix::SignalKind::terminate()).expect("register SIGTERM");
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {},
-                _ = sigterm.recv() => {},
-            }
-            let _ = sys_ref.tell(Cmd::Stop).await;
+            let cmd = tokio::select! {
+                _ = tokio::signal::ctrl_c() => Cmd::Stop,
+                _ = sigterm.recv() => Cmd::Stop,
+                Some(request) = requests.recv() => match request {
+                    ipc::Request::Shutdown => Cmd::Stop,
+                    ipc::Request::Reboot => Cmd::Reboot,
+                },
+            };
+            let _ = sys_ref.tell(cmd).await;
         });
 
         sys.wait_for_shutdown().await;

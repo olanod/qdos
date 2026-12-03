@@ -1,12 +1,9 @@
-use std::sync::Arc;
-
 use kameo::prelude::*;
-use qdos_system_api::msg::log as log_msg;
-use qdos_system_api::{Envelope, Msg as WireMsg, system as sys_msg};
+use qdos_system_api::{Envelope, system as sys_msg};
 
 use crate::BrokerRef;
 use std::time::Duration;
-use tokio::{io, task::JoinHandle, time::timeout};
+use tokio::{task::JoinHandle, time::timeout};
 use tracing::{info, warn};
 
 use crate::ipc::IpcBridge;
@@ -33,10 +30,10 @@ pub(crate) static REBOOT_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl Message<Cmd> for System {
-    type Reply = io::Result<()>;
+    type Reply = ();
     async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         match msg {
-            Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
+            Cmd::Init => self.boot(),
             Cmd::Reboot => {
                 REBOOT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Fall through to the same shutdown sequence as Stop; the
@@ -60,40 +57,6 @@ impl Message<Cmd> for System {
                 }
                 cx.stop();
             }
-        };
-        Ok(())
-    }
-}
-
-/// Handle power and log requests delivered by the broker.
-impl Message<Arc<Envelope>> for System {
-    type Reply = ();
-
-    async fn handle(&mut self, msg: Arc<Envelope>, ctx: &mut Context<Self, Self::Reply>) {
-        let envelope = Arc::unwrap_or_clone(msg);
-        match envelope.topic.as_str() {
-            "system/shutdown" => {
-                let _ = ctx.actor_ref().tell(Cmd::Stop).await;
-            }
-            "system/reboot" => {
-                let _ = ctx.actor_ref().tell(Cmd::Reboot).await;
-            }
-            "log/request" => {
-                if let WireMsg::Log(log_msg::Msg::Request(log_msg::Request::Query(filter))) =
-                    &envelope.msg
-                {
-                    let entries = crate::logs::query(filter);
-                    let _ = self
-                        .broker
-                        .tell(qdos_broker::Publish {
-                            topic: "log/response".into(),
-                            message: Envelope::new("log/response", log_msg::Msg::Response(log_msg::Response::Entries(entries))),
-                        })
-                        .try_send();
-
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -113,23 +76,7 @@ impl System {
         }
     }
 
-    async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        // Subscribe to power control and log queries: user-initiated
-        // requests that must not drop.
-        let recipient = actor_ref.clone().recipient();
-        let subs: &[(&str, qdos_broker::Policy)] = &[
-            ("system/shutdown", qdos_broker::Policy::Reliable),
-            ("system/reboot", qdos_broker::Policy::Reliable),
-            ("log/request", qdos_broker::Policy::Reliable),
-        ];
-        for &(pattern, policy) in subs {
-            let _ = self.broker.ask(qdos_broker::Subscribe {
-                pattern: pattern.into(),
-                recipient: recipient.clone(),
-                policy,
-            }).await.map_err(|e| io::Error::other(e.to_string()))?;
-        }
-
+    fn boot(&self) {
         let _ = self
             .broker
             .tell(qdos_broker::Publish {
@@ -171,8 +118,6 @@ impl System {
                 info!("system: container mode, /qdos is the persistent root");
             });
         }
-
-        Ok(())
     }
 }
 
