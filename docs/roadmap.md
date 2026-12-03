@@ -322,6 +322,11 @@ On the desk since 2026-12-03: the Cubie A7Z with a serial console, and the T4-S3
 
 - Boot the A7Z with Radxa's stock image first: serial console, DP Alt Mode with the
   glasses, power draw with the PiSugar.
+- Done, as a first contact: the A7Z's boot ROM answers a version query over USB from
+  this host, with no driver and no external tool (`research/a7z-fel.md`). It reports
+  SoC id `0x1903`, which the published `sunxi-fel` does not know. Loading a
+  bootloader into RAM that way was not tried; it would let a U-Boot under
+  development run without writing a card.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.
