@@ -170,7 +170,7 @@ The script, in words:
 
 The logic lives in `boot.scr` because stock U-Boot runs it with no configuration
 (verified, §4). The same file works on the board: the script takes the device from
-variables that U-Boot's standard boot sets. It is about 70 lines.
+variables that U-Boot's standard boot sets. It is about 80 lines.
 
 What a script cannot fix is U-Boot's own configuration. Stock U-Boot waits 2 s for a
 key on the serial console, and when it finds no `boot.scr` it tries to boot from the
@@ -237,10 +237,10 @@ on the locked 6.18 kernels of both QEMU boards).
 |---|---|---|---|
 | Power cut while the inactive slot is written | nothing is armed, and the slot has no first block | current slot boots; the update starts over | verified, E12 |
 | Power cut during arm, consume or commit | CRC; the other copy | the change is lost: not armed, trial still pending, or not committed. All three boot a good slot | verified, E4d |
-| New kernel does not load | the script | committed slot, in the same boot | verified, E4c |
+| New kernel does not load | the script | committed slot, in the same boot | verified, E4c; a kernel `booti` refuses is a boot-chain test |
 | New kernel panics, or its init dies | kernel reboots (`panic=`, set by the script) | committed slot at the next boot | verified, E13 |
 | A slot is complete but wrong | nothing checks its content | it is started; whatever happens next decides | not covered until slots are FIT images |
-| Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, a few times | to test in QEMU |
+| Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, a few times | the boot is a boot-chain test; arming again is to come with the updater |
 | U-Boot cannot write the state | the script | committed slot; the trial stays pending | verified, E10 |
 | New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only |
 | System process crashes or never gets ready, in a trial | supervisor | reboot, committed slot | to test in QEMU, fault hook |
@@ -266,8 +266,9 @@ the last-but-one row, and the reason the script should stay small.
   which U-Boot's `booti` refuses as packaged (verified, §1), and it writes `boot.scr`
   with its 64-byte header (§4), so no external tool is involved.
 - The test runs on a copy of the image, without `-no-reboot` and without `snapshot=on`:
-  the state has to persist and the machine has to reset. The harness counts resets
-  through QEMU's event socket (verified, §7).
+  the state has to persist and the machine has to reset. The harness counts the runs
+  of the script by its first line in the serial log, and every case requires its exact
+  number (the experiments counted resets through QEMU's event socket, §7).
 - **Fault hooks** (crash, hang, never ready), chosen on the kernel command line, exist
   only under a cargo feature that the test image enables. Release images do not contain
   the code.

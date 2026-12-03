@@ -153,13 +153,22 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
        matches. The line for `qd.state=lost` has only the parser's unit test.
      - If the partition `qd.root` names holds no btrfs, a later partition with the
        same UUID is tried.
-3. **QEMU boot-chain mode:** `just bootchain [profile]` (about 16 s) boots the real
-   aarch64 image with Alpine's U-Boot as QEMU's firmware, on a copy of the image.
-   The first test is in: slot A comes up, the system stops cleanly, and nothing
-   before the data partition was written. It was seen to fail without `boot.scr`
-   and when the script consumes a pending trial. Still to come: no `-no-reboot`, an
-   emulated watchdog (which needs `linux-lts`; `linux-virt` has none), and the
-   update cases. This is where A/B is tested.
+3. **QEMU boot-chain mode:** `just bootchain [profile]` (10 to 20 s) boots the real
+   aarch64 image with Alpine's U-Boot as QEMU's firmware, each case on its own copy
+   of the image. This is where A/B is tested.
+   - The harness arms a trial in the copy with the `bootstate` crate, as the updater
+     will, and reads the state back afterwards. A reset boots again, and every case
+     requires its exact number of script runs.
+   - Cases: the factory image boots slot A and writes nothing before the data
+     partition; a trial of B that is reset before it commits is followed by A, with
+     one state write by U-Boot and none after; a trial whose kernel `booti` refuses
+     falls back to A in the same run. Each was seen to fail with its precondition
+     removed.
+   - First run of a trial on the real image, as designed: the armed copy (`seq` 2)
+     wins, U-Boot writes `seq` 3 to the other copy and boots B, and after the reset
+     that copy boots A.
+   - Still to come: the commit and the rollback (milestone 2), and an emulated
+     watchdog, which needs `linux-lts` (`linux-virt` has none).
 4. **A/B with rollback:** a new slot gets one attempt. Linux arms it, the boot script
    consumes it before booting the trial slot, and Linux commits it when healthy. A
    normal boot writes nothing.
