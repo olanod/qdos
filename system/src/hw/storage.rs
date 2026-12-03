@@ -133,12 +133,9 @@ pub async fn commit(root: &str, running: Slot) {
 /// the device.
 fn write_commit(root: &str, running: Slot) -> io::Result<bool> {
     let parts = state_partitions(root)?;
-    let mut blobs = [[0; env::SIZE]; 2];
-    for (part, blob) in parts.iter().zip(&mut blobs) {
-        File::open(dev_path(part))
-            .and_then(|copy| copy.read_exact_at(blob, 0))
-            .map_err(|e| io::Error::other(format!("reading {part}: {e}")))?;
-    }
+    let blobs = parts
+        .each_ref()
+        .map(|part| copy_or_blank(part, |blob| File::open(dev_path(part))?.read_exact_at(blob, 0)));
     let Some(write) = trial_commit(&Copies::read(&blobs[0], &blobs[1]), running).map_err(io::Error::other)? else {
         return Ok(false);
     };
@@ -157,6 +154,17 @@ fn write_commit(root: &str, running: Slot) -> io::Result<bool> {
     });
     written.map_err(|e| io::Error::other(format!("writing {part}: {e}")))?;
     Ok(true)
+}
+
+/// The state copy on `part`, filled by `read`. One that cannot be read is invalid, as
+/// for the boot script: blank, whatever a short read left in it.
+fn copy_or_blank(part: &str, read: impl FnOnce(&mut env::Blob) -> io::Result<()>) -> env::Blob {
+    let mut blob = [0; env::SIZE];
+    if let Err(e) = read(&mut blob) {
+        warn!("State copy {part} cannot be read, so it counts as invalid: {e}");
+        blob = [0; env::SIZE];
+    }
+    blob
 }
 
 /// The write that commits `running`, if this boot is a trial: the running slot is not
@@ -274,6 +282,21 @@ mod tests {
     fn lost_state_is_committed_afresh() {
         let committed = commit_on(copies([None, None]), Slot::B);
         assert_eq!(committed, Some((Position::First, state(1, Slot::B, Slot::B))));
+    }
+
+    /// The other copy decides, and the commit goes over the unreadable one.
+    #[test]
+    fn an_unreadable_copy_is_invalid() {
+        let newer = state(5, Slot::A, Slot::A).encode();
+        // A short read that filled the copy with a valid state before failing.
+        let failed = copy_or_blank("vda2", |blob| {
+            *blob = state(6, Slot::B, Slot::B).encode();
+            Err(io::ErrorKind::UnexpectedEof.into())
+        });
+        assert_eq!(failed, [0; env::SIZE]);
+        let read = copy_or_blank("vda3", |blob| Ok(*blob = newer));
+        assert_eq!(read, newer);
+        assert_eq!(commit_on([failed, read], Slot::B), Some((Position::First, state(6, Slot::B, Slot::B))));
     }
 
     #[test]

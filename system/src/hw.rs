@@ -185,7 +185,10 @@ impl Devices {
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
                 () = sleep_until(self.healthy_at) => {
                     self.healthy_at = None;
-                    if let (Some(root), Some(slot)) = (&self.root, self.slot) {
+                    // A system that is stopping, for a failure perhaps, is not healthy:
+                    // committing now would reboot into the slot that just failed.
+                    let ready = self.bus.lock().retains("system/ready");
+                    if let (true, Some(root), Some(slot)) = (ready, &self.root, self.slot) {
                         storage::commit(root, slot).await;
                     }
                 },

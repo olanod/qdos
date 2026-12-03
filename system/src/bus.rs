@@ -63,6 +63,11 @@ impl Topics {
         self.publish(topic, msg);
     }
 
+    /// Whether `key` has a state.
+    pub fn retains(&self, key: &str) -> bool {
+        self.retained.contains_key(key)
+    }
+
     /// The retained envelopes, and the sequence number of the last event sent.
     pub fn snapshot(&self) -> (u64, Vec<Arc<Envelope>>) {
         (self.seq, self.retained.values().cloned().collect())
@@ -96,8 +101,11 @@ mod tests {
         bus.lock().retain("display/card0", "display/ready", ready());
         bus.lock().update("system/ready", "system/ready", system::Event::Ready);
         assert_eq!(topics(&bus), ["display/ready", "system/ready"]);
+        assert!(bus.lock().retains("display/card0"));
         bus.lock().forget("display/card0", "display/lost", display::Event::Lost { card: "card0".into() });
         assert_eq!(topics(&bus), ["system/ready"]);
+        assert!(!bus.lock().retains("display/card0"));
+        assert!(bus.lock().retains("system/ready"));
 
         let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         let sent: Vec<_> = sent.iter().map(|(seq, e)| (*seq, e.topic.as_str())).collect();
