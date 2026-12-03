@@ -1,0 +1,16 @@
+[package]
+name = "qdos-user-test"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# Stands in for the user process in development images. Linked with eyra, so
+# `just test` leaves it out of its workspace run.
+[[bin]]
+name = "qdos-user-test"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"] }

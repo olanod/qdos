@@ -1,6 +1,8 @@
 arch = "aarch64"
 rust_target = "aarch64-unknown-linux-gnu"
 features = ["distro-linux"]
+# Development images only: the stand-in for the user process, packed at /user.
+user = "qdos-user-test"
 alpine = "v3.24"
 packages = ["linux-virt"]
 

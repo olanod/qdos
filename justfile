@@ -10,9 +10,9 @@ x86 := "x86_64-unknown-linux-gnu"
 
 # ── Build ────────────────────────────────────────────────────────
 
-# Build the system daemon (eyra, static-linked). `profile`: release | quick.
-build target=x86 features="distro-linux" profile="release":
-    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p qdos-system \
+# Build the system daemon, or `package` (eyra, static-linked). `profile`: release | quick.
+build target=x86 features="distro-linux" profile="release" package="qdos-system":
+    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p {{ package }} \
         --features "{{ features }}" \
         --profile {{ profile }} --target {{ target }}
 
@@ -21,16 +21,20 @@ build target=x86 features="distro-linux" profile="release":
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
-    cargo test --workspace --exclude qdos-system
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)
-# Build the daemon for `board` and pack it into an image at out/.
+# Build the daemon for `board`, and its user process if it names one, and pack them into an image at out/.
 install board="qemu-x86" profile="release":
     let cfg = (open boards/{{ board }}.toml); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
-    cargo run -p qdboot --release -- --board boards/{{ board }}.toml \
+    let user = if $cfg.user? == null { [] } else { \
+        just build $cfg.rust_target "" {{ profile }} $cfg.user; \
+        ["--user" $"target/($cfg.rust_target)/{{ profile }}/($cfg.user)"] \
+    }; \
+    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user \
         $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
 
 # Pin the packages of `board` to what the signed index offers now.

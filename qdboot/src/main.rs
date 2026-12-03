@@ -13,10 +13,10 @@ mod modules;
 mod tui;
 
 const USAGE: &str = "usage:
-  qdboot --board <profile> [--out <dir>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+  qdboot --board <profile> [--out <dir>] [--user <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>
   qdboot lock --board <profile>
   qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
-  qdboot [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
+  qdboot [--user <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -25,6 +25,7 @@ fn main() -> Result<()> {
     let profile: Option<PathBuf> = args.opt_value_from_str("--board")?;
     let out_dir: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
+    let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
     let extra_bins: Vec<PathBuf> = args
         .values_from_str("--bin")
         .unwrap_or_default();
@@ -34,7 +35,7 @@ fn main() -> Result<()> {
 
     match (&args.finish()[..], profile, patch_path) {
         ([command], Some(profile), None) if command == "lock" => lock(&profile),
-        ([], Some(profile), Some(cpio_path)) => {
+        ([], Some(profile), Some(cpio_path)) if user.is_none() => {
             let board = board::Board::load(&profile)?;
             installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
             // After patching the cpio, rewrite the slots of the image next to it.
@@ -50,10 +51,10 @@ fn main() -> Result<()> {
             }
         }
         ([init_path], Some(profile), None) => {
-            let (qboot, _) = installer::QDboot::new(init_path.into(), extra_bins, extra_dirs)?;
+            let (qboot, _) = installer::QDboot::new(init_path.into(), user, extra_bins, extra_dirs)?;
             qboot.install(&profile, &out_dir)
         }
-        ([init_path], None, None) => run_interactive(init_path.into(), extra_bins, extra_dirs),
+        ([init_path], None, None) => run_interactive(init_path.into(), user, extra_bins, extra_dirs),
         _ => Err(eyre!(USAGE)),
     }
 }
@@ -78,9 +79,14 @@ fn lock(profile: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run_interactive(init_path: PathBuf, extra_bins: Vec<PathBuf>, extra_dirs: Vec<String>) -> Result<()> {
+fn run_interactive(
+    init_path: PathBuf,
+    user: Option<PathBuf>,
+    extra_bins: Vec<PathBuf>,
+    extra_dirs: Vec<String>,
+) -> Result<()> {
     use tui::Field;
-    let (qboot, updates) = installer::QDboot::new(init_path, extra_bins, extra_dirs)?;
+    let (qboot, updates) = installer::QDboot::new(init_path, user, extra_bins, extra_dirs)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
@@ -143,6 +149,7 @@ pub mod installer {
 
     pub struct QDboot {
         init_binary: PathBuf,
+        user: Option<PathBuf>,
         extra_bins: Vec<PathBuf>,
         extra_dirs: Vec<(PathBuf, PathBuf)>,
         updater: Sender<Update>,
@@ -151,6 +158,7 @@ pub mod installer {
     impl QDboot {
         pub fn new(
             init_binary: PathBuf,
+            user: Option<PathBuf>,
             extra_bins: Vec<PathBuf>,
             extra_dirs: Vec<String>,
         ) -> io::Result<(Self, Receiver<Update>)> {
@@ -165,6 +173,7 @@ pub mod installer {
             Ok((
                 Self {
                     init_binary,
+                    user,
                     extra_bins,
                     extra_dirs,
                     updater: tx,
@@ -182,27 +191,26 @@ pub mod installer {
             fs::create_dir(out_dir)?;
             let container = board.boot.is_none();
 
-            // Install init binary: copy to dir or add to archive
-            let mut archive = if container {
-                fs::copy(&self.init_binary, out_dir.join("init"))?;
-                let _ = self.updater.send(Update::File("init".into()));
-                None
-            } else {
-                let mut out = BufWriter::new(File::create(out_dir.join("initrd.cpio"))?);
-                let mut ino = 0u32;
-                let mut file = File::open(&self.init_binary)?;
-                let size = file.metadata()?.size();
-                Self::save_file_to_archive(
-                    &mut out,
-                    Path::new("init"),
-                    &mut ino,
-                    0o100755,
-                    &mut file,
-                    size,
-                )?;
-                let _ = self.updater.send(Update::File("init".into()));
-                Some((out, ino, HashSet::new()))
+            let mut archive = match container {
+                true => None,
+                false => Some((BufWriter::new(File::create(out_dir.join("initrd.cpio"))?), 0u32, HashSet::new())),
             };
+            // The daemon at /init and the user process, if any, at /user: copied to
+            // the directory or added to the archive.
+            let programs = [Some(("init", &self.init_binary)), self.user.as_ref().map(|user| ("user", user))];
+            for (name, path) in programs.into_iter().flatten() {
+                match &mut archive {
+                    Some((out, ino, _)) => {
+                        let mut file = File::open(path)?;
+                        let size = file.metadata()?.size();
+                        Self::save_file_to_archive(out, Path::new(name), ino, 0o100755, &mut file, size)?;
+                    }
+                    None => {
+                        fs::copy(path, out_dir.join(name))?;
+                    }
+                }
+                let _ = self.updater.send(Update::File(name.into()));
+            }
 
             // Install extra binaries at /bin/<name>
             for bin_path in &self.extra_bins {

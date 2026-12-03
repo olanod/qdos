@@ -18,6 +18,9 @@ pub struct Board {
     _rust_target: IgnoredAny,
     #[serde(default, rename = "features")]
     _features: IgnoredAny,
+    /// The cargo package of the user process, packed at `/user`.
+    #[serde(default, rename = "user")]
+    _user: IgnoredAny,
     pub arch: Name,
     /// The Alpine release branch the packages come from.
     pub alpine: Branch,

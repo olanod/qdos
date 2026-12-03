@@ -13,6 +13,7 @@ members = [
   "support/rusty-v4l2",
   "support/btrfs",
   "support/bootstate",
+  "user-test",
 ]
 
 [workspace.dependencies]
