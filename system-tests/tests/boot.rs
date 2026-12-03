@@ -42,8 +42,8 @@ const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 const USER_READY: &str = " INFO user: inside /qdos";
 /// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
 /// number. It runs as uid and gid 1000 with nothing more, can reach none of the
-/// daemon's files, finds no socket to connect to, and cannot make a user namespace
-/// nor load a module.
+/// daemon's files, finds no socket to connect to, cannot make a user namespace nor
+/// load a module, and cannot leave its cgroup.
 const USER_REPORT: &[&str] = &[
     "Uid: 1000 1000 1000 1000",
     "Gid: 1000 1000 1000 1000",
@@ -67,6 +67,11 @@ const USER_REPORT: &[&str] = &[
     "pids: {pid}",
     // The daemon forbids loading modules once it has loaded the board's.
     "modules_disabled: 1",
+    // Its cgroup, which the daemon kills whole, with a limit on its processes,
+    // and which it cannot leave.
+    "cgroup: 0::/user",
+    "pids.max: 1024",
+    "move to the root cgroup: Permission denied (os error 13)",
     "create /run/user-test: Permission denied (os error 13)",
     "create /user-test: Read-only file system (os error 30)",
     "create /qdos/user-test: Permission denied (os error 13)",
@@ -190,7 +195,7 @@ fn what_the_system_leaves_is_killed() {
     vm.check_board(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
 }
 
-/// The stand-in forks a child, then sends a second Hello: the daemon kills it,
+/// The stand-in forks a child, then sends a second Hello: the daemon kills both,
 /// and the system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -199,7 +204,8 @@ fn a_user_process_that_breaks_the_protocol_is_killed() {
     user_process_ends("a_user_process_that_breaks_the_protocol_is_killed", "second-hello", &ended);
 }
 
-/// The stand-in forks a child, then exits: the system runs on and stops cleanly.
+/// The stand-in forks a child, then exits: the daemon kills the child, and the
+/// system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_user_process_that_exits_leaves_the_system_running() {
@@ -208,18 +214,36 @@ fn a_user_process_that_exits_leaves_the_system_running() {
 }
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
-/// order, before the system stops on ctrl-alt-del. Only the daemon's lines: the
-/// stand-in prints nothing after its end, and what it prints races its kill.
+/// order, then the supervisor's reap of the stand-in's child before the system
+/// stops on ctrl-alt-del, and nothing left at the stop. Of the stand-in only the
+/// child's pid, printed before its end: what it prints after races its kill.
 fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
     let mut vm = Vm::boot(test, &format!("{} qd.user-test={word}", var("QDOS_CMDLINE")));
+    let (first, last) = (ended[0], ended[ended.len() - 1]);
+    // Reaped by the supervisor, its parent once the stand-in is gone.
+    let reaped = |log: &str| {
+        let after = log.split_once(first).map_or("", |(_, after)| after);
+        child_reaped(log).is_some_and(|line| after.contains(&line))
+    };
+    let mut before_stop = String::new();
     if vm.booted() {
-        let last = ended.last().expect("a line");
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(last));
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(last) && reaped(log));
+        before_stop = vm.log();
         vm.monitor("sendkey ctrl-alt-delete");
         vm.wait_for_exit();
     }
     let ending = [ended, &["System shutting down", UNMOUNT_MARKER, "supervisor: powering off (code=0)"]].concat();
     vm.check_board(BOOT_MARKERS, &ending);
+    let child = child_reaped(&vm.log());
+    assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");
+    // The child died seconds before the stop, so it cannot be counted here.
+    assert!(!vm.log().contains("reaped what was left"), "a process was left at the stop");
+}
+
+/// The supervisor's line for the stand-in's child, from the pid it printed.
+fn child_reaped(log: &str) -> Option<String> {
+    let pid: u32 = log.lines().find_map(|line| line.split_once(" INFO user: child: ")?.1.parse().ok())?;
+    Some(format!("supervisor: reaped child {pid} ("))
 }
 
 /// As above, once the system process has run past the supervisor's 30 s: the

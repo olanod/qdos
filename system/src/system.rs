@@ -58,7 +58,7 @@ pub async fn run() -> Outcome {
     let devices = tokio::spawn(devices.run());
     // Requests of the user process: one is enough, so the queue holds one.
     let (requests_tx, mut requests) = mpsc::channel(1);
-    let user = user_process::start(bus.clone(), requests_tx);
+    let user = user_process::start(bus.clone(), requests_tx, hw::user_cgroup);
     ready(&bus);
 
     let stop_signal = async {

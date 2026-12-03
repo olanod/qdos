@@ -67,6 +67,15 @@ fn main() {
     pids.sort();
     report("pids", pids);
     show("modules_disabled", "/proc/sys/kernel/modules_disabled");
+    show("cgroup", "/proc/self/cgroup");
+    let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let cgroup = cgroup.trim().strip_prefix("0::").unwrap_or_default();
+    show("pids.max", &format!("/sys/fs/cgroup{cgroup}/pids.max"));
+    // Out of its cgroup, what it starts would outlive the daemon's kill.
+    match fs::write("/sys/fs/cgroup/cgroup.procs", std::process::id().to_string()) {
+        Ok(()) => eprintln!("move to the root cgroup: moved"),
+        Err(e) => eprintln!("move to the root cgroup: {e}"),
+    }
     create("/run/user-test");
     create("/user-test");
 

@@ -6,6 +6,7 @@ use crate::{
 };
 use bootstate::Slot;
 use rustix::{
+    fs::{Mode, OFlags, mkdirat, open, openat},
     io::Errno,
     mount::{MountFlags, mount},
     net::{
@@ -113,6 +114,36 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         net,
         uevents,
     })
+}
+
+/// The cgroup the user process is to run in, made in a cgroup v2 mounted at
+/// `/sys/fs/cgroup`: its directory, through which the process joins it and is
+/// killed with whatever it started. At most 1024 processes run in it. Nothing if
+/// there can be no cgroup.
+pub fn user_cgroup() -> Option<OwnedFd> {
+    const ROOT: &str = "/sys/fs/cgroup";
+    const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+    let made = mount("cgroup2", ROOT, "cgroup2", NSDX, c"")
+        .and_then(|()| open(ROOT, DIR, Mode::empty()))
+        .and_then(|root| {
+            mkdirat(&root, "user", Mode::from_raw_mode(0o755))?;
+            Ok((openat(&root, "user", DIR, Mode::empty())?, root))
+        });
+    let (user, root) = made
+        .inspect_err(|e| warn!("No cgroup for the user process: what it starts can outlive it: {e}"))
+        .ok()?;
+    // Without the controller the process is still contained, only not limited.
+    let limited = write_at(&root, "cgroup.subtree_control", "+pids").and_then(|()| write_at(&user, "pids.max", "1024"));
+    if let Err(e) = limited {
+        warn!("No limit on the user process's processes: {e}");
+    }
+    Some(user)
+}
+
+/// Writes `value` to the file `name` in the directory `dir`.
+fn write_at(dir: &OwnedFd, name: &str, value: &str) -> rustix::io::Result<()> {
+    let file = openat(dir, name, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())?;
+    rustix::io::write(file, value.as_bytes()).map(drop)
 }
 
 /// What the boot script adds to the kernel command line. It appends its words after
@@ -319,6 +350,10 @@ async fn recv_uevents(
     Ok((events, lost))
 }
 
+const NSDX: MountFlags = MountFlags::from_bits_truncate(
+    MountFlags::NOSUID.bits() | MountFlags::NODEV.bits() | MountFlags::NOEXEC.bits(),
+);
+
 async fn mount_essential() -> io::Result<()> {
     trace!("mounting essential");
     // /qdos is only a mount point here: the root filesystem goes there.
@@ -331,10 +366,6 @@ async fn mount_essential() -> io::Result<()> {
             }
         })?;
     }
-
-    const NSDX: MountFlags = MountFlags::from_bits_truncate(
-        MountFlags::NOSUID.bits() | MountFlags::NODEV.bits() | MountFlags::NOEXEC.bits(),
-    );
 
     let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
         ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),

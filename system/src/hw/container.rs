@@ -2,6 +2,7 @@ use crate::{
     bus::Bus,
     network::{Iface, read_iface},
 };
+use std::os::fd::OwnedFd;
 use tokio::{fs, io, sync::mpsc};
 
 /// Lightweight hardware layer for container deployments: reports the
@@ -27,6 +28,11 @@ impl Devices {
         }
         std::future::pending().await
     }
+}
+
+/// The host's cgroups are not the container's.
+pub fn user_cgroup() -> Option<OwnedFd> {
+    None
 }
 
 /// The host owns /qdos: there is nothing to unmount.
