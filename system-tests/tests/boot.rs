@@ -65,7 +65,12 @@ fn boots_and_stops_on_ctrl_alt_del() {
 fn a_failing_service_powers_off() {
     let mut vm = Vm::boot("a_failing_service_powers_off", "QDOS_SOCKET=/proc/qdos/system.sock");
     vm.wait_for_exit();
-    vm.check(&[], &["IPC task failed", "System shutting down", "supervisor: powering off (code=1)"]);
+    vm.check(&[], &[
+        "IPC task failed",
+        "System shutting down",
+        "supervisor: no root to keep the failure log",
+        "supervisor: powering off (code=1)",
+    ]);
 }
 
 /// The kernel kills every process but init, with no hook in the daemon.
@@ -78,7 +83,12 @@ fn a_killed_system_process_powers_off() {
         vm.monitor("sendkey alt-sysrq-i");
         vm.wait_for_exit();
     }
-    let ending = ["supervisor: system stopped by signal 9", UNMOUNT_MARKER, "supervisor: powering off (code=137)"];
+    let ending = [
+        "supervisor: system stopped by signal 9",
+        "supervisor: failure log kept (",
+        UNMOUNT_MARKER,
+        "supervisor: powering off (code=137)",
+    ];
     vm.check(BOOT_MARKERS, &ending);
 }
 
@@ -96,6 +106,7 @@ fn a_late_failure_reboots() {
     }
     let ending = [
         "supervisor: system stopped by signal 9",
+        "supervisor: failure log kept (",
         UNMOUNT_MARKER,
         "supervisor: rebooting after a failure (code=137)",
     ];

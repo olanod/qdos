@@ -31,3 +31,6 @@ impl Devices {
 
 /// The host owns /qdos: there is nothing to unmount.
 pub fn unmount_root() {}
+
+/// The host keeps the container's logs.
+pub fn keep_failure_log(_header: &str, _log: &[u8]) {}

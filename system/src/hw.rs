@@ -41,7 +41,7 @@ pub mod input;
 mod modules_db;
 pub(crate) mod storage;
 
-pub(crate) use storage::unmount_root;
+pub(crate) use storage::{keep_failure_log, unmount_root};
 
 /// Read a sysfs file and trim whitespace. Returns empty string on failure.
 pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {

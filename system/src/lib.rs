@@ -2,13 +2,13 @@ use std::{
     io,
     process::exit,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use rustix::{
     fs::sync,
     process::{Signal, WaitOptions, kill_process, wait},
-    system::{RebootCommand, reboot},
+    system::{RebootCommand, reboot, uname},
     thread::Pid,
 };
 use signal_hook::{
@@ -18,7 +18,7 @@ use signal_hook::{
 use tokio::runtime::Builder;
 use tracing::{error, info, trace, warn};
 
-use crate::system::Outcome;
+use crate::{line_ring::LineRing, system::Outcome};
 
 #[cfg(not(feature = "distro"))]
 #[path = "hw/container.rs"]
@@ -28,6 +28,7 @@ pub mod hw;
 pub mod bus;
 pub mod logs;
 mod ipc;
+mod line_ring;
 mod network;
 mod system;
 
@@ -61,6 +62,10 @@ pub fn boot() -> ! {
             end(1, RebootCommand::PowerOff);
         }
     };
+    // The system process's lines, shared so that they outlive its failure.
+    let lines = LineRing::new(256 << 10, 4 << 10)
+        .inspect_err(|e| warn!("supervisor: no failure log: {e}"))
+        .ok();
     let started = Instant::now();
     // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
     let pid = unsafe { fork() };
@@ -69,14 +74,19 @@ pub fn boot() -> ! {
         end(1, RebootCommand::PowerOff);
     }
     let Some(sys_pid) = Pid::from_raw(pid) else {
-        run_system(); // child (pid == 0)
+        // child (pid == 0)
+        if let Some(lines) = lines {
+            logs::write_lines_to(lines);
+        }
+        run_system();
     };
-    supervise(sys_pid, started, signals)
+    supervise(sys_pid, started, signals, lines)
 }
 
 /// PID1 supervisor: reap the children, relay signals with escalation, and end
-/// the machine when the system process, started at `started`, ends.
-fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals) -> ! {
+/// the machine when the system process, started at `started`, ends. If it
+/// failed, keeps the `lines` it logged.
+fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals, lines: Option<LineRing>) -> ! {
     // Have the kernel send ctrl-alt-del to us as SIGINT instead of rebooting.
     // Not permitted in a container or as an unprivileged user.
     let _ = reboot(RebootCommand::CadOff);
@@ -100,6 +110,10 @@ fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals) -> ! {
                         }
                         let ran = started.elapsed();
                         if let Some((code, cmd)) = ending(exit_status, signal, ran, shutdown_started) {
+                            if !matches!(code, 0 | 42) {
+                                let log = lines.as_ref().map(LineRing::tail).unwrap_or_default();
+                                hw::keep_failure_log(&failure_header(exit_status, signal, ran), &log);
+                            }
                             end(code, cmd);
                         }
                     }
@@ -154,6 +168,21 @@ fn ending(
         _ => RebootCommand::PowerOff,
     };
     Some((code, cmd))
+}
+
+/// The failure log's header: when the system process, which ran for `ran`,
+/// ended, on which kernel, and how.
+fn failure_header(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) -> String {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let uname = uname();
+    let kernel = String::from_utf8_lossy(uname.release().to_bytes());
+    let ended = match (exit_status, signal) {
+        (Some(code), _) => format!("exit code {code}"),
+        (None, Some(signal)) => format!("signal {signal}"),
+        (None, None) => "unknown".into(),
+    };
+    let ran = ran.as_secs_f64();
+    format!("time: {time}\nkernel: {kernel}\nended: {ended}\nran: {ran:.3} s\n\n")
 }
 
 /// Syncs, unmounts the root and runs `cmd`; exits with `code` where that is not

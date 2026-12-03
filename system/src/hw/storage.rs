@@ -1,5 +1,8 @@
+use std::{fs::File, io::Write, path::Path};
+
 use qdos_system_api::storage::{MountInfo, PartInfo};
 use rustix::{
+    fs::{Mode, OFlags, fchmod, mkdir, open, openat, renameat, stat},
     io::Errno,
     mount::{MountFlags, UnmountFlags, unmount},
 };
@@ -9,6 +12,9 @@ use tracing::{debug, info, warn};
 /// The root filesystem's label (`ROOT_LABEL` in `qdboot/src/image/mod.rs`).
 const ROOT_LABEL: &str = "qdos";
 const ROOT_MOUNT: &str = "/qdos";
+const LOG_DIR: &str = "/qdos/log";
+/// The log of the last failure of the system process.
+const FAILURE_LOG: &str = "/qdos/log/failure";
 
 fn dev_path(name: &str) -> String {
     // name comes from uevent DEVNAME — must be a simple filename
@@ -48,6 +54,9 @@ pub async fn mount_root(name: &str, size_bytes: u64, fs: btrfs::Info) -> io::Res
     .map_err(io::Error::other)??;
     let mode = if writable { "read-write" } else { "read-only" };
     info!("Mounted root {name} at {ROOT_MOUNT} ({mode})");
+    if fs::try_exists(FAILURE_LOG).await.unwrap_or(false) {
+        info!("An earlier boot ended in a failure, its log is at {FAILURE_LOG}");
+    }
     Ok(MountInfo {
         part: PartInfo { name: name.into(), dev_path: dev_path(name), size_bytes },
         label: fs.label,
@@ -63,6 +72,41 @@ pub fn unmount_root() {
         Err(Errno::INVAL | Errno::NOENT) => {}
         Err(e) => warn!("Failed to unmount {ROOT_MOUNT}: {e}"),
     }
+}
+
+/// Writes the log of a failed system process, `header` then the `log` lines, to
+/// the root, if one is mounted. Nothing that goes wrong stops the machine's end.
+pub fn keep_failure_log(header: &str, log: &[u8]) {
+    let dev = |path| stat(path).map(|s| s.st_dev).ok();
+    if !matches!((dev(ROOT_MOUNT), dev("/")), (Some(root), Some(top)) if root != top) {
+        warn!("supervisor: no root to keep the failure log");
+        return;
+    }
+    match write_failure_log(Path::new(LOG_DIR), header, log) {
+        // The system always logs before it can fail: its lines were lost.
+        Ok(()) if log.is_empty() => warn!("supervisor: failure log kept, but empty"),
+        Ok(()) => info!("supervisor: failure log kept ({} bytes)", log.len()),
+        Err(e) => warn!("supervisor: keeping the failure log failed: {e}"),
+    }
+}
+
+/// Writes `header` and `log` to `failure` in `dir`, by replacing it whole. A
+/// less-privileged process will share the root: the modes are set explicitly,
+/// and neither name may be a symbolic link.
+fn write_failure_log(dir: &Path, header: &str, log: &[u8]) -> io::Result<()> {
+    match mkdir(dir, Mode::RWXU) {
+        Err(Errno::EXIST) => {}
+        made => made?,
+    }
+    let dir = open(dir, OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    fchmod(&dir, Mode::RWXU)?;
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = openat(&dir, "failure.new", flags, Mode::RUSR | Mode::WUSR)?;
+    fchmod(&file, Mode::RUSR | Mode::WUSR)?;
+    let mut file = File::from(file);
+    file.write_all(header.as_bytes())?;
+    file.write_all(log)?;
+    Ok(renameat(&dir, "failure.new", &dir, "failure")?)
 }
 
 /// Size in bytes of the disk or partition `name`, 0 if unknown.
@@ -85,4 +129,32 @@ pub async fn has_partitions(name: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use super::*;
+
+    #[test]
+    fn a_failure_log_replaces_the_last_whole() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-failure-log/log");
+        let _ = fs::remove_dir_all(&dir);
+        // Left with other modes, as by an older system or the umask.
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.join("failure.new"), "stale").unwrap();
+        fs::set_permissions(dir.join("failure.new"), fs::Permissions::from_mode(0o644)).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        write_failure_log(&dir, "first\n\n", b"a\nb\n").unwrap();
+        assert_eq!(fs::read(dir.join("failure")).unwrap(), b"first\n\na\nb\n");
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("failure")), 0o600);
+
+        write_failure_log(&dir, "second\n\n", b"c\n").unwrap();
+        assert_eq!(fs::read(dir.join("failure")).unwrap(), b"second\n\nc\n");
+        assert!(!dir.join("failure.new").exists());
+    }
 }
