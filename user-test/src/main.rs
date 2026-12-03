@@ -4,7 +4,8 @@
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
 //! serial console. With `qd.user-test=second-hello` or `=exit` on the kernel
 //! command line it forks a child that only waits, then breaks the protocol or exits;
-//! with `=ignore-term` it ignores SIGTERM, which leaves the stop its kill.
+//! with `=ignore-term` it ignores SIGTERM, which leaves the stop its kill; with
+//! `=flood` it does so too, and writes to its stderr without pause.
 
 use std::{
     collections::BTreeMap,
@@ -127,7 +128,7 @@ fn talk(connection: &OwnedFd) {
         return eprintln!("got: error {e}");
     }
     // What a VM test asks of it: leave a process of its own behind, then break
-    // the protocol, or exit; or outlast the stop's SIGTERM.
+    // the protocol, or exit; or outlast the stop's SIGTERM, filling the log or not.
     match test_word().as_deref() {
         Some("second-hello") => {
             fork_idle();
@@ -141,6 +142,14 @@ fn talk(connection: &OwnedFd) {
         }
         // SAFETY: sets a disposition, and no handler.
         Some("ignore-term") => drop(unsafe { signal(SIGTERM, SIG_IGN) }),
+        Some("flood") => {
+            // SAFETY: as above.
+            unsafe { signal(SIGTERM, SIG_IGN) };
+            let line = [&[b'x'; 4095][..], b"\n"].concat();
+            loop {
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
+            }
+        }
         _ => {}
     }
     let mut buf = vec![0; MAX_TO_USER];

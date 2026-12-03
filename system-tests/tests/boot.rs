@@ -232,6 +232,25 @@ fn a_user_process_that_ignores_the_stop_is_killed() {
     vm.check_board(BOOT_MARKERS, &ending);
 }
 
+/// The stand-in writes to its stderr without pause and ignores SIGTERM: the stop
+/// still kills it and ends cleanly. Without the daemon's limit on its log the x86
+/// VM stops hearing its keyboard, ctrl-alt-del included.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_floods_the_log_is_stopped() {
+    let test = "a_user_process_that_floods_the_log_is_stopped";
+    let mut vm = Vm::boot(test, &format!("{} qd.user-test=flood", var("QDOS_CMDLINE")));
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(" INFO user: xxxxxxxx"));
+        vm.wait_until(Duration::from_secs(1), |_| false);
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    let stopped = "user_process: User process stopped: signal 9";
+    let ending = ["System shutting down", stopped, UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
+    vm.check_board(BOOT_MARKERS, &ending);
+}
+
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
 /// order, then the supervisor's reap of the stand-in's child before the system
 /// stops on ctrl-alt-del, and nothing left at the stop. Of the stand-in only the
