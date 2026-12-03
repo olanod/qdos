@@ -1,17 +1,18 @@
-//! Boot smoke tests: each boots a board's image in `out/` under QEMU, ends the
-//! system in its own way and judges the serial log, since QEMU's exit status
-//! says nothing (a crash and a clean stop both power off).
+//! Boot smoke tests: each boots a board's image in `out/` under QEMU, with the
+//! kernel loaded by QEMU itself, ends the system in its own way and judges the
+//! serial log. Their files are in `target/smoke/<test>/`.
 //!
 //! Needs a packed image, and `/dev/kvm` for x86; run them with
 //! `just smoke [profile] [board]`, which names the board, its image and its
 //! kernel in `QDOS_BOARD`, `QDOS_IMAGE` and `QDOS_KERNEL`.
 
+mod common;
+
+use common::Vm;
 use std::{
     env,
     fs,
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Command,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -20,7 +21,7 @@ use std::{
 const BOOT_MARKERS: &[&str] = &[
     "System ready",
     "Configured eth0 via DHCP",
-    "Mounted root vda2 at /qdos (read-write)",
+    "Mounted root vda6 at /qdos (read-write)",
     "Display card0 ready",
     "ready: keyboard",
 ];
@@ -31,7 +32,6 @@ const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 // Under KVM; an emulated board gets `slowdown` times as long.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
-const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Long enough for a sysrq kill to end the machine.
 const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 
@@ -136,40 +136,22 @@ fn board(name: &str) -> Board {
     }
 }
 
-/// A booting VM, killed when the test ends early. Its files are in
-/// `target/smoke/<test>/`.
-struct Vm {
-    qemu: Child,
-    board: Board,
-    serial: PathBuf,
-}
-
-impl Drop for Vm {
-    fn drop(&mut self) {
-        let _ = self.qemu.kill();
-        let _ = self.qemu.wait();
-    }
-}
-
 impl Vm {
     /// Boots the board's image with `cmdline` added to the kernel command line.
     fn boot(test: &str, cmdline: &str) -> Vm {
         let var = |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just smoke`"));
         let board = board(&var("QDOS_BOARD"));
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let work = root.join("target/smoke").join(test);
-        let _ = fs::remove_dir_all(&work);
-        fs::create_dir_all(&work).unwrap();
-        let (serial, spare) = (work.join("serial.log"), work.join("spare.img"));
+        let work = common::work_dir("smoke", test);
+        let spare = work.join("spare.img");
         let size = 64 << 20;
         let file = fs::File::create(&spare).unwrap();
         file.set_len(size).unwrap();
         btrfs::format(&file, 0, size, "qdos").unwrap();
 
-        let out = root.join("out");
+        let out = common::root().join("out");
         let kernel = out.join(var("QDOS_KERNEL"));
-        let qemu = Command::new(board.qemu)
-            .args(board.machine)
+        let mut qemu = Command::new(board.qemu);
+        qemu.args(board.machine)
             .args(["-m", "1024", "-smp", "2"])
             .arg("-kernel")
             .arg(&kernel)
@@ -182,36 +164,10 @@ impl Vm {
             .arg("-drive")
             .arg(format!("file={},if=none,id=spare,format=raw", spare.display()))
             .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
-            .args(["-display", "none", "-no-reboot"])
-            .arg("-serial")
-            .arg(format!("file:{}", serial.display()))
-            // The monitor reads our commands from its standard input.
-            .args(["-monitor", "stdio"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .arg("-no-reboot")
             .arg("-append")
-            .arg(format!("console={} panic=-1 {cmdline}", board.console))
-            .spawn()
-            .unwrap_or_else(|e| panic!("start {}: {e}", board.qemu));
-        Vm { qemu, board, serial }
-    }
-
-    /// The serial log: kernel and daemon output interleave on the console and may split UTF-8.
-    fn log(&self) -> String {
-        String::from_utf8_lossy(&fs::read(&self.serial).unwrap_or_default()).into_owned()
-    }
-
-    fn exited(&mut self) -> bool {
-        self.qemu.try_wait().expect("poll qemu").is_some()
-    }
-
-    /// Polls the log until `done` holds of it, QEMU exits or `timeout` (times the
-    /// board's slowdown) passes.
-    fn wait_until(&mut self, timeout: Duration, done: impl Fn(&str) -> bool) {
-        let deadline = Instant::now() + timeout * self.board.slowdown;
-        while !done(&self.log()) && !self.exited() && Instant::now() < deadline {
-            sleep(Duration::from_millis(100));
-        }
+            .arg(format!("console={} panic=-1 {cmdline}", board.console));
+        Vm::start(qemu, &work, board.slowdown)
     }
 
     /// Waits for the boot markers, and tells whether the VM is still running.
@@ -221,41 +177,5 @@ impl Vm {
         self.wait_until(BOOT_TIMEOUT, |log| BOOT_MARKERS.iter().all(|m| log.contains(m)));
         println!("waited {:?} for the boot markers", started.elapsed());
         !self.exited()
-    }
-
-    /// Runs `command` in QEMU's monitor.
-    fn monitor(&mut self, command: &str) {
-        let stdin = self.qemu.stdin.as_mut().expect("qemu's standard input is a pipe");
-        writeln!(stdin, "{command}").expect("write to the qemu monitor");
-    }
-
-    fn wait_for_exit(&mut self) {
-        let stopping = Instant::now();
-        self.wait_until(STOP_TIMEOUT, |_| false);
-        println!("waited {:?} for the system to stop", stopping.elapsed());
-    }
-
-    /// Requires `markers` anywhere in the log, then the lines of `ending` in
-    /// their order, no `PANIC`, and QEMU exited.
-    fn check(&mut self, markers: &[&str], ending: &[&str]) {
-        let log = self.log();
-        let mut rest = log.as_str();
-        let mut missing: Vec<_> = markers.iter().filter(|m| !log.contains(**m)).collect();
-        for line in ending {
-            match rest.find(line) {
-                Some(at) => rest = &rest[at + line.len()..],
-                None => missing.push(line),
-            }
-        }
-        let lines: Vec<_> = log.lines().collect();
-        let tail = lines[lines.len().saturating_sub(40)..].join("\n");
-        let panicked = log.contains("PANIC");
-        let exited = self.exited();
-        assert!(
-            missing.is_empty() && !panicked && exited,
-            "smoke test failed (missing {missing:?}, PANIC: {panicked}, qemu exited: {exited}); \
-             serial log {}:\n{tail}",
-            self.serial.display(),
-        );
     }
 }
