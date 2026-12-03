@@ -3,7 +3,8 @@
 //! connection brings and what the devices and leases it was given allow, and
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
 //! serial console. With `qd.user-test=second-hello` or `=exit` on the kernel
-//! command line it forks a child that only waits, then breaks the protocol or exits.
+//! command line it forks a child that only waits, then breaks the protocol or exits;
+//! with `=ignore-term` it ignores SIGTERM, which leaves the stop its kill.
 
 use std::{
     collections::BTreeMap,
@@ -76,6 +77,11 @@ fn main() {
         Ok(()) => eprintln!("move to the root cgroup: moved"),
         Err(e) => eprintln!("move to the root cgroup: {e}"),
     }
+    // What `/proc` hides of the other processes, the cgroup tree shows.
+    match fs::read_to_string("/sys/fs/cgroup/cgroup.procs") {
+        Ok(pids) => eprintln!("pids in the root cgroup: {}", pids.lines().count()),
+        Err(e) => eprintln!("pids in the root cgroup: {e}"),
+    }
     create("/run/user-test");
     create("/user-test");
 
@@ -121,7 +127,7 @@ fn talk(connection: &OwnedFd) {
         return eprintln!("got: error {e}");
     }
     // What a VM test asks of it: leave a process of its own behind, then break
-    // the protocol, or exit.
+    // the protocol, or exit; or outlast the stop's SIGTERM.
     match test_word().as_deref() {
         Some("second-hello") => {
             fork_idle();
@@ -133,6 +139,8 @@ fn talk(connection: &OwnedFd) {
             fork_idle();
             std::process::exit(0);
         }
+        // SAFETY: sets a disposition, and no handler.
+        Some("ignore-term") => drop(unsafe { signal(SIGTERM, SIG_IGN) }),
         _ => {}
     }
     let mut buf = vec![0; MAX_TO_USER];
@@ -388,7 +396,10 @@ fn test_word() -> Option<String> {
 
 unsafe extern "C" {
     fn fork() -> i32;
+    fn signal(signal: i32, handler: usize) -> usize;
 }
+const SIGTERM: i32 = 15;
+const SIG_IGN: usize = 1;
 
 /// Starts a child that only waits, and prints its pid as `child: …`.
 fn fork_idle() {

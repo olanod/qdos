@@ -72,6 +72,8 @@ const USER_REPORT: &[&str] = &[
     "cgroup: 0::/user",
     "pids.max: 1024",
     "move to the root cgroup: Permission denied (os error 13)",
+    // It can read the cgroup tree, which lists the processes `/proc` hides.
+    "pids in the root cgroup: #",
     "create /run/user-test: Permission denied (os error 13)",
     "create /user-test: Read-only file system (os error 30)",
     "create /qdos/user-test: Permission denied (os error 13)",
@@ -211,6 +213,23 @@ fn a_user_process_that_breaks_the_protocol_is_killed() {
 fn a_user_process_that_exits_leaves_the_system_running() {
     let ended = ["user_process: User process ended: exit code 0"];
     user_process_ends("a_user_process_that_exits_leaves_the_system_running", "exit", &ended);
+}
+
+/// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_ignores_the_stop_is_killed() {
+    let test = "a_user_process_that_ignores_the_stop_is_killed";
+    let mut vm = Vm::boot(test, &format!("{} qd.user-test=ignore-term", var("QDOS_CMDLINE")));
+    if vm.booted() {
+        // It ignores the signal before it reads the daemon's Hello.
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(&format!("{GOT}hello")));
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    let stopped = "user_process: User process stopped: signal 9";
+    let ending = ["System shutting down", stopped, UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
+    vm.check_board(BOOT_MARKERS, &ending);
 }
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in

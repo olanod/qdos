@@ -71,7 +71,7 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
-# Boot the image of `board` six times, end each in its own way and check the serial logs.
+# Boot the image of `board` seven times, end each in its own way and check the serial logs.
 smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset")
 
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
