@@ -41,7 +41,7 @@ from two sets of notes:
 | 1 | `boot` | FAT32 holding `boot.scr` | image builder, never again |
 | 2, 3 | `state1`, `state2` | raw; one 4 KiB state blob each | Linux and U-Boot, see "State" |
 | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `dtb`, `cmdline` | image builder; the updater, as a whole image, the inactive one only |
-| 6 | `qdos` | btrfs, the data | the daemon |
+| 6 | `data` | btrfs labelled `qdos` | the daemon |
 
 Sizes are board-profile data. First guess: 64 MiB for `boot` (the smallest comfortable
 FAT32), 256 MiB per slot (a raw arm64 kernel plus today's 34 MB initrd is about 80 MB).
