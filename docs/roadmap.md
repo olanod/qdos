@@ -209,11 +209,32 @@ table.
      clean-stop test presses a sysrq key first and requires that nothing happens
      (without the write it ends with `code=137`); the kill tests ask for
      `sysrq_always_enabled` on the kernel command line.
-   - Next (decided): persistent logs keep only the log of a failure. The log ring
-     lives in memory shared with the supervisor, which writes it to the root
-     filesystem when the system process failed. To design: a format that stays
-     readable when the writer is killed mid-entry, and what happens when no root is
-     mounted. Checked: nothing typed is logged at any level.
+   - Done: persistent logs keep only the log of a failure. The system process
+     writes its console lines, from DEBUG up, into a 256 KiB ring in memory shared
+     with the supervisor. When that process fails (any code but 0 and 42), the
+     supervisor writes a header (time, kernel, how it ended, how long it ran) and
+     the ring to `/qdos/log/failure` before the unmount, replacing the last one. A
+     normal boot writes nothing. Markers: `supervisor: failure log: kept (N bytes)`
+     in the kill tests, which fail when the mapping is not shared; the
+     failing-service test requires only the attempt, since it races with the root
+     mount.
+     - A line counts once the ring's byte count covers it, and the reader leaves
+       the longest line's worth (4 KiB) of the ring alone, so a line a killed writer
+       copied but did not count is never read. Lines are cut at 4 KiB and their
+       inner newlines escaped, on the console too.
+     - PID 1 reads the ring as raw bytes with every index bounded: the process
+       that failed may have written anything there.
+     - The directory is 0700 and the file 0600, and the directory must belong to
+       PID 1's user, so the less-privileged process to come cannot have put a name
+       in it.
+     - A failure before the root is mounted keeps no log; the console is the only
+       record then. The container keeps none.
+     - Not tested: reading the file back after a reboot and the line the next boot
+       prints about it (the smoke VMs discard disk writes; the boot-chain harness
+       can), a root that refuses the write, and a failed mapping.
+     - Left out: the kernel's own log buffer, which is where an out-of-memory kill
+       is explained. Anything logged at DEBUG ends up on flash after a failure, so
+       nothing secret may be logged at any level (checked for typed keys).
    - Deferred until something needs them: killing the processes left behind (there are
      none until the less-privileged process exists; only as PID 1), and remounting
      read-only when the unmount is refused.
@@ -550,8 +571,8 @@ plan reviewed first:
 2. **Fixed module list:** qdboot stores the listed modules uncompressed in load order
    and the daemon loads them with `finit_module`. The alias database, the
    decompressor and the `hw-*` features go.
-3. **B4, the rest:** the failure log. The failure policy and the sysrq restriction
-   are done.
+3. **B4** is done but for what waits on the user process: killing what it leaves
+   behind, and remounting read-only when the unmount is refused.
 4. **A, milestone 2: trial and rollback.** Arm and commit in the daemon, fault hooks,
    and the harness runs the update, the rollback and the unloadable-kernel cases.
 5. **B5:** the spawner with the test process; then the protocol; then the fds.
