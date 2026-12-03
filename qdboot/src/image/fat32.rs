@@ -105,18 +105,18 @@ impl Fat32Writer {
     }
 
     /// Add a file at the given path. Path components are separated by `/`.
-    /// Parent directories are created automatically.
-    pub fn add_file(&mut self, path: &str, data: &[u8]) {
+    /// Parent directories are created automatically. Fails when the partition is full.
+    pub fn add_file(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
         let (dir, name) = match path.rsplit_once('/') {
-            Some((dir, name)) => (self.ensure_dir(dir), name),
+            Some((dir, name)) => (self.ensure_dir(dir)?, name),
             None => (0, path),
         };
-        let cluster = self.allocate_data(data);
-        self.add_entry(dir, name, false, cluster, data.len() as u32);
+        let cluster = self.allocate_data(data)?;
+        self.add_entry(dir, name, false, cluster, data.len() as u32)
     }
 
     /// Ensure a directory path exists. Returns the index of the deepest dir.
-    fn ensure_dir(&mut self, path: &str) -> usize {
+    fn ensure_dir(&mut self, path: &str) -> io::Result<usize> {
         let mut parent = 0;
         let mut end = 0;
         for part in path.split('/') {
@@ -128,9 +128,9 @@ impl Fat32Writer {
                 continue;
             }
 
-            let cluster = self.alloc_cluster();
+            let cluster = self.alloc_cluster()?;
             self.fat[cluster as usize] = FAT_EOC;
-            self.add_entry(parent, part, true, cluster, 0);
+            self.add_entry(parent, part, true, cluster, 0)?;
 
             // `..` of a directory in the root points at cluster 0.
             let parent_cluster = if parent == 0 { 0 } else { self.dirs[parent].clusters[0] };
@@ -145,46 +145,52 @@ impl Fat32Writer {
             });
             parent = self.dirs.len() - 1;
         }
-        parent
+        Ok(parent)
     }
 
     /// Appends the entries for `name` to directory `dir`, growing its cluster chain as needed.
-    fn add_entry(&mut self, dir: usize, name: &str, is_dir: bool, cluster: u32, size: u32) {
+    fn add_entry(&mut self, dir: usize, name: &str, is_dir: bool, cluster: u32, size: u32) -> io::Result<()> {
         let sfn = unique_short_name(name, &self.dirs[dir].short_names);
         self.dirs[dir].short_names.push(sfn);
         let entries = make_dir_entries(name, &sfn, is_dir, cluster, size);
         self.dirs[dir].entries.extend_from_slice(&entries);
         while self.dirs[dir].entries.len() > self.dirs[dir].clusters.len() * self.cluster_size as usize {
-            let next = self.alloc_cluster();
+            let next = self.alloc_cluster()?;
             let last = *self.dirs[dir].clusters.last().unwrap();
             self.fat[last as usize] = next;
             self.fat[next as usize] = FAT_EOC;
             self.dirs[dir].clusters.push(next);
         }
+        Ok(())
     }
 
     /// Allocate clusters for file data and store it. Returns first cluster.
-    fn allocate_data(&mut self, data: &[u8]) -> u32 {
+    fn allocate_data(&mut self, data: &[u8]) -> io::Result<u32> {
         if data.is_empty() {
-            return 0;
+            return Ok(0);
         }
         let clusters: Vec<u32> = (0..data.len().div_ceil(self.cluster_size as usize))
             .map(|_| self.alloc_cluster())
-            .collect();
+            .collect::<io::Result<_>>()?;
         for pair in clusters.windows(2) {
             self.fat[pair[0] as usize] = pair[1];
         }
         self.fat[*clusters.last().unwrap() as usize] = FAT_EOC;
         let first = clusters[0];
         self.files.push((clusters, data.to_vec()));
-        first
+        Ok(first)
     }
 
-    fn alloc_cluster(&mut self) -> u32 {
-        let c = self.next_cluster;
+    fn alloc_cluster(&mut self) -> io::Result<u32> {
+        let cluster = self.next_cluster;
+        if cluster as usize >= self.fat.len() {
+            return Err(io::Error::other(format!(
+                "the files do not fit the {} MiB FAT32 partition",
+                self.partition_sectors as u64 * SECTOR as u64 >> 20
+            )));
+        }
         self.next_cluster += 1;
-        assert!((c as usize) < self.fat.len(), "FAT32 partition full");
-        c
+        Ok(cluster)
     }
 
     /// Byte offset for a given cluster number relative to partition start.
@@ -371,24 +377,17 @@ fn unique_short_name(name: &str, taken: &[[u8; 11]]) -> [u8; 11] {
         .unwrap()
 }
 
-/// Generate an 8.3 short filename from a long name.
+/// Generate an 8.3 short filename from a long name: upper case, `_` for every
+/// character but letters and digits, cut to eight and three.
 fn make_short_name(name: &str) -> [u8; 11] {
+    let clean = |part: &str| part.to_ascii_uppercase().replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+    let (base, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     let mut sfn = [b' '; 11];
-    let upper = name.to_ascii_uppercase();
-
-    if let Some((base, ext)) = upper.rsplit_once('.') {
-        let base = base.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-        for (i, b) in base.bytes().take(8).enumerate() {
-            sfn[i] = b;
-        }
-        for (i, b) in ext.bytes().take(3).enumerate() {
-            sfn[8 + i] = b;
-        }
-    } else {
-        let clean = upper.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-        for (i, b) in clean.bytes().take(8).enumerate() {
-            sfn[i] = b;
-        }
+    for (slot, b) in sfn[..8].iter_mut().zip(clean(base).bytes()) {
+        *slot = b;
+    }
+    for (slot, b) in sfn[8..].iter_mut().zip(clean(ext).bytes()) {
+        *slot = b;
     }
     sfn
 }
@@ -427,6 +426,8 @@ mod tests {
     #[test]
     fn short_name_generation() {
         assert_eq!(make_short_name("VMLINUZ"), *b"VMLINUZ    ");
+        assert_eq!(make_short_name("vmlinuz-virt"), *b"VMLINUZ_   ");
+        assert_eq!(make_short_name("naïve.d+b"), *b"NA_VE   D_B");
         // extlinux.conf → EXTLINU~.CON or similar
         let sfn = make_short_name("extlinux.conf");
         assert_eq!(&sfn[8..11], b"CON");
@@ -448,22 +449,15 @@ mod tests {
     }
 
     #[test]
-    fn lfn_needed_for_long_names() {
-        let sfn = make_short_name("initrd.cpio");
-        assert!(!matches_short_name("initrd.cpio", &sfn) ||
-                matches_short_name("initrd.cpio", &sfn)); // either way LFN handles it
-    }
-
-    #[test]
     fn fat32_roundtrip() {
         // Create a 64MB partition image
         let size: u64 = 64 * 1024 * 1024;
         let mut buf = vec![0u8; size as usize];
         let mut fat = Fat32Writer::new(0, size).unwrap();
 
-        fat.add_file("vmlinuz", &[0x42; 1024]);
-        fat.add_file("initrd.cpio", &[0x43; 8192]);
-        fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\nLABEL qdos\n  KERNEL /vmlinuz\n  INITRD /initrd.cpio\n");
+        fat.add_file("vmlinuz", &[0x42; 1024]).unwrap();
+        fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
+        fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\nLABEL qdos\n  KERNEL /vmlinuz\n  INITRD /initrd.cpio\n").unwrap();
 
         let mut cursor = io::Cursor::new(&mut buf);
         fat.write(&mut cursor).unwrap();
@@ -481,6 +475,14 @@ mod tests {
         assert!(Fat32Writer::new(0, 33 << 20).is_ok());
     }
 
+    #[test]
+    fn a_full_partition_is_an_error() {
+        let mut fat = Fat32Writer::new(0, 33 << 20).unwrap();
+        fat.add_file("fits", &vec![0; 16 << 20]).unwrap();
+        let full = fat.add_file("dir/too-much", &vec![0; 17 << 20]).unwrap_err();
+        assert_eq!(full.to_string(), "the files do not fit the 33 MiB FAT32 partition");
+    }
+
     /// Writes a boot partition of `mib` MiB and checks it with `fsck.fat`.
     fn check_volume(mib: u64) {
         let size = mib << 20;
@@ -490,12 +492,12 @@ mod tests {
 
         let mut fat = Fat32Writer::new(0, size).unwrap();
         let kernel: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-        fat.add_file("vmlinuz-virt", &kernel);
-        fat.add_file("initrd.cpio", &[0x43; 8192]);
-        fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\n");
+        fat.add_file("vmlinuz-virt", &kernel).unwrap();
+        fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
+        fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\n").unwrap();
         // More entries than a 512-byte directory cluster holds, with colliding short names.
         for n in 0..40 {
-            fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), &[n; 100]);
+            fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), &[n; 100]).unwrap();
         }
         let mut out = io::BufWriter::new(file);
         fat.write(&mut out).unwrap();

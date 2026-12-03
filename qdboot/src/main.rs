@@ -401,14 +401,14 @@ pub mod installer {
                 let name = entry.file_name();
                 let name_str = name.to_string_lossy();
                 if name_str.starts_with("vmlinuz") {
-                    image.add_boot_file(&name_str, &fs::read(entry.path())?);
+                    image.add_boot_file(&name_str, &fs::read(entry.path())?)?;
                 }
             }
 
             // Add initrd
             let initrd = out_dir.join("initrd.cpio");
             if initrd.exists() {
-                image.add_boot_file("initrd.cpio", &fs::read(&initrd)?);
+                image.add_boot_file("initrd.cpio", &fs::read(&initrd)?)?;
             }
 
             // Add DTBs
@@ -420,10 +420,7 @@ pub mod installer {
                     for dtb in walkdir::WalkDir::new(entry.path()).into_iter().flatten() {
                         if dtb.file_type().is_file() {
                             let rel = dtb.path().strip_prefix(out_dir).unwrap_or(dtb.path());
-                            image.add_boot_file(
-                                &rel.to_string_lossy(),
-                                &fs::read(dtb.path())?,
-                            );
+                            image.add_boot_file(&rel.to_string_lossy(), &fs::read(dtb.path())?)?;
                         }
                     }
                 }
@@ -431,7 +428,7 @@ pub mod installer {
 
             // Add extlinux.conf for U-Boot
             let conf = crate::image::extlinux_conf(boot);
-            image.add_boot_file("extlinux/extlinux.conf", conf.as_bytes());
+            image.add_boot_file("extlinux/extlinux.conf", conf.as_bytes())?;
 
             image.finalize()?;
             Ok(())
@@ -447,12 +444,12 @@ pub mod installer {
             for entry in fs::read_dir(out_dir)?.flatten() {
                 let name_str = entry.file_name().to_string_lossy().to_string();
                 if name_str.starts_with("vmlinuz") && entry.path().is_file() {
-                    fat.add_file(&name_str, &fs::read(entry.path())?);
+                    fat.add_file(&name_str, &fs::read(entry.path())?)?;
                 }
             }
             let initrd = out_dir.join("initrd.cpio");
             if initrd.exists() {
-                fat.add_file("initrd.cpio", &fs::read(&initrd)?);
+                fat.add_file("initrd.cpio", &fs::read(&initrd)?)?;
             }
             for entry in fs::read_dir(out_dir)?.flatten() {
                 let name_str = entry.file_name().to_string_lossy().to_string();
@@ -460,13 +457,13 @@ pub mod installer {
                     for dtb in walkdir::WalkDir::new(entry.path()).into_iter().flatten() {
                         if dtb.file_type().is_file() {
                             let rel = dtb.path().strip_prefix(out_dir).unwrap_or(dtb.path());
-                            fat.add_file(&rel.to_string_lossy(), &fs::read(dtb.path())?);
+                            fat.add_file(&rel.to_string_lossy(), &fs::read(dtb.path())?)?;
                         }
                     }
                 }
             }
             let conf = crate::image::extlinux_conf(boot);
-            fat.add_file("extlinux/extlinux.conf", conf.as_bytes());
+            fat.add_file("extlinux/extlinux.conf", conf.as_bytes())?;
 
             let mut f = std::fs::OpenOptions::new().write(true).open(&img_path)?;
             fat.write(&mut f)?;

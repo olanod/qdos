@@ -18,10 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Serial lines every boot must print before it is shut down, besides the root mount.
+/// Serial lines every boot must print before it is shut down.
 const BOOT_MARKERS: &[&str] = &[
     "System ready",
     "Configured eth0 via DHCP",
+    "Mounted root vda2 at /qdos (read-write)",
     "Display card0 ready",
     "ready: keyboard",
 ];
@@ -29,6 +30,10 @@ const BOOT_MARKERS: &[&str] = &[
 const HOTPLUG_MARKER: &str = "also carries the root label, not mounted";
 /// The supervisor's line after the system process exited with status 0.
 const STOP_MARKER: &str = "supervisor: powering off (code=0)";
+// Under KVM; an emulated board gets `slowdown` times as long.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
+const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What differs between the boards the test boots.
 struct Board {
@@ -36,11 +41,7 @@ struct Board {
     /// Machine, CPU and the devices that differ between boards.
     machine: &'static [&'static str],
     console: &'static str,
-    /// The root partition as the daemon names it.
-    root: &'static str,
-    boot_timeout: Duration,
-    hotplug_timeout: Duration,
-    stop_timeout: Duration,
+    slowdown: u32,
 }
 
 fn board(name: &str) -> Board {
@@ -52,10 +53,7 @@ fn board(name: &str) -> Board {
                 "-device", "virtio-gpu-pci", "-vga", "none",
             ],
             console: "ttyS0",
-            root: "vda2",
-            boot_timeout: Duration::from_secs(30),
-            hotplug_timeout: Duration::from_secs(5),
-            stop_timeout: Duration::from_secs(15),
+            slowdown: 1,
         },
         // Emulated; pointer authentication is slow unless QEMU may use its own algorithm.
         "qemu-aarch64" => Board {
@@ -65,10 +63,7 @@ fn board(name: &str) -> Board {
                 "-device", "virtio-gpu-pci", "-device", "virtio-keyboard-pci",
             ],
             console: "ttyAMA0",
-            root: "vda2",
-            boot_timeout: Duration::from_secs(120),
-            hotplug_timeout: Duration::from_secs(20),
-            stop_timeout: Duration::from_secs(30),
+            slowdown: 4,
         },
         _ => panic!("no smoke test for board {name}"),
     }
@@ -95,8 +90,6 @@ impl Vm {
 fn boots_and_stops_on_ctrl_alt_del() {
     let var = |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just smoke`"));
     let board = board(&var("QDOS_BOARD"));
-    let root_marker = format!("Mounted root {} at /qdos (read-write)", board.root);
-    let boot_markers: Vec<&str> = BOOT_MARKERS.iter().copied().chain([root_marker.as_str()]).collect();
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let out = root.join("out");
@@ -118,9 +111,9 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let read_log = || String::from_utf8_lossy(&fs::read(&serial).unwrap_or_default()).into_owned();
 
     let started = Instant::now();
-    wait_until(board.boot_timeout, || {
+    wait_until(BOOT_TIMEOUT * board.slowdown, || {
         let log = read_log();
-        boot_markers.iter().all(|m| log.contains(m)) || vm.exited()
+        BOOT_MARKERS.iter().all(|m| log.contains(m)) || vm.exited()
     });
     println!("waited {:?} for the boot markers", started.elapsed());
     // Stop even after a boot timeout, so the shutdown path is still checked.
@@ -128,17 +121,17 @@ fn boots_and_stops_on_ctrl_alt_del() {
         let mut mon = UnixStream::connect(&monitor).expect("connect to the qemu monitor");
         mon.write_all(b"device_add usb-storage,drive=spare,bus=xhci.0\n").unwrap();
         let plugged = Instant::now();
-        wait_until(board.hotplug_timeout, || read_log().contains(HOTPLUG_MARKER) || vm.exited());
+        wait_until(HOTPLUG_TIMEOUT * board.slowdown, || read_log().contains(HOTPLUG_MARKER) || vm.exited());
         println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
         mon.write_all(b"sendkey ctrl-alt-delete\n").unwrap();
         let stopping = Instant::now();
         // Keep the monitor connection open until QEMU exits.
-        wait_until(board.stop_timeout, || vm.exited());
+        wait_until(STOP_TIMEOUT * board.slowdown, || vm.exited());
         println!("waited {:?} for the system to stop", stopping.elapsed());
     }
 
     let log = read_log();
-    let missing: Vec<_> = boot_markers
+    let missing: Vec<_> = BOOT_MARKERS
         .iter()
         .chain([&HOTPLUG_MARKER, &STOP_MARKER])
         .filter(|m| !log.contains(**m))

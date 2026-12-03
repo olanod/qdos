@@ -59,8 +59,8 @@ impl DiskImage {
     }
 
     /// Add a file to the boot partition.
-    pub fn add_boot_file(&mut self, path: &str, data: &[u8]) {
-        self.fat.add_file(path, data);
+    pub fn add_boot_file(&mut self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.fat.add_file(path, data)
     }
 
     /// Writes a firmware blob at a byte offset between the partition table and the
