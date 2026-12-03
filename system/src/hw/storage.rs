@@ -2,9 +2,10 @@ use std::{fs::File, io::Write, path::Path};
 
 use qdos_system_api::storage::{MountInfo, PartInfo};
 use rustix::{
-    fs::{Mode, OFlags, fchmod, mkdir, open, openat, renameat, stat},
+    fs::{Mode, OFlags, fchmod, fstat, mkdir, open, openat, renameat, stat},
     io::Errno,
     mount::{MountFlags, UnmountFlags, unmount},
+    process::geteuid,
 };
 use tokio::{fs, io, task::spawn_blocking};
 use tracing::{debug, info, warn};
@@ -79,26 +80,29 @@ pub fn unmount_root() {
 pub fn keep_failure_log(header: &str, log: &[u8]) {
     let dev = |path| stat(path).map(|s| s.st_dev).ok();
     if !matches!((dev(ROOT_MOUNT), dev("/")), (Some(root), Some(top)) if root != top) {
-        warn!("supervisor: no root to keep the failure log");
+        warn!("supervisor: failure log: no root to keep it");
         return;
     }
     match write_failure_log(Path::new(LOG_DIR), header, log) {
         // The system always logs before it can fail: its lines were lost.
-        Ok(()) if log.is_empty() => warn!("supervisor: failure log kept, but empty"),
-        Ok(()) => info!("supervisor: failure log kept ({} bytes)", log.len()),
-        Err(e) => warn!("supervisor: keeping the failure log failed: {e}"),
+        Ok(()) if log.is_empty() => warn!("supervisor: failure log: kept, but empty"),
+        Ok(()) => info!("supervisor: failure log: kept ({} bytes)", log.len()),
+        Err(e) => warn!("supervisor: failure log: not kept: {e}"),
     }
 }
 
 /// Writes `header` and `log` to `failure` in `dir`, by replacing it whole. A
-/// less-privileged process will share the root: the modes are set explicitly,
-/// and neither name may be a symbolic link.
+/// less-privileged process will share the root, so the directory must be ours
+/// alone: then nothing else can have put a name in it.
 fn write_failure_log(dir: &Path, header: &str, log: &[u8]) -> io::Result<()> {
     match mkdir(dir, Mode::RWXU) {
         Err(Errno::EXIST) => {}
         made => made?,
     }
     let dir = open(dir, OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    if fstat(&dir)?.st_uid != geteuid().as_raw() {
+        return Err(io::Error::other("the log directory belongs to someone else"));
+    }
     fchmod(&dir, Mode::RWXU)?;
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file = openat(&dir, "failure.new", flags, Mode::RUSR | Mode::WUSR)?;
