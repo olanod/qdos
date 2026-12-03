@@ -63,21 +63,18 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
-# Boot the image of `board`, stop it with ctrl-alt-del and check the serial log.
-smoke profile="quick" board="qemu-x86": (install board profile)
-    let boot = (open boards/{{ board }}.toml).boot; \
-    $env.QDOS_BOARD = "{{ board }}"; \
-    $env.QDOS_IMAGE = $boot.image; \
-    $env.QDOS_KERNEL = $boot.kernel; \
-    cargo test -p qdos-system-tests --test boot -- --ignored --skip a_late_failure_reboots
+# Boot the image of `board` three times, end each in its own way and check the serial logs.
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots")
 
-# Boot the image of `board` and check a failure after 30 s reboots; too slow for `smoke`.
-smoke_slow profile="quick" board="qemu-x86": (install board profile)
+# Check that a failure after 30 s reboots; too slow for `smoke`.
+smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots")
+
+_vm_tests profile board filter: (install board profile)
     let boot = (open boards/{{ board }}.toml).boot; \
     $env.QDOS_BOARD = "{{ board }}"; \
     $env.QDOS_IMAGE = $boot.image; \
     $env.QDOS_KERNEL = $boot.kernel; \
-    cargo test -p qdos-system-tests --test boot -- --ignored a_late_failure_reboots
+    cargo test -p qdos-system-tests --test boot -- --ignored {{ filter }}
 
 # Build the daemon without hw drivers and pack it into out-container/.
 _pack_container:

@@ -98,7 +98,8 @@ fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals) -> ! {
                         if let Some(s) = signal {
                             warn!("supervisor: system stopped by signal {s}");
                         }
-                        if let Some((code, cmd)) = ending(exit_status, signal, started.elapsed()) {
+                        let ran = started.elapsed();
+                        if let Some((code, cmd)) = ending(exit_status, signal, ran, shutdown_started) {
                             end(code, cmd);
                         }
                     }
@@ -136,13 +137,20 @@ const SETTLED: Duration = Duration::from_secs(30);
 /// The supervisor's exit code and what becomes of the machine, for a system
 /// process that ran for `ran` and exited with `exit_status` or was killed by
 /// `signal`: 0 powers off, 42 restarts, and any other code is a failure, which
-/// restarts only once the system has settled. Nothing if it has not ended.
-fn ending(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) -> Option<(i32, RebootCommand)> {
+/// restarts only once the system has settled. A system that fails while it is
+/// `stopping` was asked to stop, so the machine powers off. Nothing if it has
+/// not ended.
+fn ending(
+    exit_status: Option<i32>,
+    signal: Option<i32>,
+    ran: Duration,
+    stopping: bool,
+) -> Option<(i32, RebootCommand)> {
     let code = exit_status.or(signal.map(|s| 128 + s))?;
     let cmd = match code {
         0 => RebootCommand::PowerOff,
         42 => RebootCommand::Restart,
-        _ if ran >= SETTLED => RebootCommand::Restart,
+        _ if ran >= SETTLED && !stopping => RebootCommand::Restart,
         _ => RebootCommand::PowerOff,
     };
     Some((code, cmd))
@@ -188,22 +196,30 @@ mod tests {
     #[test]
     fn stop_and_restart_requests_hold_whenever_they_come() {
         for ran in [Duration::ZERO, SETTLED] {
-            assert_eq!(ending(Some(0), None, ran), Some((0, RebootCommand::PowerOff)));
-            assert_eq!(ending(Some(42), None, ran), Some((42, RebootCommand::Restart)));
+            assert_eq!(ending(Some(0), None, ran, false), Some((0, RebootCommand::PowerOff)));
+            assert_eq!(ending(Some(42), None, ran, false), Some((42, RebootCommand::Restart)));
         }
     }
 
     #[test]
     fn a_failure_powers_off_before_the_system_settles_and_reboots_after() {
         let early = SETTLED - Duration::from_millis(1);
-        assert_eq!(ending(Some(1), None, early), Some((1, RebootCommand::PowerOff)));
-        assert_eq!(ending(None, Some(9), early), Some((137, RebootCommand::PowerOff)));
-        assert_eq!(ending(Some(1), None, SETTLED), Some((1, RebootCommand::Restart)));
-        assert_eq!(ending(None, Some(9), SETTLED), Some((137, RebootCommand::Restart)));
+        assert_eq!(ending(Some(1), None, early, false), Some((1, RebootCommand::PowerOff)));
+        assert_eq!(ending(None, Some(9), early, false), Some((137, RebootCommand::PowerOff)));
+        assert_eq!(ending(Some(1), None, SETTLED, false), Some((1, RebootCommand::Restart)));
+        assert_eq!(ending(None, Some(9), SETTLED, false), Some((137, RebootCommand::Restart)));
+    }
+
+    /// The supervisor kills a system that does not stop when asked: that is the
+    /// stop the user wanted, not a reason to start again.
+    #[test]
+    fn a_failure_while_stopping_powers_off() {
+        assert_eq!(ending(None, Some(9), SETTLED, true), Some((137, RebootCommand::PowerOff)));
+        assert_eq!(ending(Some(1), None, SETTLED, true), Some((1, RebootCommand::PowerOff)));
     }
 
     #[test]
     fn nothing_while_the_system_runs() {
-        assert_eq!(ending(None, None, SETTLED), None);
+        assert_eq!(ending(None, None, SETTLED, false), None);
     }
 }

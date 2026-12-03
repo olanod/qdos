@@ -10,9 +10,8 @@ use std::{
     env,
     fs,
     io::Write,
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -44,17 +43,15 @@ const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 fn boots_and_stops_on_ctrl_alt_del() {
     let mut vm = Vm::boot("boots_and_stops_on_ctrl_alt_del", "");
     if vm.booted() {
-        // Kept open until QEMU exits.
-        let mut mon = vm.monitor();
-        mon.write_all(b"sendkey alt-sysrq-i\n").unwrap();
+        vm.monitor("sendkey alt-sysrq-i");
         vm.wait_until(SYSRQ_GRACE, |_| false);
         // If the system was killed, the check shows how it ended.
         if !vm.exited() {
-            mon.write_all(b"device_add usb-storage,drive=spare,bus=xhci.0\n").unwrap();
+            vm.monitor("device_add usb-storage,drive=spare,bus=xhci.0");
             let plugged = Instant::now();
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
             println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
-            mon.write_all(b"sendkey ctrl-alt-delete\n").unwrap();
+            vm.monitor("sendkey ctrl-alt-delete");
             vm.wait_for_exit();
         }
     }
@@ -78,9 +75,7 @@ fn a_killed_system_process_powers_off() {
     // Overrides the daemon's restriction of sysrq.
     let mut vm = Vm::boot("a_killed_system_process_powers_off", "sysrq_always_enabled");
     if vm.booted() {
-        // Kept open until QEMU exits.
-        let mut mon = vm.monitor();
-        mon.write_all(b"sendkey alt-sysrq-i\n").unwrap();
+        vm.monitor("sendkey alt-sysrq-i");
         vm.wait_for_exit();
     }
     let ending = ["supervisor: system stopped by signal 9", UNMOUNT_MARKER, "supervisor: powering off (code=137)"];
@@ -96,9 +91,7 @@ fn a_late_failure_reboots() {
     if vm.booted() {
         // The system process started before the boot markers appeared.
         sleep(Duration::from_secs(31));
-        // Kept open until QEMU exits.
-        let mut mon = vm.monitor();
-        mon.write_all(b"sendkey alt-sysrq-i\n").unwrap();
+        vm.monitor("sendkey alt-sysrq-i");
         vm.wait_for_exit();
     }
     let ending = [
@@ -149,7 +142,6 @@ struct Vm {
     qemu: Child,
     board: Board,
     serial: PathBuf,
-    monitor: PathBuf,
 }
 
 impl Drop for Vm {
@@ -168,7 +160,7 @@ impl Vm {
         let work = root.join("target/smoke").join(test);
         let _ = fs::remove_dir_all(&work);
         fs::create_dir_all(&work).unwrap();
-        let (serial, monitor, spare) = (work.join("serial.log"), work.join("monitor.sock"), work.join("spare.img"));
+        let (serial, spare) = (work.join("serial.log"), work.join("spare.img"));
         let size = 64 << 20;
         let file = fs::File::create(&spare).unwrap();
         file.set_len(size).unwrap();
@@ -193,13 +185,15 @@ impl Vm {
             .args(["-display", "none", "-no-reboot"])
             .arg("-serial")
             .arg(format!("file:{}", serial.display()))
-            .arg("-monitor")
-            .arg(format!("unix:{},server=on,wait=off", monitor.display()))
+            // The monitor reads our commands from its standard input.
+            .args(["-monitor", "stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
             .arg("-append")
             .arg(format!("console={} panic=-1 {cmdline}", board.console))
             .spawn()
             .unwrap_or_else(|e| panic!("start {}: {e}", board.qemu));
-        Vm { qemu, board, serial, monitor }
+        Vm { qemu, board, serial }
     }
 
     /// The serial log: kernel and daemon output interleave on the console and may split UTF-8.
@@ -229,8 +223,10 @@ impl Vm {
         !self.exited()
     }
 
-    fn monitor(&self) -> UnixStream {
-        UnixStream::connect(&self.monitor).expect("connect to the qemu monitor")
+    /// Runs `command` in QEMU's monitor.
+    fn monitor(&mut self, command: &str) {
+        let stdin = self.qemu.stdin.as_mut().expect("qemu's standard input is a pipe");
+        writeln!(stdin, "{command}").expect("write to the qemu monitor");
     }
 
     fn wait_for_exit(&mut self) {
