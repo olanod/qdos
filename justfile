@@ -18,10 +18,12 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
 
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc.
+# Clippy on `link` alone: its bans on indexing, unwrap and panic are clippy lints.
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test
+    cargo clippy -p link -- -D warnings
 
 # ── Install (build + pack initrd) ───────────────────────────────
 

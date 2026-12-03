@@ -932,6 +932,39 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 
 ## Open questions
 
+**Decisions needed, and what each unblocks:**
+
+- **The update bundle** (unblocks the updater in the daemon, the last part of track A):
+  how a bundle reaches the device; where the signing key is kept, who signs
+  development builds and how the public key gets into the image; whether an equal or
+  older version is refused.
+- **Who reads the companion link on the SBC** (unblocks the daemon's side of the link
+  and the firmware's `sim`): the companion proposal says both that PID 1 owns the
+  link, because it carries power and shutdown, and that the less-privileged process
+  parses its frames.
+- **The host's restart** (unblocks the board work: the companion's bring-up and the
+  A7Z's serial console): the running kernel has no modules on disk, so no USB serial
+  driver loads.
+- **Loading a bootloader into the A7Z's RAM over FEL** (unblocks track D without an
+  SD card being written first): wanted or not.
+
+**Built one way, reversible, to confirm or turn around:**
+
+- The system process feeds the watchdog; the approved design had the supervisor feed
+  it on a heartbeat (A5).
+- A display lease covers the whole card, and the daemon is DRM master only while the
+  process holds one; the approved design had a lease per connector and PID 1 always
+  master, to draw the first frame (B5).
+- The daemon reads no input: the power button's device goes to the user process with
+  the others. A daemon that is to read it must keep that device to itself (B5).
+- Input descriptors are read-only, so the process cannot drive a vibration motor or
+  an LED on an input device (B5).
+- The companion link sends a hello about once a second in each direction while the
+  SBC is on: it is the heartbeat, and what resynchronises after a reset (C).
+- `support/conduits` has no user left; it stays only if the VOS node wants it.
+
+**Open:**
+
 - Companion power on the bench: what switches the SBC (a load switch after the
   PiSugar, the PiSugar's own I2C control, or a power pin on the A7Z), and which SBC
   USB port the MCU gets, given that the glasses need the DisplayPort one.

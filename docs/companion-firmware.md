@@ -100,10 +100,11 @@ nothing and depends on nothing.
   other kinds are skipped, for later.
 - **A bad frame is skipped, never fatal:** too long, cut, a failed CRC, an unknown
   kind. Only a hello starts a session.
-- **The hello is the frozen part,** a fixed layout and not postcard: `QDLK`, the
-  protocol version, the sender's session id (random at each start, never 0), the
-  session id it last heard from the peer, and 32 bytes of identity (the MCU's is the
-  hash of its firmware image). A hello of another version is still read, so the SBC
+- **The hello is the frozen part, and with it the frame around it** (the zeros, COBS,
+  the kind byte, the CRC): a hello must be readable whatever the rest becomes. It is
+  a fixed layout and not postcard: `QDLK`, the protocol version, the sender's session
+  id (random at each start, never 0), the session id it last heard from the peer, and
+  32 bytes of identity (the MCU's is the hash of its firmware image). A hello of another version is still read, so the SBC
   can see what firmware it faces; messages pass only between equal versions.
 - **Both sides send it, when they start and then every period** (about a second),
   forever. There are no replies and no acknowledgements; the "heard" field is the only
@@ -116,13 +117,16 @@ nothing and depends on nothing.
   Messages are delivered only while a hello of our version is held.
 - **Limits.** A peer that restarts under the same session id, and whose first hello
   is lost, looks like a heartbeat: this side never resends its state. The id must
-  therefore be new at each start. With the radios off the ESP32-S3's random numbers
-  are not truly random unless an entropy source is enabled, so the firmware has to
-  see to that, or keep a counter across resets. The serial port on the SBC must be
+  therefore be new at each start. Where the MCU gets it is open: as I recall
+  Espressif's documentation, the ESP32-S3's random numbers are only pseudo-random
+  while the radios are off unless an entropy source is enabled, but that is not
+  checked (it is not in the research file). A counter kept across resets would do
+  too. The serial port on the SBC must be
   raw with no echo, or a side would take its own hellos for the peer's. Nothing tells
   the two directions apart in a frame; whole-frame replay is not defended against,
   and USB does not duplicate.
-- **Tests:** the hello's bytes are pinned literally. Every prefix and every
+- **Tests:** the hello's bytes are pinned literally. `just test` runs clippy on the
+  crate, which is what enforces its bans on indexing, `unwrap` and `panic`. Every prefix and every
   single-byte change of valid frames (175 185 of them) yields no frame that was not
   sent. Random bytes and edited streams (20 000 each) yield none either. A model of
   two endpoints runs 2000 rounds of a channel that damages, drops and inserts bytes,
