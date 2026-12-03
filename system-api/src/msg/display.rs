@@ -1,6 +1,7 @@
-use rkyv::{Archive, Deserialize, Serialize};
+use rkyv::Archive;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
 pub enum Event {
     /// A GPU was probed and its connectors identified.
     Ready(DisplayInfo),
@@ -11,7 +12,7 @@ pub enum Event {
 }
 
 /// Information about a DRM GPU device and its connectors.
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
 pub struct DisplayInfo {
     /// Card name (e.g. "card0")
     pub card: String,
@@ -22,7 +23,7 @@ pub struct DisplayInfo {
 }
 
 /// A single display connector on a GPU card.
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
 pub struct ConnectorInfo {
     /// Connector name (e.g. "Virtual-1", "HDMI-A-1")
     pub name: String,

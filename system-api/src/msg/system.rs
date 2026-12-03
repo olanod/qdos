@@ -1,6 +1,7 @@
-use rkyv::{Archive, Deserialize, Serialize};
+use rkyv::Archive;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
 pub enum Msg {
     Event(Event),
 }
@@ -11,16 +12,8 @@ impl From<Event> for Msg {
     }
 }
 
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
 pub enum Event {
     Ready,
     Stopping,
-    Status(Status),
-}
-
-#[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-pub struct Status {
-    pub device_count: u64,
-    pub module_count: u64,
-    pub uptime_secs: u64,
 }

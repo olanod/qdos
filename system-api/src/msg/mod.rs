@@ -55,6 +55,24 @@ pub enum Msg {
     Log(log::Msg),
 }
 
+impl Msg {
+    /// The event this is for the user process: none for a raw device event or a
+    /// log message.
+    pub fn event(&self) -> Option<crate::Event> {
+        use crate::Event;
+        Some(match self {
+            Msg::System(system::Msg::Event(e)) => Event::System(e.clone()),
+            Msg::Storage(e) => Event::Storage(e.clone()),
+            Msg::Network(network::Msg::Event(e)) => Event::Network(e.clone()),
+            Msg::Display(e) => Event::Display(e.clone()),
+            Msg::Input(input::Msg::Event(e)) => Event::Input(e.clone()),
+            Msg::Device(_) => return None,
+            #[cfg(feature = "log")]
+            Msg::Log(_) => return None,
+        })
+    }
+}
+
 /// Allow `system::Event` to convert directly to `Msg` for backwards compat.
 impl From<system::Event> for Msg {
     fn from(e: system::Event) -> Self {

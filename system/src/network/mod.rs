@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 use qdos_system_api::network;
 
 use crate::bus::Bus;
-use network::{InterfaceInfo, InterfaceKind, LinkState};
+use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
 use tokio::{
     fs, io,
     sync::mpsc,
@@ -36,22 +36,23 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
     loop {
         tokio::select! {
             msg = inbox.recv() => {
-                let (topic, info) = match msg {
+                let (topic, info, event) = match msg {
                     None => return,
-                    Some(Iface::Added(info)) => ("network/interface_up", info),
-                    Some(Iface::Changed(info)) if info.link_state == LinkState::Up => ("network/link_up", info),
-                    Some(Iface::Changed(info)) => ("network/link_down", info),
+                    Some(Iface::Added(info)) => ("network/interface_up", info.clone(), Event::InterfaceUp(info)),
+                    Some(Iface::Changed(info)) if info.link_state == LinkState::Up => {
+                        ("network/link_up", info.clone(), Event::LinkChanged(info))
+                    }
+                    Some(Iface::Changed(info)) => ("network/link_down", info.clone(), Event::LinkChanged(info)),
                     Some(Iface::Removed(name)) => {
                         if let Some(config) = wired.remove(&name) {
                             config.abort();
                         }
-                        let event = network::Msg::Event(network::Event::InterfaceDown(name.clone()));
+                        let event = network::Msg::Event(Event::InterfaceDown(name.clone()));
                         bus.lock().forget(&format!("network/{name}"), "network/interface_down", event);
                         continue;
                     }
                 };
-                let event = network::Msg::Event(network::Event::InterfaceUp(info.clone()));
-                bus.lock().publish(topic, event);
+                bus.lock().publish(topic, network::Msg::Event(event));
                 if info.kind == InterfaceKind::Ethernet
                     && let Entry::Vacant(slot) = wired.entry(info.name.clone())
                 {
@@ -69,8 +70,8 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                     continue;
                 }
                 match result {
-                    Ok(conn) => {
-                        let event = network::Msg::Event(network::Event::Connected(conn));
+                    Ok(()) => {
+                        let event = network::Msg::Event(Event::Connected { interface: name.clone() });
                         bus.lock().retain(format!("network/{name}"), "network/connected", event);
                     }
                     Err(e) => {
@@ -143,14 +144,11 @@ async fn iface_kind(sys: &str) -> InterfaceKind {
 
 /// Bring up an Ethernet interface and configure it via DHCP.
 /// If the interface already has an IPv4 address (e.g. container runtime), skip DHCP.
-async fn auto_configure(info: &network::InterfaceInfo) -> io::Result<network::ConnectionInfo> {
+async fn auto_configure(info: &network::InterfaceInfo) -> io::Result<()> {
     // Already configured (e.g. by a container runtime)? Skip link-up and DHCP.
     if let Some((ip, prefix)) = link::get_addr(info.index).await? {
         info!("Interface {} already configured: {ip}/{prefix}", info.name);
-        return Ok(network::ConnectionInfo {
-            interface: info.name.clone(),
-            details: network::ConnectionDetails::Wired,
-        });
+        return Ok(());
     }
 
     link::set_link_up(info.index).await?;
@@ -167,11 +165,7 @@ async fn auto_configure(info: &network::InterfaceInfo) -> io::Result<network::Co
         "Configured {} via DHCP: {}/{} gw={:?}",
         info.name, lease.client_ip, prefix, lease.gateway
     );
-
-    Ok(network::ConnectionInfo {
-        interface: info.name.clone(),
-        details: network::ConnectionDetails::Wired,
-    })
+    Ok(())
 }
 
 fn parse_mac(mac: &str) -> io::Result<[u8; 6]> {

@@ -9,7 +9,7 @@ use std::{fs, io};
 
 use conduits::channel::ScmChannel;
 use glob::{MatchOptions, Pattern};
-use qdos_system_api::{ClientMsg, Envelope, Msg, ServerMsg, msg::log};
+use qdos_system_api::{ClientMsg, Envelope, Msg, Request, ServerMsg, msg::log};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc;
@@ -35,14 +35,6 @@ const MATCH: MatchOptions = MatchOptions {
     require_literal_separator: true,
     require_literal_leading_dot: false,
 };
-
-/// What a client may ask of the daemon besides log queries, which are answered
-/// on its connection.
-#[derive(Debug, PartialEq)]
-pub enum Request {
-    Shutdown,
-    Reboot,
-}
 
 /// Serves clients on `path` until `system/stopping` is published, then gives
 /// them a moment to receive it and removes the socket.

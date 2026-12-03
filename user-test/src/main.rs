@@ -1,8 +1,23 @@
 //! Stands in for the user process in development images: reports on stderr, one
-//! fact per line, what it was given and what it can reach, then stays in `/qdos`
-//! until it is killed. The smoke tests read the report from the serial console.
+//! fact per line, what it was given and what it can reach, then each message its
+//! connection brings, and stays in `/qdos` until it is killed. The smoke tests
+//! read all of it from the serial console.
 
-use std::{fmt::Display, fs, os::unix::fs::MetadataExt, os::unix::net::UnixStream, thread, time::Duration};
+use std::{
+    fmt::Display,
+    fs,
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::{fs::MetadataExt, net::UnixStream},
+    },
+    thread,
+    time::Duration,
+};
+
+use qdos_system_api::{
+    Event, FromUser, MAX_TO_USER, ToUser, VERSION, decode, display, encode, input, network, storage, system,
+};
+use rustix::net::{self, RecvFlags, SendFlags};
 
 fn main() {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -64,8 +79,62 @@ fn main() {
         Err(e) => eprintln!("unshare user namespace: {}", std::io::Error::from(e)),
     }
     eprintln!("inside /qdos");
+    // SAFETY: fd 3 is the connection the daemon started it with, owned by nothing else.
+    talk(&unsafe { OwnedFd::from_raw_fd(3) });
     loop {
         thread::park();
+    }
+}
+
+/// Says Hello, now that the state holds the root, and prints each message it
+/// gets as `got: …` until the connection closes.
+fn talk(connection: &OwnedFd) {
+    if let Err(e) = net::send(connection, &encode(&FromUser::Hello { version: VERSION }), SendFlags::NOSIGNAL) {
+        return eprintln!("got: error {e}");
+    }
+    let mut buf = vec![0; MAX_TO_USER];
+    loop {
+        match net::recv(connection, &mut buf, RecvFlags::TRUNC) {
+            Ok((_, 0)) => return,
+            Ok((_, len)) if len > buf.len() => eprintln!("got: {len} bytes, over {MAX_TO_USER}"),
+            Ok((len, _)) => match decode(&buf[..len]) {
+                Ok(msg) => eprintln!("got: {}", line(&msg)),
+                Err(e) => eprintln!("got: undecodable: {e}"),
+            },
+            Err(e) => return eprintln!("got: error {e}"),
+        }
+    }
+}
+
+/// `msg` in short, the same on every boot of a board.
+fn line(msg: &ToUser) -> String {
+    let event = match msg {
+        ToUser::Hello { version } => return format!("hello {version}"),
+        ToUser::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
+        ToUser::Lagged => return "lagged".into(),
+        ToUser::Event(event) => event,
+    };
+    let state = |connected| if connected { "connected" } else { "disconnected" };
+    match event {
+        Event::System(system::Event::Ready) => "system ready".into(),
+        Event::System(system::Event::Stopping) => "system stopping".into(),
+        Event::Storage(storage::Event::Root(root)) => format!("root {} at {}", root.part.name, root.mount_point),
+        Event::Network(network::Event::InterfaceUp(i)) => format!("interface {} up", i.name),
+        Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
+        Event::Network(network::Event::InterfaceDown(name)) => format!("interface {name} down"),
+        Event::Network(network::Event::Connected { interface }) => format!("connected {interface}"),
+        Event::Display(display::Event::Ready(info)) => {
+            let connectors: Vec<_> =
+                info.connectors.iter().map(|c| format!("{} {}", c.name, state(c.connected))).collect();
+            format!("display {} ready: {}", info.card, connectors.join(", "))
+        }
+        Event::Display(display::Event::ConnectorChanged(c)) => format!("connector {} {}", c.name, state(c.connected)),
+        Event::Display(display::Event::Lost { card }) => format!("display {card} lost"),
+        Event::Input(input::Event::DeviceAdded(d)) => {
+            format!("input {} added: {} {:?}", d.id.0, format!("{:?}", d.kind).to_lowercase(), d.name)
+        }
+        Event::Input(input::Event::DeviceRemoved(id)) => format!("input {} removed", id.0),
+        Event::Input(input::Event::Key(key)) => format!("key {} {:?}", key.code, key.state),
     }
 }
 

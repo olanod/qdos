@@ -1,4 +1,3 @@
-use std::io;
 
 #[cfg(feature = "device")]
 mod device;
@@ -9,11 +8,6 @@ pub use device::DeviceApi;
 mod system;
 #[cfg(feature = "system")]
 pub use system::SystemApi;
-
-#[cfg(feature = "network")]
-mod network;
-#[cfg(feature = "network")]
-pub use network::NetworkApi;
 
 #[cfg(feature = "input")]
 mod input;
@@ -30,6 +24,7 @@ mod log;
 #[cfg(feature = "log")]
 pub use log::LogApi;
 
-pub(crate) fn no_response() -> io::Error {
-    io::Error::new(io::ErrorKind::UnexpectedEof, "no response")
+#[cfg(feature = "log")]
+pub(crate) fn no_response() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "no response")
 }

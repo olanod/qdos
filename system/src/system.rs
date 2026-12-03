@@ -2,7 +2,7 @@ use std::future::Future;
 use std::io;
 use std::time::Duration;
 
-use qdos_system_api::system as sys_msg;
+use qdos_system_api::{Request, system as sys_msg};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -10,7 +10,7 @@ use tokio::time::timeout;
 use tracing::{error, info, warn};
 
 use crate::bus::Bus;
-use crate::ipc::{self, Request};
+use crate::ipc;
 use crate::{hw, network, user_process::{self, User}};
 
 /// How the system ended.
@@ -58,10 +58,10 @@ pub async fn run() -> Outcome {
     // Requests from clients: one is enough, so the queue holds one.
     let (requests_tx, mut requests) = mpsc::channel(1);
     let ipc = tokio::spawn({
-        let bus = bus.clone();
+        let (bus, requests_tx) = (bus.clone(), requests_tx.clone());
         async move { ipc::run(qdos_system_api::socket_path().as_ref(), bus, requests_tx).await }
     });
-    let user = user_process::start();
+    let user = user_process::start(bus.clone(), requests_tx);
     ready(&bus);
 
     let stop_signal = async {
@@ -115,18 +115,30 @@ async fn wait_and_stop(
     };
 
     info!("System shutting down");
-    bus.lock().forget("system/ready", "system/stopping", sys_msg::Event::Stopping);
-    // The IPC task gives its clients a moment to receive `stopping`.
+    stopping(bus);
+    // Every wait is bounded, and together they end before the supervisor kills
+    // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The user
+    // process gets GRACE twice and KILLED (500 ms), the device task 300 ms and the
+    // network task 100 ms: 900 ms at most. The IPC task's second is not counted: it
+    // ends at once without clients, and the image has none.
     stopped("IPC task", &mut services.ipc, Duration::from_secs(1)).await;
     services.ipc.abort();
     if let Some(user) = services.user {
         user.stop().await;
     }
     services.devices.abort();
-    stopped("device task", &mut services.devices, Duration::from_secs(1)).await;
+    stopped("device task", &mut services.devices, Duration::from_millis(300)).await;
     // Dropping the devices closed the network task's inbox.
-    stopped("network task", &mut services.network, Duration::from_millis(200)).await;
+    stopped("network task", &mut services.network, Duration::from_millis(100)).await;
     outcome
+}
+
+/// The system is not ready any more but stopping: an event, and the state, so
+/// that a client that lagged learns it too.
+pub(crate) fn stopping(bus: &Bus) {
+    let mut bus = bus.lock();
+    bus.forget("system/ready", "system/stopping", sys_msg::Event::Stopping);
+    bus.update("system/stopping", "system/stopping", sys_msg::Event::Stopping);
 }
 
 fn failed(service: &'static str, ended: Result<io::Result<()>, tokio::task::JoinError>) -> Outcome {

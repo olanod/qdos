@@ -63,6 +63,8 @@ const USER_REPORT: &[&str] = &[
     "unshare user namespace: No space left on device (os error 28)",
     "inside /qdos",
 ];
+/// The stand-in's prefix for each message it receives, after its report.
+const GOT: &str = " INFO user: got: ";
 // Under KVM; an emulated board gets `slowdown` times as long.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
 const HOTPLUG_TIMEOUT: Duration = Duration::from_secs(5);
@@ -87,14 +89,18 @@ fn boots_and_stops_on_ctrl_alt_del() {
             let plugged = Instant::now();
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
             println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
-            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY));
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log).is_empty());
             vm.monitor("sendkey ctrl-alt-delete");
             vm.wait_for_exit();
         }
     }
-    check_user_report(&vm.log());
+    let log = vm.log();
+    check_user_report(&log);
+    let missing = missing_received(&log);
+    assert!(missing.is_empty(), "the user process did not receive {missing:?}");
     let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
-    let ending = ["user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
+    let stopping = format!("{GOT}system stopping");
+    let ending = [&stopping, "user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
     vm.check(&markers, &ending);
 }
 
@@ -180,11 +186,35 @@ fn a_late_failure_reboots() {
 /// Requires the stand-in's report, line by line, as `USER_REPORT` has it.
 fn check_user_report(log: &str) {
     // A kernel line that cuts into one makes it match nothing.
-    let report: Vec<_> = log.lines().filter_map(|line| Some(line.split_once(" INFO user: ")?.1)).collect();
+    let report: Vec<_> = log
+        .lines()
+        .filter_map(|line| Some(line.split_once(" INFO user: ")?.1))
+        .filter(|line| !line.starts_with("got: "))
+        .collect();
     let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
     let expected: Vec<_> = USER_REPORT.iter().map(|line| line.replace("{pid}", pid)).collect();
     let same = report.len() == expected.len() && report.iter().zip(&expected).all(|(line, e)| matches(e, line));
     assert!(same, "the user process reported\n{}\ninstead of\n{}", report.join("\n"), expected.join("\n"));
+}
+
+/// What the stand-in must have received by the time it is stopped, in any
+/// order: the state as of its Hello comes in the order of the daemon's keys, and
+/// the events after it as they happen. Left out: the interfaces, which come before
+/// the Hello or after it, depending on the boot, and the input devices other than
+/// the keyboard, which differ between boards.
+fn missing_received(log: &str) -> Vec<String> {
+    let keyboard = board(&var("QDOS_BOARD")).keyboard;
+    let expected = [
+        format!("hello {}", qdos_system_api::VERSION),
+        "system ready".into(),
+        "root vda6 at /qdos".into(),
+        "display card0 ready: Virtual-1 connected".into(),
+        format!("input # added: keyboard {keyboard:?}"),
+        // The tests wait for DHCP before they stop the system.
+        "connected eth0".into(),
+    ];
+    let got: Vec<_> = log.lines().filter_map(|line| Some(line.split_once(GOT)?.1)).collect();
+    expected.into_iter().filter(|e| !got.iter().any(|line| matches(e, line))).collect()
 }
 
 /// Whether `line` is `pattern`, where each `#` stands for a number.
@@ -214,6 +244,8 @@ struct Board {
     machine: &'static [&'static str],
     console: &'static str,
     slowdown: u32,
+    /// The name of its keyboard.
+    keyboard: &'static str,
 }
 
 fn board(name: &str) -> Board {
@@ -226,6 +258,7 @@ fn board(name: &str) -> Board {
             ],
             console: "ttyS0",
             slowdown: 1,
+            keyboard: "AT Translated Set 2 keyboard",
         },
         // Emulated; pointer authentication is slow unless QEMU may use its own algorithm.
         "qemu-aarch64" => Board {
@@ -236,6 +269,7 @@ fn board(name: &str) -> Board {
             ],
             console: "ttyAMA0",
             slowdown: 4,
+            keyboard: "QEMU Virtio Keyboard",
         },
         _ => panic!("no smoke test for board {name}"),
     }

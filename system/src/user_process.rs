@@ -1,6 +1,6 @@
 //! The user process: the one less-privileged process the daemon starts (B5). It
-//! gets one end of a socket pair as fd 3 and nothing else of the daemon's, and its
-//! stderr is logged. Nothing is said over the socket yet.
+//! gets one end of a socket pair as fd 3, its connection, and nothing else of the
+//! daemon's, and its stderr is logged.
 
 use std::{
     io,
@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use qdos_system_api::Request;
 use rustix::{
     io::{Errno, FdFlags, dup2, fcntl_setfd},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
@@ -28,11 +29,16 @@ use rustix::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader, Interest, unix::AsyncFd},
     net::unix::pipe,
-    sync::oneshot,
+    sync::{mpsc, oneshot},
     task::JoinHandle,
     time::timeout,
 };
 use tracing::{error, info, warn};
+
+use crate::bus::Bus;
+use connection::Connection;
+
+mod connection;
 
 const PROGRAM: &str = "/user";
 /// Its uid and gid, which own nothing on the device.
@@ -41,8 +47,10 @@ const ID: u32 = 1000;
 const CONNECTION: RawFd = 3;
 /// Its stderr is cut into lines of at most this many bytes.
 const MAX_LINE: usize = 4096;
-/// How long it has to end after SIGTERM, and then after SIGKILL.
-const GRACE: Duration = Duration::from_secs(1);
+/// How long it has to end once told the system is stopping, and then after SIGTERM.
+const GRACE: Duration = Duration::from_millis(200);
+/// How long a SIGKILL takes to end it.
+const KILLED: Duration = Duration::from_millis(100);
 
 /// The running user process, stopped when this is stopped or dropped.
 pub struct User {
@@ -51,31 +59,32 @@ pub struct User {
 }
 
 impl User {
-    /// SIGTERM, then SIGKILL if it has not ended within a second; it is reaped.
+    /// What it was not sent yet and the connection's end, `GRACE` to end, SIGTERM
+    /// and `GRACE` again, then SIGKILL; it is reaped.
     pub async fn stop(self) {
         drop(self.stop);
         let _ = self.task.await;
     }
 }
 
-/// Starts the image's user process, if it has one, and warns when it ends: it is
-/// not restarted, and its end is not the system's.
-pub fn start() -> Option<User> {
+/// Starts the image's user process, if it has one, which gets the events of
+/// `bus` and sends its requests to `requests`. Warns when it ends: it is not
+/// restarted, and its end is not the system's.
+pub fn start(bus: Bus, requests: mpsc::Sender<Request>) -> Option<User> {
     if let Ok(false) = std::fs::exists(PROGRAM) {
         info!("No user process in this image");
         return None;
     }
     let process = spawn(PROGRAM).inspect_err(|e| error!("Starting the user process failed: {e}")).ok()?;
     let (stop, stopped) = oneshot::channel();
-    Some(User { stop, task: tokio::spawn(process.watch(stopped)) })
+    Some(User { stop, task: tokio::spawn(process.watch(bus, requests, stopped)) })
 }
 
 /// What the daemon holds of the process.
 struct Process {
     pidfd: AsyncFd<OwnedFd>,
     stderr: pipe::Receiver,
-    /// The daemon's end of the connection, held so that the process's stays open.
-    _connection: OwnedFd,
+    connection: Connection,
 }
 
 /// Starts `program` as the user process. Fails, and the program never runs, if
@@ -98,7 +107,7 @@ fn spawn(program: &str) -> io::Result<Process> {
             Ok(Process {
                 pidfd: AsyncFd::with_interest(pidfd, Interest::READABLE)?,
                 stderr: pipe::Receiver::from_owned_fd(stderr.into())?,
-                _connection: ours,
+                connection: Connection::new(ours)?,
             })
         });
     match &process {
@@ -140,22 +149,53 @@ fn drop_privileges(connection: BorrowedFd) -> rustix::io::Result<()> {
 }
 
 impl Process {
-    /// Logs its stderr and waits for it to end, or for `stop`.
-    async fn watch(self, stop: oneshot::Receiver<()>) {
+    /// Logs its stderr and serves its connection until it ends, breaks the
+    /// protocol, or `stop`.
+    async fn watch(self, bus: Bus, requests: mpsc::Sender<Request>, mut stop: oneshot::Receiver<()>) {
         tokio::spawn(read_lines(self.stderr, |line| info!(target: "user", "{line}")));
+        let (pidfd, mut connection) = (self.pidfd, self.connection);
+        let mut stopped = false;
         tokio::select! {
-            ended = exited(&self.pidfd) => warn!("User process ended: {}", how(ended)),
-            _ = stop => {
-                for signal in [Signal::TERM, Signal::KILL] {
-                    let _ = pidfd_send_signal(&self.pidfd, signal);
-                    if timeout(GRACE, exited(&self.pidfd)).await.is_ok() {
-                        return info!("User process stopped");
-                    }
-                }
-                warn!("User process did not stop");
+            ended = exited(&pidfd) => return warn!("User process ended: {}", how(ended)),
+            served = connection.serve(&bus, &requests) => if let Err(fault) = served {
+                // A live process with no connection is worse than a dead one.
+                warn!("User process {fault}: killing it");
+                return match end(&pidfd, &[(Some(Signal::KILL), KILLED)]).await {
+                    Some(ended) => warn!("User process ended: {}", how(ended)),
+                    None => warn!("User process did not end"),
+                };
+            },
+            _ = &mut stop => stopped = true,
+        }
+        if !stopped {
+            // `Stopping` is out: the stop follows.
+            tokio::select! {
+                ended = exited(&pidfd) => return info!("User process stopped: {}", how(ended)),
+                _ = stop => {}
             }
         }
+        connection.finish();
+        drop(connection);
+        let steps = [(None, GRACE), (Some(Signal::TERM), GRACE), (Some(Signal::KILL), KILLED)];
+        match end(&pidfd, &steps).await {
+            Some(ended) => info!("User process stopped: {}", how(ended)),
+            None => warn!("User process did not stop"),
+        }
     }
+}
+
+/// Sends each signal in turn, if any, until the process ends within the time
+/// after it, and reaps it. Nothing if it is still running after the last.
+async fn end(pidfd: &AsyncFd<OwnedFd>, steps: &[(Option<Signal>, Duration)]) -> Option<io::Result<WaitIdStatus>> {
+    for &(signal, limit) in steps {
+        if let Some(signal) = signal {
+            let _ = pidfd_send_signal(pidfd, signal);
+        }
+        if let Ok(ended) = timeout(limit, exited(pidfd)).await {
+            return Some(ended);
+        }
+    }
+    None
 }
 
 /// Waits for the process to end and reaps it.
