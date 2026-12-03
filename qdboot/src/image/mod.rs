@@ -48,7 +48,7 @@ impl DiskImage {
         let fat = Fat32Writer::new(
             boot_start_lba * SECTOR,
             BOOT_PARTITION_SIZE,
-        );
+        )?;
 
         // Create the image file, pre-sized
         let file = File::create(path)?;
@@ -91,7 +91,7 @@ impl DiskImage {
 
 /// Create a FAT32 writer for a boot partition at the given byte offset.
 /// Used by `--patch` to update the boot partition in an existing image.
-pub fn fat32_for_boot(partition_offset: u64) -> Fat32Writer {
+pub fn fat32_for_boot(partition_offset: u64) -> io::Result<Fat32Writer> {
     Fat32Writer::new(partition_offset, BOOT_PARTITION_SIZE)
 }
 

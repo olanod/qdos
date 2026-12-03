@@ -442,7 +442,7 @@ pub mod installer {
         pub fn rebuild_boot_partition(out_dir: &Path, boot: &Boot) -> Result<()> {
             let img_path = out_dir.join(&*boot.image);
             let boot_start = boot.first_partition * 512;
-            let mut fat = crate::image::fat32_for_boot(boot_start);
+            let mut fat = crate::image::fat32_for_boot(boot_start)?;
 
             for entry in fs::read_dir(out_dir)?.flatten() {
                 let name_str = entry.file_name().to_string_lossy().to_string();
