@@ -51,7 +51,9 @@ const CONNECTION: RawFd = 3;
 const MAX_LINE: usize = 4096;
 /// How long it has to end once told the system is stopping, and then after SIGTERM.
 const GRACE: Duration = Duration::from_millis(200);
-/// How long a SIGKILL takes to end it.
+/// How long a stop waits for the kill to end it. Its end closes what it holds,
+/// and the kernel takes milliseconds over each input device: past this it is the
+/// supervisor that reaps it.
 const KILLED: Duration = Duration::from_millis(100);
 
 /// The running user process, stopped when this is stopped or dropped.
@@ -62,7 +64,7 @@ pub struct User {
 
 impl User {
     /// What it was not sent yet and the connection's end, `GRACE` to end, SIGTERM
-    /// and `GRACE` again, then SIGKILL; it is reaped.
+    /// and `GRACE` again, then the kill; it is reaped.
     pub async fn stop(self) {
         drop(self.stop);
         let _ = self.task.await;
@@ -221,9 +223,12 @@ async fn serve(
             warn!("User process {fault}: killing it");
             // Its devices are revoked now, not after the kill.
             drop(connection);
-            return match end(pidfd, cgroup, &[(Some(Signal::KILL), KILLED)]).await {
-                Some(ended) => warn!("User process ended: {}", how(ended)),
-                None => warn!("User process did not end"),
+            kill(pidfd, cgroup);
+            // However long its end takes, but a stop does not wait for it.
+            return tokio::select! {
+                biased;
+                ended = exited(pidfd) => warn!("User process ended: {}", how(ended)),
+                _ = &mut stop => warn!("User process did not end"),
             };
         },
         _ = &mut stop => stopped = true,
@@ -237,34 +242,24 @@ async fn serve(
     }
     connection.finish();
     drop(connection);
-    let steps = [(None, GRACE), (Some(Signal::TERM), GRACE), (Some(Signal::KILL), KILLED)];
-    match end(pidfd, cgroup, &steps).await {
+    match end(pidfd, cgroup).await {
         Some(ended) => info!("User process stopped: {}", how(ended)),
         None => warn!("User process did not stop"),
     }
 }
 
-/// Sends each signal in turn, if any, until the process ends within the time
-/// after it, and reaps it. Nothing if it is still running after the last.
-/// SIGKILL goes through `kill`.
-async fn end(
-    pidfd: &AsyncFd<OwnedFd>,
-    cgroup: Option<&OwnedFd>,
-    steps: &[(Option<Signal>, Duration)],
-) -> Option<io::Result<WaitIdStatus>> {
-    for &(signal, limit) in steps {
-        match signal {
-            Some(Signal::KILL) => kill(pidfd, cgroup),
-            Some(signal) => {
-                let _ = pidfd_send_signal(pidfd, signal);
-            }
-            None => {}
-        }
-        if let Ok(ended) = timeout(limit, exited(pidfd)).await {
-            return Some(ended);
-        }
+/// Gives the process `GRACE` to end, SIGTERM and `GRACE` again, then kills it
+/// and gives that `KILLED`. Reaps it; nothing if it is still running then.
+async fn end(pidfd: &AsyncFd<OwnedFd>, cgroup: Option<&OwnedFd>) -> Option<io::Result<WaitIdStatus>> {
+    if let Ok(ended) = timeout(GRACE, exited(pidfd)).await {
+        return Some(ended);
     }
-    None
+    let _ = pidfd_send_signal(pidfd, Signal::TERM);
+    if let Ok(ended) = timeout(GRACE, exited(pidfd)).await {
+        return Some(ended);
+    }
+    kill(pidfd, cgroup);
+    timeout(KILLED, exited(pidfd)).await.ok()
 }
 
 /// Kills the process and whatever it started through `cgroup`, its cgroup's
