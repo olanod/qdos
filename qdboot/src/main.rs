@@ -9,6 +9,7 @@ use std::{
 mod apk;
 mod board;
 pub mod image;
+mod modules;
 mod tui;
 
 const USAGE: &str = "usage:
@@ -92,7 +93,7 @@ fn run_interactive(init_path: PathBuf, extra_bins: Vec<PathBuf>, extra_dirs: Vec
 }
 
 pub mod installer {
-    use color_eyre::Result;
+    use color_eyre::{Result, eyre::eyre};
     use cpio::{
         NewcBuilder,
         newc::{ModeFileType, trailer},
@@ -110,6 +111,7 @@ pub mod installer {
     use crate::{
         apk::{self, Lock, Mirror},
         board::{Board, Boot},
+        modules::{Pack, Selection},
     };
 
     pub struct QDboot {
@@ -224,8 +226,16 @@ pub mod installer {
 
             // Process packages
             let mirror = Mirror::default();
+            let mut selected = false;
             for pkg in &board.packages {
                 let package = mirror.package(&lock, pkg)?;
+                let selection = match &board.modules {
+                    Some(wanted) => {
+                        Selection::of(&package, wanted).map_err(|e| eyre!("{pkg}: {e}"))?
+                    }
+                    None => None,
+                };
+                selected |= selection.is_some();
                 package.process_entries(|path, entry| {
                     if let Some(fname) = path.file_name()
                         && fname.to_str().unwrap().starts_with('.')
@@ -234,14 +244,20 @@ pub mod installer {
                         return Ok(());
                     }
                     match entry {
-                        apk::Entry::File(mut file) => {
+                        apk::Entry::File(file) => {
+                            let mode = file.header().mode()?;
+                            let size = file.size();
+                            let (mut file, size): (Box<dyn Read>, _) =
+                                match selection.as_ref().map_or(Pack::File, |s| s.pack(&path)) {
+                                    Pack::File => (Box::new(file), size),
+                                    Pack::Text(text) => (Box::new(text.as_bytes()), text.len() as u64),
+                                    Pack::Skip => return Ok(()),
+                                };
                             if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
                                 if let Ok(boot_file) = path.strip_prefix("boot/") {
                                     Self::copy_to_dir(out_dir, boot_file, &mut file)?;
                                     let _ = self.updater.send(Update::BootFile(boot_file.into()));
                                 } else {
-                                    let mode = file.header().mode()?;
-                                    let size = file.size();
                                     Self::create_parent_dirs(out, &path, ino, 0o40755, parents)?;
                                     Self::save_file_to_archive(out, &path, ino, mode, &mut file, size)?;
                                     let _ = self.updater.send(Update::File(path));
@@ -268,6 +284,10 @@ pub mod installer {
                     }
                     Ok(())
                 })?;
+            }
+            if board.modules.is_some() && !selected {
+                let profile = profile.display();
+                return Err(eyre!("{profile}: lists modules, but no package has a modules.dep"));
             }
 
             // Fetch postmarketOS packages (e.g. u-boot firmware)

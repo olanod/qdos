@@ -4,6 +4,7 @@ use crate::apk::{Branch, Name};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
     fs, io,
+    ops::Deref,
     path::{Component, Path, PathBuf},
 };
 
@@ -21,6 +22,8 @@ pub struct Board {
     /// The Alpine release branch the packages come from.
     pub alpine: Branch,
     pub packages: Vec<Name>,
+    /// The kernel modules to pack, with what they depend on; None packs them all.
+    pub modules: Option<Vec<Module>>,
     /// None for the container, which is packed as a directory instead of an image.
     pub boot: Option<Boot>,
     pub postmarketos: Option<Postmarketos>,
@@ -56,6 +59,32 @@ pub struct Firmware {
 pub struct Postmarketos {
     pub branch: Branch,
     pub packages: Vec<Name>,
+}
+
+/// A kernel module name, with `-` read as `_` as the kernel does.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct Module(String);
+
+impl TryFrom<String> for Module {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b"_-".contains(&b);
+        if !name.is_empty() && name.bytes().all(allowed) {
+            Ok(Module(name.replace('-', "_")))
+        } else {
+            Err(format!("{name:?} is not a module name"))
+        }
+    }
+}
+
+impl Deref for Module {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
 }
 
 /// A path that stays below the directory it is joined to.
@@ -118,5 +147,16 @@ mod tests {
             );
         }
         assert!(RelativePath::try_from(PathBuf::from("dtbs/a/b.dtb")).is_ok());
+    }
+
+    #[test]
+    fn module_names() {
+        for bad in ["", "virtio gpu", "../btrfs", "kernel/btrfs", "btrfs.ko"] {
+            assert!(Module::try_from(bad.to_string()).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            &*Module::try_from("usb-storage".to_string()).unwrap(),
+            "usb_storage"
+        );
     }
 }
