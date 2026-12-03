@@ -43,7 +43,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
 | `just smoke [profile] [board]` | boot the image four times (a clean stop, a failure without a root, a killed system process, a user process left behind) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
-| `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots (about 35 s) |
+| `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: a normal boot that writes nothing, a trial cut short, an unloadable kernel, a failing trial that rolls back, an applied update bundle, and an update cut short (about 20 s) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit: an armed slot is committed, and lost state is written again (about 80 s) |
 | `just rc` | run the daemon in a podman container |

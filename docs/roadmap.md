@@ -167,8 +167,9 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    - First run of a trial on the real image, as designed: the armed copy (`seq` 2)
      wins, U-Boot writes `seq` 3 to the other copy and boots B, and after the reset
      that copy boots A.
-   - Still to come: an emulated watchdog, which needs `linux-lts` (`linux-virt` has
-     none).
+   - An emulated watchdog in the boot chain would need `linux-lts` (the aarch64
+     `linux-virt` has none). Not taken up: the daemon's watchdog is tested on the x86
+     board (A5).
 4. **A/B with rollback:** a new slot gets one attempt. Linux arms it, the boot script
    consumes it before booting the trial slot, and Linux commits it when healthy. A
    normal boot writes nothing. Built but for arming, which the test harness does
@@ -192,10 +193,28 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      cannot be read (unit test only); a read-only root; whether the sync reaches the
      medium; a system that never gets ready, which nothing detects before the
      watchdog.
-5. **Daemon side** (new code, written as plain tasks): open `/dev/watchdog` early; commit
-   a trial boot only when healthy (done); apply a bundle to the inactive slot. What
-   the watchdog does when its holder ends in each way was measured before building
-   it: `docs/research/watchdog.md`.
+5. **Daemon side** (new code, written as plain tasks): open `/dev/watchdog` early
+   (done); commit a trial boot only when healthy (done); apply a bundle to the
+   inactive slot.
+   - The watchdog: the system process opens it once the modules are loaded, asks for
+     10 s, feeds it only from its main loop, and stops it at an orderly end. A killed
+     system process leaves it running, which bounds the supervisor's ending. What the
+     timer does when its holder ends in each way was measured first
+     (`docs/research/watchdog.md`), and that is why the supervisor needs no watchdog
+     code. Markers: `Watchdog i6300ESB timer: 10 s` on the x86 board,
+     `No watchdog: a hang will not reset the machine` on the aarch64 one.
+   - Tests, x86 only: every smoke boot requires the marker; a clean stop must not
+     leave the kernel's `watchdog did not stop`; `just smoke_slow` runs past the
+     timeout, so it is the guard on feeding, and it panics a kernel with `panic=0`
+     and requires `The last boot ended in a watchdog reset` in the boot after, once.
+     Seen to fail first: never opened, opened and never fed, never stopped.
+   - This differs from the approved design, where the supervisor feeds on a
+     heartbeat: a hung supervisor is not covered. Also not covered: a hang while the
+     modules load, a blocked service task, and a committed slot that hangs early,
+     which resets in a loop. Details in `docs/boot-updates.md`, "Health and the
+     watchdog".
+   - The smoke disks are attached with `cache=unsafe`, as the boot chain's: a guest
+     flush could otherwise outlast the timer on a loaded host.
 6. **Update bundle:** manifest + the image of a slot partition + optional MCU firmware,
    signed (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
    since WiFi is an open risk on the target. Security review before it lands.
@@ -242,7 +261,8 @@ table.
    - `just smoke [profile] [board]` boots `qemu-x86` (the default, with KVM) or
      `qemu-aarch64` (emulated, about 5 s) and requires the same of both.
    - `just smoke_slow [profile] [board]` (about 35 s) kills the system process after
-     it has run for 30 s and requires the reboot.
+     it has run for 30 s and requires the reboot; on the x86 board it also panics the
+     kernel and requires the watchdog's reset.
    - `just bootchain [profile]` boots the aarch64 image through U-Boot (track A).
    - The tests give QEMU's monitor its commands on standard input: a socket under a
      deep checkout's `target/` had a path too long for a unix socket.
@@ -768,9 +788,9 @@ plan reviewed first:
 3. **B4:** done.
 4. **A, milestone 2: trial and rollback:** done, but for arming from the daemon,
    which comes with the updater.
-   Since then, of milestone 4: the bundle's format and the slot write are built; the
-   updater waits on three decisions (A6). Of milestone 3: the watchdog is measured
-   and being built.
+   Since then, milestone 3: the watchdog is built, on the x86 board. Of milestone 4:
+   the bundle's format and the slot write are built; the updater waits on three
+   decisions (A6).
 5. **B5:** the spawner with the test process and the protocol are done; then the
    fds.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.

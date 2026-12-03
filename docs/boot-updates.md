@@ -215,9 +215,34 @@ on the locked 6.18 kernels of both QEMU boards).
     as invalid, as for the script. The write is synced to the device before
     `Committed slot B` is logged. A normal boot reads the two copies at that moment
     and writes and logs nothing.
-- **Who feeds the watchdog.** PID1's supervisor opens `/dev/watchdog` and feeds it only
-  while the system process proves it is alive (a heartbeat from its runtime). A hung
-  system process therefore resets the machine.
+- **Who feeds the watchdog.** Proposed here: PID1's supervisor opens `/dev/watchdog` and
+  feeds it only while the system process proves it is alive (a heartbeat from its
+  runtime). Built differently, after measuring what the timer does at each ending
+  (`research/watchdog.md`): the system process owns it.
+  - It opens the device once the board's modules are loaded and before any service
+    starts, asks for 10 s (inside the range of every board's driver), and logs what
+    the driver granted: `Watchdog i6300ESB timer: 10 s`. With no device it logs
+    `No watchdog: a hang will not reset the machine` and runs without one.
+  - Only the main loop of `system::run()` feeds it, every third of the timeout. No
+    other task may: the runtime has several threads, and a task on another one would
+    keep feeding while the loop is stuck.
+  - At every orderly end, after the services have stopped, it stops the timer with the
+    magic character. The supervisor's ending then runs unguarded, because its sync
+    has no bound. A system process that is killed or crashes leaves the timer
+    running, which gives the supervisor one timeout to end the machine in; measured
+    in the VM that takes 3 to 15 ms.
+  - The supervisor has no watchdog code: the kernel stops the timer itself at halt,
+    power-off and restart on the QEMU, A733-family and Pi drivers, so a power-off is
+    not turned into a reset.
+  - Where the driver records it, the boot after an expiry logs
+    `The last boot ended in a watchdog reset`. The A733-family driver does not.
+  - What this leaves out, against the proposal: a hung supervisor is not covered; a
+    hang while the modules load is not either, since the device does not exist yet;
+    a service task that blocks does not stop the feeding, only a stuck main loop
+    does; and a committed slot that hangs early is reset again and again. On
+    hardware the first two are the job of a watchdog the bootloader arms.
+  - Not tried on any board. On the Librem 5's driver the timer cannot be stopped, so
+    neither the orderly stop nor the bounded ending holds there as described.
 - **A failure during a trial reboots.** No restart, no power-off: the next boot is the
   previous slot. Built: the supervisor reboots after any failure of the system process
   when `qd.trial` is on the kernel command line, also inside the 30 s in which it
@@ -258,8 +283,9 @@ on the locked 6.18 kernels of both QEMU boards).
 | U-Boot cannot write the state | the script | committed slot; the trial stays pending | verified, E10 |
 | New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only |
 | System process crashes, in a trial | supervisor | reboot, committed slot | boot-chain test (killed with sysrq) |
-| System process never gets ready, in a trial | nothing yet | the trial is not committed; the next boot, whenever it comes, is the committed slot | not detected until the watchdog |
-| System process hangs | heartbeat stops, watchdog fires | reset; in a trial that means the committed slot | to test in QEMU with the watchdog |
+| System process never gets ready, in a trial | nothing yet: the daemon's watchdog is opened only once the modules are loaded | the trial is not committed; the next boot, whenever it comes, is the committed slot | needs a watchdog armed by the bootloader |
+| System process hangs (its main loop) | nothing feeds the watchdog | reset; in a trial that means the committed slot | x86 smoke: a watchdog opened and never fed resets the VM (seen as a fail-first); that a stuck loop feeds nothing is a host test |
+| The kernel dies or hangs once the daemon runs | the watchdog | reset; in a trial that means the committed slot | `just smoke_slow` on x86: a panic with `panic=0`, and the next boot reports the reset |
 | It breaks after commit | watchdog, supervisor | reset or restart of the same slot (B4) | — |
 | A committed slot stops booting | the script, if its files do not load | the other slot | hardware only for a hang |
 | Both state copies unreadable | the script | A, then B; state rewritten | verified, E2 |
@@ -276,7 +302,10 @@ the last-but-one row, and the reason the script should stay small.
   (verified, §1), and qdboot already fetches and verifies Alpine packages. No U-Boot
   build of our own until the board needs one.
 - **Kernel `linux-lts`:** Alpine's `linux-virt` for aarch64 has no watchdog support at
-  all (verified, §5). QEMU's `sbsa-gwdt` device is the watchdog (verified).
+  all (verified, §5). QEMU's `sbsa-gwdt` device is the watchdog (verified). Not taken
+  up: the daemon's watchdog is tested on the x86 board, whose `linux-virt` has the
+  `i6300esb` driver, and the boot chain already shows that a reset during a trial
+  boots the committed slot. The aarch64 board logs that it has no watchdog.
 - qdboot gains two small things: it unpacks the raw `Image` from Alpine's kernel file,
   which U-Boot's `booti` refuses as packaged (verified, §1), and it writes `boot.scr`
   with its 64-byte header (§4), so no external tool is involved.
@@ -289,7 +318,8 @@ the last-but-one row, and the reason the script should stay small.
   trial with sysrq. For that the QEMU aarch64 board's slots carry
   `sysrq_always_enabled`; the smoke tests boot the kernel directly with their own
   command line and stay the guard of the daemon's sysrq restriction. The daemon under
-  test is the one hardware gets. A hang will need something else, with the watchdog.
+  test is the one hardware gets. Nothing from outside can hang one process in the
+  guest, so a hung system process is shown only indirectly (see the table).
 - The disk copy is attached with `cache=unsafe`: QEMU then ignores the guest's
   flushes. Otherwise the first one, the root's mount, waits for the host to write
   back the whole fresh 1 GiB copy, which took over 30 s with the cases in parallel
@@ -313,8 +343,8 @@ them yet.
   qdboot test holds it to that). So what ships in an update is what was tested as an
   image, 48 MiB for the QEMU aarch64 board's release build in a 256 MiB slot. After
   an update the rest of the slot keeps old bytes that nothing reads.
-- Applying: check the signature (ed25519; the public key is compiled into the daemon),
-  the board and the version; write the image to the inactive slot as described under
+- Applying: check the signature (ed25519; this sketch has the public key compiled into
+  the daemon), the board and the version; write the image to the inactive slot as described under
   "Writing a slot"; read it back and compare the hash; record the trial; arm. Arming is
   the only step that changes what boots.
 - How a bundle arrives (network, USB stick, the MCU link) is a separate matter.
@@ -341,8 +371,10 @@ As built:
   not match the hash leaves the slot without its first block. One exception is in
   the nature of the order: a failure of the very last sync leaves the first block
   written but perhaps not on the medium.
-- The caller says which key, board and versions it accepts. Where the key lives and
-  whether an equal or older version is refused are not decided.
+- The caller says which key, board and versions it accepts. Not decided: where the
+  private key is kept and who signs development builds, how the public key gets into
+  the image (compiled into the daemon, as sketched above, or a file qdboot puts in
+  the slot), and whether an equal or older version is refused.
 - qdboot writes `out/<image>.bundle` when given `--bundle-key` (the 32 raw bytes of an
   ed25519 seed) and `--bundle-version`. No recipe passes them and no key is in the
   tree.
@@ -356,7 +388,9 @@ As built:
 - Not shown: the read-back on a `File` reads the page cache, so it cannot catch a bad
   medium, and the first block is never read back; no block device, SD card or power
   cut has been tried; the bundle qdboot writes was compared with slot A by hand but
-  never applied by a test; the crate has not been built against eyra.
+  never applied by a test. Run once by hand and reverted: linked into the daemon
+  under eyra, a bundle was checked and applied to a slot in memory at boot on both
+  QEMU boards, and a changed manifest was refused.
 
 For the review:
 
@@ -393,7 +427,8 @@ For the review:
    the unloadable-kernel cases, and lost state. The harness arms; arming from the
    daemon, and the record that lets a cut-short trial be armed again, come with the
    updater (milestone 4).
-3. **Watchdog and supervisor policy,** with B4.
+3. **Watchdog and supervisor policy,** with B4. Built (2026-12-03), with the system
+   process as the owner; tested on the x86 board only.
 4. **Bundle:** format, signing, apply. Security review. The format, the reader and the
    slot write are built; the updater in the daemon, the record of a trial and arming
    are not.
