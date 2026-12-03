@@ -770,7 +770,9 @@ is the path that needs nothing new from the process.
 - Measured in the VMs: dropping the card's grant at a stop takes 13 to 34 µs on x86
   and about 1.5 ms on emulated aarch64, and the stop's total is unchanged (203 ms and
   about 238 ms). Both kernels have the framebuffer console; nothing of it was seen
-  at the drop.
+  at the drop. The stand-in's last line after the end, which the smoke test needs
+  before the process is sent SIGTERM at 200 ms, came 22 ms after `system stopping`
+  on emulated aarch64.
 - Not tested: `Lost` with a real card, `Lagged` with one, a second master and a card
   that fails to lease (host tests with pipes only). No hardware: opening a card or
   closing its master may take far longer there, and the close can run a mode set of
@@ -783,9 +785,9 @@ Open after these slices:
   (the console's ctrl-alt-del among them). Open until the remote has a vibration
   motor or a light on an input device.
 - Nothing reads the power key.
-- The daemon draws nothing. Until the process sets a mode the kernel's console owns
-  the screen, and it gets the screen back whenever no lease is out: between a
-  `Lagged` and the state that follows, and after a stop.
+- The daemon draws nothing, so until the process sets a mode the screen is the
+  kernel's console's. Whether the console takes the screen back while no lease is out
+  (between a `Lagged` and the state that follows, and after a stop) was not observed.
 - Overlay planes are not leased (a CRTC brings its primary and cursor plane), and a
   connector that appears after the lease was made, as with DisplayPort MST, is not
   in it.
