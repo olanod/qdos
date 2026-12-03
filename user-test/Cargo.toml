@@ -14,3 +14,4 @@ test = false
 
 [dependencies]
 std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"] }
+rustix = { workspace = true, features = ["thread"] }

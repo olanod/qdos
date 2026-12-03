@@ -305,6 +305,10 @@ async fn mount_essential() -> io::Result<()> {
     if let Err(e) = fs::write("/proc/sys/kernel/sysrq", "0").await {
         warn!("Disabling sysrq failed: {e}");
     }
+    // Nothing needs user namespaces, and in one of its own any process is root.
+    if let Err(e) = fs::write("/proc/sys/user/max_user_namespaces", "0").await {
+        warn!("Disabling user namespaces failed: {e}");
+    }
 
     // Rootfs is the initramfs — remount read-only now that the
     // directories for mount points have been created.

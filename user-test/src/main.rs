@@ -56,6 +56,13 @@ fn main() {
     if let Err(e) = std::env::set_current_dir("/qdos") {
         return eprintln!("cd /qdos: {e}");
     }
+    // Last: once in one, it is root of a namespace of its own.
+    // SAFETY: the process has one thread, and a new user namespace changes only
+    // its credentials.
+    match unsafe { rustix::thread::unshare_unsafe(rustix::thread::UnshareFlags::NEWUSER) } {
+        Ok(()) => eprintln!("unshare user namespace: created"),
+        Err(e) => eprintln!("unshare user namespace: {}", std::io::Error::from(e)),
+    }
     eprintln!("inside /qdos");
     loop {
         thread::park();

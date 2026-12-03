@@ -187,11 +187,12 @@ fn failure_header(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) 
     format!("time: {time}\nkernel: {kernel}\nended: {ended}\nran: {ran:.3} s\n\n")
 }
 
-/// Syncs, unmounts the root and runs `cmd`; exits with `code` where that is not
-/// permitted.
+/// Kills what is left, syncs, unmounts the root and runs `cmd`; exits with `code`
+/// where that is not permitted.
 fn end(code: i32, cmd: RebootCommand) -> ! {
-    sync();
+    // First, so that what they wrote last is synced too.
     kill_the_rest();
+    sync();
     hw::unmount_root();
     match (cmd, code) {
         (RebootCommand::Restart, 42) => warn!("supervisor: restart requested by system"),
@@ -203,7 +204,8 @@ fn end(code: i32, cmd: RebootCommand) -> ! {
 }
 
 /// Kills and reaps every process left, such as the user process when the system
-/// process died first: it could keep the root busy. Only as PID 1, where `kill(-1)`
+/// process died first: it could keep the root busy. The count logged is of those
+/// reaped, which includes any already dead. Only as PID 1, where `kill(-1)`
 /// spares the caller; off it, that kills every process of the user, which is why no
 /// host test may reach this function, nor `end`. In a container, the supervisor is
 /// PID 1 of its own pid namespace, and kills what is in it.
@@ -224,7 +226,7 @@ fn kill_the_rest() {
         }
     }
     if reaped > 0 {
-        warn!("supervisor: killed what was left: {reaped} process(es)");
+        warn!("supervisor: reaped what was left: {reaped} process(es)");
     }
 }
 

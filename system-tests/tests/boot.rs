@@ -32,8 +32,8 @@ const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 /// The stand-in user process's last line: its working directory holds /qdos.
 const USER_READY: &str = " INFO user: inside /qdos";
 /// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
-/// number. It runs as uid and gid 1000 with nothing more, and can reach none of
-/// the daemon's files nor its socket.
+/// number. It runs as uid and gid 1000 with nothing more, can reach none of the
+/// daemon's files nor its socket, and cannot make a user namespace.
 const USER_REPORT: &[&str] = &[
     "Uid: 1000 1000 1000 1000",
     "Gid: 1000 1000 1000 1000",
@@ -59,6 +59,8 @@ const USER_REPORT: &[&str] = &[
     "create /user-test: Read-only file system (os error 30)",
     "create /qdos/user-test: Permission denied (os error 13)",
     "connect /run/qdos/system.sock: Permission denied (os error 13)",
+    // The daemon sets max_user_namespaces to 0.
+    "unshare user namespace: No space left on device (os error 28)",
     "inside /qdos",
 ];
 // Under KVM; an emulated board gets `slowdown` times as long.
@@ -146,7 +148,7 @@ fn what_the_system_leaves_is_killed() {
     }
     let ending = [
         "supervisor: system stopped by signal 9",
-        "supervisor: killed what was left: 1 process(es)",
+        "supervisor: reaped what was left: 1 process(es)",
         UNMOUNT_MARKER,
         "supervisor: powering off (code=137)",
     ];
