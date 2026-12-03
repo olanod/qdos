@@ -124,8 +124,9 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
    - Markers first: `just smoke` also boots a system whose IPC task fails
      (`QDOS_SOCKET` names a path that cannot exist) and one whose system process is
      killed from outside (sysrq, no hook in the daemon). Both triggers were tried by
-     hand on both boards. When B5 confines `QDOS_SOCKET` to dev builds, the first runs
-     on `quick` only; the second is the gate for the supervisor on every profile.
+     hand on both boards. The second is the gate for the supervisor on every profile.
+     The first loses its trigger if B5 removes the listening socket; what replaces it
+     is decided there.
    - The supervisor reaps every child that ended and ignores one that merely stopped
      (today a stopped system process reads as "exited with 0" and powers the device
      off). It unmounts the root before the reboot or power-off; `sync` stays.
@@ -137,8 +138,8 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
    - Deferred until something needs them: killing the processes left behind (there are
      none until the less-privileged process exists; only as PID 1), and remounting
      read-only when the unmount is refused.
-5. **IPC redesign** (security reviewed): who may connect (`SO_PEERCRED`), typed requests
-   with correlation, bounded queues, handing out device fds to the VOS node.
+5. **The user process and its connection** (security reviewed): a proposal, see below.
+   Nothing of it is built before its questions are answered.
 
 ### C. Companion firmware
 
@@ -338,6 +339,50 @@ return when a feature needs them.
 With `panic = "abort"` a panicking service takes the process down at once, without the
 ordered shutdown, and the supervisor acts on that.
 
+## The user process and its connection (B5, proposal)
+
+No client of the IPC socket exists in the tree any more: the UIs are gone, and the
+client helpers in `system-api` have no caller. So the protocol is free to change, and
+the question becomes what the one real client, the less-privileged process, needs.
+
+- **The connection is the identity.** The daemon starts that process and gives it one
+  end of a `socketpair`. There is no listening socket, no path, no permission bits, no
+  `QDOS_SOCKET`, and nothing else on the device can connect or pretend to be it.
+  `SO_PEERCRED` is not needed, because no peer is unknown.
+- **Typed messages:** requests carry an id and get one reply with that id; events are
+  an enum, not topic strings matched by globs. The process gets the state on connect
+  and then the changes, as the bus already does. One codec for both links: `postcard`,
+  which the SBC ↔ MCU messages will use, replaces `rkyv`. Frames from the process are
+  small and bounded (today a client can make the daemon allocate 1 MiB per frame).
+- **Devices are file descriptors** sent over the connection, and the daemon keeps
+  discovery and revocation:
+  - Input: an evdev fd opened read-only. The daemon keeps its own handle to the same
+    open file and revokes it (`EVIOCREVOKE`) when the device goes or the grant ends.
+    Keys then never pass through the daemon, which stops parsing them and keeps only
+    the power key. This closes "any client can read every key typed".
+  - Display: PID1 stays DRM master, so it can draw the first frame, and gives the
+    process a lease on a connector, which it can revoke.
+- **Order:** the spawner first (drop to a fixed uid and gid, no new privileges, no
+  capabilities, the socket as an inherited fd), with a small stand-in process in the
+  dev image; then the protocol, which lands with that first user; then the fds.
+- **When the system process dies,** the user process is an orphan of PID 1. The
+  supervisor kills what is left before it unmounts (the step B4 deferred), and only
+  when it is PID 1.
+- If the system process is rebooted on failure (an open question), restart with
+  backoff belongs here: the user process is the one worth restarting in place.
+
+To answer before it is built:
+
+1. Is a device with no listening socket acceptable? Logs and reboot from a
+   development host then need another way in (the serial console today).
+2. Does the user process ship in the slot with the daemon? Then both are always the
+   same build and the protocol needs no negotiation, only a version in the first
+   message to fail loudly. If it is updated on its own, compatibility is a feature.
+3. Input as evdev fds, as above? And the companion's input: a `uinput` device made by
+   the daemon (the process then sees one more evdev fd) or typed events?
+4. Display by DRM lease, with PID1 as master?
+5. What stands in for the VOS node until it exists?
+
 ## Rules across SBC and MCU
 
 1. The SBC's power-enable defaults **on**: putting the MCU into reset or download mode
@@ -393,13 +438,13 @@ key typed.
 ## Next
 
 B3 is done: the daemon is plain tasks, and neither the broker nor `kameo` is left.
-Two things can start without a decision:
+What can move without a decision:
 
 - **B4, hardening:** in progress, in the order listed under track B. Its last two
   pieces wait on a decision each.
-- **B5, the IPC redesign:** peer credentials on the socket, requests with replies that
-  can be told apart, and handing device file descriptors to the less-privileged
-  process. Security review before it lands.
+- **A1, the module list per board:** in progress in qdboot.
+
+B5 is a proposal with five questions (see its section); nothing of it is built yet.
 
 Track A waits on decisions 1, 2 and 6 of [boot-updates.md](boot-updates.md) for its
 first milestone, the image booting through U-Boot: the state crate
@@ -425,10 +470,20 @@ ready for it. Track C waits on the four decisions at the end of its design.
   and the lines before a crash survive it. Checked: nothing typed is logged at any
   level. To design: a format that stays readable when the writer is killed mid-entry,
   and what happens when no root is mounted.
+- **Should the daemon stop matching module aliases?** With a module list per board,
+  qdboot could resolve the dependencies and store the modules uncompressed in load
+  order, and PID1 would load that list at boot with `finit_module`. The alias
+  database, the decompressor and the `hw-*` features would go, and a device could no
+  longer pick its driver. The price is autodetection: a board runs only what its
+  profile lists. This also settles the Pi's xz modules.
+- The five questions of the B5 proposal (the user process and its connection).
+- `support/rusty-alsa`, `support/rusty-v4l2` and the stream half of `conduits` have had
+  no user since the audio code went. Keep them as libraries for later, or delete?
 - Does a host-process test harness replace the container mode (`just rc`)? B3 did not
   need one, and the container was the only way the failure of a service was exercised.
 - May qdboot's interactive TUI go? Every build path now takes `--board`.
 - The `dhcparse` panic (see Security) is not reported upstream. Draft a report?
 - `DEVELOPMENT.md` still describes the actor design with `kameo`. Rewrite it, or keep
   it as the history of how the project started?
-- The Pi Zero 2 W's modules (A1): recompress them in qdboot, or decode xz in the daemon?
+- The Pi Zero 2 W's modules (A1), if the daemon keeps matching aliases: recompress them
+  in qdboot, or decode xz in the daemon?
