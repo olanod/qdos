@@ -1,0 +1,410 @@
+use bundle::{Accept, BLOCK, Error, FileSlot, MAGIC, Manifest, Slot, SigningKey, Versions, apply, write};
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::unix::fs::FileExt,
+    path::Path,
+};
+
+const BOARD: &str = "qemu-aarch64";
+const SLOT: usize = 64 << 10;
+/// What the slot held before: neither zeros nor the new image.
+const OLD: u8 = 0xaa;
+/// A block, as a length.
+const B: usize = BLOCK as usize;
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&[7; 32])
+}
+
+/// An image of `blocks` blocks with no zero byte, different for each `seed`.
+fn image(blocks: usize, seed: u64) -> Vec<u8> {
+    let mut rng = Rng(seed);
+    (0..blocks * B).map(|_| rng.byte() | 1).collect()
+}
+
+fn bundle_of(image: &[u8], version: u64) -> Vec<u8> {
+    let mut out = vec![];
+    write(&mut out, BOARD, version, image, &key()).unwrap();
+    out
+}
+
+/// Where the image starts in a bundle of it.
+fn payload_at(bundle: &[u8], image: &[u8]) -> usize {
+    bundle.len() - image.len()
+}
+
+/// A slot in memory that counts its operations and fails the `fail_at`th (from 0), and
+/// can corrupt what it reads back.
+struct MemSlot {
+    bytes: Vec<u8>,
+    ops: usize,
+    fail_at: Option<usize>,
+    corrupt_reads: bool,
+    writes: usize,
+}
+
+impl MemSlot {
+    fn new() -> Self {
+        Self { bytes: vec![OLD; SLOT], ops: 0, fail_at: None, corrupt_reads: false, writes: 0 }
+    }
+
+    fn op(&mut self) -> io::Result<()> {
+        self.ops += 1;
+        match self.fail_at == Some(self.ops - 1) {
+            true => Err(io::Error::other("injected")),
+            false => Ok(()),
+        }
+    }
+
+    fn first_block(&self) -> &[u8] {
+        &self.bytes[..B]
+    }
+
+    fn untouched(&self) -> bool {
+        self.writes == 0 && self.bytes.iter().all(|&b| b == OLD)
+    }
+}
+
+impl Slot for MemSlot {
+    fn size(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn write_at(&mut self, buf: &[u8], offset: u64) -> io::Result<()> {
+        self.op()?;
+        self.writes += 1;
+        self.bytes[offset as usize..][..buf.len()].copy_from_slice(buf);
+        Ok(())
+    }
+
+    fn read_back(&mut self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        self.op()?;
+        buf.copy_from_slice(&self.bytes[offset as usize..][..buf.len()]);
+        if self.corrupt_reads {
+            buf[0] ^= 1;
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.op()
+    }
+}
+
+fn apply_to(bundle: &[u8], slot: &mut MemSlot) -> Result<Manifest, Error> {
+    let key = key().verifying_key();
+    apply(bundle, &Accept { key: &key, board: BOARD, versions: Versions::Any }, slot)
+}
+
+#[test]
+fn a_good_bundle_is_written_and_nothing_beyond_it() {
+    let image = image(3, 1);
+    let mut slot = MemSlot::new();
+    let manifest = apply_to(&bundle_of(&image, 5), &mut slot).unwrap();
+    assert_eq!((manifest.board.as_str(), manifest.version, manifest.image_len), (BOARD, 5, image.len() as u64));
+    assert_eq!(slot.bytes[..image.len()], image);
+    assert!(slot.bytes[image.len()..].iter().all(|&b| b == OLD), "bytes beyond the image changed");
+}
+
+#[test]
+fn an_image_of_one_block() {
+    let image = image(1, 2);
+    let mut slot = MemSlot::new();
+    apply_to(&bundle_of(&image, 1), &mut slot).unwrap();
+    assert_eq!(slot.bytes[..B], image);
+    assert!(slot.bytes[B..].iter().all(|&b| b == OLD));
+}
+
+#[test]
+fn an_image_that_fills_the_slot() {
+    let image = image(SLOT / B, 3);
+    let mut slot = MemSlot::new();
+    apply_to(&bundle_of(&image, 1), &mut slot).unwrap();
+    assert_eq!(slot.bytes, image);
+}
+
+#[test]
+fn a_file_slot_writes_its_range_only() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bundle-file-slot.img");
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+    file.write_all_at(&vec![OLD; 3 * SLOT], 0).unwrap();
+    let image = image(5, 4);
+    let range = SLOT as u64..2 * SLOT as u64;
+    let key = key().verifying_key();
+    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    apply(&bundle_of(&image, 1)[..], &accept, &mut FileSlot::new(&file, range.clone())).unwrap();
+
+    let mut disk = vec![0; 3 * SLOT];
+    File::open(&path).unwrap().read_exact_at(&mut disk, 0).unwrap();
+    assert_eq!(disk[SLOT..][..image.len()], image);
+    let others = [&disk[..SLOT], &disk[SLOT + image.len()..]];
+    assert!(others.iter().all(|r| r.iter().all(|&b| b == OLD)), "bytes outside the image changed");
+
+    // A slot refuses what lies outside it, whatever asks.
+    let mut slot = FileSlot::new(&file, range);
+    assert_eq!(slot.write_at(&[1], SLOT as u64).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(slot.read_back(&mut [0; 2], SLOT as u64 - 1).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert!(slot.write_at(&[1], u64::MAX).is_err());
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_cut_stream_leaves_no_first_block() {
+    let image = image(3, 5);
+    let bundle = bundle_of(&image, 1);
+    let at = payload_at(&bundle, &image);
+    for cut in [at, at + 100, at + B - 1, at + B, at + B + 1, at + image.len() / 2, bundle.len() - 1] {
+        let mut slot = MemSlot::new();
+        let result = apply_to(&bundle[..cut], &mut slot);
+        assert!(matches!(result, Err(Error::Truncated)), "cut at {cut}: {result:?}");
+        assert!(slot.first_block().iter().all(|&b| b == 0), "cut at {cut}: a first block");
+    }
+    // Cut before the image: nothing is written.
+    for cut in [0, 5, MAGIC.len() + 2, at - 64, at - 1] {
+        let mut slot = MemSlot::new();
+        assert!(matches!(apply_to(&bundle[..cut], &mut slot), Err(Error::Truncated)), "cut at {cut}");
+        assert!(slot.untouched(), "cut at {cut}: written");
+    }
+}
+
+#[test]
+fn a_byte_after_the_image_is_an_error() {
+    let image = image(2, 6);
+    let mut bundle = bundle_of(&image, 1);
+    bundle.push(0);
+    let mut slot = MemSlot::new();
+    assert!(matches!(apply_to(&bundle, &mut slot), Err(Error::TrailingBytes)));
+    assert!(slot.first_block().iter().all(|&b| b == 0));
+}
+
+#[test]
+fn another_image_than_the_signed_one_is_an_error() {
+    let image = image(3, 7);
+    let mut bundle = bundle_of(&image, 1);
+    let at = payload_at(&bundle, &image);
+    // In the first block, which is never written then, and in the body.
+    for corrupt in [at, at + B + 10, bundle.len() - 1] {
+        bundle[corrupt] ^= 0x40;
+        let mut slot = MemSlot::new();
+        assert!(matches!(apply_to(&bundle, &mut slot), Err(Error::Hash)), "corrupt at {corrupt}");
+        assert!(slot.first_block().iter().all(|&b| b == 0), "corrupt at {corrupt}");
+        bundle[corrupt] ^= 0x40;
+    }
+}
+
+#[test]
+fn a_bad_read_back_leaves_no_first_block() {
+    let image = image(3, 8);
+    let mut slot = MemSlot { corrupt_reads: true, ..MemSlot::new() };
+    assert!(matches!(apply_to(&bundle_of(&image, 1), &mut slot), Err(Error::ReadBack)));
+    assert!(slot.first_block().iter().all(|&b| b == 0));
+    assert_eq!(slot.bytes[B..image.len()], image[B..]);
+}
+
+/// Each write, read and sync of the slot fails in turn. Only a failure of the last
+/// sync can leave the new first block, which was then written without being synced.
+#[test]
+fn a_failing_slot_never_ends_with_the_first_block() {
+    let image = image(3 * (1 << 20) / B + 1, 9); // more than one chunk
+    let bundle = bundle_of(&image, 1);
+    let slot = |fail_at| MemSlot { fail_at, bytes: vec![OLD; image.len() + B], ..MemSlot::new() };
+    let mut good = slot(None);
+    apply_to(&bundle, &mut good).unwrap();
+    let ops = good.ops;
+    println!("{ops} operations");
+    for fail_at in 0..ops {
+        let mut slot = slot(Some(fail_at));
+        let result = apply_to(&bundle, &mut slot);
+        assert!(matches!(result, Err(Error::Slot(_))), "failing op {fail_at}: {result:?}");
+        let first = slot.first_block();
+        match fail_at {
+            0 => assert!(slot.bytes.iter().all(|&b| b == OLD), "the failed wipe changed the slot"),
+            _ if fail_at == ops - 1 => assert_eq!(first, &image[..B], "the last sync"),
+            _ => assert!(first.iter().all(|&b| b == 0), "failing op {fail_at}: a first block"),
+        }
+    }
+}
+
+#[test]
+fn refusals_come_before_any_write() {
+    let image = image(2, 10);
+    let other = SigningKey::from_bytes(&[8; 32]);
+    let check = |bundle: &[u8], key: &SigningKey, board: &str, versions: Versions, expected: fn(&Error) -> bool| {
+        let mut slot = MemSlot::new();
+        let key = key.verifying_key();
+        let result = apply(bundle, &Accept { key: &key, board, versions }, &mut slot);
+        assert!(result.as_ref().is_err_and(expected), "{result:?}");
+        assert!(slot.untouched(), "{result:?}: the slot was written");
+    };
+    let bundle = bundle_of(&image, 7);
+    check(&bundle, &other, BOARD, Versions::Any, |e| matches!(e, Error::Signature));
+    check(&bundle, &key(), "librem5", Versions::Any, |e| matches!(e, Error::Board(b) if b == BOARD));
+    check(&bundle, &key(), BOARD, Versions::Above(7), |e| matches!(e, Error::Version(7)));
+    check(&bundle, &key(), BOARD, Versions::Above(u64::MAX), |e| matches!(e, Error::Version(7)));
+    let mut big = vec![];
+    write(&mut big, BOARD, 1, &self::image(SLOT / B + 1, 11), &key()).unwrap();
+    check(&big, &key(), BOARD, Versions::Any, |e| matches!(e, Error::ImageLength(n) if *n == SLOT as u64 + BLOCK));
+
+    let mut slot = MemSlot::new();
+    let key = key().verifying_key();
+    apply(&bundle[..], &Accept { key: &key, board: BOARD, versions: Versions::Above(6) }, &mut slot).unwrap();
+}
+
+#[test]
+fn write_refuses_what_a_reader_would() {
+    let mut out = vec![];
+    let key = key();
+    assert!(write(&mut out, BOARD, 1, &[], &key).is_err());
+    assert!(write(&mut out, BOARD, 1, &[1; B + 1], &key).is_err());
+    assert!(write(&mut out, &"x".repeat(bundle::BOARD_MAX + 1), 1, &[1; B], &key).is_err());
+    assert!(out.is_empty());
+    write(&mut out, &"x".repeat(bundle::BOARD_MAX), 1, &[1; B], &key).unwrap();
+}
+
+/// Signs `manifest` as `write` would and appends `payload`: a bundle whose signature
+/// holds whatever the manifest's bytes are.
+fn signed(manifest: &[u8], payload: &[u8]) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let signature = key().sign(&[&MAGIC[..], manifest].concat());
+    let len = (manifest.len() as u16).to_le_bytes();
+    [&MAGIC[..], &len, manifest, &signature.to_bytes(), payload].concat()
+}
+
+#[test]
+fn the_format_is_as_documented() {
+    let image = image(1, 12);
+    let bundle = bundle_of(&image, 3);
+    let len = u16::from_le_bytes([bundle[8], bundle[9]]) as usize;
+    let manifest = &bundle[10..10 + len];
+    assert_eq!(signed(manifest, &image), bundle);
+    let decoded: Manifest = postcard::from_bytes(manifest).unwrap();
+    assert_eq!(decoded.image_len, B as u64);
+}
+
+#[test]
+fn a_manifest_with_bytes_after_it_is_refused() {
+    let image = image(1, 13);
+    let bundle = bundle_of(&image, 3);
+    let len = u16::from_le_bytes([bundle[8], bundle[9]]) as usize;
+    let manifest = [&bundle[10..10 + len], &[0]].concat();
+    let mut slot = MemSlot::new();
+    assert!(matches!(apply_to(&signed(&manifest, &image), &mut slot), Err(Error::Manifest)));
+    assert!(slot.untouched());
+}
+
+#[test]
+fn a_signed_manifest_with_a_bad_length_is_refused() {
+    for image_len in [0, 1, BLOCK - 1, BLOCK + 1, u64::MAX, u64::MAX - BLOCK + 1] {
+        let manifest = Manifest { board: BOARD.into(), version: 1, image_len, image_sha256: [0; 32] };
+        let manifest = postcard::to_allocvec(&manifest).unwrap();
+        let mut slot = MemSlot::new();
+        let result = apply_to(&signed(&manifest, &[1; B]), &mut slot);
+        assert!(matches!(result, Err(Error::ImageLength(n)) if n == image_len), "{image_len}: {result:?}");
+        assert!(slot.untouched());
+    }
+}
+
+#[test]
+fn a_manifest_too_long_is_refused_unread() {
+    let mut bundle = MAGIC.to_vec();
+    bundle.extend_from_slice(&(bundle::MANIFEST_MAX as u16 + 1).to_le_bytes());
+    let mut slot = MemSlot::new();
+    // No manifest follows: the length alone is refused.
+    assert!(matches!(apply_to(&bundle, &mut slot), Err(Error::ManifestLength(1025))));
+    assert!(slot.untouched());
+}
+
+/// splitmix64.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.next() as u8
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.byte()).collect()
+    }
+
+    /// Fewer than `max` bytes.
+    fn some(&mut self, max: usize) -> Vec<u8> {
+        let n = self.below(max);
+        self.bytes(n)
+    }
+}
+
+/// Arbitrary input reaches every check: the reader must not panic, must accept only
+/// the untouched original, and must never leave the new first block after a refusal.
+#[test]
+fn only_the_original_is_accepted() {
+    let image = image(2, 14);
+    let original = bundle_of(&image, 3);
+    let at = payload_at(&original, &image);
+    let mut rng = Rng(15);
+    let mut tried = 0;
+    let mut accepted = 0;
+    let mut check = |input: &[u8]| {
+        let mut slot = MemSlot::new();
+        let result = apply_to(input, &mut slot);
+        tried += 1;
+        if result.is_ok() {
+            assert_eq!(input, &original[..], "another input was accepted");
+            accepted += 1;
+        } else {
+            assert_ne!(slot.first_block(), &image[..B], "a refused input left the first block");
+        }
+    };
+
+    check(&original);
+    // Any bytes; most stop at the tag.
+    for _ in 0..5000 {
+        check(&rng.some(300));
+    }
+    // The tag and any length, then any bytes: these reach the signature.
+    for _ in 0..2000 {
+        check(&[&MAGIC[..], &rng.some(1200)].concat());
+    }
+    // Any manifest bytes, signed: these reach the decoder and the checks after it.
+    for _ in 0..2000 {
+        let manifest = rng.some(200);
+        check(&signed(&manifest, &rng.some(3 * B)));
+    }
+    // A well-formed manifest of any values, signed, with any payload.
+    for _ in 0..1000 {
+        let board = if rng.below(2) == 0 { BOARD.to_string() } else { String::from_utf8_lossy(&rng.some(80)).into() };
+        let image_len = match rng.below(3) {
+            0 => rng.next(),
+            1 => rng.below(4) as u64 * BLOCK,
+            _ => rng.below(5 * B) as u64,
+        };
+        let manifest = Manifest { board, version: rng.next(), image_len, image_sha256: rng.bytes(32).try_into().unwrap() };
+        check(&signed(&postcard::to_allocvec(&manifest).unwrap(), &rng.some(5 * B)));
+    }
+    // Every prefix.
+    for n in 0..original.len() {
+        check(&original[..n]);
+    }
+    // Every single-byte change of the header, the manifest and the signature.
+    for i in 0..at {
+        for flip in [0x01, 0x80, 0xff, rng.byte() | 1] {
+            let mut input = original.clone();
+            input[i] ^= flip;
+            check(&input);
+        }
+    }
+    println!("{tried} inputs, {accepted} accepted");
+    assert_eq!(accepted, 1);
+}
