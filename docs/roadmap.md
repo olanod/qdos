@@ -124,6 +124,10 @@ table.
      marker, and adds it first if there is none.**
    - `just smoke [profile] [board]` boots `qemu-x86` (the default, with KVM) or
      `qemu-aarch64` (emulated, about 5 s) and requires the same of both.
+   - `just smoke_slow [profile] [board]` (about 35 s) kills the system process after
+     it has run for 30 s and requires the reboot.
+   - The tests give QEMU's monitor its commands on standard input: a socket under a
+     deep checkout's `target/` had a path too long for a unix socket.
    - The container build (`just rc`) runs the daemon without its hardware layer on the
      host's kernel: a second environment for the stop and the failure of a service,
      with no VM.
@@ -165,10 +169,19 @@ table.
    - Seen once and not explained: the ctrl-alt-del test failed on the implementer's
      first run after the supervisor change, with no log kept. About 200 runs since
      passed, on both boards and profiles.
-   - Next (decided): when the system process fails, the supervisor reboots the
-     machine, and powers it off instead when the failure came within about 30 s of
-     the start, so a system that cannot run does not loop. A crash during a trial
-     boot then rolls back by itself, because the boot script consumed the trial.
+   - Done: when the system process fails, the supervisor reboots the machine, and
+     powers it off instead when the failure came within 30 s of the start, so a
+     system that cannot run does not loop. Exit code 0 still powers off and 42
+     restarts. Marker: `supervisor: rebooting after a failure (code=N)`, required by
+     `just smoke_slow`. A failure while the system is being stopped powers off: the
+     supervisor's own kill of a hung stop is the stop that was asked for (decided in
+     unit tests, not run in a VM). To add with the trial boot (A, milestone 2): a
+     failure during a trial always reboots, since the next boot is the old slot.
+   - Done: the daemon sets `kernel.sysrq` to 0 once `/proc` is mounted, in the
+     hardware layer only, so the container never touches the host's setting. The
+     clean-stop test presses a sysrq key first and requires that nothing happens
+     (without the write it ends with `code=137`); the kill tests ask for
+     `sysrq_always_enabled` on the kernel command line.
    - Next (decided): persistent logs keep only the log of a failure. The log ring
      lives in memory shared with the supervisor, which writes it to the root
      filesystem when the system process failed. To design: a format that stays
@@ -470,11 +483,12 @@ Known issues in the current code:
   long alias against every pattern runs inline in the device loop, so a hostile device
   can also slow device handling down. Decided: the daemon loads a fixed list at boot
   and matches nothing, which removes both.
-- **Any keyboard can end the system.** The kernel's sysrq keys are all enabled, on
-  the serial console too: the smoke test uses one to kill every process, and others
-  reboot or crash the machine at once. On the device that is any keyboard plugged in,
-  or anything that presents itself as one. The daemon should restrict sysrq at boot,
-  and the test then asks for it on the kernel command line.
+- **Fixed: any keyboard could end the system.** The kernel's sysrq keys were all
+  enabled, on the serial console too: one kills every process, and others reboot or
+  crash the machine at once. On the device that is any keyboard plugged in, or
+  anything that presents itself as one. The daemon now turns them off at boot (B4).
+  Whoever sets the kernel command line can turn them back on, and owns the device
+  anyway.
 - **The root filesystem is found by its label,** which any disk can carry. A disk
   present at boot can win the race against the real one (A2: name the root by UUID on
   the kernel command line).
@@ -488,8 +502,10 @@ Known issues in the current code:
   variable is a test hook and belongs to dev builds only (B5).
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
   what the board's lock file names (A1).
-- **Any crash, and any service that ends, powers the device off** (B4). Decided: it
-  reboots, and powers off only when the failure came right after the start.
+- **Fixed: any crash, and any service that ends, powered the device off.** It now
+  reboots, and powers off only when the failure came within 30 s of the start (B4).
+  A system that fails every time after those 30 s reboots for as long as the battery
+  lasts.
 
 Until B5 lands, no less-privileged or network-reachable client talks to the daemon:
 any client can still shut the system down or reboot it, read the log, and read every
@@ -508,8 +524,8 @@ plan reviewed first:
 2. **Fixed module list:** qdboot stores the listed modules uncompressed in load order
    and the daemon loads them with `finit_module`. The alias database, the
    decompressor and the `hw-*` features go.
-3. **B4, the rest:** the supervisor's failure policy, then the failure log. Sysrq is
-   restricted at boot, and the test that needs it asks on the kernel command line.
+3. **B4, the rest:** the failure log. The failure policy and the sysrq restriction
+   are done.
 4. **A, milestone 2: trial and rollback.** Arm and commit in the daemon, fault hooks,
    and the harness runs the update, the rollback and the unloadable-kernel cases.
 5. **B5:** the spawner with the test process; then the protocol; then the fds.
