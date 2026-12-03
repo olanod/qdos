@@ -1,5 +1,8 @@
 use qdos_system_api::storage::{MountInfo, PartInfo};
-use rustix::{io::Errno, mount::MountFlags};
+use rustix::{
+    io::Errno,
+    mount::{MountFlags, UnmountFlags, unmount},
+};
 use tokio::{fs, io, task::spawn_blocking};
 use tracing::{debug, info, warn};
 
@@ -51,6 +54,15 @@ pub async fn mount_root(name: &str, size_bytes: u64, fs: btrfs::Info) -> io::Res
         fs_uuid: fs.uuid,
         mount_point: ROOT_MOUNT.into(),
     })
+}
+
+/// Unmounts the root filesystem. One that was never mounted is no failure.
+pub fn unmount_root() {
+    match unmount(ROOT_MOUNT, UnmountFlags::empty()) {
+        Ok(()) => info!("Unmounted {ROOT_MOUNT}"),
+        Err(Errno::INVAL | Errno::NOENT) => {}
+        Err(e) => warn!("Failed to unmount {ROOT_MOUNT}: {e}"),
+    }
 }
 
 /// Size in bytes of the disk or partition `name`, 0 if unknown.

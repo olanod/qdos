@@ -28,3 +28,6 @@ impl Devices {
         std::future::pending().await
     }
 }
+
+/// The host owns /qdos: there is nothing to unmount.
+pub fn unmount_root() {}

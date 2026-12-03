@@ -32,6 +32,13 @@ struct Services {
 /// Starts the services, announces the system ready and runs until a signal, a
 /// client's request or a service ending on its own, then stops them in order.
 pub async fn run() -> Outcome {
+    let mut sigterm = match signal(SignalKind::terminate()) {
+        Ok(sigterm) => sigterm,
+        Err(e) => {
+            error!("Registering SIGTERM failed: {e}");
+            return Outcome::Failure("SIGTERM registration");
+        }
+    };
     let bus = Bus::new(256);
     // The device task reports network interfaces to the network task, which
     // stops once the devices are dropped.
@@ -54,7 +61,6 @@ pub async fn run() -> Outcome {
     });
     ready(&bus);
 
-    let mut sigterm = signal(SignalKind::terminate()).expect("register SIGTERM");
     let stop_signal = async {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}

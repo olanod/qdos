@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tokio::fs;
+use tracing::warn;
 
 const PREFIXES: &[&str] = &[
     "pci:",
@@ -33,31 +34,35 @@ pub struct ModulesDb {
 }
 
 impl ModulesDb {
+    /// The modules under `base_path`, none if `modules.alias` or `modules.dep` is
+    /// missing: a kernel may have every driver built in.
     pub async fn new(base_path: PathBuf) -> Self {
-        let read = async |name| fs::read_to_string(base_path.join(name)).await.expect(name);
-        let (alias, dep) = (read("modules.alias").await, read("modules.dep").await);
+        let read = async |name| fs::read_to_string(base_path.join(name)).await;
+        let (alias, dep) = match (read("modules.alias").await, read("modules.dep").await) {
+            (Ok(alias), Ok(dep)) => (alias, dep),
+            (Err(e), _) | (_, Err(e)) => {
+                warn!("No modules in {}: {e}", base_path.display());
+                Default::default()
+            }
+        };
         Self::parse(base_path, &alias, &dep)
     }
 
     fn parse(base_path: PathBuf, modalias: &str, dep: &str) -> Self {
-        let mut moddep: HashMap<PathBuf, Vec<PathBuf>> =
-            dep
-                .lines()
-                .fold(HashMap::new(), |mut map, l| {
-                    let (m, deps) = l.split_once(':').expect("':' in every line");
-                    map.insert(
-                        PathBuf::from(m),
-                        deps.split_whitespace().map(PathBuf::from).collect(),
-                    );
-                    map
-                });
-
-        for key in moddep.keys().cloned().collect::<Vec<_>>() {
-            let mut ordered = Vec::new();
-            let mut visited = HashSet::new();
-            Self::collect_deps(&moddep, &key, &mut ordered, &mut visited);
-            *moddep.get_mut(&key).expect("key exists") = ordered;
-        }
+        // A line without `:` is skipped.
+        let direct: HashMap<PathBuf, Vec<PathBuf>> = dep
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .map(|(m, deps)| (PathBuf::from(m), deps.split_whitespace().map(PathBuf::from).collect()))
+            .collect();
+        let moddep = direct
+            .keys()
+            .map(|m| {
+                let mut ordered = Vec::new();
+                Self::collect_deps(&direct, m, &mut ordered, &mut HashSet::new());
+                (m.clone(), ordered)
+            })
+            .collect();
 
         let modalias = Self::parse_modalias(modalias);
         ModulesDb {
@@ -113,7 +118,7 @@ impl ModulesDb {
             .flat_map(|module| {
                 let files = self.resolve(&module);
                 if files.is_none() {
-                    tracing::warn!("Module not found: {module}");
+                    warn!("Module not found: {module}");
                 }
                 files.into_iter().flatten()
             })
@@ -302,6 +307,20 @@ kernel/net/packet/af_packet_diag.ko.gz: kernel/net/packet/af_packet.ko.gz
     fn names_match_whole_files() {
         let files = db().files_to_load(["af_packet".into()], &[], &mut HashSet::new());
         assert_eq!(files, [PathBuf::from("/lib/modules/test/kernel/net/packet/af_packet.ko.gz")]);
+    }
+
+    #[test]
+    fn a_line_without_colon_is_skipped() {
+        let db = ModulesDb::parse(PathBuf::from("/m"), "", "garbage\nkernel/a.ko.gz:\n");
+        let files = db.files_to_load(["a".into()], &[], &mut HashSet::new());
+        assert_eq!(files, [PathBuf::from("/m/kernel/a.ko.gz")]);
+    }
+
+    #[tokio::test]
+    async fn missing_files_mean_no_modules() {
+        let db = ModulesDb::new(PathBuf::from("/nonexistent/lib/modules")).await;
+        assert!(db.find_modules(STICK).is_empty());
+        assert!(db.files_to_load(["af_packet".into()], &[], &mut HashSet::new()).is_empty());
     }
 
     #[test]

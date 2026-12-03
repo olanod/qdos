@@ -1,4 +1,4 @@
-use std::{process::exit, thread, time::Duration};
+use std::{io, process::exit, thread, time::Duration};
 
 use rustix::{
     fs::sync,
@@ -11,7 +11,7 @@ use signal_hook::{
     iterator::Signals,
 };
 use tokio::runtime::Builder;
-use tracing::{trace, warn};
+use tracing::{error, info, trace, warn};
 
 use crate::system::Outcome;
 
@@ -31,99 +31,10 @@ unsafe extern "C" {
 }
 
 /// Entry point: fork a supervisor (PID1) and run the system in the child.
-pub fn boot() {
+pub fn boot() -> ! {
     trace!("Booting qdos");
-    std::panic::set_hook(Box::new(|info| {
-        let location = info.location().map(|l| l.to_string()).unwrap_or_default();
-        let payload = info
-            .payload()
-            .downcast_ref::<&'static str>()
-            .unwrap_or(&"🙈");
-        tracing::error!("PANIC!!\n{payload}\n└─ at {location}");
-    }));
-
-    let signals = Signals::new([SIGINT, SIGTERM, SIGCHLD]).expect("install signal handle");
-    // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
-    let pid = unsafe { fork() };
-    if pid == -1 {
-        warn!("fork() failed, running without supervisor");
-        return run_system();
-    }
-    let Some(sys_pid) = Pid::from_raw(pid) else {
-        return run_system(); // child (pid == 0)
-    };
-
-    supervise(sys_pid, signals);
-}
-
-/// PID1 supervisor: reap the system child, relay signals with escalation.
-fn supervise(sys_pid: Pid, mut signals: Signals) {
-    // Have the kernel send ctrl-alt-del to us as SIGINT instead of rebooting.
-    // Not permitted in a container or as an unprivileged user.
-    let _ = reboot(RebootCommand::CadOff);
-    let mut shutdown_started = false;
-    for signal in signals.forever() {
-        match Signal::from_named_raw(signal) {
-            Some(Signal::CHILD) => {
-                let Ok(Some((pid, status))) = wait(WaitOptions::UNTRACED) else {
-                    warn!("Failed to wait child process");
-                    break;
-                };
-                tracing::info!("supervisor: reaped child {pid} (sys_pid={sys_pid}) status={status:?}");
-                if pid == sys_pid {
-                    let exit_code = status
-                        .exit_status()
-                        .inspect(|c| tracing::warn!("supervisor: system stopped with exit code {c}"))
-                        .or_else(|| {
-                            status
-                                .terminating_signal()
-                                .inspect(|s| tracing::warn!("supervisor: system stopped by signal {s}"))
-                                .map(|s| 128 + s)
-                        })
-                        .unwrap_or(0);
-                    let cmd = if status.exit_status() == Some(42) {
-                        tracing::warn!("supervisor: restart requested by system");
-                        RebootCommand::Restart
-                    } else {
-                        tracing::warn!("supervisor: powering off (code={exit_code})");
-                        RebootCommand::PowerOff
-                    };
-                    sync();
-                    let _ = reboot(cmd);
-                    exit(exit_code);
-                }
-            }
-            Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
-                trace!("got {sig:?}");
-                if shutdown_started {
-                    trace!("Repeated signal, forcing kill");
-                    let _ = kill_process(sys_pid, Signal::KILL);
-                    continue;
-                }
-                shutdown_started = true;
-                thread::spawn(move || {
-                    const GRACE: Duration = Duration::from_secs(1);
-                    if sig == Signal::INT {
-                        let _ = kill_process(sys_pid, Signal::INT);
-                        thread::sleep(GRACE);
-                    }
-                    let _ = kill_process(sys_pid, Signal::TERM);
-                    thread::sleep(GRACE);
-                    trace!("Timed out, DIE {sys_pid}!");
-                    let _ = kill_process(sys_pid, Signal::KILL);
-                });
-            }
-            _ => {}
-        }
-    }
-    trace!("bye!");
-    sync();
-    let _ = reboot(RebootCommand::Halt);
-}
-
-fn run_system() {
-    // Install a panic hook so tokio task panics are visible in the serial
-    // console instead of being swallowed silently.
+    // Inherited by the system process, where tokio task panics would otherwise
+    // go unseen on the serial console.
     std::panic::set_hook(Box::new(|info| {
         let location = info
             .location()
@@ -135,13 +46,114 @@ fn run_system() {
             .copied()
             .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
             .unwrap_or("<non-string panic>");
-        tracing::error!("PANIC at {location}: {payload}");
+        error!("PANIC at {location}: {payload}");
     }));
 
-    let rt = Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
+    let signals = match Signals::new([SIGINT, SIGTERM, SIGCHLD]) {
+        Ok(signals) => signals,
+        Err(e) => {
+            error!("supervisor: installing the signal handlers failed: {e}");
+            end(1, RebootCommand::PowerOff);
+        }
+    };
+    // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
+    let pid = unsafe { fork() };
+    if pid == -1 {
+        error!("supervisor: fork failed: {}", io::Error::last_os_error());
+        end(1, RebootCommand::PowerOff);
+    }
+    let Some(sys_pid) = Pid::from_raw(pid) else {
+        run_system(); // child (pid == 0)
+    };
+    supervise(sys_pid, signals)
+}
+
+/// PID1 supervisor: reap the children, relay signals with escalation, and end
+/// the machine when the system process ends.
+fn supervise(sys_pid: Pid, mut signals: Signals) -> ! {
+    // Have the kernel send ctrl-alt-del to us as SIGINT instead of rebooting.
+    // Not permitted in a container or as an unprivileged user.
+    let _ = reboot(RebootCommand::CadOff);
+    let mut shutdown_started = false;
+    loop {
+        for signal in signals.wait() {
+            match Signal::from_named_raw(signal) {
+                // Every child that ended; one that merely stopped is not reported.
+                Some(Signal::CHILD) => {
+                    while let Ok(Some((pid, status))) = wait(WaitOptions::NOHANG) {
+                        info!("supervisor: reaped child {pid} (sys_pid={sys_pid}) status={status:?}");
+                        if pid != sys_pid {
+                            continue;
+                        }
+                        let (exit_status, signal) = (status.exit_status(), status.terminating_signal());
+                        if let Some(c) = exit_status {
+                            warn!("supervisor: system stopped with exit code {c}");
+                        }
+                        if let Some(s) = signal {
+                            warn!("supervisor: system stopped by signal {s}");
+                        }
+                        if let Some((code, cmd)) = ending(exit_status, signal) {
+                            end(code, cmd);
+                        }
+                    }
+                }
+                Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
+                    trace!("got {sig:?}");
+                    if shutdown_started {
+                        trace!("Repeated signal, forcing kill");
+                        let _ = kill_process(sys_pid, Signal::KILL);
+                        continue;
+                    }
+                    shutdown_started = true;
+                    thread::spawn(move || {
+                        const GRACE: Duration = Duration::from_secs(1);
+                        if sig == Signal::INT {
+                            let _ = kill_process(sys_pid, Signal::INT);
+                            thread::sleep(GRACE);
+                        }
+                        let _ = kill_process(sys_pid, Signal::TERM);
+                        thread::sleep(GRACE);
+                        trace!("Timed out, DIE {sys_pid}!");
+                        let _ = kill_process(sys_pid, Signal::KILL);
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The supervisor's exit code and what becomes of the machine, for a system
+/// process that exited with `exit_status` or was killed by `signal`: exit code 42
+/// restarts it, anything else powers it off. Nothing if it has not ended.
+fn ending(exit_status: Option<i32>, signal: Option<i32>) -> Option<(i32, RebootCommand)> {
+    let code = exit_status.or(signal.map(|s| 128 + s))?;
+    let cmd = if code == 42 { RebootCommand::Restart } else { RebootCommand::PowerOff };
+    Some((code, cmd))
+}
+
+/// Syncs, unmounts the root and runs `cmd`; exits with `code` where that is not
+/// permitted.
+fn end(code: i32, cmd: RebootCommand) -> ! {
+    sync();
+    hw::unmount_root();
+    if cmd == RebootCommand::Restart {
+        warn!("supervisor: restart requested by system");
+    } else {
+        warn!("supervisor: powering off (code={code})");
+    }
+    let _ = reboot(cmd);
+    exit(code)
+}
+
+fn run_system() -> ! {
+    let rt = match Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            error!("Building the runtime failed: {e}");
+            exit(1);
+        }
+    };
     let code = match rt.block_on(system::run()) {
         Outcome::Stop => 0,
         // The supervisor restarts the machine on this code.
@@ -153,37 +165,16 @@ fn run_system() {
     exit(code);
 }
 
-#[cfg(feature = "distro-linux")]
-mod kernel {
-    use tokio::{fs, sync::OnceCell};
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    static RELEASE: OnceCell<String> = OnceCell::const_new();
-    pub async fn release() -> &'static str {
-        RELEASE
-            .get_or_init(async || match read_release().await {
-                Ok(rel) => rel,
-                Err(e) => {
-                    tracing::warn!("Failed to read kernel release: {e}");
-                    // Fall back to uname — always available after /proc is mounted.
-                    rustix::system::uname()
-                        .release()
-                        .to_str()
-                        .unwrap_or("unknown")
-                        .to_owned()
-                }
-            })
-            .await
-            .as_str()
-    }
-
-    async fn read_release() -> std::io::Result<String> {
-        let entry = fs::read_dir("/usr/share/kernel")
-            .await?
-            .next_entry()
-            .await?
-            .ok_or_else(|| std::io::Error::other("/usr/share/kernel is empty"))?;
-        fs::read_to_string(entry.path().join("kernel.release"))
-            .await
-            .map(|s| s.trim().into())
+    #[test]
+    fn exit_code_42_restarts_anything_else_powers_off() {
+        assert_eq!(ending(Some(42), None), Some((42, RebootCommand::Restart)));
+        assert_eq!(ending(Some(0), None), Some((0, RebootCommand::PowerOff)));
+        assert_eq!(ending(Some(1), None), Some((1, RebootCommand::PowerOff)));
+        assert_eq!(ending(None, Some(9)), Some((137, RebootCommand::PowerOff)));
+        assert_eq!(ending(None, None), None);
     }
 }

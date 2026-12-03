@@ -20,9 +20,10 @@ use rustix::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsStr,
     fs::File,
     io::{BufReader, Read},
-    os::fd::OwnedFd,
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
     str,
 };
@@ -39,6 +40,8 @@ pub(crate) mod display;
 pub mod input;
 mod modules_db;
 pub(crate) mod storage;
+
+pub(crate) use storage::unmount_root;
 
 /// Read a sysfs file and trim whitespace. Returns empty string on failure.
 pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
@@ -102,7 +105,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         Some(KOBJECT_UEVENT),
     )?;
     net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
-    let kernel_ver = crate::kernel::release().await;
+    let modules = Path::new("/lib/modules").join(OsStr::from_bytes(system::uname().release().to_bytes()));
     let mut hw = Devices {
         displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
         inputs: input::Inputs::new(bus.clone()),
@@ -112,7 +115,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         ifaces: HashMap::new(),
         net,
         tried: HashSet::new(),
-        mod_db: ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await,
+        mod_db: ModulesDb::new(modules).await,
         uevents: AsyncFd::with_interest(socket, Interest::READABLE)?,
     };
     let boot_mods = BOARD_MODULES.iter().chain(ESSENTIAL_MODULES).map(|m| m.to_string());
