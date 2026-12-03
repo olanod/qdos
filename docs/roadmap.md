@@ -252,14 +252,15 @@ table.
      hands it to init as an environment variable).
    - qdboot caches the packages it downloads, so packing works offline. They are
      verified on every use (see "Package verification").
-   - `just smoke` (about 3 s) boots the image seven times in parallel and judges each
+   - `just smoke` (about 3 s) boots the image eight times in parallel and judges each
      serial log, since QEMU's exit status says nothing (a crash and a clean stop both
      power off). One VM is stopped with ctrl-alt-del from outside; in two the system
      process is killed with sysrq, one of them booted without `qd.root`; in one the
      kernel's OOM killer takes the system process alone, and the supervisor has to
      kill what is left; in two the user process ends early, by breaking the protocol
      and by exiting, each after starting a process of its own, and the system has to
-     run on with neither; in one it ignores SIGTERM, and the stop has to kill it. The
+     run on with neither; in two it ignores SIGTERM, in one of them writing to its
+     log without pause, and the stop has to kill it. The
      first requires "System ready", one INFO marker per behaviour it guards, and the
      supervisor's stop with `code=0`; the others require the supervisor's line for
      their ending; none may print `PANIC`. **A step that changes a behaviour names its
@@ -638,7 +639,7 @@ is the path that needs nothing new from the process.
   `/dev/null` on stdin and stdout, in a cgroup of its own. If any of that fails the
   program is not run.
 - Its stderr is logged line by line as `INFO user: …`: decoded lossily, control
-  characters escaped, cut at 4 KiB. The daemon's own lines about it come from
+  characters escaped, cut at 4 KiB, and limited (see "Built: a limit on its log"). The daemon's own lines about it come from
   `user_process`, so the process cannot write a line that reads as the daemon's.
 - When it ends, the daemon warns and goes on: it is not restarted yet, and it
   cannot end the system. At a stop it is told so, then gets 200 ms, SIGTERM, 200 ms
@@ -821,7 +822,7 @@ is the path that needs nothing new from the process.
   refused move, seen to fail without the join; and how many pids the root cgroup's
   list shows it, some 80.
 - How long a kill takes to show as an exit: after a fault 0 to 40 ms on x86 and 15
-  to 64 ms on emulated aarch64 (41 runs), at a stop 2 to 3 ms and 13 to 17 ms (12
+  to 122 ms on emulated aarch64 (53 runs), at a stop 2 to 4 ms and 13 to 48 ms (34
   runs), where the stand-in has closed its devices by then. The likely cause: a
   process's end closes what it holds, and for each input device closed the kernel
   waits out an RCU grace period (`evdev_release`, read in v6.18; timed on the
@@ -834,9 +835,42 @@ is the path that needs nothing new from the process.
 - The stop's total is unchanged: about 204 ms on x86 and 240 ms on emulated aarch64.
 - Not tested: the three fallbacks; a join that fails; the limit being reached; a
   stop that arrives while a killed process has not ended (`did not end`); any
-  hardware. No run overran the old 100 ms, so the wait without a limit was not seen
-  to fail first. A spawn that fails half-way, with the program already running,
-  kills the first process only.
+  hardware. One run took 122 ms, past the old limit, but after the change: the wait
+  without a limit was not seen to fail first as a test. A spawn that fails half-way,
+  with the program already running, kills the first process only.
+- The stop's 100 ms is what the two smoke tests of a process that ignores SIGTERM
+  lean on. If one fails on emulated aarch64 with `did not stop`, look there first.
+
+**Built: a limit on its log** (`read_lines` in `system/src/user_process.rs`).
+
+- The process may log 8 KiB at once, then 2 KiB a second, counted as logged: with
+  the logger's prefix and with control characters escaped. Past that the daemon
+  leaves its pipe unread, so the process blocks in its write: no line is dropped,
+  nothing counts drops, and the daemon spends no time reading a flood. A host test
+  with the clock paused pins the rate; seen to fail first.
+- Why: the log is the serial console, written as each line comes, and the ring kept
+  for a failure. A console of 115200 baud carries about 11 KiB a second, and the
+  stop has 1.1 s to spare inside the supervisor's 2 s: the burst and the rate take
+  0.9 s of it at most.
+- Measured before the limit, with a stand-in that writes 4 KiB lines without pause
+  and ignores SIGTERM (`qd.user-test=flood`), about 250 KiB a second on the x86
+  VM's console:
+  - On aarch64 a stop during the flood ended cleanly, in 480 ms.
+  - On x86 the VM no longer heard its keyboard: ctrl-alt-del did nothing in 15 s,
+    and a sysrq key printed nothing, though sysrq passes through no process. The
+    daemon was never asked to stop. With the process's lines kept off the console
+    (`QDOS_LOG=warn`) the same stop took 500 ms, after 30 s of flood. So the cause
+    is the volume on the emulated serial port; which part of the emulation was not
+    looked for.
+  - The watchdog did not fire in 16 s and in 30 s of flood on x86.
+- With the limit the smoke test of that stand-in passes on both boards: it is
+  stopped with `signal 9` and the system ends with code 0.
+- After the process ends, what is left in its pipe is still read at the rate: a
+  process that flooded and then crashed has its last words up to half a minute late
+  (the pipe holds 64 KiB), or not at all if the system stops first.
+- Not measured: a stop during a flood on a slow console. The limit bounds the
+  process's share of it, but the daemon's own lines still wait for the port, and
+  for the logger's lock, which is not fair. No hardware.
 
 Open after these slices:
 
@@ -854,8 +888,8 @@ Open after these slices:
 - No memory limit: the process can use all memory. The OOM killer then takes the
   largest process, which is the system process only while the user process is
   small. The figure waits on a decision; the limit of 1024 processes is a guess.
-- Its stderr is not throttled, and the logger writes the serial port synchronously,
-  so it can slow the daemon by logging; its lines also fill the failure log's ring.
+- The logger writes the serial port synchronously, from whichever task logs: a slow
+  console slows the daemon, whoever fills it.
 - Nothing limits how often it sends requests, beyond the one pending reply, and there
   is no deadline for its Hello: a process that never says it runs on, unserved.
 - A process that exits on its own can be logged as having closed its connection, and
@@ -961,6 +995,13 @@ Known issues in the current code:
   protocol fault, with the devices revoked but everything else it had, and after
   the first process's own exit too. The process now runs in a cgroup it cannot
   leave, limited to 1024 processes, and every kill takes the whole cgroup (B5).
+- **Narrowed: the user process could fill the log without limit.** Each line it
+  wrote went to the serial console, which the daemon writes as the line comes, and
+  to the ring kept for a failure, which it could empty of the daemon's own lines
+  within a second. On the x86 VM such a flood left the machine deaf to its
+  keyboard. Its log is now read at 2 KiB a second past a burst of 8 KiB, and it
+  waits in its write for the rest (B5). What is left: on a slow console the
+  daemon's own lines wait their turn too, and that was not measured.
 - **Fixed: the uevent socket was inherited by any process the daemon started.** It
   was not close-on-exec.
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
@@ -989,8 +1030,8 @@ plan reviewed first:
    the bundle's format and the slot write are built; the updater waits on three
    decisions (A6).
 5. **B5:** done: the spawner with the test process, the protocol, input as
-   descriptors, the display as a lease, and the process's cgroup. What each leaves
-   open is listed in its section.
+   descriptors, the display as a lease, the process's cgroup and the limit on its
+   log. What each leaves open is listed in its section.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace. Of milestone 3,
    the link crate's frames and hello are built.
 
@@ -1037,6 +1078,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 - After a protocol fault the daemon waits for the killed process's exit without a
   time limit; only a stop ends the wait (B5).
 - The user process may run 1024 processes and threads: a guess (B5).
+- The user process's log is limited to 8 KiB at once and 2 KiB a second, and past
+  that it blocks in its write instead of losing lines: a process that logs heavily
+  runs slower. The figures come from a 115200-baud console (B5).
 
 **Open:**
 
