@@ -243,6 +243,10 @@ and the smoke test green on both profiles:
      dependencies too, and a module that fails is not tried again until reboot. When
      the uevent buffer overflows, the coldplug runs again; a lost `remove` is not
      recovered.
+   - Not verified: module names now match whole file names, and only the QEMU kernels
+     (x86 booted, aarch64 checked against its package) were looked at. The lists for
+     the Pi Zero 2 W and the Librem 5 have to be checked against their kernels'
+     `modules.dep`; a name that misses is one WARN and a board without that driver.
    - Until slice 5, a device loop that ends with an error is only logged, and the
      system runs on without device handling.
 3. Input manager. It has a uevent socket of its own today; one reader should remain.
