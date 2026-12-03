@@ -51,10 +51,22 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      old ones had a wrong `..`, no volume label, a wrong free count, short names
      that collided, and directories limited to one cluster. Files that do not fit are
      an error.
-   - The initrd carries every module of the kernel package: 887 files, 24.6 MB, for
-     the QEMU boards. With a module list per board, qdboot can store the few that are
-     left uncompressed and the daemon loads them with `finit_module`: no decompressor
-     in PID1, whatever compression the kernel package uses.
+   - Done for the QEMU boards: `modules = [...]` in a profile, and qdboot packs only
+     those and what they depend on, with `modules.dep` and `modules.alias` filtered to
+     match. A name the kernel package does not have fails the build. About 890 module
+     files became about 30, and the release initrd went from 27 MB to under 4 MB;
+     boot time did not change.
+   - No longer packed, each of which used to load: the empty CD-ROM drive's driver,
+     the PS/2 mouse, QEMU's firmware-config driver, `virtio_mmio` on aarch64, and
+     `uas`. The x86 list keeps `button`, which makes the power button an input device.
+   - btrfs still needs `crc32c_cryptoapi` on 6.18, and `modules.dep` does not lead to
+     it, so the lists name it. Tried without: the root does not mount on either board
+     and the smoke test fails.
+   - A profile without the key packs every module, as before: the Pi and Librem 5
+     lists cannot be checked without the hardware.
+   - Possible next, see Open questions: qdboot stores the listed modules uncompressed
+     and the daemon loads them with `finit_module`, so PID1 needs no decompressor
+     whatever compression the kernel package uses.
    - Open: the Pi Zero 2 W image cannot load a module. Its kernel ships modules
      compressed with xz, the daemon reads only gzip, and neither kernel can decompress
      modules itself (`CONFIG_MODULE_DECOMPRESS` is off). Either qdboot recompresses
@@ -91,14 +103,16 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
      hands it to init as an environment variable).
    - qdboot caches the packages it downloads, so packing works offline. They are
      verified on every use (see "Package verification").
-   - `just smoke` (about 3 s) boots the image, stops it with ctrl-alt-del from outside
-     the VM and judges the serial log, since QEMU's exit status says nothing (a crash
-     and a clean stop both power off). It requires "System ready", one INFO marker per
-     behaviour it guards (today: DHCP configured), the supervisor's stop with `code=0`,
-     and no `PANIC`. **A step that changes a behaviour names its marker, and adds it
-     first if there is none.**
+   - `just smoke` (about 3 s) boots the image three times in parallel and judges each
+     serial log, since QEMU's exit status says nothing (a crash and a clean stop both
+     power off). One VM is stopped with ctrl-alt-del from outside, one has an IPC task
+     that cannot start, and in one the kernel kills the system process (sysrq). The
+     first requires "System ready", one INFO marker per behaviour it guards, and the
+     supervisor's stop with `code=0`; the others require the supervisor's line for
+     their ending; none may print `PANIC`. **A step that changes a behaviour names its
+     marker, and adds it first if there is none.**
    - `just smoke [profile] [board]` boots `qemu-x86` (the default, with KVM) or
-     `qemu-aarch64` (emulated, 5 to 10 s) and requires the same markers of both.
+     `qemu-aarch64` (emulated, about 5 s) and requires the same of both.
    - The container build (`just rc`) is the quick way to exercise a path the VM does
      not reach: `QDOS_SOCKET` set to a path that cannot exist makes the IPC task fail.
    - Not built yet: a data partition that survives rebuilds (when something keeps
@@ -121,18 +135,24 @@ the card itself and sizes it then (proposed), or the device grows it at first bo
      loaded by modalias only during the boot-time scan.
 3. **Tasks instead of actors** (see below).
 4. **Hardening the update path depends on,** in this order:
-   - Markers first: `just smoke` also boots a system whose IPC task fails
+   - Done, markers first: `just smoke` also boots a system whose IPC task fails
      (`QDOS_SOCKET` names a path that cannot exist) and one whose system process is
-     killed from outside (sysrq, no hook in the daemon). Both triggers were tried by
-     hand on both boards. The second is the gate for the supervisor on every profile.
-     The first loses its trigger if B5 removes the listening socket; what replaces it
-     is decided there.
-   - The supervisor reaps every child that ended and ignores one that merely stopped
-     (today a stopped system process reads as "exited with 0" and powers the device
-     off). It unmounts the root before the reboot or power-off; `sync` stays.
-   - Nothing the image or the environment can lack panics at boot: missing module
-     files mean no modules, the kernel release comes from `uname`, and a runtime or a
-     signal handler that cannot be set up ends with the failure code.
+     killed from outside (sysrq, no hook in the daemon). The second is the gate for
+     the supervisor on every profile. The first loses its trigger if B5 removes the
+     listening socket; what replaces it is decided there.
+   - Done: the supervisor reaps every child that ended and ignores one that merely
+     stopped (a stopped system process used to read as "exited with 0" and powered
+     the device off). It unmounts the root before the reboot or power-off, and `sync`
+     stays. Marker: `Unmounted /qdos`. The stop takes 13 ms on x86 with it. The policy
+     is unchanged: exit code 42 restarts the machine, anything else powers it off.
+   - Done: nothing the image or the environment can lack panics at boot. Missing
+     module files mean no modules, the kernel release comes from `uname`, and a
+     runtime or a signal handler that cannot be set up ends with the failure code.
+     PID 1 powers the machine off when it cannot install its signal handlers or fork;
+     it used to panic, or run the system inside PID 1.
+   - Seen once and not explained: the ctrl-alt-del test failed on the implementer's
+     first run after the supervisor change, with no log kept. About 200 runs since
+     passed, on both boards and profiles.
    - Waiting on a decision (see Open questions): what the supervisor does when the
      system process fails, and what "persistent logs" keeps.
    - Deferred until something needs them: killing the processes left behind (there are
@@ -413,7 +433,8 @@ Known issues in the current code:
 - **Plugging in a device can load any driver in the initrd.** The device names the
   driver through its modalias, as on any Linux system with udev, so each module in the
   image is attack surface for whoever can plug something in. The per-board module list
-  (A1) is the allowlist: a module that is not in the image cannot be loaded. Matching a
+  (A1) is the allowlist: a module that is not in the image cannot be loaded. The QEMU
+  boards have one; the Pi and Librem 5 images still carry every module. Matching a
   long alias against every pattern runs inline in the device loop, so a hostile device
   can also slow device handling down.
 - **The root filesystem is found by its label,** which any disk can carry. A disk
@@ -438,13 +459,14 @@ key typed.
 ## Next
 
 B3 is done: the daemon is plain tasks, and neither the broker nor `kameo` is left.
-What can move without a decision:
+The parts of B4 and A1 that needed no decision are done too. Everything that is left
+starts with an answer:
 
-- **B4, hardening:** in progress, in the order listed under track B. Its last two
-  pieces wait on a decision each.
-- **A1, the module list per board:** in progress in qdboot.
-
-B5 is a proposal with five questions (see its section); nothing of it is built yet.
+- **B4:** what the supervisor does when the system process fails, and what persistent
+  logs keep.
+- **B5:** the five questions of its proposal; nothing of it is built yet.
+- **Modules:** whether the daemon keeps matching aliases, and the lists for the boards
+  that need hardware to check.
 
 Track A waits on decisions 1, 2 and 6 of [boot-updates.md](boot-updates.md) for its
 first milestone, the image booting through U-Boot: the state crate
