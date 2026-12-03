@@ -276,9 +276,17 @@ and the smoke test green on both profiles:
    - Done: requests are typed at the IPC edge (see Security). `System` no longer reads
      the broker. A log reply larger than a frame used to be dropped whole; the query
      now returns the newest entries that fit.
-   - The bus replaces the broker: one bounded `broadcast` plus the retained state
-     events, replayed on subscribe (which removes the 2 s sleep in the container
-     build). Each client is a task with its own patterns. `qdos-broker` goes.
+   - Done: the bus replaced the broker (`system/src/bus.rs`): one bounded `broadcast`
+     plus the retained state events. Publishing and retaining share one lock and a
+     sequence number, so a client that subscribes gets the matching state and then
+     only what is newer. IPC is an accept task and a task per client; `support/broker`
+     is deleted. Every `network/*` event now comes from the network task, in the order
+     the device task reported it.
+   - What a client sees differently: state arrives right after the `Ack` of a
+     subscribe; an event arrives once however many of its patterns match;
+     `Unsubscribe` removes the pattern it names; at most 32 patterns of 128 bytes; a
+     client that lags gets an `Error` naming how many events it missed, then the state
+     again; `system/stopping` is delivered and then the connection closes.
 5. `System` becomes the `run()` that owns the services and the ordered shutdown;
    `kameo` goes. A service that ends then takes the system process down, which today
    powers the device off (B4 changes that).
@@ -329,8 +337,10 @@ Known issues in the current code:
 - **The root filesystem is found by its label,** which any disk can carry. A disk
   present at boot can win the race against the real one (A2: name the root by UUID on
   the kernel command line).
-- **The IPC socket checks nobody:** no peer credentials, the `chmod` result is ignored,
-  and reliable subscriptions queue without bound (B5).
+- **The IPC socket checks nobody:** there are no peer credentials, and the socket gets
+  its mode after it is bound, not before (B5). Fixed with the bus: a failed `chmod` is
+  an error, and what the daemon holds for a slow client is bounded by the broadcast's
+  capacity.
 - **Fixed: qdboot's packages were verified but not pinned.** A build now takes exactly
   what the board's lock file names (A1).
 - **Any crash powers the device off** (B4).
