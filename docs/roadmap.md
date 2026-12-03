@@ -783,8 +783,8 @@ Known issues in the current code:
   of each boot keeps a trial from ever committing, and so holds back every update;
   one that sends it at any time makes the device unusable. Nothing limits this yet.
   It also reads every key typed, now from the devices themselves.
-- **New: what an input descriptor allows** (B5; read in the kernel's `evdev.c`,
-  6.18). Read-only stops the process from writing events into a device. The driver
+- **New: what an input descriptor allows** (B5; read in the kernel's `evdev.c`
+  and `input.c`, 6.18). Read-only stops the process from writing events into a device. The driver
   checks no mode for its ioctls, though, so the process can still:
   - grab a device, which hides it from every other reader, the kernel's console
     included: ctrl-alt-del and sysrq from that keyboard stop working until the
