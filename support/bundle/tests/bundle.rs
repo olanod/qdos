@@ -34,24 +34,24 @@ fn payload_at(bundle: &[u8], image: &[u8]) -> usize {
     bundle.len() - image.len()
 }
 
-/// A slot in memory that counts its operations and fails the `fail_at`th (from 0), and
-/// can corrupt what it reads back.
+/// A slot in memory that logs its operations, fails the `fail_at`th (from 0), and can
+/// corrupt what it reads back.
 struct MemSlot {
     bytes: Vec<u8>,
-    ops: usize,
+    /// `wipe <offset>` (a write of zeros), `write <offset>`, `read <offset>`, `sync`.
+    log: Vec<String>,
     fail_at: Option<usize>,
     corrupt_reads: bool,
-    writes: usize,
 }
 
 impl MemSlot {
     fn new() -> Self {
-        Self { bytes: vec![OLD; SLOT], ops: 0, fail_at: None, corrupt_reads: false, writes: 0 }
+        Self { bytes: vec![OLD; SLOT], log: vec![], fail_at: None, corrupt_reads: false }
     }
 
-    fn op(&mut self) -> io::Result<()> {
-        self.ops += 1;
-        match self.fail_at == Some(self.ops - 1) {
+    fn op(&mut self, what: String) -> io::Result<()> {
+        self.log.push(what);
+        match self.fail_at == Some(self.log.len() - 1) {
             true => Err(io::Error::other("injected")),
             false => Ok(()),
         }
@@ -62,7 +62,7 @@ impl MemSlot {
     }
 
     fn untouched(&self) -> bool {
-        self.writes == 0 && self.bytes.iter().all(|&b| b == OLD)
+        !self.log.iter().any(|op| op.starts_with('w')) && self.bytes.iter().all(|&b| b == OLD)
     }
 }
 
@@ -72,14 +72,14 @@ impl Slot for MemSlot {
     }
 
     fn write_at(&mut self, buf: &[u8], offset: u64) -> io::Result<()> {
-        self.op()?;
-        self.writes += 1;
+        let kind = if buf.iter().all(|&b| b == 0) { "wipe" } else { "write" };
+        self.op(format!("{kind} {offset}"))?;
         self.bytes[offset as usize..][..buf.len()].copy_from_slice(buf);
         Ok(())
     }
 
     fn read_back(&mut self, buf: &mut [u8], offset: u64) -> io::Result<()> {
-        self.op()?;
+        self.op(format!("read {offset}"))?;
         buf.copy_from_slice(&self.bytes[offset as usize..][..buf.len()]);
         if self.corrupt_reads {
             buf[0] ^= 1;
@@ -88,7 +88,7 @@ impl Slot for MemSlot {
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        self.op()
+        self.op("sync".into())
     }
 }
 
@@ -105,6 +105,31 @@ fn a_good_bundle_is_written_and_nothing_beyond_it() {
     assert_eq!((manifest.board.as_str(), manifest.version, manifest.image_len), (BOARD, 5, image.len() as u64));
     assert_eq!(slot.bytes[..image.len()], image);
     assert!(slot.bytes[image.len()..].iter().all(|&b| b == OLD), "bytes beyond the image changed");
+}
+
+/// The order of "Writing a slot": the wipe is synced before the rest is written, the
+/// rest is synced and read back before the first block is written, and that is synced.
+#[test]
+fn the_slot_is_written_in_order() {
+    let image = image(2 * (1 << 20) / B + 3, 16); // three chunks after the first block
+    let mut slot = MemSlot { bytes: vec![OLD; image.len()], ..MemSlot::new() };
+    apply_to(&bundle_of(&image, 1), &mut slot).unwrap();
+    let (b, c) = (B, B + (1 << 20));
+    let d = c + (1 << 20);
+    let expected = [
+        "wipe 0".to_string(),
+        "sync".into(),
+        format!("write {b}"),
+        format!("write {c}"),
+        format!("write {d}"),
+        "sync".into(),
+        format!("read {b}"),
+        format!("read {c}"),
+        format!("read {d}"),
+        "write 0".into(),
+        "sync".into(),
+    ];
+    assert_eq!(slot.log, expected);
 }
 
 #[test]
@@ -211,7 +236,7 @@ fn a_failing_slot_never_ends_with_the_first_block() {
     let slot = |fail_at| MemSlot { fail_at, bytes: vec![OLD; image.len() + B], ..MemSlot::new() };
     let mut good = slot(None);
     apply_to(&bundle, &mut good).unwrap();
-    let ops = good.ops;
+    let ops = good.log.len();
     println!("{ops} operations");
     for fail_at in 0..ops {
         let mut slot = slot(Some(fail_at));
@@ -399,7 +424,7 @@ fn only_the_original_is_accepted() {
     }
     // Every single-byte change of the header, the manifest and the signature.
     for i in 0..at {
-        for flip in [0x01, 0x80, 0xff, rng.byte() | 1] {
+        for flip in 1..=255 {
             let mut input = original.clone();
             input[i] ^= flip;
             check(&input);
