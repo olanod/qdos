@@ -59,28 +59,57 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      old ones had a wrong `..`, no volume label, a wrong free count, short names
      that collided, and directories limited to one cluster. Files that do not fit are
      an error.
-   - Done for the QEMU boards: `modules = [...]` in a profile, and qdboot packs only
-     those and what they depend on, with `modules.dep` and `modules.alias` filtered to
-     match. A name the kernel package does not have fails the build. About 890 module
-     files became about 30, and the release initrd went from 27 MB to under 4 MB;
-     boot time did not change.
+   - Done: `modules = [...]` in a profile is the list the daemon loads at boot, in
+     that order, each module after what it depends on (the package's `modules.dep`).
+     qdboot stores them unpacked as `/lib/modules/<name>.ko` with
+     `/lib/modules/order` naming them in load order; the daemon loads exactly those
+     with `finit_module` and matches no aliases. A board with a `[boot]` section must
+     have the list, and a name the kernel package lacks fails the build.
+     - Gone from the daemon: the alias database, the modalias scan and loading on
+       hot-plug, the essential, blocked and per-board lists, the `hw-*` cargo
+       features and the gzip decoder. Gone from the image: `modules.dep`,
+       `modules.alias` and the kernel-release directory.
+     - One failed load is one `WARN hw: Failed loading <name>` and the rest still
+       load (seen with a truncated module). No smoke or boot-chain log has one.
+     - Unpacked modules make the initrd larger: release went from 3.9 MB to 12.2 MB
+       on x86 and from 3.5 MB to 9.0 MB on aarch64 (about 890 module files had been
+       27 MB before the lists). Boot got faster in QEMU all the same, because the
+       daemon no longer unpacks anything: `System ready` at 0.70 s instead of 0.75 s
+       on x86, and 1.98 s instead of 2.24 s on emulated aarch64 (medians of five
+       boots, one VM at a time). On a board the larger initrd is read from the card
+       by U-Boot, so whether to compress the whole initrd (the kernel unpacks gzip,
+       zstd and lz4 itself) is to be measured there.
+     - The display driver is first in the QEMU lists. It does not make the display
+       ready before the root is mounted: the device scan handles block devices
+       first.
+     - The connector poll for QEMU's virtio-gpu is now switched on when such a card
+       is found, not by a build feature. No VM test guards it: smoke passes with the
+       poll off, so only a unit test of the detection and a debug boot (one probe
+       line every 2 s) show it runs.
+     - The kernel's own requests for a module (`request_module`) find no helper to
+       run, as before: what a driver asks for at run time has to be in the list.
+       `brcmfmac` asks for a vendor module that way.
+     - How a new board's list is made: boot a general-purpose distribution on it
+       and read `/proc/modules`, or build the board's drivers into its own kernel
+       (the A733's is ours to configure). The `Loading` lines the QEMU lists came
+       from went with alias matching.
    - No longer packed, each of which used to load: the empty CD-ROM drive's driver,
      the PS/2 mouse, QEMU's firmware-config driver, `virtio_mmio` on aarch64, and
      `uas`. The x86 list keeps `button`, which makes the power button an input device.
    - btrfs still needs `crc32c_cryptoapi` on 6.18, and `modules.dep` does not lead to
      it, so the lists name it. Tried without: the root does not mount on either board
      and the smoke test fails.
-   - A profile without the key packs every module, as before: the Pi and Librem 5
-     lists cannot be checked without the hardware.
-   - Next (decided): qdboot resolves the list's dependencies and stores the modules
-     uncompressed in load order, and the daemon loads them at boot with
-     `finit_module`. The alias database, the decompressor and the `hw-*` features go.
-     A board then runs only what its profile lists, so a profile without a list is
-     an error.
-   - That also settles the Pi Zero 2 W, whose image cannot load a module today: its
-     kernel ships modules compressed with xz, the daemon reads only gzip, and neither
-     kernel can decompress modules itself (`CONFIG_MODULE_DECOMPRESS` is off). qdboot
-     needs an xz decoder for it.
+   - The Pi Zero 2 W and Librem 5 lists are **incomplete**: they hold what the
+     daemon used to preload for the board plus the root filesystem and the packet
+     socket, while alias matching loaded whatever else the devices asked for.
+     Neither image will come up fully until someone derives its list on the
+     hardware. The Pi's names are checked against its kernel package (26 modules
+     with dependencies; `vc4` brings the sound core along); the Librem 5's are not,
+     since that board cannot be locked, and its `dwc3_imx8mp` looks wrong for an
+     i.MX8MQ.
+   - The Pi's kernel ships modules compressed with xz, which qdboot now unpacks
+     (`lzma-rust2`, pure Rust): every one of the package's 1919 modules unpacks to
+     an ELF file, and the 26 stored are byte-identical to what `xz` gives.
 2. **Image layout** — done. Bootloader blob, a `boot` partition holding only the boot
    script, two raw state copies, a FAT partition per slot (`Image`, `initrd`, `dtb`,
    `cmdline`), and a btrfs data partition pre-formatted by qdboot.
@@ -175,7 +204,8 @@ table.
      deprecated space cache. The smoke test now hot-plugs a second `qdos` disk and
      requires the refusal.
    - Fixed in B3: a device plugged in after boot got no driver, because modules were
-     loaded by modalias only during the boot-time scan.
+     loaded by modalias only during the boot-time scan. With the fixed list every
+     driver is loaded at boot.
 3. **Tasks instead of actors** (see below).
 4. **Hardening the update path depends on,** in this order:
    - Done, markers first: `just smoke` also boots a system whose IPC task fails
@@ -385,22 +415,15 @@ and the smoke test green on both profiles:
      task. A `change` event and the QEMU poll share one refresh, which publishes only
      the connectors that changed. A connector that vanishes is reported once as
      disconnected, because the protocol has no event for its removal.
-   - Done: drivers are loaded for devices plugged in after boot. The smoke test plugs
-     in a USB stick labelled `qdos` and requires the refusal, which needs `usb_storage`
-     and `sd_mod` loaded on the way (about 1.4 s, most of it the kernel's own settle
-     delay). One function decides what may be loaded: blocked modules are left out, as
-     dependencies too, and a module that fails is not tried again until reboot. When
-     the uevent buffer overflows, the coldplug runs again; a lost `remove` is not
-     recovered.
-   - Module names now match whole file names. Checked against the kernel packages: x86
-     (booted), aarch64, and the Pi Zero 2 W, where `vc4` and `brcmfmac` exist and
-     `bcm2835_dma`, `sdhci_iproc` and `evdev` are built in (each a "not found" WARN at
-     boot, nothing more). Not checked: the Librem 5, whose packages cannot be locked.
+   - Done, and since replaced by the fixed module list (A1): drivers were loaded
+     for devices plugged in after boot. The smoke test still plugs in a USB stick
+     labelled `qdos` and requires the refusal (about 1.4 s, most of it the kernel's
+     own settle delay). When the uevent buffer overflows, the scan runs again; a
+     lost `remove` is not recovered.
 3. **Input devices** — done. They are state of the device task, which is now the only
    uevent reader; keyboard readers stop with it. The input manager's own socket, its
    coldplug re-trigger and its retries are gone. A keyboard whose reader ended counts
-   as unknown, which covers a lost `remove`. Input aliases load no modules: they name
-   only handlers, and `evdev` is loaded at boot. Marker: a keyboard is opened at boot.
+   as unknown, which covers a lost `remove`. Marker: a keyboard is opened at boot.
    - Key events go to every IPC client that subscribes to `input/*` (see Security).
 4. **IPC and the bus,** in three steps with slice 5:
    - Done: requests are typed at the IPC edge (see Security). `System` no longer reads
@@ -523,14 +546,13 @@ Known issues in the current code:
   fields it needs itself, with nothing that can panic on packet contents, and its tests
   fuzz the whole receive path. The crate is no longer a dependency. It is not
   expected to be fixed upstream, so no report is planned.
-- **Plugging in a device can load any driver in the initrd.** The device names the
-  driver through its modalias, as on any Linux system with udev, so each module in the
-  image is attack surface for whoever can plug something in. The per-board module list
-  (A1) is the allowlist: a module that is not in the image cannot be loaded. The QEMU
-  boards have one; the Pi and Librem 5 images still carry every module. Matching a
-  long alias against every pattern runs inline in the device loop, so a hostile device
-  can also slow device handling down. Decided: the daemon loads a fixed list at boot
-  and matches nothing, which removes both.
+- **Fixed: plugging in a device could load any driver in the initrd.** The device
+  named the driver through its modalias, as on any Linux system with udev, and the
+  daemon matched that string against every alias pattern inline in its device loop.
+  The daemon now loads the board's fixed list at boot and reads no modalias (A1):
+  the image holds no other module, and nothing a device sends picks one. What is
+  left is the drivers in the list themselves, each of which binds to whatever
+  matching device is plugged in.
 - **Fixed: any keyboard could end the system.** The kernel's sysrq keys were all
   enabled, on the serial console too: one kills every process, and others reboot or
   crash the machine at once. On the device that is any keyboard plugged in, or
@@ -568,9 +590,7 @@ plan reviewed first:
    mounts the partition `qd.root` names and no other, which closes "the root is found
    by its label". It takes the last `qd.root` on the command line, since the script
    appends its own after the slot's text.
-2. **Fixed module list:** qdboot stores the listed modules uncompressed in load order
-   and the daemon loads them with `finit_module`. The alias database, the
-   decompressor and the `hw-*` features go.
+2. **Fixed module list:** done.
 3. **B4** is done but for what waits on the user process: killing what it leaves
    behind, and remounting read-only when the unmount is refused.
 4. **A, milestone 2: trial and rollback.** Arm and commit in the daemon, fault hooks,

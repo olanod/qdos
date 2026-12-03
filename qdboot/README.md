@@ -25,9 +25,14 @@ Without `--board` it asks for the board interactively.
 
 A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
 target and features (read by the justfile), the Alpine release branch, the
-packages, and the boot section (image name, kernel, device tree, command line,
-first partition, firmware blob, bootloader file). The container profile has no boot section and
+packages, the kernel modules the daemon loads, and the boot section (image name,
+kernel, device tree, command line, first partition, firmware blob, bootloader
+file). The container profile has no boot section and
 is packed as a directory.
+
+`modules` is required with a boot section. Its order is the load order, each
+module after what it depends on. The initrd holds exactly those, unpacked, as
+`lib/modules/<name>.ko`, and `lib/modules/order` names them in load order.
 
 Next to it, `boards/<name>.lock` pins every package to a version, size and
 SHA-256. A build uses exactly what the lock names, from the cache or the
