@@ -270,9 +270,9 @@ impl Connection {
     /// not given is not taken back.
     fn datagram(&mut self, msg: &ToUser) -> Option<Datagram> {
         let datagram = datagram(msg)?;
-        let fd = match device(msg) {
-            Some((device, true)) => Some(self.grant(device)?),
-            Some((device, false)) => {
+        let fd = match change(msg) {
+            Some(Change::Given(device)) => Some(self.grant(device)?),
+            Some(Change::Taken(device)) => {
                 drop(self.grants.remove(&device)?);
                 None
             }
@@ -294,16 +294,22 @@ impl Connection {
     }
 }
 
-/// The device `msg` gives the process (true) or takes back (false), if any.
-fn device(msg: &ToUser) -> Option<(Device, bool)> {
+/// What a message does with a device the process holds.
+enum Change {
+    Given(Device),
+    Taken(Device),
+}
+
+/// The device `msg` gives the process or takes back, if any.
+fn change(msg: &ToUser) -> Option<Change> {
     let ToUser::Event(event) = msg else { return None };
-    match event {
-        Event::Input(input::Event::DeviceAdded(info)) => Some((Device::Input(info.id), true)),
-        Event::Input(input::Event::DeviceRemoved(id)) => Some((Device::Input(*id), false)),
-        Event::Display(display::Event::Ready(info)) => Some((Device::Card(info.card.clone()), true)),
-        Event::Display(display::Event::Lost { card }) => Some((Device::Card(card.clone()), false)),
-        _ => None,
-    }
+    Some(match event {
+        Event::Input(input::Event::DeviceAdded(info)) => Change::Given(Device::Input(info.id)),
+        Event::Input(input::Event::DeviceRemoved(id)) => Change::Taken(Device::Input(*id)),
+        Event::Display(display::Event::Ready(info)) => Change::Given(Device::Card(info.card.clone())),
+        Event::Display(display::Event::Lost { card }) => Change::Taken(Device::Card(card.clone())),
+        _ => return None,
+    })
 }
 
 /// Whether `msg` is the last: the system is stopping. It is also the state then,
