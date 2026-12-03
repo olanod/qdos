@@ -11,7 +11,7 @@ use std::{
     iter,
     mem::MaybeUninit,
     os::{
-        fd::{AsFd, FromRawFd, OwnedFd},
+        fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{fs::MetadataExt, net::UnixStream},
     },
     thread,
@@ -185,9 +185,15 @@ fn receive(connection: &OwnedFd, buf: &mut [u8], devices: &mut BTreeMap<u32, (De
                 Ok(_) => "read-write".into(),
                 Err(e) => e.to_string(),
             };
+            // A new open file of the device is one no revoke would reach.
+            let again = match fs::File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())) {
+                Ok(_) => "opened".to_string(),
+                Err(e) => e.to_string(),
+            };
             match Device::from_fd(DeviceId(info.id.0), fd) {
                 Ok(device) => {
-                    eprintln!("got: {}; descriptor: {access}, {:?}", line(&msg), device.info().name);
+                    let name = &device.info().name;
+                    eprintln!("got: {}; descriptor: {access}, {name:?}; opened again: {again}", line(&msg));
                     devices.insert(info.id.0, (device, true));
                 }
                 Err(e) => eprintln!("got: {}; descriptor: {access}, {e}", line(&msg)),

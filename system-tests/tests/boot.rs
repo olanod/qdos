@@ -270,8 +270,12 @@ fn missing_received(log: &str) -> Vec<String> {
         "system ready".into(),
         "root vda6 at /qdos".into(),
         "display card0 ready: Virtual-1 connected".into(),
-        // With its descriptor, open read-only and of the same name.
-        format!("input # added: keyboard {keyboard:?}; descriptor: read-only, {keyboard:?}"),
+        // With its descriptor, open read-only and of the same name. It cannot open
+        // the device again through /proc: no revoke would reach that open file.
+        format!(
+            "input # added: keyboard {keyboard:?}; descriptor: read-only, {keyboard:?}; \
+             opened again: Permission denied (os error 13)"
+        ),
         // The tests wait for DHCP before they stop the system.
         "connected eth0".into(),
     ];
