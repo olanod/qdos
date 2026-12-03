@@ -42,8 +42,10 @@ pub type Open = Box<dyn FnMut(input::DeviceId) -> io::Result<OwnedFd> + Send>;
 /// process or its children, fails with `ENODEV` from then on.
 ///
 /// The daemon never reads it, nor any copy of it: the process shares its file
-/// status flags and could clear `O_NONBLOCK`, and the read would block. A
-/// reader of the daemon's own, such as one for the power key, opens its own file.
+/// status flags and could clear `O_NONBLOCK`, and the read would block. An open
+/// file of the daemon's own would not do either: it gets nothing while the
+/// process holds a grab. A device the daemon is to read, such as one with the
+/// power key, is one the process is not given.
 struct Grant {
     id: input::DeviceId,
     file: OwnedFd,
