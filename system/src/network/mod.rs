@@ -26,9 +26,8 @@ pub enum Iface {
 
 /// Publishes what `inbox` reports about the interfaces, in the order reported,
 /// and configures the Ethernet ones via DHCP, one configuration per interface at a
-/// time. `network/connected` is retained for each one done until
-/// `network/interface_down` says it is gone. Returns when `inbox` closes, dropping
-/// the configurations in flight.
+/// time. `Connected` is retained for each one done until `InterfaceDown` says it
+/// is gone. Returns when `inbox` closes, dropping the configurations in flight.
 pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
     // Ethernet interfaces being configured or connected, with their configuration.
     let mut wired: HashMap<String, AbortHandle> = HashMap::new();
@@ -36,23 +35,19 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
     loop {
         tokio::select! {
             msg = inbox.recv() => {
-                let (topic, info, event) = match msg {
+                let (info, event) = match msg {
                     None => return,
-                    Some(Iface::Added(info)) => ("network/interface_up", info.clone(), Event::InterfaceUp(info)),
-                    Some(Iface::Changed(info)) if info.link_state == LinkState::Up => {
-                        ("network/link_up", info.clone(), Event::LinkChanged(info))
-                    }
-                    Some(Iface::Changed(info)) => ("network/link_down", info.clone(), Event::LinkChanged(info)),
+                    Some(Iface::Added(info)) => (info.clone(), Event::InterfaceUp(info)),
+                    Some(Iface::Changed(info)) => (info.clone(), Event::LinkChanged(info)),
                     Some(Iface::Removed(name)) => {
                         if let Some(config) = wired.remove(&name) {
                             config.abort();
                         }
-                        let event = network::Msg::Event(Event::InterfaceDown(name.clone()));
-                        bus.lock().forget(&format!("network/{name}"), "network/interface_down", event);
+                        bus.lock().forget(&format!("network/{name}"), Event::InterfaceDown(name.clone()));
                         continue;
                     }
                 };
-                bus.lock().publish(topic, network::Msg::Event(event));
+                bus.lock().publish(event);
                 if info.kind == InterfaceKind::Ethernet
                     && let Entry::Vacant(slot) = wired.entry(info.name.clone())
                 {
@@ -71,8 +66,7 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
                 }
                 match result {
                     Ok(()) => {
-                        let event = network::Msg::Event(Event::Connected { interface: name.clone() });
-                        bus.lock().retain(format!("network/{name}"), "network/connected", event);
+                        bus.lock().retain(format!("network/{name}"), Event::Connected { interface: name.clone() });
                     }
                     Err(e) => {
                         warn!("auto-configure {name} failed: {e}");
@@ -200,7 +194,7 @@ mod tests {
     }
 
     /// One task publishes everything about an interface, so a quick unplug and
-    /// replug cannot reach clients as "up" then "down".
+    /// replug cannot reach the user process as "up" then "down".
     #[tokio::test]
     async fn events_keep_the_order_reported() {
         let bus = Bus::new(16);
@@ -218,10 +212,14 @@ mod tests {
         }
         drop(tx);
         task.await.unwrap();
-        let topics: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|(_, e)| e.topic.clone()).collect();
-        assert_eq!(
-            topics,
-            ["interface_up", "link_up", "link_down", "interface_down", "interface_up"].map(|t| format!("network/{t}")),
-        );
+        let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|(_, event)| match event {
+                qdos_system_api::Event::Network(Event::InterfaceUp(info)) => format!("up {:?}", info.link_state),
+                qdos_system_api::Event::Network(Event::LinkChanged(info)) => format!("link {:?}", info.link_state),
+                qdos_system_api::Event::Network(Event::InterfaceDown(name)) => format!("down {name}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(events, ["up Down", "link Up", "link Dormant", "down wlan0", "up Up"]);
     }
 }

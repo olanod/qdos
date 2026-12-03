@@ -3,11 +3,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 fn main() {
-    // Single filtered layer: CaptureLayer + DynamicLevelFilter.
-    // The filter rejects events below both ring and serial thresholds
-    // BEFORE on_event is called, avoiding dispatch overhead from high-
-    // frequency TRACE events. Both levels are runtime-switchable via
-    // set_ring_level / set_serial_level.
+    // One filtered layer: the filter rejects the events below both the console's
+    // and the failure log's levels before they are dispatched.
     tracing_subscriber::registry()
         .with(
             qdos_system::logs::CaptureLayer

@@ -63,7 +63,7 @@ fn main() {
         thread::sleep(Duration::from_millis(100));
     }
     create("/qdos/user-test");
-    // The daemon's socket is bound by then.
+    // Proof that nothing listens: the daemon once had a socket here.
     match UnixStream::connect("/run/qdos/system.sock") {
         Ok(_) => eprintln!("connect /run/qdos/system.sock: connected"),
         Err(e) => eprintln!("connect /run/qdos/system.sock: {e}"),

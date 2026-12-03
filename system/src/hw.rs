@@ -1,7 +1,4 @@
-use qdos_system_api::{
-    device,
-    network::LinkState,
-};
+use qdos_system_api::network::LinkState;
 
 use crate::{
     bus::Bus,
@@ -38,6 +35,21 @@ pub mod input;
 pub(crate) mod storage;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
+
+/// A uevent: what happened to which device.
+mod device {
+    pub enum Event {
+        Added(Info),
+        Removed(Info),
+        Changed(Info),
+    }
+
+    pub struct Info {
+        pub path: String,
+        pub subsystem: Option<String>,
+        pub devname: Option<String>,
+    }
+}
 
 /// How long the root stays mounted before the running slot counts as healthy and a
 /// trial commits (docs/boot-updates.md, "Health and the watchdog").
@@ -216,19 +228,14 @@ impl Devices {
     }
 
     async fn handle(&mut self, event: device::Event) {
-        let (topic, subsystem) = match &event {
-            device::Event::Added(i) => ("device/added", &i.subsystem),
-            device::Event::Removed(i) => ("device/removed", &i.subsystem),
-            device::Event::Changed(i) => ("device/changed", &i.subsystem),
-        };
-        match subsystem.as_deref() {
+        let (device::Event::Added(info) | device::Event::Removed(info) | device::Event::Changed(info)) = &event;
+        match info.subsystem.as_deref() {
             Some("block") => self.handle_block_event(&event).await,
             Some("net") => self.handle_net_event(&event).await,
             Some("drm") => self.handle_drm_event(&event).await,
             Some("input") => self.handle_input_event(&event),
             _ => {}
         }
-        self.bus.lock().publish(topic, event);
     }
 
     /// Acts on `input/eventN` devices only: the subsystem also reports `inputN`,
@@ -352,7 +359,6 @@ async fn mount_essential() -> io::Result<()> {
     mount("", "/", "", MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY, c"")?;
     debug!("rootfs remounted read-only");
 
-    fs::create_dir_all("/run/qdos").await.ok();
     Ok(())
 }
 
@@ -462,8 +468,7 @@ impl Devices {
                 if self.slot.is_some() {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
                 }
-                let root = qdos_system_api::storage::Event::Root(info);
-                self.bus.lock().retain("storage/root", "storage/root", root);
+                self.bus.lock().retain("storage/root", qdos_system_api::storage::Event::Root(info));
             }
             Err(e) => warn!("Failed to mount {name}: {e}"),
         }

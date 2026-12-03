@@ -12,7 +12,7 @@ use tracing::{debug, info};
 use super::read_sysfs_trimmed;
 
 /// The DRM cards and their last known connectors, each retained on the bus as
-/// its `display/ready`.
+/// its `Ready`.
 pub struct Displays {
     bus: Bus,
     /// Where the cards' connectors are listed: `/sys/class/drm` outside tests.
@@ -32,7 +32,7 @@ impl Displays {
         self.poll
     }
 
-    /// Probes a new card and publishes `display/ready`.
+    /// Probes a new card and publishes its `Ready`.
     pub async fn add(&mut self, card: &str) {
         if self.cards.contains_key(card) {
             return;
@@ -44,7 +44,7 @@ impl Displays {
             connectors.len(),
             connectors.iter().filter(|c| c.connected).count(),
         );
-        self.bus.lock().retain(retained_key(card), "display/ready", ready(card, &connectors));
+        self.bus.lock().retain(retained_key(card), ready(card, &connectors));
         self.cards.insert(card.into(), connectors);
     }
 
@@ -52,12 +52,12 @@ impl Displays {
         if self.cards.remove(card).is_some() {
             debug!("DRM device removed: {card}");
             let lost = display::Event::Lost { card: card.into() };
-            self.bus.lock().forget(&retained_key(card), "display/lost", lost);
+            self.bus.lock().forget(&retained_key(card), lost);
         }
     }
 
-    /// Probes every card again and publishes `display/connector_changed` for each
-    /// connector that changed, along with the card's new retained state.
+    /// Probes every card again and publishes `ConnectorChanged` for each connector
+    /// that changed, along with the card's new retained state.
     pub async fn refresh(&mut self) {
         for (card, known) in &mut self.cards {
             let connectors = probe(&self.class, card).await;
@@ -72,9 +72,9 @@ impl Displays {
                     "Display {card} {}: connected={}, mode={:?}",
                     conn.name, conn.connected, conn.preferred_mode,
                 );
-                bus.publish("display/connector_changed", display::Event::ConnectorChanged(conn));
+                bus.publish(display::Event::ConnectorChanged(conn));
             }
-            bus.update(retained_key(card), "display/ready", ready(card, &connectors));
+            bus.update(retained_key(card), ready(card, &connectors));
             *known = connectors;
         }
     }
@@ -414,29 +414,25 @@ mod tests {
         assert_eq!(keys(&probe(&class, "card1").await), [("DP-1", true, Some("800x600"))]);
     }
 
-    /// Fake class → add → `display/ready`; a status change → refresh → one
-    /// `display/connector_changed`, and the retained `ready` has the change;
-    /// remove → `display/lost`, and nothing is retained.
+    /// Fake class → add → `Ready`; a status change → refresh → one
+    /// `ConnectorChanged`, and the retained `Ready` has the change; remove →
+    /// `Lost`, and nothing is retained.
     #[tokio::test]
     async fn events_reach_a_subscriber() {
-        use qdos_system_api::{Envelope, Msg};
+        use qdos_system_api::Event;
 
         let class = fake_class("events");
         let bus = Bus::new(16);
         let mut rx = bus.subscribe();
         let mut next = || {
-            let (_, envelope) = rx.try_recv().expect("an event");
-            let Msg::Display(event) = envelope.msg.clone() else { panic!("not a display event") };
-            (envelope.topic.clone(), event)
+            let (_, Event::Display(event)) = rx.try_recv().expect("an event") else { panic!("not a display event") };
+            event
         };
-        let retained = |bus: &Bus| -> Vec<Envelope> {
-            bus.lock().snapshot().1.iter().map(|e| Envelope::clone(e)).collect()
-        };
+        let retained = |bus: &Bus| bus.lock().snapshot().1;
 
         let mut displays = Displays::new(bus.clone(), &class);
         displays.add("card0").await;
-        let (topic, display::Event::Ready(info)) = next() else { panic!("not ready") };
-        assert_eq!(topic, "display/ready");
+        let display::Event::Ready(info) = next() else { panic!("not ready") };
         assert_eq!(info.card, "card0");
         assert_eq!(
             keys(&info.connectors),
@@ -445,14 +441,10 @@ mod tests {
 
         std::fs::write(class.join("card0-Virtual-1/status"), "connected\n").unwrap();
         displays.refresh().await;
-        let (topic, display::Event::ConnectorChanged(conn)) = next() else {
-            panic!("not a connector change")
-        };
-        assert_eq!(topic, "display/connector_changed");
+        let display::Event::ConnectorChanged(conn) = next() else { panic!("not a connector change") };
         assert_eq!(key(&conn), ("Virtual-1", true, None));
         // A late subscriber sees the current connectors.
-        let [Envelope { msg: Msg::Display(display::Event::Ready(info)), .. }] = &retained(&bus)[..]
-        else {
+        let [Event::Display(display::Event::Ready(info))] = &retained(&bus)[..] else {
             panic!("not one display retained")
         };
         assert_eq!(
@@ -462,8 +454,7 @@ mod tests {
 
         // Published after the change, so nothing else came in between.
         displays.remove("card0");
-        let (topic, display::Event::Lost { card }) = next() else { panic!("not lost") };
-        assert_eq!(topic, "display/lost");
+        let display::Event::Lost { card } = next() else { panic!("not lost") };
         assert_eq!(card, "card0");
         assert!(retained(&bus).is_empty());
     }

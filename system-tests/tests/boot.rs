@@ -33,7 +33,7 @@ const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 const USER_READY: &str = " INFO user: inside /qdos";
 /// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
 /// number. It runs as uid and gid 1000 with nothing more, can reach none of the
-/// daemon's files nor its socket, and cannot make a user namespace.
+/// daemon's files, finds no socket to connect to, and cannot make a user namespace.
 const USER_REPORT: &[&str] = &[
     "Uid: 1000 1000 1000 1000",
     "Gid: 1000 1000 1000 1000",
@@ -58,7 +58,7 @@ const USER_REPORT: &[&str] = &[
     "create /run/user-test: Permission denied (os error 13)",
     "create /user-test: Read-only file system (os error 30)",
     "create /qdos/user-test: Permission denied (os error 13)",
-    "connect /run/qdos/system.sock: Permission denied (os error 13)",
+    "connect /run/qdos/system.sock: No such file or directory (os error 2)",
     // The daemon sets max_user_namespaces to 0.
     "unshare user namespace: No space left on device (os error 28)",
     "inside /qdos",
@@ -104,18 +104,19 @@ fn boots_and_stops_on_ctrl_alt_del() {
     vm.check(&markers, &ending);
 }
 
-/// The IPC task cannot bind its socket, so the system stops by itself. Booted
-/// without `qd.root`: the image's label alone mounts nothing.
+/// Booted without `qd.root`: the image's label alone mounts nothing, and a
+/// failure has nowhere to keep its log.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_failing_service_powers_off() {
-    let mut vm = Vm::boot("a_failing_service_powers_off", "QDOS_SOCKET=/proc/qdos/system.sock");
+fn a_failure_without_a_root_keeps_no_log() {
+    let mut vm = Vm::boot("a_failure_without_a_root_keeps_no_log", "sysrq_always_enabled");
+    vm.wait_until(BOOT_TIMEOUT, |log| ["System ready", "ready: keyboard"].iter().all(|m| log.contains(m)));
+    vm.monitor("sendkey alt-sysrq-i");
     vm.wait_for_exit();
     vm.check(&["No qd.root on the kernel command line: no root is mounted"], &[
-        "IPC task failed",
-        "System shutting down",
+        "supervisor: system stopped by signal 9",
         "supervisor: failure log: no root to keep it",
-        "supervisor: powering off (code=1)",
+        "supervisor: powering off (code=137)",
     ]);
 }
 

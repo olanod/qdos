@@ -1,12 +1,6 @@
-use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
-pub enum Msg {
-    Event(Event),
-}
-
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
     /// A network interface appeared.
     InterfaceUp(InterfaceInfo),
@@ -19,7 +13,7 @@ pub enum Event {
 }
 
 /// The kind of network interface.
-#[derive(Clone, Debug, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InterfaceKind {
     Ethernet,
     Wifi,
@@ -30,7 +24,7 @@ pub enum InterfaceKind {
 }
 
 /// The operational state of an interface (mirrors RFC 2863 / sysfs operstate).
-#[derive(Clone, Debug, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkState {
     Up,
     Down,
@@ -39,7 +33,7 @@ pub enum LinkState {
 }
 
 /// Information about a network interface.
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InterfaceInfo {
     /// Kernel interface name (e.g. "eth0", "wlan0")
     pub name: String,

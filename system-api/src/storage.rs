@@ -1,14 +1,13 @@
-use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
     /// The root filesystem, on the partition `qd.root` names, was mounted at /qdos.
     Root(MountInfo),
 }
 
 /// A block device or partition.
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PartInfo {
     /// Device/partition name (e.g. "vda1", "sda")
     pub name: String,
@@ -18,7 +17,7 @@ pub struct PartInfo {
     pub size_bytes: u64,
 }
 
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MountInfo {
     pub part: PartInfo,
     /// Btrfs filesystem label (empty if none)

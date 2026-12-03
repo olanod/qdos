@@ -1,22 +1,10 @@
-use rkyv::Archive;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
-pub enum Msg {
-    Event(Event),
-}
-
-impl From<Event> for Msg {
-    fn from(e: Event) -> Self {
-        Self::Event(e)
-    }
-}
-
 /// Stable identifier for an input device, unique within this daemon instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DeviceId(pub u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceKind {
     Keyboard,
     Mouse,
@@ -27,14 +15,14 @@ pub enum DeviceKind {
     Other,
 }
 
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub id: DeviceId,
     pub name: String,
     pub kind: DeviceKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyState {
     Released,
     Pressed,
@@ -54,7 +42,7 @@ pub const MOD_META: Modifiers = 0b0000_1000;
 /// `code` is the raw evdev keycode (`KEY_*` from `linux/input-event-codes.h`).
 /// `text` is the keymap-translated UTF-8 representation, empty for non-text
 /// keys (arrows, function keys, modifiers, etc.).
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyEvent {
     pub device: DeviceId,
     pub code: u16,
@@ -63,7 +51,7 @@ pub struct KeyEvent {
     pub state: KeyState,
 }
 
-#[derive(Clone, Debug, Archive, rkyv::Serialize, rkyv::Deserialize, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
     DeviceAdded(DeviceInfo),
     DeviceRemoved(DeviceId),

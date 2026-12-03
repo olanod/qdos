@@ -105,10 +105,8 @@ _pack_container:
 
 # Run the system daemon foregrounded in a podman container.
 run_container: _pack_container
-    rm -rf /tmp/qdos; mkdir /tmp/qdos
     podman run \
         --rm -it \
-        -v /tmp/qdos:/run/qdos:Z \
         --rootfs {{ source_directory() / "out-container" }} \
         /init
 

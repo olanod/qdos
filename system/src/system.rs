@@ -10,7 +10,6 @@ use tokio::time::timeout;
 use tracing::{error, info, warn};
 
 use crate::bus::Bus;
-use crate::ipc;
 use crate::{hw, network, user_process::{self, User}};
 
 /// How the system ended.
@@ -25,14 +24,14 @@ pub enum Outcome {
 /// The services that run until the system stops.
 struct Services {
     devices: JoinHandle<io::Result<()>>,
-    ipc: JoinHandle<io::Result<()>>,
     network: JoinHandle<()>,
     /// Not a service: its end is not the system's.
     user: Option<User>,
 }
 
 /// Starts the services, announces the system ready and runs until a signal, a
-/// client's request or a service ending on its own, then stops them in order.
+/// request of the user process or a service ending on its own, then stops them
+/// in order.
 pub async fn run() -> Outcome {
     let mut sigterm = match signal(SignalKind::terminate()) {
         Ok(sigterm) => sigterm,
@@ -55,12 +54,8 @@ pub async fn run() -> Outcome {
         }
     };
     let devices = tokio::spawn(devices.run());
-    // Requests from clients: one is enough, so the queue holds one.
+    // Requests of the user process: one is enough, so the queue holds one.
     let (requests_tx, mut requests) = mpsc::channel(1);
-    let ipc = tokio::spawn({
-        let (bus, requests_tx) = (bus.clone(), requests_tx.clone());
-        async move { ipc::run(qdos_system_api::socket_path().as_ref(), bus, requests_tx).await }
-    });
     let user = user_process::start(bus.clone(), requests_tx);
     ready(&bus);
 
@@ -70,26 +65,26 @@ pub async fn run() -> Outcome {
             _ = sigterm.recv() => {}
         }
     };
-    let services = Services { devices, ipc, network, user };
+    let services = Services { devices, network, user };
     wait_and_stop(services, &bus, &mut requests, stop_signal).await
 }
 
 fn ready(bus: &Bus) {
-    bus.lock().retain("system/ready", "system/ready", sys_msg::Event::Ready);
+    bus.lock().retain("system/ready", sys_msg::Event::Ready);
     info!("System ready");
 
     // Container builds: /qdos is already a writable bind mount or tmpfs from
     // the host.
     #[cfg(not(feature = "distro-linux"))]
     {
-        use qdos_system_api::msg::storage;
+        use qdos_system_api::storage;
         let root = storage::MountInfo {
             part: storage::PartInfo { name: "host".into(), dev_path: "/qdos".into(), size_bytes: 0 },
             label: "qdos".into(),
             fs_uuid: String::new(),
             mount_point: "/qdos".into(),
         };
-        bus.lock().retain("storage/root", "storage/root", storage::Event::Root(root));
+        bus.lock().retain("storage/root", storage::Event::Root(root));
         info!("system: container mode, /qdos is the persistent root");
     }
 }
@@ -110,7 +105,6 @@ async fn wait_and_stop(
             Request::Reboot => Outcome::Reboot,
         },
         ended = &mut services.devices => failed("device task", ended),
-        ended = &mut services.ipc => failed("IPC task", ended),
         ended = &mut services.network => failed("network task", ended.map(Ok)),
     };
 
@@ -118,11 +112,8 @@ async fn wait_and_stop(
     stopping(bus);
     // Every wait is bounded, and together they end before the supervisor kills
     // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The user
-    // process gets GRACE twice and KILLED (500 ms), the device task 300 ms and the
-    // network task 100 ms: 900 ms at most. The IPC task's second is not counted: it
-    // ends at once without clients, and the image has none.
-    stopped("IPC task", &mut services.ipc, Duration::from_secs(1)).await;
-    services.ipc.abort();
+    // process gets GRACE twice and KILLED (200 + 200 + 100 ms), the device task
+    // 300 ms and the network task 100 ms: 900 ms at most.
     if let Some(user) = services.user {
         user.stop().await;
     }
@@ -134,11 +125,11 @@ async fn wait_and_stop(
 }
 
 /// The system is not ready any more but stopping: an event, and the state, so
-/// that a client that lagged learns it too.
+/// that the user process learns it even after it lagged.
 pub(crate) fn stopping(bus: &Bus) {
     let mut bus = bus.lock();
-    bus.forget("system/ready", "system/stopping", sys_msg::Event::Stopping);
-    bus.update("system/stopping", "system/stopping", sys_msg::Event::Stopping);
+    bus.forget("system/ready", sys_msg::Event::Stopping);
+    bus.update("system/stopping", sys_msg::Event::Stopping);
 }
 
 fn failed(service: &'static str, ended: Result<io::Result<()>, tokio::task::JoinError>) -> Outcome {
@@ -162,6 +153,7 @@ async fn stopped<T>(name: &str, task: &mut JoinHandle<T>, limit: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qdos_system_api::Event;
     use std::future::pending;
     use tokio::sync::{broadcast, oneshot};
 
@@ -170,7 +162,6 @@ mod tests {
     fn running() -> Services {
         Services {
             devices: tokio::spawn(pending()),
-            ipc: tokio::spawn(pending()),
             network: tokio::spawn(pending()),
             user: None,
         }
@@ -199,8 +190,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_service_ending_on_its_own_is_a_failure() {
-        let services = Services { ipc: tokio::spawn(async { Ok(()) }), ..running() };
-        assert_eq!(outcome(services, None).await, Outcome::Failure("IPC task"));
+        let services = Services { devices: tokio::spawn(async { Ok(()) }), ..running() };
+        assert_eq!(outcome(services, None).await, Outcome::Failure("device task"));
         let services = Services { network: tokio::spawn(async {}), ..running() };
         assert_eq!(outcome(services, None).await, Outcome::Failure("network task"));
     }
@@ -214,39 +205,42 @@ mod tests {
         assert_eq!(wait_and_stop(running(), &Bus::new(16), &mut rx, signal).await, Outcome::Stop);
     }
 
-    /// Tells, when the device task is aborted, whether `system/stopping` was
-    /// published before.
+    /// Tells, when the device task is aborted, whether `Stopping` was published
+    /// before.
     struct Devices(broadcast::Receiver<crate::bus::Sent>, Option<oneshot::Sender<bool>>);
 
     impl Drop for Devices {
         fn drop(&mut self) {
             let stopping = std::iter::from_fn(|| self.0.try_recv().ok())
-                .any(|(_, envelope)| envelope.topic == "system/stopping");
+                .any(|(_, event)| matches!(event, Event::System(sys_msg::Event::Stopping)));
             let _ = self.1.take().unwrap().send(stopping);
         }
     }
 
+    /// Asked for, or after a service ended on its own: either way the stop is
+    /// announced before the devices go.
     #[tokio::test(start_paused = true)]
-    async fn shutdown_announces_stopping_before_aborting_the_devices() {
-        let bus = Bus::new(16);
-        let (tx, stopping_first) = oneshot::channel();
-        let devices = Devices(bus.subscribe(), Some(tx));
-        let devices = tokio::spawn(async move {
-            let _devices = devices;
-            pending().await
-        });
-        // Like the real IPC task, it ends when told the system stops, here
-        // with an error: that is no failure during a shutdown.
-        let mut events = bus.subscribe();
-        let ipc = tokio::spawn(async move {
-            while events.recv().await.is_ok_and(|(_, e)| e.topic != "system/stopping") {}
-            Err(io::Error::other("socket gone"))
-        });
-        let services = Services { devices, ipc, ..running() };
-        let (requests, mut rx) = mpsc::channel(1);
-        requests.try_send(Request::Shutdown).unwrap();
+    async fn a_stop_announces_stopping_before_aborting_the_devices() {
+        for network_ends in [false, true] {
+            let bus = Bus::new(16);
+            let (tx, stopping_first) = oneshot::channel();
+            let devices = Devices(bus.subscribe(), Some(tx));
+            let devices = tokio::spawn(async move {
+                let _devices = devices;
+                pending().await
+            });
+            let (requests, mut rx) = mpsc::channel(1);
+            let (network, expected) = if network_ends {
+                (tokio::spawn(async {}), Outcome::Failure("network task"))
+            } else {
+                requests.try_send(Request::Shutdown).unwrap();
+                (tokio::spawn(pending()), Outcome::Stop)
+            };
+            let services = Services { devices, network, user: None };
 
-        assert_eq!(wait_and_stop(services, &bus, &mut rx, pending()).await, Outcome::Stop);
-        assert!(stopping_first.await.unwrap(), "devices aborted before stopping was published");
+            assert_eq!(wait_and_stop(services, &bus, &mut rx, pending()).await, expected);
+            assert!(stopping_first.await.unwrap(), "devices aborted before stopping was published");
+            assert!(matches!(bus.lock().snapshot().1[..], [Event::System(sys_msg::Event::Stopping)]));
+        }
     }
 }

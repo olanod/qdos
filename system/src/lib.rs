@@ -27,7 +27,6 @@ pub mod hw;
 pub mod hw;
 pub mod bus;
 pub mod logs;
-mod ipc;
 mod line_ring;
 mod network;
 mod system;

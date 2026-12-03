@@ -110,11 +110,7 @@ impl Connection {
                 },
                 sent = events.recv(), if idle => match sent {
                     Ok((seq, _)) if seq <= self.since => {}
-                    Ok((_, envelope)) => {
-                        if let Some(event) = envelope.msg.event() {
-                            self.send_event(event, bus)?;
-                        }
-                    }
+                    Ok((_, event)) => self.send_event(event, bus)?,
                     Err(RecvError::Lagged(_)) => self.queue_lagged(bus),
                     Err(RecvError::Closed) => return Ok(()),
                 },
@@ -128,12 +124,10 @@ impl Connection {
         if let Some(events) = &mut self.events {
             while !self.stopping {
                 match events.try_recv() {
-                    Ok((seq, envelope)) if seq > self.since => {
-                        if let Some(event) = envelope.msg.event() {
-                            let msg = ToUser::Event(event);
-                            self.stopping = stops(&msg);
-                            self.out.extend(datagram(&msg));
-                        }
+                    Ok((seq, event)) if seq > self.since => {
+                        let msg = ToUser::Event(event);
+                        self.stopping = stops(&msg);
+                        self.out.extend(datagram(&msg));
                     }
                     Ok(_) | Err(TryRecvError::Lagged(_)) => {}
                     Err(_) => break,
@@ -181,10 +175,8 @@ impl Connection {
     fn queue_state(&mut self, bus: &Bus) {
         let (seq, state) = bus.lock().snapshot();
         self.since = seq;
-        for envelope in state {
-            if let Some(event) = envelope.msg.event() {
-                self.queue(&ToUser::Event(event));
-            }
+        for event in state {
+            self.queue(&ToUser::Event(event));
         }
     }
 }
@@ -326,15 +318,15 @@ mod tests {
 
     fn ready(bus: &Bus, card: &str) {
         let info = display::DisplayInfo { card: card.into(), dev_path: String::new(), connectors: vec![] };
-        bus.lock().retain(format!("display/{card}"), "display/ready", display::Event::Ready(info));
+        bus.lock().retain(format!("display/{card}"), display::Event::Ready(info));
     }
 
     fn lost(bus: &Bus, card: &str) {
-        bus.lock().forget(&format!("display/{card}"), "display/lost", display::Event::Lost { card: card.into() });
+        bus.lock().forget(&format!("display/{card}"), display::Event::Lost { card: card.into() });
     }
 
     fn system_ready(bus: &Bus) {
-        bus.lock().retain("system/ready", "system/ready", system::Event::Ready);
+        bus.lock().retain("system/ready", system::Event::Ready);
     }
 
     fn stopping(bus: &Bus) {

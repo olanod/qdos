@@ -1,5 +1,5 @@
 //! The daemon's input devices, driven with virtual keyboards from `/dev/uinput`:
-//! each test adds its keyboard to an `Inputs` and checks the `input/*` events a
+//! each test adds its keyboard to an `Inputs` and checks the input events a
 //! bus receiver gets. The tests run one at a time, so a freed
 //! event number is the next one the kernel hands out.
 //!
@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use qdos_system::{bus::Bus, hw::input::Inputs};
-use qdos_system_api::{Msg, input};
+use qdos_system_api::{Event, input};
 use rusty_input::uinput::VirtualKeyboard;
 use rusty_input::{DeviceId, codes};
 use tokio::sync::{Mutex, MutexGuard, broadcast};
@@ -37,9 +37,8 @@ impl Harness {
     /// The next input event on the bus.
     async fn event(&mut self) -> Option<input::Event> {
         loop {
-            let (_, envelope) = self.rx.recv().await.ok()?;
-            if let Msg::Input(input::Msg::Event(event)) = &envelope.msg {
-                return Some(event.clone());
+            if let (_, Event::Input(event)) = self.rx.recv().await.ok()? {
+                return Some(event);
             }
         }
     }

@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 qdos-system = { path = "../system", default-features = false, features = ["distro-linux"] }
-qdos-system-api = { path = "../system-api", features = ["log"] }
+qdos-system-api = { path = "../system-api" }
 btrfs = { path = "../support/btrfs" }
 rusty-input = { path = "../support/rusty-input", features = ["uinput"] }
 tokio = { version = "1.49.0", features = ["full", "test-util"] }

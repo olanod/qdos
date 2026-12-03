@@ -1,8 +1,8 @@
 //! Input subsystem: evdev devices → key events on the bus.
 //!
 //! Uses [`rusty_input`] for kernel access (no libudev/libinput/udevd) and
-//! publishes translated [`qdos_system_api::input::KeyEvent`]s to `input/*`
-//! topics. A small hardcoded keymap handles ASCII; xkb support comes later.
+//! publishes translated [`qdos_system_api::input::KeyEvent`]s. A small hardcoded
+//! keymap handles ASCII; xkb support comes later.
 
 use std::collections::HashMap;
 
@@ -19,7 +19,7 @@ pub mod keymap;
 /// The input devices, and a reader for each keyboard. Dropping it stops the readers.
 pub struct Inputs {
     bus: Bus,
-    /// Known devices, each retained on the bus as its `input/device_added`, with
+    /// Known devices, each retained on the bus as its `DeviceAdded`, with
     /// the reader of each keyboard.
     devices: HashMap<DeviceId, Option<AbortHandle>>,
     readers: JoinSet<()>,
@@ -30,7 +30,7 @@ impl Inputs {
         Inputs { bus, devices: HashMap::new(), readers: JoinSet::new() }
     }
 
-    /// Opens a new device, publishes `input/device_added` and starts reading it if it
+    /// Opens a new device, publishes `DeviceAdded` and starts reading it if it
     /// is a keyboard. A device that fails to open stays unknown.
     pub fn add(&mut self, id: DeviceId) -> rusty_input::Result<()> {
         while self.readers.try_join_next().is_some() {}
@@ -44,8 +44,7 @@ impl Inputs {
         info!("Input {id} ready: {} {:?}", format!("{:?}", info.kind).to_lowercase(), info.name);
         let api_id = api::DeviceId(id.0);
         let api_info = api::DeviceInfo { id: api_id, name: info.name, kind: wire_kind(info.kind) };
-        let added = api::Msg::Event(api::Event::DeviceAdded(api_info));
-        self.bus.lock().retain(format!("input/{id}"), "input/device_added", added);
+        self.bus.lock().retain(format!("input/{id}"), api::Event::DeviceAdded(api_info));
         // Only keyboards are read today; other devices are announced.
         let reader = (info.kind == DeviceKind::Keyboard).then(|| {
             let bus = self.bus.clone();
@@ -59,14 +58,13 @@ impl Inputs {
         Ok(())
     }
 
-    /// Stops reading a known device and publishes `input/device_removed`.
+    /// Stops reading a known device and publishes `DeviceRemoved`.
     pub fn remove(&mut self, id: DeviceId) {
         let Some(reader) = self.devices.remove(&id) else { return };
         if let Some(reader) = reader {
             reader.abort();
         }
-        let removed = api::Msg::Event(api::Event::DeviceRemoved(api::DeviceId(id.0)));
-        self.bus.lock().forget(&format!("input/{id}"), "input/device_removed", removed);
+        self.bus.lock().forget(&format!("input/{id}"), api::Event::DeviceRemoved(api::DeviceId(id.0)));
     }
 }
 
@@ -107,7 +105,7 @@ async fn read_keyboard_loop(
                         mods,
                         state: api_state,
                     };
-                    bus.lock().publish("input/key", api::Msg::Event(api::Event::Key(key)));
+                    bus.lock().publish(api::Event::Key(key));
                 }
                 guard.clear_ready();
             }
