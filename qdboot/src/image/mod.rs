@@ -19,6 +19,8 @@ use gpt::GptLayout;
 use fat32::Fat32Writer;
 
 const SECTOR: u64 = 512;
+/// The protective MBR, the GPT header and its entries take the first 34 sectors.
+const TABLE_END: u64 = 34 * SECTOR;
 const DEFAULT_DISK_SIZE: u64 = 1024 * 1024 * 1024; // 1 GB
 const BOOT_PARTITION_SIZE: u64 = 512 * 1024 * 1024; // 512 MB (fits ~300MB initrd + kernel + dtbs)
 /// The label the daemon mounts as the root filesystem (`ROOT_LABEL` in `system/src/hw/storage.rs`).
@@ -29,7 +31,8 @@ pub struct DiskImage {
     file: BufWriter<File>,
     gpt: GptLayout,
     fat: Fat32Writer,
-
+    /// Byte offset of the first partition.
+    boot_start: u64,
 }
 
 impl DiskImage {
@@ -37,6 +40,9 @@ impl DiskImage {
     pub fn create(path: &Path, boot: &Boot, size: Option<u64>) -> io::Result<Self> {
         let disk_size = size.unwrap_or(DEFAULT_DISK_SIZE);
         let boot_start_lba = boot.first_partition;
+        if boot_start_lba * SECTOR < TABLE_END {
+            return Err(io::Error::other("the first partition starts inside the partition table"));
+        }
 
         let gpt = GptLayout::new(disk_size, boot_start_lba, BOOT_PARTITION_SIZE);
         let fat = Fat32Writer::new(
@@ -49,7 +55,7 @@ impl DiskImage {
         file.set_len(disk_size)?;
         let file = BufWriter::with_capacity(1024 * 1024, file);
 
-        Ok(Self { file, gpt, fat })
+        Ok(Self { file, gpt, fat, boot_start: boot_start_lba * SECTOR })
     }
 
     /// Add a file to the boot partition.
@@ -57,8 +63,16 @@ impl DiskImage {
         self.fat.add_file(path, data);
     }
 
-    /// Write raw firmware data at a specific byte offset (before partition 1).
+    /// Writes a firmware blob at a byte offset between the partition table and the
+    /// first partition.
     pub fn embed_firmware(&mut self, data: &[u8], offset: u64) -> io::Result<()> {
+        if offset < TABLE_END || offset + data.len() as u64 > self.boot_start {
+            return Err(io::Error::other(format!(
+                "firmware of {} bytes at offset {offset} does not fit between the partition \
+                 table and the first partition",
+                data.len()
+            )));
+        }
         self.file.seek(SeekFrom::Start(offset))?;
         self.file.write_all(data)
     }

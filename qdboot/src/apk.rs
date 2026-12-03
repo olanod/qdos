@@ -122,6 +122,7 @@ fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
 
 /// A board's pinned packages: `boards/<name>.lock`, written by `qdboot lock`.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Lock {
     arch: Name,
     alpine: Branch,
@@ -132,6 +133,7 @@ pub struct Lock {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Locked {
     name: Name,
     version: Name,
@@ -322,7 +324,16 @@ impl Mirror<'_> {
         for repo in repos {
             let url = format!("{}/APKINDEX.tar.gz", lock.repo_url(repo)?);
             let archive = (self.get)(&url, INDEX_MAX)?;
-            indexes.push((repo, verify_index(&archive, self.keys).map_err(at(&url))?));
+            let index = verify_index(&archive, self.keys).map_err(at(&url))?;
+            // The index of another release carries the same signature: tell them apart.
+            if ALPINE.contains(&repo) && !index.is_for(&lock.alpine) {
+                return Err(io::Error::other(format!(
+                    "{url}: the index is of {:?}, not {}",
+                    index.description.trim(),
+                    lock.alpine
+                )));
+            }
+            indexes.push((repo, index));
         }
         for (name, repos) in wanted(board) {
             let (repo, info) = indexes
@@ -330,6 +341,12 @@ impl Mirror<'_> {
                 .filter(|(r, _)| repos.contains(r))
                 .find_map(|(r, index)| Some((*r, index.find(name)?)))
                 .ok_or_else(|| io::Error::other(format!("{name}: not in the {repos:?} index")))?;
+            if info.arch != &*lock.arch && info.arch != "noarch" {
+                return Err(io::Error::other(format!(
+                    "{name}: the {repo:?} index is for {}, not {}",
+                    info.arch, lock.arch
+                )));
+            }
             let version = Name::try_from(info.version.to_owned())
                 .map_err(|e| io::Error::other(format!("{name}: {e}")))?;
             let url = lock.repo_url(repo)?;
@@ -376,18 +393,26 @@ impl Mirror<'_> {
     }
 }
 
-/// Downloads at most `limit` bytes. A 404 is `NotFound`.
+/// Downloads at most `limit` bytes. A 404 is `NotFound`. A redirect is an error: a
+/// build talks to the mirrors named above and to no other host.
 fn get(url: &str, limit: u64) -> io::Result<Vec<u8>> {
-    ureq::get(url)
-        .call()
-        .and_then(|r| r.into_body().into_with_config().limit(limit).read_to_vec())
-        .map_err(|e| {
-            let kind = match e {
-                ureq::Error::StatusCode(404) => io::ErrorKind::NotFound,
-                _ => io::ErrorKind::Other,
-            };
-            io::Error::new(kind, format!("{url}: {e}"))
-        })
+    let agent = ureq::Agent::config_builder().max_redirects(0).build().new_agent();
+    let response = agent.get(url).call().map_err(|e| {
+        let kind = match e {
+            ureq::Error::StatusCode(404) => io::ErrorKind::NotFound,
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, format!("{url}: {e}"))
+    })?;
+    if response.status().is_redirection() {
+        let to = response.headers().get("location").and_then(|l| l.to_str().ok());
+        return Err(io::Error::other(format!(
+            "{url}: redirected to {}, not followed",
+            to.unwrap_or("another address")
+        )));
+    }
+    let body = response.into_body().into_with_config().limit(limit).read_to_vec();
+    body.map_err(at(url))
 }
 
 pub type File<'a> = tar::Entry<'a, MultiGzDecoder<&'a [u8]>>;
@@ -566,22 +591,30 @@ fn verify_index(archive: &[u8], keys: &Keys) -> io::Result<Index> {
     )
     .map_err(|e| io::Error::other(format!("index signature by {signer} does not verify: {e}")))?;
 
+    let (mut description, mut packages) = (None, None);
     let mut tar = tar::Archive::new(MultiGzDecoder::new(signed));
     for entry in tar.entries()? {
         let mut entry = entry?;
-        if entry.path()?.as_os_str() == "APKINDEX" {
-            let mut index = String::new();
-            entry.read_to_string(&mut index)?;
-            return Ok(Index(index));
-        }
+        let part = match entry.path()?.to_str() {
+            Some("DESCRIPTION") => &mut description,
+            Some("APKINDEX") => &mut packages,
+            _ => continue,
+        };
+        let mut text = String::new();
+        entry.read_to_string(&mut text)?;
+        *part = Some(text);
     }
-    Err(io::Error::other("signed index has no APKINDEX"))
+    Ok(Index {
+        description: description.unwrap_or_default(),
+        packages: packages.ok_or_else(|| io::Error::other("signed index has no APKINDEX"))?,
+    })
 }
 
 /// A package's entry in the index.
 struct PackageInfo<'a> {
     name: &'a str,
     version: &'a str,
+    arch: &'a str,
     checksum: &'a str,
     size: u64,
 }
@@ -592,18 +625,29 @@ impl<'a> PackageInfo<'a> {
         Some(PackageInfo {
             name: field("P:")?,
             version: field("V:")?,
+            arch: field("A:")?,
             checksum: field("C:")?,
             size: field("S:")?.parse().ok()?,
         })
     }
 }
 
-/// The contents of a verified `APKINDEX`.
-struct Index(String);
+/// The contents of a verified index archive.
+struct Index {
+    /// `git describe` of the packages' source, such as `v3.24.4-249-gcfb6d670722`.
+    description: String,
+    packages: String,
+}
 
 impl Index {
+    /// Whether the index is of release `branch`.
+    fn is_for(&self, branch: &Branch) -> bool {
+        let rest = self.description.strip_prefix(&**branch);
+        rest.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+    }
+
     fn find(&self, name: &str) -> Option<PackageInfo<'_>> {
-        self.0
+        self.packages
             .split_terminator("\n\n")
             .filter_map(PackageInfo::parse)
             .find(|p| p.name == name)
@@ -644,7 +688,10 @@ mod tests {
     /// A signed index whose signature member holds a signature named `signer`, then
     /// `extra`. Returns it and where the signed part starts.
     fn signed_index(signer: &str, extra: &[(&str, &[u8])], apkindex: &str) -> (Vec<u8>, usize) {
-        let signed = member(&[("DESCRIPTION", b"test"), ("APKINDEX", apkindex.as_bytes())]);
+        let signed = member(&[
+            ("DESCRIPTION", b"v3.24.4-1-gtest\n"),
+            ("APKINDEX", apkindex.as_bytes()),
+        ]);
         let sig = KEY
             .sign(Pkcs1v15Sign::new::<Sha1>(), &Sha1::digest(&signed))
             .unwrap();
@@ -831,13 +878,39 @@ mod tests {
     }
 
     fn lock_with(signer: &str, cache: &Path) -> io::Result<Lock> {
-        let (keys, get) = (keys(), server(mirror_files(signer)));
+        lock_from(mirror_files(signer), PROFILE, cache)
+    }
+
+    fn lock_from(files: HashMap<String, Vec<u8>>, profile: &str, cache: &Path) -> io::Result<Lock> {
+        let (keys, get) = (keys(), server(files));
         let mirror = Mirror {
             cache: cache.into(),
             keys: &keys,
             get: &get,
         };
-        mirror.lock(&board(PROFILE))
+        mirror.lock(&board(profile))
+    }
+
+    /// The signed mirror's files served where `profile` looks: `from` in each URL
+    /// and in `PROFILE` becomes `to`.
+    fn replayed(from: &str, to: &str, test: &str) -> String {
+        let files = mirror_files(".SIGN.RSA.test.rsa.pub");
+        let files = files.into_iter().map(|(url, bytes)| (url.replace(from, to), bytes));
+        error(lock_from(files.collect(), &PROFILE.replace(from, to), &scratch(test)))
+    }
+
+    #[test]
+    fn lock_refuses_the_index_of_another_release() {
+        for branch in ["v3.2", "v3.25"] {
+            let err = replayed("v3.24", branch, "lock_other_release");
+            assert!(err.contains("the index is of \"v3.24.4-1-gtest\""), "{err}");
+        }
+    }
+
+    #[test]
+    fn lock_refuses_the_index_of_another_arch() {
+        let err = replayed("x86_64", "aarch64", "lock_other_arch");
+        assert!(err.contains("index is for x86_64, not aarch64"), "{err}");
     }
 
     /// A lock made from the signed fake mirror, and the path its package is cached at.

@@ -1,15 +1,22 @@
 //! Board profiles, `boards/<name>.toml`.
 
 use crate::apk::{Branch, Name};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use std::{
     fs, io,
     path::{Component, Path, PathBuf},
 };
 
-/// A board profile. Its `rust_target` and `features` are for the justfile.
+/// A board profile. A key it does not know is an error, so a misspelt one is not
+/// silently left out of the image.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Board {
+    /// Read by the justfile, which builds the daemon.
+    #[serde(default, rename = "rust_target")]
+    _rust_target: IgnoredAny,
+    #[serde(default, rename = "features")]
+    _features: IgnoredAny,
     pub arch: Name,
     /// The Alpine release branch the packages come from.
     pub alpine: Branch,
@@ -20,6 +27,7 @@ pub struct Board {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Boot {
     /// The image's file name in the output directory.
     pub image: Name,
@@ -35,6 +43,7 @@ pub struct Boot {
 
 /// A blob written raw before the first partition.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Firmware {
     /// Its path in a package.
     pub file: RelativePath,
@@ -43,6 +52,7 @@ pub struct Firmware {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Postmarketos {
     pub branch: Branch,
     pub packages: Vec<Name>,
@@ -90,6 +100,13 @@ mod tests {
                 Lock::load(&profile, &board).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn misspelt_key() {
+        let profile = "arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\npostmarketOS = {}\n";
+        let err = toml::from_str::<Board>(profile).err().unwrap().to_string();
+        assert!(err.contains("unknown field `postmarketOS`"), "{err}");
     }
 
     #[test]
