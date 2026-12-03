@@ -234,8 +234,10 @@ and the smoke test green on both profiles:
      hung init is the watchdog's job (A5). The socket is bound before the first module
      load, and one scan after coldplug covers disks, interfaces and displays. Marker:
      the display card is found.
-   - The per-card `Display` actor becomes functions, with one refresh path for a
-     `change` event and for the QEMU poll.
+   - Done: the per-card `Display` actor is state and functions owned by the device
+     task. A `change` event and the QEMU poll share one refresh, which publishes only
+     the connectors that changed. A connector that vanishes is reported once as
+     disconnected, because the protocol has no event for its removal.
    - Drivers are loaded for devices plugged in after boot. Marker added first: a USB
      stick labelled `qdos` is hot-plugged and refused, which needs `usb_storage` and
      `sd_mod` loaded on the way. A receive-buffer overflow reruns the scan.
