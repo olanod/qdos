@@ -27,6 +27,8 @@ if test ${qd_v2} = 1; then
   if test ${qd_cur} = 0; then setenv qd_cur 2; elif test 0x${qd_seq2} -gt 0x${qd_seq1}; then setenv qd_cur 2; fi
 fi
 setenv qd_extra
+# 1 while the next slot tried is the trial this run consumed: it gets qd.trial.
+setenv qd_trial_run 0
 if test ${qd_cur} = 1; then
   setenv seq ${qd_seq1}; setenv slot ${qd_slot1}; setenv next ${qd_next1}; setenv qd_old ${qd_lba2}
 elif test ${qd_cur} = 2; then
@@ -46,6 +48,7 @@ if test ${qd_cur} != 0; then
     if env export -c -s 0x1000 ${qd_buf} seq slot next && ${devtype} write ${qd_buf} ${qd_old} 8; then
       echo "QD: trial of ${qd_trial} consumed: wrote seq=${seq} next=${next} at block ${qd_old}"
       setenv qd_order "${qd_trial} ${slot}"
+      setenv qd_trial_run 1
     else
       echo "QD: could not record the trial; booting committed slot ${slot}"
     fi
@@ -72,10 +75,12 @@ for s in ${qd_order}; do
     # A "--" would hand everything after it to init, the parameters below included.
     setexpr bootargs gsub "(^| )--( |$)" " " "${bootargs}"
     setenv bootargs "${bootargs} panic=5 watchdog.open_timeout=60 gpt qd.slot=${s} qd.root=${qd_root}${qd_extra}"
+    if test ${qd_trial_run} = 1; then setenv bootargs "${bootargs} qd.trial"; fi
     echo "QD: booting slot ${s}: ${bootargs}"
     booti ${kernel_addr_r} ${ramdisk_addr_r}:${filesize} ${qd_fdt}
   fi
   echo "QD: slot ${s} failed"
+  setenv qd_trial_run 0
 done
 echo "QD: no slot booted; resetting"
 reset
