@@ -348,7 +348,8 @@ table.
        can), a root that refuses the write, and a failed mapping.
      - Left out: the kernel's own log buffer, which is where an out-of-memory kill
        is explained. Anything logged at DEBUG ends up on flash after a failure, so
-       nothing secret may be logged at any level (checked for typed keys).
+       nothing secret may be logged at any level (since B5 the daemon sees no key at
+       all).
    - Done with the user process (B5): before it unmounts, the supervisor kills and
      reaps whatever is left, only as PID 1, and syncs after that. If the unmount is
      still refused it remounts the root read-only. Marker:
@@ -357,7 +358,8 @@ table.
      leaves the user process inside `/qdos`. Without the kill that unmount was seen
      to fail as busy. The read-only remount was run once by hand and has no test.
 5. **The user process and its connection** (security reviewed): decided, see below.
-   The spawner is built; the protocol and the device fds are not.
+   The spawner, the protocol and input as descriptors are built; the display lease
+   is not.
 
 ### C. Companion firmware
 
@@ -512,13 +514,16 @@ and the smoke test green on both profiles:
      for devices plugged in after boot. The smoke test still plugs in a USB stick
      that qualifies as the root and requires the refusal (about 1.4 s, most of it
      the kernel's own settle delay). When the uevent buffer overflows, the scan runs again; a
-     lost `remove` is not recovered.
+     lost `remove` is not recovered, except for input devices (below).
 3. **Input devices** — done. They are state of the device task, which is now the only
-   uevent reader; keyboard readers stop with it. The input manager's own socket, its
-   coldplug re-trigger and its retries are gone. A keyboard whose reader ended counts
-   as unknown, which covers a lost `remove`. Marker: a keyboard is opened at boot.
-   - Key events go to the user process, as typed events, until it gets the devices
-     as fds (B5).
+   uevent reader. The input manager's own socket, its coldplug re-trigger and its
+   retries are gone. Marker: a keyboard is announced at boot.
+   - Since B5 the daemon reads none of them. The device task announces each with its
+     name and kind, and the user process gets the device itself as a descriptor. The
+     keyboard readers, the keymap and typed key events are deleted.
+   - When uevents were lost, every announced input device is taken back and the scan
+     announces what exists afresh: one may have gone, or another taken its number,
+     unseen. The readers used to notice that; nothing reads now.
 4. **IPC and the bus,** in three steps with slice 5. B5 has since deleted the IPC side
    (the accept task, the per-client tasks, the patterns, the log query); the bus stays:
    - Done: requests are typed at the IPC edge (see Security). `System` no longer reads
@@ -566,8 +571,8 @@ ordered shutdown, and the supervisor acts on that.
 
 No client of the IPC socket was left in the tree once the UIs were gone, so the
 protocol was free to change, and the question became what the one real client, the
-less-privileged process, needs. The design follows; the spawner and the protocol are
-built, the fds are next.
+less-privileged process, needs. The design follows; the spawner, the protocol and
+input as descriptors are built, the display lease is next.
 
 - **The connection is the identity.** The daemon starts that process and gives it one
   end of a `socketpair`. There is no listening socket, no path, no permission bits, no
@@ -583,7 +588,8 @@ built, the fds are next.
   - Input: an evdev fd opened read-only. The daemon keeps its own handle to the same
     open file and revokes it (`EVIOCREVOKE`) when the device goes or the grant ends.
     Keys then never pass through the daemon, which stops parsing them and keeps only
-    the power key. This closes "any client can read every key typed".
+    the power key. This closes "any client can read every key typed". As built, the
+    daemon reads no device at all, the power key included (see below).
   - Display: PID1 stays DRM master, so it can draw the first frame, and gives the
     process a lease on a connector, which it can revoke.
 - **Order:** the spawner first (drop to a fixed uid and gid, no new privileges, no
@@ -610,7 +616,8 @@ Decided 2026-12-03:
 
 Still open, and last in the build order: how the companion's input arrives, as a
 `uinput` device made by the daemon (the process then sees one more evdev fd) or as
-typed events.
+typed events. Typed key events have since left the protocol, so the `uinput` device
+is the path that needs nothing new from the process.
 
 **Built: the spawner** (`system/src/user_process.rs`).
 
@@ -682,7 +689,53 @@ typed events.
   process is stopped. The interfaces and other input devices are left out: they
   differ between boots and boards.
 
+**Built: input as descriptors** (`connection.rs`, `system/src/hw/input.rs`,
+`rusty-input`).
+
+- Each `DeviceAdded` comes with one descriptor in its datagram (`SCM_RIGHTS`): the
+  evdev device, opened read-only and non-blocking. No other message carries one.
+  `Key` events are gone from the protocol; its version stays 1, because the stand-in
+  is its only speaker and ships in the same image.
+- The connection owns the grants. It opens a device when its `DeviceAdded` is about
+  to go out, keeps its own descriptor of that open file and sends a copy. A device
+  that cannot be opened is not announced, and no removal is sent for one the process
+  was never given.
+- Dropping a grant revokes it (`EVIOCREVOKE`): every copy, in the process or its
+  children, fails with `ENODEV`, and a grab through it is released. That happens
+  before its `DeviceRemoved` goes out; when its event is dropped on a full socket; at
+  `Lagged`, for all of them, and the state that follows opens each afresh; and at
+  every end of the connection (a stop, a protocol fault, the process's own end),
+  before the socket closes.
+- The daemon never reads a grant's open file: the process shares its status flags
+  and could make the read block. A reader with an open file of its own would not do
+  either, since it gets nothing while the process holds a grab. A power-key reader
+  therefore means not giving that device to the process.
+- The stand-in prints, for each device, that its descriptor is read-only, the name
+  read through it (which must be the announced one), and that opening the device
+  again through `/proc/self/fd` is refused, since no revoke would reach that open
+  file. It also reports that it cannot open `/dev/input/event*` itself. The smoke
+  tests send the key `a` from QEMU's monitor and require the stand-in's line for it,
+  read through the descriptor; at a stop they require, in order, `system stopping`,
+  `No such device` from the keyboard's descriptor, and the process stopped. Seen to
+  fail first: no descriptor sent; no revoke (the read then says "try again"); the
+  reopen line missing.
+- Host tests give the connection pipes instead of devices, and check which copies
+  are left open after each case; a pipe cannot be revoked.
+- The second commit deletes 307 lines of the daemon against the 120 the first adds,
+  and the release daemon is 9.5 KB smaller on x86.
+- Not tested: a revoke at a real unplug, `Lagged` with a real device, a grab and its
+  release, and the revoke before the kill after a protocol fault (no VM run reaches
+  any of them). That the revoke precedes the close holds by construction: the
+  stand-in reads after the end, so it would rarely see the other order. The recovery
+  after lost uevents has a host test with virtual keyboards, not a VM one.
+
 Open after these slices:
+
+- A read-only descriptor cannot set a keyboard's LEDs or play force feedback. A
+  writable one would let the process inject events into the kernel's own handlers
+  (the console's ctrl-alt-del among them). Open until the remote has a vibration
+  motor or a light on an input device.
+- Nothing reads the power key.
 
 - No resource limits: the process can fork without bound and use all memory. The
   OOM killer then takes the largest process, which is the system process only while
@@ -697,7 +750,8 @@ Open after these slices:
   hand only.
 - After a SIGTERM to PID 1 the supervisor kills at 1 s, which leaves 100 ms over the
   stop's bound.
-- `support/conduits` has no user in the daemon until it hands out fds.
+- `support/conduits` has no user: the daemon hands out descriptors with a plain
+  `sendmsg`. It stays only if the VOS node wants it.
 - The spawn relies on fd 3 being in use in the system process (the supervisor's
   signal socket is there). A fork and exec of our own would not, and would drop
   std's process code (about 60 KB of the daemon).
@@ -728,7 +782,19 @@ Known issues in the current code:
   it may send, where before only root could ask. One that sends `Reboot` within 30 s
   of each boot keeps a trial from ever committing, and so holds back every update;
   one that sends it at any time makes the device unusable. Nothing limits this yet.
-  It also receives every key typed, as events, until input is handed to it as fds.
+  It also reads every key typed, now from the devices themselves.
+- **New: what an input descriptor allows** (B5; read in the kernel's `evdev.c`,
+  6.18). Read-only stops the process from writing events into a device. The driver
+  checks no mode for its ioctls, though, so the process can still:
+  - grab a device, which hides it from every other reader, the kernel's console
+    included: ctrl-alt-del and sysrq from that keyboard stop working until the
+    revoke, which releases the grab;
+  - change its key table, repeat rate and axis ranges, which change the device for
+    everyone and are not undone by the revoke.
+
+  After the revoke every ioctl and read is refused. The process cannot open a device
+  again by itself, by its node or through `/proc`. A system process that is killed
+  revokes nothing: the descriptors live until the supervisor kills what is left.
 - **Fixed: a malformed DHCP reply could crash the daemon.** The parser crate
   (`dhcparse` 1.0.0) panics on an address option shorter than 4 bytes, and any machine
   on the local network could send one while DHCP ran. The client now parses the few
@@ -775,7 +841,8 @@ Known issues in the current code:
   lasts.
 
 The daemon's one client is the user process. It can shut the system down or reboot
-it and it reads every key typed; it can no longer read the log.
+it, and it reads every key typed, from the devices, which it can also grab; it can
+no longer read the log.
 
 ## Next
 
@@ -791,8 +858,8 @@ plan reviewed first:
    Since then, milestone 3: the watchdog is built, on the x86 board. Of milestone 4:
    the bundle's format and the slot write are built; the updater waits on three
    decisions (A6).
-5. **B5:** the spawner with the test process and the protocol are done; then the
-   fds.
+5. **B5:** the spawner with the test process, the protocol and input as descriptors
+   are done; then the display lease.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.

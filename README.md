@@ -25,7 +25,7 @@ resolver 3).
 - **`system-tests`** — integration tests that run on the host.
 - **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32.
 - **`support/`** — `conduits` (rkyv framing + `SCM_RIGHTS` fd passing, shm rings; unused
-  by the daemon until it hands out fds),
+  by the daemon),
   `btrfs` (pure-Rust format/mount), `bootstate` (the A/B boot state), `bundle` (signed
   update bundles and the slot write), `rusty-input`,
   `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
