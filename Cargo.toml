@@ -9,6 +9,7 @@ members = [
   "qdboot",
   "support/conduits",
   "support/rusty-alsa",
+  "support/rusty-drm",
   "support/rusty-input",
   "support/rusty-v4l2",
   "support/btrfs",
