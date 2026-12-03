@@ -76,8 +76,8 @@ _vm_tests profile board filter: (install board profile)
     $env.QDOS_KERNEL = $boot.kernel; \
     cargo test -p qdos-system-tests --test boot -- --ignored {{ filter }}
 
-# As a board does; aarch64 only, the one arch Alpine packages U-Boot for QEMU for.
-# Boot the aarch64 image through U-Boot and check slot A comes up and writes nothing.
+# aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.
+# Boot the aarch64 image through U-Boot, as a board does: slot A comes up and nothing is written.
 bootchain profile="quick": (install "qemu-aarch64" profile)
     let boot = (open boards/qemu-aarch64.toml).boot; \
     $env.QDOS_IMAGE = $boot.image; \

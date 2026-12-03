@@ -305,7 +305,8 @@ For the review:
 
 ## Milestones
 
-1. **The image boots through U-Boot.** The `bootstate` crate; qdboot writes the layout,
+1. **The image boots through U-Boot** (done 2026-12-03, except the daemon reading
+   `qd.root`). The `bootstate` crate; qdboot writes the layout,
    the factory state, `boot.scr` and the raw kernel; a boot-chain test sees slot A come
    up with no disk write.
    - qdboot's FAT writer has a fixed 4 KiB cluster. At 64 and 256 MiB that gives fewer

@@ -26,7 +26,7 @@ Without `--board` it asks for the board interactively.
 A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
 target and features (read by the justfile), the Alpine release branch, the
 packages, and the boot section (image name, kernel, device tree, command line,
-first partition, firmware blob). The container profile has no boot section and
+first partition, firmware blob, bootloader file). The container profile has no boot section and
 is packed as a directory.
 
 Next to it, `boards/<name>.lock` pins every package to a version, size and
@@ -40,9 +40,15 @@ so that board cannot be locked.
 
 ## Output
 
-- **Hardware targets**: `out/<image>` — raw GPT disk image
-  - Partition 1: FAT32 boot (kernel + initrd + DTBs + extlinux.conf)
-  - Partition 2: btrfs labelled `qdos`, empty (the root filesystem the daemon mounts at `/qdos`)
+- **Hardware targets**: `out/<image>` — raw GPT disk image, laid out as in
+  [docs/boot-updates.md](../docs/boot-updates.md)
+  - `boot`: FAT32 holding only `boot.scr`, the U-Boot script that picks a slot
+  - `state1`, `state2`: the two raw copies of the boot state
+  - `slot-a`, `slot-b`: FAT32 holding `Image`, `initrd`, `cmdline` and the board's `dtb`;
+    both get the same bytes
+  - `data`: btrfs labelled `qdos`, empty (the root filesystem the daemon mounts at `/qdos`)
+- A board's `bootloader` file, if it names one, is copied next to the image
+  (`out/u-boot.bin` for the aarch64 QEMU board)
 - **Container**: `out/` directory with OCI-compatible rootfs
 
 ## No external tools

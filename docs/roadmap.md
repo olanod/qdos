@@ -81,11 +81,37 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      kernel ships modules compressed with xz, the daemon reads only gzip, and neither
      kernel can decompress modules itself (`CONFIG_MODULE_DECOMPRESS` is off). qdboot
      needs an xz decoder for it.
-2. **Image layout:** bootloader blob, a `boot` partition holding only the boot script,
-   two raw state copies, a FAT partition per slot (`Image`, `initrd`, `dtb`, `cmdline`),
-   and a btrfs data partition **pre-formatted by qdboot** (shared with B2).
-3. **QEMU boot-chain mode:** Alpine's U-Boot boots the real image on emulated aarch64,
-   with an emulated watchdog. This is where A/B is tested.
+2. **Image layout** — done. Bootloader blob, a `boot` partition holding only the boot
+   script, two raw state copies, a FAT partition per slot (`Image`, `initrd`, `dtb`,
+   `cmdline`), and a btrfs data partition pre-formatted by qdboot.
+   - Both slots get the same bytes, which do not depend on where a slot sits: an
+     update will write that same image. The factory state is "A committed, nothing
+     pending" in the first copy; the second is blank until the first arm.
+   - On aarch64 the slot's `Image` is unpacked from Alpine's kernel file, which is an
+     EFI zboot image that `booti` refuses. A slot's `cmdline` is one line,
+     `bootargs=<command line>`, which is how the script imports it.
+   - `boot.scr` is the experiment's script (`qdboot/src/image/boot.cmd`) with three
+     changes: the console comes from the slot's `cmdline`, `gpt` is among the
+     arguments it adds, and it loads the slot's `/dtb` when there is one. Its scratch
+     memory is at `${kernel_addr_r}`, so it holds no board-specific address. qdboot
+     writes the 64-byte header itself.
+   - `extlinux.conf` is gone, and `--patch` rewrites both slots through the function
+     the build uses.
+   - Not verified on hardware: the Librem 5 and the Pi get this layout too, and the
+     script has run only on Alpine's U-Boot for QEMU. A board whose slot has a `dtb`
+     needs a U-Boot that defines `fdt_addr_r` (QEMU's does not; that branch was run
+     by hand). The Pi image carries neither the Pi's firmware nor a U-Boot, so nothing
+     starts its script; it did not carry them before either. The Librem 5's initrd
+     may not fit a 256 MiB slot until its module list exists.
+   - Open: `--patch` trusts that the image has this layout and writes the slots at
+     the offsets it computes.
+3. **QEMU boot-chain mode:** `just bootchain [profile]` (about 16 s) boots the real
+   aarch64 image with Alpine's U-Boot as QEMU's firmware, on a copy of the image.
+   The first test is in: slot A comes up, the system stops cleanly, and nothing
+   before the data partition was written. It was seen to fail without `boot.scr`
+   and when the script consumes a pending trial. Still to come: no `-no-reboot`, an
+   emulated watchdog (which needs `linux-lts`; `linux-virt` has none), and the
+   update cases. This is where A/B is tested.
 4. **A/B with rollback:** a new slot gets one attempt. Linux arms it, the boot script
    consumes it before booting the trial slot, and Linux commits it when healthy. A
    normal boot writes nothing.
@@ -126,6 +152,7 @@ table.
      `qemu-aarch64` (emulated, about 5 s) and requires the same of both.
    - `just smoke_slow [profile] [board]` (about 35 s) kills the system process after
      it has run for 30 s and requires the reboot.
+   - `just bootchain [profile]` boots the aarch64 image through U-Boot (track A).
    - The tests give QEMU's monitor its commands on standard input: a socket under a
      deep checkout's `target/` had a path too long for a unix socket.
    - The container build (`just rc`) runs the daemon without its hardware layer on the
@@ -516,11 +543,10 @@ key typed.
 The decisions of 2026-12-03 unblock every track. In this order, each step with its
 plan reviewed first:
 
-1. **A, milestone 1: the image boots through U-Boot.** qdboot writes the layout (boot,
-   two state copies, a FAT partition per slot, data), the factory state, `boot.scr`
-   and the raw kernel; a boot-chain test on emulated aarch64 sees slot A come up with
-   no disk write. `qd.root` names the data partition, which closes "the root is found
-   by its label".
+1. **A, milestone 1:** the image boots through U-Boot (done). Left of it: the daemon
+   mounts the partition `qd.root` names and no other, which closes "the root is found
+   by its label". It takes the last `qd.root` on the command line, since the script
+   appends its own after the slot's text.
 2. **Fixed module list:** qdboot stores the listed modules uncompressed in load order
    and the daemon loads them with `finit_module`. The alias database, the
    decompressor and the `hw-*` features go.
