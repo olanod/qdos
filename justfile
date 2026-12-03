@@ -62,8 +62,13 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
         -append "console=ttyAMA0 panic=-1 {{ cmdline }}"
 
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
-# Boot the x86 image, stop it with ctrl-alt-del and check the serial log.
-smoke profile="quick": (install "qemu-x86" profile)
+# Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
+# Boot the image of `board`, stop it with ctrl-alt-del and check the serial log.
+smoke profile="quick" board="qemu-x86": (install board profile)
+    let boot = (open boards/{{ board }}.toml).boot; \
+    $env.QDOS_BOARD = "{{ board }}"; \
+    $env.QDOS_IMAGE = $boot.image; \
+    $env.QDOS_KERNEL = $boot.kernel; \
     cargo test -p qdos-system-tests --test boot -- --ignored
 
 # Build the daemon without hw drivers and pack it into out-container/.
