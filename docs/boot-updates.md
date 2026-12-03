@@ -165,12 +165,14 @@ The script, in words:
    `gpt`, `qd.slot=A|B` and `qd.root=<partition UUID of the data partition>` (verified,
    E7, E8, E13). A `--` in the slot's text would turn everything after it into
    arguments for init, so the script removes it. (`gpt` was tested by hand in E11 and
-   is not in the experiment's script yet.)
+   is not in the experiment's script yet.) The slot whose trial this run consumed
+   also gets `qd.trial`, and no other: not the committed slot the script falls back
+   to in the same run. It tells the supervisor that rebooting boots another slot.
 4. Boot. If loading fails, try the other slot (verified, E4c). If neither boots, reset.
 
 The logic lives in `boot.scr` because stock U-Boot runs it with no configuration
 (verified, §4). The same file works on the board: the script takes the device from
-variables that U-Boot's standard boot sets. It is about 80 lines.
+variables that U-Boot's standard boot sets. It is under 90 lines.
 
 What a script cannot fix is U-Boot's own configuration. Stock U-Boot waits 2 s for a
 key on the serial console, and when it finds no `boot.scr` it tries to boot from the
@@ -206,12 +208,24 @@ on the locked 6.18 kernels of both QEMU boards).
 - **Healthy** means: the system process reported ready, the root is mounted read-write,
   and both stayed that way for a while (first guess: 30 s). The list is short on
   purpose; anything added to it can make a good update roll back.
+  - As built: 30 s after the root was mounted, the device task commits if the system
+    is still ready (it is not once it has begun to stop, whatever the reason) and the
+    root is still writable (btrfs turns read-only on an error). It reads both copies,
+    found by partition name on the root's disk only, and a copy it cannot read counts
+    as invalid, as for the script. The write is synced to the device before
+    `Committed slot B` is logged. A normal boot reads the two copies at that moment
+    and writes and logs nothing.
 - **Who feeds the watchdog.** PID1's supervisor opens `/dev/watchdog` and feeds it only
   while the system process proves it is alive (a heartbeat from its runtime). A hung
   system process therefore resets the machine.
 - **A failure during a trial reboots.** No restart, no power-off: the next boot is the
-  previous slot. Today any crash powers the device off, so this depends on the
-  supervisor policy of B4.
+  previous slot. Built: the supervisor reboots after any failure of the system process
+  when `qd.trial` is on the kernel command line, also inside the 30 s in which it
+  otherwise powers off. That cannot loop, because the next boot is the committed slot
+  and has no `qd.trial`. Two limits: a system process that dies before it has mounted
+  `/proc` powers off, since the supervisor cannot read the command line; and a slot
+  whose own `cmdline` carried the word would reboot on every early failure (the script
+  removes only `--`; a slot that panics loops as well).
 - **A trial that was cut short is not a verdict.** Switching the device off inside the
   30 s is a rollback, and on a handheld that will happen. So before arming, the updater
   records on `/qdos` which bundle goes to which slot and the `seq` of the arm. Back in
@@ -243,8 +257,9 @@ on the locked 6.18 kernels of both QEMU boards).
 | Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, a few times | the boot is a boot-chain test; arming again is to come with the updater |
 | U-Boot cannot write the state | the script | committed slot; the trial stays pending | verified, E10 |
 | New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only |
-| System process crashes or never gets ready, in a trial | supervisor | reboot, committed slot | to test in QEMU, fault hook |
-| System process hangs | heartbeat stops, watchdog fires | reset; in a trial that means the committed slot | to test in QEMU, fault hook |
+| System process crashes, in a trial | supervisor | reboot, committed slot | boot-chain test (killed with sysrq) |
+| System process never gets ready, in a trial | nothing yet | the trial is not committed; the next boot, whenever it comes, is the committed slot | not detected until the watchdog |
+| System process hangs | heartbeat stops, watchdog fires | reset; in a trial that means the committed slot | to test in QEMU with the watchdog |
 | It breaks after commit | watchdog, supervisor | reset or restart of the same slot (B4) | — |
 | A committed slot stops booting | the script, if its files do not load | the other slot | hardware only for a hang |
 | Both state copies unreadable | the script | A, then B; state rewritten | verified, E2 |
@@ -269,12 +284,21 @@ the last-but-one row, and the reason the script should stay small.
   the state has to persist and the machine has to reset. The harness counts the runs
   of the script by its first line in the serial log, and every case requires its exact
   number (the experiments counted resets through QEMU's event socket, §7).
-- **Fault hooks** (crash, hang, never ready), chosen on the kernel command line, exist
-  only under a cargo feature that the test image enables. Release images do not contain
-  the code.
-- A separate recipe, not part of `just smoke`. One emulated boot cycle takes about 5.5 s,
-  of which 2 s is stock U-Boot's key delay (E6), so a run of the update and rollback
-  cases is well under a minute.
+- **No fault hooks.** This proposal had them under a cargo feature. The harness is the
+  fault instead: both slots hold the same bytes, so it kills the system process of the
+  trial with sysrq. For that the QEMU aarch64 board's slots carry
+  `sysrq_always_enabled`; the smoke tests boot the kernel directly with their own
+  command line and stay the guard of the daemon's sysrq restriction. The daemon under
+  test is the one hardware gets. A hang will need something else, with the watchdog.
+- The disk copy is attached with `cache=unsafe`: QEMU then ignores the guest's
+  flushes. Otherwise the first one, the root's mount, waits for the host to write
+  back the whole fresh 1 GiB copy, which took over 30 s with the cases in parallel
+  and broke a time bound. No case can see a flush anyway.
+- Separate recipes, not part of `just smoke`: `just bootchain` (about 12 s: a normal
+  boot, a trial cut short, an unloadable kernel, a failing trial) and
+  `just bootchain_slow` (about 80 s: a commit, and lost state, which wait 30 s of
+  guest time). One emulated boot cycle takes about 5.5 s, of which 2 s is stock
+  U-Boot's key delay (E6).
 
 ## The update bundle (sketch)
 
@@ -318,8 +342,12 @@ For the review:
    - qdboot's FAT writer has a fixed 4 KiB cluster. At 64 and 256 MiB that gives fewer
      than the 65525 clusters FAT32 requires, so the cluster size has to follow the
      partition size.
-2. **Trial and rollback.** Arm and commit in the daemon; fault hooks; the harness runs
-   the update, the rollback and the unloadable-kernel cases.
+2. **Trial and rollback** (done 2026-12-03, except arming). The daemon commits a trial
+   when healthy, the script flags a consumed trial, the supervisor reboots after a
+   failure in one, and the harness runs the commit, the rollback, the cut-short and
+   the unloadable-kernel cases, and lost state. The harness arms; arming from the
+   daemon, and the record that lets a cut-short trial be armed again, come with the
+   updater (milestone 4).
 3. **Watchdog and supervisor policy,** with B4.
 4. **Bundle:** format, signing, apply. Security review.
 5. **Hardware:** our own U-Boot for the A733, which arms the watchdog, and the boot

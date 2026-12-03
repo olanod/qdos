@@ -31,7 +31,7 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | Delete `hw/audio` for now; keep the container mode (`just rc`) until B3 shows whether a host-process harness replaces it | 2026-12-02 |
 | Updates: a new slot gets one try and a normal boot writes nothing; a FAT partition per slot, updated as a partition image; qdboot writes the card and sizes the data partition; healthy means ready with the root read-write for 30 s and nothing more | 2026-12-03 |
 | The boot chain is tested on Alpine's U-Boot; the bootloader is not updated in the field for now | 2026-12-03 |
-| When the system process fails, the supervisor reboots the machine, and powers it off instead when the failure came within about 30 s of the start | 2026-12-03 |
+| When the system process fails, the supervisor reboots the machine, and powers it off instead when the failure came within about 30 s of the start (except in a trial the boot script consumed, where it always reboots) | 2026-12-03 |
 | Persistent logs keep only the log of a failure | 2026-12-03 |
 | The daemon loads a fixed list of modules per board and matches no aliases | 2026-12-03 |
 | The user process is started by the daemon and talks over an inherited `socketpair`, with no listening socket; it ships in the slot; it gets input and the display as file descriptors; a tiny test process stands in for the VOS node | 2026-12-03 |
@@ -167,13 +167,33 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    - First run of a trial on the real image, as designed: the armed copy (`seq` 2)
      wins, U-Boot writes `seq` 3 to the other copy and boots B, and after the reset
      that copy boots A.
-   - Still to come: the commit and the rollback (milestone 2), and an emulated
-     watchdog, which needs `linux-lts` (`linux-virt` has none).
+   - Still to come: an emulated watchdog, which needs `linux-lts` (`linux-virt` has
+     none).
 4. **A/B with rollback:** a new slot gets one attempt. Linux arms it, the boot script
    consumes it before booting the trial slot, and Linux commits it when healthy. A
-   normal boot writes nothing.
+   normal boot writes nothing. Built but for arming, which the test harness does
+   until the updater exists:
+   - The daemon commits the running slot 30 s after the root was mounted, if the
+     system is still ready and the root still writable, whenever the running slot is
+     not the committed one or no state copy is valid. Marker: `Committed slot B`.
+   - The script adds `qd.trial` for the slot whose trial it consumed, and the
+     supervisor then reboots after a failure even inside its 30 s, so a failed update
+     comes back in the old slot by itself and is not left switched off.
+   - Cases, in `just bootchain`: a failing trial rolls back (the reboot was seen 5 to
+     7 s after the VM started, and the old slot reports the kept failure log), and
+     `qd.trial` is on the consumed slot only. In `just bootchain_slow` (about 80 s):
+     an armed slot is committed, survives a reset right after, and the next boot
+     writes nothing even past its own 30 s; lost state is written afresh. Each was
+     seen to fail against the code before it.
+   - No fault hook exists: the harness kills the trial's system process with sysrq,
+     so the QEMU aarch64 slots carry `sysrq_always_enabled`.
+   - Not tested: a commit that lands while the system stops after a failure (closed
+     by reading the ready state, checked by reading the code); a state copy that
+     cannot be read (unit test only); a read-only root; whether the sync reaches the
+     medium; a system that never gets ready, which nothing detects before the
+     watchdog.
 5. **Daemon side** (new code, written as plain tasks): open `/dev/watchdog` early; commit
-   a trial boot only when healthy; apply a bundle to the inactive slot.
+   a trial boot only when healthy (done); apply a bundle to the inactive slot.
 6. **Update bundle:** manifest + the image of a slot partition + optional MCU firmware,
    signed (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
    since WiFi is an open risk on the target. Security review before it lands.
@@ -261,8 +281,8 @@ table.
      restarts. Marker: `supervisor: rebooting after a failure (code=N)`, required by
      `just smoke_slow`. A failure while the system is being stopped powers off: the
      supervisor's own kill of a hung stop is the stop that was asked for (decided in
-     unit tests, not run in a VM). To add with the trial boot (A, milestone 2): a
-     failure during a trial always reboots, since the next boot is the old slot.
+     unit tests, not run in a VM). In a trial the boot script consumed, a failure
+     always reboots, since the next boot is the old slot (A4).
    - Done: the daemon sets `kernel.sysrq` to 0 once `/proc` is mounted, in the
      hardware layer only, so the container never touches the host's setting. The
      clean-stop test presses a sysrq key first and requires that nothing happens
@@ -641,7 +661,7 @@ Known issues in the current code:
   crash the machine at once. On the device that is any keyboard plugged in, or
   anything that presents itself as one. The daemon now turns them off at boot (B4).
   Whoever sets the kernel command line can turn them back on, and owns the device
-  anyway.
+  anyway. The QEMU aarch64 board's slots do so on purpose, for the boot-chain test.
 - **Narrowed: the root filesystem was found by its label,** which any disk can
   carry. It is now the partition whose UUID the boot script passes, and the daemon
   reads nothing from any other device (A2). What is left: every card written from
@@ -690,8 +710,8 @@ plan reviewed first:
    the partition `qd.root` names and no other.
 2. **Fixed module list:** done.
 3. **B4:** done.
-4. **A, milestone 2: trial and rollback.** Arm and commit in the daemon, fault hooks,
-   and the harness runs the update, the rollback and the unloadable-kernel cases.
+4. **A, milestone 2: trial and rollback:** done, but for arming from the daemon,
+   which comes with the updater.
 5. **B5:** the spawner with the test process is done; then the protocol; then the
    fds.
 6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace.
