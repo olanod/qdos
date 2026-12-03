@@ -14,6 +14,8 @@ modules = [
     # The network, and the packet socket DHCP uses.
     "virtio_net", "af_packet",
     "virtio_input", "evdev",
+    # The ACPI power button, as an input device.
+    "button",
     # The USB stick the smoke test plugs in.
     "xhci_pci", "usb_storage", "sd_mod",
 ]
