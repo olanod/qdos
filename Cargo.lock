@@ -1811,6 +1811,7 @@ dependencies = [
  "base64ct",
  "bootstate",
  "btrfs",
+ "bundle",
  "color-eyre",
  "cpio",
  "crc32fast",

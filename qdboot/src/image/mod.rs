@@ -15,7 +15,7 @@ mod gpt;
 pub mod kernel;
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use bootstate::{Copies, Position, env};
@@ -57,7 +57,8 @@ fn offsets(first_partition: u64) -> [u64; 6] {
 }
 
 /// The filesystem of a slot. It is built once and written to both slots, and its bytes
-/// do not depend on where it is written: an update writes the same bytes.
+/// do not depend on where it is written: an update writes the same bytes up to the last
+/// used block, [`SlotImage::payload`].
 pub struct SlotImage(Fat32Writer);
 
 impl SlotImage {
@@ -67,6 +68,19 @@ impl SlotImage {
             fat.add_file(name, data)?;
         }
         Ok(Self(fat))
+    }
+
+    /// The slot's bytes up to its last used block, which is what an update carries: in
+    /// a fresh image, only zeros follow.
+    pub fn payload(&self) -> io::Result<Vec<u8>> {
+        let len = self.0.used().next_multiple_of(bundle::BLOCK) as usize;
+        let mut out = Cursor::new(vec![0; len]);
+        self.0.write(&mut out, 0)?;
+        let out = out.into_inner();
+        match out.len() == len {
+            true => Ok(out),
+            false => Err(io::Error::other("the slot's filesystem writes past its last used block")),
+        }
     }
 
     fn write_both(&self, f: &mut (impl Write + Seek), at: &[u64; 6]) -> io::Result<()> {
@@ -187,6 +201,30 @@ mod tests {
         assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
         assert_eq!(be32(64) as usize, include_bytes!("boot.cmd").len());
         assert_eq!(&scr[72..72 + 6], b"# qdOS");
+    }
+
+    /// An update carries a slot cut after its last used block, so the slot's filesystem
+    /// must be those bytes followed by nothing but zeros.
+    #[test]
+    fn a_slot_is_its_payload_then_zeros() {
+        // No zero bytes, and the last file ends on a cluster, so a cut one byte short or
+        // anything written further on shows.
+        let kernel: Vec<u8> = (0..3_000_001u32).map(|i| (i % 251) as u8 | 1).collect();
+        let initrd = vec![0x43; 512 * 999];
+        let files: [(&str, &[u8]); 3] = [("Image", &kernel), ("cmdline", b"bootargs=x\n"), ("initrd", &initrd)];
+        let slot = SlotImage::new(&files).unwrap();
+        let mut disk = Cursor::new(vec![0; SLOT_SIZE as usize]);
+        slot.0.write(&mut disk, 0).unwrap();
+        let disk = disk.into_inner();
+        let payload = slot.payload().unwrap();
+        println!("payload: {} of {} bytes", payload.len(), disk.len());
+
+        assert_eq!(disk.len() as u64, SLOT_SIZE, "written past the slot");
+        assert_eq!(payload.len() as u64 % bundle::BLOCK, 0);
+        assert!(disk[..payload.len()] == payload[..], "the payload is not the slot's start");
+        assert!(disk[payload.len()..].iter().all(|&b| b == 0), "the slot has bytes after its payload");
+        let last = disk.iter().rposition(|&b| b != 0).unwrap();
+        assert_eq!(last / 4096, payload.len() / 4096 - 1, "the payload ends in a block of zeros");
     }
 
     #[test]

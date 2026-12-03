@@ -26,6 +26,7 @@ crc32fast = "1"
 getrandom = "0.3"
 btrfs = { path = "../support/btrfs" }
 bootstate = { path = "../support/bootstate" }
+bundle = { path = "../support/bundle" }
 
 # TUI
 color-eyre = "0.6.5"

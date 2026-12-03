@@ -192,6 +192,11 @@ impl Fat32Writer {
         Ok(cluster)
     }
 
+    /// The bytes [`Self::write`] covers: everything after them stays as it was.
+    pub fn used(&self) -> u64 {
+        self.cluster_offset(self.next_cluster)
+    }
+
     /// Byte offset for a given cluster number relative to partition start.
     fn cluster_offset(&self, cluster: u32) -> u64 {
         let data_region = (RESERVED_SECTORS as u64 + NUM_FATS as u64 * self.fat_sectors as u64)

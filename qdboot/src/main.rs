@@ -13,7 +13,8 @@ mod modules;
 mod tui;
 
 const USAGE: &str = "usage:
-  qdboot --board <profile> [--out <dir>] [--user <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+  qdboot --board <profile> [--out <dir>] [--user <path>] [--bundle-key <file> --bundle-version <n>]
+         [--bin <path>]... [--dir <src>:<dest>]... <init>
   qdboot lock --board <profile>
   qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
   qdboot [--user <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
@@ -26,6 +27,7 @@ fn main() -> Result<()> {
     let out_dir: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
+    let signing = signing(&mut args)?;
     let extra_bins: Vec<PathBuf> = args
         .values_from_str("--bin")
         .unwrap_or_default();
@@ -35,7 +37,7 @@ fn main() -> Result<()> {
 
     match (&args.finish()[..], profile, patch_path) {
         ([command], Some(profile), None) if command == "lock" => lock(&profile),
-        ([], Some(profile), Some(cpio_path)) if user.is_none() => {
+        ([], Some(profile), Some(cpio_path)) if user.is_none() && signing.is_none() => {
             let board = board::Board::load(&profile)?;
             installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
             // After patching the cpio, rewrite the slots of the image next to it.
@@ -52,11 +54,30 @@ fn main() -> Result<()> {
         }
         ([init_path], Some(profile), None) => {
             let (qboot, _) = installer::QDboot::new(init_path.into(), user, extra_bins, extra_dirs)?;
-            qboot.install(&profile, &out_dir)
+            qboot.install(&profile, &out_dir, signing.as_ref())
         }
-        ([init_path], None, None) => run_interactive(init_path.into(), user, extra_bins, extra_dirs),
+        ([init_path], None, None) if signing.is_none() => {
+            run_interactive(init_path.into(), user, extra_bins, extra_dirs)
+        }
         _ => Err(eyre!(USAGE)),
     }
+}
+
+/// `--bundle-key <file>` and `--bundle-version <n>`, which go together. The file holds
+/// the 32 raw bytes of an ed25519 secret key (its seed).
+fn signing(args: &mut pico_args::Arguments) -> Result<Option<installer::Signing>> {
+    let key: Option<PathBuf> = args.opt_value_from_str("--bundle-key")?;
+    let version: Option<u64> = args.opt_value_from_str("--bundle-version")?;
+    let (key, version) = match (key, version) {
+        (None, None) => return Ok(None),
+        (Some(key), Some(version)) => (key, version),
+        _ => return Err(eyre!("--bundle-key and --bundle-version go together")),
+    };
+    let bytes = fs::read(&key).map_err(|e| eyre!("{}: {e}", key.display()))?;
+    let seed: [u8; 32] = bytes.try_into().map_err(|bytes: Vec<u8>| {
+        eyre!("{}: a bundle key is 32 raw bytes, this file has {}", key.display(), bytes.len())
+    })?;
+    Ok(Some(installer::Signing { key: bundle::SigningKey::from_bytes(&seed), version }))
 }
 
 /// Resolves the board's packages in the signed index and writes its lock file.
@@ -92,7 +113,7 @@ fn run_interactive(
     let _ = spawn(move || {
         let config = start.recv().expect("UI start");
         let profile = Path::new("boards").join(format!("{}.toml", config[&Field::Target]));
-        qboot.install(&profile, Path::new(&config[&Field::OutDir])).expect("ok")
+        qboot.install(&profile, Path::new(&config[&Field::OutDir]), None).expect("ok")
     });
 
     let code = match ratatui::run(|terminal| app.run(terminal))? {
@@ -147,6 +168,12 @@ pub mod installer {
         Ok(SlotImage::new(&files)?)
     }
 
+    /// How to sign the update bundle written next to the image.
+    pub struct Signing {
+        pub key: bundle::SigningKey,
+        pub version: u64,
+    }
+
     pub struct QDboot {
         init_binary: PathBuf,
         user: Option<PathBuf>,
@@ -182,7 +209,9 @@ pub mod installer {
             ))
         }
 
-        pub fn install(self, profile: &Path, out_dir: &Path) -> Result<()> {
+        /// Packs the board of `profile` into `out_dir`, and with `signing` the update
+        /// bundle of its slot next to the image.
+        pub fn install(self, profile: &Path, out_dir: &Path, signing: Option<&Signing>) -> Result<()> {
             let board = Board::load(profile)?;
             let lock = Lock::load(profile, &board)?;
             if out_dir.exists() {
@@ -385,10 +414,22 @@ pub mod installer {
                     fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset))
                 });
                 let path = out_dir.join(&*boot.image);
-                let root = image::create(&path, boot.first_partition, &slot(out_dir, &board, boot)?, firmware.transpose()?)?;
+                let slot = slot(out_dir, &board, boot)?;
+                let root = image::create(&path, boot.first_partition, &slot, firmware.transpose()?)?;
                 // What the boot script adds and QEMU's direct kernel boot does not.
                 fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
                 let _ = self.updater.send(Update::File(DIRECT_CMDLINE.into()));
+
+                if let Some(Signing { key, version }) = signing {
+                    // The device names itself as its profile is named.
+                    let name = profile.file_stem().and_then(|s| s.to_str());
+                    let name = name.ok_or_else(|| eyre!("{}: no board name", profile.display()))?;
+                    let file = Path::new(&*boot.image).with_extension("bundle");
+                    let mut out = BufWriter::new(File::create(out_dir.join(&file))?);
+                    bundle::write(&mut out, name, *version, &slot.payload()?, key)?;
+                    out.flush()?;
+                    let _ = self.updater.send(Update::File(file));
+                }
             }
 
             Ok(())
@@ -587,5 +628,54 @@ mod target {
         RpiZero2W,
         #[strum(serialize = "librem5")]
         Librem5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn parse(args: &[&str]) -> Result<Option<installer::Signing>> {
+        signing(&mut pico_args::Arguments::from_vec(args.iter().map(OsString::from).collect()))
+    }
+
+    fn key_file(name: &str, bytes: &[u8]) -> PathBuf {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target").join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn no_bundle_options_no_bundle() {
+        assert!(parse(&["--board", "b.toml", "init"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_key_and_a_version() {
+        let key = key_file("qdboot-test-key", &[7; 32]);
+        let signing = parse(&["--bundle-key", key.to_str().unwrap(), "--bundle-version", "42"]).unwrap().unwrap();
+        assert_eq!(signing.version, 42);
+        assert_eq!(signing.key.to_bytes(), [7; 32]);
+    }
+
+    #[test]
+    fn one_without_the_other_is_an_error() {
+        let key = key_file("qdboot-test-key-alone", &[7; 32]);
+        for args in [&["--bundle-key", key.to_str().unwrap()][..], &["--bundle-version", "1"]] {
+            let error = parse(args).err().unwrap().to_string();
+            assert_eq!(error, "--bundle-key and --bundle-version go together");
+        }
+    }
+
+    #[test]
+    fn a_bad_key_file_is_a_clear_error() {
+        let hex = key_file("qdboot-test-key-hex", "07".repeat(32).as_bytes());
+        let error = parse(&["--bundle-key", hex.to_str().unwrap(), "--bundle-version", "1"]).err().unwrap();
+        assert_eq!(error.to_string(), format!("{}: a bundle key is 32 raw bytes, this file has 64", hex.display()));
+        let error = parse(&["--bundle-key", "/nonexistent/key", "--bundle-version", "1"]).err().unwrap();
+        assert!(error.to_string().starts_with("/nonexistent/key: "), "{error}");
+        let key = key_file("qdboot-test-key-version", &[7; 32]);
+        assert!(parse(&["--bundle-key", key.to_str().unwrap(), "--bundle-version", "-1"]).is_err());
     }
 }

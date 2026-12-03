@@ -22,6 +22,9 @@ cargo run -p qdboot -- --patch out/initrd.cpio --board boards/qemu-x86.toml \
 Without `--board` it asks for the board interactively. `--user <path>` packs that
 program at `/user`, where the daemon starts it as the less-privileged user process;
 `just install` passes it when the board's profile names one.
+`--bundle-key <file> --bundle-version <n>` also writes the update bundle of the image's
+slot next to it (`out/<image name>.bundle`), for board `<profile name>` at version `n`,
+signed with the ed25519 key whose 32 raw bytes are in the file. No recipe passes them.
 
 ## Boards
 
