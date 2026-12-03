@@ -42,7 +42,7 @@ pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 // -- Key codes (subset; full list in linux/input-event-codes.h) --
 //
 // We deliberately do not constify all 700+ keys here — only the ones the
-// hardcoded keymap uses, plus the buttons needed for classification.
+// text keys need, plus the buttons needed for classification.
 // Anything else can be referred to numerically.
 
 pub const KEY_RESERVED: u16 = 0;

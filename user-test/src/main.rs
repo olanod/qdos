@@ -258,7 +258,6 @@ fn line(msg: &ToUser) -> String {
             format!("input {} added: {} {:?}", d.id.0, format!("{:?}", d.kind).to_lowercase(), d.name)
         }
         Event::Input(input::Event::DeviceRemoved(id)) => format!("input {} removed", id.0),
-        Event::Input(input::Event::Key(key)) => format!("key {} {:?}", key.code, key.state),
     }
 }
 

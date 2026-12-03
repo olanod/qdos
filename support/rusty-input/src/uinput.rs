@@ -192,7 +192,7 @@ impl VirtualKeyboard {
         }
 
         // Enable the full set of keys rusty-input's classifier looks for,
-        // plus everything the hardcoded keymap translates.
+        // plus the text keys.
         let keys: &[u16] = &[
             codes::KEY_ESC,
             codes::KEY_1, codes::KEY_2, codes::KEY_3, codes::KEY_4, codes::KEY_5,

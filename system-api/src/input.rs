@@ -22,38 +22,13 @@ pub struct DeviceInfo {
     pub kind: DeviceKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum KeyState {
-    Released,
-    Pressed,
-    Repeat,
-}
-
-/// Modifier mask. Use the `MOD_*` constants below.
-pub type Modifiers = u8;
-
-pub const MOD_SHIFT: Modifiers = 0b0000_0001;
-pub const MOD_CTRL: Modifiers = 0b0000_0010;
-pub const MOD_ALT: Modifiers = 0b0000_0100;
-pub const MOD_META: Modifiers = 0b0000_1000;
-
-/// A translated key event ready for consumption by UI / shell layers.
-///
-/// `code` is the raw evdev keycode (`KEY_*` from `linux/input-event-codes.h`).
-/// `text` is the keymap-translated UTF-8 representation, empty for non-text
-/// keys (arrows, function keys, modifiers, etc.).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct KeyEvent {
-    pub device: DeviceId,
-    pub code: u16,
-    pub text: String,
-    pub mods: Modifiers,
-    pub state: KeyState,
-}
-
+/// The devices themselves, and so their keys, reach the user process only as
+/// descriptors.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
+    /// Comes with the device's descriptor, opened read-only and non-blocking:
+    /// the one message that carries one.
     DeviceAdded(DeviceInfo),
+    /// Its descriptor, and every copy of it, was revoked before this was sent.
     DeviceRemoved(DeviceId),
-    Key(KeyEvent),
 }

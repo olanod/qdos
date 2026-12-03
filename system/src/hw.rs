@@ -97,7 +97,6 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     load_modules().await;
     Ok(Devices {
         displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
-        inputs: input::Inputs::new(bus.clone()),
         bus,
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
@@ -171,7 +170,6 @@ pub struct Devices {
     /// When the slot counts as healthy and may commit; set when the root is mounted.
     healthy_at: Option<Instant>,
     displays: display::Displays,
-    inputs: input::Inputs,
     /// Network interfaces and their last link state.
     ifaces: HashMap<String, LinkState>,
     net: mpsc::Sender<Iface>,
@@ -224,7 +222,7 @@ impl Devices {
             }
         }
         for id in class_entries("input").await.iter().filter_map(|name| input::device_id(name)) {
-            let _ = self.inputs.add(id);
+            input::add(&self.bus, id);
         }
     }
 
@@ -241,7 +239,7 @@ impl Devices {
 
     /// Acts on `input/eventN` devices only: the subsystem also reports `inputN`,
     /// `mouseN` and `mice`.
-    fn handle_input_event(&mut self, event: &device::Event) {
+    fn handle_input_event(&self, event: &device::Event) {
         let (device::Event::Added(info) | device::Event::Removed(info) | device::Event::Changed(info)) =
             event;
         let devname = info.devname.as_deref().and_then(|name| name.strip_prefix("input/"));
@@ -249,10 +247,8 @@ impl Devices {
             return;
         };
         match event {
-            device::Event::Added(_) => {
-                let _ = self.inputs.add(id);
-            }
-            device::Event::Removed(_) => self.inputs.remove(id),
+            device::Event::Added(_) => input::add(&self.bus, id),
+            device::Event::Removed(_) => input::remove(&self.bus, id),
             device::Event::Changed(_) => {}
         }
     }
