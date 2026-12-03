@@ -12,6 +12,7 @@ mod common;
 use common::Vm;
 use std::{
     env,
+    io::{self, Write},
     process::Command,
     thread::sleep,
     time::{Duration, Instant},
@@ -27,6 +28,14 @@ const BOOT_MARKERS: &[&str] = &[
 ];
 /// The daemon's refusal of the hot-plugged copy of the image.
 const HOTPLUG_MARKER: &str = "also has the root's UUID, not mounted";
+/// The daemon's line on a board without a watchdog.
+const NO_WATCHDOG: &str = "No watchdog: a hang will not reset the machine";
+/// Kernel: the holder of the watchdog closed it without stopping it, so it runs on.
+const WATCHDOG_RUNS_ON: &str = "watchdog did not stop";
+/// The daemon's report, in the boot after the watchdog reset the machine.
+const WATCHDOG_RESET: &str = "The last boot ended in a watchdog reset";
+/// The kernel's line when sysrq-c crashes it.
+const KERNEL_PANIC: &str = "Kernel panic - not syncing: sysrq triggered crash";
 /// The supervisor's unmount of the root, before it ends the machine.
 const UNMOUNT_MARKER: &str = "Unmounted /qdos";
 /// The stand-in user process's last line: its working directory holds /qdos.
@@ -101,7 +110,9 @@ fn boots_and_stops_on_ctrl_alt_del() {
     let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
     let stopping = format!("{GOT}system stopping");
     let ending = [&stopping, "user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    vm.check(&markers, &ending);
+    vm.check_board(&markers, &ending);
+    // The system process stopped its watchdog: the ending ran unguarded.
+    assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
 }
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a
@@ -113,7 +124,7 @@ fn a_failure_without_a_root_keeps_no_log() {
     vm.wait_until(BOOT_TIMEOUT, |log| ["System ready", "ready: keyboard"].iter().all(|m| log.contains(m)));
     vm.monitor("sendkey alt-sysrq-i");
     vm.wait_for_exit();
-    vm.check(&["No qd.root on the kernel command line: no root is mounted"], &[
+    vm.check_board(&["No qd.root on the kernel command line: no root is mounted"], &[
         "supervisor: system stopped by signal 9",
         "supervisor: failure log: no root to keep it",
         "supervisor: powering off (code=137)",
@@ -137,7 +148,7 @@ fn a_killed_system_process_powers_off() {
         UNMOUNT_MARKER,
         "supervisor: powering off (code=137)",
     ];
-    vm.check(BOOT_MARKERS, &ending);
+    vm.check_board(BOOT_MARKERS, &ending);
 }
 
 /// The OOM killer kills one process, the largest: the system process, as PID 1 is
@@ -159,11 +170,12 @@ fn what_the_system_leaves_is_killed() {
         UNMOUNT_MARKER,
         "supervisor: powering off (code=137)",
     ];
-    vm.check(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
+    vm.check_board(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
 }
 
 /// As above, once the system process has run past the supervisor's 30 s: the
-/// failure reboots, which ends QEMU since it runs with `-no-reboot`.
+/// failure reboots, which ends QEMU since it runs with `-no-reboot`. The only test
+/// that outlives the watchdog's timeout, so the only guard on its feeding.
 #[test]
 #[ignore = "boots a VM for over 30 s; run with `just smoke_slow`"]
 fn a_late_failure_reboots() {
@@ -172,8 +184,11 @@ fn a_late_failure_reboots() {
     if vm.booted() {
         // The system process started before the boot markers appeared.
         sleep(Duration::from_secs(31));
-        vm.monitor("sendkey alt-sysrq-i");
-        vm.wait_for_exit();
+        // A watchdog left unfed has reset the machine: the check shows where.
+        if !vm.exited() {
+            vm.monitor("sendkey alt-sysrq-i");
+            vm.wait_for_exit();
+        }
     }
     let ending = [
         "supervisor: system stopped by signal 9",
@@ -181,7 +196,44 @@ fn a_late_failure_reboots() {
         UNMOUNT_MARKER,
         "supervisor: rebooting after a failure (code=137)",
     ];
-    vm.check(BOOT_MARKERS, &ending);
+    vm.check_board(BOOT_MARKERS, &ending);
+}
+
+/// The kernel panics and hangs (`panic=0`), the watchdog resets the machine, and
+/// the next boot reports why. QEMU runs without `-no-reboot`; the second boot is
+/// stopped with ctrl-alt-del.
+#[test]
+#[ignore = "boots a VM twice, the second time after its watchdog; run with `just smoke_slow`"]
+fn a_dead_kernel_is_reset() {
+    let Some(marker) = board(&var("QDOS_BOARD")).watchdog else {
+        // Past libtest's capture, which keeps a passing test's prints.
+        let why = "a_dead_kernel_is_reset skipped: no watchdog on this board (Alpine's aarch64 linux-virt has no driver)";
+        return writeln!(io::stderr(), "{why}").unwrap();
+    };
+    // A panic hangs, rather than rebooting at once.
+    let cmdline = format!("{} panic=0 sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot_with("a_dead_kernel_is_reset", &cmdline, &[]);
+    vm.wait_until(BOOT_TIMEOUT, |log| log.contains(marker) && log.contains("System ready"));
+    // Even with no marker, so that a missing watchdog shows as a hang.
+    vm.monitor("sendkey alt-sysrq-c");
+    let second_boot_ready = |log: &str| {
+        log.split_once(KERNEL_PANIC).is_some_and(|(_, second)| BOOT_MARKERS.iter().all(|m| second.contains(m)))
+    };
+    // The timeout, the reset and a whole boot.
+    vm.wait_until(BOOT_TIMEOUT, second_boot_ready);
+    if second_boot_ready(&vm.log()) {
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    // The panic ends the first boot.
+    let log = vm.log();
+    let (first, second) = log.split_once(KERNEL_PANIC).unwrap_or((&log, ""));
+    let reported = (first.contains(marker), second.contains(marker), second.matches(WATCHDOG_RESET).count());
+    vm.check(&[], &[KERNEL_PANIC, "supervisor: powering off (code=0)"]);
+    assert!(
+        reported == (true, true, 1) && !first.contains(WATCHDOG_RESET),
+        "each boot logs the watchdog, and only the second its reset, once: (first, second, resets) = {reported:?}",
+    );
 }
 
 /// Requires the stand-in's report, line by line, as `USER_REPORT` has it.
@@ -247,6 +299,8 @@ struct Board {
     slowdown: u32,
     /// The name of its keyboard.
     keyboard: &'static str,
+    /// The daemon's line about its watchdog, if it has one.
+    watchdog: Option<&'static str>,
 }
 
 fn board(name: &str) -> Board {
@@ -255,11 +309,12 @@ fn board(name: &str) -> Board {
             qemu: "qemu-system-x86_64",
             machine: &[
                 "-M", "q35", "-cpu", "host", "-enable-kvm",
-                "-device", "virtio-gpu-pci", "-vga", "none",
+                "-device", "virtio-gpu-pci", "-vga", "none", "-device", "i6300esb",
             ],
             console: "ttyS0",
             slowdown: 1,
             keyboard: "AT Translated Set 2 keyboard",
+            watchdog: Some("Watchdog i6300ESB timer: 10 s"),
         },
         // Emulated; pointer authentication is slow unless QEMU may use its own algorithm.
         "qemu-aarch64" => Board {
@@ -271,14 +326,21 @@ fn board(name: &str) -> Board {
             console: "ttyAMA0",
             slowdown: 4,
             keyboard: "QEMU Virtio Keyboard",
+            watchdog: None,
         },
         _ => panic!("no smoke test for board {name}"),
     }
 }
 
 impl Vm {
-    /// Boots the board's image with `cmdline` added to the kernel command line.
+    /// Boots the board's image with `cmdline` added to the kernel command line. A
+    /// reset or a kernel panic ends QEMU.
     fn boot(test: &str, cmdline: &str) -> Vm {
+        Vm::boot_with(test, &format!("panic=-1 {cmdline}"), &["-no-reboot"])
+    }
+
+    /// As `boot`, with `extra` arguments for QEMU, and only `cmdline` added.
+    fn boot_with(test: &str, cmdline: &str, extra: &[&str]) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
         let out = common::root().join("out");
@@ -302,11 +364,17 @@ impl Vm {
             .arg("-drive")
             .arg(format!("file={},if=none,id=spare,format=raw,snapshot=on,cache=unsafe", image.display()))
             .args(["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"])
-            .arg("-no-reboot")
+            .args(extra)
             .arg("-append")
             // `quiet`, as the boards have it: the kernel's lines would cut into ours.
-            .arg(format!("console={} panic=-1 quiet {cmdline}", board.console));
+            .arg(format!("console={} quiet {cmdline}", board.console));
         Vm::start(qemu, &work, board.slowdown)
+    }
+
+    /// As `check`, also requiring the daemon's line about the board's watchdog.
+    fn check_board(&mut self, markers: &[&str], ending: &[&str]) {
+        let watchdog = board(&var("QDOS_BOARD")).watchdog.unwrap_or(NO_WATCHDOG);
+        self.check(&[markers, &[watchdog]].concat(), ending);
     }
 
     /// Waits for the boot markers, and tells whether the VM is still running.

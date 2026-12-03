@@ -50,7 +50,7 @@ run *cmdline: (install "qemu-x86" "quick")
     let direct = (open --raw out/direct.cmdline | str trim); \
     qemu-system-x86_64 -M q35 -cpu host -enable-kvm -m 1024 -smp 2 \
         -kernel out/vmlinuz-virt -initrd out/initrd.cpio \
-        -device virtio-gpu-pci -vga none \
+        -device virtio-gpu-pci -vga none -device i6300esb \
         -drive file=out/qdos-qemux86.img,if=virtio,format=raw \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
         -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
@@ -70,10 +70,10 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
 # Boot the image of `board` three times, end each in its own way and check the serial logs.
-smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots")
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset")
 
-# Check that a failure after 30 s reboots; too slow for `smoke`.
-smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots")
+# Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
+smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")
 
 _vm_tests profile board filter: (install board profile)
     let boot = (open boards/{{ board }}.toml).boot; \

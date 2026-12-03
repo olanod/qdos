@@ -22,6 +22,8 @@ modules = [
     "button",
     # The USB stick the smoke test plugs in.
     "xhci_pci", "usb_storage", "sd_mod",
+    # QEMU's watchdog, which the system process opens once the modules are loaded.
+    "i6300esb",
 ]
 
 [boot]

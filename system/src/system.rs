@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, pending};
 use std::io;
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use qdos_system_api::{Request, system as sys_msg};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{self, Instant, Interval, timeout};
 use tracing::{error, info, warn};
 
 use crate::bus::Bus;
@@ -53,6 +53,8 @@ pub async fn run() -> Outcome {
             return Outcome::Failure("hardware init");
         }
     };
+    // Once its driver is loaded, before the services start.
+    let watchdog = hw::watchdog::open();
     let devices = tokio::spawn(devices.run());
     // Requests of the user process: one is enough, so the queue holds one.
     let (requests_tx, mut requests) = mpsc::channel(1);
@@ -66,7 +68,16 @@ pub async fn run() -> Outcome {
         }
     };
     let services = Services { devices, network, user };
-    wait_and_stop(services, &bus, &mut requests, stop_signal).await
+    wait_and_stop(services, watchdog, &bus, &mut requests, stop_signal).await
+}
+
+/// The hardware watchdog, as the main loop sees it.
+pub(crate) trait Watchdog {
+    /// How long it waits for a feed before it resets the machine; not zero.
+    fn timeout(&self) -> Duration;
+    fn feed(&self);
+    /// Stops the timer, for an orderly end.
+    fn stop(self);
 }
 
 fn ready(bus: &Bus) {
@@ -89,23 +100,40 @@ fn ready(bus: &Bus) {
     }
 }
 
+/// Feeds the `watchdog` every third of its timeout until the system is to stop,
+/// then stops the services and, last, the watchdog.
 async fn wait_and_stop(
     mut services: Services,
+    watchdog: Option<impl Watchdog>,
     bus: &Bus,
     requests: &mut mpsc::Receiver<Request>,
     stop_signal: impl Future<Output = ()>,
 ) -> Outcome {
-    let outcome = tokio::select! {
-        // In this order: the device task takes the network task's inbox with it,
-        // and the one to report is the cause.
-        biased;
-        () = stop_signal => Outcome::Stop,
-        Some(request) = requests.recv() => match request {
-            Request::Shutdown => Outcome::Stop,
-            Request::Reboot => Outcome::Reboot,
-        },
-        ended = &mut services.devices => failed("device task", ended),
-        ended = &mut services.network => failed("network task", ended.map(Ok)),
+    // Only this loop feeds: a task on another worker would keep feeding while the
+    // loop is stuck, which is the hang the watchdog is for.
+    let mut feeding = watchdog.as_ref().map(|watchdog| {
+        let period = watchdog.timeout() / 3;
+        time::interval_at(Instant::now() + period, period)
+    });
+    tokio::pin!(stop_signal);
+    let outcome = loop {
+        tokio::select! {
+            // In this order: the device task takes the network task's inbox with
+            // it, and the one to report is the cause.
+            biased;
+            () = &mut stop_signal => break Outcome::Stop,
+            Some(request) = requests.recv() => break match request {
+                Request::Shutdown => Outcome::Stop,
+                Request::Reboot => Outcome::Reboot,
+            },
+            ended = &mut services.devices => break failed("device task", ended),
+            ended = &mut services.network => break failed("network task", ended.map(Ok)),
+            () = tick(&mut feeding) => {
+                if let Some(watchdog) = &watchdog {
+                    watchdog.feed();
+                }
+            }
+        }
     };
 
     info!("System shutting down");
@@ -121,7 +149,22 @@ async fn wait_and_stop(
     stopped("device task", &mut services.devices, Duration::from_millis(300)).await;
     // Dropping the devices closed the network task's inbox.
     stopped("network task", &mut services.network, Duration::from_millis(100)).await;
+    // Last, so that a stop that hangs is reset too. The supervisor's ending then
+    // runs unguarded: its sync has no bound.
+    if let Some(watchdog) = watchdog {
+        watchdog.stop();
+    }
     outcome
+}
+
+/// The next tick of `interval`; without one, never.
+async fn tick(interval: &mut Option<Interval>) {
+    match interval {
+        Some(interval) => {
+            interval.tick().await;
+        }
+        None => pending().await,
+    }
 }
 
 /// The system is not ready any more but stopping: an event, and the state, so
@@ -154,7 +197,7 @@ async fn stopped<T>(name: &str, task: &mut JoinHandle<T>, limit: Duration) {
 mod tests {
     use super::*;
     use qdos_system_api::Event;
-    use std::future::pending;
+    use std::sync::{Arc, Mutex};
     use tokio::sync::{broadcast, oneshot};
 
     /// Services that run until aborted, except those replaced by the caller. The
@@ -167,12 +210,80 @@ mod tests {
         }
     }
 
-    async fn outcome(services: Services, request: Option<Request>) -> Outcome {
+    async fn outcome(services: Services, request: Option<Request>, watchdog: Option<Fake>) -> Outcome {
         let (tx, mut rx) = mpsc::channel(1);
         if let Some(request) = request {
             tx.try_send(request).unwrap();
         }
-        wait_and_stop(services, &Bus::new(16), &mut rx, pending()).await
+        wait_and_stop(services, watchdog, &Bus::new(16), &mut rx, pending()).await
+    }
+
+    /// Far shorter than the stop's waits: a feed during the stop would show.
+    const TIMEOUT: Duration = Duration::from_millis(30);
+
+    /// Records when it was fed and stopped; its clones share the record.
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<Record>>);
+
+    #[derive(Default)]
+    struct Record {
+        fed: Vec<Instant>,
+        stopped: Vec<Instant>,
+    }
+
+    impl Watchdog for Fake {
+        fn timeout(&self) -> Duration {
+            TIMEOUT
+        }
+
+        fn feed(&self) {
+            self.0.lock().unwrap().fed.push(Instant::now());
+        }
+
+        fn stop(self) {
+            self.0.lock().unwrap().stopped.push(Instant::now());
+        }
+    }
+
+    /// Fed every third of the timeout while it waits, not while the services stop
+    /// (the network task takes its 100 ms), and stopped after them.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_feeds_until_the_stop_begins() {
+        let watchdog = Fake::default();
+        let started = Instant::now();
+        let period = TIMEOUT / 3;
+        let signal_at = started + period * 30 + period / 2;
+        let (_tx, mut rx) = mpsc::channel(1);
+        let signal = time::sleep_until(signal_at);
+        let outcome = wait_and_stop(running(), Some(watchdog.clone()), &Bus::new(16), &mut rx, signal).await;
+
+        assert_eq!(outcome, Outcome::Stop);
+        let record = watchdog.0.lock().unwrap();
+        let every_period: Vec<_> = (1..=30).map(|n| started + period * n).collect();
+        assert_eq!(record.fed, every_period);
+        assert_eq!(record.stopped, [signal_at + Duration::from_millis(100)]);
+    }
+
+    /// Asked for, or after a service ended: each stops the watchdog, once.
+    #[tokio::test(start_paused = true)]
+    async fn every_orderly_end_stops_the_watchdog_once() {
+        let ends = [
+            (running(), Some(Request::Shutdown), Outcome::Stop),
+            (running(), Some(Request::Reboot), Outcome::Reboot),
+            (Services { devices: tokio::spawn(async { Ok(()) }), ..running() }, None, Outcome::Failure("device task")),
+            (Services { network: tokio::spawn(async {}), ..running() }, None, Outcome::Failure("network task")),
+        ];
+        for (services, request, expected) in ends {
+            let watchdog = Fake::default();
+            assert_eq!(outcome(services, request, Some(watchdog.clone())).await, expected);
+            assert_eq!(watchdog.0.lock().unwrap().stopped.len(), 1, "{expected:?}");
+        }
+        let watchdog = Fake::default();
+        let (_tx, mut rx) = mpsc::channel(1);
+        let signal = async {};
+        let outcome = wait_and_stop(running(), Some(watchdog.clone()), &Bus::new(16), &mut rx, signal).await;
+        assert_eq!(outcome, Outcome::Stop);
+        assert_eq!(watchdog.0.lock().unwrap().stopped.len(), 1);
     }
 
     /// The device task takes the network task with it: both have ended by the
@@ -185,24 +296,24 @@ mod tests {
             tokio::task::yield_now().await;
         }
         let services = Services { devices, network, ..running() };
-        assert_eq!(outcome(services, None).await, Outcome::Failure("device task"));
+        assert_eq!(outcome(services, None, None).await, Outcome::Failure("device task"));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_service_ending_on_its_own_is_a_failure() {
         let services = Services { devices: tokio::spawn(async { Ok(()) }), ..running() };
-        assert_eq!(outcome(services, None).await, Outcome::Failure("device task"));
+        assert_eq!(outcome(services, None, None).await, Outcome::Failure("device task"));
         let services = Services { network: tokio::spawn(async {}), ..running() };
-        assert_eq!(outcome(services, None).await, Outcome::Failure("network task"));
+        assert_eq!(outcome(services, None, None).await, Outcome::Failure("network task"));
     }
 
     #[tokio::test(start_paused = true)]
     async fn requests_stop_or_reboot() {
-        assert_eq!(outcome(running(), Some(Request::Reboot)).await, Outcome::Reboot);
-        assert_eq!(outcome(running(), Some(Request::Shutdown)).await, Outcome::Stop);
+        assert_eq!(outcome(running(), Some(Request::Reboot), None).await, Outcome::Reboot);
+        assert_eq!(outcome(running(), Some(Request::Shutdown), None).await, Outcome::Stop);
         let (_tx, mut rx) = mpsc::channel(1);
         let signal = async {};
-        assert_eq!(wait_and_stop(running(), &Bus::new(16), &mut rx, signal).await, Outcome::Stop);
+        assert_eq!(wait_and_stop(running(), None::<Fake>, &Bus::new(16), &mut rx, signal).await, Outcome::Stop);
     }
 
     /// Tells, when the device task is aborted, whether `Stopping` was published
@@ -238,7 +349,7 @@ mod tests {
             };
             let services = Services { devices, network, user: None };
 
-            assert_eq!(wait_and_stop(services, &bus, &mut rx, pending()).await, expected);
+            assert_eq!(wait_and_stop(services, None::<Fake>, &bus, &mut rx, pending()).await, expected);
             assert!(stopping_first.await.unwrap(), "devices aborted before stopping was published");
             assert!(matches!(bus.lock().snapshot().1[..], [Event::System(sys_msg::Event::Stopping)]));
         }

@@ -33,6 +33,7 @@ use tracing::{debug, info, trace, warn};
 pub(crate) mod display;
 pub mod input;
 pub(crate) mod storage;
+pub(crate) mod watchdog;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
 

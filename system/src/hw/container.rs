@@ -34,3 +34,28 @@ pub fn unmount_root() {}
 
 /// The host keeps the container's logs.
 pub fn keep_failure_log(_header: &str, _log: &[u8]) {}
+
+/// The host's watchdog is not the container's.
+pub mod watchdog {
+    use std::time::Duration;
+
+    pub enum Device {}
+
+    pub fn open() -> Option<Device> {
+        None
+    }
+
+    impl crate::system::Watchdog for Device {
+        fn timeout(&self) -> Duration {
+            match *self {}
+        }
+
+        fn feed(&self) {
+            match *self {}
+        }
+
+        fn stop(self) {
+            match self {}
+        }
+    }
+}
