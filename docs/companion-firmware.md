@@ -261,10 +261,62 @@ firmware/
   laptop with its link on a Unix socket, connected to a serial port of the QEMU machine
   that runs the real daemon. Protocol, handshake and the daemon's side of the update
   flow are developed there. Flashing itself needs the board.
-- Built so far: `boards/t4-s3` alone, with a hello, a display test and the test
-  binaries that milestone 2 recovers from (`hang`, `panic-loop`, `rwdt`, `swd`). `app`
-  and `sim` come with the link. `just firmware <binary>` builds one and packs its
-  image; `just flash <binary>` also writes it into the board through the ROM.
+
+**As built** (2026-12-04, milestone 3, the MCU's side; not yet run on the board):
+
+- **`app`** holds the link task, `Link`: a `link` session over any byte stream
+  (embedded-io-async's `Read` and `Write`), given a `Clock` (now, sleep until) and a
+  session id. It sends a hello at the start and every second on the clock's deadlines,
+  takes the peer's frames as they come, the two independently, and says whether the
+  link is up. A write not done in 100 ms is dropped and that hello is lost: the next
+  one goes out on time, and its leading zero cuts off what the dropped one left. A
+  hello whose time has passed is skipped, never sent late. `run` returns only when
+  the stream ends. No message types yet. `no_std`, no `unsafe`.
+- **`boards/t4-s3`, binary `t4-s3`**, in this order at start: logs to UART0 (GPIO43,
+  the P2 connector, 115200 baud) through esp-hal's own driver; reads its identity;
+  draws its session id; arms the RTC watchdog (system reset after 4 s, fed each
+  second: 3 s for the flasher); brings up the panel; then runs the link on the USB
+  port beside a loop that feeds the watchdog and blinks the display binary's square,
+  white while the link is down and green while it is up. The USB port carries link
+  frames alone, except a panic's text, which esp-backtrace prints there before the
+  reset. The watchdog is fed only by that loop, which the link cannot hold up; if the
+  link task ever returned, the firmware panics and resets rather than run on without
+  it. The test binaries keep their log on the USB port (esp-println's backend is one
+  per package).
+- **Session id:** the hardware RNG with the SAR ADC turned on as its entropy source
+  (esp-hal's `TrngSource`, the code Espressif's bootloader runs), then off again.
+  Never 0: a 0 is drawn again. No counter in RTC memory: one alone repeats after a
+  power-on, and the RNG with its source on needs none.
+- **Identity:** the SHA-256 that espflash appends to the app image, which the
+  bootloader checks before it starts the app. The firmware takes the partition it was
+  booted from (MMU entry 0, esp-bootloader-esp-idf's `booted_partition`), reads the
+  hash after the app's segments and checks it against the app's bytes in flash. It
+  covers the app, not the bootloader or the partition table. If it cannot be read the
+  firmware sends zeros, which no image has, and runs on. `esprom identity <image>`
+  computes the same from the image `just firmware` writes; `esprom <tty> watch` runs
+  the SBC's side of the link on the board's tty and prints the companion's session
+  id, identity and whether it is up.
+- **`sim`** runs `app` on tokio: `just sim <socket>` connects to a Unix socket (QEMU's
+  `-chardev socket,server=on,path=...` is the intended other end), sends the identity
+  `qdos companion sim, not an image` in ASCII, logs to stderr and exits when the
+  socket closes.
+- **Building host code from the firmware's workspace:** `firmware/.cargo/config.toml`
+  builds for Xtensa with its own `core` (`build-std`), which breaks a host build, and
+  cargo reads its configuration from the working directory, not from the manifest's.
+  So `just test` and `just sim` run `cargo +esp --manifest-path firmware/Cargo.toml`
+  from the repository's root: Espressif's toolchain, which carries the host's `std`,
+  without the firmware's configuration. A `--config 'unstable.build-std=[]'` does
+  not undo the setting (cargo merges arrays). `just firmware` builds with `-p t4-s3`,
+  so that `sim`'s features (embedded-io's `std`) stay out of the Xtensa build.
+- **Tests** (`just test`): `app` against a fake stream and clock stepped by the
+  millisecond (the hello's cadence, up after a peer's hello that heard us, a write
+  that never ends stalls neither the reads nor the next hellos, the end of the
+  stream, a session id of 0 drawn again); `sim` against a `link` endpoint on its
+  socket (both up within four periods, and the sim exits when the socket closes);
+  `esprom`'s identity against built images, changed and cut.
+- Also built: a display test and the test binaries that milestone 2 recovers from
+  (`hang`, `panic-loop`, `rwdt`, `swd`). `just firmware <binary>` builds one and packs
+  its image; `just flash <binary>` also writes it into the board through the ROM.
 - Stack: esp-hal 1.2 with esp-rtos for embassy (§3). The display and sleep drivers are
   in esp-hal's unstable part, so esp-hal is pinned exactly. esp-hal 1.2.3 and its
   companion crates need Rust 1.95; the development host's `esp` toolchain is 1.97
