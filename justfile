@@ -26,18 +26,18 @@ test:
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
-    {{ fw_host }} test -p app -p sim
-    {{ fw_host }} clippy -p app -p sim --all-targets -- -D warnings
+    cargo +esp test {{ fw_manifest }} -p app -p sim
+    cargo +esp clippy {{ fw_manifest }} -p app -p sim --all-targets -- -D warnings
 
 # ── Companion firmware ───────────────────────────────────────────
 
 fw := "firmware/target/xtensa-esp32s3-none-elf/release"
 
-# The firmware's host crates (`app`, `sim`): cargo on Espressif's toolchain, run from
-# here so that firmware/.cargo/config.toml, which builds for Xtensa with its own core,
-# does not apply. Cargo reads its configuration from the working directory, not the
-# manifest's.
-fw_host := "cargo +esp --manifest-path firmware/Cargo.toml"
+# The firmware's host crates (`app`, `sim`): `cargo +esp <command>` with this, on
+# Espressif's toolchain, run from here so that firmware/.cargo/config.toml, which
+# builds for Xtensa with its own core, does not apply. Cargo reads its configuration
+# from the working directory, not the manifest's.
+fw_manifest := "--manifest-path firmware/Cargo.toml"
 
 # Espressif's compiler comes from espup's ~/export-esp.sh. The image is for offset 0
 # of the flash: Espressif's bootloader, a partition table and the app. `-p` keeps the
@@ -50,7 +50,7 @@ firmware bin="t4-s3":
 # Run the companion's app on the host with its link on `socket`, a Unix socket it
 # connects to, such as a QEMU serial port's (`-chardev socket,server=on,path=...`).
 sim socket:
-    {{ fw_host }} run -p sim -- {{ socket }}
+    cargo +esp run {{ fw_manifest }} -p sim -- {{ socket }}
 
 # Build that image and write it into the T4-S3 on `tty`, through its ROM.
 flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
