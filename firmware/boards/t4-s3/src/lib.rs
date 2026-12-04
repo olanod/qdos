@@ -19,6 +19,18 @@ pub fn init(name: &str) -> Peripherals {
     peripherals
 }
 
+/// A number of milliseconds from the build's environment, for the test binaries whose
+/// timing a test sets.
+pub const fn env_ms(value: Option<&str>, default: u32) -> u32 {
+    match value {
+        Some(ms) => match u32::from_str_radix(ms, 10) {
+            Ok(ms) => ms,
+            Err(_) => panic!("not a number of milliseconds"),
+        },
+        None => default,
+    }
+}
+
 // esp-backtrace calls this after printing a panic. Resetting, rather than spinning with
 // interrupts off, gives a panicking firmware back to the bootloader.
 #[unsafe(no_mangle)]
