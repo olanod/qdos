@@ -429,9 +429,14 @@ console was attached that day.
   glasses, power draw with the PiSugar.
 - Done, as a first contact: the A7Z's boot ROM answers a version query over USB from
   this host, with no driver and no external tool (`research/a7z-fel.md`). It reports
-  SoC id `0x1903`, which the published `sunxi-fel` does not know. Loading a
-  bootloader into RAM that way was not tried; it would let a U-Boot under
-  development run without writing a card.
+  SoC id `0x1903`, which the published `sunxi-fel` does not know.
+- Done 2026-12-04, with our own scripts and no console: code of ours runs in the
+  ROM's scratchpad and returns; the secure-boot word reads 0 (not fused, if it means
+  what it does on older chips); the host resets the board from FEL and it comes back
+  in FEL in under 2 s; and 64-bit code of ours, entered through RVBAR and RMR, leaves
+  a marker in SRAM that the host reads after the reset. Next is an SPL through the
+  swap thunk, which needs the serial console attached, and DRAM, which needs
+  Allwinner's blob (`research/a7z-fel.md`).
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.
