@@ -37,7 +37,7 @@ struct State {
     /// All it read.
     read: Vec<u8>,
     decoder: Decoder,
-    /// The hellos it read.
+    /// The SBC's hellos it read.
     hellos: Vec<Hello>,
 }
 
@@ -96,7 +96,7 @@ impl Mcu {
         self.state.lock().unwrap().inject.extend_from_slice(bytes);
     }
 
-    /// The hellos it read.
+    /// The SBC's hellos it read.
     pub fn hellos(&self) -> Vec<Hello> {
         self.state.lock().unwrap().hellos.clone()
     }
@@ -107,37 +107,50 @@ impl Mcu {
         state.hellos.last().is_some_and(|hello| hello.heard == Some(state.session.hello().session))
     }
 
-    /// Requires that from the SBC's first frame on, all it read is whole frames,
-    /// and that none of them is one of its own: the console is raw and does not
-    /// echo. Before that frame the tty was not yet the companion's.
+    /// Requires that all it read is whole frames from the SBC, but for its own bytes
+    /// echoed back while the console is opened and not yet raw (no call opens a
+    /// tty raw). Each open starts a companion under a new session id, so the echo
+    /// may come only before the first hello of an SBC session; and it is whole
+    /// hellos of its own, or bytes with no zero in them, since the tty shows a zero
+    /// as `^@`. A frame cut by the end of the stream is let pass.
     pub fn check_clean(&self) {
         let state = self.state.lock().unwrap();
+        let read = &state.read;
         let mut decoder = Decoder::new();
-        let mut frames = Vec::new();
-        for (at, &byte) in state.read.iter().enumerate() {
-            if let Some(frame) = decoder.push(byte) {
-                frames.push((at, encode(frame, &mut [0; WIRE_MAX]).unwrap().to_vec(), frame_session(frame)));
+        // Where the bytes not yet accounted for start, where the echo since the SBC's
+        // last frame starts, and the SBC's session.
+        let (mut at, mut echo, mut sbc) = (0, None, None);
+        for (end, &byte) in read.iter().enumerate() {
+            let Some(frame) = decoder.push(byte) else { continue };
+            let wire = encode(frame, &mut [0; WIRE_MAX]).unwrap().to_vec();
+            let start = (end + 1).checked_sub(wire.len()).filter(|&start| start >= at && read[start..=end] == wire);
+            let Some(start) = start.filter(|&start| !read[at..start].contains(&0)) else { not_whole(read, at) };
+            if start > at {
+                echo.get_or_insert(at);
             }
+            match frame {
+                Frame::Hello(hello) if state.sessions.contains(&hello.session) => _ = echo.get_or_insert(start),
+                Frame::Hello(hello) if sbc != Some(hello.session) => (echo, sbc) = (None, Some(hello.session)),
+                _ => {
+                    if let Some(from) = echo {
+                        not_whole(read, from)
+                    }
+                }
+            }
+            at = end + 1;
         }
-        let Some((end, first, _)) = frames.first() else { panic!("no frame from the SBC: {:02x?}", state.read) };
-        let read = &state.read[end + 1 - first.len()..];
-        let whole: Vec<u8> = frames.iter().flat_map(|(_, frame, _)| frame.clone()).collect();
-        let at = read.iter().zip(&whole).position(|(a, b)| a != b).unwrap_or(read.len().min(whole.len()));
-        assert!(
-            read.starts_with(&whole) && read.len() - whole.len() < WIRE_MAX,
-            "the SBC's stream is not whole frames from byte {at}: {:02x?}",
-            &read[at.saturating_sub(8)..read.len().min(at + 64)],
-        );
-        let echoed: Vec<_> = frames.iter().filter_map(|(_, _, id)| *id).filter(|id| state.sessions.contains(id)).collect();
-        assert!(echoed.is_empty(), "the MCU read its own hellos back: {echoed:?}");
+        assert!(sbc.is_some(), "no frame from the SBC: {read:02x?}");
+        if read.len() - at >= WIRE_MAX || echo.is_some() {
+            not_whole(read, echo.unwrap_or(at));
+        }
     }
 }
 
-fn frame_session(frame: Frame) -> Option<NonZeroU32> {
-    match frame {
-        Frame::Hello(hello) => Some(hello.session),
-        Frame::Message(_) => None,
-    }
+fn not_whole(read: &[u8], at: usize) -> ! {
+    panic!(
+        "the SBC's stream is not whole frames, nor the echo of a console just opened, from byte {at}: {:02x?}",
+        &read[at.saturating_sub(8)..read.len().min(at + 64)],
+    )
 }
 
 fn run(mut stream: UnixStream, state: &Mutex<State>, done: &AtomicBool) {
@@ -165,7 +178,9 @@ fn run(mut stream: UnixStream, state: &Mutex<State>, done: &AtomicBool) {
         let mut state = state.lock().unwrap();
         state.read.extend_from_slice(&buf[..n]);
         for &byte in &buf[..n] {
-            if let Some(Frame::Hello(hello)) = state.decoder.push(byte) {
+            if let Some(Frame::Hello(hello)) = state.decoder.push(byte)
+                && !state.sessions.contains(&hello.session)
+            {
                 state.hellos.push(hello);
                 state.session.receive(Frame::Hello(hello));
             }
