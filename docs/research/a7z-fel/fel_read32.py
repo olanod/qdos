@@ -155,18 +155,23 @@ class Fel:
         return struct.unpack("<I", self.read(SCRATCH.start + len(STUB) + 4, 4))[0]
 
 
-fel = Fel()
-try:
-    v = fel.version()
-    soc, scratch = struct.unpack_from("<I", v, 8)[0], struct.unpack_from("<I", v, 20)[0]
-    print("version: soc 0x%08x scratchpad 0x%x" % (soc, scratch))
-    require(soc == 0x00190300 and scratch == SCRATCH.start, "not the A733 this script was written for")
-    pattern = bytes(range(0xA0, 0xB0))
-    fel.write(SCRATCH.start, pattern)
-    back = fel.read(SCRATCH.start, len(pattern))
-    print("pattern written and read back:", "equal" if back == pattern else "DIFFERENT " + back.hex())
-    for addr, name in READABLE.items():
-        print("0x%08x = 0x%08x  %s" % (addr, fel.read32(addr), name))
-    print("version after:", fel.version()[:8])
-finally:
-    fel.close()
+def main():
+    fel = Fel()
+    try:
+        v = fel.version()
+        soc, scratch = struct.unpack_from("<I", v, 8)[0], struct.unpack_from("<I", v, 20)[0]
+        print("version: soc 0x%08x scratchpad 0x%x" % (soc, scratch))
+        require(soc == 0x00190300 and scratch == SCRATCH.start, "not the A733 this script was written for")
+        pattern = bytes(range(0xA0, 0xB0))
+        fel.write(SCRATCH.start, pattern)
+        back = fel.read(SCRATCH.start, len(pattern))
+        print("pattern written and read back:", "equal" if back == pattern else "DIFFERENT " + back.hex())
+        for addr, name in READABLE.items():
+            print("0x%08x = 0x%08x  %s" % (addr, fel.read32(addr), name))
+        print("version after:", fel.version()[:8])
+    finally:
+        fel.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -110,8 +110,30 @@ version after: b'AWUSBFEX'
   request is run through again; two version requests brought it back. No power cycle
   was needed. A client must finish or drain every command it starts.
 
+## Leaving FEL without the button
+
+`a7z-fel/fel_reset.py` runs xfel's 44-byte `payload_write32` in the scratchpad for one
+write it allows and no other: `0x16aa0001` to `0x02050008`, the watchdog sunxi-tools
+uses for the A523 and, in PR #223, for the A733. Then it watches the USB bus. Four
+runs on 2026-12-04, each after a scratchpad round trip:
+
+| Run | Exec status | Device gone | FEL device back |
+|---|---|---|---|
+| 1 | answered | 0.25 s | 1.76 s, new device number |
+| 2 | answered | 0.25 s | 1.76 s |
+| 3 | answered | 0.25 s | 1.82 s |
+| 4 | answered | 0.05 s | 1.81 s |
+
+- The ROM answers the exec before the watchdog fires, then the board resets and is
+  back in FEL in under 2 s. The ROM found nothing to boot (the board's boot media
+  were not looked at), so a reset brings it back to us.
+- After each reset the new device took the udev rule's group, and the scratchpad
+  round trip held.
+- So the host can reset the board from FEL, and any code it loads can be followed by
+  a reset with no one at the board. A board that boots something from a card would
+  leave FEL on reset instead; this one did not.
+
 ## What it does not show
 
-- Leaving FEL without the button (the watchdog stub), 64-bit code, DRAM, or any load
-  bigger than 64 bytes.
+- 64-bit code, DRAM, or any load bigger than 64 bytes.
 - What `0x030060A0` means on the A733.
