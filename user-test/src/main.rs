@@ -2,10 +2,11 @@
 //! fact per line, what it was given and what it can reach, then each message its
 //! connection brings and what the devices and leases it was given allow, and
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
-//! serial console. With `qd.user-test=second-hello` or `=exit` on the kernel
-//! command line it forks a child that only waits, then breaks the protocol or exits;
-//! with `=ignore-term` it ignores SIGTERM, which leaves the stop its kill; with
-//! `=flood` it does so too, and writes to its stderr without pause.
+//! serial console. With `qd.user-test=second-hello`, `=exit` or `=oom` on the
+//! kernel command line it forks a child that only waits, then breaks the protocol,
+//! exits, or fills memory until it is killed; with `=ignore-term` it ignores
+//! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
+//! writes to its stderr without pause.
 
 use std::{
     collections::BTreeMap,
@@ -72,7 +73,9 @@ fn main() {
     show("cgroup", "/proc/self/cgroup");
     let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     let cgroup = cgroup.trim().strip_prefix("0::").unwrap_or_default();
-    show("pids.max", &format!("/sys/fs/cgroup{cgroup}/pids.max"));
+    for key in ["pids.max", "memory.max", "memory.oom.group"] {
+        show(key, &format!("/sys/fs/cgroup{cgroup}/{key}"));
+    }
     // Out of its cgroup, what it starts would outlive the daemon's kill.
     match fs::write("/sys/fs/cgroup/cgroup.procs", std::process::id().to_string()) {
         Ok(()) => eprintln!("move to the root cgroup: moved"),
@@ -128,7 +131,8 @@ fn talk(connection: &OwnedFd) {
         return eprintln!("got: error {e}");
     }
     // What a VM test asks of it: leave a process of its own behind, then break
-    // the protocol, or exit; or outlast the stop's SIGTERM, filling the log or not.
+    // the protocol, exit, or fill memory; or outlast the stop's SIGTERM, filling
+    // the log or not.
     match test_word().as_deref() {
         Some("second-hello") => {
             fork_idle();
@@ -139,6 +143,14 @@ fn talk(connection: &OwnedFd) {
         Some("exit") => {
             fork_idle();
             std::process::exit(0);
+        }
+        Some("oom") => {
+            fork_idle();
+            // Filled, not zeroed, so each page is touched.
+            let mut held = Vec::new();
+            loop {
+                held.push(vec![1u8; 16 << 20]);
+            }
         }
         // SAFETY: sets a disposition, and no handler.
         Some("ignore-term") => drop(unsafe { signal(SIGTERM, SIG_IGN) }),

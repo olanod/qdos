@@ -67,10 +67,12 @@ const USER_REPORT: &[&str] = &[
     "pids: {pid}",
     // The daemon forbids loading modules once it has loaded the board's.
     "modules_disabled: 1",
-    // Its cgroup, which the daemon kills whole, with a limit on its processes,
-    // and which it cannot leave.
+    // Its cgroup, which the daemon kills whole, with a limit on its processes and
+    // one on its memory, which an OOM kill takes whole, and which it cannot leave.
     "cgroup: 0::/user",
     "pids.max: 1024",
+    "memory.max: #",
+    "memory.oom.group: 1",
     "move to the root cgroup: Permission denied (os error 13)",
     // It can read the cgroup tree, which lists the processes `/proc` hides.
     "pids in the root cgroup: #",
@@ -215,14 +217,23 @@ fn a_user_process_that_exits_leaves_the_system_running() {
     user_process_ends("a_user_process_that_exits_leaves_the_system_running", "exit", &ended);
 }
 
+/// The stand-in forks a child, then fills memory: past its cgroup's limit the
+/// kernel kills it, the daemon says why, and the system runs on and stops cleanly.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_runs_out_of_memory_is_killed() {
+    let ended = ["User process ended: signal 9", "User process was killed for want of memory: it reached its memory limit"];
+    user_process_ends("a_user_process_that_runs_out_of_memory_is_killed", "oom", &ended);
+}
+
 /// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted
-/// without the kernel's process controller: its cgroup then has no limit, which the
-/// daemon warns of, and serves all the same.
+/// without the kernel's process and memory controllers: its cgroup then has no
+/// limits, which the daemon warns of, and serves all the same.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_user_process_that_ignores_the_stop_is_killed() {
     let test = "a_user_process_that_ignores_the_stop_is_killed";
-    let words = "cgroup_disable=pids qd.user-test=ignore-term";
+    let words = "cgroup_disable=pids,memory qd.user-test=ignore-term";
     let mut vm = Vm::boot(test, &format!("{} {words}", var("QDOS_CMDLINE")));
     if vm.booted() {
         // It ignores the signal before it reads the daemon's Hello.
@@ -232,7 +243,11 @@ fn a_user_process_that_ignores_the_stop_is_killed() {
     }
     let stopped = "user_process: User process stopped: signal 9";
     let ending = ["System shutting down", stopped, UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    let unlimited = [" WARN hw: No limit on the user process's processes", " INFO user: cgroup: 0::/user"];
+    let unlimited = [
+        " WARN hw: No limit on the user process's processes",
+        " WARN hw: No limit on the user process's memory",
+        " INFO user: cgroup: 0::/user",
+    ];
     vm.check_board(&[BOOT_MARKERS, &unlimited].concat(), &ending);
 }
 
@@ -256,17 +271,16 @@ fn a_user_process_that_floods_the_log_is_stopped() {
 }
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
-/// order, then the supervisor's reap of the stand-in's child before the system
-/// stops on ctrl-alt-del, and nothing left at the stop. Of the stand-in only the
-/// child's pid, printed before its end: what it prints after races its kill.
+/// order, and the supervisor's reap of the stand-in's child before the system
+/// stops on ctrl-alt-del, and nothing left at the stop. The reap is not ordered
+/// against the daemon's lines: an OOM kill takes the child with the stand-in. Of
+/// the stand-in only the child's pid, printed before its end: what it prints
+/// after races its kill.
 fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
     let mut vm = Vm::boot(test, &format!("{} qd.user-test={word}", var("QDOS_CMDLINE")));
-    let (first, last) = (ended[0], ended[ended.len() - 1]);
+    let last = ended[ended.len() - 1];
     // Reaped by the supervisor, its parent once the stand-in is gone.
-    let reaped = |log: &str| {
-        let after = log.split_once(first).map_or("", |(_, after)| after);
-        child_reaped(log).is_some_and(|line| after.contains(&line))
-    };
+    let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
     let mut before_stop = String::new();
     if vm.booted() {
         vm.wait_until(USER_TIMEOUT, |log| log.contains(last) && reaped(log));
