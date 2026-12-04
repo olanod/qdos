@@ -369,7 +369,7 @@ board, see "On the bench" below):
   for the boot. A record that does not decode counts as empty: two more tries each.
 - **The record and the last good image** are in `/qdos/companion/`, mode 0700, each
   file 0600, written whole beside its name, synced, renamed over it, and the
-  directory synced; read with `O_NOFOLLOW`, only if the daemon's user owns them, and
+  directory synced; read with `O_NOFOLLOW`, in a directory the daemon's user owns, and
   of bounded size. The last
   good image is the carried one, copied there the first time the MCU says its
   identity; its identity is computed from the file at each boot, never stored.
@@ -415,12 +415,29 @@ board, see "On the bench" below):
   no fallback, the last good image never; with no bound at the start, the silent and
   the half-written MCU never; with an image's count kept once it came up, the record
   still held it; with no reset after a refused connect, the chip stayed in its
-  ROM; with any `Flashing` taken, the out-of-turn report was not refused.
+  ROM; with any `Flashing` taken, the out-of-turn report was not refused; with the
+  record's or its directory's mode opened to others, written in place or not
+  renamed, the file test; with the format byte or trailing bytes let through, or no
+  bound on the images kept, or a count not made the newest, the record's tests; with
+  the image read from the descriptor's offset or one byte over the limit taken, and
+  the report limit too small, the companion's. With no carried firmware, only the
+  table failed: a scenario without one cannot flash, there being no file to hand
+  over. The test images' identities are a check of the fixture.
+- **Run once outside the tests:** qdboot packed an x86 image from a profile naming a
+  firmware (`lib/firmware/qdos/companion.bin` 0644 with its directories, and
+  `etc/qdos/companion-flash`), and booted with a console that says nothing it logged
+  the firmware carried, `Companion silent`, then 10 s later `The MCU says nothing:
+  flashing the carried firmware`, twice, each failing at the lines, and the end of
+  the tries.
 - **Not shown:** the T4-S3 (nothing was flashed); a USB tty's lines and the ROM's
   timing under the companion's cgroup; a power cut mid-write; the companion killed
-  mid-write in the VM. The count is ordered by time, not acknowledged: the companion
-  writes once it has sent `Flashing`, without waiting, so a PID 1 that dies before
-  its save lets one flash go uncounted.
+  mid-write in the VM; `just install` building a firmware (no profile names one).
+  The commit's gate on a slot boot (the boot state's current slot, or the health
+  timer's commit) runs in no test with a companion: the smoke tests boot without a
+  slot, and the boot chain's VMs have no console for an MCU; the host tests give
+  the commit to PID 1's decisions directly. The count is ordered by time, not
+  acknowledged: the companion writes once it has sent `Flashing`, without waiting,
+  so a PID 1 that dies before its save lets one flash go uncounted.
 - **Open question:** should a failed MCU update roll the SBC back to its previous
   slot? Not now: the SBC's health is its own (ready, root read-write for 30 s), and
   it runs on without the MCU.
@@ -433,7 +450,9 @@ gives B's identity. `companion_bench.py` plays PID 1 for the companion binary an
 hands it a firmware as the daemon does: `companion_bench.py <qdos-companion> <tty>
 <seconds> <image> <flash-bytes> <identity> [<tries> [<kill-after>]]`. Run once on a
 pseudo-terminal with the eyra binary and two tries: `Silent` at 3 s, `Flashing`,
-`FlashFailed(Lines)`, the same at 6 s, then `Silent` alone at 9 s.
+`FlashFailed(Lines)`, the same at 6 s, then `Silent` alone at 9 s; with
+`<kill-after>` 0.5, the companion killed 0.6 s after `Flashing`. Not run: the branch
+that flashes on a hello with another identity.
 
 1. `cargo run -p esprom -- /dev/ttyACM0 flash 16M 0x0=A.bin`, then the bench with
    `B.bin 16777216 <B's identity>` for 40 s: A's `Hello`, `Flashing`, `Flashed`,
