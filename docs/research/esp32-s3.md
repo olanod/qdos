@@ -560,7 +560,11 @@ Sources:
 - Whether ROM download mode or the IDF bootloader alter held pads.
 - IDF "recovery bootloader" support on ESP32-S3.
 - Formal probe-rs RTT/defmt support level on ESP32-S3 (Xtensa tracking issue still open).
-- Whether `rm690b0-rs` builds against esp-hal 1.2.x.
+- Answered for `rm690b0-rs` 0.1.3 with its `lilygo_t4_s3` feature: it asks for
+  esp-backtrace 0.19, esp-println 0.17 and esp-bootloader-esp-idf 0.5, where the set
+  beside esp-hal 1.2.3 is 0.20, 0.18 and 0.6, so it would bring a second panic handler
+  and second copies of those crates. `firmware/` has a small driver of its own
+  instead. Not tried without the feature.
 - SY6970 ↔ BQ25895/6 register compatibility; there is no SY6970 Rust crate.
 - Battery connector types/pitch on both boards.
 - T-Watch S3 fitted flash part (schematic says W25Q128JW, a 1.8 V family).
