@@ -169,7 +169,8 @@ Flow, on the SBC, after its own system slot has committed:
 
 1. Handshake says the MCU runs something other than the bundled firmware (or says
    nothing).
-2. Force download mode, write, verify by checksum, reset.
+2. Force download mode, turn the RTC watchdog off, write, verify by the ROM's MD5,
+   reset.
 3. Wait for the handshake with the expected identity. On timeout, reflash the last good
    image kept on the SBC. If that also fails, leave the MCU in download mode and report:
    the SBC still works without it.
@@ -180,14 +181,41 @@ Flow, on the SBC, after its own system slot has committed:
 The chip still boots through Espressif's second-stage bootloader, a prebuilt C binary
 that `espflash` ships; nothing maintained replaces it in Rust (§2.2).
 
-**Flashing client: `espflash` as a library, or our own.** `espflash` works without
-libudev (§2.3), but it probes the chip and uploads a stub, which is heavy to fake. Our
-own client needs four ROM commands (sync, write, checksum, reset), and a fake ROM for
-those is small. That matters because the fault cases (a write cut short, a bad checksum,
-a firmware that never answers) are the part most worth testing in QEMU, in `sim`.
-Leaning to our own; settled in milestone 2, where eyra compatibility is also checked.
-Either way "enter download mode" sits behind one seam with three implementations:
-DTR/RTS, GPIO, and `sim`.
+**The watchdog of invariant 1 and the flasher.** The reset that forces download mode
+over the USB lines is a core reset. The RTC watchdog, the one that can reset the whole
+system, is outside the core and keeps counting in download mode, where nothing feeds
+it: seen on the T4-S3, it reset the chip in the middle of a session and took the USB
+device with it ([research/t4-s3.md](research/t4-s3.md), "Watchdogs in download
+mode"). So the flasher turns it off first, with three register writes, and what it
+has for that is the watchdog's timeout less the time since the firmware last fed it.
+Our client is done about 40 ms after the reset, and beat a 100 ms watchdog fed
+every 25 ms each time it was tried. Proposed rule for the firmware: **the watchdog's
+timeout less its feed period stays at a second or more.** A firmware that armed it
+shorter than the client is fast could not be reflashed over the USB lines at all;
+the reset lines from the SBC's GPIOs reset the whole chip and are the way past that
+(not tried).
+
+**Flashing client: our own, `support/esprom`.** `espflash` works without libudev
+(§2.3), but it probes the chip and uploads a stub into its RAM, which is heavy to
+fake and more than a client of a less-trusted device should be able to do. Ours
+sends eight of the ROM's commands and can send no other: sync, the chip's security
+info, the three watchdog writes, the flash's size, attach, erase, write, MD5. It
+cannot read or write another register, so it cannot burn an eFuse, and it loads
+nothing into the chip's RAM. Its tests run against a fake ROM made from bytes
+captured on the T4-S3, with a fault at every step. On the board it wrote whole images
+and recovered every broken firmware of milestone 2. Not checked: that it builds and
+runs under eyra. "Enter download mode" sits behind one seam with three
+implementations: DTR/RTS (built), GPIO, and `sim`.
+
+What the T4-S3's ROM asks of a client, each seen on the chip:
+
+- It takes the flash for 2 MiB until told its size, at every connection.
+- A block it refuses for its checksum is still counted, so the next one lands 1 KiB
+  early with no error. A refused block ends the write, which starts over.
+- A refused erase keeps its offset, so a block sent after it programs flash that was
+  not erased. Nothing follows a refused erase.
+- Only the MD5 over the whole region says the write is good.
+- 1 MiB takes about 17 s: 5 s to erase, 10 s to write, 2 s to check.
 
 ## Power
 
@@ -231,6 +259,9 @@ firmware/
   laptop with its link on a Unix socket, connected to a serial port of the QEMU machine
   that runs the real daemon. Protocol, handshake and the daemon's side of the update
   flow are developed there. Flashing itself needs the board.
+- Built so far: `boards/t4-s3` alone, with a hello, a display test and the test
+  binaries that milestone 2 recovers from (`hang`, `panic-loop`, `rwdt`, `swd`). `app`
+  and `sim` come with the link.
 - Stack: esp-hal 1.2 with esp-rtos for embassy (§3). The display and sleep drivers are
   in esp-hal's unstable part, so esp-hal is pinned exactly. esp-hal 1.2.3 and its
   companion crates need Rust 1.95; the development host's `esp` toolchain is 1.97
@@ -250,6 +281,12 @@ download mode, which needs two pins that the M1s dock does not bring out.
   one, not by PID1.
 - The flasher runs on the SBC with access to one serial device. It is not PID1's job
   either, once there is a second process to give it to.
+- Over the USB lines the flasher trusts that what answers is the ROM. Firmware that
+  means harm can keep the USB port as a device of its own, ignore the lines and
+  answer as the ROM would, checksum included: the SBC would take a refused update
+  for a good one. The ROM cannot be imitated after a reset the firmware does not
+  see, which is what the GPIO lines to EN and GPIO0 give. Accepted for now with the
+  bullet above; not tried.
 - Radios stay off: nothing in this design needs them, and they are the MCU's only
   remote attack surface.
 
@@ -257,8 +294,10 @@ download mode, which needs two pins that the M1s dock does not bring out.
 
 Updates first, as on the SBC side.
 
-1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Bench
-   checks:
+1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Done
+   but for someone looking at the screen: the firmware builds and runs, logs over
+   the USB port, and the panel answers and reports itself on. Its tearing signal
+   does not reach GPIO18. Bench checks:
    - what opening and closing the serial port on Linux does to DTR/RTS, since a
      line-state change can reset the chip (§1.2). Done, with the eFuses
      ([research/t4-s3.md](research/t4-s3.md)): neither resets it, nothing that
@@ -266,10 +305,13 @@ Updates first, as on the SBC side.
      with the factory firmware in flash;
    - whether the SBC's USB power charges the T4-S3's battery through its charger, which
      would drain one battery into the other;
-   - what a link write does with no host attached.
+   - what a link write does with no host attached. Seen with the cable in and the
+     port closed: a log write does not stall the firmware. Not with the cable out.
 2. **Recovery from the laptop:** a small Rust tool forces download mode and flashes.
    Prove it against firmware that hangs, panics in a loop, and is half-written. Decide
-   the flashing client here.
+   the flashing client here. Done ([research/t4-s3.md](research/t4-s3.md)):
+   `esprom` recovered each of those, and firmware with the RTC watchdog armed or the
+   super watchdog unfed, every time. The client is our own.
 3. **Link:** the `link` crate, the handshake, `sim`, and the daemon's side in QEMU.
 4. **SBC-driven update** with rollback to the last good image, the faults injected in
    `sim` first and then on the board.

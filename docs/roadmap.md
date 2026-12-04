@@ -390,8 +390,16 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   host puts the chip into the ROM's download mode over the USB cable and gets it
   back out, with the firmware not asked and the port never leaving the bus; opening
   and closing the port resets nothing; no eFuse that closes a recovery path is
-  burned. The ROM reads flash and hashes it without a stub, once it is told the
-  flash is larger than 2 MiB. Nothing was written yet.
+  burned. The ROM reads, writes and hashes flash without a stub, once it is told
+  the flash is larger than 2 MiB.
+- Built and run on the T4-S3 the same day: `firmware/` (a hello, a display test and
+  firmware broken on purpose) and `support/esprom`, our own client for the ROM, which
+  can send eight of its commands and no other. With it the host wrote whole images
+  and recovered, every time, from firmware that hangs, panics in a loop, is cut
+  short, arms the RTC watchdog or starves the super watchdog. That watchdog is the
+  one invariant 1 wants armed, and it keeps counting in download mode: the client
+  turns it off 40 ms after the reset, and the firmware must leave it that long.
+  Not seen: light on the screen (nobody looked), and the reset lines from GPIOs.
 
 ### D. Hardware bring-up
 
@@ -1061,8 +1069,10 @@ plan reviewed first:
 5. **B5:** done: the spawner with the test process, the protocol, input as
    descriptors, the display as a lease, the process's cgroup and the limit on its
    log. What each leaves open is listed in its section.
-6. **C, milestone 1:** bring-up on the T4-S3, in its own workspace. Of milestone 3,
-   the link crate's frames and hello are built.
+6. **C, milestone 1:** done but for a look at the screen: the firmware runs on the
+   T4-S3 from its own workspace. **Milestone 2** (recovery from the laptop): done,
+   with our own client. Of milestone 3, the link crate's frames and hello are
+   built; the rest of it waits on who reads the link on the SBC.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.
 
@@ -1097,6 +1107,13 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   an LED on an input device (B5).
 - The companion link sends a hello about once a second in each direction while the
   SBC is on: it is the heartbeat, and what resynchronises after a reset (C).
+- The companion's flashing client is our own (`support/esprom`), not `espflash` as a
+  library, which the proposal left open until milestone 2 (C).
+- `firmware/` holds one board crate and no `app` or `sim` yet: nothing
+  board-independent exists to put in them (C).
+- The firmware's build names its linker, because on the development host
+  Espressif's `xtensa-esp32s3-elf-gcc` is a link to the generic compiler and links
+  for the wrong byte order. Restoring the wrapper would make the line unneeded (C).
 - `support/conduits` has no user left; it stays only if the VOS node wants it.
 - The user process can read the cgroup tree, and so the pids of every other
   process, which `/proc` hides from it. Hiding the tree would take the stand-in's
@@ -1113,6 +1130,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 - Companion power on the bench: what switches the SBC (a load switch after the
   PiSugar, the PiSugar's own I2C control, or a power pin on the A7Z), and which SBC
   USB port the MCU gets, given that the glasses need the DisplayPort one.
+- The T4-S3's screen: the display test is in its flash and should blink a white
+  square in the middle once a second. Someone has to look.
+- The flashing client under eyra, and on the A7Z's USB port.
 - How the companion's input reaches the user process: a `uinput` device made by the
   daemon, or typed events (B5).
 - Does a host-process test harness replace the container mode (`just rc`)? B3 did not
