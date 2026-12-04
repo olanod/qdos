@@ -26,6 +26,7 @@ pub mod hw;
 #[cfg(feature = "distro")]
 pub mod hw;
 pub mod bus;
+mod child;
 pub mod logs;
 mod line_ring;
 mod network;

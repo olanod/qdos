@@ -11,8 +11,19 @@ pub struct Devices {
     net: mpsc::Sender<Iface>,
 }
 
-pub async fn start(_bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
-    Ok(Devices { net })
+pub async fn start(_bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, Option<companion::Companion>)> {
+    Ok((Devices { net }, None))
+}
+
+/// A container has no companion MCU.
+pub mod companion {
+    pub enum Companion {}
+
+    impl Companion {
+        pub async fn stop(self) {
+            match self {}
+        }
+    }
 }
 
 impl Devices {

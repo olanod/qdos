@@ -3,6 +3,10 @@ rust_target = "aarch64-unknown-linux-gnu"
 features = ["distro-linux"]
 # Development images only: the stand-in for the user process, packed at /user.
 user = "qdos-user-test"
+# The companion MCU's serial device: a tty's name, or a USB device's vendor:product
+# (the ESP32-S3's is 303a:1001). Here a virtio console, which the VM tests play the
+# MCU on; the image gets the companion process.
+companion = "hvc0"
 alpine = "v3.24"
 packages = ["linux-virt"]
 

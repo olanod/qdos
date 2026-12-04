@@ -3,7 +3,7 @@
 use crate::apk::{Branch, Name};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
-    fs, io,
+    fmt, fs, io,
     ops::Deref,
     path::{Component, Path, PathBuf},
 };
@@ -21,6 +21,9 @@ pub struct Board {
     /// The cargo package of the user process, packed at `/user`.
     #[serde(default, rename = "user")]
     _user: IgnoredAny,
+    /// The companion MCU's serial device: the image gets the companion process,
+    /// which the daemon starts on it.
+    pub companion: Option<Companion>,
     pub arch: Name,
     /// The Alpine release branch the packages come from.
     pub alpine: Branch,
@@ -75,6 +78,25 @@ pub struct Firmware {
 pub struct Postmarketos {
     pub branch: Branch,
     pub packages: Vec<Name>,
+}
+
+/// A tty's name, or a USB device's `vendor:product`.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct Companion(companion::Device);
+
+impl TryFrom<String> for Companion {
+    type Error = String;
+
+    fn try_from(device: String) -> Result<Self, String> {
+        device.parse().map(Companion)
+    }
+}
+
+impl fmt::Display for Companion {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// A kernel module name, with `-` read as `_` as the kernel does.
@@ -160,6 +182,17 @@ mod tests {
         let profile = "arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\npostmarketOS = {}\n";
         let err = toml::from_str::<Board>(profile).err().unwrap().to_string();
         assert!(err.contains("unknown field `postmarketOS`"), "{err}");
+    }
+
+    #[test]
+    fn companion_devices() {
+        let profile = |device: &str| format!("arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\ncompanion = \"{device}\"\n");
+        for good in ["hvc0", "303a:1001"] {
+            let board = toml::from_str::<Board>(&profile(good)).unwrap();
+            assert_eq!(board.companion.unwrap().to_string(), good);
+        }
+        let err = toml::from_str::<Board>(&profile("../sda")).err().unwrap().to_string();
+        assert!(err.contains("is neither a tty's name nor a USB vendor:product"), "{err}");
     }
 
     #[test]

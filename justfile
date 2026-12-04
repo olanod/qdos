@@ -18,14 +18,16 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
 
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc.
-# Clippy on `link` alone: its bans on indexing, unwrap and panic are clippy lints.
+# Clippy on the crates that read a less-trusted device: their bans on indexing,
+# unwrap and panic are clippy lints.
 # The firmware's host crates last, on its toolchain (see `sim`).
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
-    cargo test --workspace --exclude qdos-system --exclude qdos-user-test
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
+    cargo clippy -p companion -- -D warnings
     cargo +esp test {{ fw_manifest }} -p app -p sim
     cargo +esp clippy {{ fw_manifest }} -p app -p sim --all-targets -- -D warnings
 
@@ -60,7 +62,8 @@ flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
-# Build the daemon for `board`, and its user process if it names one, and pack them into an image at out/.
+# Build the daemon for `board`, its user process if it names one and the companion
+# process if it names an MCU, and pack them into an image at out/.
 install board="qemu-x86" profile="release":
     let cfg = (open boards/{{ board }}.toml); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
@@ -68,7 +71,11 @@ install board="qemu-x86" profile="release":
         just build $cfg.rust_target "" {{ profile }} $cfg.user; \
         ["--user" $"target/($cfg.rust_target)/{{ profile }}/($cfg.user)"] \
     }; \
-    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user --bundle-pub keys/dev.pub \
+    let companion = if $cfg.companion? == null { [] } else { \
+        just build $cfg.rust_target "" {{ profile }} qdos-companion; \
+        ["--companion" $"target/($cfg.rust_target)/{{ profile }}/qdos-companion"] \
+    }; \
+    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user ...$companion --bundle-pub keys/dev.pub \
         $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
 
 # Pin the packages of `board` to what the signed index offers now.

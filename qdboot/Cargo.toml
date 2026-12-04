@@ -27,6 +27,8 @@ getrandom = "0.3"
 btrfs = { path = "../support/btrfs" }
 bootstate = { path = "../support/bootstate" }
 bundle = { path = "../support/bundle" }
+# What a board may name as its companion's device.
+companion = { path = "../companion" }
 
 # TUI
 color-eyre = "0.6.5"

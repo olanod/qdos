@@ -10,7 +10,11 @@ use tokio::time::{self, Instant, Interval, timeout};
 use tracing::{error, info, warn};
 
 use crate::bus::Bus;
-use crate::{hw, network, user_process::{self, User}};
+use crate::{
+    hw::{self, companion::Companion},
+    network,
+    user_process::{self, User},
+};
 
 /// How the system ended.
 #[derive(Debug, PartialEq)]
@@ -25,8 +29,9 @@ pub enum Outcome {
 struct Services {
     devices: JoinHandle<io::Result<()>>,
     network: JoinHandle<()>,
-    /// Not a service: its end is not the system's.
+    /// Not services: their ends are not the system's.
     user: Option<User>,
+    companion: Option<Companion>,
 }
 
 /// Starts the services, announces the system ready and runs until a signal, a
@@ -46,7 +51,7 @@ pub async fn run() -> Outcome {
     let (net_tx, net_rx) = mpsc::channel(16);
     let network = tokio::spawn(network::run(net_rx, bus.clone()));
     // Mounts /dev, /proc, /sys and /run, and loads the drivers needed first.
-    let devices = match hw::start(bus.clone(), net_tx).await {
+    let (devices, companion) = match hw::start(bus.clone(), net_tx).await {
         Ok(devices) => devices,
         Err(e) => {
             error!("Hardware init failed: {e}");
@@ -67,7 +72,7 @@ pub async fn run() -> Outcome {
             _ = sigterm.recv() => {}
         }
     };
-    let services = Services { devices, network, user };
+    let services = Services { devices, network, user, companion };
     wait_and_stop(services, watchdog, &bus, &mut requests, stop_signal).await
 }
 
@@ -140,11 +145,20 @@ async fn wait_and_stop(
     stopping(bus);
     // Every wait is bounded, and together they end before the supervisor kills
     // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The user
-    // process gets GRACE twice and KILLED (200 + 200 + 100 ms), the device task
-    // 300 ms and the network task 100 ms: 900 ms at most.
-    if let Some(user) = services.user {
-        user.stop().await;
-    }
+    // process gets GRACE twice and KILLED (200 + 200 + 100 ms), and the companion
+    // its KILLED (100 ms) meanwhile, the device task 300 ms and the network task
+    // 100 ms: 900 ms at most.
+    let user = async {
+        if let Some(user) = services.user {
+            user.stop().await;
+        }
+    };
+    let companion = async {
+        if let Some(companion) = services.companion {
+            companion.stop().await;
+        }
+    };
+    tokio::join!(user, companion);
     services.devices.abort();
     stopped("device task", &mut services.devices, Duration::from_millis(300)).await;
     // Dropping the devices closed the network task's inbox.
@@ -207,6 +221,7 @@ mod tests {
             devices: tokio::spawn(pending()),
             network: tokio::spawn(pending()),
             user: None,
+            companion: None,
         }
     }
 
@@ -347,7 +362,7 @@ mod tests {
                 requests.try_send(Request::Shutdown).unwrap();
                 (tokio::spawn(pending()), Outcome::Stop)
             };
-            let services = Services { devices, network, user: None };
+            let services = Services { devices, network, user: None, companion: None };
 
             assert_eq!(wait_and_stop(services, None::<Fake>, &bus, &mut rx, pending()).await, expected);
             assert!(stopping_first.await.unwrap(), "devices aborted before stopping was published");

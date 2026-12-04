@@ -24,6 +24,8 @@ bundle = { path = "../support/bundle", optional = true }
 postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
+companion = { path = "../companion", optional = true }
+tty = { path = "../support/tty", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.49.0", features = ["test-util"] }
@@ -31,5 +33,5 @@ tokio = { version = "1.49.0", features = ["test-util"] }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro = ["dep:bootstate", "dep:bundle", "dep:postcard", "dep:serde"]
+distro = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:postcard", "dep:serde", "dep:tty"]
 distro-linux = ["distro"]

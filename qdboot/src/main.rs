@@ -13,7 +13,7 @@ mod modules;
 mod tui;
 
 const USAGE: &str = "usage:
-  qdboot --board <profile> [--out <dir>] [--user <path>] [--bundle-pub <file>]
+  qdboot --board <profile> [--out <dir>] [--user <path>] [--companion <path>] [--bundle-pub <file>]
          [--bundle-key <file> --bundle-version <n>] [--bin <path>]... [--dir <src>:<dest>]... <init>
   qdboot lock --board <profile>
   qdboot keygen <path>    (writes <path>.key and <path>.pub)
@@ -28,6 +28,7 @@ fn main() -> Result<()> {
     let out_dir: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
+    let companion: Option<PathBuf> = args.opt_value_from_str("--companion")?;
     let signing = signing(&mut args)?;
     let bundle_pub = bundle_pub(&mut args)?;
     let extra_bins: Vec<PathBuf> = args
@@ -40,7 +41,9 @@ fn main() -> Result<()> {
     match (&args.finish()[..], profile, patch_path) {
         ([command], Some(profile), None) if command == "lock" => lock(&profile),
         ([command, path], None, None) if command == "keygen" => keygen(Path::new(path)),
-        ([], Some(profile), Some(cpio_path)) if user.is_none() && signing.is_none() && bundle_pub.is_none() => {
+        ([], Some(profile), Some(cpio_path))
+            if user.is_none() && companion.is_none() && signing.is_none() && bundle_pub.is_none() =>
+        {
             let board = board::Board::load(&profile)?;
             installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
             // After patching the cpio, rewrite the slots of the image next to it.
@@ -56,10 +59,10 @@ fn main() -> Result<()> {
             }
         }
         ([init_path], Some(profile), None) => {
-            let (qboot, _) = installer::QDboot::new(init_path.into(), user, extra_bins, extra_dirs)?;
+            let (qboot, _) = installer::QDboot::new(init_path.into(), user, companion, extra_bins, extra_dirs)?;
             qboot.install(&profile, &out_dir, bundle_pub, signing.as_ref())
         }
-        ([init_path], None, None) if signing.is_none() && bundle_pub.is_none() => {
+        ([init_path], None, None) if companion.is_none() && signing.is_none() && bundle_pub.is_none() => {
             run_interactive(init_path.into(), user, extra_bins, extra_dirs)
         }
         _ => Err(eyre!(USAGE)),
@@ -148,7 +151,7 @@ fn run_interactive(
     extra_dirs: Vec<String>,
 ) -> Result<()> {
     use tui::Field;
-    let (qboot, updates) = installer::QDboot::new(init_path, user, extra_bins, extra_dirs)?;
+    let (qboot, updates) = installer::QDboot::new(init_path, user, None, extra_bins, extra_dirs)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
@@ -194,6 +197,8 @@ pub mod installer {
     const BOARD_FILE: &str = "etc/qdos/board";
     /// The public key of the bundles the image takes, in the image.
     const BUNDLE_PUB_FILE: &str = "etc/qdos/bundle.pub";
+    /// The board's companion MCU device, in an image with a companion.
+    const COMPANION_FILE: &str = "etc/qdos/companion";
 
     /// The slot image, from the files `install` put in `out_dir`.
     pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
@@ -222,6 +227,7 @@ pub mod installer {
     pub struct QDboot {
         init_binary: PathBuf,
         user: Option<PathBuf>,
+        companion: Option<PathBuf>,
         extra_bins: Vec<PathBuf>,
         extra_dirs: Vec<(PathBuf, PathBuf)>,
         updater: Sender<Update>,
@@ -231,6 +237,7 @@ pub mod installer {
         pub fn new(
             init_binary: PathBuf,
             user: Option<PathBuf>,
+            companion: Option<PathBuf>,
             extra_bins: Vec<PathBuf>,
             extra_dirs: Vec<String>,
         ) -> io::Result<(Self, Receiver<Update>)> {
@@ -246,6 +253,7 @@ pub mod installer {
                 Self {
                     init_binary,
                     user,
+                    companion,
                     extra_bins,
                     extra_dirs,
                     updater: tx,
@@ -274,14 +282,24 @@ pub mod installer {
             }
             fs::create_dir(out_dir)?;
             let container = board.boot.is_none();
+            let mcu = match (&board.companion, &self.companion) {
+                (Some(device), Some(_)) => Some(device.to_string()),
+                (None, None) => None,
+                (Some(_), None) => return Err(eyre!("{}: names a companion, and no --companion", profile.display())),
+                (None, Some(_)) => return Err(eyre!("--companion: {} names no companion", profile.display())),
+            };
 
             let mut archive = match container {
                 true => None,
                 false => Some((BufWriter::new(File::create(out_dir.join("initrd.cpio"))?), 0u32, HashSet::new())),
             };
-            // The daemon at /init and the user process, if any, at /user: copied to
-            // the directory or added to the archive.
-            let programs = [Some(("init", &self.init_binary)), self.user.as_ref().map(|user| ("user", user))];
+            // The daemon at /init, the user process, if any, at /user and the companion,
+            // if any, at /companion: copied to the directory or added to the archive.
+            let programs = [
+                Some(("init", &self.init_binary)),
+                self.user.as_ref().map(|user| ("user", user)),
+                self.companion.as_ref().map(|companion| ("companion", companion)),
+            ];
             for (name, path) in programs.into_iter().flatten() {
                 match &mut archive {
                     Some((out, ino, _)) => {
@@ -297,8 +315,13 @@ pub mod installer {
             }
 
             // What the updater checks a bundle against: the board it names and the key
-            // that signed it. Without the key, the image takes no update.
-            let identity = [(BOARD_FILE, Some(name.as_bytes())), (BUNDLE_PUB_FILE, bundle_pub.as_ref().map(|k| &k[..]))];
+            // that signed it. Without the key, the image takes no update. And the
+            // device the companion is started on.
+            let identity = [
+                (BOARD_FILE, Some(name.as_bytes())),
+                (BUNDLE_PUB_FILE, bundle_pub.as_ref().map(|k| &k[..])),
+                (COMPANION_FILE, mcu.as_ref().map(String::as_bytes)),
+            ];
             for (path, bytes) in identity {
                 if let Some(bytes) = bytes {
                     Self::put(&mut archive, out_dir, Path::new(path), 0o100644, bytes)?;

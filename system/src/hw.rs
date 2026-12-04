@@ -21,16 +21,18 @@ use std::{
     os::fd::OwnedFd,
     path::Path,
     str,
+    sync::OnceLock,
 };
 use tokio::{
     fs,
     io::{self, Interest, unix::AsyncFd},
-    sync::mpsc,
+    sync::{mpsc, watch},
     task,
     time::{self, Duration, Instant},
 };
 use tracing::{debug, info, trace, warn};
 
+pub(crate) mod companion;
 pub(crate) mod display;
 pub mod input;
 pub(crate) mod storage;
@@ -67,8 +69,9 @@ pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
 }
 
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
-/// the board's modules, the last that may be loaded.
-pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
+/// the board's modules, the last that may be loaded. Starts the companion's task if
+/// the image has one: the devices tell it when its tty is there.
+pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, Option<companion::Companion>)> {
     mount_essential().await?;
     let cmdline = fs::read_to_string("/proc/cmdline").await.unwrap_or_default();
     let args = BootArgs::parse(&cmdline);
@@ -104,7 +107,14 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
     if let Err(e) = fs::write("/proc/sys/kernel/modules_disabled", "1").await {
         warn!("Disabling module loading failed: {e}");
     }
-    Ok(Devices {
+    let (mcu, companion) = companion::device()
+        .map(|device| {
+            let (present, tty) = watch::channel(None);
+            ((device, present), companion::Companion::start(tty, companion_cgroup()))
+        })
+        .unzip();
+    let devices = Devices {
+        mcu,
         displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
         bus,
         disks: HashSet::new(),
@@ -118,7 +128,8 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         ifaces: HashMap::new(),
         net,
         uevents,
-    })
+    };
+    Ok((devices, companion))
 }
 
 /// The cgroup the user process is to run in, made in a cgroup v2 mounted at
@@ -127,19 +138,11 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
 /// use all memory but `RESERVE`; an OOM kill takes them all. Nothing if there can
 /// be no cgroup.
 pub fn user_cgroup() -> Option<OwnedFd> {
-    const ROOT: &str = "/sys/fs/cgroup";
-    const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
-    let made = mount("cgroup2", ROOT, "cgroup2", NSDX, c"")
-        .and_then(|()| open(ROOT, DIR, Mode::empty()))
-        .and_then(|root| {
-            mkdirat(&root, "user", Mode::from_raw_mode(0o755))?;
-            Ok((openat(&root, "user", DIR, Mode::empty())?, root))
-        });
-    let (user, root) = made
+    let (user, root) = cgroup("user")
         .inspect_err(|e| warn!("No cgroup for the user process: what it starts can outlive it: {e}"))
         .ok()?;
     // Without the controller the process is still contained, only not limited.
-    let limited = write_at(&root, "cgroup.subtree_control", "+pids").and_then(|()| write_at(&user, "pids.max", "1024"));
+    let limited = write_at(root, "cgroup.subtree_control", "+pids").and_then(|()| write_at(&user, "pids.max", "1024"));
     if let Err(e) = limited {
         warn!("No limit on the user process's processes: {e}");
     }
@@ -147,7 +150,7 @@ pub fn user_cgroup() -> Option<OwnedFd> {
     let info = system::sysinfo();
     let total = info.totalram * u64::from(info.mem_unit);
     let limit = memory_limit(total, RESERVE);
-    let limited = write_at(&root, "cgroup.subtree_control", "+memory")
+    let limited = write_at(root, "cgroup.subtree_control", "+memory")
         .and_then(|()| write_at(&user, "memory.oom.group", "1"))
         .and_then(|()| limit.map_or(Ok(()), |limit| write_at(&user, "memory.max", &limit.to_string())));
     match (limited, limit) {
@@ -163,8 +166,47 @@ pub fn user_cgroup() -> Option<OwnedFd> {
     Some(user)
 }
 
-/// The memory kept from the user process, for PID 1, the system process and the
-/// kernel. A choice, to revisit once the A7Z's RAM is measured.
+/// The companion's cgroup: one process, which can start no other, and at most
+/// `COMPANION_MEMORY`, which the reserve holds; an OOM kill takes it. Without a
+/// cgroup it runs all the same, and only it is killed.
+fn companion_cgroup() -> Option<OwnedFd> {
+    let (companion, root) = cgroup("companion").inspect_err(|e| warn!("No cgroup for the companion: {e}")).ok()?;
+    let limited = write_at(root, "cgroup.subtree_control", "+pids +memory")
+        .and_then(|()| write_at(&companion, "pids.max", "1"))
+        .and_then(|()| write_at(&companion, "memory.max", &COMPANION_MEMORY.to_string()))
+        .and_then(|()| write_at(&companion, "memory.oom.group", "1"));
+    if let Err(e) = limited {
+        warn!("No limits on the companion: {e}");
+    }
+    Some(companion)
+}
+
+/// cgroup v2, mounted at `/sys/fs/cgroup` by the first call.
+fn cgroups() -> rustix::io::Result<&'static OwnedFd> {
+    const PATH: &str = "/sys/fs/cgroup";
+    static ROOT: OnceLock<rustix::io::Result<OwnedFd>> = OnceLock::new();
+    let root = ROOT.get_or_init(|| mount("cgroup2", PATH, "cgroup2", NSDX, c"").and_then(|()| open(PATH, DIR, Mode::empty())));
+    root.as_ref().map_err(|e| *e)
+}
+
+/// The directory of the cgroup `name`, made if need be, and the root's.
+fn cgroup(name: &str) -> rustix::io::Result<(OwnedFd, &'static OwnedFd)> {
+    let root = cgroups()?;
+    match mkdirat(root, name, Mode::from_raw_mode(0o755)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(e),
+    }
+    Ok((openat(root, name, DIR, Mode::empty())?, root))
+}
+
+const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+/// The most memory the companion may use: a guess, far above the few buffers of
+/// kilobytes it holds.
+const COMPANION_MEMORY: u64 = 16 << 20;
+
+/// The memory kept from the user process, for PID 1, the system process, the
+/// companion and the kernel. A choice, to revisit once the A7Z's RAM is measured.
 const RESERVE: u64 = 256 << 20;
 /// The least memory limit worth setting: below it the user process is left
 /// unlimited, as a smaller limit would leave it nothing to run in.
@@ -234,6 +276,8 @@ async fn load_modules() {
 
 pub struct Devices {
     bus: Bus,
+    /// The board's MCU device, and the tty of it that is there, for the companion.
+    mcu: Option<(::companion::Device, watch::Sender<Option<String>>)>,
     /// Block devices already looked at: the scan and a uevent can both report one.
     disks: HashSet<String>,
     /// The partition UUID `qd.root` names: the only device read.
@@ -311,6 +355,9 @@ impl Devices {
         for id in class_entries("input").await.iter().filter_map(|name| input::device_id(name)) {
             input::add(&self.bus, id);
         }
+        for name in class_entries("tty").await {
+            self.add_tty(&name);
+        }
     }
 
     async fn handle(&mut self, event: device::Event) {
@@ -320,7 +367,28 @@ impl Devices {
             Some("net") => self.handle_net_event(&event).await,
             Some("drm") => self.handle_drm_event(&event).await,
             Some("input") => self.handle_input_event(&event),
+            Some("tty") => match (&event, info.devname.as_deref()) {
+                (device::Event::Added(_), Some(name)) => self.add_tty(name),
+                (device::Event::Removed(_), Some(name)) => self.remove_tty(name),
+                _ => {}
+            },
             _ => {}
+        }
+    }
+
+    /// The companion's tty, if it is the board's MCU device and none is held. A
+    /// tty whose device left may still be listed, as a virtio console's is: the
+    /// companion's start fails then.
+    fn add_tty(&self, name: &str) {
+        let Some((device, tty)) = &self.mcu else { return };
+        if tty.borrow().is_none() && device.matches(Path::new("/sys/class/tty"), name) {
+            tty.send_replace(Some(name.to_owned()));
+        }
+    }
+
+    fn remove_tty(&self, name: &str) {
+        if let Some((_, tty)) = &self.mcu {
+            tty.send_if_modified(|tty| tty.take_if(|tty| tty == name).is_some());
         }
     }
 

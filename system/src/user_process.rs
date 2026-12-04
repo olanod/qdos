@@ -5,11 +5,7 @@
 
 use std::{
     io,
-    mem::ManuallyDrop,
-    os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
-        unix::process::CommandExt,
-    },
+    os::fd::{AsFd, OwnedFd, RawFd},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -17,19 +13,11 @@ use std::{
 use qdos_system_api::Request;
 use rustix::{
     fs::{Mode, OFlags, openat},
-    io::{Errno, FdFlags, dup2, fcntl_setfd, write},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
-    process::{
-        Gid, Pid, PidfdFlags, Signal, Uid, WaitId, WaitIdOptions, WaitIdStatus, pidfd_open,
-        pidfd_send_signal, waitid,
-    },
-    thread::{
-        CapabilitySet, remove_capability_from_bounding_set, set_no_new_privs, set_thread_groups,
-        set_thread_res_gid, set_thread_res_uid,
-    },
+    process::{Signal, WaitIdStatus},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader, Interest, unix::AsyncFd},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     net::unix::pipe,
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -37,7 +25,10 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 
-use crate::bus::Bus;
+use crate::{
+    bus::Bus,
+    child::{Child, how},
+};
 use connection::{Connection, Device};
 
 mod connection;
@@ -95,9 +86,7 @@ pub fn start(bus: Bus, requests: mpsc::Sender<Request>, cgroup: impl FnOnce() ->
 
 /// What the daemon holds of the process.
 struct Process {
-    pidfd: AsyncFd<OwnedFd>,
-    /// Its cgroup's `cgroup.kill`, which kills it and whatever it started.
-    cgroup_kill: Option<OwnedFd>,
+    child: Child,
     /// Its cgroup's `memory.events`, if it has the memory controller.
     memory_events: Option<OwnedFd>,
     stderr: pipe::Receiver,
@@ -109,51 +98,25 @@ struct Process {
 /// join it or any privilege cannot be dropped.
 fn spawn(program: &str, cgroup: Option<OwnedFd>) -> io::Result<Process> {
     let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-    let theirs_fd = theirs.as_raw_fd();
-    let file = |dir, name| openat(dir, name, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty());
-    let procs = cgroup.as_ref().map(|dir| file(dir, "cgroup.procs")).transpose()?;
-    let procs_fd = procs.as_ref().map(|procs| procs.as_raw_fd());
-    // Since Linux 5.14.
-    let cgroup_kill = cgroup.as_ref().and_then(|dir| {
-        let kill = file(dir, "cgroup.kill");
-        kill.inspect_err(|e| warn!("No cgroup.kill: what the user process starts can outlive it: {e}")).ok()
-    });
     let read = |dir, name| openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty());
     let memory_events = cgroup.as_ref().and_then(|dir| read(dir, "memory.events").ok());
     let mut command = Command::new(program);
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    // SAFETY: runs in the child between fork and exec, where only raw system calls
-    // are safe: nothing in it allocates or takes a lock. `theirs` and `procs` are
-    // open until `spawn` returns, which is after the exec.
-    unsafe {
-        command.pre_exec(move || {
-            let procs = procs_fd.map(|fd| BorrowedFd::borrow_raw(fd));
-            Ok(drop_privileges(procs, BorrowedFd::borrow_raw(theirs_fd))?)
-        })
-    };
-    let mut child = command.spawn()?;
+    let mut child = Child::spawn(&mut command, ID, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION)])?;
     let stderr = child.stderr.take().expect("stderr is piped");
-    // Nobody else reaps it, so its pid is its own until it is waited for.
-    let process = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())
-        .map_err(io::Error::from)
-        .and_then(|pidfd| {
-            Ok(Process {
-                pidfd: AsyncFd::with_interest(pidfd, Interest::READABLE)?,
-                cgroup_kill,
-                memory_events,
-                stderr: pipe::Receiver::from_owned_fd(stderr.into())?,
-                connection: Connection::new(ours, Box::new(open))?,
-            })
-        });
-    match &process {
-        Ok(_) => info!("Started the user process (pid {})", child.id()),
+    let opened = pipe::Receiver::from_owned_fd(stderr.into())
+        .and_then(|stderr| Ok((stderr, Connection::new(ours, Box::new(open))?)));
+    match opened {
+        Ok((stderr, connection)) => {
+            info!("Started the user process (pid {})", child.pid);
+            Ok(Process { child, memory_events, stderr, connection })
+        }
         // Not left running unwatched.
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
+        Err(e) => {
+            child.kill();
+            Err(e)
         }
     }
-    process
 }
 
 /// Opens `device` for the process; returns the open file its grant keeps and
@@ -176,58 +139,24 @@ fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
     }
 }
 
-/// In the child, between fork and exec, in this order: joins the cgroup whose
-/// `cgroup.procs` is `procs`, if any, makes `connection` its fd 3, then drops every
-/// privilege for good. Raw system calls only.
-fn drop_privileges(procs: Option<BorrowedFd>, connection: BorrowedFd) -> rustix::io::Result<()> {
-    // While it may: `0` is the writer itself.
-    if let Some(procs) = procs {
-        write(procs, b"0")?;
-    }
-    if connection.as_raw_fd() == CONNECTION {
-        // `dup2` onto itself would leave it close-on-exec.
-        fcntl_setfd(connection, FdFlags::empty())?;
-    } else {
-        // Replaces the child's fd 3: in the system process the supervisor's signal
-        // socket, which it inherited, and never std's channel for spawn errors.
-        // SAFETY: only replaced, never closed here: the child execs or exits.
-        let mut fd = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(CONNECTION) });
-        dup2(connection, &mut fd)?;
-    }
-    set_thread_groups(&[])?;
-    // Needs CAP_SETPCAP, so before the uid changes. EINVAL past the last capability.
-    for cap in 0..u64::BITS {
-        match remove_capability_from_bounding_set(CapabilitySet::from_bits_retain(1 << cap)) {
-            Err(Errno::INVAL) => break,
-            dropped => dropped?,
-        }
-    }
-    let (uid, gid) = (Uid::from_raw(ID), Gid::from_raw(ID));
-    set_thread_res_gid(gid, gid, gid)?;
-    set_thread_res_uid(uid, uid, uid)?;
-    set_no_new_privs(true)
-}
-
 impl Process {
     /// Logs its stderr and serves its connection until it ends, breaks the
     /// protocol, or `stop`. However it ended, nothing it started outlives it.
     async fn watch(self, bus: Bus, requests: mpsc::Sender<Request>, stop: oneshot::Receiver<()>) {
         tokio::spawn(read_lines(self.stderr, |line| info!(target: "user", "{line}")));
-        let (pidfd, cgroup) = (self.pidfd, self.cgroup_kill.as_ref());
-        serve(&pidfd, cgroup, self.connection, &bus, &requests, stop).await;
+        serve(&self.child, self.connection, &bus, &requests, stop).await;
         let events = self.memory_events.and_then(|events| io::read_to_string(std::fs::File::from(events)).ok());
         if let Some(why) = events.as_deref().and_then(oom_kill) {
             warn!("User process was killed for want of memory: {why}");
         }
-        kill(&pidfd, cgroup);
+        self.child.kill();
     }
 }
 
 /// Serves the connection until the process ends, breaks the protocol, or `stop`,
 /// and stops it then.
 async fn serve(
-    pidfd: &AsyncFd<OwnedFd>,
-    cgroup: Option<&OwnedFd>,
+    child: &Child,
     mut connection: Connection,
     bus: &Bus,
     requests: &mpsc::Sender<Request>,
@@ -235,17 +164,17 @@ async fn serve(
 ) {
     let mut stopped = false;
     tokio::select! {
-        ended = exited(pidfd) => return warn!("User process ended: {}", how(ended)),
+        ended = child.exited() => return warn!("User process ended: {}", how(ended)),
         served = connection.serve(bus, requests) => if let Err(fault) = served {
             // A live process with no connection is worse than a dead one.
             warn!("User process {fault}: killing it");
             // Its devices are revoked now, not after the kill.
             drop(connection);
-            kill(pidfd, cgroup);
+            child.kill();
             // However long its end takes, but a stop does not wait for it.
             return tokio::select! {
                 biased;
-                ended = exited(pidfd) => warn!("User process ended: {}", how(ended)),
+                ended = child.exited() => warn!("User process ended: {}", how(ended)),
                 _ = &mut stop => warn!("User process did not end"),
             };
         },
@@ -254,13 +183,13 @@ async fn serve(
     if !stopped {
         // `Stopping` is out: the stop follows.
         tokio::select! {
-            ended = exited(pidfd) => return info!("User process stopped: {}", how(ended)),
+            ended = child.exited() => return info!("User process stopped: {}", how(ended)),
             _ = stop => {}
         }
     }
     connection.finish();
     drop(connection);
-    match end(pidfd, cgroup).await {
+    match end(child).await {
         Some(ended) => info!("User process stopped: {}", how(ended)),
         None => warn!("User process did not stop"),
     }
@@ -268,49 +197,21 @@ async fn serve(
 
 /// Gives the process `GRACE` to end, SIGTERM and `GRACE` again, then kills it
 /// and gives that `KILLED`. Reaps it; nothing if it is still running then.
-async fn end(pidfd: &AsyncFd<OwnedFd>, cgroup: Option<&OwnedFd>) -> Option<io::Result<WaitIdStatus>> {
-    if let Ok(ended) = timeout(GRACE, exited(pidfd)).await {
+async fn end(child: &Child) -> Option<io::Result<WaitIdStatus>> {
+    if let Ok(ended) = timeout(GRACE, child.exited()).await {
         return Some(ended);
     }
-    let _ = pidfd_send_signal(pidfd, Signal::TERM);
-    if let Ok(ended) = timeout(GRACE, exited(pidfd)).await {
+    child.signal(Signal::TERM);
+    if let Ok(ended) = timeout(GRACE, child.exited()).await {
         return Some(ended);
     }
-    kill(pidfd, cgroup);
-    timeout(KILLED, exited(pidfd)).await.ok()
-}
-
-/// Kills the process and whatever it started through `cgroup`, its cgroup's
-/// `cgroup.kill`; without one, only the process.
-fn kill(pidfd: &AsyncFd<OwnedFd>, cgroup: Option<&OwnedFd>) {
-    if cgroup.is_none_or(|cgroup| write(cgroup, b"1").is_err()) {
-        let _ = pidfd_send_signal(pidfd, Signal::KILL);
-    }
-}
-
-/// Waits for the process to end and reaps it.
-async fn exited(pidfd: &AsyncFd<OwnedFd>) -> io::Result<WaitIdStatus> {
-    loop {
-        let mut ready = pidfd.readable().await?;
-        if let Some(status) = waitid(WaitId::PidFd(pidfd.as_fd()), WaitIdOptions::EXITED | WaitIdOptions::NOHANG)? {
-            return Ok(status);
-        }
-        ready.clear_ready();
-    }
+    child.kill();
+    timeout(KILLED, child.exited()).await.ok()
 }
 
 /// How long `bytes` of its log take at `LOG_RATE`.
 fn log_time(bytes: u32) -> Duration {
     Duration::from_secs(1) * bytes / LOG_RATE
-}
-
-fn how(ended: io::Result<WaitIdStatus>) -> String {
-    match ended.map(|status| (status.exit_status(), status.terminating_signal())) {
-        Ok((Some(code), _)) => format!("exit code {code}"),
-        Ok((_, Some(signal))) => format!("signal {signal}"),
-        Ok(_) => "unknown".into(),
-        Err(e) => format!("waiting for it failed: {e}"),
-    }
 }
 
 /// Passes each line `from` sends to `each`, as untrusted bytes: decoded lossily,
@@ -410,13 +311,5 @@ mod tests {
         read_lines(input.as_slice(), |line| lines.push(line)).await;
         let x = |n| "x".repeat(n);
         assert_eq!(lines, ["one", "", &x(MAX_LINE), &x(MAX_LINE), "x", "last"]);
-    }
-
-    /// Off root, the groups cannot be dropped: the spawn fails before the exec.
-    #[test]
-    fn a_spawn_that_cannot_drop_privileges_fails() {
-        let Err(e) = spawn("/nonexistent", None) else { panic!("spawned") };
-        let expected = if rustix::process::geteuid().is_root() { Errno::NOENT } else { Errno::PERM };
-        assert_eq!(e.raw_os_error(), Some(expected.raw_os_error()), "{e}");
     }
 }
