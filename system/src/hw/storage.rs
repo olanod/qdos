@@ -121,10 +121,9 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// The file `name` in the directory `dir`, if both are there, and the directory is
-/// ours: up to `limit` bytes of it and one more, so a longer file shows as such.
-/// Nothing is made.
-pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
+/// The file `name` in the directory `dir`, open read-only, if both are there, and
+/// the directory is ours. Nothing is made.
+pub(crate) fn open_private(dir: &Path, name: &str) -> io::Result<Option<File>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let dir = match open(dir, flags | OFlags::DIRECTORY, Mode::empty()) {
         Err(Errno::NOENT) => return Ok(None),
@@ -133,11 +132,18 @@ pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Opt
     if fstat(&dir)?.st_uid != geteuid().as_raw() {
         return Err(io::Error::other("its directory belongs to someone else"));
     }
-    let mut bytes = vec![];
     match openat(&dir, name, flags, Mode::empty()) {
-        Err(Errno::NOENT) => return Ok(None),
-        file => File::from(file?).take(limit + 1).read_to_end(&mut bytes)?,
-    };
+        Err(Errno::NOENT) => Ok(None),
+        file => Ok(Some(File::from(file?))),
+    }
+}
+
+/// As [`open_private`], read: up to `limit` bytes of it and one more, so a longer
+/// file shows as such.
+pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let Some(file) = open_private(dir, name)? else { return Ok(None) };
+    let mut bytes = vec![];
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
 

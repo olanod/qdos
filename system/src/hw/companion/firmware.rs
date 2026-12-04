@@ -266,7 +266,7 @@ impl Firmware {
         }
         let file = match image {
             Image::Carried => self.carried.as_ref()?.file.try_clone(),
-            Image::Good => File::open(self.dir.join(GOOD)),
+            Image::Good => storage::open_private(&self.dir, GOOD).and_then(|file| file.ok_or(io::ErrorKind::NotFound.into())),
         };
         let flash_size = self.carried.as_ref()?.flash_size;
         let ready = file.and_then(|file| self.save().map(|()| file));

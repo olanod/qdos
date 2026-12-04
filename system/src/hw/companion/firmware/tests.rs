@@ -519,8 +519,19 @@ fn manual_flashing_is_left_alone() {
 #[test]
 fn the_record_and_the_last_good_image_are_private_and_replaced_whole() {
     let mut rig = Rig::new("files", Some(b()), Board::running(&a().0));
+    // A record from before, which its replacement does not write over: the name
+    // comes to another file, and a link to the old one keeps its bytes.
+    let (record, old) = (rig.dir.join(RECORD), rig.dir.join("old"));
+    fs::create_dir_all(&rig.dir).unwrap();
+    fs::write(&record, b"\x01before").unwrap();
+    fs::hard_link(&record, &old).unwrap();
     rig.commit();
     rig.run(secs(30));
+    assert_eq!(rig.commands, 1);
+    let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+    assert_ne!(inode(&record), inode(&old));
+    assert_eq!(fs::read(&old).unwrap(), b"\x01before");
+    fs::remove_file(old).unwrap();
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&rig.dir), 0o700);
     assert_eq!((mode(&rig.dir.join(RECORD)), mode(&rig.dir.join(GOOD))), (0o600, 0o600));
