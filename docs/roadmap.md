@@ -426,6 +426,14 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   the peer's hello, up, down and silent (3 s), which the daemon logs; a bad report
   kills it. Five VM tests play the MCU on a virtio console, on x86 and aarch64. Not
   yet with the T4-S3.
+- Built the same day, milestone 4 in QEMU and host tests (see "As built" in the
+  proposal's "Updates"): the image carries the MCU's firmware when its board profile
+  names one (`companion_firmware`), and once the slot has committed PID 1 has the
+  companion flash it through the ROM when the MCU says another identity or nothing
+  for 10 s. The image goes as a read-only descriptor; each flash is counted on
+  `/qdos` as it begins, two per image, then the last good image kept there gets its
+  own two, and the system runs on whatever happens. `/qdos/companion/manual` turns
+  it off. Not yet run on the T4-S3; the bench steps are in the proposal.
 
 ### D. Hardware bring-up
 

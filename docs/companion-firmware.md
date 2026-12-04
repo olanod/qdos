@@ -197,7 +197,11 @@ are to be passed on like those of any other input device.
   silence, its new session id says so at once. A peer that resumes after silence is
   up again even under the same session id. At most four reports a second: a peer
   that changes what it says with every frame gets the latest state reported, not a
-  line per frame. It ends, with exit code 1, when the tty hangs up.
+  line per frame. Only a peer's hello is heard: one with its own session id, its
+  own echoed by a tty not yet raw, neither ends silence nor puts it off (seen
+  failing first: the echo put silence off). It also flashes the MCU when told,
+  and reports `Flashing`, `Flashed` and `FlashFailed` ("Updates"). It ends, with
+  exit code 1, when the tty hangs up.
 - **The daemon reads** at most one report each 100 ms, of at most 36 bytes (larger
   datagrams are seen whole with `MSG_TRUNC`); one that does not decode, or has bytes
   after its message, kills the companion. It logs `Companion: hello version 1,
@@ -300,8 +304,10 @@ info, the three watchdog writes, the flash's size, attach, erase, write, MD5. It
 cannot read or write another register, so it cannot burn an eFuse, and it loads
 nothing into the chip's RAM. Its tests run against a fake ROM made from bytes
 captured on the T4-S3, with a fault at every step. On the board it wrote whole images
-and recovered every broken firmware of milestone 2. Not checked: that it builds and
-runs under eyra. "Enter download mode" sits behind one seam with three
+and recovered every broken firmware of milestone 2. It builds under eyra, in the
+companion binary, and runs there over eyra's libc in the system crate's tests
+(against the fake ROM) and in the VM (up to the lines, which a virtio console does
+not have). "Enter download mode" sits behind one seam with three
 implementations: DTR/RTS (built), GPIO, and `sim`.
 
 What the T4-S3's ROM asks of a client, each seen on the chip:
@@ -313,6 +319,130 @@ What the T4-S3's ROM asks of a client, each seen on the chip:
   not erased. Nothing follows a refused erase.
 - Only the MD5 over the whole region says the write is good.
 - 1 MiB takes about 17 s: 5 s to erase, 10 s to write, 2 s to check.
+
+**As built** (2026-12-04, milestone 4, in QEMU and host tests; not yet run on the
+board, see "On the bench" below):
+
+- **The image carries the firmware.** A board profile names it as
+  `companion_firmware = { bin = "t4-s3", flash_mib = 16 }`, beside its `companion`;
+  `just install` builds that binary's merged image (`just firmware <bin>`), and
+  qdboot packs it at `/lib/firmware/qdos/companion.bin` with the flash's size in
+  bytes, in decimal, at `/etc/qdos/companion-flash`. qdboot refuses an image the
+  daemon would not flash: over 4 MiB, past the flash's end, or with no identity. An
+  image without one never flashes (`No companion firmware in this image: the MCU is
+  never flashed`). No profile names one yet: the VM test appends one to the initrd.
+- **PID 1 decides, the companion flashes.** At the companion's start the daemon reads
+  the carried image, checks it as qdboot does, computes its identity with `esprom`
+  and keeps it open read-only. What to do is one pure function,
+  `decide(record, now, event)` (`system/src/hw/companion/record.rs`), of the record
+  of flashes, what is true now (the carried and the last good identity, the slot
+  committed, manual) and one event: the MCU's hello with an identity, no hello within
+  the bound (`Quiet`), or none since an image was flashed (`Late`), and the
+  companion's `Flashing`, `Flashed` and `FlashFailed`. Its answer: nothing, flash
+  the carried or the last good image, count a flash, keep the carried image as the
+  last good one, or leave the MCU alone and say why. A failure is recorded as a count
+  that reached the budget.
+- **When.** Only once the SBC's own slot has committed: at the root's mount if the
+  boot state already names the running slot as current, or when the health timer
+  commits it. A boot with no slot (`qd.root` alone, as the smoke tests and `just run`
+  boot) counts as committed. Before that, `it is flashed only once the slot
+  commits`, and the commit decides on what the MCU last said.
+- **What.** A hello with the carried identity: nothing, the first time keeping the
+  carried image as the last good one. Another identity, or no hello within 10 s:
+  the carried image, while it has tries left. Then the last good image, if there is
+  one and it differs, while it has its own tries left: if it comes up its count is
+  forgotten (`The MCU runs the last good firmware … again`). Then nothing more, with
+  a warning, `… used its 2 flashes without coming up, and nothing else is flashed`,
+  and the system runs on. `/qdos/companion/manual`, a file of any kind, turns
+  flashing off (`left alone, as /qdos/companion/manual asks`).
+- **The bound, 10 s:** from the companion's start, and from a flash's outcome, to the
+  MCU's hello. The hello's period is 1 s, and the T4-S3 said hello 1.63 s after a
+  reset ([research/t4-s3.md](research/t4-s3.md)); 10 s leaves a slower firmware or
+  board five times that, and a dead MCU is still flashed within seconds.
+- **The budget: two flashes per image,** counted on `/qdos` when the companion
+  reports `Flashing`, which it does before its first write. One failure can be the
+  cable or the supply; a second of the same image says the image is at fault, and
+  each try darkens the screen for seconds and wears the flash. The counts of 8 images
+  are kept, the oldest dropped first; an image's count is forgotten once it comes up.
+  The daemon hands a firmware over only right after it has written the record, so a
+  disk that takes no writes stops flashing at once, and one save that fails stops it
+  for the boot. A record that does not decode counts as empty: two more tries each.
+- **The record and the last good image** are in `/qdos/companion/`, mode 0700, each
+  file 0600, written whole beside its name, synced, renamed over it, and the
+  directory synced; read with `O_NOFOLLOW`, only if the daemon's user owns them, and
+  of bounded size. The last
+  good image is the carried one, copied there the first time the MCU says its
+  identity; its identity is computed from the file at each boot, never stored.
+- **The hand-over.** The image goes to the companion as a read-only descriptor, by
+  `SCM_RIGHTS` on the socket it already holds, with one postcard command,
+  `Flash { flash_size }`, at most 6 bytes: never a path. The companion takes exactly
+  one descriptor, close-on-exec, and ends on a datagram or control data cut short or
+  a second descriptor, to be started again. It reads at most 4 MiB, which its 16 MiB cgroup holds
+  with room (the T4-S3's image is 194 KiB).
+- **The companion's flash,** `companion::flash`: it reports `Flashing`, reads the
+  image, checks it against the flash's size, puts the chip into download mode,
+  connects (sync, the security info, the RTC watchdog off), writes, checks the MD5,
+  resets the chip into its firmware, and reports `Flashed`, or `FlashFailed` with
+  one of eight causes (image, lines, no ROM, chip, reply, refused, mismatch, tty),
+  then starts a new link session on the same tty. A chip whose security info the
+  client refuses is not written and is reset back into its firmware; a write that
+  fails leaves the chip in its ROM, silent, so the next decision flashes it again.
+  PID 1 kills a companion that reports a flash out of turn: begun with nothing
+  handed over, or ended with none begun.
+- **Tests.** Host: every row of `decide` (35); the record's codec, its bounded and
+  per-image counts; the record's and the last good image's modes and whole
+  replacement. Scenarios, through PID 1's decisions, the companion's `Link` and its
+  `flash` against `esprom`'s fake ROM with a fake clock: the carried firmware running
+  is left alone (no line toggled, nothing written); another firmware is flashed, the
+  new identity comes and the link is up; a silent MCU is flashed after the bound; a
+  chip the ROM refuses is never written, `FlashFailed` twice, and the count holds
+  across a reboot; a firmware that never comes up is flashed until its budget ends;
+  the last good firmware when the carried one fails; nothing without a carried
+  firmware, before the commit, or with `manual`; a companion killed mid-write
+  flashes again at its next start, within the budget; reports out of turn refused.
+  qdboot: the profile's field, the packing and its refusals. VM, x86 and aarch64
+  (`just smoke`): an image carrying a firmware, on a console with no reset lines,
+  logs `Flashing the carried firmware …, try 1 of 2` and `try 2 of 2`, each followed
+  by `the flash failed: the reset lines cannot be set`, then the end of the tries
+  once, and the link up, and nothing more for 11 s; the next boot from the same
+  disk tries none. The other smoke tests carry no firmware and are unchanged.
+  Each was seen failing first, against `decide` or the daemon changed on purpose:
+  with no budget, the refused chip and the stubborn firmware were flashed on and the
+  VM never logged the end of the tries; with the count not saved, the reboot
+  flashed again (the VM's second boot began one flash); with no commit check, the
+  MCU was flashed before the commit; with no manual check, under `manual`; with the
+  running identity not compared, the carried firmware was flashed over itself; with
+  no fallback, the last good image never; with no bound at the start, the silent and
+  the half-written MCU never; with an image's count kept once it came up, the record
+  still held it; with no reset after a refused connect, the chip stayed in its
+  ROM; with any `Flashing` taken, the out-of-turn report was not refused.
+- **Not shown:** the T4-S3 (nothing was flashed); a USB tty's lines and the ROM's
+  timing under the companion's cgroup; a power cut mid-write; the companion killed
+  mid-write in the VM. The count is ordered by time, not acknowledged: the companion
+  writes once it has sent `Flashing`, without waiting, so a PID 1 that dies before
+  its save lets one flash go uncounted.
+- **Open question:** should a failed MCU update roll the SBC back to its previous
+  slot? Not now: the SBC's health is its own (ready, root read-write for 30 s), and
+  it runs on without the MCU.
+
+**On the bench** (milestone 4 on the board; for the main session, not yet run). Two
+images that differ only by `BUILD_TIME`: `just firmware t4-s3`, copy
+`firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin` to `A.bin`, build
+again a few seconds later, copy to `B.bin`; `cargo run -p esprom -- identity B.bin`
+gives B's identity. `companion_bench.py` plays PID 1 for the companion binary and
+hands it a firmware as the daemon does: `companion_bench.py <qdos-companion> <tty>
+<seconds> <image> <flash-bytes> <identity> [<tries> [<kill-after>]]`. Run once on a
+pseudo-terminal with the eyra binary and two tries: `Silent` at 3 s, `Flashing`,
+`FlashFailed(Lines)`, the same at 6 s, then `Silent` alone at 9 s.
+
+1. `cargo run -p esprom -- /dev/ttyACM0 flash 16M 0x0=A.bin`, then the bench with
+   `B.bin 16777216 <B's identity>` for 40 s: A's `Hello`, `Flashing`, `Flashed`,
+   then B's `Hello` and `Up`.
+2. The same again: B's `Hello` and `Up`, and no `Flashing`.
+3. Flash A from the laptop, then the bench with `<kill-after>` 1.5: it kills the
+   companion 1.5 s after `Flashing`, in the erase or the write (B, 194 KiB, takes
+   about 3.5 s at 17 s per MiB). The next bench run, as in 1, sees `Silent` (the
+   chip in its ROM), flashes B, and gets B's `Hello` and `Up`.
 
 ## Power
 
@@ -439,7 +569,18 @@ download mode, which needs two pins that the M1s dock does not bring out.
   a second, and kills it on any other: a companion taken over through the link can
   make PID 1 log those lines and restart it, no more. A peer alone cannot make the
   companion send more than four a second.
-- The flasher is to be the same companion process, with access to one serial device.
+- The flasher is the same companion process. It gets each firmware from PID 1 as a
+  read-only descriptor, never a path, and opens nothing itself; PID 1 counts every
+  flash it begins and hands over two per image at most.
+- Once the slot has committed, any MCU on the board's device that does not say the
+  carried identity is overwritten with it: on a board that names `303a:1001`, any
+  silent ESP32-S3 plugged in at that USB vendor:product, a development board
+  included. `/qdos/companion/manual` turns that off.
+- The last good image, and the record of flashes, are only as sound as `/qdos`.
+  Whoever can write there (root, or the disk taken out) chooses what the MCU is
+  flashed with when the carried firmware fails, or spends its tries. The daemon
+  checks that the file is an image with an identity and the ROM's MD5 of the write,
+  no signature.
 - Over the USB lines the flasher trusts that what answers is the ROM. Firmware that
   means harm can keep the USB port as a device of its own, ignore the lines and
   answer as the ROM would, checksum included: the SBC would take a refused update
@@ -481,7 +622,11 @@ Updates first, as on the SBC side.
    ([research/t4-s3.md](research/t4-s3.md)). Not run: the companion under PID 1 on
    the A7Z.
 4. **SBC-driven update** with rollback to the last good image, the faults injected in
-   `sim` first and then on the board.
+   `sim` first and then on the board. Done in QEMU and host tests, 2026-12-04 (see
+   "As built" in "Updates"): the image carries the firmware, PID 1 decides and
+   counts, the companion flashes through `esprom`, with the faults injected into
+   `esprom`'s fake ROM rather than `sim`. Not run on the board: the steps are under
+   "On the bench".
 5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.
 6. **UI:** display and touch, then what the screen is for.
 
