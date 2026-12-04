@@ -24,6 +24,7 @@ test:
     cargo test -p qdos-system --features distro-linux
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test
     cargo clippy -p link -- -D warnings
+    cargo clippy -p esprom -- -D warnings
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
