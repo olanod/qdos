@@ -117,14 +117,12 @@ nothing and depends on nothing.
   Messages are delivered only while a hello of our version is held.
 - **Limits.** A peer that restarts under the same session id, and whose first hello
   is lost, looks like a heartbeat: this side never resends its state. The id must
-  therefore be new at each start. Where the MCU gets it is open: as I recall
-  Espressif's documentation, the ESP32-S3's random numbers are only pseudo-random
-  while the radios are off unless an entropy source is enabled, but that is not
-  checked (it is not in the research file). A counter kept across resets would do
-  too. The serial port on the SBC must be
-  raw with no echo, or a side would take its own hellos for the peer's. Nothing tells
-  the two directions apart in a frame; whole-frame replay is not defended against,
-  and USB does not duplicate.
+  therefore be new at each start: the MCU draws it from its RNG with an entropy
+  source on (see "Structure"), the SBC from the kernel's `getrandom`. The serial
+  port on the SBC must be raw with no echo, or a side would take its own hellos for
+  the peer's: the daemon opens it so, and a VM test checks it. Nothing tells the two
+  directions apart in a frame; whole-frame replay is not defended against, and USB
+  does not duplicate.
 - **Tests:** the hello's bytes are pinned literally. `just test` runs clippy on the
   crate, which is what enforces its bans on indexing, `unwrap` and `panic`. Every prefix and every
   single-byte change of valid frames (175 185 of them) yields no frame that was not
@@ -144,9 +142,75 @@ exposes it: the T4-S3 does; on the T-Watch S3 only TX is reachable, on a test pa
 
 **On the SBC, a companion process of its own owns the link** (Daniel, 2026-12-04).
 PID 1 spawns it and gives it the MCU's serial device; it parses frames with dropped
-privileges, does the flashing over the same device, and hands PID 1 only typed power
-and shutdown messages. Its decoder is the shared crate: no `unsafe`, no allocation,
-bounded frames. Input events are passed on like those of any other input device.
+privileges, will do the flashing over the same device (milestone 4), and hands PID 1
+only typed messages: of the link now, of power and shutdown later (milestone 5). Its
+decoder is the shared crate: no `unsafe`, no allocation, bounded frames. Input events
+are to be passed on like those of any other input device.
+
+**As built on the SBC** (2026-12-04, milestone 3; in QEMU, not yet with the board):
+
+- **The board names the device:** `companion = "<tty>"` or `"<vendor>:<product>"` in
+  its profile (`hvc0` on the QEMU boards; the T4-S3's would be `303a:1001`, served
+  by `cdc_acm`). qdboot then packs the companion at `/companion` and the device's
+  name at `/etc/qdos/companion`; a profile with one and no `--companion`, or the
+  reverse, is an error. A USB device matches by the `idVendor` and `idProduct` of
+  the tty's interface's parent in sysfs (a host test on a fake tree; no USB tty was
+  plugged in). The QEMU kernels have no USB serial driver, so in QEMU the MCU is a
+  virtio console port, the tty `hvc0`.
+- **The daemon** (`system/src/hw/companion.rs`) watches the `tty` class at the scan
+  and in uevents. The first matching tty is opened `O_RDWR|O_NOCTTY|O_NONBLOCK`, made
+  raw (the `tty` crate, which `esprom` uses too; input that came before is dropped),
+  and handed to `/companion` as fd 3, with one end of a `SOCK_SEQPACKET` pair as fd
+  4, `/dev/null` as 0 to 2, no environment, and nothing else. It runs as uid and gid
+  1001 (not root, not the user process's 1000), with no groups and no capabilities,
+  `no_new_privs`, in the cgroup `/companion`: `pids.max` 1 (it can start nothing),
+  `memory.max` 16 MiB, `memory.oom.group`, killed through `cgroup.kill`. The daemon
+  logs the kernel's account of it: `Started the companion on hvc0 (pid N, uid 1001
+  1001 1001 1001, capabilities 0000000000000000)`.
+- **The companion** (`companion/`, a host-tested library and a thin eyra binary)
+  takes a session id from `getrandom`, never 0, and sends a hello at the start and
+  every second; a write the tty does not take in 100 ms is dropped. Its identity is
+  32 zeros for now: what the SBC is to say of itself is not yet defined. It reports to
+  the daemon, as one postcard message per datagram, only `Hello { version, identity }`
+  (a new peer: started, restarted, or another version or identity), `Up` (the peer
+  holds our hello, of our version), `Down` (heard, but no longer holding it) and
+  `Silent` (no hello for 3 s, since the start or the last one). Three periods: USB
+  loses nothing, so one missing hello is already trouble, three leave room for the
+  clocks' drift, and the system still learns within seconds; a restart is no
+  silence, its new session id says so at once. A peer that resumes after silence is
+  up again even under the same session id. At most four reports a second: a peer
+  that changes what it says with every frame gets the latest state reported, not a
+  line per frame. It ends, with exit code 1, when the tty hangs up.
+- **The daemon reads** at most one report each 100 ms, of at most 36 bytes (larger
+  datagrams are seen whole with `MSG_TRUNC`); one that does not decode, or has bytes
+  after its message, kills the companion. It logs `Companion: hello version 1,
+  identity 5a5a5a5a` (the first four bytes), `Companion up`, `Companion down`,
+  `Companion silent`. A companion that ends, is killed or cannot be started is
+  logged, and started again on the tty while one matches, after 1 s, doubled after
+  each run shorter than a minute, up to 32 s. A virtio console's `hvc0` stays listed
+  after its port leaves, so a start then fails until it is back. Nothing it does
+  stops the system; the stop kills it, beside the user process's stop, within 100 ms.
+- **Tests.** Host: the library with a fake clock (the hello's cadence, a peer heard
+  then up, up at once, silence once and its end under the same and a new session id,
+  silence from the start, another version, down, noise and cut frames between
+  heartbeats, a flood of peers, the report's size), the USB match, the daemon's
+  decoder and its backoff. VM, x86 (`just smoke`), the test playing the MCU with a
+  `link` endpoint on the console's socket: the link up and the hello logged; boot
+  text, bytes at random and cut frames for 3 s with the link still up and nothing
+  logged; the MCU silent, then back under a new session id; the stand-in user
+  process sees the companion's pid in its cgroup and its `kill` is refused (`EPERM`);
+  the console's port removed and added back through QEMU's monitor: the companion
+  ends, its starts fail while the port is gone, and it is up again after. In every
+  one, what the MCU reads from the SBC's first frame on is whole frames, none of them
+  its own. Each was seen failing first: with the tty left cooked, the MCU read its
+  own bytes echoed (`^C`, `^@` and its identity) between the SBC's frames; with uid
+  1000 the stand-in killed the companion; with no restart, the port's return was
+  never seen; with a companion that died on boot text, the link was down after the
+  noise; with a hello that did not end silence, no second `Companion up`.
+- **Not shown:** a USB tty and the T4-S3 itself (no device was opened: another
+  session held the board); the aarch64 board; a protocol fault in a VM (nothing in
+  the VM can make the companion send a bad message; the decoder's faults are host
+  tests); the companion's own memory use.
 
 ## Updates
 
@@ -333,8 +397,18 @@ download mode, which needs two pins that the M1s dock does not bring out.
   the SBC's power and inject input. Accepted for now: the port is inside the case, and
   the alternative is eFuses (invariant 4).
 - The SBC treats everything from the MCU as untrusted input except in one respect: it is
-  an input device. Link frames are parsed by the companion process, not by PID 1.
-- The flasher is the same companion process, with access to one serial device.
+  an input device. Link frames are parsed by the companion process, not by PID 1. It
+  runs as a user of its own, neither root nor the user process's, with no
+  capabilities, in a cgroup of its own that lets it start nothing, and holds the
+  MCU's tty and a socket to PID 1 and nothing else. The user process can neither
+  signal nor trace it, and cannot see it in `/proc`; it can read its pid from the
+  cgroup tree. The companion can still read what any user may read in the image, and
+  write to its tty and socket.
+- PID 1 reads from the companion only fixed messages of at most 36 bytes, at most ten
+  a second, and kills it on any other: a companion taken over through the link can
+  make PID 1 log those lines and restart it, no more. A peer alone cannot make the
+  companion send more than four a second.
+- The flasher is to be the same companion process, with access to one serial device.
 - Over the USB lines the flasher trusts that what answers is the ROM. Firmware that
   means harm can keep the USB port as a device of its own, ignore the lines and
   answer as the ROM would, checksum included: the SBC would take a refused update

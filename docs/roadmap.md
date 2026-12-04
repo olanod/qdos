@@ -417,6 +417,14 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   turns it off 50 ms after the reset, and the firmware must leave it that long.
   The square blinks on the panel (seen by Daniel). Not tried: the reset lines
   from GPIOs.
+- Built the same day, milestone 3's SBC side, in QEMU only (see "As built on the
+  SBC" in the proposal's "Link"): the companion process (`companion/`). A board
+  names its MCU's tty, or USB vendor:product, as `companion =` in its profile; the
+  daemon opens that tty raw when it appears and starts the companion on it as uid
+  1001, with no capabilities, in a cgroup of its own, and starts it again after it
+  ends, after 1 s up to 32 s. The companion runs the link's session and reports only
+  the peer's hello, up, down and silent (3 s), which the daemon logs; a bad report
+  kills it. Four VM tests play the MCU on a virtio console. Not yet with the T4-S3.
 
 ### D. Hardware bring-up
 
@@ -936,7 +944,9 @@ is the path that needs nothing new from the process.
   and the kernel. The reserve is 256 MiB (`hw::RESERVE`), the system process's
   share included: a choice, to revisit once the A7Z's RAM is measured. The daemon
   enables the memory controller for `user` and writes `memory.max`, the total less
-  the reserve. The total is the kernel's, from `sysinfo(2)`: the figure
+  the reserve. The companion process runs outside `user`, in a cgroup of its own
+  with at most 16 MiB, so it counts against the reserve. The total is the kernel's,
+  from `sysinfo(2)`: the figure
   `/proc/meminfo` prints as MemTotal, without text to parse. On the x86 VM
   (`-m 1024`) the process may use 715 of 971 MiB.
 - If that leaves less than 64 MiB, no limit is written and the daemon WARNs: a
