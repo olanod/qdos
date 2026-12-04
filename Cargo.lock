@@ -1927,10 +1927,13 @@ dependencies = [
  "bootstate",
  "btrfs",
  "bundle",
+ "companion",
+ "cpio",
  "link",
  "qdos-system",
  "qdos-system-api",
  "rusty-input",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
 ]

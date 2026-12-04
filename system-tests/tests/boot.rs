@@ -10,12 +10,16 @@
 mod common;
 #[path = "common/mcu.rs"]
 mod mcu;
+/// MCU firmware images, with their identities.
+#[path = "../../support/esprom/tests/common/image.rs"]
+mod esp_image;
 
 use common::Vm;
 use mcu::Mcu;
 use std::{
-    env,
+    env, fs,
     io::{self, Write},
+    path::PathBuf,
     process::Command,
     thread::sleep,
     time::{Duration, Instant},
@@ -521,11 +525,94 @@ fn a_console_plugged_in_later_gets_the_companion() {
     mcu.check_clean();
 }
 
+/// The image carries an MCU firmware other than the one the MCU runs, and the MCU's
+/// console has no reset lines to set, so each flash fails at once. The firmware is
+/// tried twice, each try counted on /qdos as it begins, and then left alone: the
+/// system runs on with the link up. The next boot, from the same disk, tries none.
+#[test]
+#[ignore = "boots a VM twice; run with `just smoke`"]
+fn a_firmware_that_cannot_be_flashed_uses_its_tries_once() {
+    let test = "a_firmware_that_cannot_be_flashed_uses_its_tries_once";
+    let (media, identity) = carrying_firmware(test);
+    let short: String = identity[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let carried = format!(" INFO firmware: Companion firmware {short} carried (");
+    let tried = |n| format!(" INFO firmware: Flashing the carried firmware {short}, try {n} of 2");
+    let used = format!(
+        " WARN firmware: The MCU runs firmware 5a5a5a5a: the carried firmware {short} used its 2 flashes \
+         without coming up, and nothing else is flashed"
+    );
+    let ends = ["System shutting down", COMPANION_STOPPED];
+    for boot in 1..=2 {
+        let (mut vm, mcu, _socket) = boot_with_mcu_from(&format!("{test}/{boot}"), "", true, &media);
+        if vm.booted() {
+            let up_after = |log: &str| log.split_once(used.as_str()).is_some_and(|(_, after)| after.contains(COMPANION_UP));
+            vm.wait_until(COMPANION_TIMEOUT * 2, up_after);
+            // Past the daemon's bound on the MCU's hello after a flash failed, 10 s:
+            // nothing more is tried.
+            sleep(Duration::from_secs(11));
+            vm.monitor("sendkey ctrl-alt-delete");
+            vm.wait_for_exit();
+        }
+        let log = vm.log();
+        let counts = (log.matches(FLASHING).count(), log.matches(FLASH_FAILED).count(), log.matches(&used).count());
+        let (tried_1, tried_2) = (tried(1), tried(2));
+        let (ending, expected) = match boot {
+            1 => (vec![&*carried, &tried_1, FLASH_FAILED, &tried_2, FLASH_FAILED, &used, COMPANION_UP], (2, 2, 1)),
+            _ => (vec![&*carried, &used, COMPANION_UP], (0, 0, 1)),
+        };
+        vm.check_board(BOOT_MARKERS, &[&ending[..], &ends].concat());
+        assert_eq!(counts, expected, "boot {boot}: flashes begun, failed, and the end of the tries");
+        assert!(!log.contains(COMPANION_ENDED), "boot {boot}: the companion ended");
+        mcu.check_clean();
+    }
+}
+
+/// The companion's report as it begins a flash, and as the flash fails at once.
+const FLASHING: &str = " INFO companion: Companion: flashing";
+const FLASH_FAILED: &str = " WARN companion: Companion: the flash failed: the reset lines cannot be set";
+
+/// The packed initrd with an archive appended that carries an MCU firmware for a
+/// 16 MiB flash, as qdboot packs one, and a copy of the image that keeps what the
+/// boots write, both in the test's directory; and the firmware's identity.
+fn carrying_firmware(test: &str) -> (Media, [u8; 32]) {
+    use cpio::{
+        NewcBuilder,
+        newc::{ModeFileType, trailer},
+    };
+    let work = common::work_dir("smoke", test);
+    let packed = Media::packed();
+    let (image, identity) = esp_image::image(7, 4096);
+    let mut initrd = fs::read(&packed.initrd).unwrap();
+    // The kernel takes archives one after another, each at a multiple of 4 bytes.
+    initrd.resize(initrd.len().next_multiple_of(4), 0);
+    for (ino, dir) in (1 << 30..).zip(["lib", "lib/firmware", "lib/firmware/qdos", "etc", "etc/qdos"]) {
+        let entry = NewcBuilder::new(dir).ino(ino).mode(0o755).set_mode_file_type(ModeFileType::Directory);
+        entry.write(&mut initrd, 0).finish().unwrap();
+    }
+    let files = [(companion::FIRMWARE, image), (companion::FLASH_SIZE, b"16777216\n".to_vec())];
+    for (ino, (path, bytes)) in ((1 << 30) + 100..).zip(files) {
+        let entry = NewcBuilder::new(path.trim_start_matches('/')).ino(ino).mode(0o644);
+        let mut writer = entry.set_mode_file_type(ModeFileType::Regular).write(&mut initrd, bytes.len() as u32);
+        writer.write_all(&bytes).unwrap();
+        writer.finish().unwrap();
+    }
+    trailer(&mut initrd).unwrap();
+    let media = Media { initrd: work.join("initrd.cpio"), disk: work.join("disk.img"), snapshot: false };
+    fs::write(&media.initrd, initrd).unwrap();
+    fs::copy(&packed.disk, &media.disk).unwrap();
+    (media, identity)
+}
+
 /// Boots with `words` and a virtio serial device whose port for the MCU, if
 /// `console`, is a console, `hvc0` in the VM; its other end is a socket QEMU serves
 /// in the directory returned, with the MCU on it. Without `console`, the test plugs
 /// it in as `device_add virtconsole,chardev=mcu,id=mcu`.
 fn boot_with_mcu(test: &str, words: &str, console: bool) -> (Vm, Mcu, tempfile::TempDir) {
+    boot_with_mcu_from(test, words, console, &Media::packed())
+}
+
+/// As `boot_with_mcu`, from `media`.
+fn boot_with_mcu_from(test: &str, words: &str, console: bool, media: &Media) -> (Vm, Mcu, tempfile::TempDir) {
     // A socket's path is short: not under `target/`.
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("mcu");
@@ -535,7 +622,7 @@ fn boot_with_mcu(test: &str, words: &str, console: bool) -> (Vm, Mcu, tempfile::
         args.extend(["-device", "virtconsole,chardev=mcu,id=mcu"]);
     }
     let cmdline = format!("panic=-1 {} {words}", var("QDOS_CMDLINE"));
-    let vm = Vm::boot_with(test, &cmdline, &args);
+    let vm = Vm::boot_from(test, &cmdline, &args, media);
     (vm, Mcu::connect(&socket), dir)
 }
 
@@ -665,6 +752,22 @@ fn board(name: &str) -> Board {
     }
 }
 
+/// What a VM boots from besides the kernel: an initrd, and a disk, whose writes are
+/// dropped when QEMU exits if it is a snapshot.
+struct Media {
+    initrd: PathBuf,
+    disk: PathBuf,
+    snapshot: bool,
+}
+
+impl Media {
+    /// The board's image as packed in `out/`, as a snapshot.
+    fn packed() -> Media {
+        let out = common::root().join("out");
+        Media { initrd: out.join("initrd.cpio"), disk: out.join(var("QDOS_IMAGE")), snapshot: true }
+    }
+}
+
 impl Vm {
     /// Boots the board's image with `cmdline` added to the kernel command line. A
     /// reset or a kernel panic ends QEMU.
@@ -674,24 +777,31 @@ impl Vm {
 
     /// As `boot`, with `extra` arguments for QEMU, and only `cmdline` added.
     fn boot_with(test: &str, cmdline: &str, extra: &[&str]) -> Vm {
+        Vm::boot_from(test, cmdline, extra, &Media::packed())
+    }
+
+    /// As `boot_with`, from `media`.
+    fn boot_from(test: &str, cmdline: &str, extra: &[&str], media: &Media) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
         let out = common::root().join("out");
         let kernel = out.join(var("QDOS_KERNEL"));
         let image = out.join(var("QDOS_IMAGE"));
+        let snapshot = if media.snapshot { "snapshot=on," } else { "" };
         let mut qemu = Command::new(board.qemu);
         qemu.args(board.machine)
             .args(["-m", "1024", "-smp", "2"])
             .arg("-kernel")
             .arg(&kernel)
             .arg("-initrd")
-            .arg(kernel.with_file_name("initrd.cpio"))
+            .arg(&media.initrd)
             // cache=unsafe: QEMU ignores the guest's flushes. On a loaded host one can
             // wait tens of seconds for the host's writeback, and the supervisor's sync
             // after a killed system process has one watchdog timeout to finish in. No
-            // test can see a flush: the snapshot is dropped when QEMU exits.
+            // test can see a flush: a snapshot is dropped when QEMU exits, and a disk
+            // kept is read by the next QEMU, after this one has exited.
             .arg("-drive")
-            .arg(format!("file={},if=virtio,format=raw,snapshot=on,cache=unsafe", image.display()))
+            .arg(format!("file={},if=virtio,format=raw,{snapshot}cache=unsafe", media.disk.display()))
             // A USB controller and the stick to plug into it once the system is up.
             .args(["-device", "qemu-xhci,id=xhci"])
             .arg("-drive")
