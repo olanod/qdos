@@ -114,10 +114,15 @@ impl Link {
 
     /// Takes the bytes read from the tty at `now`, and passes what the system is to
     /// be told to `report`. Whatever does not decode is skipped, and only hellos
-    /// mean anything yet: no message is defined.
+    /// mean anything yet: no message is defined. A hello with our own session id is
+    /// our own, echoed by a tty not yet raw: it is not heard.
     pub fn receive(&mut self, bytes: &[u8], now: Instant, mut report: impl FnMut(Report)) {
+        let ours = self.session.hello().session;
         for &byte in bytes {
             let Some(Frame::Hello(hello)) = self.decoder.push(byte) else { continue };
+            if hello.session == ours {
+                continue;
+            }
             (self.heard_at, self.silent) = (now, false);
             if let Some(Event::Peer { hello, .. }) = self.session.receive(Frame::Hello(hello)) {
                 self.peer = Some(hello);

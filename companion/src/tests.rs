@@ -138,6 +138,22 @@ fn silence_is_reported_once_and_ends_with_the_next_hello() {
     assert_eq!(rig.reports(), [Report::Up]);
 }
 
+/// Our own hello, echoed by a tty not yet raw, is no peer's: it neither ends
+/// silence nor puts it off, and is never reported.
+#[test]
+fn our_own_echoed_hello_is_not_heard() {
+    let mut rig = Rig::new();
+    let ours = wire(Hello { version: VERSION, session: id(SBC), heard: None, identity: IDENTITY });
+    rig.feed(ms(2500), &ours);
+    rig.run(ms(3000));
+    assert_eq!(rig.reports(), [Report::Silent], "the echo put silence off");
+    rig.feed(ms(4000), &ours);
+    rig.run(ms(5000));
+    assert_eq!(rig.reports(), [], "the echo ended silence");
+    rig.feed(ms(5100), &wire(hello(9, Some(SBC))));
+    assert_eq!(rig.reports(), [peer(VERSION), Report::Up]);
+}
+
 /// The system learns that the MCU says nothing, and when it speaks.
 #[test]
 fn a_peer_never_heard_is_silent() {
