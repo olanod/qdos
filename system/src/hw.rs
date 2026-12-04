@@ -34,6 +34,7 @@ use tracing::{debug, info, trace, warn};
 pub(crate) mod display;
 pub mod input;
 pub(crate) mod storage;
+mod update;
 pub(crate) mod watchdog;
 
 pub(crate) use storage::{keep_failure_log, unmount_root};
@@ -86,6 +87,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
             None
         })
     });
+    let trust = slot.and_then(|_| update::Trust::read());
     // Bound before the first module load, so no uevent is missed.
     let socket = net::socket_with(
         AddressFamily::NETLINK,
@@ -109,6 +111,9 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
         root_uuid: args.root.map(str::to_owned),
         root: None,
         slot,
+        uncommitted: args.trial || args.state_lost,
+        trust,
+        updater: None,
         healthy_at: None,
         ifaces: HashMap::new(),
         net,
@@ -153,6 +158,8 @@ struct BootArgs<'a> {
     /// The partition UUID of the root filesystem.
     root: Option<&'a str>,
     slot: Option<&'a str>,
+    /// The boot script consumed a trial of this slot.
+    trial: bool,
     /// Neither copy of the boot state could be read.
     state_lost: bool,
 }
@@ -165,6 +172,7 @@ impl<'a> BootArgs<'a> {
         BootArgs {
             root: last("qd.root="),
             slot: last("qd.slot="),
+            trial: words().any(|word| word == "qd.trial"),
             state_lost: words().any(|word| word == "qd.state=lost"),
         }
     }
@@ -204,6 +212,12 @@ pub struct Devices {
     root: Option<String>,
     /// The slot the boot script booted, if it named one: the update machinery is on.
     slot: Option<Slot>,
+    /// Booted as a trial or with lost state: not committed, until this boot commits.
+    uncommitted: bool,
+    /// What bundles must match; without it no slot is written.
+    trust: Option<update::Trust>,
+    /// Started once the root is mounted.
+    updater: Option<update::Updater>,
     /// When the slot counts as healthy and may commit; set when the root is mounted.
     healthy_at: Option<Instant>,
     displays: display::Displays,
@@ -238,8 +252,11 @@ impl Devices {
                     // A system that is stopping, for a failure perhaps, is not healthy:
                     // committing now would reboot into the slot that just failed.
                     let ready = self.bus.lock().retains("system/ready");
-                    if let (true, Some(root), Some(slot)) = (ready, &self.root, self.slot) {
-                        storage::commit(root, slot).await;
+                    if let (true, Some(root), Some(slot)) = (ready, &self.root, self.slot)
+                        && storage::commit(root, slot).await
+                        && let Some(updater) = &self.updater
+                    {
+                        updater.committed();
                     }
                 },
             }
@@ -481,12 +498,15 @@ impl Devices {
     }
 
     /// Mounts the partition `name` as the root if `qd.root` names it and no root is
-    /// mounted yet. Nothing on any other device is read.
+    /// mounted yet. Otherwise only the updater reads it, for a bundle.
     async fn add_block(&mut self, name: &str) {
         if !self.disks.insert(name.to_owned()) {
             return;
         }
         debug!("Block device added: {name}");
+        if let Some(updater) = &self.updater {
+            updater.disk(name);
+        }
         let Some(root_uuid) = &self.root_uuid else {
             return;
         };
@@ -501,8 +521,14 @@ impl Devices {
         match storage::mount_root(name).await {
             Ok(info) => {
                 self.root = Some(name.to_owned());
-                if self.slot.is_some() {
+                if let Some(slot) = self.slot {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
+                    if let Some(trust) = self.trust.take() {
+                        let updater = update::Updater::start(trust, name.to_owned(), slot, self.uncommitted, self.bus.clone());
+                        // Those seen before the root: in the order of their names.
+                        self.disks.iter().for_each(|disk| updater.disk(disk));
+                        self.updater = Some(updater);
+                    }
                 }
                 self.bus.lock().retain("storage/root", qdos_system_api::storage::Event::Root(info));
             }
@@ -550,7 +576,7 @@ mod tests {
     #[test]
     fn boot_args_take_the_last_of_each() {
         let cmdline = "qd.root=old qd.slot=B quiet qd.slot=A qd.root=AbC-1 qd.state=lost\n";
-        let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), state_lost: true };
+        let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), trial: false, state_lost: true };
         assert_eq!(BootArgs::parse(cmdline), args);
     }
 
@@ -559,7 +585,7 @@ mod tests {
         assert_eq!(BootArgs::parse(""), BootArgs::default());
         assert_eq!(BootArgs::parse("quiet console=ttyS0"), BootArgs::default());
         assert_eq!(BootArgs::parse("qd.root=x qd.slot=A qd.root= qd.slot="), BootArgs::default());
-        let alike = "xqd.root=a qd.rootfs=b qd.root QD.ROOT=c qd.state=lostx qd.state=found";
+        let alike = "xqd.root=a qd.rootfs=b qd.root QD.ROOT=c qd.state=lostx qd.state=found qd.trials xqd.trial";
         assert_eq!(BootArgs::parse(alike), BootArgs::default());
     }
 
@@ -569,5 +595,11 @@ mod tests {
             BootArgs::parse(cmdline);
         }
         assert_eq!(BootArgs::parse("qd.root==").root, Some("="));
+    }
+
+    #[test]
+    fn boot_args_tell_a_consumed_trial() {
+        assert!(BootArgs::parse("quiet qd.trial qd.slot=B").trial);
+        assert!(!BootArgs::parse("quiet qd.slot=B").trial);
     }
 }

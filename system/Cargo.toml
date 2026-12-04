@@ -19,6 +19,10 @@ rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
 btrfs = { path = "../support/btrfs" }
 bootstate = { path = "../support/bootstate", optional = true }
+bundle = { path = "../support/bundle", optional = true }
+# The update record.
+postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
 
 [dev-dependencies]
@@ -27,5 +31,5 @@ tokio = { version = "1.49.0", features = ["test-util"] }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro = ["dep:bootstate"]
+distro = ["dep:bootstate", "dep:bundle", "dep:postcard", "dep:serde"]
 distro-linux = ["distro"]

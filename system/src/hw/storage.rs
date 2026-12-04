@@ -1,8 +1,8 @@
 use std::{
     fs::{File, OpenOptions},
     io::Write,
-    os::unix::fs::FileExt,
-    path::Path,
+    os::{fd::OwnedFd, unix::fs::FileExt},
+    path::{Path, PathBuf},
 };
 
 use bootstate::{Copies, Position, SeqExhausted, Slot, env};
@@ -21,7 +21,7 @@ const LOG_DIR: &str = "/qdos/log";
 /// The log of the last failure of the system process.
 const FAILURE_LOG: &str = "/qdos/log/failure";
 
-fn dev_path(name: &str) -> String {
+pub(crate) fn dev_path(name: &str) -> String {
     // name comes from uevent DEVNAME — must be a simple filename
     debug_assert!(!name.contains('/') && !name.contains(".."));
     format!("/dev/{name}")
@@ -94,19 +94,9 @@ pub fn keep_failure_log(header: &str, log: &[u8]) {
     }
 }
 
-/// Writes `header` and `log` to `failure` in `dir`, by replacing it whole. A
-/// less-privileged process will share the root, so the directory must be ours
-/// alone: then nothing else can have put a name in it.
+/// Writes `header` and `log` to `failure` in `dir`, by replacing it whole.
 fn write_failure_log(dir: &Path, header: &str, log: &[u8]) -> io::Result<()> {
-    match mkdir(dir, Mode::RWXU) {
-        Err(Errno::EXIST) => {}
-        made => made?,
-    }
-    let dir = open(dir, OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
-    if fstat(&dir)?.st_uid != geteuid().as_raw() {
-        return Err(io::Error::other("the log directory belongs to someone else"));
-    }
-    fchmod(&dir, Mode::RWXU)?;
+    let dir = private_dir(dir)?;
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let file = openat(&dir, "failure.new", flags, Mode::RUSR | Mode::WUSR)?;
     fchmod(&file, Mode::RUSR | Mode::WUSR)?;
@@ -116,15 +106,37 @@ fn write_failure_log(dir: &Path, header: &str, log: &[u8]) -> io::Result<()> {
     Ok(renameat(&dir, "failure.new", &dir, "failure")?)
 }
 
+/// The directory `dir`, made if missing, as ours alone (mode 0700): a less-privileged
+/// process will share the root, and then nothing else can have put a name in it.
+pub(crate) fn private_dir(dir: &Path) -> io::Result<OwnedFd> {
+    match mkdir(dir, Mode::RWXU) {
+        Err(Errno::EXIST) => {}
+        made => made?,
+    }
+    let fd = open(dir, OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    if fstat(&fd)?.st_uid != geteuid().as_raw() {
+        return Err(io::Error::other(format!("{} belongs to someone else", dir.display())));
+    }
+    fchmod(&fd, Mode::RWXU)?;
+    Ok(fd)
+}
+
 /// Commits `running` if this boot is a trial, once the root, mounted from the
-/// partition `root`, has stayed mounted long enough. A normal boot logs nothing.
-pub async fn commit(root: &str, running: Slot) {
+/// partition `root`, has stayed mounted long enough, and tells whether it did. A
+/// normal boot logs nothing.
+pub async fn commit(root: &str, running: Slot) -> bool {
     let root = root.to_owned();
     let committed = spawn_blocking(move || write_commit(&root, running)).await;
     match committed.map_err(io::Error::other).and_then(|written| written) {
-        Ok(true) => info!("Committed slot {running}"),
-        Ok(false) => {}
-        Err(e) => warn!("Slot {running} stays uncommitted: {e}"),
+        Ok(true) => {
+            info!("Committed slot {running}");
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            warn!("Slot {running} stays uncommitted: {e}");
+            false
+        }
     }
 }
 
@@ -132,28 +144,47 @@ pub async fn commit(root: &str, running: Slot) {
 /// on the disk of `root`, and tells whether it did. Returns only once the write is on
 /// the device.
 fn write_commit(root: &str, running: Slot) -> io::Result<bool> {
-    let parts = state_partitions(root)?;
-    let blobs = parts
-        .each_ref()
-        .map(|part| copy_or_blank(part, |blob| File::open(dev_path(part))?.read_exact_at(blob, 0)));
-    let Some(write) = trial_commit(&Copies::read(&blobs[0], &blobs[1]), running).map_err(io::Error::other)? else {
+    let state = BootState::read(root)?;
+    let Some(write) = trial_commit(&state.copies, running).map_err(io::Error::other)? else {
         return Ok(false);
     };
     // btrfs turns read-only on an error.
     if statvfs(ROOT_MOUNT)?.f_flag.contains(StatVfsMountFlags::RDONLY) {
         return Err(io::Error::other("the root is read-only"));
     }
-    let part = match write.position {
-        Position::First => &parts[0],
-        Position::Second => &parts[1],
-    };
-    // On the device, through its write cache, before the caller logs the commit.
-    let written = OpenOptions::new().write(true).open(dev_path(part)).and_then(|copy| {
-        copy.write_all_at(&write.blob, 0)?;
-        copy.sync_data()
-    });
-    written.map_err(|e| io::Error::other(format!("writing {part}: {e}")))?;
+    state.write(&write)?;
     Ok(true)
+}
+
+/// The two state copies on the disk of the root, as read.
+pub(crate) struct BootState {
+    parts: [String; 2],
+    pub copies: Copies,
+}
+
+impl BootState {
+    /// Reads the copies on the disk that holds the partition `root`.
+    pub fn read(root: &str) -> io::Result<Self> {
+        let parts = partitions_named(root, ["state1", "state2"])?;
+        let blobs = parts
+            .each_ref()
+            .map(|part| copy_or_blank(part, |blob| File::open(dev_path(part))?.read_exact_at(blob, 0)));
+        Ok(Self { copies: Copies::read(&blobs[0], &blobs[1]), parts })
+    }
+
+    /// Writes `write`, planned from these copies, and returns once it is on the
+    /// device, through its write cache.
+    pub fn write(&self, write: &bootstate::Write) -> io::Result<()> {
+        let part = match write.position {
+            Position::First => &self.parts[0],
+            Position::Second => &self.parts[1],
+        };
+        let written = OpenOptions::new().write(true).open(dev_path(part)).and_then(|copy| {
+            copy.write_all_at(&write.blob, 0)?;
+            copy.sync_data()
+        });
+        written.map_err(|e| io::Error::other(format!("writing {part}: {e}")))
+    }
 }
 
 /// The state copy on `part`, filled by `read`. One that cannot be read is invalid, as
@@ -176,29 +207,30 @@ fn trial_commit(copies: &Copies, running: Slot) -> Result<Option<bootstate::Writ
     }
 }
 
-/// The partitions named `state1` and `state2` on the disk that holds the partition
-/// `root`, and on no other: a second disk cannot redirect the commit.
-fn state_partitions(root: &str) -> io::Result<[String; 2]> {
-    let part = std::fs::canonicalize(format!("/sys/class/block/{root}"))?;
-    let disk = part.parent().ok_or_else(|| io::Error::other("the root has no disk"))?;
-    let mut found = [None, None];
-    for entry in std::fs::read_dir(disk)? {
+/// The device names of the partitions named `names` on the disk that holds the
+/// partition `root`, and on no other: a second disk cannot redirect a write.
+pub(crate) fn partitions_named<const N: usize>(root: &str, names: [&str; N]) -> io::Result<[String; N]> {
+    let mut found = [const { None }; N];
+    for entry in std::fs::read_dir(root_disk(root)?)? {
         // Not every entry is a partition, nor even a directory.
         let Ok(uevent) = std::fs::read_to_string(entry?.path().join("uevent")) else {
             continue;
         };
         let field = |key| uevent.lines().find_map(|line| line.strip_prefix(key));
-        let at = match field("PARTNAME=") {
-            Some("state1") => 0,
-            Some("state2") => 1,
-            _ => continue,
+        let Some(at) = field("PARTNAME=").and_then(|name| names.iter().position(|n| *n == name)) else {
+            continue;
         };
         found[at] = found[at].take().or(field("DEVNAME=").map(str::to_owned));
     }
-    match found {
-        [Some(first), Some(second)] => Ok([first, second]),
-        _ => Err(io::Error::other("no state1 and state2 partitions on the root's disk")),
-    }
+    let missing = || io::Error::other(format!("no partitions {} on the root's disk", names.join(" and ")));
+    found.into_iter().collect::<Option<Vec<_>>>().and_then(|found| found.try_into().ok()).ok_or_else(missing)
+}
+
+/// The sysfs directory of the disk that holds the partition `root`.
+pub(crate) fn root_disk(root: &str) -> io::Result<PathBuf> {
+    let part = std::fs::canonicalize(format!("/sys/class/block/{root}"))?;
+    let disk = part.parent().ok_or_else(|| io::Error::other("the root has no disk"))?;
+    Ok(disk.to_owned())
 }
 
 /// Size in bytes of the disk or partition `name`, 0 if unknown.
