@@ -424,7 +424,8 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   1001, with no capabilities, in a cgroup of its own, and starts it again after it
   ends, after 1 s up to 32 s. The companion runs the link's session and reports only
   the peer's hello, up, down and silent (3 s), which the daemon logs; a bad report
-  kills it. Four VM tests play the MCU on a virtio console. Not yet with the T4-S3.
+  kills it. Five VM tests play the MCU on a virtio console, on x86 and aarch64. Not
+  yet with the T4-S3.
 
 ### D. Hardware bring-up
 

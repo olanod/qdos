@@ -154,8 +154,9 @@ are to be passed on like those of any other input device.
   by `cdc_acm`). qdboot then packs the companion at `/companion` and the device's
   name at `/etc/qdos/companion`; a profile with one and no `--companion`, or the
   reverse, is an error. A USB device matches by the `idVendor` and `idProduct` of
-  the tty's interface's parent in sysfs (a host test on a fake tree; no USB tty was
-  plugged in). The QEMU kernels have no USB serial driver, so in QEMU the MCU is a
+  the tty's interface's parent in sysfs: a host test on a fake tree, and on the
+  development host `/sys/class/tty/ttyACM0/device/../idVendor` and `idProduct` read
+  `303a` and `1001` (sysfs only; the device was not opened). The QEMU kernels have no USB serial driver, so in QEMU the MCU is a
   virtio console port, the tty `hvc0`.
 - **The daemon** (`system/src/hw/companion.rs`) watches the `tty` class at the scan
   and in uevents. The first matching tty is opened `O_RDWR|O_NOCTTY|O_NONBLOCK`, made
@@ -188,29 +189,35 @@ are to be passed on like those of any other input device.
   `Companion silent`. A companion that ends, is killed or cannot be started is
   logged, and started again on the tty while one matches, after 1 s, doubled after
   each run shorter than a minute, up to 32 s. A virtio console's `hvc0` stays listed
-  after its port leaves, so a start then fails until it is back. Nothing it does
+  after its port leaves, so a start then fails until it is back. On aarch64 the
+  tty's add uevent can come before its port opens: the first start fails with
+  `ENODEV` and the next holds. Nothing it does
   stops the system; the stop kills it, beside the user process's stop, within 100 ms.
 - **Tests.** Host: the library with a fake clock (the hello's cadence, a peer heard
   then up, up at once, silence once and its end under the same and a new session id,
   silence from the start, another version, down, noise and cut frames between
   heartbeats, a flood of peers, the report's size), the USB match, the daemon's
-  decoder and its backoff. VM, x86 (`just smoke`), the test playing the MCU with a
+  decoder and its backoff. VM, x86 and aarch64 (`just smoke`), the test playing the MCU with a
   `link` endpoint on the console's socket: the link up and the hello logged; boot
   text, bytes at random and cut frames for 3 s with the link still up and nothing
   logged; the MCU silent, then back under a new session id; the stand-in user
   process sees the companion's pid in its cgroup and its `kill` is refused (`EPERM`);
   the console's port removed and added back through QEMU's monitor: the companion
-  ends, its starts fail while the port is gone, and it is up again after. In every
+  ends, its starts fail while the port is gone, and it is up again after; a console
+  plugged in only once the system is up, which the daemon learns of from the uevent
+  alone and starts the companion on. In every
   one, what the MCU reads from the SBC's first frame on is whole frames, none of them
   its own. Each was seen failing first: with the tty left cooked, the MCU read its
   own bytes echoed (`^C`, `^@` and its identity) between the SBC's frames; with uid
   1000 the stand-in killed the companion; with no restart, the port's return was
   never seen; with a companion that died on boot text, the link was down after the
-  noise; with a hello that did not end silence, no second `Companion up`.
+  noise; with a hello that did not end silence, no second `Companion up`; with the
+  uevent's tty ignored, no companion for the late console.
 - **Not shown:** a USB tty and the T4-S3 itself (no device was opened: another
-  session held the board); the aarch64 board; a protocol fault in a VM (nothing in
-  the VM can make the companion send a bad message; the decoder's faults are host
-  tests); the companion's own memory use.
+  session held the board); a protocol fault in a VM (nothing in the VM can make the
+  companion send a bad message; the decoder's faults are host tests, and the kill
+  that follows one is not run); `pids.max` stopping a fork, and the companion's fd
+  table, which are not looked at from inside; the companion's own memory use.
 
 ## Updates
 
