@@ -1,0 +1,12 @@
+# Its own workspace: Xtensa needs Espressif's compiler fork, which the main workspace
+# does not use.
+[workspace]
+resolver = "3"
+members = ["boards/t4-s3"]
+
+[profile.release]
+codegen-units = 1
+# Symbols stay in the ELF for backtraces; the flashed image carries none of them.
+debug = 2
+lto = "fat"
+opt-level = "s"

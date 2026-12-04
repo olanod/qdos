@@ -1,0 +1,27 @@
+[package]
+name = "t4-s3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Exact: the display and the watchdogs are in esp-hal's unstable part, which may change
+# in a patch release. esp-rtos requires `unstable` anyway.
+esp-hal = { version = "=1.2.3", features = ["esp32s3", "unstable"] }
+esp-rtos = { version = "0.4.0", features = ["esp32s3", "embassy"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3"] }
+# Without the default `auto` backend, which would fall back to UART0 when no USB host
+# has been seen.
+esp-println = { version = "0.18.0", default-features = false, features = [
+  "esp32s3",
+  "jtag-serial",
+  "critical-section",
+] }
+esp-backtrace = { version = "0.20.0", features = [
+  "esp32s3",
+  "panic-handler",
+  "println",
+  "custom-halt",
+] }
+embassy-executor = "0.10.0"
+embassy-time = "0.5.1"
