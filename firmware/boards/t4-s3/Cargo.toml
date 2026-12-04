@@ -5,13 +5,17 @@ edition = "2024"
 publish = false
 
 [dependencies]
+app = { path = "../../app" }
 # Exact: the display and the watchdogs are in esp-hal's unstable part, which may change
 # in a patch release. esp-rtos requires `unstable` anyway.
 esp-hal = { version = "=1.2.3", features = ["esp32s3", "unstable"] }
 esp-rtos = { version = "0.4.0", features = ["esp32s3", "embassy"] }
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3"] }
-# Without the default `auto` backend, which would fall back to UART0 when no USB host
-# has been seen.
+# What esp-bootloader-esp-idf reads the partition table and the app with.
+esp-storage = { version = "0.10.0", features = ["esp32s3"] }
+# The test binaries' log, and every binary's panic, on the USB port. Without the default
+# `auto` backend, which would fall back to UART0 when no USB host has been seen. The
+# t4-s3 binary logs to UART0 through esp-hal's driver instead.
 esp-println = { version = "0.18.0", default-features = false, features = [
   "esp32s3",
   "jtag-serial",
@@ -24,4 +28,5 @@ esp-backtrace = { version = "0.20.0", features = [
   "custom-halt",
 ] }
 embassy-executor = "0.10.0"
+embassy-futures = "0.1.2"
 embassy-time = "0.5.1"

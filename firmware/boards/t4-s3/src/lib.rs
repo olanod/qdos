@@ -3,20 +3,23 @@
 
 pub mod rm690b0;
 
+use core::fmt;
 use esp_backtrace as _;
 use esp_hal::peripherals::Peripherals;
 use esp_println::println;
 
-/// Initialises the chip and logs one line that names the binary, the build and why the
-/// chip last reset.
+/// Initialises the chip and logs its [`boot_line`] on the USB port.
 pub fn init(name: &str) -> Peripherals {
     let peripherals = esp_hal::init(esp_hal::Config::default());
-    println!(
-        "{name} built {} reset {:?}",
-        env!("BUILD_TIME"),
-        esp_hal::system::reset_reason()
-    );
+    println!("{}", boot_line(name));
     peripherals
+}
+
+/// The line a binary logs first: its name, its build and why the chip last reset.
+pub fn boot_line(name: &str) -> impl fmt::Display + '_ {
+    fmt::from_fn(move |f| {
+        write!(f, "{name} built {} reset {:?}", env!("BUILD_TIME"), esp_hal::system::reset_reason())
+    })
 }
 
 /// A number of milliseconds from the build's environment, for the test binaries whose

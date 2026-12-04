@@ -1618,13 +1618,16 @@ dependencies = [
 name = "t4-s3"
 version = "0.1.0"
 dependencies = [
+ "app",
  "embassy-executor",
+ "embassy-futures",
  "embassy-time",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
  "esp-println",
  "esp-rtos",
+ "esp-storage",
 ]
 
 [[package]]
