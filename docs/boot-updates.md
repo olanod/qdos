@@ -279,7 +279,7 @@ on the locked 6.18 kernels of both QEMU boards).
 | New kernel does not load | the script | committed slot, in the same boot | verified, E4c; a kernel `booti` refuses is a boot-chain test |
 | New kernel panics, or its init dies | kernel reboots (`panic=`, set by the script) | committed slot at the next boot | verified, E13 |
 | A slot is complete but wrong | nothing checks its content | it is started; whatever happens next decides | not covered until slots are FIT images |
-| Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, a few times | the boot is a boot-chain test; arming again is to come with the updater |
+| Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, three trials in all | boot-chain test (a trial reset before its commit is armed again); the third failed trial is a host test |
 | U-Boot cannot write the state | the script | committed slot; the trial stays pending | verified, E10 |
 | New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only |
 | System process crashes, in a trial | supervisor | reboot, committed slot | boot-chain test (killed with sysrq) |
@@ -291,7 +291,9 @@ on the locked 6.18 kernels of both QEMU boards).
 | Both state copies unreadable | the script | A, then B; state rewritten | verified, E2 |
 | Primary partition table damaged | U-Boot, and Linux with `gpt` | the backup at the card's end is used | verified, E11 |
 | `boot` partition or U-Boot damaged | nothing | no boot; the card is rewritten from a computer | not covered |
-| Bundle with a bad signature, hash, board or version | the updater | refused before any state write | host tests |
+| Bundle with a bad signature, board or version | the updater | refused before any write | host tests |
+| Bundle whose image does not match its signed hash | the updater | the inactive slot is left without its first block, nothing is armed, the bundle is not tried again | boot-chain test |
+| A bundle offered during a trial | the updater | ignored: the other slot is the fallback | boot-chain test |
 
 The bootloader and `boot.scr` are not updated in the field for now. That is the price of
 the last-but-one row, and the reason the script should stay small.
@@ -324,11 +326,11 @@ the last-but-one row, and the reason the script should stay small.
   flushes. Otherwise the first one, the root's mount, waits for the host to write
   back the whole fresh 1 GiB copy, which took over 30 s with the cases in parallel
   and broke a time bound. No case can see a flush anyway.
-- Separate recipes, not part of `just smoke`: `just bootchain` (about 20 s: a normal
+- Separate recipes, not part of `just smoke`: `just bootchain` (about 45 s: a normal
   boot, a trial cut short, an unloadable kernel, a failing trial, an applied bundle,
-  an update cut short) and
-  `just bootchain_slow` (about 80 s: a commit, and lost state, which wait 30 s of
-  guest time). One emulated boot cycle takes about 5.5 s, of which 2 s is stock
+  an update cut short, and the updater's re-arm, refusal during a trial and failed
+  image) and `just bootchain_slow` (about 80 s: a commit, lost state, and a bundle on
+  a drive installed once, which wait 30 s of guest time). One emulated boot cycle takes about 5.5 s, of which 2 s is stock
   U-Boot's key delay (E6).
 
 ## The update bundle
@@ -468,16 +470,40 @@ Tests:
   since a second write would leave the same bytes; the bundle qdboot writes next to
   the image is not applied by a test.
 
-For the review:
+Review of 2026-12-04, by Opus 5.5 in the main session (the review was Mythos's
+before the model changed), of `support/bundle`, `system/src/hw/update.rs`,
+`update/record.rs`, qdboot's `keygen` and `--bundle-pub`, and the daemon's wiring:
 
-- downgrade and replay of an old signed bundle;
-- that nothing is armed before the read-back check;
-- the manifest parser, and which process runs the updater (it needs two block devices
-  and nothing else);
-- key rotation;
-- that signing protects the channel and not the disk: `boot.scr` and the slots are not
-  verified at boot, so whoever holds the card decides what runs. Verified boot (signed
-  FIT, our own U-Boot, eventually eFuses) is out of scope.
+- **Downgrade and replay:** accepted on purpose. `Versions::Any` installs any bundle
+  the key signed (decision of 2026-12-04), so a stick holding an old signed bundle
+  rolls a device back to it. To be revisited before a release, with the release key.
+- **Nothing armed before the read-back:** holds. `write_image` returns only after the
+  hash, the read-back and the first block, and `arm` runs only on its `Ok`. `arm`
+  also refuses unless the copies it has just read name the running slot as
+  committed, and `open_slot` refuses the running slot.
+- **The parser and its process:** the updater runs in PID 1, as root. Before the
+  signature holds it reads 10 header bytes, at most `MANIFEST_MAX` manifest bytes
+  and 64 signature bytes, and parses nothing but the tag and a length; postcard sees
+  the manifest only after `verify_strict`. That surface is small enough to leave in
+  PID 1 for now. It reads any whole disk that is not the root's; it writes only the
+  root disk's slot partitions and `/qdos/update`.
+- **The record:** `/qdos/update` must be a 0700 directory owned by the daemon, both
+  the directory and the file are opened without following links, and a record that
+  does not decode counts as empty. Only root can write it.
+- **Keys:** one key per image, no revocation. Rotating it means a bundle signed with
+  the old key whose image carries the new `.pub`. Whoever holds `keys/dev.key` can
+  install on every image `just install` built; it is on the development host only.
+  `keygen` takes its seed from `getrandom` and never overwrites a `.key`.
+- **Found, left as it is:** the bundle's id covers the manifest, so it covers the
+  image's hash but not the image itself. A stick that carries a genuine header
+  followed by other image bytes, or a stick that returns wrong bytes without an
+  error, therefore puts the genuine bundle on the failed list, until 8 later
+  failures push it out. This needs physical access, which already wins (next
+  point). Not marking a hash failure would instead leave a bad stick wiping slot B
+  at every boot.
+- **What signing protects:** the channel, not the disk. `boot.scr` and the slots are
+  not verified at boot, so whoever holds the card decides what runs. Verified boot
+  (signed FIT, our own U-Boot, eventually eFuses) is out of scope.
 
 ## What changes in the roadmap
 
@@ -497,17 +523,16 @@ For the review:
    - qdboot's FAT writer has a fixed 4 KiB cluster. At 64 and 256 MiB that gives fewer
      than the 65525 clusters FAT32 requires, so the cluster size has to follow the
      partition size.
-2. **Trial and rollback** (done 2026-12-03, except arming). The daemon commits a trial
-   when healthy, the script flags a consumed trial, the supervisor reboots after a
-   failure in one, and the harness runs the commit, the rollback, the cut-short and
-   the unloadable-kernel cases, and lost state. The harness arms; arming from the
-   daemon, and the record that lets a cut-short trial be armed again, come with the
-   updater (milestone 4).
+2. **Trial and rollback** (done 2026-12-03). The daemon commits a trial when healthy,
+   the script flags a consumed trial, the supervisor reboots after a failure in one,
+   and the harness runs the commit, the rollback, the cut-short and the
+   unloadable-kernel cases, and lost state. Arming from the daemon, and the record
+   that lets a cut-short trial be armed again, came with the updater (milestone 4).
 3. **Watchdog and supervisor policy,** with B4. Built (2026-12-03), with the system
    process as the owner; tested on the x86 board only.
-4. **Bundle:** format, signing, apply. Security review. The format, the reader and the
-   slot write are built; the updater in the daemon, the record of a trial and arming
-   are not.
+4. **Bundle:** format, signing, apply. Security review. Done 2026-12-04: the format,
+   the reader, the slot write, the updater in the daemon with its record, arming and
+   arming again. Reviewed (see "The update bundle", "Review of 2026-12-04").
 5. **Hardware:** our own U-Boot for the A733, which arms the watchdog, and the boot
    counter for a committed slot. The cases of E2 are run again on that U-Boot, the hex
    comparison (`9` against `a`) first.

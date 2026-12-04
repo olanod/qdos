@@ -166,7 +166,7 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
        matches. The line for `qd.state=lost` has only the parser's unit test.
      - If the partition `qd.root` names holds no btrfs, a later partition with the
        same UUID is tried.
-3. **QEMU boot-chain mode:** `just bootchain [profile]` (10 to 20 s) boots the real
+3. **QEMU boot-chain mode:** `just bootchain [profile]` (about 45 s) boots the real
    aarch64 image with Alpine's U-Boot as QEMU's firmware, each case on its own copy
    of the image. This is where A/B is tested.
    - The harness arms a trial in the copy with the `bootstate` crate, as the updater
