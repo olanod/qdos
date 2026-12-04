@@ -188,7 +188,7 @@ it: seen on the T4-S3, it reset the chip in the middle of a session and took the
 device with it ([research/t4-s3.md](research/t4-s3.md), "Watchdogs in download
 mode"). So the flasher turns it off first, with three register writes, and what it
 has for that is the watchdog's timeout less the time since the firmware last fed it.
-Our client is done about 40 ms after the reset, and beat a 100 ms watchdog fed
+Our client is done about 50 ms after the reset, and beat a 100 ms watchdog fed
 every 25 ms each time it was tried. Proposed rule for the firmware: **the watchdog's
 timeout less its feed period stays at a second or more.** A firmware that armed it
 shorter than the client is fast could not be reflashed over the USB lines at all;

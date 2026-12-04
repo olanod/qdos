@@ -398,7 +398,7 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   and recovered, every time, from firmware that hangs, panics in a loop, is cut
   short, arms the RTC watchdog or starves the super watchdog. That watchdog is the
   one invariant 1 wants armed, and it keeps counting in download mode: the client
-  turns it off 40 ms after the reset, and the firmware must leave it that long.
+  turns it off 50 ms after the reset, and the firmware must leave it that long.
   Not seen: light on the screen (nobody looked), and the reset lines from GPIOs.
 
 ### D. Hardware bring-up

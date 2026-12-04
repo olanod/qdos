@@ -212,9 +212,10 @@ impl<P: Port> Rom<P> {
     /// ms after the reset beat a 100 ms watchdog every time, and done at 122 ms lost to it
     /// every time.
     ///
-    /// esptool also hands the super watchdog to the hardware; that is left out, since a
-    /// session lived 40 s with its auto-feed off and nothing written. This is the only
-    /// place that sends WRITE_REG.
+    /// esptool also hands the super watchdog to the hardware; that is left out, since
+    /// with its auto-feed off and nothing written a session lived 40 s, and a 2 MiB
+    /// write went through, 10 s of it one erase. This is the only place that sends
+    /// WRITE_REG.
     fn rtc_watchdog_off(&mut self) -> Result<(), Error> {
         self.write_reg(Reg::WdtWprotect, WDT_WKEY)?;
         self.write_reg(Reg::WdtConfig0, 0)?;
