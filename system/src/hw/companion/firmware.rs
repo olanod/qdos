@@ -109,7 +109,8 @@ pub struct Firmware {
 /// What a run of the companion has shown.
 #[derive(Default)]
 struct Run {
-    /// What the MCU last said, for the commit to decide on.
+    /// What the MCU last said, or that it said nothing within the bound, for the
+    /// commit to decide on.
     seen: Option<Event>,
     /// The image handed over, and whether its flash began.
     handed: Option<(Image, bool)>,
@@ -146,6 +147,7 @@ impl Firmware {
     /// At [`Firmware::deadline`] or later: what to hand over about the silence, if anything.
     pub fn expired(&mut self, now: Instant) -> Option<Hand> {
         let (_, event) = self.run.wait.take_if(|(at, _)| *at <= now)?;
+        self.run.seen = Some(event);
         self.on(event)
     }
 

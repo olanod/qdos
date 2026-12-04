@@ -502,6 +502,19 @@ fn nothing_is_flashed_before_the_commit() {
     assert_eq!(rig.board.identity(), Some(b().1));
 }
 
+/// A trial boot commits after 30 s, long past the bound on the MCU's hello: an MCU
+/// silent until then is flashed at the commit, not at the next boot.
+#[test]
+fn a_silent_mcu_is_flashed_at_the_commit() {
+    let mut rig = Rig::new("uncommitted-silent", Some(b()), Board::blank());
+    rig.run(secs(30));
+    assert_eq!(rig.commands, 0);
+    rig.commit();
+    assert_eq!(rig.commands, 1, "not flashed at the commit");
+    rig.run(secs(10));
+    assert_eq!(rig.board.identity(), Some(b().1));
+}
+
 #[test]
 fn manual_flashing_is_left_alone() {
     for (name, board) in [("manual-running", Board::running(&a().0)), ("manual-blank", Board::blank())] {
