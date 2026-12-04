@@ -37,6 +37,7 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | The user process is started by the daemon and talks over an inherited `socketpair`, with no listening socket; it ships in the slot; it gets input and the display as file descriptors; a tiny test process stands in for the VOS node | 2026-12-03 |
 | Companion: the SBC flashes the MCU through the chip's ROM; T4-S3 first, T-Watch later; one battery | 2026-12-03 |
 | The Librem 5 stays a target, with packages that are not locked; `rusty-alsa`, `rusty-v4l2`, the stream half of `conduits` and qdboot's TUI stay; `DEVELOPMENT.md` is deleted | 2026-12-03 |
+| The development host's one Espressif toolchain (`esp`) is updated in place; the T4-S3's factory firmware may be overwritten, with no copy kept | 2026-12-04 |
 
 ## Tracks
 
@@ -385,10 +386,19 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
 - The T4-S3 is the first board and the T-Watch S3 the second. One battery feeds both
   sides. What switches the SBC, and which of its USB ports the MCU gets, are settled
   on the bench.
+- Seen on the T4-S3 (2026-12-04, [research/t4-s3.md](research/t4-s3.md)): a Linux
+  host puts the chip into the ROM's download mode over the USB cable and gets it
+  back out, with the firmware not asked and the port never leaving the bus; opening
+  and closing the port resets nothing; no eFuse that closes a recovery path is
+  burned. The ROM reads flash and hashes it without a stub, once it is told the
+  flash is larger than 2 MiB. Nothing was written yet.
 
 ### D. Hardware bring-up
 
 On the desk since 2026-12-03: the Cubie A7Z with a serial console, and the T4-S3.
+Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 is
+`/dev/ttyACM0`. The A7Z is on USB in its ROM's mode; no serial adapter for its
+console was attached that day.
 
 - Boot the A7Z with Radxa's stock image first: serial console, DP Alt Mode with the
   glasses, power draw with the PiSugar.
@@ -1068,18 +1078,8 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   and the firmware's `sim`): the companion proposal says both that PID 1 owns the
   link, because it carries power and shutdown, and that the less-privileged process
   parses its frames.
-- **The host's restart** (unblocks the board work: the companion's bring-up and the
-  A7Z's serial console): the running kernel has no modules on disk, so no USB serial
-  driver loads.
 - **Loading a bootloader into the A7Z's RAM over FEL** (unblocks track D without an
   SD card being written first): wanted or not.
-- **The Espressif toolchain on the development host** (unblocks the firmware's build,
-  the part of track C's first milestone that needs no board): esp-hal 1.2 needs
-  Rust 1.95 and the `esp` toolchain there is 1.93. Update it in place, or install a
-  second one beside it under another name. A second install would by default
-  rewrite `~/export-esp.sh`, which puts the cross-compiler in the shell's path; it
-  can be given another file (`espup install --name … --export-file …`; read in its
-  help, not tried).
 - **A memory limit for the user process** (unblocks the last of its containment: today
   it can use all memory, and the kernel then kills the largest process): how much of
   the RAM the VOS node and its UI may take.

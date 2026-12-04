@@ -135,8 +135,8 @@ nothing and depends on nothing.
   are up within two periods of a clean channel; and each side sent exactly one hello
   per start and per period.
 - **Builds for the ESP32-S3** with Espressif's toolchain (`cargo +esp check -p link
-  --target xtensa-esp32s3-none-elf -Zbuild-std=core`, with the `esp` toolchain found
-  on the development host: Rust 1.93 of 2026-01-27), and for `thumbv6m-none-eabi`.
+  --target xtensa-esp32s3-none-elf -Zbuild-std=core`, with the development host's
+  `esp` toolchain, Rust 1.97 since 2026-12-04), and for `thumbv6m-none-eabi`.
   It uses edition 2021 and inherits nothing from the workspace. Not run on a chip.
 
 Logs travel as link frames. Early-boot and panic output goes to UART0 where the board
@@ -233,8 +233,9 @@ firmware/
   flow are developed there. Flashing itself needs the board.
 - Stack: esp-hal 1.2 with esp-rtos for embassy (§3). The display and sleep drivers are
   in esp-hal's unstable part, so esp-hal is pinned exactly. esp-hal 1.2.3 and its
-  companion crates need Rust 1.95; the `esp` toolchain on the development host is
-  1.93, so the firmware waits for it to be updated or for a second one beside it.
+  companion crates need Rust 1.95; the development host's `esp` toolchain is 1.97
+  (updated in place on 2026-12-04, which is what `espup` 0.16 installs; Espressif's
+  newest is 1.100).
 
 A BL808 board would slot in as another board crate. Its recovery floor is the ROM's UART
 download mode, which needs two pins that the M1s dock does not bring out.
@@ -259,7 +260,10 @@ Updates first, as on the SBC side.
 1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Bench
    checks:
    - what opening and closing the serial port on Linux does to DTR/RTS, since a
-     line-state change can reset the chip (§1.2);
+     line-state change can reset the chip (§1.2). Done, with the eFuses
+     ([research/t4-s3.md](research/t4-s3.md)): neither resets it, nothing that
+     matters is burned, and the host forces download mode and leaves it again
+     with the factory firmware in flash;
    - whether the SBC's USB power charges the T4-S3's battery through its charger, which
      would drain one battery into the other;
    - what a link write does with no host attached.

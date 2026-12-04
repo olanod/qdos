@@ -552,7 +552,9 @@ Sources:
 ---
 
 ## Unconfirmed / open items
-- eFuse state of shipped LilyGO T4-S3 and T-Watch S3 units. Read them on arrival.
+- eFuse state of shipped LilyGO T-Watch S3 units. The T4-S3's was read on 2026-12-04
+  ([t4-s3.md](t4-s3.md)): nothing burned that affects download mode, USB, JTAG or
+  secure boot.
 - Whether a core reset (esp-hal `software_reset`) honours `RTC_CNTL_FORCE_DOWNLOAD_BOOT` as reliably as the "CPU reset" the TRM describes. Only forum snippets were available; esp32.com blocked fetches.
 - Whether `RTC_CNTL_SW_USB_PHY_SEL` (OTG selected by firmware) persists across core reset and blocks the ROM's USB-Serial-JTAG download.
 - Whether ROM download mode or the IDF bootloader alter held pads.
@@ -563,7 +565,5 @@ Sources:
 - Battery connector types/pitch on both boards.
 - T-Watch S3 fitted flash part (schematic says W25Q128JW, a 1.8 V family).
 - serialport sysfs-only enumeration behaviour without libudev.
-- **What Linux `serialport`/`tokio-serial` do to DTR/RTS on open and close of the USB-Serial-JTAG CDC port.**
-  - Per TRM Table 33.3-2, a line-state change can reset the chip or set the download flag.
-  - Using the same port for the app link therefore needs a bench check (HUPCL; esptool notes `stty -hupcl` for reset loops).
-- Exact esptool `usb_jtag_bootloader_reset` timings. The esptool reset code moved to an external `esp_pylib.serial_reset` module that I could not locate; the espflash and TRM sequences above are the reference.
+- What the `serialport` and `tokio-serial` crates do to DTR/RTS on open and close of the USB-Serial-JTAG CDC port. A plain `open` and `close` on Linux were checked on the T4-S3 (2026-12-04, [t4-s3.md](t4-s3.md)): the kernel raises both lines at once and drops both at once, and neither resets the chip. A library that sets the lines one at a time was not tried.
+- Answered (same file): esptool's `usb_jtag_bootloader_reset` is in `esp_pylib/serial_reset.py` (github.com/espressif/esp-pylib), with pauses of 100 ms; the sequence was run on the T4-S3.
