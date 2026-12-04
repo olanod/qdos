@@ -3,6 +3,13 @@
 //! every period after, and no other hello: there are no replies, so a dirty channel
 //! cannot make either side send more. Silence is no event either: a caller that has to
 //! notice a silent peer counts its own periods without a hello.
+//!
+//! A hello that carries our own session id is our own, echoed back: a tty is created
+//! cooked, with echo on, and no call opens it raw, so what one side sends between the
+//! other's open and its switch to raw comes back to it. It is ignored: no peer, no
+//! state dropped. A peer that drew the same id, one start in 2^32 with ids drawn at
+//! random, is then never heard, and the link stays down until either side restarts.
+//! An echoed message cannot be told from the peer's.
 
 use core::num::NonZeroU32;
 
@@ -54,6 +61,8 @@ impl Session {
         match frame {
             // A message is the peer's only if its hello came first: the stream keeps order.
             Frame::Message(body) => self.peer.is_some_and(|p| p.version == VERSION).then_some(Event::Message(body)),
+            // Our own, echoed by a tty that is not yet raw.
+            Frame::Hello(hello) if hello.session == self.id => None,
             Frame::Hello(hello) => {
                 let was_up = self.is_up();
                 let held = self.peer.replace(hello);

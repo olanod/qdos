@@ -16,7 +16,8 @@
 //! 254 bytes, all of which encode to at most 256.
 //!
 //! Kind 1 is a [`Hello`], kind 2 a message, whose body this crate does not read. Other
-//! kinds are skipped, which leaves room for later ones.
+//! kinds are skipped, which leaves room for later ones. A [`Session`] ignores a hello
+//! with its own session id: its own, echoed back by a tty that is not yet raw.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -115,13 +115,37 @@ fn our_restart_under_the_same_id() {
     assert_eq!(a.receive(Frame::Hello(hello(2, 1))), Some(Event::Peer { hello: hello(2, 1), up: true }));
 }
 
+/// A tty that is not yet raw echoes what it receives: our own hello, read back, is
+/// ignored, before a peer and after one.
+#[test]
+fn our_own_hello_echoed_is_ignored() {
+    let mut a = Session::new(id(1), [0xA; 32]);
+    assert_eq!(a.receive(Frame::Hello(a.hello())), None);
+    assert_eq!(a.hello().heard, None);
+    assert_eq!(a.receive(Frame::Message(b"x")), None);
+    let mut a = up();
+    let ours = a.hello();
+    assert_eq!(a.receive(Frame::Hello(ours)), None);
+    assert!(a.is_up());
+    assert_eq!(a.hello(), ours);
+    assert_eq!(a.receive(Frame::Message(b"x")), Some(Event::Message(b"x")));
+}
+
 // The model: two endpoints joined by two byte queues.
 
 /// Steps between heartbeats.
 const PERIOD: u64 = 16;
 
-/// A byte in a queue, with the index of the sender's frame it belongs to, if any.
-type Queue = VecDeque<(u8, Option<usize>)>;
+/// The frame a byte in a queue belongs to: the sender's, by its index in the sender's
+/// `sent`, or the receiver's own, echoed back to it.
+#[derive(Clone, Copy)]
+enum Tag {
+    Sent(usize),
+    Echo(usize),
+}
+
+/// A byte in a queue, with the frame it belongs to, if any.
+type Queue = VecDeque<(u8, Option<Tag>)>;
 
 struct Sent {
     frame: Got,
@@ -142,8 +166,8 @@ struct Endpoint {
     written: Vec<u8>,
     /// The peer's frame the session holds, as an index into the peer's `sent`.
     held: Option<usize>,
-    /// The peer's frame the last non-zero byte belonged to.
-    last_tag: Option<usize>,
+    /// The frame the last non-zero byte belonged to.
+    last_tag: Option<Tag>,
     /// The peer's messages delivered, as indices into its `sent`.
     delivered: Vec<usize>,
 }
@@ -158,6 +182,8 @@ struct Stats {
     dropped: u64,
     inserted: u64,
     boot_texts: u64,
+    echoes: u64,
+    echoes_read: u64,
     frames_read: u64,
     messages_sent: u64,
     messages_delivered: u64,
@@ -201,7 +227,7 @@ impl Endpoint {
 
     fn send(&mut self, frame: Got, out: &mut Queue) {
         let (tag, bytes) = (self.sent.len(), wire(frame.frame()));
-        out.extend(bytes.iter().map(|&b| (b, Some(tag))));
+        out.extend(bytes.iter().map(|&b| (b, Some(Tag::Sent(tag)))));
         self.written.extend(&bytes);
         self.sent.push(Sent { frame, incarnation: self.ids.len() - 1 });
     }
@@ -227,7 +253,7 @@ impl Endpoint {
     /// Takes a byte from the peer, and checks what it makes.
     fn take(
         &mut self,
-        (byte, tag): (u8, Option<usize>),
+        (byte, tag): (u8, Option<Tag>),
         peer: &Endpoint,
         rng: &mut Rng,
         out: &mut Queue,
@@ -239,7 +265,17 @@ impl Endpoint {
         let Some(frame) = self.decoder.push(byte) else { return };
         stats.frames_read += 1;
         // A frame comes out at a zero, after its own last byte.
-        let t = self.last_tag.expect("a frame made of no sent byte");
+        let t = match self.last_tag.expect("a frame made of no sent byte") {
+            Tag::Sent(t) => t,
+            Tag::Echo(t) => {
+                assert_eq!(Got::from(frame), self.sent[t].frame, "an echo of a frame that was not sent");
+                let (hello, up) = (self.session.hello(), self.session.is_up());
+                assert_eq!(self.session.receive(frame), None, "our own hello made an event");
+                assert_eq!((self.session.hello(), self.session.is_up()), (hello, up), "our own hello changed the session");
+                stats.echoes_read += 1;
+                return;
+            }
+        };
         assert_eq!(Got::from(frame), peer.sent[t].frame, "a frame that was not sent");
         if let Frame::Hello(_) = frame {
             self.held = Some(t);
@@ -278,7 +314,7 @@ enum Channel {
 
 /// Carries what is queued from one endpoint to the other: all of it when clean, some
 /// of it, damaged, when dirty.
-fn carry(from: &mut Queue, channel: Channel, rng: &mut Rng, stats: &mut Stats) -> Vec<(u8, Option<usize>)> {
+fn carry(from: &mut Queue, channel: Channel, rng: &mut Rng, stats: &mut Stats) -> Vec<(u8, Option<Tag>)> {
     let Channel::Dirty { rate } = channel else {
         stats.bytes += from.len() as u64;
         return from.drain(..).collect();
@@ -333,13 +369,23 @@ impl Model {
     }
 
     /// `ends[i]` resets: the tail of what it had queued is lost, likely mid-frame, as is
-    /// a part of what was on its way to it; its ROM prints; it starts again.
+    /// a part of what was on its way to it, and any echo of its own frames; half the
+    /// time its tty, opened again and not yet raw, echoes the peer's latest hello back
+    /// whole; its ROM prints; it starts again.
     fn reset(&mut self, i: usize) {
         let (rng, stats) = (&mut self.rng, &mut self.stats);
         let [q0, q1] = &mut self.queues;
         let (out, inbound) = if i == 0 { (q0, q1) } else { (q1, q0) };
         out.truncate(rng.below(out.len() + 1));
         inbound.drain(..rng.below(inbound.len() + 1));
+        inbound.retain(|(_, tag)| !matches!(tag, Some(Tag::Echo(_))));
+        if rng.one_in(2) {
+            // A hello at each start: the peer's latest is of its current one.
+            let peer = &self.ends[1 - i];
+            let t = peer.sent.iter().rposition(|s| matches!(s.frame, Got::Hello(_))).unwrap();
+            out.extend(wire(peer.sent[t].frame.frame()).into_iter().map(|b| (b, Some(Tag::Echo(t)))));
+            stats.echoes += 1;
+        }
         out.extend(BOOT_TEXT.iter().map(|&b| (b, None)));
         let end = &mut self.ends[i];
         let id = if rng.one_in(4) {
