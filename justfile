@@ -26,6 +26,21 @@ test:
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
 
+# ── Companion firmware ───────────────────────────────────────────
+
+fw := "firmware/target/xtensa-esp32s3-none-elf/release"
+
+# Espressif's compiler comes from espup's ~/export-esp.sh. The image is for offset 0
+# of the flash: Espressif's bootloader, a partition table and the app.
+# Build the T4-S3 firmware's binary `bin` and pack it into an image beside it.
+firmware bin="t4-s3":
+    cd firmware; bash -c ". ~/export-esp.sh && cargo build --release --bin {{ bin }}"
+    espflash save-image -S --chip esp32s3 --merge --skip-padding --flash-size 16mb {{ fw }}/{{ bin }} {{ fw }}/{{ bin }}.merged.bin
+
+# Build that image and write it into the T4-S3 on `tty`, through its ROM.
+flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
+    cargo run -p esprom -- {{ tty }} flash 16M 0x0={{ fw }}/{{ bin }}.merged.bin
+
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)

@@ -261,7 +261,8 @@ firmware/
   flow are developed there. Flashing itself needs the board.
 - Built so far: `boards/t4-s3` alone, with a hello, a display test and the test
   binaries that milestone 2 recovers from (`hang`, `panic-loop`, `rwdt`, `swd`). `app`
-  and `sim` come with the link.
+  and `sim` come with the link. `just firmware <binary>` builds one and packs its
+  image; `just flash <binary>` also writes it into the board through the ROM.
 - Stack: esp-hal 1.2 with esp-rtos for embassy (§3). The display and sleep drivers are
   in esp-hal's unstable part, so esp-hal is pinned exactly. esp-hal 1.2.3 and its
   companion crates need Rust 1.95; the development host's `esp` toolchain is 1.97
