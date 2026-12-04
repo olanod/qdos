@@ -88,8 +88,6 @@ pub enum Error {
     Version(u64),
     /// The image is not whole blocks, is empty, or is larger than the slot.
     ImageLength(u64),
-    /// There are bytes after the image.
-    TrailingBytes,
     /// The image is not the one the manifest names.
     Hash,
     /// What the slot gives back is not what was written.
@@ -110,7 +108,6 @@ impl fmt::Display for Error {
             Self::Board(board) => write!(f, "the bundle is for board {board:?}"),
             Self::Version(v) => write!(f, "version {v} is refused"),
             Self::ImageLength(n) => write!(f, "an image of {n} bytes does not fit the slot in whole blocks"),
-            Self::TrailingBytes => f.write_str("the bundle has bytes after its image"),
             Self::Hash => f.write_str("the image does not match the manifest's hash"),
             Self::ReadBack => f.write_str("the slot does not read back what was written"),
             Self::Slot(e) => write!(f, "the slot failed: {e}"),
@@ -200,79 +197,20 @@ pub fn write(out: &mut impl Write, board: &str, version: u64, image: &[u8], key:
     out.write_all(image)
 }
 
-/// Writes the image in `bundle` to `slot`, if the bundle is one `accept` takes, in the
-/// order of "Writing a slot": every check that does not need the image; the slot's
-/// first block wiped and synced; the rest of the image written, hashed on the way, and
-/// synced; the hash compared; the written range read back and its hash compared; the
-/// first block written and synced. Returns the manifest.
-///
-/// After an error the slot's first block is zeros, so U-Boot finds no filesystem in
-/// it, unless the error came before the wipe was written or from the last sync.
-/// Nothing is armed: that is the caller's step, after this returned `Ok`.
-///
-/// Limits of the read-back: it covers all but the first block, which is written after
-/// it and never read back; and it is only as good as [`Slot::read_back`]. On a
-/// [`FileSlot`] it reads the page cache, which still holds what was just written, so
-/// it cannot fail for a bad medium; it catches little more than a write that went
-/// somewhere else.
-pub fn apply(mut bundle: impl Read, accept: &Accept, slot: &mut impl Slot) -> Result<Manifest, Error> {
-    let manifest = read_manifest(&mut bundle, accept)?;
-    let len = manifest.image_len;
-    if !whole_blocks(len) || len > slot.size() {
-        return Err(Error::ImageLength(len));
-    }
-
-    slot.write_at(&[0; BLOCK as usize], 0).map_err(Error::Slot)?;
-    slot.sync().map_err(Error::Slot)?;
-
-    let mut first = [0; BLOCK as usize];
-    read_exact(&mut bundle, &mut first)?;
-    let mut hash = Sha256::new_with_prefix(first);
-    let mut buf = vec![0; CHUNK.min(len) as usize];
-    for (at, chunk) in chunks(len) {
-        let buf = &mut buf[..chunk];
-        read_exact(&mut bundle, buf)?;
-        hash.update(&*buf);
-        slot.write_at(buf, at).map_err(Error::Slot)?;
-    }
-    match read_exact(&mut bundle, &mut [0]) {
-        Ok(()) => return Err(Error::TrailingBytes),
-        Err(Error::Truncated) => {}
-        Err(e) => return Err(e),
-    }
-    slot.sync().map_err(Error::Slot)?;
-    if hash.finalize()[..] != manifest.image_sha256 {
-        return Err(Error::Hash);
-    }
-
-    let mut hash = Sha256::new_with_prefix(first);
-    for (at, chunk) in chunks(len) {
-        let buf = &mut buf[..chunk];
-        slot.read_back(buf, at).map_err(Error::Slot)?;
-        hash.update(&*buf);
-    }
-    if hash.finalize()[..] != manifest.image_sha256 {
-        return Err(Error::ReadBack);
-    }
-
-    slot.write_at(&first, 0).map_err(Error::Slot)?;
-    slot.sync().map_err(Error::Slot)?;
-    Ok(manifest)
+/// A bundle whose header [`read_header`] verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub manifest: Manifest,
+    /// The SHA-256 of the signed message, the tag followed by the manifest's bytes: it
+    /// names the bundle, and through the manifest's hash its image too.
+    pub id: [u8; 32],
 }
 
-/// Whether an image of `len` bytes is whole blocks, at least one.
-fn whole_blocks(len: u64) -> bool {
-    len != 0 && len.is_multiple_of(BLOCK)
-}
-
-/// The offsets and lengths of the pieces of an image of `len` bytes after its first block.
-fn chunks(len: u64) -> impl Iterator<Item = (u64, usize)> {
-    (BLOCK..len).step_by(CHUNK as usize).map(move |at| (at, CHUNK.min(len - at) as usize))
-}
-
-/// Reads the header, the manifest and the signature, and checks them against `accept`.
-/// Nothing but the header is parsed before the signature holds.
-fn read_manifest(bundle: &mut impl Read, accept: &Accept) -> Result<Manifest, Error> {
+/// Reads the header, the manifest and the signature from `bundle`, and checks them
+/// against `accept`: the signature first, nothing but the 10-byte header parsed before
+/// it holds, then the manifest, which must decode with no byte left over, name the
+/// board and a version `accept` takes. `bundle` is left at the image's first byte.
+pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, Error> {
     let mut header = [0; MAGIC.len() + 2];
     read_exact(bundle, &mut header)?;
     if header[..MAGIC.len()] != MAGIC {
@@ -299,10 +237,94 @@ fn read_manifest(bundle: &mut impl Read, accept: &Accept) -> Result<Manifest, Er
     if manifest.board != accept.board {
         return Err(Error::Board(manifest.board));
     }
-    match accept.versions {
-        Versions::Above(n) if manifest.version <= n => Err(Error::Version(manifest.version)),
-        _ => Ok(manifest),
+    if let Versions::Above(n) = accept.versions
+        && manifest.version <= n
+    {
+        return Err(Error::Version(manifest.version));
     }
+    Ok(Verified { manifest, id: Sha256::digest(&message).into() })
+}
+
+/// Writes the image of `manifest`, the next `image_len` bytes of `bundle`, to `slot`,
+/// in the order of "Writing a slot": the length checked against the slot; the slot's
+/// first block wiped and synced; the rest of the image written, hashed on the way, and
+/// synced; the hash compared; the written range read back and its hash compared; the
+/// first block written and synced. What follows the image in `bundle` is not read: a
+/// drive is longer than the bundle on it.
+///
+/// After an error the slot's first block is zeros, so U-Boot finds no filesystem in
+/// it, unless the error came before the wipe was written or from the last sync.
+/// Nothing is armed: that is the caller's step, after this returned `Ok`.
+///
+/// Limits of the read-back: it covers all but the first block, which is written after
+/// it and never read back; and it is only as good as [`Slot::read_back`]. On a
+/// [`FileSlot`] it reads the page cache, which still holds what was just written, so
+/// it cannot fail for a bad medium; it catches little more than a write that went
+/// somewhere else.
+pub fn write_image(bundle: &mut impl Read, manifest: &Manifest, slot: &mut impl Slot) -> Result<(), Error> {
+    let len = manifest.image_len;
+    if !whole_blocks(len) || len > slot.size() {
+        return Err(Error::ImageLength(len));
+    }
+
+    slot.write_at(&[0; BLOCK as usize], 0).map_err(Error::Slot)?;
+    slot.sync().map_err(Error::Slot)?;
+
+    let mut first = [0; BLOCK as usize];
+    read_exact(bundle, &mut first)?;
+    let mut hash = Sha256::new_with_prefix(first);
+    let mut buf = vec![0; CHUNK.min(len) as usize];
+    for (at, chunk) in chunks(len) {
+        let buf = &mut buf[..chunk];
+        read_exact(bundle, buf)?;
+        hash.update(&*buf);
+        slot.write_at(buf, at).map_err(Error::Slot)?;
+    }
+    slot.sync().map_err(Error::Slot)?;
+    if hash.finalize()[..] != manifest.image_sha256 {
+        return Err(Error::Hash);
+    }
+
+    if hash_back(slot, len, Sha256::new_with_prefix(first), &mut buf).map_err(Error::Slot)? != manifest.image_sha256 {
+        return Err(Error::ReadBack);
+    }
+
+    slot.write_at(&first, 0).map_err(Error::Slot)?;
+    slot.sync().map_err(Error::Slot)?;
+    Ok(())
+}
+
+/// Whether `slot` starts with an image of `len` bytes whose SHA-256 is `sha256`, first
+/// block included, as far as [`Slot::read_back`] can tell.
+pub fn holds(slot: &mut impl Slot, len: u64, sha256: &[u8; 32]) -> io::Result<bool> {
+    if !whole_blocks(len) || len > slot.size() {
+        return Ok(false);
+    }
+    let mut first = [0; BLOCK as usize];
+    slot.read_back(&mut first, 0)?;
+    let mut buf = vec![0; CHUNK.min(len) as usize];
+    Ok(hash_back(slot, len, Sha256::new_with_prefix(first), &mut buf)? == *sha256)
+}
+
+/// `hash` continued over what `slot` reads back of the first `len` bytes after the
+/// first block, through `buf`.
+fn hash_back(slot: &mut impl Slot, len: u64, mut hash: Sha256, buf: &mut [u8]) -> io::Result<[u8; 32]> {
+    for (at, chunk) in chunks(len) {
+        let buf = &mut buf[..chunk];
+        slot.read_back(buf, at)?;
+        hash.update(&*buf);
+    }
+    Ok(hash.finalize().into())
+}
+
+/// Whether an image of `len` bytes is whole blocks, at least one.
+fn whole_blocks(len: u64) -> bool {
+    len != 0 && len.is_multiple_of(BLOCK)
+}
+
+/// The offsets and lengths of the pieces of an image of `len` bytes after its first block.
+fn chunks(len: u64) -> impl Iterator<Item = (u64, usize)> {
+    (BLOCK..len).step_by(CHUNK as usize).map(move |at| (at, CHUNK.min(len - at) as usize))
 }
 
 fn read_exact(bundle: &mut impl Read, buf: &mut [u8]) -> Result<(), Error> {

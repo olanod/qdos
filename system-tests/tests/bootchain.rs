@@ -416,11 +416,12 @@ fn bundle_of(image: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Applies `bundle` to the slot at `range` of `disk`, as the updater will.
-fn apply_bundle(disk: &File, range: Range<u64>, bundle: &[u8]) -> Result<bundle::Manifest, bundle::Error> {
+/// Applies `bundle` to the slot at `range` of `disk`, as the updater does.
+fn apply_bundle(disk: &File, range: Range<u64>, mut bundle: &[u8]) -> Result<(), bundle::Error> {
     let key = bundle_key().verifying_key();
     let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
-    bundle::apply(bundle, &accept, &mut FileSlot::new(disk, range))
+    let verified = bundle::read_header(&mut bundle, &accept)?;
+    bundle::write_image(&mut bundle, &verified.manifest, &mut FileSlot::new(disk, range))
 }
 
 /// Both state copies.

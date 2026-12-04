@@ -1,4 +1,5 @@
-use bundle::{Accept, BLOCK, Error, FileSlot, MAGIC, Manifest, Slot, SigningKey, Versions, apply, write};
+use bundle::{Accept, BLOCK, Error, FileSlot, MAGIC, Manifest, Slot, SigningKey, Versions, holds, read_header, write, write_image};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -92,6 +93,13 @@ impl Slot for MemSlot {
     }
 }
 
+/// The header read and checked, then the image written, as the updater does.
+fn apply(mut bundle: &[u8], accept: &Accept, slot: &mut impl Slot) -> Result<Manifest, Error> {
+    let verified = read_header(&mut bundle, accept)?;
+    write_image(&mut bundle, &verified.manifest, slot)?;
+    Ok(verified.manifest)
+}
+
 fn apply_to(bundle: &[u8], slot: &mut MemSlot) -> Result<Manifest, Error> {
     let key = key().verifying_key();
     apply(bundle, &Accept { key: &key, board: BOARD, versions: Versions::Any }, slot)
@@ -158,7 +166,7 @@ fn a_file_slot_writes_its_range_only() {
     let range = SLOT as u64..2 * SLOT as u64;
     let key = key().verifying_key();
     let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
-    apply(&bundle_of(&image, 1)[..], &accept, &mut FileSlot::new(&file, range.clone())).unwrap();
+    apply(&bundle_of(&image, 1), &accept, &mut FileSlot::new(&file, range.clone())).unwrap();
 
     let mut disk = vec![0; 3 * SLOT];
     File::open(&path).unwrap().read_exact_at(&mut disk, 0).unwrap();
@@ -193,14 +201,54 @@ fn a_cut_stream_leaves_no_first_block() {
     }
 }
 
+/// A drive holding a bundle is longer than it: what follows the image is left unread.
 #[test]
-fn a_byte_after_the_image_is_an_error() {
+fn bytes_after_the_image_are_not_read() {
     let image = image(2, 6);
-    let mut bundle = bundle_of(&image, 1);
-    bundle.push(0);
+    let bundle = bundle_of(&image, 1);
+    let padded = [&bundle[..], &[0x55; 700]].concat();
+    let key = key().verifying_key();
+    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let mut rest = &padded[..];
+    let verified = read_header(&mut rest, &accept).unwrap();
     let mut slot = MemSlot::new();
-    assert!(matches!(apply_to(&bundle, &mut slot), Err(Error::TrailingBytes)));
-    assert!(slot.first_block().iter().all(|&b| b == 0));
+    write_image(&mut rest, &verified.manifest, &mut slot).unwrap();
+    assert_eq!(slot.bytes[..image.len()], image);
+    assert_eq!(rest, &[0x55; 700], "read past the image");
+}
+
+/// The identity is the hash of the signed message, and the reader stops at the image.
+#[test]
+fn the_header_names_the_bundle() {
+    let image = image(1, 17);
+    let bundle = bundle_of(&image, 4);
+    let key = key().verifying_key();
+    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let mut rest = &bundle[..];
+    let verified = read_header(&mut rest, &accept).unwrap();
+    let len = u16::from_le_bytes([bundle[8], bundle[9]]) as usize;
+    let message = [&MAGIC[..], &bundle[10..10 + len]].concat();
+    assert_eq!(verified.id, <[u8; 32]>::from(Sha256::digest(&message)));
+    assert_eq!(rest, &image[..]);
+    let id = |bundle: Vec<u8>| read_header(&mut &bundle[..], &accept).unwrap().id;
+    assert_ne!(id(bundle_of(&image, 5)), verified.id, "another version, the same id");
+    assert_ne!(id(bundle_of(&self::image(1, 18), 4)), verified.id, "another image, the same id");
+}
+
+#[test]
+fn holds_checks_the_whole_image() {
+    let image = image(3, 19);
+    let mut slot = MemSlot::new();
+    let manifest = apply_to(&bundle_of(&image, 1), &mut slot).unwrap();
+    let (len, sha) = (manifest.image_len, manifest.image_sha256);
+    assert!(holds(&mut slot, len, &sha).unwrap());
+    assert!(!holds(&mut slot, len - BLOCK, &sha).unwrap());
+    assert!(!holds(&mut slot, SLOT as u64 + BLOCK, &sha).unwrap(), "longer than the slot");
+    for at in [0, B, image.len() - 1] {
+        slot.bytes[at] ^= 1;
+        assert!(!holds(&mut slot, len, &sha).unwrap(), "changed at {at}");
+        slot.bytes[at] ^= 1;
+    }
 }
 
 #[test]
@@ -273,7 +321,7 @@ fn refusals_come_before_any_write() {
 
     let mut slot = MemSlot::new();
     let key = key().verifying_key();
-    apply(&bundle[..], &Accept { key: &key, board: BOARD, versions: Versions::Above(6) }, &mut slot).unwrap();
+    apply(&bundle, &Accept { key: &key, board: BOARD, versions: Versions::Above(6) }, &mut slot).unwrap();
 }
 
 #[test]
