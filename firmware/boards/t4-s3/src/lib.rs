@@ -1,6 +1,8 @@
 //! The T4-S3's start, shared by its binaries.
 #![no_std]
 
+pub mod rm690b0;
+
 use esp_backtrace as _;
 use esp_hal::peripherals::Peripherals;
 use esp_println::println;
