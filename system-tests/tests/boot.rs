@@ -385,8 +385,8 @@ const COMPANION_STOPPED: &str = " INFO companion: Companion stopped: signal 9";
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn the_companion_holds_the_link() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_holds_the_link", "");
-    let (mut after_noise, mut heard) = (String::new(), false);
+    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_holds_the_link", "", true);
+    let (mut after_noise, mut heard, mut through) = (String::new(), false, false);
     if vm.booted() {
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
         let mark = vm.log().len();
@@ -410,13 +410,14 @@ fn the_companion_holds_the_link() {
         while mcu.hellos().len() < hellos + 5 && Instant::now() < deadline {
             sleep(Duration::from_millis(100));
         }
-        heard = mcu.heard();
+        (through, heard) = (mcu.hellos().len() >= hellos + 5, mcu.heard());
         after_noise = vm.log()[mark..].to_string();
         vm.monitor("sendkey ctrl-alt-delete");
         vm.wait_for_exit();
     }
     // First: with an echo nothing else holds.
     mcu.check_clean();
+    assert!(through, "the SBC's hellos stopped with the noise");
     assert!(heard, "the SBC's last hello did not hear the MCU");
     for line in [COMPANION_ENDED, COMPANION_SILENT, "Companion down", "Companion: hello"] {
         assert!(!after_noise.contains(line), "after the noise: {line}");
@@ -429,7 +430,7 @@ fn the_companion_holds_the_link() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_silent_mcu_is_noticed_and_its_return_too() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("a_silent_mcu_is_noticed_and_its_return_too", "");
+    let (mut vm, mcu, _socket) = boot_with_mcu("a_silent_mcu_is_noticed_and_its_return_too", "", true);
     if vm.booted() {
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
         mcu.speak(false);
@@ -452,7 +453,7 @@ fn a_silent_mcu_is_noticed_and_its_return_too() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn the_companion_runs_as_its_own_user() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_runs_as_its_own_user", "qd.user-test=companion");
+    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_runs_as_its_own_user", "qd.user-test=companion", true);
     let tried = " INFO user: kill companion ";
     if vm.booted() {
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP) && log.contains(tried));
@@ -478,7 +479,7 @@ fn the_companion_runs_as_its_own_user() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_companion_that_ends_is_started_again() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("a_companion_that_ends_is_started_again", "");
+    let (mut vm, mcu, _socket) = boot_with_mcu("a_companion_that_ends_is_started_again", "", true);
     let ended = " WARN companion: Companion ended: exit code 1";
     let failed = " WARN companion: Starting the companion on hvc0 failed";
     if vm.booted() {
@@ -498,16 +499,43 @@ fn a_companion_that_ends_is_started_again() {
     mcu.check_clean();
 }
 
-/// Boots with `words` and a virtio console for the MCU, `hvc0` in the VM, whose
-/// other end is a socket QEMU serves in the directory returned, and the MCU on it.
-fn boot_with_mcu(test: &str, words: &str) -> (Vm, Mcu, tempfile::TempDir) {
+/// The MCU's console is plugged in once the system is up: the daemon learns of its
+/// tty from the kernel then, and starts the companion on it.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_console_plugged_in_later_gets_the_companion() {
+    let (mut vm, mcu, _socket) = boot_with_mcu("a_console_plugged_in_later_gets_the_companion", "", false);
+    let mut before = String::new();
+    if vm.booted() {
+        before = vm.log();
+        vm.monitor("device_add virtconsole,chardev=mcu,id=mcu");
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    assert!(!before.contains("companion:"), "the companion before its console");
+    let started = " INFO companion: Started the companion on hvc0 (pid ";
+    // On aarch64 the tty's uevent can come before its port opens: a first start
+    // then fails with ENODEV, and the next, a second later, holds.
+    vm.check_board(BOOT_MARKERS, &[started, COMPANION_HELLO, COMPANION_UP, "System shutting down", COMPANION_STOPPED]);
+    mcu.check_clean();
+}
+
+/// Boots with `words` and a virtio serial device whose port for the MCU, if
+/// `console`, is a console, `hvc0` in the VM; its other end is a socket QEMU serves
+/// in the directory returned, with the MCU on it. Without `console`, the test plugs
+/// it in as `device_add virtconsole,chardev=mcu,id=mcu`.
+fn boot_with_mcu(test: &str, words: &str, console: bool) -> (Vm, Mcu, tempfile::TempDir) {
     // A socket's path is short: not under `target/`.
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("mcu");
     let chardev = format!("socket,id=mcu,path={},server=on,wait=off", socket.display());
-    let console = ["-device", "virtio-serial-pci", "-chardev", &chardev, "-device", "virtconsole,chardev=mcu,id=mcu"];
+    let mut args = vec!["-no-reboot", "-device", "virtio-serial-pci", "-chardev", &chardev];
+    if console {
+        args.extend(["-device", "virtconsole,chardev=mcu,id=mcu"]);
+    }
     let cmdline = format!("panic=-1 {} {words}", var("QDOS_CMDLINE"));
-    let vm = Vm::boot_with(test, &cmdline, &[&["-no-reboot"][..], &console].concat());
+    let vm = Vm::boot_with(test, &cmdline, &args);
     (vm, Mcu::connect(&socket), dir)
 }
 
