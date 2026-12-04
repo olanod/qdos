@@ -104,10 +104,10 @@ _vm_tests profile board filter: (install board profile)
 
 # aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.
 # Boot the aarch64 image through U-Boot, as a board does: a normal boot, trials and a rollback.
-bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again")
+bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again --skip a_bundle_on_a_drive_is_installed_once")
 
-# The boot-chain cases that wait for a commit, 30 s into a boot; too slow for `bootchain`.
-bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again")
+# The boot-chain cases that wait for a commit, 30 s into a boot, and an update that does; too slow for `bootchain`.
+bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again a_bundle_on_a_drive_is_installed_once")
 
 _bootchain profile filter: (install "qemu-aarch64" profile)
     let boot = (open boards/qemu-aarch64.toml).boot; \
