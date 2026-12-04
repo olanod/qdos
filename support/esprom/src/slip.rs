@@ -128,28 +128,10 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
-
-    struct Bytes(VecDeque<u8>);
-
-    impl Port for Bytes {
-        fn write_all(&mut self, _: &[u8], _: Instant) -> io::Result<()> {
-            Ok(())
-        }
-
-        fn read(&mut self, buf: &mut [u8], _: Instant) -> io::Result<usize> {
-            let n = buf.len().min(self.0.len()).min(3);
-            for (b, x) in buf.iter_mut().zip(self.0.drain(..n)) {
-                *b = x;
-            }
-            Ok(n)
-        }
-    }
 
     fn read_all(bytes: &[u8]) -> Vec<Got> {
-        let mut port = Bytes(bytes.iter().copied().collect());
         let mut reader = Reader::new();
-        std::iter::from_fn(|| reader.next(&mut port, Instant::now()).unwrap()).collect()
+        bytes.iter().filter_map(|&b| reader.take(b)).collect()
     }
 
     #[test]

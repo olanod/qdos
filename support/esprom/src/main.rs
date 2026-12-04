@@ -74,7 +74,7 @@ fn connect<'t>(log: &Log, tty: &'t mut Tty) -> Result<Rom<&'t mut Tty>> {
     let rom = Rom::connect(tty)?;
     let info = rom.security_info();
     log.say(format_args!(
-        "synced: chip id {}, flags {:#x}, flash encryption count {}, key purposes {:02x?}, api {}",
+        "synced, watchdogs off: chip id {}, flags {:#x}, flash encryption count {}, key purposes {:02x?}, api {}",
         info.chip_id, info.flags, info.flash_crypt_cnt, info.key_purposes, info.api_version
     ));
     Ok(rom)

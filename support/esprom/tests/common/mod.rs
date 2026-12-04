@@ -66,9 +66,14 @@ pub enum Fault {
     ResetAfter,
     /// FLASH_DATA programs one bit wrong, and is answered as usual.
     CorruptWrite,
+    /// The request arrives with one bit of its checksum wrong: the ROM refuses a block.
+    BadChecksum,
+    /// The whole chip resets, as a watchdog does: the USB device leaves and the tty
+    /// hangs up.
+    Die,
 }
 
-pub const FAULTS: [Fault; 8] = [
+pub const FAULTS: [Fault; 10] = [
     Fault::Silence,
     Fault::Cut,
     Fault::Garbage,
@@ -77,6 +82,8 @@ pub const FAULTS: [Fault; 8] = [
     Fault::Reset,
     Fault::ResetAfter,
     Fault::CorruptWrite,
+    Fault::BadChecksum,
+    Fault::Die,
 ];
 
 /// A request as the fake received it.
@@ -132,7 +139,23 @@ pub struct FakeRom {
     pub noise: Option<Rng>,
     pub fault: Option<(usize, Fault)>,
     rng: Rng,
+    /// What WRITE_REG's value word carries: the last value READ_REG read.
+    last_read: u32,
+    /// If armed, the RTC watchdog resets the whole chip at this many requests after the
+    /// first sync, unless turned off by then.
+    pub watchdog: usize,
+    since_sync: Option<usize>,
+    /// The chip reset itself: the transport fails from now on, first with an end of
+    /// file, then with EIO, as the tty did.
+    dead: Option<bool>,
 }
+
+/// WDTCONFIG0 as the chip read it in download mode, with our firmware's watchdog armed.
+const WDT_ARMED: u32 = 0xC007_E214;
+const WDT_ENABLE: u32 = 1 << 31;
+const WDT_WKEY: u32 = 0x50D8_3AA1;
+const SWD_WKEY: u32 = 0x8F1D_312A;
+const EIO: i32 = 5;
 
 impl FakeRom {
     /// A chip in download mode whose flash holds pseudo-random bytes.
@@ -148,16 +171,43 @@ impl FakeRom {
             flash_size: DEFAULT_SIZE,
             begin: None,
             last_error: 0,
-            regs: BTreeMap::from([(WDTCONFIG0, 0x4007_EE00), (SWD_CONF, 0x84B2_0000), (EFUSE_MAC, 0xE664_D5B0)]),
+            regs: BTreeMap::from([(WDTCONFIG0, 0x4007_EE00), (SWD_CONF, 0x84B0_0000), (EFUSE_MAC, 0xE664_D5B0)]),
             security_info: SECURITY_INFO,
             noise: None,
             fault: None,
             rng: Rng(seed ^ 0x5EED),
+            last_read: 0,
+            watchdog: usize::MAX,
+            since_sync: None,
+            dead: None,
         }
     }
 
     pub fn noisy(seed: u64) -> Self {
         Self { noise: Some(Rng(seed ^ 0xA11CE)), ..Self::new(seed) }
+    }
+
+    /// A chip whose firmware armed the RTC watchdog, which then fires `requests` after
+    /// the first sync.
+    pub fn armed(seed: u64, requests: usize) -> Self {
+        let mut fake = Self { watchdog: requests, ..Self::new(seed) };
+        fake.regs.insert(WDTCONFIG0, WDT_ARMED);
+        fake
+    }
+
+    /// A write the chip takes: the watchdogs' registers only while their key is in
+    /// their write-protect register.
+    fn write_reg(&mut self, addr: u32, value: u32, mask: u32) {
+        let unlocked = |protect, key| self.regs.get(&protect) == Some(&key);
+        let locked = match addr {
+            WDTCONFIG0 => !unlocked(WDTWPROTECT, WDT_WKEY),
+            SWD_CONF => !unlocked(SWD_WPROTECT, SWD_WKEY),
+            _ => false,
+        };
+        if !locked {
+            let old = self.regs.get(&addr).copied().unwrap_or(0);
+            self.regs.insert(addr, old & !mask | value & mask);
+        }
     }
 
     /// Text in the stream before anything else, as after a reset.
@@ -243,14 +293,23 @@ impl FakeRom {
         self.handle(request);
     }
 
-    fn handle(&mut self, request: Request) {
+    fn handle(&mut self, mut request: Request) {
         let index = self.requests.len();
         self.requests.push(request.clone());
         let fault = self.fault.filter(|(at, _)| *at == index).map(|(_, f)| f);
+        let fires = self.since_sync.is_some_and(|n| n >= self.watchdog) && self.regs[&WDTCONFIG0] & WDT_ENABLE != 0;
         match fault {
+            _ if fires => return self.dead = Some(false),
+            Some(Fault::Die) => return self.dead = Some(false),
             Some(Fault::Silence) => return,
             Some(Fault::Reset) => return self.reset(),
+            Some(Fault::BadChecksum) => request.checksum ^= 1,
             _ => {}
+        }
+        if let Some(n) = &mut self.since_sync {
+            *n += 1;
+        } else if request.op == SYNC {
+            self.since_sync = Some(0);
         }
         let mut replies = self.answer(&request, fault == Some(Fault::CorruptWrite));
         match fault {
@@ -288,14 +347,14 @@ impl FakeRom {
                 vec![self.reply_with(op, Some(0), &data, 0, 0)]
             }
             READ_REG if body.len() == 4 => {
-                let value = self.regs.get(&word(body, 0)).copied().unwrap_or(0);
-                vec![self.reply(op, Some(value), &[], 0, 0)]
+                self.last_read = self.regs.get(&word(body, 0)).copied().unwrap_or(0);
+                vec![self.reply(op, Some(self.last_read), &[], 0, 0)]
             }
             WRITE_REG if body.len() == 16 => {
-                let (addr, value, mask) = (word(body, 0), word(body, 1), word(body, 2));
-                let old = self.regs.get(&addr).copied().unwrap_or(0);
-                self.regs.insert(addr, old & !mask | value & mask);
-                vec![self.reply(op, None, &[], 0, 0)]
+                self.write_reg(word(body, 0), word(body, 1), word(body, 2));
+                // A value word of no meaning, as captured; noise when noisy.
+                let value = self.noise.is_none().then_some(self.last_read);
+                vec![self.reply(op, value, &[], 0, 0)]
             }
             SPI_SET_PARAMS if body.len() == 24 => {
                 self.flash_size = word(body, 1);
@@ -385,12 +444,20 @@ impl FakeRom {
 
 impl Port for FakeRom {
     fn write_all(&mut self, bytes: &[u8], _: Instant) -> io::Result<()> {
+        if self.dead.is_some() {
+            return Err(io::Error::from_raw_os_error(EIO));
+        }
         bytes.iter().for_each(|&b| self.receive(b));
         Ok(())
     }
 
     /// Whatever is waiting; when nothing is, the deadline has passed.
     fn read(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        match self.dead.replace(true) {
+            None => self.dead = None,
+            Some(false) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Some(true) => return Err(io::Error::from_raw_os_error(EIO)),
+        }
         self.waits.push((self.requests.len(), deadline.saturating_duration_since(Instant::now())));
         let n = buf.len().min(self.out.len());
         buf.iter_mut().zip(self.out.drain(..n)).for_each(|(b, x)| *b = x);

@@ -73,6 +73,9 @@ const SYNC_WAIT: Duration = Duration::from_millis(200);
 /// The ROM answers one SYNC eight times, at once: quiet after a reply means the rest
 /// have come.
 const SYNC_QUIET: Duration = Duration::from_millis(100);
+/// The longest wait for that quiet, after the first reply: a trickle of bytes cannot
+/// hold the connection longer, and the watchdog writes are due.
+const SYNC_DRAIN: Duration = Duration::from_millis(500);
 /// Bytes outside good frames that connecting skips, over all attempts. The ROM's
 /// banner is about 150.
 const SYNC_NOISE_MAX: usize = 4096;
@@ -159,7 +162,8 @@ pub struct Rom<P> {
 impl<P: Port> Rom<P> {
     /// Syncs with the ROM, skipping the text it prints when it starts, and checks with
     /// GET_SECURITY_INFO that this is an ESP32-S3 with no secure boot, secure download
-    /// mode or flash encryption. On any other chip nothing more is sent.
+    /// mode or flash encryption; on any other chip nothing more is sent. Then turns the
+    /// watchdogs off at once, before the one our firmware armed resets the chip.
     pub fn connect(port: P) -> Result<Self, Error> {
         let mut link = Link { port, reader: Reader::new() };
         link.sync()?;
@@ -168,7 +172,9 @@ impl<P: Port> Rom<P> {
         if security.chip_id != CHIP_ESP32S3 || security.flags != 0 || security.flash_crypt_cnt != 0 {
             return Err(Error::Chip(security));
         }
-        Ok(Self { link, security })
+        let mut rom = Self { link, security };
+        rom.disable_watchdogs()?;
+        Ok(rom)
     }
 
     pub fn security_info(&self) -> SecurityInfo {
@@ -186,10 +192,11 @@ impl<P: Port> Rom<P> {
     /// The first refused, malformed or missing reply ends the call: the ROM counts a
     /// refused block, so the next one would land in the wrong place, and keeps the
     /// offset of a refused FLASH_BEGIN, so a block after it would program flash that
-    /// was not erased. Calling `flash` again starts over.
+    /// was not erased. After [`Error::Refused`] or [`Error::Mismatch`], calling `flash`
+    /// again starts over; after any other error, what the stream holds is unknown, and
+    /// the caller connects again.
     pub fn flash(&mut self, flash_size: u32, regions: &[Region<'_>]) -> Result<(), Error> {
         check(flash_size, regions)?;
-        self.disable_watchdogs()?;
         // The ROM takes the flash for 2 MiB until told otherwise.
         let params = words([0, flash_size, 64 * KIB, SECTOR, 256, 0xFFFF]);
         self.link.command(Op::SpiSetParams, &params, 0, 0, DEFAULT_WAIT)?;
@@ -204,13 +211,12 @@ impl<P: Port> Rom<P> {
     }
 
     /// esptool's `disable_watchdogs` for an ESP32-S3 on USB-Serial-JTAG: the RTC
-    /// watchdog off, the super watchdog fed by the hardware. A reset from the USB lines
-    /// leaves the RTC domain alone, so a watchdog our firmware armed would still run in
-    /// download mode and could reset the chip mid-write.
+    /// watchdog off, the super watchdog fed by the hardware. The USB lines' reset is a
+    /// core reset, which leaves the RTC watchdog running, and the ROM does not feed it.
     ///
-    /// The need for it has not been seen on the board: the factory firmware leaves the
-    /// RTC watchdog off, and the ROM idled 494 s with no register written. This is the
-    /// only place that sends WRITE_REG or READ_REG.
+    /// Seen on the board: with a firmware that arms it for 4 s, the whole chip reset
+    /// 3.3 s into download mode; with these writes sent 0.2 s after the sync, the
+    /// session lived. This is the only place that sends WRITE_REG or READ_REG.
     fn disable_watchdogs(&mut self) -> Result<(), Error> {
         self.write_reg(Reg::WdtWprotect, WDT_WKEY)?;
         self.write_reg(Reg::WdtConfig0, 0)?;
@@ -275,19 +281,21 @@ impl<P: Port> Link<P> {
         let (mut noise, mut frames) = (0, 0);
         for _ in 0..SYNC_ATTEMPTS {
             self.send(Op::Sync, &SYNC_BODY, 0, Instant::now() + DEFAULT_WAIT)?;
-            let deadline = Instant::now() + SYNC_WAIT;
+            let mut deadline = Instant::now() + SYNC_WAIT;
             let mut synced = false;
             // The first reply, then quiet, so that none of the others is left to be
-            // taken for the next command's reply. Frames that are not sync replies
-            // count as noise.
+            // taken for the next command's reply; but no longer than SYNC_DRAIN.
             loop {
-                let until = if synced { Instant::now() + SYNC_QUIET } else { deadline };
+                let until = if synced { deadline.min(Instant::now() + SYNC_QUIET) } else { deadline };
                 match self.reader.next(&mut self.port, until)? {
                     None => break,
                     Some(Got::Noise) => noise += 1,
                     Some(Got::Frame(frame)) => {
                         frames += 1;
-                        synced |= reply(Op::Sync, &frame, 0).is_ok();
+                        if !synced && reply(Op::Sync, &frame, 0).is_ok() {
+                            synced = true;
+                            deadline = Instant::now() + SYNC_DRAIN;
+                        }
                     }
                 }
                 if noise > SYNC_NOISE_MAX || frames > SYNC_FRAMES_MAX {

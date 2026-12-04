@@ -12,6 +12,19 @@ use std::time::Instant;
 const SYNC_TX: &str = "c0 00 08 2400 00000000 07071220 \
     55555555 55555555 55555555 55555555 55555555 55555555 55555555 55555555 c0";
 
+/// The watchdogs turned off on the board (2026-12-04, after the research file): the RTC
+/// watchdog's key, WDTCONFIG0 = 0, the lock; the super watchdog's key, SWD_CONF read
+/// and written back with bit 31, the lock.
+const WATCHDOG_TX: [&str; 7] = [
+    "c0 00 09 1000 00000000 b0800060 a13ad850 ffffffff 00000000 c0",
+    "c0 00 09 1000 00000000 98800060 00000000 ffffffff 00000000 c0",
+    "c0 00 09 1000 00000000 b0800060 00000000 ffffffff 00000000 c0",
+    "c0 00 09 1000 00000000 b8800060 2a311d8f ffffffff 00000000 c0",
+    "c0 00 0a 0400 00000000 b4800060 c0",
+    "c0 00 09 1000 00000000 b4800060 0000b084 ffffffff 00000000 c0",
+    "c0 00 09 1000 00000000 b8800060 00000000 ffffffff 00000000 c0",
+];
+
 /// The frames of "Exchanges, as bytes" and "Writing flash" the client sends, literally.
 #[test]
 fn the_client_sends_the_captured_requests() {
@@ -21,6 +34,9 @@ fn the_client_sends_the_captured_requests() {
     let sent = |op| fake.requests.iter().find(|r| r.op == op).unwrap().clone();
     assert_eq!(sent(SYNC).wire, hex(SYNC_TX));
     assert_eq!(sent(GET_SECURITY_INFO).wire, hex("c0 00 14 0000 00000000 c0"));
+    // The watchdog writes as sent to the board, right after GET_SECURITY_INFO.
+    let watchdogs: Vec<Vec<u8>> = fake.requests[2..9].iter().map(|r| r.wire.clone()).collect();
+    assert_eq!(watchdogs, WATCHDOG_TX.map(hex));
     assert_eq!(
         sent(SPI_SET_PARAMS).wire,
         hex("c0 00 0b 1800 00000000 00000000 00000001 00000100 00100000 00010000 ffff0000 c0")
@@ -75,6 +91,8 @@ fn md5(fake: &mut FakeRom, offset: u32, size: u32) -> Vec<u8> {
 fn the_fake_answers_as_the_chip_did() {
     let mut fake = FakeRom::new(3);
     assert_eq!(ask(&mut fake, &hex(SYNC_TX)), hex("c0 01 08 0400 07071220 00000000 c0").repeat(8));
+    assert_eq!(ask(&mut fake, &hex(WATCHDOG_TX[0])), hex("c0 01 09 0400 00000000 00000000 c0"));
+    assert_eq!(ask(&mut fake, &hex(WATCHDOG_TX[4])), hex("c0 01 0a 0400 0000b084 00000000 c0"));
     assert_eq!(ask(&mut fake, &hex("c0 00 0a 0400 00000000 44700060 c0")), hex("c0 01 0a 0400 b0d564e6 00000000 c0"));
     assert_eq!(
         ask(&mut fake, &hex("c0 00 14 0000 00000000 c0")),

@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use esprom::{Error, Port};
+use esprom::{Error, Op, Port};
 use std::{collections::VecDeque, io, time::Instant};
 
 const SIZE: u32 = 4 * MIB;
@@ -28,10 +28,10 @@ fn a_fault_at_every_step_ends_in_an_error() {
             fake.fault = Some((at, fault));
             let result = session(&mut fake, SIZE, &images);
             let what = format!("{fault:?} at request {at} ({:#04x}): {result:?}", request.op);
-            // A SYNC is tried again; a fault that changes nothing, or comes after the
-            // last reply, leaves the flash written.
-            let harmless = at == 0
-                || (fault == Fault::CorruptWrite && request.op != FLASH_DATA)
+            // A SYNC is tried again, unless the port fails; a fault that changes
+            // nothing, or comes after the last reply, leaves the flash written.
+            let harmless = (at == 0 && fault != Fault::Die)
+                || ([Fault::CorruptWrite, Fault::BadChecksum].contains(&fault) && request.op != FLASH_DATA)
                 || (fault == Fault::ResetAfter && at == last);
             if harmless {
                 assert!(result.is_ok() && fake.holds(&images), "{what}");
@@ -43,6 +43,9 @@ fn a_fault_at_every_step_ends_in_an_error() {
                 // The banner where a reply should be.
                 Fault::WrongOp | Fault::Reset | Fault::ResetAfter => matches!(result, Err(Error::Malformed(_))),
                 Fault::ErrorStatus => matches!(result, Err(Error::Refused { .. })),
+                // The ROM's own refusal, from the fake's model of it.
+                Fault::BadChecksum => matches!(result, Err(Error::Refused { op: Op::FlashData, error: 7 })),
+                Fault::Die => matches!(result, Err(Error::Io(_))),
                 Fault::CorruptWrite => {
                     let begun = requests[..at].iter().rev().find(|r| r.op == FLASH_BEGIN).unwrap().word(3);
                     matches!(result, Err(Error::Mismatch { offset }) if offset == begun)
