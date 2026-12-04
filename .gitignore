@@ -5,3 +5,4 @@ out/
 *.db-wal
 *.db-shm
 out-container/
+keys/*.key

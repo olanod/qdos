@@ -13,9 +13,10 @@ mod modules;
 mod tui;
 
 const USAGE: &str = "usage:
-  qdboot --board <profile> [--out <dir>] [--user <path>] [--bundle-key <file> --bundle-version <n>]
-         [--bin <path>]... [--dir <src>:<dest>]... <init>
+  qdboot --board <profile> [--out <dir>] [--user <path>] [--bundle-pub <file>]
+         [--bundle-key <file> --bundle-version <n>] [--bin <path>]... [--dir <src>:<dest>]... <init>
   qdboot lock --board <profile>
+  qdboot keygen <path>    (writes <path>.key and <path>.pub)
   qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
   qdboot [--user <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
 
@@ -28,6 +29,7 @@ fn main() -> Result<()> {
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
     let signing = signing(&mut args)?;
+    let bundle_pub = bundle_pub(&mut args)?;
     let extra_bins: Vec<PathBuf> = args
         .values_from_str("--bin")
         .unwrap_or_default();
@@ -37,7 +39,8 @@ fn main() -> Result<()> {
 
     match (&args.finish()[..], profile, patch_path) {
         ([command], Some(profile), None) if command == "lock" => lock(&profile),
-        ([], Some(profile), Some(cpio_path)) if user.is_none() && signing.is_none() => {
+        ([command, path], None, None) if command == "keygen" => keygen(Path::new(path)),
+        ([], Some(profile), Some(cpio_path)) if user.is_none() && signing.is_none() && bundle_pub.is_none() => {
             let board = board::Board::load(&profile)?;
             installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
             // After patching the cpio, rewrite the slots of the image next to it.
@@ -54,9 +57,9 @@ fn main() -> Result<()> {
         }
         ([init_path], Some(profile), None) => {
             let (qboot, _) = installer::QDboot::new(init_path.into(), user, extra_bins, extra_dirs)?;
-            qboot.install(&profile, &out_dir, signing.as_ref())
+            qboot.install(&profile, &out_dir, bundle_pub, signing.as_ref())
         }
-        ([init_path], None, None) if signing.is_none() => {
+        ([init_path], None, None) if signing.is_none() && bundle_pub.is_none() => {
             run_interactive(init_path.into(), user, extra_bins, extra_dirs)
         }
         _ => Err(eyre!(USAGE)),
@@ -78,6 +81,44 @@ fn signing(args: &mut pico_args::Arguments) -> Result<Option<installer::Signing>
         eyre!("{}: a bundle key is 32 raw bytes, this file has {}", key.display(), bytes.len())
     })?;
     Ok(Some(installer::Signing { key: bundle::SigningKey::from_bytes(&seed), version }))
+}
+
+/// `--bundle-pub <file>`: the 32 raw bytes of the ed25519 public key the image's
+/// updater takes bundles signed with.
+fn bundle_pub(args: &mut pico_args::Arguments) -> Result<Option<[u8; 32]>> {
+    let Some(path) = args.opt_value_from_str::<_, PathBuf>("--bundle-pub")? else {
+        return Ok(None);
+    };
+    let bytes = fs::read(&path).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    let key = <[u8; 32]>::try_from(&bytes[..]).ok().filter(|key| bundle::VerifyingKey::from_bytes(key).is_ok());
+    let key = key.ok_or_else(|| eyre!("{}: not a bundle public key, which is 32 raw bytes", path.display()))?;
+    Ok(Some(key))
+}
+
+/// Writes a new key pair for signing bundles: `<path>.key`, the 32-byte seed, readable
+/// by its owner only and never overwritten, then `<path>.pub`, the public key, which
+/// is replaced so that the two always belong together.
+fn keygen(path: &Path) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let with = |extension: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(extension);
+        PathBuf::from(name)
+    };
+    let (secret, public) = (with(".key"), with(".pub"));
+    let mut seed = [0; 32];
+    getrandom::fill(&mut seed).map_err(|e| eyre!("no randomness for a key: {e}"))?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&secret)
+        .map_err(|e| eyre!("{}: {e}", secret.display()))?;
+    file.write_all(&seed)?;
+    file.sync_all()?;
+    fs::write(&public, bundle::SigningKey::from_bytes(&seed).verifying_key().to_bytes())?;
+    println!("{}: written, keep it out of git\n{}: written", secret.display(), public.display());
+    Ok(())
 }
 
 /// Resolves the board's packages in the signed index and writes its lock file.
@@ -113,7 +154,7 @@ fn run_interactive(
     let _ = spawn(move || {
         let config = start.recv().expect("UI start");
         let profile = Path::new("boards").join(format!("{}.toml", config[&Field::Target]));
-        qboot.install(&profile, Path::new(&config[&Field::OutDir]), None).expect("ok")
+        qboot.install(&profile, Path::new(&config[&Field::OutDir]), None, None).expect("ok")
     });
 
     let code = match ratatui::run(|terminal| app.run(terminal))? {
@@ -149,6 +190,10 @@ pub mod installer {
     /// The kernel arguments a boot without `boot.scr` needs, for `just run` and the
     /// smoke tests.
     const DIRECT_CMDLINE: &str = "direct.cmdline";
+    /// The board's name, in the image.
+    const BOARD_FILE: &str = "etc/qdos/board";
+    /// The public key of the bundles the image takes, in the image.
+    const BUNDLE_PUB_FILE: &str = "etc/qdos/bundle.pub";
 
     /// The slot image, from the files `install` put in `out_dir`.
     pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
@@ -209,10 +254,20 @@ pub mod installer {
             ))
         }
 
-        /// Packs the board of `profile` into `out_dir`, and with `signing` the update
-        /// bundle of its slot next to the image.
-        pub fn install(self, profile: &Path, out_dir: &Path, signing: Option<&Signing>) -> Result<()> {
+        /// Packs the board of `profile` into `out_dir`, with `bundle_pub` as the key the
+        /// updater takes bundles signed with, and with `signing` the update bundle of its
+        /// slot next to the image.
+        pub fn install(
+            self,
+            profile: &Path,
+            out_dir: &Path,
+            bundle_pub: Option<[u8; 32]>,
+            signing: Option<&Signing>,
+        ) -> Result<()> {
             let board = Board::load(profile)?;
+            // The device names itself as its profile is named.
+            let name = profile.file_stem().and_then(|s| s.to_str());
+            let name = name.ok_or_else(|| eyre!("{}: no board name", profile.display()))?;
             let lock = Lock::load(profile, &board)?;
             if out_dir.exists() {
                 fs::remove_dir_all(out_dir)?;
@@ -239,6 +294,16 @@ pub mod installer {
                     }
                 }
                 let _ = self.updater.send(Update::File(name.into()));
+            }
+
+            // What the updater checks a bundle against: the board it names and the key
+            // that signed it. Without the key, the image takes no update.
+            let identity = [(BOARD_FILE, Some(name.as_bytes())), (BUNDLE_PUB_FILE, bundle_pub.as_ref().map(|k| &k[..]))];
+            for (path, bytes) in identity {
+                if let Some(bytes) = bytes {
+                    Self::put(&mut archive, out_dir, Path::new(path), 0o100644, bytes)?;
+                    let _ = self.updater.send(Update::File(path.into()));
+                }
             }
 
             // Install extra binaries at /bin/<name>
@@ -421,9 +486,6 @@ pub mod installer {
                 let _ = self.updater.send(Update::File(DIRECT_CMDLINE.into()));
 
                 if let Some(Signing { key, version }) = signing {
-                    // The device names itself as its profile is named.
-                    let name = profile.file_stem().and_then(|s| s.to_str());
-                    let name = name.ok_or_else(|| eyre!("{}: no board name", profile.display()))?;
                     let file = Path::new(&*boot.image).with_extension("bundle");
                     let mut out = BufWriter::new(File::create(out_dir.join(&file))?);
                     bundle::write(&mut out, name, *version, &slot.payload()?, key)?;
@@ -666,6 +728,38 @@ mod tests {
             let error = parse(args).err().unwrap().to_string();
             assert_eq!(error, "--bundle-key and --bundle-version go together");
         }
+    }
+
+    #[test]
+    fn keygen_writes_a_pair_and_never_overwrites_the_secret() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-keygen");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dev");
+        keygen(&path).unwrap();
+        let seed: [u8; 32] = fs::read(dir.join("dev.key")).unwrap().try_into().unwrap();
+        let public = bundle::SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+        assert_eq!(fs::read(dir.join("dev.pub")).unwrap(), public);
+        assert_eq!(fs::metadata(dir.join("dev.key")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(keygen(&path).is_err());
+        assert_eq!(fs::read(dir.join("dev.key")).unwrap(), seed, "the secret was overwritten");
+        assert_eq!(fs::read(dir.join("dev.pub")).unwrap(), public);
+    }
+
+    #[test]
+    fn a_public_key_is_32_bytes_of_a_point() {
+        let parse = |bytes: &[u8]| {
+            let path = key_file("qdboot-test-pub", bytes);
+            bundle_pub(&mut pico_args::Arguments::from_vec(vec!["--bundle-pub".into(), path.into()]))
+        };
+        let public = bundle::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes();
+        assert_eq!(parse(&public).unwrap(), Some(public));
+        assert!(parse(&public[..31]).is_err());
+        assert!(parse(&[public, public].concat()).is_err());
+        // Not the encoding of a point on the curve.
+        let off_curve = (0..=u8::MAX).map(|b| [b; 32]).find(|k| bundle::VerifyingKey::from_bytes(k).is_err());
+        assert!(parse(&off_curve.unwrap()).is_err());
     }
 
     #[test]

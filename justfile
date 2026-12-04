@@ -44,6 +44,7 @@ flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)
+# The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build the daemon for `board`, and its user process if it names one, and pack them into an image at out/.
 install board="qemu-x86" profile="release":
     let cfg = (open boards/{{ board }}.toml); \
@@ -52,7 +53,7 @@ install board="qemu-x86" profile="release":
         just build $cfg.rust_target "" {{ profile }} $cfg.user; \
         ["--user" $"target/($cfg.rust_target)/{{ profile }}/($cfg.user)"] \
     }; \
-    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user \
+    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user --bundle-pub keys/dev.pub \
         $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
 
 # Pin the packages of `board` to what the signed index offers now.
