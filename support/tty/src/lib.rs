@@ -10,7 +10,7 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags},
     io::Errno,
-    termios::{self, ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, SpecialCodeIndex},
+    termios::{self, ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, QueueSelector, SpecialCodeIndex},
 };
 use std::{io, os::fd::OwnedFd, path::Path, time::Instant};
 
@@ -23,9 +23,13 @@ pub struct Tty {
 impl Tty {
     /// Opens the tty non-blocking, without making it the controlling terminal, and
     /// makes it raw at once: the default line discipline would echo what the device
-    /// sends back to it, and hold it back until a newline. Whatever arrived before is
-    /// dropped, as it was read in that mode. Opening raises DTR and RTS; closing drops
-    /// both, since `HUPCL` is kept.
+    /// sends back to it, and hold it back until a newline. No call opens a tty raw,
+    /// and a new one (a device just plugged in) is cooked, so what the device sends
+    /// between the open and the switch is echoed back to it. That window is kept
+    /// short: raw without waiting for output to drain, then both queues flushed,
+    /// which drops whatever arrived before, as it was read in that mode, and the echo
+    /// still queued in a driver that can flush (`cdc_acm` can, a virtio console
+    /// cannot). Opening raises DTR and RTS; closing drops both, since `HUPCL` is kept.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let fd = rustix::fs::open(path.as_ref(), flags, Mode::empty())?;
@@ -38,7 +42,8 @@ impl Tty {
         attrs.special_codes[SpecialCodeIndex::VTIME] = 0;
         // After the control modes, which hold the speed's bits.
         attrs.set_speed(BAUD)?;
-        termios::tcsetattr(&fd, OptionalActions::Flush, &attrs)?;
+        termios::tcsetattr(&fd, OptionalActions::Now, &attrs)?;
+        termios::tcflush(&fd, QueueSelector::IOFlush)?;
         Ok(Self { fd })
     }
 

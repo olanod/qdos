@@ -7,3 +7,6 @@ edition = "2024"
 # and the companion process and `esprom` read and write through it.
 [dependencies]
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
