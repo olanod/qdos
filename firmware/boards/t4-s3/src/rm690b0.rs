@@ -35,7 +35,7 @@ const INIT: [(u8, &[u8], u64); 13] = [
     (0xFE, &[0x00], 0), // user command page
     (0x3A, &[0x55], 0), // 16 bits a pixel
     (0xC2, &[0x00], 10),
-    (0x35, &[0x00], 0), // TE on, at vertical blanking only
+    (0x35, &[0x00], 0), // TE on, at vertical blanking only (not seen on GPIO18)
     (0x51, &[0x00], 0), // brightness
     (0x11, &[], 120),   // sleep out
     (0x29, &[], 10),    // display on
