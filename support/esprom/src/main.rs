@@ -16,7 +16,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use esprom::{Port, Region, Rom, enter_download, run_firmware, tty::Tty};
+use esprom::{Port, Region, Rom, check, enter_download, run_firmware, tty::Tty};
 use std::{
     env, fs, io,
     process::ExitCode,
@@ -48,12 +48,16 @@ fn main() -> ExitCode {
 
 fn run(log: &Log, args: &[String]) -> Result<()> {
     let [path, step, rest @ ..] = args else { return Err(USAGE.into()) };
-    // The files and numbers first: nothing touches the chip on a typo.
+    // The files, numbers and regions first: nothing touches the chip on a typo.
     let step = match (step.as_str(), rest) {
         ("enter", []) => Step::Enter,
         ("run", []) => Step::Run,
         ("info", []) => Step::Info,
-        ("flash", [size, files @ ..]) if !files.is_empty() => Step::Flash { size: number(size)?, files: load(files)? },
+        ("flash", [size, files @ ..]) if !files.is_empty() => {
+            let (size, files) = (number(size)?, load(files)?);
+            check(size, &regions(&files))?;
+            Step::Flash { size, files }
+        }
         _ => return Err(USAGE.into()),
     };
     let mut tty = Tty::open(path)?;
@@ -63,7 +67,7 @@ fn run(log: &Log, args: &[String]) -> Result<()> {
         Step::Run => reset(log, &mut tty, "into the firmware", run_firmware),
         Step::Info => connect(log, &mut tty).map(drop),
         Step::Flash { size, files } => {
-            let regions: Vec<Region> = files.iter().map(|(offset, data)| Region { offset: *offset, data }).collect();
+            let regions = regions(&files);
             log.say(format_args!("resetting into download mode, and connecting at once"));
             enter_download(&mut tty)?;
             if let Err(e) = flash(log, &mut tty, size, &regions) {
@@ -120,6 +124,10 @@ fn drain(port: &mut impl Port, at_most: Duration) -> io::Result<Vec<u8>> {
             _ => return Ok(out),
         }
     }
+}
+
+fn regions(files: &[(u32, Vec<u8>)]) -> Vec<Region<'_>> {
+    files.iter().map(|(offset, data)| Region { offset: *offset, data }).collect()
 }
 
 /// `<offset>=<file>` each, read.

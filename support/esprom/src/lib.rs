@@ -29,7 +29,7 @@ mod slip;
 pub mod tty;
 
 pub use lines::{Lines, enter_download, run_firmware};
-pub use rom::{Error, Op, Region, Rom, SecurityInfo};
+pub use rom::{Error, Op, Region, Rom, SecurityInfo, check};
 
 use std::{io, time::Instant};
 

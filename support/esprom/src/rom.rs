@@ -182,10 +182,8 @@ impl<P: Port> Rom<P> {
     /// Writes each region into a flash of `flash_size` bytes, then checks each with the
     /// ROM's MD5. `Ok` only if all match.
     ///
-    /// The regions are checked first, and nothing is sent unless each is non-empty,
-    /// starts on a 4 KiB sector, ends inside the flash, and shares no sector with
-    /// another; `flash_size` is a multiple of 4 KiB up to 16 MiB. The ROM stays in
-    /// download mode afterwards: FLASH_END would leave it.
+    /// The regions are checked first, with [`check`], and nothing is sent unless they
+    /// pass. The ROM stays in download mode afterwards: FLASH_END would leave it.
     ///
     /// The first refused, malformed or missing reply ends the call: the ROM counts a
     /// refused block, so the next one would land in the wrong place, and keeps the
@@ -363,7 +361,11 @@ fn parse_security_info(data: &[u8]) -> Option<SecurityInfo> {
     })
 }
 
-fn check(flash_size: u32, regions: &[Region<'_>]) -> Result<(), Error> {
+/// What [`Rom::flash`] requires of its arguments: `flash_size` a multiple of 4 KiB up
+/// to 16 MiB, and each region non-empty, starting on a 4 KiB sector, ending inside the
+/// flash and sharing no sector with another. Public so that a caller can refuse a bad
+/// set before it resets the chip into download mode.
+pub fn check(flash_size: u32, regions: &[Region<'_>]) -> Result<(), Error> {
     if flash_size == 0 || !flash_size.is_multiple_of(SECTOR) || flash_size > FLASH_MAX {
         return Err(Error::Invalid("the flash size is not a multiple of 4 KiB up to 16 MiB"));
     }
