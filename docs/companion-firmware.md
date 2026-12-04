@@ -120,19 +120,30 @@ nothing and depends on nothing.
   is lost, looks like a heartbeat: this side never resends its state. The id must
   therefore be new at each start: the MCU draws it from its RNG with an entropy
   source on (see "Structure"), the SBC from the kernel's `getrandom`. The serial
-  port on the SBC must be raw with no echo, or a side would take its own hellos for
-  the peer's: the daemon opens it so, and a VM test checks it. Nothing tells the two
-  directions apart in a frame; whole-frame replay is not defended against, and USB
-  does not duplicate.
+  port on the SBC must be raw with no echo: the daemon opens it so, and a VM test
+  checks it. No call opens a tty raw, though, and a tty just created (a USB device
+  plugged in or re-enumerated, a virtio console added) is cooked with echo on, so
+  what the MCU sends between the daemon's open and its switch to raw comes back to
+  it. The daemon keeps that window short (raw at once, then both queues flushed),
+  and the echo seen in QEMU is mangled, a zero shown as `^@`, so it never decodes.
+  **A hello carrying a side's own session id is its own echo and is ignored**: no
+  peer, no state dropped. A peer that drew the same id, one start in 2^32, is then
+  never heard, and the link stays down until either side restarts. An echoed
+  message cannot be told from the peer's. Nothing tells the two directions apart
+  in a frame; whole-frame replay is not defended against, and USB does not
+  duplicate.
 - **Tests:** the hello's bytes are pinned literally. `just test` runs clippy on the
   crate, which is what enforces its bans on indexing, `unwrap` and `panic`. Every prefix and every
   single-byte change of valid frames (175 185 of them) yields no frame that was not
   sent. Random bytes and edited streams (20 000 each) yield none either. A model of
   two endpoints runs 2000 rounds of a channel that damages, drops and inserts bytes,
-  injects boot text and resets either side (3971 resets), then turns clean: every
-  message delivered was sent, in order, once, and after the hello held; both sides
-  are up within two periods of a clean channel; and each side sent exactly one hello
-  per start and per period.
+  injects boot text and resets either side (3870 resets), half of which echo the
+  other side's latest hello back to it whole (1950, of which 1032 survive the
+  channel and are read, each changing nothing), then turns clean: every message
+  delivered was sent, in order, once, and after the hello held; both sides are up
+  within two periods of a clean channel; and each side sent exactly one hello per
+  start and per period. The echo case, alone and in the model, failed before the
+  rule (the echo was taken for a new peer).
 - **Builds for the ESP32-S3** with Espressif's toolchain (`cargo +esp check -p link
   --target xtensa-esp32s3-none-elf -Zbuild-std=core`, with the development host's
   `esp` toolchain, Rust 1.97 since 2026-12-04), and for `thumbv6m-none-eabi`.
@@ -163,8 +174,10 @@ are to be passed on like those of any other input device.
   virtio console port, the tty `hvc0`.
 - **The daemon** (`system/src/hw/companion.rs`) watches the `tty` class at the scan
   and in uevents. The first matching tty is opened `O_RDWR|O_NOCTTY|O_NONBLOCK`, made
-  raw (the `tty` crate, which `esprom` uses too; input that came before is dropped),
-  and handed to `/companion` as fd 3, with one end of a `SOCK_SEQPACKET` pair as fd
+  raw (the `tty` crate, which `esprom` uses too: `TCSANOW`, then `TCIOFLUSH`, so it
+  does not stay cooked while output drains, and input that came before is dropped,
+  with the echo still queued in a driver that can flush: `cdc_acm` has a
+  `flush_buffer`, the virtio console's `hvc` has none), and handed to `/companion` as fd 3, with one end of a `SOCK_SEQPACKET` pair as fd
   4, `/dev/null` as 0 to 2, no environment, and nothing else. It runs as uid and gid
   1001 (not root, not the user process's 1000), with no groups and no capabilities,
   `no_new_privs`, in the cgroup `/companion`: `pids.max` 1 (it can start nothing),
@@ -209,9 +222,17 @@ are to be passed on like those of any other input device.
   ends, its starts fail while the port is gone, and it is up again after; a console
   plugged in only once the system is up, which the daemon learns of from the uevent
   alone and starts the companion on. In every
-  one, what the MCU reads from the SBC's first frame on is whole frames, none of them
-  its own. Each was seen failing first: with the tty left cooked, the MCU read its
-  own bytes echoed (`^C`, `^@` and its identity) between the SBC's frames; with uid
+  one, what the MCU reads is whole frames of the SBC's, but for the echo of its own
+  bytes in the window of an open, which it lets pass only before the first hello
+  of an SBC session (each open starts a companion under a new session id), and
+  only with no zero in it (the tty shows a zero as `^@`) or as its own hellos
+  whole. That echo was seen once under load, after the port came back, and every
+  time with a 1.5 s sleep put between the open and the switch to raw, which the
+  check then lets pass. Host: `Tty::open` on a pseudo-terminal, cooked and echoing
+  when made, leaves it raw with no echo and drops what came before (seen failing
+  with the flush or the raw mode left out). Each was seen failing first: with the
+  tty left cooked, the MCU read its own bytes echoed (`^C`, `^@` and its identity)
+  between the SBC's frames, and still does with the echo allowed at an open; with uid
   1000 the stand-in killed the companion; with no restart, the port's return was
   never seen; with a companion that died on boot text, the link was down after the
   noise; with a hello that did not end silence, no second `Companion up`; with the
