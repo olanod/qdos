@@ -334,8 +334,8 @@ the last-but-one row, and the reason the script should stay small.
 ## The update bundle
 
 Designed in A6, with a security review before it lands. The format, its reader and
-the slot write are built (`support/bundle`, 2026-12-03); nothing in the daemon uses
-them yet.
+the slot write are built (`support/bundle`, 2026-12-03), and so is the updater in the
+daemon that uses them (2026-12-04, below).
 
 - A bundle is a manifest, a signature, a slot image, and later optionally the MCU
   firmware. The slot image is what qdboot puts in the factory image, cut after its
@@ -365,32 +365,108 @@ As built:
   manifest must decode with no byte left over, name the caller's board and a version
   the caller takes, and give a length of whole blocks that fits the slot. Any refusal
   comes before the first write to the slot.
-- `apply` then wipes the first block and syncs, writes the rest while hashing it,
-  syncs, compares the hash, reads the written range back and compares again, and
-  writes the first block last. A stream that ends early, has a byte too many or does
-  not match the hash leaves the slot without its first block. One exception is in
-  the nature of the order: a failure of the very last sync leaves the first block
-  written but perhaps not on the medium.
-- The caller says which key, board and versions it accepts. Not decided: where the
-  private key is kept and who signs development builds, how the public key gets into
-  the image (compiled into the daemon, as sketched above, or a file qdboot puts in
-  the slot), and whether an equal or older version is refused.
-- qdboot writes `out/<image>.bundle` when given `--bundle-key` (the 32 raw bytes of an
-  ed25519 seed) and `--bundle-version`. No recipe passes them and no key is in the
-  tree.
-- Tests: about 54 000 inputs to the reader (random bytes, random signed manifests,
+- Two functions. `read_header` checks all of the above and names the bundle by the
+  SHA-256 of its signed message (the tag and the manifest), which through the
+  manifest's hash stands for the image too. `write_image` then wipes the first block
+  and syncs, writes the rest while hashing it, syncs, compares the hash, reads the
+  written range back and compares again, and writes the first block last. It reads
+  the image's bytes and nothing after them, since a drive is longer than the bundle
+  on it. A stream that ends early or does not match the hash leaves the slot without
+  its first block. One exception is in the nature of the order: a failure of the very
+  last sync leaves the first block written but perhaps not on the medium.
+- The caller says which key, board and versions it accepts. The daemon takes any
+  version (decision of 2026-12-04), the key in `/etc/qdos/bundle.pub` and the board in
+  `/etc/qdos/board`. qdboot puts both in every image's initrd: the key from
+  `--bundle-pub`, the board as its profile's name. An image without the key logs
+  `No bundle key: updates are off` and writes no slot.
+- Keys: `qdboot keygen <path>` writes `<path>.key` (the 32-byte seed, mode 0600, never
+  overwritten) and `<path>.pub`. The development pair is `keys/dev.key`, which git
+  ignores and the development host keeps, and `keys/dev.pub`, committed, which
+  `just install` passes. Building an image needs only the public half. qdboot writes
+  `out/<image>.bundle` when given `--bundle-key` (the seed) and `--bundle-version`; no
+  recipe does.
+
+The updater (`system/src/hw/update.rs`), as built:
+
+- Bundles come from a whole disk that is not the root's and starts with the tag: a
+  stick the laptop wrote with `dd`, or in QEMU a second drive. Block devices are looked
+  at when they appear, and those already there once the root is mounted. The source is
+  one function, so a spool on the data partition can replace or join it.
+- It runs in a blocking task of its own, which takes the boot, this boot's commit and
+  the drives in order.
+- It writes a slot only while the running slot is the committed one. During a trial
+  (`qd.trial` or lost state until this boot commits, or a running slot that is not
+  the committed one) a bundle is logged as ignored.
+- The record is `/qdos/update/record`, in a directory of mode 0700 that must be the
+  daemon's, replaced whole: written beside, synced, renamed over, the directory
+  synced. A format byte, then postcard: what each slot holds, a pending install (the
+  bundle, the image's length and hash, the target slot, `writing` or `armed` with the
+  arm's `seq`, trials used), and the last 8 failed bundles. A record that does not
+  decode counts as empty. If the record cannot be written, no slot is.
+- An install records `writing` (and forgets what the target held), writes the image,
+  records `armed` with the `seq` the arm will get, and arms, each step synced. It
+  does not reboot: the next boot tries the slot. Arming again records first too.
+- Skipped: a bundle on the failed list, one the other slot holds or is pending in,
+  and one the running slot holds. A stick left in installs once.
+- Failed: a verified bundle whose image fails its hash or the read-back, does not fit
+  the slot, or whose drive ends before its image does (checked before the first
+  write). Not failed: a read error, which may be a stick pulled out, a slot that
+  fails, or a stop. A stop of the system makes the drive's next read fail, which
+  leaves the slot without its first block.
+- At every boot once the root is mounted, and again after this boot's commit, the
+  record is compared with the boot state. `writing`: forgotten, the slot has no first
+  block. Armed, and the state's `seq` below the recorded one: the arm was lost; the
+  slot's hash is checked and it is armed again, no trial used. Still armed: nothing.
+  `seq` past it with the old slot committed: the trial ran; one trial used, and below
+  3 the hash is checked and the slot armed again, at 3 the bundle is marked failed.
+  The target committed: it holds the bundle. With the state lost nothing is written
+  until the commit has written it afresh; its `seq` of 1 then reads as a lost arm, so
+  the slot is armed again without a trial used.
+- That decision is one pure function (`record.rs`), with a host table of every case.
+- Log lines, as the tests match them: `Bundle 9c48a0ff version 2 on vdb: written to
+  slot B, armed`, `... ignored, a trial is running`, `... already in slot B`,
+  `... ignored, it failed before`, `... failed: <why>`, `Bundle 9c48a0ff version 2:
+  its trial in slot B did not commit`, `Slot B armed again (attempt 2 of 3)`,
+  `...: committed in slot B`.
+- In the boot chain the write of a 70 MB image (the quick build's), with its hash and
+  read-back, took 8 s with three VMs running and 18 s with nine.
+
+Tests:
+
+- Host: about 54 000 inputs to the reader (random bytes, random signed manifests,
   every prefix of a valid bundle, and every header, manifest and signature byte set to
   every other value), of which only the original is accepted; a fake slot that records
-  the order of writes and syncs and fails each of them in turn. In the boot chain, a
-  bundle of slot A applied to a zeroed slot B boots as a trial, and a bundle cut
-  halfway leaves a slot B that U-Boot refuses, with slot A booted in the same run.
-  Both were seen to fail: without the apply, and with an apply that skips the wipe.
+  the order of writes and syncs and fails each of them in turn; bytes after the image
+  left unread; the bundle's identity; the updater's decision table; the record's
+  codec, an undecodable record, and its file's modes; a stop that fails the next read.
+- Boot chain, applied by the harness before the boot: a bundle of slot A applied to a
+  zeroed slot B boots as a trial, and a bundle cut halfway leaves a slot B that U-Boot
+  refuses, with slot A booted in the same run. Both were seen to fail: without the
+  apply, and with an apply that skips the wipe.
+- Boot chain, by the updater, the bundle on a second virtio drive, read-only, padded
+  to 512 bytes and signed with `keys/dev.key`. Each image is slot A's with another OEM
+  name in its FAT boot sector, which nothing reads, so its bytes differ from both
+  slots'.
+  - `just bootchain_slow`: from the factory image, B is written and armed; the trial
+    of B ignores the drive, commits after its 30 s and records that B holds the
+    bundle; the boot after, with the drive still in, logs `already in slot B`, and the
+    state, slot A and slot B (the image, then zeros) are as the first boot left them.
+    Seen to fail without the running-slot rule: the third boot wrote slot A and armed
+    it.
+  - `just bootchain`: a trial reset before it commits is armed again from A, attempt
+    2 (failed without the "trial ran" row); a trial of B armed by hand ignores a valid
+    bundle and leaves both slots unchanged (failed without the trial rule: the trial
+    wrote slot A and armed it); a signed bundle with one image byte changed fails its
+    hash, nothing is armed, slot B has no first block, and the next boot skips it
+    (failed without the failed list: the second boot wrote it again).
 - Not shown: the read-back on a `File` reads the page cache, so it cannot catch a bad
-  medium, and the first block is never read back; no block device, SD card or power
-  cut has been tried; the bundle qdboot writes was compared with slot A by hand but
-  never applied by a test. Run once by hand and reverted: linked into the daemon
-  under eyra, a bundle was checked and applied to a slot in memory at boot on both
-  QEMU boards, and a changed manifest was refused.
+  medium, and the first block is never read back; no USB stick, SD card or power cut
+  has been tried, only a virtio drive and resets; a stick pulled out, a stop and a
+  power cut during the write, or between the record and the arm, are not run; the
+  lost arm, the third failed trial and lost state are host rows only; a read-only root
+  is not run; that the skipped bundle is not written again is shown by the log only,
+  since a second write would leave the same bytes; the bundle qdboot writes next to
+  the image is not applied by a test.
 
 For the review:
 

@@ -237,10 +237,18 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      Two boot-chain cases: an applied bundle boots as a trial, and an update cut
      short leaves a slot U-Boot refuses. Details and what is not shown:
      `docs/boot-updates.md`, "The update bundle".
-   - To come: the updater in the daemon (find the inactive slot, apply, record the
-     trial on `/qdos`, arm, arm again after a trial cut short), and with it three
-     decisions: how a bundle arrives, where the keys live, and which versions are
-     refused.
+   - Built (2026-12-04), for the security review: the updater in the daemon. It takes
+     a bundle from a whole disk that starts with the bundle tag and is not the root's,
+     writes it to the slot that is not running, records it on `/qdos/update/record`,
+     arms it, and arms it again after a trial cut short, up to three trials. It writes
+     no slot during a trial, and installs a bundle left in once. The images carry
+     `/etc/qdos/board` and `/etc/qdos/bundle.pub`; `qdboot keygen` makes a key pair,
+     and the development pair is `keys/dev.*`, its private half out of git. Any
+     validly signed version is taken. Four boot-chain cases (installed once and
+     committed, armed again after a reset, ignored during a trial, a bad image failed
+     once), each seen to fail first. Not shown: a stick pulled out, a stop or a power
+     cut during an install, a read-only root, real USB or SD hardware. Details:
+     `docs/boot-updates.md`, "The update bundle".
 7. **MCU leg:** flash the companion from the SBC (depends on track C).
 
 Steps 2 to 6 are designed in [boot-updates.md](boot-updates.md), whose decisions are
