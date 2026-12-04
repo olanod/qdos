@@ -2,7 +2,7 @@
 # does not use.
 [workspace]
 resolver = "3"
-members = ["boards/t4-s3"]
+members = ["app", "boards/t4-s3", "sim"]
 
 [profile.release]
 codegen-units = 1
