@@ -80,6 +80,7 @@ def endpoints(desc):
 
 class Fel:
     def __init__(self):
+        self.writable = [SCRATCH]  # a script may add a range it has reason to write
         self.fd = os.open(node(), os.O_RDWR)
         self.ep_in, self.ep_out = endpoints(os.read(self.fd, 4096))
         fcntl.ioctl(self.fd, CLAIM, struct.pack("I", 0))
@@ -129,7 +130,8 @@ class Fel:
         return v
 
     def write(self, addr, data):
-        require(data and addr in SCRATCH and addr + len(data) - 1 in SCRATCH, "write at 0x%x" % addr)
+        ok = any(addr in r and addr + len(data) - 1 in r for r in self.writable)
+        require(data and ok, "write at 0x%x" % addr)
         self.request(FEL_WRITE, addr, len(data))
         self.usb_write(data)
         self.status()

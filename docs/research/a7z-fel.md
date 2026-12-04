@@ -112,10 +112,12 @@ version after: b'AWUSBFEX'
 
 ## Leaving FEL without the button
 
-`a7z-fel/fel_reset.py` runs xfel's 44-byte `payload_write32` in the scratchpad for one
-write it allows and no other: `0x16aa0001` to `0x02050008`, the watchdog sunxi-tools
-uses for the A523 and, in PR #223, for the A733. Then it watches the USB bus. Four
-runs on 2026-12-04, each after a scratchpad round trip:
+`a7z-fel/fel_reset.py` runs xfel's 44-byte `payload_write32` in the scratchpad, only
+for the words its table allows. `now` writes `0x16aa0001` to `0x02050008`, the value
+and address sunxi-tools uses for the A523 and, in PR #223, for the A733. Radxa's U-Boot
+for the A733 names that register `srst`, a software reset, in a watchdog block at
+`0x02050000` (`ctl` +0x10, `cfg` +0x14, `mode` +0x18). The script then watches the
+USB bus. Four runs on 2026-12-04, each after a scratchpad round trip:
 
 | Run | Exec status | Device gone | FEL device back |
 |---|---|---|---|
@@ -124,7 +126,7 @@ runs on 2026-12-04, each after a scratchpad round trip:
 | 3 | answered | 0.25 s | 1.82 s |
 | 4 | answered | 0.05 s | 1.81 s |
 
-- The ROM answers the exec before the watchdog fires, then the board resets and is
+- The ROM answers the exec before the reset, then the board resets and is
   back in FEL in under 2 s. The ROM found nothing to boot (the board's boot media
   were not looked at), so a reset brings it back to us.
 - After each reset the new device took the udev rule's group, and the scratchpad
@@ -133,7 +135,40 @@ runs on 2026-12-04, each after a scratchpad round trip:
   a reset with no one at the board. A board that boots something from a card would
   leave FEL on reset instead; this one did not.
 
+- The watchdog proper is not understood yet. `long` writes `cfg` (reset the whole
+  system), `mode` with interval `0xb` (16 s in Linux's table for the older chips) and
+  a restart; the board reset 0.66 s after the first write, not 16 s. The interval's
+  encoding or the counter's clock differs here. Writing `mode` alone with interval
+  `0xb` at `0x02050008`, before `srst` was known, reset at once as `now` does.
+
+## 64-bit code, seen without a console
+
+SRAM A2 keeps its contents across that reset: 16 bytes written at `0x60000` read back
+unchanged after it (and before they were written they held leftovers, not zeros, so
+the ROM does not clear it).
+
+`a7z-fel/fel_aarch64.py` uses that as its witness. It clears 16 bytes at `0x60000` and
+writes an AArch64 program of eight instructions at `0x60100`: store `0xc0dea640` at
+`0x60000`, `dsb sy`, then write `srst`. Then it runs sunxi-tools' RMR thunk in the
+scratchpad: RVBAR (`0x08001004`) takes `0x60100`, and RMR the AArch64 and
+reset-request bits. Every word was disassembled with `llvm-mc` before the first run.
+
+| Run | Exec status | Gone | Back in FEL | `0x60000` after |
+|---|---|---|---|---|
+| 1 | answered | 0.25 s | 1.76 s | `0xc0dea640` |
+| 2 | answered | 0.20 s | 1.76 s | `0xc0dea640` |
+| 3 | answered | 0.10 s | 1.66 s | `0xc0dea640` |
+| control: same program written, a plain `srst`, no RMR | answered | 0.05 s | 1.87 s | `0x00000000` |
+
+- Our AArch64 code runs on the A733, entered through RVBAR and RMR from FEL, and can
+  reset the board back into FEL. The control shows the marker comes from the
+  program, not from the reset.
+- With no console, a value left in SRAM is enough to see what such code did.
+- The RVBAR address of PR #223 holds on this board.
+
 ## What it does not show
 
-- 64-bit code, DRAM, or any load bigger than 64 bytes.
+- DRAM, or any load bigger than 64 bytes. The swap-thunk SPL path, and so a U-Boot
+  SPL, still needs a serial console to be seen, and DRAM needs Allwinner's blob.
+- Why the watchdog's 16 s interval did not hold.
 - What `0x030060A0` means on the A733.
