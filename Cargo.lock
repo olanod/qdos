@@ -392,6 +392,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "companion"
+version = "0.1.0"
+dependencies = [
+ "link",
+ "postcard",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "conduits"
 version = "0.1.0"
 dependencies = [
@@ -1858,6 +1868,18 @@ dependencies = [
  "tui-widget-list",
  "ureq",
  "walkdir",
+]
+
+[[package]]
+name = "qdos-companion"
+version = "0.1.0"
+dependencies = [
+ "companion",
+ "eyra",
+ "link",
+ "postcard",
+ "rustix",
+ "tty",
 ]
 
 [[package]]

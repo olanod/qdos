@@ -17,6 +17,9 @@ members = [
   "support/bundle",
   "support/link",
   "support/esprom",
+  "support/tty",
+  "companion",
+  "companion/bin",
   "user-test",
 ]
 

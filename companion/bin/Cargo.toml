@@ -1,0 +1,22 @@
+[package]
+name = "qdos-companion"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# The companion process, packed at /companion in images whose board names an MCU.
+# Linked with eyra, so `just test` leaves it out of its workspace run; its logic is
+# the `companion` crate's.
+[[bin]]
+name = "qdos-companion"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"] }
+companion = { path = ".." }
+link = { path = "../../support/link" }
+postcard = { version = "1.1", default-features = false }
+rustix = { workspace = true, features = ["net", "rand"] }
+tty = { path = "../../support/tty" }
