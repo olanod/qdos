@@ -16,6 +16,7 @@ members = [
   "support/bootstate",
   "support/bundle",
   "support/link",
+  "support/esprom",
   "user-test",
 ]
 

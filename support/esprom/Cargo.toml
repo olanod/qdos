@@ -1,0 +1,9 @@
+[package]
+name = "esprom"
+version = "0.1.0"
+edition = "2024"
+
+# Few, and small: the client reads a less-trusted device.
+[dependencies]
+md-5 = { version = "0.11", default-features = false }
+rustix = { workspace = true, features = ["event", "fs", "termios"] }
