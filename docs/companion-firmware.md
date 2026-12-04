@@ -1,7 +1,8 @@
 # Companion firmware
 
 Design for track C of the [roadmap](roadmap.md), 2026-12-02; its decisions were made
-on 2026-12-03 (see the end). Nothing here is built. The facts come from [research/esp32-s3.md](research/esp32-s3.md), which cites its
+on 2026-12-03 (see the end). Milestones 1 to 3 are built; each says what it showed.
+The facts come from [research/esp32-s3.md](research/esp32-s3.md), which cites its
 sources and marks what is unconfirmed; section numbers below (§) refer to it.
 
 ## What the companion is
@@ -137,8 +138,10 @@ nothing and depends on nothing.
   `esp` toolchain, Rust 1.97 since 2026-12-04), and for `thumbv6m-none-eabi`.
   It uses edition 2021 and inherits nothing from the workspace. Not run on a chip.
 
-Logs travel as link frames. Early-boot and panic output goes to UART0 where the board
-exposes it: the T4-S3 does; on the T-Watch S3 only TX is reachable, on a test pad.
+Logs are meant to travel as link frames, once the link has messages. Until then the
+`t4-s3` binary logs to UART0 (the T4-S3 brings it out; on the T-Watch S3 only TX is
+reachable, on a test pad), and the USB port carries link frames alone, except a
+panic, which esp-backtrace prints there before the reset, and the ROM's boot text.
 
 **On the SBC, a companion process of its own owns the link** (Daniel, 2026-12-04).
 PID 1 spawns it and gives it the MCU's serial device; it parses frames with dropped
@@ -430,7 +433,8 @@ download mode, which needs two pins that the M1s dock does not bring out.
 Updates first, as on the SBC side.
 
 1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Done:
-   the firmware builds and runs, logs over the USB port, and the square blinks on
+   the firmware builds and runs, logs (over the USB port then, on UART0 since
+   milestone 3), and the square blinks on
    the panel (seen 2026-12-04). Its tearing signal
    does not reach GPIO18. Bench checks:
    - what opening and closing the serial port on Linux does to DTR/RTS, since a
@@ -448,6 +452,13 @@ Updates first, as on the SBC side.
    `esprom` recovered each of those, and firmware with the RTC watchdog armed or the
    super watchdog unfed, every time. The client is our own.
 3. **Link:** the `link` crate, the handshake, `sim`, and the daemon's side in QEMU.
+   Done 2026-12-04: the firmware runs the link on the T4-S3's USB port, PID 1 starts
+   the companion process on the board's device, and the VM tests play the MCU on a
+   virtio console. On the bench the companion binary, run from the laptop, holds the
+   link with the board, reports its silence while the chip sits in its ROM, and holds
+   it again once the watchdog brings the firmware back
+   ([research/t4-s3.md](research/t4-s3.md)). Not run: the companion under PID 1 on
+   the A7Z.
 4. **SBC-driven update** with rollback to the last good image, the faults injected in
    `sim` first and then on the board.
 5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.

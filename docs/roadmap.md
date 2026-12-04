@@ -1160,8 +1160,9 @@ plan reviewed first:
    log. What each leaves open is listed in its section.
 6. **C, milestone 1:** done: the firmware runs on the T4-S3 from its own workspace,
    and the panel lights. **Milestone 2** (recovery from the laptop): done,
-   with our own client. Of milestone 3, the link crate's frames and hello are
-   built; next is the companion process that owns the link on the SBC.
+   with our own client. **Milestone 3** (the link): done, in QEMU and between the
+   laptop and the T4-S3. Next is milestone 4, the SBC-driven update: the companion
+   flashes the firmware its image carries when the identity differs.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.
 
