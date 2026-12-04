@@ -65,10 +65,10 @@ fn random_regions_are_written_exactly() {
 }
 
 #[test]
-fn a_rom_that_never_answers_gets_eight_syncs_and_nothing_else() {
+fn a_rom_that_never_answers_gets_twenty_syncs_and_nothing_else() {
     let mut deaf = Deaf(0);
     assert!(matches!(Rom::connect(&mut deaf).map(drop), Err(Error::NoSync)));
-    assert_eq!(deaf.0, 8);
+    assert_eq!(deaf.0, 20);
 }
 
 /// Takes every request and answers none: counts the SYNCs, and fails on anything else.
@@ -98,7 +98,6 @@ fn an_armed_watchdog_is_turned_off_in_time() {
     session(&mut fake, 4 * MIB, &images).unwrap();
     assert!(fake.holds(&images));
     assert_eq!(fake.regs[&WDTCONFIG0], 0);
-    assert_eq!(fake.regs[&SWD_CONF], 0x84B0_0000);
 }
 
 /// One request sooner and the chip resets itself: the tty hangs up, and the client
@@ -156,8 +155,8 @@ fn regions_are_checked_before_anything_is_sent() {
         let result = rom.flash(*size, regions);
         assert!(matches!(result, Err(Error::Invalid(_))), "{size:#x} {regions:?}: {result:?}");
         drop(rom);
-        // SYNC, GET_SECURITY_INFO and the watchdogs' seven.
-        assert_eq!(fake.requests.len(), 9, "{size:#x} {regions:?}: sent after connecting");
+        // SYNC, GET_SECURITY_INFO and the watchdog's three.
+        assert_eq!(fake.requests.len(), 5, "{size:#x} {regions:?}: sent after connecting");
     }
     // Adjacent sectors are fine, and so is the end of the flash.
     let mut fake = FakeRom::new(1);
@@ -165,54 +164,38 @@ fn regions_are_checked_before_anything_is_sent() {
     Rom::connect(&mut fake).unwrap().flash(4 * MIB, &ok).unwrap();
 }
 
-/// Every frame of a session: only the nine commands, WRITE_REG and READ_REG only to the
-/// four watchdog registers and only right after GET_SECURITY_INFO, never an encrypted
-/// write.
+/// Every frame of a session: only the eight commands, no READ_REG ever, WRITE_REG only
+/// to the RTC watchdog's two registers and only right after GET_SECURITY_INFO, never an
+/// encrypted write.
 #[test]
 fn only_the_closed_set_is_sent() {
     let images = [Image { offset: 0x1000, data: vec![7; 3000] }, Image { offset: 0x30_0000, data: vec![9; 10] }];
     let mut fake = FakeRom::noisy(9);
     session(&mut fake, 4 * MIB, &images).unwrap();
     let ops: Vec<u8> = fake.requests.iter().map(|r| r.op).collect();
-    let closed = [
-        SYNC,
-        WRITE_REG,
-        READ_REG,
-        SPI_SET_PARAMS,
-        SPI_ATTACH,
-        SPI_FLASH_MD5,
-        GET_SECURITY_INFO,
-        FLASH_BEGIN,
-        FLASH_DATA,
-    ];
+    let closed =
+        [SYNC, WRITE_REG, SPI_SET_PARAMS, SPI_ATTACH, SPI_FLASH_MD5, GET_SECURITY_INFO, FLASH_BEGIN, FLASH_DATA];
     assert!(ops.iter().all(|op| closed.contains(op)), "{ops:02x?}");
-    let registers = [0x6000_8098, 0x6000_80B0, 0x6000_80B4, 0x6000_80B8];
+    let registers = [0x6000_8098, 0x6000_80B0];
     for (i, r) in fake.requests.iter().enumerate() {
         match r.op {
-            WRITE_REG | READ_REG => {
+            WRITE_REG => {
                 assert!(registers.contains(&r.word(0)), "{:#x}", r.word(0));
-                assert!((2..9).contains(&i) && ops[..2] == [SYNC, GET_SECURITY_INFO], "{ops:02x?}");
+                assert!((2..5).contains(&i) && ops[..2] == [SYNC, GET_SECURITY_INFO], "{ops:02x?}");
             }
             FLASH_BEGIN => assert_eq!((r.body.len(), r.word(4)), (20, 0), "encrypted"),
             FLASH_DATA => {}
             _ => assert_eq!(r.checksum, 0),
         }
     }
-    // esptool's disable_watchdogs, and nothing else written.
+    // The RTC watchdog unlocked, off and locked, and nothing else written.
     assert_eq!(
         fake.requests
             .iter()
             .filter(|r| r.op == WRITE_REG)
             .map(|r| (r.word(0), r.word(1), r.word(2)))
             .collect::<Vec<_>>(),
-        [
-            (WDTWPROTECT, 0x50D8_3AA1, !0),
-            (WDTCONFIG0, 0, !0),
-            (WDTWPROTECT, 0, !0),
-            (SWD_WPROTECT, 0x8F1D_312A, !0),
-            (SWD_CONF, 0x84B0_0000 | 1 << 31, !0),
-            (SWD_WPROTECT, 0, !0),
-        ]
+        [(WDTWPROTECT, 0x50D8_3AA1, !0), (WDTCONFIG0, 0, !0), (WDTWPROTECT, 0, !0),]
     );
 }
 
@@ -253,9 +236,9 @@ fn a_second_flash_starts_over() {
     rom.flash(4 * MIB, &regions(&images)).unwrap();
     drop(rom);
     // A block the ROM refuses for its checksum, and counts: that makes no difference
-    // to the next attempt. Before it: SYNC, GET_SECURITY_INFO, the watchdogs' seven,
+    // to the next attempt. Before it: SYNC, GET_SECURITY_INFO, the watchdog's three,
     // SPI_SET_PARAMS, SPI_ATTACH, FLASH_BEGIN and block 0.
-    let second_block = fake.requests.len() + 2 + 7 + 2 + 1 + 1;
+    let second_block = fake.requests.len() + 2 + 3 + 2 + 1 + 1;
     fake.fault = Some((second_block, Fault::BadChecksum));
     let images = [Image { offset: 0x1_0000, data: Rng(4).bytes(5000) }];
     let mut rom = Rom::connect(&mut fake).unwrap();

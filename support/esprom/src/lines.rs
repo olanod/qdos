@@ -21,13 +21,17 @@ const PAUSE: Duration = Duration::from_millis(100);
 /// Each step is (DTR, RTS) and how long to hold it.
 type Step = (bool, bool, Duration);
 
+/// The reset pair's hold into download mode: the ROM answered a SYNC sent 10 ms after
+/// it, and esptool's 100 ms let a firmware's 100 ms RTC watchdog win every time.
+const RESET_HOLD: Duration = Duration::from_millis(10);
+
 /// esptool's `usb_jtag_bootloader_reset` as pairs: set the flag, then reset through
 /// (1,1) rather than (0,0), which would clear it.
 const DOWNLOAD: [Step; 5] = [
     (false, false, PAUSE),
     (true, false, PAUSE),
     (true, true, Duration::ZERO),
-    (false, true, PAUSE),
+    (false, true, RESET_HOLD),
     (false, false, Duration::ZERO),
 ];
 
@@ -37,7 +41,8 @@ const FIRMWARE: [Step; 3] =
 
 /// Resets the chip into the ROM's download mode, which then prints its banner and
 /// waits for a SYNC. Works whatever the firmware is doing, as long as it leaves the USB
-/// port alone. Takes 300 ms.
+/// port alone. Returns 10 ms after the reset; connect at once, since an RTC watchdog
+/// the firmware armed keeps counting in download mode.
 pub fn enter_download(lines: &mut impl Lines) -> io::Result<()> {
     run(lines, &DOWNLOAD)
 }

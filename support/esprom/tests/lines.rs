@@ -33,9 +33,11 @@ fn into_download_mode() {
     let pairs: Vec<_> = steps.iter().map(|(p, _)| *p).collect();
     // The flag at (1,0), then the reset through (1,1), which keeps it.
     assert_eq!(pairs, [(0, 0), (1, 0), (1, 1), RESET, (0, 0)]);
-    for (i, min) in [(0, 100), (1, 100), (3, 100)] {
+    for (i, min) in [(0, 100), (1, 100), (3, 10)] {
         assert!(steps[i].1 >= Duration::from_millis(min), "{steps:?}");
     }
+    // The reset is held 10 ms, not esptool's 100: the caller connects at once.
+    assert!(steps[3].1 < Duration::from_millis(60), "{steps:?}");
 }
 
 #[test]

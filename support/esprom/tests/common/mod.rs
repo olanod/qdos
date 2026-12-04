@@ -21,7 +21,6 @@ const DEFAULT_SIZE: u32 = 2 * MIB;
 
 pub const SYNC: u8 = 0x08;
 pub const WRITE_REG: u8 = 0x09;
-pub const READ_REG: u8 = 0x0A;
 pub const SPI_SET_PARAMS: u8 = 0x0B;
 pub const SPI_ATTACH: u8 = 0x0D;
 pub const SPI_FLASH_MD5: u8 = 0x13;
@@ -29,12 +28,9 @@ pub const GET_SECURITY_INFO: u8 = 0x14;
 pub const FLASH_BEGIN: u8 = 0x02;
 pub const FLASH_DATA: u8 = 0x03;
 
-/// The watchdog registers the client may write, and the eFuse word the research read.
+/// The RTC watchdog's registers, the only ones the client may write.
 pub const WDTCONFIG0: u32 = 0x6000_8098;
 pub const WDTWPROTECT: u32 = 0x6000_80B0;
-pub const SWD_CONF: u32 = 0x6000_80B4;
-pub const SWD_WPROTECT: u32 = 0x6000_80B8;
-const EFUSE_MAC: u32 = 0x6000_7044;
 
 /// The value word of a reply that carries none, as the chip sent it.
 const ROM_VALUE: u32 = 0x2012_0707;
@@ -139,8 +135,6 @@ pub struct FakeRom {
     pub noise: Option<Rng>,
     pub fault: Option<(usize, Fault)>,
     rng: Rng,
-    /// What WRITE_REG's value word carries: the last value READ_REG read.
-    last_read: u32,
     /// If armed, the RTC watchdog resets the whole chip at this many requests after the
     /// first sync, unless turned off by then.
     pub watchdog: usize,
@@ -154,7 +148,6 @@ pub struct FakeRom {
 const WDT_ARMED: u32 = 0xC007_E214;
 const WDT_ENABLE: u32 = 1 << 31;
 const WDT_WKEY: u32 = 0x50D8_3AA1;
-const SWD_WKEY: u32 = 0x8F1D_312A;
 const EIO: i32 = 5;
 
 impl FakeRom {
@@ -171,12 +164,11 @@ impl FakeRom {
             flash_size: DEFAULT_SIZE,
             begin: None,
             last_error: 0,
-            regs: BTreeMap::from([(WDTCONFIG0, 0x4007_EE00), (SWD_CONF, 0x84B0_0000), (EFUSE_MAC, 0xE664_D5B0)]),
+            regs: BTreeMap::from([(WDTCONFIG0, 0x4007_EE00)]),
             security_info: SECURITY_INFO,
             noise: None,
             fault: None,
             rng: Rng(seed ^ 0x5EED),
-            last_read: 0,
             watchdog: usize::MAX,
             since_sync: None,
             dead: None,
@@ -195,15 +187,9 @@ impl FakeRom {
         fake
     }
 
-    /// A write the chip takes: the watchdogs' registers only while their key is in
-    /// their write-protect register.
+    /// A write the chip takes: WDTCONFIG0 only while the key is in WDTWPROTECT.
     fn write_reg(&mut self, addr: u32, value: u32, mask: u32) {
-        let unlocked = |protect, key| self.regs.get(&protect) == Some(&key);
-        let locked = match addr {
-            WDTCONFIG0 => !unlocked(WDTWPROTECT, WDT_WKEY),
-            SWD_CONF => !unlocked(SWD_WPROTECT, SWD_WKEY),
-            _ => false,
-        };
+        let locked = addr == WDTCONFIG0 && self.regs.get(&WDTWPROTECT) != Some(&WDT_WKEY);
         if !locked {
             let old = self.regs.get(&addr).copied().unwrap_or(0);
             self.regs.insert(addr, old & !mask | value & mask);
@@ -346,14 +332,10 @@ impl FakeRom {
                     info.iter().enumerate().map(|(i, &b)| (b, (5..12).contains(&i) || i >= 16)).collect();
                 vec![self.reply_with(op, Some(0), &data, 0, 0)]
             }
-            READ_REG if body.len() == 4 => {
-                self.last_read = self.regs.get(&word(body, 0)).copied().unwrap_or(0);
-                vec![self.reply(op, Some(self.last_read), &[], 0, 0)]
-            }
             WRITE_REG if body.len() == 16 => {
                 self.write_reg(word(body, 0), word(body, 1), word(body, 2));
-                // A value word of no meaning, as captured; noise when noisy.
-                let value = self.noise.is_none().then_some(self.last_read);
+                // A value word of no meaning, 0 as captured; noise when noisy.
+                let value = self.noise.is_none().then_some(0);
                 vec![self.reply(op, value, &[], 0, 0)]
             }
             SPI_SET_PARAMS if body.len() == 24 => {
@@ -418,8 +400,8 @@ impl FakeRom {
         self.reply_with(op, value, &data, error, last_two)
     }
 
-    /// `value` for a command that defines it; an `error` of 0 is a success, which
-    /// carries the last error code, stale.
+    /// `value` where the captured value word was not the usual one; an `error` of 0 is
+    /// a success, which carries the last error code, stale.
     fn reply_with(&mut self, op: u8, value: Option<u32>, data: &[(u8, bool)], error: u8, last_two: u16) -> Reply {
         let (value, last_two, stale) = match (&mut self.noise, value) {
             (Some(rng), v) => (v.unwrap_or(rng.next() as u32), rng.next() as u16, rng.byte()),

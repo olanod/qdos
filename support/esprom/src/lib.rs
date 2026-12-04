@@ -5,11 +5,12 @@
 //!
 //! The chip is less trusted than the host, so the client is narrow by construction:
 //!
-//! - It can send nine commands and no other: SYNC, GET_SECURITY_INFO, SPI_SET_PARAMS,
-//!   SPI_ATTACH, FLASH_BEGIN, FLASH_DATA, SPI_FLASH_MD5, and READ_REG and WRITE_REG to
-//!   four fixed watchdog registers. No public function takes a register address, so
-//!   it cannot express an eFuse write. No RAM download, stub, FLASH_END, compressed
-//!   write, baud change or flash read.
+//! - It can send eight commands and no other: SYNC, GET_SECURITY_INFO, SPI_SET_PARAMS,
+//!   SPI_ATTACH, FLASH_BEGIN, FLASH_DATA, SPI_FLASH_MD5, and WRITE_REG, three times when
+//!   connecting, to the RTC watchdog's two registers, to turn it off. No public
+//!   function takes a register address, so it cannot express an eFuse write. No
+//!   register read, RAM download, stub, FLASH_END, compressed write, baud change or
+//!   flash read.
 //! - Nothing the device sends can make it panic, and a reply longer than any the
 //!   protocol defines is dropped.
 //! - Any refused, malformed or missing reply ends the operation, and every wait has a

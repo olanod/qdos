@@ -4,10 +4,14 @@
 //! esprom <tty> enter                                 reset into download mode
 //! esprom <tty> run                                   reset into the firmware
 //! esprom <tty> info                                  sync and GET_SECURITY_INFO, in download mode
-//! esprom <tty> flash <flash-size> <offset>=<file>... enter, write, verify, run
+//! esprom <tty> flash <flash-size> <offset>=<file>... enter, connect, write, verify, run
 //! ```
 //!
 //! Sizes and offsets are decimal, `0x` hex, or with an `M` for MiB: `flash 16M 0x10000=app.bin`.
+//!
+//! `info` after a separate `enter` can lose to an RTC watchdog the firmware armed, which
+//! keeps counting in download mode; `flash` connects right after the reset, and does not
+//! wait to show the ROM's banner, which the sync skips.
 
 #![deny(unsafe_code)]
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -59,8 +63,9 @@ fn run(log: &Log, args: &[String]) -> Result<()> {
         Step::Run => reset(log, &mut tty, "into the firmware", run_firmware),
         Step::Info => connect(log, &mut tty).map(drop),
         Step::Flash { size, files } => {
-            reset(log, &mut tty, "into download mode", enter_download)?;
             let regions: Vec<Region> = files.iter().map(|(offset, data)| Region { offset: *offset, data }).collect();
+            log.say(format_args!("resetting into download mode, and connecting at once"));
+            enter_download(&mut tty)?;
             if let Err(e) = flash(log, &mut tty, size, &regions) {
                 log.say(format_args!("the chip is left in download mode; `esprom {path} run` starts its firmware"));
                 return Err(e);
@@ -74,7 +79,7 @@ fn connect<'t>(log: &Log, tty: &'t mut Tty) -> Result<Rom<&'t mut Tty>> {
     let rom = Rom::connect(tty)?;
     let info = rom.security_info();
     log.say(format_args!(
-        "synced, watchdogs off: chip id {}, flags {:#x}, flash encryption count {}, key purposes {:02x?}, api {}",
+        "synced, RTC watchdog off: chip id {}, flags {:#x}, flash encryption count {}, key purposes {:02x?}, api {}",
         info.chip_id, info.flags, info.flash_crypt_cnt, info.key_purposes, info.api_version
     ));
     Ok(rom)

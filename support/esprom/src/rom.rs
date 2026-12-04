@@ -25,27 +25,23 @@ pub enum Op {
     FlashData = 0x03,
     Sync = 0x08,
     WriteReg = 0x09,
-    ReadReg = 0x0A,
     SpiSetParams = 0x0B,
     SpiAttach = 0x0D,
     SpiFlashMd5 = 0x13,
     GetSecurityInfo = 0x14,
 }
 
-/// The registers WRITE_REG and READ_REG can reach: the RTC watchdog's and the super
-/// watchdog's (esptool v5.7.0, `targets/esp32s3.py`).
+/// The registers WRITE_REG can reach: the RTC watchdog's configuration and its write
+/// protection (esptool v5.7.0, `targets/esp32s3.py`).
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum Reg {
     WdtConfig0 = 0x6000_8098,
     WdtWprotect = 0x6000_80B0,
-    SwdConf = 0x6000_80B4,
-    SwdWprotect = 0x6000_80B8,
 }
 
+/// Written to WDTWPROTECT, it unlocks the RTC watchdog's registers.
 const WDT_WKEY: u32 = 0x50D8_3AA1;
-const SWD_WKEY: u32 = 0x8F1D_312A;
-const SWD_AUTO_FEED_EN: u32 = 1 << 31;
 
 const CHIP_ESP32S3: u32 = 9;
 const SYNC_BODY: [u8; 36] = {
@@ -68,14 +64,16 @@ const FLASH_MAX: u32 = 16 * MIB;
 const DEFAULT_WAIT: Duration = Duration::from_secs(3);
 const BEGIN_SECS_PER_MIB: u64 = 30;
 const MD5_SECS_PER_MIB: u64 = 8;
-const SYNC_ATTEMPTS: usize = 8;
-const SYNC_WAIT: Duration = Duration::from_millis(200);
-/// The ROM answers one SYNC eight times, at once: quiet after a reply means the rest
-/// have come.
-const SYNC_QUIET: Duration = Duration::from_millis(100);
+/// The ROM answered a SYNC sent 10 ms after the reset, within 30 ms of it. Short
+/// attempts, a second in all, so the watchdog write lands soon after the reset.
+const SYNC_ATTEMPTS: usize = 20;
+const SYNC_WAIT: Duration = Duration::from_millis(50);
+/// The ROM answers one SYNC eight times, within 1 to 2 ms of each other: quiet after a
+/// reply means the rest have come.
+const SYNC_QUIET: Duration = Duration::from_millis(20);
 /// The longest wait for that quiet, after the first reply: a trickle of bytes cannot
-/// hold the connection longer, and the watchdog writes are due.
-const SYNC_DRAIN: Duration = Duration::from_millis(500);
+/// hold the connection longer, and the watchdog write is due.
+const SYNC_DRAIN: Duration = Duration::from_millis(100);
 /// Bytes outside good frames that connecting skips, over all attempts. The ROM's
 /// banner is about 150.
 const SYNC_NOISE_MAX: usize = 4096;
@@ -163,7 +161,7 @@ impl<P: Port> Rom<P> {
     /// Syncs with the ROM, skipping the text it prints when it starts, and checks with
     /// GET_SECURITY_INFO that this is an ESP32-S3 with no secure boot, secure download
     /// mode or flash encryption; on any other chip nothing more is sent. Then turns the
-    /// watchdogs off at once, before the one our firmware armed resets the chip.
+    /// RTC watchdog off at once, before one our firmware armed resets the chip.
     pub fn connect(port: P) -> Result<Self, Error> {
         let mut link = Link { port, reader: Reader::new() };
         link.sync()?;
@@ -173,7 +171,7 @@ impl<P: Port> Rom<P> {
             return Err(Error::Chip(security));
         }
         let mut rom = Self { link, security };
-        rom.disable_watchdogs()?;
+        rom.rtc_watchdog_off()?;
         Ok(rom)
     }
 
@@ -210,32 +208,24 @@ impl<P: Port> Rom<P> {
         Ok(())
     }
 
-    /// esptool's `disable_watchdogs` for an ESP32-S3 on USB-Serial-JTAG: the RTC
-    /// watchdog off, the super watchdog fed by the hardware. The USB lines' reset is a
-    /// core reset, which leaves the RTC watchdog running, and the ROM does not feed it.
+    /// The RTC watchdog off: unlock, disable, lock, as esptool's `disable_watchdogs`
+    /// does. The USB lines' reset is a core reset, which leaves a watchdog our firmware
+    /// armed counting, and the ROM does not feed it. On the board, these writes done 31
+    /// ms after the reset beat a 100 ms watchdog every time, and done at 122 ms lost to it
+    /// every time.
     ///
-    /// Seen on the board: with a firmware that arms it for 4 s, the whole chip reset
-    /// 3.3 s into download mode; with these writes sent 0.2 s after the sync, the
-    /// session lived. This is the only place that sends WRITE_REG or READ_REG.
-    fn disable_watchdogs(&mut self) -> Result<(), Error> {
+    /// esptool also hands the super watchdog to the hardware; that is left out, since a
+    /// session lived 40 s with its auto-feed off and nothing written. This is the only
+    /// place that sends WRITE_REG.
+    fn rtc_watchdog_off(&mut self) -> Result<(), Error> {
         self.write_reg(Reg::WdtWprotect, WDT_WKEY)?;
         self.write_reg(Reg::WdtConfig0, 0)?;
-        self.write_reg(Reg::WdtWprotect, 0)?;
-        self.write_reg(Reg::SwdWprotect, SWD_WKEY)?;
-        let conf = self.read_reg(Reg::SwdConf)?;
-        self.write_reg(Reg::SwdConf, conf | SWD_AUTO_FEED_EN)?;
-        self.write_reg(Reg::SwdWprotect, 0)
+        self.write_reg(Reg::WdtWprotect, 0)
     }
 
     fn write_reg(&mut self, reg: Reg, value: u32) -> Result<(), Error> {
         let body = words([reg as u32, value, u32::MAX, 0]);
         self.link.command(Op::WriteReg, &body, 0, 0, DEFAULT_WAIT).map(drop)
-    }
-
-    /// The register's value, which READ_REG's reply carries in its value word.
-    fn read_reg(&mut self, reg: Reg) -> Result<u32, Error> {
-        let (value, _) = self.link.command(Op::ReadReg, &(reg as u32).to_le_bytes(), 0, 0, DEFAULT_WAIT)?;
-        Ok(value)
     }
 
     /// FLASH_BEGIN, which erases the region's sectors, then its blocks; the last is
