@@ -47,3 +47,43 @@ The ROM can be given a bootloader to run from RAM over this link. If that works 
 the A733, a U-Boot under development is tried without writing a card, and a board
 with a broken card or bootloader is recovered from the host. Whether to build that
 into qdboot is a decision for track D, after the stock image has been booted.
+
+# What is known of FEL on the A733 (read 2026-12-04)
+
+From the sources of sunxi-tools (master, PR #223, PRs #257–259, deece's commit
+f179dd2), xfel (master, `chips/a733.c`), Radxa's build tree and published notes, read
+on 2026-12-04. The full notes, with every source, are kept outside git in
+`target/research/a733-fel-research.md`. "Reported" means a third party's result,
+not one seen here.
+
+- **Tools.** sunxi-tools master has no A733 entry. Two unmerged layouts give one:
+  PR #223, and f179dd2 (SPL at `0x47000`, swap `0x47000..0x48C00`, scratch
+  `0x71000` or `0xEE800`, RVBAR `0x08001004`, watchdog `0x02050008 <- 0x16aa0001`).
+  f179dd2 is reported working on an A7Z. xfel master reads and writes words through
+  small stubs and reads the SID and eFuses, with no DRAM init, no reset and no
+  64-bit jump. Allwinner's own tools are closed.
+- **Protocol.** The same as the older chips: AWUC/AWUS framing, commands `0x001`
+  version, `0x101` write, `0x102` exec (AArch32, returns with `bx lr`), `0x103` read.
+  One change: the A733's ROM answers a read it refuses with an 8-byte status in place
+  of the data (sunxi-tools PR #259). AArch64 is reached through RVBAR and RMR.
+- **DRAM.** No open DRAM init exists for the A733, upstream or elsewhere. Every
+  working path runs an Allwinner blob: vendor boot0 from a card, with a key on the
+  UART to enter FEL with DRAM up, or Radxa's mainline-derived SPL, which calls
+  `ddr.bin` and as shipped (296 KiB) fits neither FEL layout. So a U-Boot of our own
+  loaded over FEL waits on DRAM, and DRAM waits on a blob.
+- **What can write lasting state.** Only code we run: the eFuses (through the SID at
+  `0x03006000..0x030063FF` and the switch at `0x07090204`) and the storage
+  controllers. The four ROM commands write RAM only. Our scripts refuse those
+  addresses; the first ones write nothing but the scratchpad.
+- **Leaving FEL.** A stub that writes the watchdog, or a power cycle.
+
+## The first code on the chip
+
+`a7z-fel/fel_read32.py`: writes a 16-byte pattern to the scratchpad the ROM reports
+(`0xEE800`) and reads it back, then runs xfel's 48-byte `payload_read32` there (decoded
+in the script: cache and TLB maintenance, one load, one store, `bx lr`) for the chip id
+(`0x03006200..0x0300620C`) and the word xfel and sunxi-tools read as the secure-boot
+state (`0x030060A0`, zero meaning not fused; not confirmed for the A733). Every write
+and the exec are asserted inside `0xEE800..0xEE840`, every read target inside that
+fixed list. Not run yet: since the host's restart its usbfs node is
+`root:root rw-rw-r--`, so it cannot be opened for writing without a udev rule.
