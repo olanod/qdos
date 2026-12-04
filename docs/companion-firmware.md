@@ -284,11 +284,12 @@ firmware/
   it. The test binaries keep their log on the USB port (esp-println's backend is one
   per package).
 - **Session id:** the hardware RNG with the SAR ADC turned on as its entropy source
-  (esp-hal's `TrngSource`, the code Espressif's bootloader runs), then off again.
+  (esp-hal's `TrngSource`, its counterpart of ESP-IDF's `bootloader_random_enable`),
+  then off again.
   Never 0: a 0 is drawn again. No counter in RTC memory: one alone repeats after a
   power-on, and the RNG with its source on needs none.
-- **Identity:** the SHA-256 that espflash appends to the app image, which the
-  bootloader checks before it starts the app. The firmware takes the partition it was
+- **Identity:** the SHA-256 that espflash appends to the app image, of all the app's
+  bytes before it (ESP-IDF's "App Image Format"). The firmware takes the partition it was
   booted from (MMU entry 0, esp-bootloader-esp-idf's `booted_partition`), reads the
   hash after the app's segments and checks it against the app's bytes in flash. It
   covers the app, not the bootloader or the partition table. If it cannot be read the
@@ -303,8 +304,8 @@ firmware/
 - **Building host code from the firmware's workspace:** `firmware/.cargo/config.toml`
   builds for Xtensa with its own `core` (`build-std`), which breaks a host build, and
   cargo reads its configuration from the working directory, not from the manifest's.
-  So `just test` and `just sim` run `cargo +esp --manifest-path firmware/Cargo.toml`
-  from the repository's root: Espressif's toolchain, which carries the host's `std`,
+  So `just test` and `just sim` run `cargo +esp <command> --manifest-path
+  firmware/Cargo.toml` from the repository's root: Espressif's toolchain, which carries the host's `std`,
   without the firmware's configuration. A `--config 'unstable.build-std=[]'` does
   not undo the setting (cargo merges arrays). `just firmware` builds with `-p t4-s3`,
   so that `sim`'s features (embedded-io's `std`) stay out of the Xtensa build.

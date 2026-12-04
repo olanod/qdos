@@ -130,8 +130,8 @@ fn identity(flash: FLASH<'_>) -> Result<[u8; 32], partitions::Error> {
     table.booted_partition()?.ok_or(partitions::Error::Invalid)?.sha256(&mut flash)
 }
 
-/// New at each start: the hardware RNG with the SAR ADC on as its entropy source, as
-/// Espressif's bootloader turns it on, gives true random numbers with the radios off.
+/// New at each start: the hardware RNG with the SAR ADC on as its entropy source gives
+/// true random numbers with the radios off (Espressif's "Random Number Generation").
 fn session_id(rng: RNG<'_>, adc: ADC1<'_>) -> NonZeroU32 {
     let _entropy = TrngSource::new(rng, adc);
     let rng = Rng::new();

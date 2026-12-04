@@ -2,9 +2,9 @@
 //! it: an image for offset 0 of the flash, as `just firmware` writes it (Espressif's
 //! bootloader, a partition table at `0x8000`, the app).
 //!
-//! The identity is the SHA-256 that the image's builder appends to the app and that
-//! the bootloader checks before it starts it (ESP-IDF's "App Image Format"). The
-//! firmware reads the same 32 bytes from its booted partition and checks them against
+//! The identity is the SHA-256 that the image's builder appends to the app, of all the
+//! app's bytes before it (ESP-IDF's "App Image Format", where it is for "detecting
+//! corruption"). The firmware reads the same 32 bytes from its booted partition and checks them against
 //! the app's bytes in its flash. It covers the app alone, not the bootloader or the
 //! partition table.
 
