@@ -1847,6 +1847,7 @@ dependencies = [
  "btrfs",
  "bundle",
  "color-eyre",
+ "companion",
  "cpio",
  "crc32fast",
  "crossterm",
@@ -1889,6 +1890,7 @@ dependencies = [
  "bootstate",
  "btrfs",
  "bundle",
+ "companion",
  "etherparse",
  "eyra",
  "postcard",
@@ -1901,6 +1903,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "tty",
 ]
 
 [[package]]
@@ -1918,6 +1921,7 @@ dependencies = [
  "bootstate",
  "btrfs",
  "bundle",
+ "link",
  "qdos-system",
  "qdos-system-api",
  "rusty-input",

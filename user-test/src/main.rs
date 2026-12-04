@@ -6,7 +6,8 @@
 //! kernel command line it forks a child that only waits, then breaks the protocol,
 //! exits, or fills memory until it is killed; with `=ignore-term` it ignores
 //! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
-//! writes to its stderr without pause.
+//! writes to its stderr without pause; with `=companion` it tries to kill the
+//! companion process.
 
 use std::{
     collections::BTreeMap,
@@ -154,6 +155,7 @@ fn talk(connection: &OwnedFd) {
         }
         // SAFETY: sets a disposition, and no handler.
         Some("ignore-term") => drop(unsafe { signal(SIGTERM, SIG_IGN) }),
+        Some("companion") => kill_companion(),
         Some("flood") => {
             // SAFETY: as above.
             unsafe { signal(SIGTERM, SIG_IGN) };
@@ -432,6 +434,22 @@ fn fork_idle() {
         -1 => eprintln!("child: {}", std::io::Error::last_os_error()),
         pid => eprintln!("child: {pid}"),
     }
+}
+
+/// Waits for the companion's pid, which its cgroup shows though `/proc` does not,
+/// and sends it SIGKILL; prints `kill companion <pid>: …`.
+fn kill_companion() {
+    for _ in 0..100 {
+        let pids = fs::read_to_string("/sys/fs/cgroup/companion/cgroup.procs").unwrap_or_default();
+        if let Some(pid) = pids.lines().find_map(|pid| rustix::process::Pid::from_raw(pid.parse().ok()?)) {
+            return match rustix::process::kill_process(pid, rustix::process::Signal::KILL) {
+                Ok(()) => eprintln!("kill companion {pid}: killed"),
+                Err(e) => eprintln!("kill companion {pid}: {}", std::io::Error::from(e)),
+            };
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("kill companion: none found");
 }
 
 /// `key:` and what `path` holds, trimmed.

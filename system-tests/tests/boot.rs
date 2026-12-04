@@ -8,8 +8,11 @@
 //! the boot script would add (`out/direct.cmdline`) in `QDOS_CMDLINE`.
 
 mod common;
+#[path = "common/mcu.rs"]
+mod mcu;
 
 use common::Vm;
+use mcu::Mcu;
 use std::{
     env,
     io::{self, Write},
@@ -363,6 +366,149 @@ fn a_dead_kernel_is_reset() {
         reported == (true, true, 1) && !first.contains(WATCHDOG_RESET),
         "each boot logs the watchdog, and only the second its reset, once: (first, second, resets) = {reported:?}",
     );
+}
+
+/// For the companion to say what it heard, once the boot markers are in.
+const COMPANION_TIMEOUT: Duration = Duration::from_secs(5);
+const COMPANION_UP: &str = " INFO companion: Companion up";
+const COMPANION_SILENT: &str = " WARN companion: Companion silent";
+/// The MCU's hello as the daemon logs it: the first four bytes of its identity.
+const COMPANION_HELLO: &str = " INFO companion: Companion: hello version 1, identity 5a5a5a5a";
+const COMPANION_ENDED: &str = "Companion ended";
+/// How the stop ends it.
+const COMPANION_STOPPED: &str = " INFO companion: Companion stopped: signal 9";
+
+/// The MCU says hello, the companion answers, and the daemon logs the hello and
+/// the link up. Boot text and bytes at random on the line change nothing: the
+/// companion still hears the MCU, and the MCU it. At no time does the MCU read
+/// its own frames back, or anything but whole frames.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn the_companion_holds_the_link() {
+    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_holds_the_link", "");
+    let (mut after_noise, mut heard) = (String::new(), false);
+    if vm.booted() {
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
+        let mark = vm.log().len();
+        let hellos = mcu.hellos().len();
+        let boot = b"ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)\r\n";
+        let mut seed = 0x9e37_79b9_u32;
+        for _ in 0..30 {
+            let random: Vec<u8> = (0..200)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect();
+            mcu.inject(&[&boot[..], &random, &[0, 7, 1, b'Q', b'D']].concat());
+            sleep(Duration::from_millis(100));
+        }
+        // The SBC's hellos through the noise, three seconds of it, and two after.
+        let deadline = Instant::now() + COMPANION_TIMEOUT;
+        while mcu.hellos().len() < hellos + 5 && Instant::now() < deadline {
+            sleep(Duration::from_millis(100));
+        }
+        heard = mcu.heard();
+        after_noise = vm.log()[mark..].to_string();
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    // First: with an echo nothing else holds.
+    mcu.check_clean();
+    assert!(heard, "the SBC's last hello did not hear the MCU");
+    for line in [COMPANION_ENDED, COMPANION_SILENT, "Companion down", "Companion: hello"] {
+        assert!(!after_noise.contains(line), "after the noise: {line}");
+    }
+    vm.check_board(BOOT_MARKERS, &[COMPANION_HELLO, COMPANION_UP, "System shutting down", COMPANION_STOPPED]);
+}
+
+/// The MCU stops: the daemon logs it silent. It starts again under a new session
+/// id: its hello is logged again, and the link is up again.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_silent_mcu_is_noticed_and_its_return_too() {
+    let (mut vm, mcu, _socket) = boot_with_mcu("a_silent_mcu_is_noticed_and_its_return_too", "");
+    if vm.booted() {
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
+        mcu.speak(false);
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_SILENT));
+        mcu.restart();
+        mcu.speak(true);
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.split_once(COMPANION_SILENT).is_some_and(|(_, after)| after.contains(COMPANION_UP)));
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    let ending = [COMPANION_HELLO, COMPANION_UP, COMPANION_SILENT, COMPANION_HELLO, COMPANION_UP, COMPANION_STOPPED];
+    vm.check_board(BOOT_MARKERS, &ending);
+    assert!(!vm.log().contains(COMPANION_ENDED), "the companion ended");
+    mcu.check_clean();
+}
+
+/// The companion runs as a user of its own, with no capabilities, as the kernel
+/// says: not root, and not the user process, which can see its pid in its cgroup
+/// but cannot kill it.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn the_companion_runs_as_its_own_user() {
+    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_runs_as_its_own_user", "qd.user-test=companion");
+    let tried = " INFO user: kill companion ";
+    if vm.booted() {
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP) && log.contains(tried));
+        // Long enough for its end to be logged, had it been killed.
+        sleep(Duration::from_millis(500));
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    let log = vm.log();
+    let started = " INFO companion: Started the companion on hvc0 (pid ";
+    let pid = log.split_once(started).and_then(|(_, rest)| rest.split_once(", ")).map_or("none", |(pid, _)| pid);
+    let started = format!("{started}{pid}, uid 1001 1001 1001 1001, capabilities 0000000000000000)");
+    let denied = format!("{tried}{pid}: Operation not permitted (os error 1)");
+    // The stand-in tries as soon as the companion is there, which can be before the link is up.
+    vm.check_board(&[BOOT_MARKERS, &[&denied]].concat(), &[&started, COMPANION_UP, "System shutting down", COMPANION_STOPPED]);
+    assert!(!log.contains(COMPANION_ENDED), "the companion ended");
+    mcu.check_clean();
+}
+
+/// The MCU's console leaves, which hangs up the companion's tty: it ends, and the
+/// daemon logs it and runs on. While the console is gone the companion's start
+/// fails, and once it is back the companion is started again and the link is up.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_companion_that_ends_is_started_again() {
+    let (mut vm, mcu, _socket) = boot_with_mcu("a_companion_that_ends_is_started_again", "");
+    let ended = " WARN companion: Companion ended: exit code 1";
+    let failed = " WARN companion: Starting the companion on hvc0 failed";
+    if vm.booted() {
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
+        vm.monitor("device_del mcu");
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(failed));
+        vm.monitor("device_add virtconsole,chardev=mcu,id=mcu");
+        let up_again = |log: &str| log.split_once(failed).is_some_and(|(_, after)| after.contains(COMPANION_UP));
+        // The backoff, at most 4 s by then, and the link.
+        vm.wait_until(COMPANION_TIMEOUT * 2, up_again);
+        vm.monitor("sendkey ctrl-alt-delete");
+        vm.wait_for_exit();
+    }
+    let again = " INFO companion: Companion: starting again in ";
+    let ending = [COMPANION_UP, ended, again, failed, again, "Started the companion on hvc0", COMPANION_HELLO, COMPANION_UP];
+    vm.check_board(BOOT_MARKERS, &[&ending[..], &["System shutting down", COMPANION_STOPPED]].concat());
+    mcu.check_clean();
+}
+
+/// Boots with `words` and a virtio console for the MCU, `hvc0` in the VM, whose
+/// other end is a socket QEMU serves in the directory returned, and the MCU on it.
+fn boot_with_mcu(test: &str, words: &str) -> (Vm, Mcu, tempfile::TempDir) {
+    // A socket's path is short: not under `target/`.
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("mcu");
+    let chardev = format!("socket,id=mcu,path={},server=on,wait=off", socket.display());
+    let console = ["-device", "virtio-serial-pci", "-chardev", &chardev, "-device", "virtconsole,chardev=mcu,id=mcu"];
+    let cmdline = format!("panic=-1 {} {words}", var("QDOS_CMDLINE"));
+    let vm = Vm::boot_with(test, &cmdline, &[&["-no-reboot"][..], &console].concat());
+    (vm, Mcu::connect(&socket), dir)
 }
 
 /// Requires the stand-in's report, line by line, as `USER_REPORT` has it.
