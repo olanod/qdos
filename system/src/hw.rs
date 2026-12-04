@@ -525,8 +525,11 @@ impl Devices {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
                     if let Some(trust) = self.trust.take() {
                         let updater = update::Updater::start(trust, name.to_owned(), slot, self.uncommitted, self.bus.clone());
-                        // Those seen before the root: in the order of their names.
-                        self.disks.iter().for_each(|disk| updater.disk(disk));
+                        // Those seen before the root, in the order of their names: with two
+                        // bundles in, which one ends up armed must not be chance.
+                        let mut seen: Vec<_> = self.disks.iter().collect();
+                        seen.sort();
+                        seen.into_iter().for_each(|disk| updater.disk(disk));
                         self.updater = Some(updater);
                     }
                 }

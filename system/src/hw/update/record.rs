@@ -181,7 +181,7 @@ fn reconcile(record: &Record, now: &Now) -> Action {
     } else if state.next == pending.target {
         // U-Boot has not consumed it yet.
         Action::Nothing
-    } else if pending.attempts + 1 < ATTEMPTS {
+    } else if pending.attempts.saturating_add(1) < ATTEMPTS {
         // Consumed, or overwritten, and not committed: a trial was used.
         Action::Rearm { attempts: pending.attempts + 1 }
     } else {

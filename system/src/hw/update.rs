@@ -169,7 +169,7 @@ impl Task {
 
     /// Arms `pending`'s slot again, if it still holds the image.
     fn rearm(&self, mut record: Record, pending: Pending) {
-        let (tag, target, attempt) = (Tag(pending.bundle, None), pending.target, pending.attempts + 1);
+        let (tag, target, attempt) = (Tag(pending.bundle, None), pending.target, pending.attempts.saturating_add(1));
         let holds = self.open_slot(target, false).and_then(|(file, len)| {
             bundle::holds(&mut FileSlot::new(&file, 0..len), pending.image_len, &pending.image_sha256)
         });
@@ -187,10 +187,15 @@ impl Task {
         }
     }
 
-    /// Records `pending` as armed, with the `seq` the arm will have, then arms its slot,
-    /// each synced. The running slot is the committed one.
+    /// Records `pending` as armed, with the `seq` the arm will have, then arms its slot
+    /// from the committed one, each synced. Only the running slot may be committed:
+    /// an arm from a trial would commit it.
     fn arm(&self, record: &mut Record, mut pending: Pending) -> io::Result<()> {
         let state = BootState::read(&self.root)?;
+        let committed = state.copies.current().map(|(_, state)| state.slot);
+        if committed != Some(self.running) || pending.target == self.running {
+            return Err(io::Error::other(format!("slot {} is not the committed one", self.running)));
+        }
         let write = state.copies.write(self.running, pending.target).map_err(io::Error::other)?;
         pending.phase = Phase::Armed { seq: write.state.seq.get() };
         record.pending = Some(pending);
