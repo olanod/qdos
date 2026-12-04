@@ -38,6 +38,14 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | Companion: the SBC flashes the MCU through the chip's ROM; T4-S3 first, T-Watch later; one battery | 2026-12-03 |
 | The Librem 5 stays a target, with packages that are not locked; `rusty-alsa`, `rusty-v4l2`, the stream half of `conduits` and qdboot's TUI stay; `DEVELOPMENT.md` is deleted | 2026-12-03 |
 | The development host's one Espressif toolchain (`esp`) is updated in place; the T4-S3's factory firmware may be overwritten, with no copy kept | 2026-12-04 |
+| Update bundles come from the laptop first; network download later | 2026-12-04 |
+| Bundles are signed with a development key for now (private half on the development host, not in git; public half in the image); a release key is decided when there are releases | 2026-12-04 |
+| The updater installs any validly signed bundle, whatever its version; to revisit before a release | 2026-12-04 |
+| A companion process of its own, spawned by PID 1, holds the MCU's serial device for both the link and flashing, parses frames with dropped privileges, and gives PID 1 only typed power and shutdown messages | 2026-12-04 |
+| The user process may use all memory but a fixed reserve for PID 1 and the kernel | 2026-12-04 |
+| Try loading a bootloader into the A7Z's RAM over FEL, with a client of our own | 2026-12-04 |
+| Companion firmware rule: the RTC watchdog's timeout less its feed period is at least 1 s, so the flasher can turn it off over USB after a reset | 2026-12-04 |
+| The T4-S3's display test lights the panel: the square blinks where it should (seen by Daniel) | 2026-12-04 |
 
 ## Tracks
 
@@ -399,7 +407,8 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   short, arms the RTC watchdog or starves the super watchdog. That watchdog is the
   one invariant 1 wants armed, and it keeps counting in download mode: the client
   turns it off 50 ms after the reset, and the firmware must leave it that long.
-  Not seen: light on the screen (nobody looked), and the reset lines from GPIOs.
+  The square blinks on the panel (seen by Daniel). Not tried: the reset lines
+  from GPIOs.
 
 ### D. Hardware bring-up
 
@@ -1069,10 +1078,10 @@ plan reviewed first:
 5. **B5:** done: the spawner with the test process, the protocol, input as
    descriptors, the display as a lease, the process's cgroup and the limit on its
    log. What each leaves open is listed in its section.
-6. **C, milestone 1:** done but for a look at the screen: the firmware runs on the
-   T4-S3 from its own workspace. **Milestone 2** (recovery from the laptop): done,
+6. **C, milestone 1:** done: the firmware runs on the T4-S3 from its own workspace,
+   and the panel lights. **Milestone 2** (recovery from the laptop): done,
    with our own client. Of milestone 3, the link crate's frames and hello are
-   built; the rest of it waits on who reads the link on the SBC.
+   built; next is the companion process that owns the link on the SBC.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.
 
@@ -1080,19 +1089,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 
 **Decisions needed, and what each unblocks:**
 
-- **The update bundle** (unblocks the updater in the daemon, the last part of track A):
-  how a bundle reaches the device; where the signing key is kept, who signs
-  development builds and how the public key gets into the image; whether an equal or
-  older version is refused.
-- **Who reads the companion link on the SBC** (unblocks the daemon's side of the link
-  and the firmware's `sim`): the companion proposal says both that PID 1 owns the
-  link, because it carries power and shutdown, and that the less-privileged process
-  parses its frames.
-- **Loading a bootloader into the A7Z's RAM over FEL** (unblocks track D without an
-  SD card being written first): wanted or not.
-- **A memory limit for the user process** (unblocks the last of its containment: today
-  it can use all memory, and the kernel then kills the largest process): how much of
-  the RAM the VOS node and its UI may take.
+- None open. The answers of 2026-12-04 are in "Decisions". Still to fix within them:
+  the size of the user process's memory reserve (a figure, chosen with the A7Z's RAM
+  in hand), and the release signing key.
 
 **Built one way, reversible, to confirm or turn around:**
 
@@ -1130,8 +1129,6 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 - Companion power on the bench: what switches the SBC (a load switch after the
   PiSugar, the PiSugar's own I2C control, or a power pin on the A7Z), and which SBC
   USB port the MCU gets, given that the glasses need the DisplayPort one.
-- The T4-S3's screen: the display test is in its flash and should blink a white
-  square in the middle once a second. Someone has to look.
 - The flashing client under eyra, and on the A7Z's USB port.
 - How the companion's input reaches the user process: a `uinput` device made by the
   daemon, or typed events (B5).

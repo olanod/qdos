@@ -142,9 +142,11 @@ nothing and depends on nothing.
 Logs travel as link frames. Early-boot and panic output goes to UART0 where the board
 exposes it: the T4-S3 does; on the T-Watch S3 only TX is reachable, on a test pad.
 
-**On the SBC, PID1 owns the link,** because it carries power and shutdown. Its decoder
-is the shared crate: no `unsafe`, no allocation, bounded frames. Input events are passed
-on like those of any other input device.
+**On the SBC, a companion process of its own owns the link** (Daniel, 2026-12-04).
+PID 1 spawns it and gives it the MCU's serial device; it parses frames with dropped
+privileges, does the flashing over the same device, and hands PID 1 only typed power
+and shutdown messages. Its decoder is the shared crate: no `unsafe`, no allocation,
+bounded frames. Input events are passed on like those of any other input device.
 
 ## Updates
 
@@ -189,7 +191,7 @@ device with it ([research/t4-s3.md](research/t4-s3.md), "Watchdogs in download
 mode"). So the flasher turns it off first, with three register writes, and what it
 has for that is the watchdog's timeout less the time since the firmware last fed it.
 Our client is done about 50 ms after the reset, and beat a 100 ms watchdog fed
-every 25 ms each time it was tried. Proposed rule for the firmware: **the watchdog's
+every 25 ms each time it was tried. The rule for the firmware (Daniel, 2026-12-04): **the watchdog's
 timeout less its feed period stays at a second or more.** A firmware that armed it
 shorter than the client is fast could not be reflashed over the USB lines at all;
 the reset lines from the SBC's GPIOs reset the whole chip and are the way past that
@@ -278,10 +280,8 @@ download mode, which needs two pins that the M1s dock does not bring out.
   the SBC's power and inject input. Accepted for now: the port is inside the case, and
   the alternative is eFuses (invariant 4).
 - The SBC treats everything from the MCU as untrusted input except in one respect: it is
-  an input device. Link frames are parsed by the less-privileged process when there is
-  one, not by PID1.
-- The flasher runs on the SBC with access to one serial device. It is not PID1's job
-  either, once there is a second process to give it to.
+  an input device. Link frames are parsed by the companion process, not by PID 1.
+- The flasher is the same companion process, with access to one serial device.
 - Over the USB lines the flasher trusts that what answers is the ROM. Firmware that
   means harm can keep the USB port as a device of its own, ignore the lines and
   answer as the ROM would, checksum included: the SBC would take a refused update
@@ -295,9 +295,9 @@ download mode, which needs two pins that the M1s dock does not bring out.
 
 Updates first, as on the SBC side.
 
-1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Done
-   but for someone looking at the screen: the firmware builds and runs, logs over
-   the USB port, and the panel answers and reports itself on. Its tearing signal
+1. **Bring-up** (T4-S3): toolchain, a blinking pixel, logs. Read the eFuses. Done:
+   the firmware builds and runs, logs over the USB port, and the square blinks on
+   the panel (seen 2026-12-04). Its tearing signal
    does not reach GPIO18. Bench checks:
    - what opening and closing the serial port on Linux does to DTR/RTS, since a
      line-state change can reset the chip (§1.2). Done, with the eFuses
