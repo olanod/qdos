@@ -398,7 +398,8 @@ flash also on the T4-S3, see "On the bench" below):
   chip the ROM refuses is never written, `FlashFailed` twice, and the count holds
   across a reboot; a firmware that never comes up is flashed until its budget ends;
   the last good firmware when the carried one fails; nothing without a carried
-  firmware, before the commit, or with `manual`; a companion killed mid-write
+  firmware, before the commit, or with `manual`; an MCU silent until a trial slot
+  commits, flashed at the commit; a companion killed mid-write
   flashes again at its next start, within the budget; reports out of turn refused.
   qdboot: the profile's field, the packing and its refusals. VM, x86 and aarch64
   (`just smoke`): an image carrying a firmware, on a console with no reset lines,
@@ -429,9 +430,10 @@ flash also on the T4-S3, see "On the bench" below):
   the firmware carried, `Companion silent`, then 10 s later `The MCU says nothing:
   flashing the carried firmware`, twice, each failing at the lines, and the end of
   the tries.
-- **Not shown:** the T4-S3 (nothing was flashed); a USB tty's lines and the ROM's
-  timing under the companion's cgroup; a power cut mid-write; the companion killed
-  mid-write in the VM; `just install` building a firmware (no profile names one).
+- **Not shown:** the daemon on the T4-S3 (the companion's flash ran there, from the
+  laptop, as "On the bench" says); the ROM's timing under the companion's cgroup
+  (16 MiB, one process) and as uid 1001, since the bench ran as the developer; a
+  power cut mid-write; the companion killed mid-write in the VM; `just install` building a firmware (no profile names one).
   The commit's gate on a slot boot (the boot state's current slot, or the health
   timer's commit) runs in no test with a companion: the smoke tests boot without a
   slot, and the boot chain's VMs have no console for an MCU; the host tests give
@@ -442,6 +444,37 @@ flash also on the T4-S3, see "On the bench" below):
   slot? Not now: the SBC's health is its own (ready, root read-write for 30 s), and
   it runs on without the MCU.
 
+Review of 2026-12-04, by Opus 5.5 in the main session, of `companion/src/flash.rs`,
+the companion binary's command path, `system/src/hw/companion/{record,firmware}.rs`,
+`companion.rs`, the shared `storage::{open_private, read_private, replace}` and
+qdboot's packing:
+
+- **The hand-over:** the companion takes one datagram of at most 6 bytes, refuses it
+  truncated (`MSG_TRUNC`, `MSG_CTRUNC`), with no descriptor or more than one, or with
+  bytes after the command, and takes the descriptor close-on-exec. The daemon opens
+  the carried image read-only from the image's own files and the last good one with
+  `O_NOFOLLOW` in its own 0700 directory; it never sends a path. The companion reads
+  at most 4 MiB, from offset 0, whatever the descriptor's offset.
+- **What the MCU can make the daemon do:** say any identity, or nothing. A false
+  identity can only stop or start flashes within the budget of two per image; a
+  hello with the carried identity makes the daemon copy the carried image, which
+  the image itself holds, to `/qdos`. A firmware that claims the carried identity
+  is never overwritten: the identity is the firmware's own word, as "Security"
+  says.
+- **The record and `manual`:** only root can make `/qdos/companion`, `/qdos` being
+  root's. If anything else owned the directory, reads and saves fail and flashing
+  stops for the boot; `manual` is looked up by path in that directory, so it can
+  only turn flashing off.
+- **Out of turn:** a `Flashing`, `Flashed` or `FlashFailed` the daemon did not ask
+  for ends the companion; link reports during a flash are taken and ignored.
+- **Found and fixed:** an MCU silent past the 10 s bound before a trial slot
+  committed (30 s) was left until the next boot, since only a hello was kept for the
+  commit to decide on. The silence is now kept too; the host test
+  `a_silent_mcu_is_flashed_at_the_commit` failed before the fix.
+- **Left as it is:** one flash may go uncounted if PID 1 dies between `Flashing` and
+  its save, as "Not shown" says. The decisions read and write `/qdos` inside
+  `block_in_place`, in the multi-threaded runtime.
+
 **On the bench** (milestone 4 on the board, run on 2026-12-04, below). Two
 images that differ only by `BUILD_TIME`: `just firmware t4-s3`, copy
 `firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin` to `A.bin`, build
@@ -451,8 +484,8 @@ hands it a firmware as the daemon does: `companion_bench.py <qdos-companion> <tt
 <seconds> <image> <flash-bytes> <identity> [<tries> [<kill-after>]]`. Run once on a
 pseudo-terminal with the eyra binary and two tries: `Silent` at 3 s, `Flashing`,
 `FlashFailed(Lines)`, the same at 6 s, then `Silent` alone at 9 s; with
-`<kill-after>` 0.5, the companion killed 0.6 s after `Flashing`. Not run: the branch
-that flashes on a hello with another identity.
+`<kill-after>` 0.5, the companion killed 0.6 s after `Flashing`. The branch that
+flashes on a hello with another identity ran on the board, in steps 1 and 3a.
 
 1. `cargo run -p esprom -- /dev/ttyACM0 flash 16M 0x0=A.bin`, then the bench with
    `B.bin 16777216 <B's identity>` for 40 s: A's `Hello`, `Flashing`, `Flashed`,
