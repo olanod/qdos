@@ -13,12 +13,13 @@ mod modules;
 mod tui;
 
 const USAGE: &str = "usage:
-  qdboot --board <profile> [--out <dir>] [--user <path>] [--companion <path>] [--bundle-pub <file>]
-         [--bundle-key <file> --bundle-version <n>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+  qdboot --board <profile> [--out <dir>] [--user <path>] [--companion <path>] [--companion-firmware <image>]
+         [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>] [--bin <path>]... [--dir <src>:<dest>]... <init>
   qdboot lock --board <profile>
   qdboot keygen <path>    (writes <path>.key and <path>.pub)
   qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
-  qdboot [--user <path>] [--companion <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
+  qdboot [--user <path>] [--companion <path>] [--companion-firmware <image>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+         (interactive)";
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -29,6 +30,7 @@ fn main() -> Result<()> {
     let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
     let companion: Option<PathBuf> = args.opt_value_from_str("--companion")?;
+    let companion_firmware: Option<PathBuf> = args.opt_value_from_str("--companion-firmware")?;
     let signing = signing(&mut args)?;
     let bundle_pub = bundle_pub(&mut args)?;
     let extra_bins: Vec<PathBuf> = args
@@ -42,7 +44,11 @@ fn main() -> Result<()> {
         ([command], Some(profile), None) if command == "lock" => lock(&profile),
         ([command, path], None, None) if command == "keygen" => keygen(Path::new(path)),
         ([], Some(profile), Some(cpio_path))
-            if user.is_none() && companion.is_none() && signing.is_none() && bundle_pub.is_none() =>
+            if user.is_none()
+                && companion.is_none()
+                && companion_firmware.is_none()
+                && signing.is_none()
+                && bundle_pub.is_none() =>
         {
             let board = board::Board::load(&profile)?;
             installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
@@ -59,10 +65,12 @@ fn main() -> Result<()> {
             }
         }
         ([init_path], Some(profile), None) => {
+            let companion = installer::Companion { program: companion, firmware: companion_firmware };
             let (qboot, _) = installer::QDboot::new(init_path.into(), user, companion, extra_bins, extra_dirs)?;
             qboot.install(&profile, &out_dir, bundle_pub, signing.as_ref())
         }
         ([init_path], None, None) if signing.is_none() && bundle_pub.is_none() => {
+            let companion = installer::Companion { program: companion, firmware: companion_firmware };
             run_interactive(init_path.into(), user, companion, extra_bins, extra_dirs)
         }
         _ => Err(eyre!(USAGE)),
@@ -147,7 +155,7 @@ fn lock(profile: &Path) -> Result<()> {
 fn run_interactive(
     init_path: PathBuf,
     user: Option<PathBuf>,
-    companion: Option<PathBuf>,
+    companion: installer::Companion,
     extra_bins: Vec<PathBuf>,
     extra_dirs: Vec<String>,
 ) -> Result<()> {
@@ -186,7 +194,7 @@ pub mod installer {
 
     use crate::{
         apk::{self, Lock, Mirror},
-        board::{Board, Boot, PackageFile},
+        board::{Board, Boot, FlashMib, PackageFile},
         image::{self, SlotImage},
         modules::{self, Pack, Selection},
     };
@@ -200,6 +208,29 @@ pub mod installer {
     const BUNDLE_PUB_FILE: &str = "etc/qdos/bundle.pub";
     /// The board's companion MCU device, in an image with a companion.
     const COMPANION_FILE: &str = "etc/qdos/companion";
+
+    /// The companion process, and the MCU firmware the image carries for it to
+    /// flash, each if the board names one.
+    pub struct Companion {
+        pub program: Option<PathBuf>,
+        pub firmware: Option<PathBuf>,
+    }
+
+    /// The files of the MCU firmware the image carries: the merged image at `path`,
+    /// and the flash size. Refused unless the daemon would flash it: an image no
+    /// larger than the companion takes, that fits the flash, with an identity.
+    pub fn companion_firmware(path: &Path, flash: FlashMib) -> Result<[(PathBuf, Vec<u8>); 2]> {
+        let image = fs::read(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
+        let refused = |e: &dyn std::fmt::Display| eyre!("{}: not an MCU firmware the daemon flashes: {e}", path.display());
+        if image.len() > companion::IMAGE_MAX {
+            return Err(refused(&format_args!("{} bytes, over {}", image.len(), companion::IMAGE_MAX)));
+        }
+        esprom::check(flash.bytes(), &[esprom::Region { offset: 0, data: &image }]).map_err(|e| refused(&e))?;
+        esprom::identity(&image).map_err(|e| refused(&e))?;
+        let file = |path: &str| PathBuf::from(path.trim_start_matches('/'));
+        let size = format!("{}\n", flash.bytes()).into_bytes();
+        Ok([(file(companion::FIRMWARE), image), (file(companion::FLASH_SIZE), size)])
+    }
 
     /// The slot image, from the files `install` put in `out_dir`.
     pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
@@ -228,7 +259,7 @@ pub mod installer {
     pub struct QDboot {
         init_binary: PathBuf,
         user: Option<PathBuf>,
-        companion: Option<PathBuf>,
+        companion: Companion,
         extra_bins: Vec<PathBuf>,
         extra_dirs: Vec<(PathBuf, PathBuf)>,
         updater: Sender<Update>,
@@ -238,7 +269,7 @@ pub mod installer {
         pub fn new(
             init_binary: PathBuf,
             user: Option<PathBuf>,
-            companion: Option<PathBuf>,
+            companion: Companion,
             extra_bins: Vec<PathBuf>,
             extra_dirs: Vec<String>,
         ) -> io::Result<(Self, Receiver<Update>)> {
@@ -283,11 +314,21 @@ pub mod installer {
             }
             fs::create_dir(out_dir)?;
             let container = board.boot.is_none();
-            let mcu = match (&board.companion, &self.companion) {
+            let mcu = match (&board.companion, &self.companion.program) {
                 (Some(device), Some(_)) => Some(device.to_string()),
                 (None, None) => None,
                 (Some(_), None) => return Err(eyre!("{}: names a companion, and no --companion", profile.display())),
                 (None, Some(_)) => return Err(eyre!("--companion: {} names no companion", profile.display())),
+            };
+            let firmware = match (&board.companion_firmware, &self.companion.firmware) {
+                (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
+                (None, None) => None,
+                (Some(_), None) => {
+                    return Err(eyre!("{}: names a companion firmware, and no --companion-firmware", profile.display()));
+                }
+                (None, Some(_)) => {
+                    return Err(eyre!("--companion-firmware: {} names no companion firmware", profile.display()));
+                }
             };
 
             let mut archive = match container {
@@ -299,7 +340,7 @@ pub mod installer {
             let programs = [
                 Some(("init", &self.init_binary)),
                 self.user.as_ref().map(|user| ("user", user)),
-                self.companion.as_ref().map(|companion| ("companion", companion)),
+                self.companion.program.as_ref().map(|companion| ("companion", companion)),
             ];
             for (name, path) in programs.into_iter().flatten() {
                 match &mut archive {
@@ -328,6 +369,11 @@ pub mod installer {
                     Self::put(&mut archive, out_dir, Path::new(path), 0o100644, bytes)?;
                     let _ = self.updater.send(Update::File(path.into()));
                 }
+            }
+            // The MCU firmware the daemon has the companion flash, and its flash size.
+            for (path, bytes) in firmware.into_iter().flatten() {
+                Self::put(&mut archive, out_dir, &path, 0o100644, &bytes)?;
+                let _ = self.updater.send(Update::File(path));
             }
 
             // Install extra binaries at /bin/<name>
@@ -717,10 +763,42 @@ mod target {
     }
 }
 
+/// Images as `just firmware` writes them, with their identities.
+#[cfg(test)]
+#[path = "../../support/esprom/tests/common/image.rs"]
+mod esp_image;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    /// The firmware is packed where the daemon reads it, with the flash's size, and
+    /// only if the daemon would flash it.
+    #[test]
+    fn a_companion_firmware_is_packed_once_checked() {
+        let (image, _) = esp_image::image(1, 100);
+        let path = key_file("qdboot-test-firmware", &image);
+        let mib = |n| board::FlashMib::try_from(n).unwrap();
+        let [(firmware, bytes), (flash, size)] = installer::companion_firmware(&path, mib(16)).unwrap();
+        assert_eq!((Path::new("/").join(firmware), bytes), (PathBuf::from(companion::FIRMWARE), image.clone()));
+        assert_eq!((Path::new("/").join(flash), size), (PathBuf::from(companion::FLASH_SIZE), b"16777216\n".to_vec()));
+
+        let mut broken = image.clone();
+        *broken.last_mut().unwrap() ^= 1;
+        let (large, _) = esp_image::image(1, 1 << 20);
+        let refusals = [
+            (broken, 16, "the app's appended hash does not match it"),
+            (vec![], 16, "an empty region"),
+            (large, 1, "a region past the end of the flash"),
+            (vec![0; companion::IMAGE_MAX + 1], 16, "4194305 bytes, over 4194304"),
+        ];
+        for (image, n, expected) in refusals {
+            let path = key_file("qdboot-test-firmware-refused", &image);
+            let error = installer::companion_firmware(&path, mib(n)).err().unwrap().to_string();
+            assert!(error.ends_with(&format!("not an MCU firmware the daemon flashes: {expected}")), "{error}");
+        }
+    }
 
     fn parse(args: &[&str]) -> Result<Option<installer::Signing>> {
         signing(&mut pico_args::Arguments::from_vec(args.iter().map(OsString::from).collect()))

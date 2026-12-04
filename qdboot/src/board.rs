@@ -24,6 +24,9 @@ pub struct Board {
     /// The companion MCU's serial device: the image gets the companion process,
     /// which the daemon starts on it.
     pub companion: Option<Companion>,
+    /// The firmware the image carries for the companion MCU, which the daemon has
+    /// it flashed with. Without it the MCU is never flashed.
+    pub companion_firmware: Option<CompanionFirmware>,
     pub arch: Name,
     /// The Alpine release branch the packages come from.
     pub alpine: Branch,
@@ -99,6 +102,39 @@ impl fmt::Display for Companion {
     }
 }
 
+/// The companion MCU's firmware: the `just firmware` binary whose merged image the
+/// image carries, and the MCU's flash size.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionFirmware {
+    /// Read by the justfile, which builds it.
+    #[serde(rename = "bin")]
+    _bin: IgnoredAny,
+    pub flash_mib: FlashMib,
+}
+
+/// A flash size in MiB, up to the 16 the ESP32-S3 maps.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(try_from = "u32")]
+pub struct FlashMib(u32);
+
+impl TryFrom<u32> for FlashMib {
+    type Error = String;
+
+    fn try_from(mib: u32) -> Result<Self, String> {
+        match mib {
+            1..=16 => Ok(FlashMib(mib)),
+            _ => Err(format!("a flash of {mib} MiB: from 1 to 16")),
+        }
+    }
+}
+
+impl FlashMib {
+    pub fn bytes(self) -> u32 {
+        self.0 << 20
+    }
+}
+
 /// A kernel module name, with `-` read as `_` as the kernel does.
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
@@ -149,6 +185,12 @@ impl Board {
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
         let board: Board = toml::from_str(&text)
             .map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
+        if board.companion_firmware.is_some() && board.companion.is_none() {
+            return Err(io::Error::other(format!(
+                "{}: `companion_firmware` without a `companion` to flash it into",
+                profile.display()
+            )));
+        }
         if board.boot.is_some() && board.modules.is_none() {
             return Err(io::Error::other(format!(
                 "{}: no `modules`; a board with [boot] must list the kernel modules it loads",
@@ -193,6 +235,29 @@ mod tests {
         }
         let err = toml::from_str::<Board>(&profile("../sda")).err().unwrap().to_string();
         assert!(err.contains("is neither a tty's name nor a USB vendor:product"), "{err}");
+    }
+
+    #[test]
+    fn companion_firmware() {
+        let profile = |rest: &str| format!("arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\n{rest}\n");
+        let t4s3 = "companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }";
+        let board = toml::from_str::<Board>(&profile(t4s3)).unwrap();
+        assert_eq!(board.companion_firmware.unwrap().flash_mib.bytes(), 16 << 20);
+        for (bad, expected) in [
+            ("companion_firmware = { bin = \"t4-s3\", flash_mib = 32 }", "a flash of 32 MiB: from 1 to 16"),
+            ("companion_firmware = { bin = \"t4-s3\", flash_mib = 0 }", "a flash of 0 MiB: from 1 to 16"),
+            ("companion_firmware = { flash_mib = 16 }", "missing field `bin`"),
+            ("companion_firmware = { bin = \"t4-s3\" }", "missing field `flash_mib`"),
+        ] {
+            let err = toml::from_str::<Board>(&profile(bad)).err().unwrap().to_string();
+            assert!(err.contains(expected), "{bad}: {err}");
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
+        fs::create_dir_all(&dir).unwrap();
+        let alone = dir.join("firmware-alone.toml");
+        fs::write(&alone, profile("companion_firmware = { bin = \"t4-s3\", flash_mib = 16 }")).unwrap();
+        let err = Board::load(&alone).err().unwrap().to_string();
+        assert!(err.contains("without a `companion`"), "{err}");
     }
 
     #[test]

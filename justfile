@@ -62,8 +62,9 @@ flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
-# Build the daemon for `board`, its user process if it names one and the companion
-# process if it names an MCU, and pack them into an image at out/.
+# Build the daemon for `board`, its user process if it names one, the companion
+# process if it names an MCU and the MCU's firmware if it names one, and pack them
+# into an image at out/.
 install board="qemu-x86" profile="release":
     let cfg = (open boards/{{ board }}.toml); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
@@ -75,8 +76,13 @@ install board="qemu-x86" profile="release":
         just build $cfg.rust_target "" {{ profile }} qdos-companion; \
         ["--companion" $"target/($cfg.rust_target)/{{ profile }}/qdos-companion"] \
     }; \
-    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user ...$companion --bundle-pub keys/dev.pub \
-        $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
+    let firmware = if $cfg.companion_firmware? == null { [] } else { \
+        let bin = $cfg.companion_firmware.bin; \
+        just firmware $bin; \
+        ["--companion-firmware" $"{{ fw }}/($bin).merged.bin"] \
+    }; \
+    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user ...$companion ...$firmware \
+        --bundle-pub keys/dev.pub $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
 
 # Pin the packages of `board` to what the signed index offers now.
 lock board:

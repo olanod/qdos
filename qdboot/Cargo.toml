@@ -29,6 +29,8 @@ bootstate = { path = "../support/bootstate" }
 bundle = { path = "../support/bundle" }
 # What a board may name as its companion's device.
 companion = { path = "../companion" }
+# The MCU firmware an image carries is checked as the daemon checks it.
+esprom = { path = "../support/esprom" }
 
 # TUI
 color-eyre = "0.6.5"
