@@ -1073,8 +1073,8 @@ plan reviewed first:
 4. **A, milestone 2: trial and rollback:** done, but for arming from the daemon,
    which comes with the updater.
    Since then, milestone 3: the watchdog is built, on the x86 board. Of milestone 4:
-   the bundle's format and the slot write are built; the updater waits on three
-   decisions (A6).
+   the bundle's format and the slot write are built; the updater's three
+   decisions are made (2026-12-04); it is next (A6).
 5. **B5:** done: the spawner with the test process, the protocol, input as
    descriptors, the display as a lease, the process's cgroup and the limit on its
    log. What each leaves open is listed in its section.
