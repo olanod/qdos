@@ -85,5 +85,33 @@ in the script: cache and TLB maintenance, one load, one store, `bx lr`) for the 
 (`0x03006200..0x0300620C`) and the word xfel and sunxi-tools read as the secure-boot
 state (`0x030060A0`, zero meaning not fused; not confirmed for the A733). Every write
 and the exec are asserted inside `0xEE800..0xEE840`, every read target inside that
-fixed list. Not run yet: since the host's restart its usbfs node is
-`root:root rw-rw-r--`, so it cannot be opened for writing without a udev rule.
+fixed list.
+
+Run 2026-12-04, after a udev rule gave group `users` the node
+(`/etc/udev/rules.d/60-allwinner-fel.rules`: `1f3a:efe8`, mode 0660):
+
+```
+version: soc 0x00190300 scratchpad 0xee800
+pattern written and read back: equal
+0x03006200..0x0300620c: four words, not all zero (in target/research/a7z-fel-read32.log only)
+0x030060a0 = 0x00000000  secure-boot word
+version after: b'AWUSBFEX'
+```
+
+- The ROM takes writes and reads of its scratchpad, and runs code of ours there five
+  times in a row, each returning to FEL with the ROM still answering.
+- The secure-boot word reads 0: not secure-fused, if this word means on the A733 what
+  it means on the chips before it (not confirmed). Unsigned code and the RMR jump are
+  then open to us.
+- The chip id is this board's serial number, so it is kept out of git.
+- A mistake of ours on the way: the first runs copied the reply buffer before the
+  transfer filled it, saw zeros, and stopped mid-command. The ROM then stays a phase
+  behind (it gave a status where data was due, once with state `0x01`) until a whole
+  request is run through again; two version requests brought it back. No power cycle
+  was needed. A client must finish or drain every command it starts.
+
+## What it does not show
+
+- Leaving FEL without the button (the watchdog stub), 64-bit code, DRAM, or any load
+  bigger than 64 bytes.
+- What `0x030060A0` means on the A733.

@@ -97,7 +97,8 @@ class Fel:
 
     def inn(self, length):
         buf = ctypes.create_string_buffer(length)
-        return buf.raw[: self.bulk(self.ep_in, buf)]
+        n = self.bulk(self.ep_in, buf)  # before buf.raw, which copies
+        return buf.raw[:n]
 
     def response(self):
         r = self.inn(13)
