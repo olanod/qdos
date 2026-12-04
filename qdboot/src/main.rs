@@ -18,7 +18,7 @@ const USAGE: &str = "usage:
   qdboot lock --board <profile>
   qdboot keygen <path>    (writes <path>.key and <path>.pub)
   qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
-  qdboot [--user <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
+  qdboot [--user <path>] [--companion <path>] [--bin <path>]... [--dir <src>:<dest>]... <init>    (interactive)";
 
 fn main() -> Result<()> {
     color_eyre::install()?;
@@ -62,8 +62,8 @@ fn main() -> Result<()> {
             let (qboot, _) = installer::QDboot::new(init_path.into(), user, companion, extra_bins, extra_dirs)?;
             qboot.install(&profile, &out_dir, bundle_pub, signing.as_ref())
         }
-        ([init_path], None, None) if companion.is_none() && signing.is_none() && bundle_pub.is_none() => {
-            run_interactive(init_path.into(), user, extra_bins, extra_dirs)
+        ([init_path], None, None) if signing.is_none() && bundle_pub.is_none() => {
+            run_interactive(init_path.into(), user, companion, extra_bins, extra_dirs)
         }
         _ => Err(eyre!(USAGE)),
     }
@@ -147,11 +147,12 @@ fn lock(profile: &Path) -> Result<()> {
 fn run_interactive(
     init_path: PathBuf,
     user: Option<PathBuf>,
+    companion: Option<PathBuf>,
     extra_bins: Vec<PathBuf>,
     extra_dirs: Vec<String>,
 ) -> Result<()> {
     use tui::Field;
-    let (qboot, updates) = installer::QDboot::new(init_path, user, None, extra_bins, extra_dirs)?;
+    let (qboot, updates) = installer::QDboot::new(init_path, user, companion, extra_bins, extra_dirs)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
