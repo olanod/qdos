@@ -217,9 +217,9 @@ class Port:
             log(f"tx: {raw.hex()}")
         self.write(raw)
 
-    def command(self, op, data=b"", timeout=3.0, want=0):
-        """(value, the first `want` bytes of data). The ROM ends each reply with status, error, 0, 0."""
-        self.send(op, data)
+    def command(self, op, data=b"", timeout=3.0, want=0, chk=0):
+        """(value, the first `want` bytes of data). A reply ends with status, error and two more bytes."""
+        self.send(op, data, chk)
         deadline = time.monotonic() + timeout
         while (packet := self.frame(deadline - time.monotonic())) is not None:
             if len(packet) < 8:
