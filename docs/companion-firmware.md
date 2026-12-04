@@ -1,7 +1,7 @@
 # Companion firmware
 
 Design for track C of the [roadmap](roadmap.md), 2026-12-02; its decisions were made
-on 2026-12-03 (see the end). Milestones 1 to 3 are built; each says what it showed.
+on 2026-12-03 (see the end). Milestones 1 to 4 are built; each says what it showed.
 The facts come from [research/esp32-s3.md](research/esp32-s3.md), which cites its
 sources and marks what is unconfirmed; section numbers below (§) refer to it.
 
@@ -320,8 +320,8 @@ What the T4-S3's ROM asks of a client, each seen on the chip:
 - Only the MD5 over the whole region says the write is good.
 - 1 MiB takes about 17 s: 5 s to erase, 10 s to write, 2 s to check.
 
-**As built** (2026-12-04, milestone 4, in QEMU and host tests; not yet run on the
-board, see "On the bench" below):
+**As built** (2026-12-04, milestone 4, in QEMU and host tests; the companion's
+flash also on the T4-S3, see "On the bench" below):
 
 - **The image carries the firmware.** A board profile names it as
   `companion_firmware = { bin = "t4-s3", flash_mib = 16 }`, beside its `companion`;
@@ -442,7 +442,7 @@ board, see "On the bench" below):
   slot? Not now: the SBC's health is its own (ready, root read-write for 30 s), and
   it runs on without the MCU.
 
-**On the bench** (milestone 4 on the board; for the main session, not yet run). Two
+**On the bench** (milestone 4 on the board, run on 2026-12-04, below). Two
 images that differ only by `BUILD_TIME`: `just firmware t4-s3`, copy
 `firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin` to `A.bin`, build
 again a few seconds later, copy to `B.bin`; `cargo run -p esprom -- identity B.bin`
@@ -462,6 +462,23 @@ that flashes on a hello with another identity.
    companion 1.5 s after `Flashing`, in the erase or the write (B, 194 KiB, takes
    about 3.5 s at 17 s per MiB). The next bench run, as in 1, sees `Silent` (the
    chip in its ROM), flashes B, and gets B's `Hello` and `Up`.
+
+Run on the T4-S3 on 2026-12-04, the eyra companion built for the laptop
+(`x86_64-unknown-linux-gnu`, `quick`), A and B 198,480 bytes each, all three as
+expected:
+
+| Step | Seen, seconds from the bench's start |
+|---|---|
+| 1. A on the chip, B handed | A's `Hello` 0.00 (another identity), `Flashing` 0.00, `Flashed` 4.16, B's `Hello` and `Up` 5.58 |
+| 2. B on the chip, B handed | B's `Hello` and `Up` 0.85, nothing else in 15 s |
+| 3a. A on the chip, killed | A's `Hello` 0.00, `Flashing` 0.00, the companion killed at 1.60 |
+| 3b. the next run | `Silent` 3.00 (the chip still in its ROM), `Flashing` 3.00, `Flashed` 7.13, B's `Hello` and `Up` 8.56 |
+
+So `esprom` runs under eyra and drives the T4-S3's reset lines through `Tty`; a
+flash takes 4.1 s, and the new firmware's hello comes 1.4 s after `Flashed`, within
+the 10 s bound. The kill at 1.6 s falls inside those 4.1 s; whether it cut the erase
+or the write, or what the flash held after it, was not read. Not run on the board:
+the daemon itself (PID 1's record and budget), and a power cut mid-write.
 
 ## Power
 
@@ -644,8 +661,10 @@ Updates first, as on the SBC side.
    `sim` first and then on the board. Done in QEMU and host tests, 2026-12-04 (see
    "As built" in "Updates"): the image carries the firmware, PID 1 decides and
    counts, the companion flashes through `esprom`, with the faults injected into
-   `esprom`'s fake ROM rather than `sim`. Not run on the board: the steps are under
-   "On the bench".
+   `esprom`'s fake ROM rather than `sim`. On the T4-S3 the same day, the companion
+   run from the laptop flashed B over A, left B alone, and recovered from a kill
+   mid-flash ("On the bench"). Not run on the board: the daemon's record and
+   budget, and a power cut mid-write.
 5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.
 6. **UI:** display and touch, then what the screen is for.
 

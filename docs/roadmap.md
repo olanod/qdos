@@ -433,7 +433,9 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   for 10 s. The image goes as a read-only descriptor; each flash is counted on
   `/qdos` as it begins, two per image, then the last good image kept there gets its
   own two, and the system runs on whatever happens. `/qdos/companion/manual` turns
-  it off. Not yet run on the T4-S3; the bench steps are in the proposal.
+  it off. On the T4-S3, with the companion run from the laptop: it flashed a new
+  image over an old one in 4.1 s, left the board alone when it ran the image, and
+  recovered from a kill mid-flash. Not run there: the daemon's record and budget.
 
 ### D. Hardware bring-up
 
@@ -1169,8 +1171,10 @@ plan reviewed first:
 6. **C, milestone 1:** done: the firmware runs on the T4-S3 from its own workspace,
    and the panel lights. **Milestone 2** (recovery from the laptop): done,
    with our own client. **Milestone 3** (the link): done, in QEMU and between the
-   laptop and the T4-S3. Next is milestone 4, the SBC-driven update: the companion
-   flashes the firmware its image carries when the identity differs.
+   laptop and the T4-S3. **Milestone 4** (the SBC-driven update): done in QEMU and
+   host tests, and the companion's flash on the T4-S3. Next is milestone 5, power,
+   which needs its hardware settled on the bench; before it, the companion under
+   PID 1 on the A7Z.
 
 Track D can start beside them: the A7Z is on the desk with a serial console.
 
@@ -1178,9 +1182,12 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 
 **Decisions needed, and what each unblocks:**
 
-- None open. The answers of 2026-12-04 are in "Decisions". Still to fix within them:
-  the size of the user process's memory reserve (256 MiB for now, to confirm with the
+- None open but the next. The answers of 2026-12-04 are in "Decisions". Still to
+  fix within them: the size of the user process's memory reserve (256 MiB for now, to confirm with the
   A7Z's RAM in hand), and the release signing key.
+- Should a failed MCU update roll the SBC back to its previous slot? Built as no: the
+  SBC's health is its own (ready, root read-write for 30 s) and it runs on without the
+  MCU; a yes would make the MCU's hello part of what commits a slot (C, milestone 4).
 
 **Built one way, reversible, to confirm or turn around:**
 
@@ -1197,6 +1204,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   SBC is on: it is the heartbeat, and what resynchronises after a reset (C).
 - The companion's flashing client is our own (`support/esprom`), not `espflash` as a
   library, which the proposal left open until milestone 2 (C).
+- The MCU's update: two flashes per image, then the last good image's own two; 10 s
+  for the MCU's hello; images up to 4 MiB; the counts of 8 images kept. All choices
+  (C, milestone 4).
 - `firmware/` holds one board crate and no `app` or `sim` yet: nothing
   board-independent exists to put in them (C).
 - The firmware's build names its linker, because on the development host
