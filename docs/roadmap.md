@@ -269,16 +269,16 @@ table.
      hands it to init as an environment variable).
    - qdboot caches the packages it downloads, so packing works offline. They are
      verified on every use (see "Package verification").
-   - `just smoke` (about 3 s) boots the image eight times in parallel and judges each
+   - `just smoke` (about 3 s) boots the image nine times in parallel and judges each
      serial log, since QEMU's exit status says nothing (a crash and a clean stop both
      power off). One VM is stopped with ctrl-alt-del from outside; in two the system
      process is killed with sysrq, one of them booted without `qd.root`; in one the
      kernel's OOM killer takes the system process alone, and the supervisor has to
-     kill what is left; in two the user process ends early, by breaking the protocol
-     and by exiting, each after starting a process of its own, and the system has to
-     run on with neither; in two it ignores SIGTERM, in one of them writing to its
-     log without pause, and the stop has to kill it. The
-     first requires "System ready", one INFO marker per behaviour it guards, and the
+     kill what is left; in three the user process ends early, by breaking the
+     protocol, by exiting and by filling its memory limit, each after starting a
+     process of its own, and the system has to run on without either; in two it
+     ignores SIGTERM, in one of them writing to its log without pause, and the stop
+     has to kill it. The first requires "System ready", one INFO marker per behaviour it guards, and the
      supervisor's stop with `code=0`; the others require the supervisor's line for
      their ending; none may print `PANIC`. **A step that changes a behaviour names its
      marker, and adds it first if there is none.**
@@ -832,7 +832,8 @@ is the path that needs nothing new from the process.
   unwatched, until the supervisor's last kill (`reaped what was left: 1
   process(es)`).
 - The daemon mounts cgroup v2 and makes the cgroup `user`, limited to 1024 processes
-  (threads count too; the figure is a guess). The process joins between fork and
+  (threads count too; the figure is a guess) and to all memory but a reserve (see
+  "Built: a memory limit"). The process joins between fork and
   exec, before it drops its privileges, by writing itself into a `cgroup.procs` the
   daemon opened; if it cannot, the program is not run. As uid 1000 it cannot leave:
   the stand-in tries to move to the root cgroup and is refused.
@@ -843,10 +844,11 @@ is the path that needs nothing new from the process.
 - The set-up is in the hardware layer, which the container build and the host tests
   do not have: no test reaches for the host's cgroups. Three fallbacks, each one
   WARN: without cgroup v2 the kill is of the first process alone, as before;
-  without the process controller the limit is missing; without `cgroup.kill`
+  without the process controller the limit is missing (and without the memory
+  controller the memory limit, a WARN of its own); without `cgroup.kill`
   (before Linux 5.14) the kill falls back the same way. The second runs in a smoke
-  test, booted with `cgroup_disable=pids`: the process is in its cgroup, has no
-  limit, and is killed at the stop. The other two were not run: both QEMU kernels
+  test, booted with `cgroup_disable=pids,memory`: the process is in its cgroup, has
+  no limit, and is killed at the stop. The other two were not run: both QEMU kernels
   have what they need, and the A733's kernel is not known.
 - Three smoke tests, each with a word on the kernel command line. For two the
   stand-in forks a child that only waits, then sends a second Hello
@@ -870,7 +872,7 @@ is the path that needs nothing new from the process.
   the kill keeps its 100 ms, after which the WARN is `did not stop` and the
   supervisor reaps. A process with many input devices open can overrun that.
 - The stop's total is unchanged: about 204 ms on x86 and 240 ms on emulated aarch64.
-- Not tested: two of the three fallbacks; a join that fails; the limit being reached; a
+- Not tested: two of the three fallbacks; a join that fails; the process limit being reached; a
   stop that arrives while a killed process has not ended (`did not end`); any
   hardware. One run took 122 ms, past the old limit, but after the change: the wait
   without a limit was not seen to fail first as a test. A spawn that fails half-way,
@@ -922,6 +924,54 @@ is the path that needs nothing new from the process.
   - Not kept as a test: for that reason its ending cannot be read reliably. The
     aarch64 board was not run this way. No hardware.
 
+**Built: a memory limit** (`hw::user_cgroup`, `oom_kill` in
+`system/src/user_process.rs`).
+
+- Decided 2026-12-04: the process may use all memory but a fixed reserve for PID 1
+  and the kernel. The reserve is 256 MiB (`hw::RESERVE`), the system process's
+  share included: a choice, to revisit once the A7Z's RAM is measured. The daemon
+  enables the memory controller for `user` and writes `memory.max`, the total less
+  the reserve. The total is the kernel's, from `sysinfo(2)`: the figure
+  `/proc/meminfo` prints as MemTotal, without text to parse. On the x86 VM
+  (`-m 1024`) the process may use 715 of 971 MiB.
+- If that leaves less than 64 MiB, no limit is written and the daemon WARNs: a
+  smaller one would leave the process nothing to run in, and the kernel's OOM
+  killer chooses as before the limit. Only a host test runs it.
+- `memory.oom.group` is 1: an OOM kill takes every process in the cgroup at once, as
+  the daemon's own kills do, so no part of the process runs on without the rest. It
+  is written with the controller, limit or not, so that by the kernel's
+  documentation it holds for the system-wide OOM killer too (not run).
+- As with the process limit, without the controller the process starts in its
+  cgroup, unlimited, after a WARN; the smoke test booted with
+  `cgroup_disable=pids,memory` runs it.
+- When the process has ended the daemon reads its cgroup's `memory.events`. If
+  `oom_kill` is not 0 it WARNs `User process was killed for want of memory`, then
+  `it reached its memory limit` if `oom` (raised only at the cgroup's own limit) is
+  not 0 either, or else `the system ran out of memory`. Nothing else changes: as
+  after any end, the process is not restarted and the system runs on.
+- A smoke test (`qd.user-test=oom`): the stand-in forks a child that only waits,
+  then fills 16 MiB blocks until it is killed: about 0.25 s on the x86 VM and 1.2 s
+  on emulated aarch64, both with the boards' 1024 MiB. It requires `User process
+  ended: signal 9`, then the limit's line, the child's reap before the stop, and a
+  clean stop. The stand-in's report gained `memory.max` (a number) and
+  `memory.oom.group: 1`. Seen to fail against the daemon before the limit: no
+  memory files in the report, no WARN in the boot without the controller, and the
+  system-wide OOM killer took the stand-in, logged only as `ended: signal 9`. Seen to
+  fail too with only the write of `memory.max` taken out: the report read
+  `memory.max: max`, and the daemon's line was `the system ran out of memory`. In
+  neither did the OOM killer take the system process. Passes on both boards, x86 in
+  `quick` and `release`; 20 times alone and 5 times with the rest of the suite on
+  x86.
+- Once, by hand with the kernel's log on (`loglevel=7`; `quiet` hides it): the kill
+  was `CONSTRAINT_MEMCG` in `/user`, and the kernel's group kill took the child too,
+  before the daemon's kill. The test cannot tell the two apart, so its reap of the
+  child is not ordered against the daemon's lines.
+- In every run looked at, the daemon saw the connection reset before the exit, and
+  logged `broke its connection ... killing it` first (an open item below).
+- Not shown: any hardware; the too-small case in a VM; the group kill in a test
+  (seen by hand only); whether 256 MiB covers the system process, the initramfs
+  and the kernel on the A7Z.
+
 Open after these slices:
 
 - A read-only descriptor cannot set a keyboard's LEDs or play force feedback. A
@@ -935,9 +985,10 @@ Open after these slices:
 - Overlay planes are not leased (a CRTC brings its primary and cursor plane), and a
   connector that appears after the lease was made, as with DisplayPort MST, is not
   in it.
-- No memory limit: the process can use all memory. The OOM killer then takes the
-  largest process, which is the system process only while the user process is
-  small. The figure waits on a decision; the limit of 1024 processes is a guess.
+- The process may use all memory but a reserve of 256 MiB: a choice, to revisit
+  once the A7Z's RAM is measured. Below 64 MiB left it has no limit, and the OOM
+  killer then takes the largest process, which may be the system process. The
+  limit of 1024 processes is a guess.
 - The logger writes the serial port synchronously, from whichever task logs: a slow
   console slows the daemon, whoever fills it.
 - At power-off nothing waits for the console. On a slow console that is behind, the
@@ -999,7 +1050,8 @@ Known issues in the current code:
   the screen. Its descriptor is an open file of the card, so the driver's whole
   ioctl surface is its to call, and stays so after the lease ended: only the outputs
   are taken back (measured: buffers and framebuffers can still be made). Buffers are
-  kernel memory it can allocate without limit. It cannot lease further, make itself
+  kernel memory it can allocate without limit; whether they count against its
+  cgroup's memory limit was not checked. It cannot lease further, make itself
   master, or open the card by itself. If the system process is killed the lease ends
   by itself, as the kernel closes the card's file (from the source; not run).
 - **Fixed: a malformed DHCP reply could crash the daemon.** The parser crate
@@ -1048,6 +1100,10 @@ Known issues in the current code:
   protocol fault, with the devices revoked but everything else it had, and after
   the first process's own exit too. The process now runs in a cgroup it cannot
   leave, limited to 1024 processes, and every kill takes the whole cgroup (B5).
+- **Narrowed: the user process could take all memory**, and the OOM killer then the
+  system process once it was the larger. It may now use all memory but 256 MiB, and
+  an OOM kill takes its whole cgroup (B5). What is left: whether 256 MiB is enough
+  on the A7Z, and kernel memory it makes outside its cgroup's charge, if any.
 - **Narrowed: the user process could fill the log without limit.** Each line it
   wrote went to the serial console, which the daemon writes as the line comes, and
   to the ring kept for a failure, which it could empty of the daemon's own lines
@@ -1098,8 +1154,8 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 **Decisions needed, and what each unblocks:**
 
 - None open. The answers of 2026-12-04 are in "Decisions". Still to fix within them:
-  the size of the user process's memory reserve (a figure, chosen with the A7Z's RAM
-  in hand), and the release signing key.
+  the size of the user process's memory reserve (256 MiB for now, to confirm with the
+  A7Z's RAM in hand), and the release signing key.
 
 **Built one way, reversible, to confirm or turn around:**
 
@@ -1128,6 +1184,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 - After a protocol fault the daemon waits for the killed process's exit without a
   time limit; only a stop ends the wait (B5).
 - The user process may run 1024 processes and threads: a guess (B5).
+- The user process may use all memory but 256 MiB, kept for PID 1, the system
+  process and the kernel; with less than 64 MiB left over it has no limit. Both
+  figures are choices, to revisit once the A7Z's RAM is measured (B5).
 - The user process's log is limited to 8 KiB at once and 2 KiB a second, and past
   that it blocks in its write instead of losing lines: a process that logs heavily
   runs slower. The figures come from a 115200-baud console (B5).
