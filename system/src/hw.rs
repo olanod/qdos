@@ -123,8 +123,9 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<Devices> {
 
 /// The cgroup the user process is to run in, made in a cgroup v2 mounted at
 /// `/sys/fs/cgroup`: its directory, through which the process joins it and is
-/// killed with whatever it started. At most 1024 processes run in it. Nothing if
-/// there can be no cgroup.
+/// killed with whatever it started. At most 1024 processes run in it, and they may
+/// use all memory but `RESERVE`; an OOM kill takes them all. Nothing if there can
+/// be no cgroup.
 pub fn user_cgroup() -> Option<OwnedFd> {
     const ROOT: &str = "/sys/fs/cgroup";
     const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
@@ -142,7 +143,37 @@ pub fn user_cgroup() -> Option<OwnedFd> {
     if let Err(e) = limited {
         warn!("No limit on the user process's processes: {e}");
     }
+    // The group kill holds without a limit too, for the kernel's own OOM kill.
+    let info = system::sysinfo();
+    let total = info.totalram * u64::from(info.mem_unit);
+    let limit = memory_limit(total, RESERVE);
+    let limited = write_at(&root, "cgroup.subtree_control", "+memory")
+        .and_then(|()| write_at(&user, "memory.oom.group", "1"))
+        .and_then(|()| limit.map_or(Ok(()), |limit| write_at(&user, "memory.max", &limit.to_string())));
+    match (limited, limit) {
+        (Err(e), _) => warn!("No limit on the user process's memory: {e}"),
+        (Ok(()), Some(limit)) => info!("The user process may use {} of {} MiB of memory", limit >> 20, total >> 20),
+        (Ok(()), None) => warn!(
+            "No limit on the user process's memory: {} MiB leave less than {} MiB past the reserve of {} MiB",
+            total >> 20,
+            MIN_USER_MEMORY >> 20,
+            RESERVE >> 20
+        ),
+    }
     Some(user)
+}
+
+/// The memory kept from the user process, for PID 1, the system process and the
+/// kernel. A choice, to revisit once the A7Z's RAM is measured.
+const RESERVE: u64 = 256 << 20;
+/// The least memory limit worth setting: below it the user process is left
+/// unlimited, as a smaller limit would leave it nothing to run in.
+const MIN_USER_MEMORY: u64 = 64 << 20;
+
+/// The user process's memory limit out of `total`: all of it but `reserve`, if
+/// that leaves at least `MIN_USER_MEMORY`.
+fn memory_limit(total: u64, reserve: u64) -> Option<u64> {
+    total.checked_sub(reserve).filter(|&limit| limit >= MIN_USER_MEMORY)
 }
 
 /// Writes `value` to the file `name` in the directory `dir`.
@@ -574,7 +605,22 @@ fn parse_uevent(data: &[u8]) -> Option<device::Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::BootArgs;
+    use super::{BootArgs, MIN_USER_MEMORY, memory_limit};
+
+    #[test]
+    fn the_user_process_gets_all_memory_but_the_reserve() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(memory_limit(1024 * MIB, 256 * MIB), Some(768 * MIB));
+        assert_eq!(memory_limit(256 * MIB + MIN_USER_MEMORY, 256 * MIB), Some(MIN_USER_MEMORY));
+    }
+
+    #[test]
+    fn too_little_memory_leaves_the_user_process_unlimited() {
+        const MIB: u64 = 1 << 20;
+        for total in [0, 255 * MIB, 256 * MIB, 256 * MIB + MIN_USER_MEMORY - 1] {
+            assert_eq!(memory_limit(total, 256 * MIB), None, "{total}");
+        }
+    }
 
     #[test]
     fn boot_args_take_the_last_of_each() {

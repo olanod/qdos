@@ -98,6 +98,8 @@ struct Process {
     pidfd: AsyncFd<OwnedFd>,
     /// Its cgroup's `cgroup.kill`, which kills it and whatever it started.
     cgroup_kill: Option<OwnedFd>,
+    /// Its cgroup's `memory.events`, if it has the memory controller.
+    memory_events: Option<OwnedFd>,
     stderr: pipe::Receiver,
     connection: Connection,
 }
@@ -116,6 +118,8 @@ fn spawn(program: &str, cgroup: Option<OwnedFd>) -> io::Result<Process> {
         let kill = file(dir, "cgroup.kill");
         kill.inspect_err(|e| warn!("No cgroup.kill: what the user process starts can outlive it: {e}")).ok()
     });
+    let read = |dir, name| openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty());
+    let memory_events = cgroup.as_ref().and_then(|dir| read(dir, "memory.events").ok());
     let mut command = Command::new(program);
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // SAFETY: runs in the child between fork and exec, where only raw system calls
@@ -136,6 +140,7 @@ fn spawn(program: &str, cgroup: Option<OwnedFd>) -> io::Result<Process> {
             Ok(Process {
                 pidfd: AsyncFd::with_interest(pidfd, Interest::READABLE)?,
                 cgroup_kill,
+                memory_events,
                 stderr: pipe::Receiver::from_owned_fd(stderr.into())?,
                 connection: Connection::new(ours, Box::new(open))?,
             })
@@ -210,6 +215,10 @@ impl Process {
         tokio::spawn(read_lines(self.stderr, |line| info!(target: "user", "{line}")));
         let (pidfd, cgroup) = (self.pidfd, self.cgroup_kill.as_ref());
         serve(&pidfd, cgroup, self.connection, &bus, &requests, stop).await;
+        let events = self.memory_events.and_then(|events| io::read_to_string(std::fs::File::from(events)).ok());
+        if let Some(why) = events.as_deref().and_then(oom_kill) {
+            warn!("User process was killed for want of memory: {why}");
+        }
         kill(&pidfd, cgroup);
     }
 }
@@ -329,6 +338,17 @@ async fn read_lines(from: impl AsyncRead + Unpin, mut each: impl FnMut(String)) 
     }
 }
 
+/// Why the kernel's OOM killer took processes of the cgroup whose `memory.events`
+/// is `events`; nothing if it took none. `oom` counts only the cgroup's own limit.
+fn oom_kill(events: &str) -> Option<&'static str> {
+    let count = |key| events.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' ')?.parse::<u64>().ok());
+    match (count("oom_kill"), count("oom")) {
+        (None | Some(0), _) => None,
+        (_, None | Some(0)) => Some("the system ran out of memory"),
+        _ => Some("it reached its memory limit"),
+    }
+}
+
 fn escape(bytes: &[u8]) -> String {
     let mut line = String::with_capacity(bytes.len());
     for c in String::from_utf8_lossy(bytes).chars() {
@@ -345,6 +365,15 @@ fn escape(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn an_oom_kill_is_told_from_its_cgroup_events() {
+        let events = |oom, kill| format!("low 0\nhigh 0\nmax 9\noom {oom}\noom_kill {kill}\noom_group_kill {oom}\n");
+        assert_eq!(oom_kill(&events(0, 0)), None);
+        assert_eq!(oom_kill(&events(1, 2)), Some("it reached its memory limit"));
+        assert_eq!(oom_kill(&events(0, 1)), Some("the system ran out of memory"));
+        assert_eq!(oom_kill(""), None);
+    }
 
     #[test]
     fn control_characters_are_escaped() {
