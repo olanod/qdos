@@ -226,9 +226,9 @@ are to be passed on like those of any other input device.
   bytes in the window of an open, which it lets pass only before the first hello
   of an SBC session (each open starts a companion under a new session id), and
   only with no zero in it (the tty shows a zero as `^@`) or as its own hellos
-  whole. That echo was seen once under load, after the port came back, and every
-  time with a 1.5 s sleep put between the open and the switch to raw, which the
-  check then lets pass. Host: `Tty::open` on a pseudo-terminal, cooked and echoing
+  whole. That echo was seen once under load, after the port came back, and in each
+  run with a 1.5 s sleep put between the open and the switch to raw (four on x86,
+  one on aarch64), which the check, once changed, lets pass. Host: `Tty::open` on a pseudo-terminal, cooked and echoing
   when made, leaves it raw with no echo and drops what came before (seen failing
   with the flush or the raw mode left out). Each was seen failing first: with the
   tty left cooked, the MCU read its own bytes echoed (`^C`, `^@` and its identity)
