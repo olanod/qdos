@@ -3,6 +3,9 @@
 //! serial device, raw, as [`TTY_FD`] and a socket to itself as [`SYSTEM_FD`], and
 //! nothing else. It runs a `link` session over the device and tells the system
 //! process, as one postcard [`Report`] per datagram, what it learns of the peer.
+//! When the system sends it a [`Command`] with a firmware's descriptor, it writes
+//! that firmware into the MCU through the chip's ROM ([`flash`]), and then runs a
+//! new session.
 //!
 //! [`Link`] is that session with its clock: bytes and the time in, hellos and reports
 //! out, with no I/O of its own.
@@ -11,8 +14,10 @@
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod device;
+mod flash;
 
 pub use device::Device;
+pub use flash::{COMMAND_MAX, Command, Fault, IMAGE_MAX, flash, read_image};
 
 use std::{
     num::NonZeroU32,
@@ -22,6 +27,12 @@ use std::{
 
 use link::{Decoder, Event, Frame, Hello, Session, WIRE_MAX};
 use serde::{Deserialize, Serialize};
+
+/// Where an image carries the MCU's firmware, if it carries one, and the size in
+/// bytes, in decimal, of the flash of the board's MCU: qdboot packs them and the
+/// system process reads them.
+pub const FIRMWARE: &str = "/lib/firmware/qdos/companion.bin";
+pub const FLASH_SIZE: &str = "/etc/qdos/companion-flash";
 
 /// The MCU's tty, raw, in the companion process.
 pub const TTY_FD: RawFd = 3;
@@ -56,6 +67,12 @@ pub enum Report {
     Down,
     /// No hello for [`SILENCE`], since the start or since the last one.
     Silent,
+    /// A [`Command::Flash`] came: the flash begins, before anything else is done.
+    Flashing,
+    /// The firmware was written, its MD5 checked, and the chip reset into it.
+    Flashed,
+    /// The flash failed.
+    FlashFailed(Fault),
 }
 
 /// The longest [`Report`] in postcard: a variant, a version of up to 3 bytes, and 32

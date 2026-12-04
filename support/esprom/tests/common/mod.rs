@@ -1,7 +1,8 @@
 #![allow(dead_code)] // each test file uses a part
 
 //! A fake of the ESP32-S3's ROM in download mode, answering with the bytes captured
-//! from the T4-S3 (`docs/research/t4-s3.md`), and what the tests drive it with.
+//! from the T4-S3 (`docs/research/t4-s3.md`), and what the tests drive it with. The
+//! companion's tests in the system crate use it too, through `#[path]`.
 
 use esprom::{Error, Port, Region, Rom};
 use md5::{Digest, Md5};
@@ -249,7 +250,9 @@ impl FakeRom {
         }
     }
 
-    fn reset(&mut self) {
+    /// Resets the chip into download mode again: what the ROM was told is lost, the
+    /// flash kept, and the banner printed.
+    pub fn reset(&mut self) {
         self.flash_size = DEFAULT_SIZE;
         self.begin = None;
         self.last_error = 0;

@@ -12,7 +12,12 @@ use rustix::{
     io::Errno,
     termios::{self, ControlModes, InputModes, LocalModes, OptionalActions, OutputModes, QueueSelector, SpecialCodeIndex},
 };
-use std::{io, os::fd::OwnedFd, path::Path, time::Instant};
+use std::{
+    io,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    path::Path,
+    time::Instant,
+};
 
 const BAUD: u32 = 115_200;
 
@@ -95,6 +100,13 @@ impl Tty {
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+}
+
+/// For a wait on the tty beside other descriptors.
+impl AsFd for Tty {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 }
 

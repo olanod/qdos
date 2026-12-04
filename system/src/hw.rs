@@ -109,8 +109,9 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     }
     let (mcu, companion) = companion::device()
         .map(|device| {
-            let (present, tty) = watch::channel(None);
-            ((device, present), companion::Companion::start(tty, companion_cgroup()))
+            let (tty, present) = watch::channel(None);
+            let (committed, committed_rx) = watch::channel(false);
+            (Mcu { device, tty, committed }, companion::Companion::start(present, committed_rx, companion_cgroup()))
         })
         .unzip();
     let devices = Devices {
@@ -274,10 +275,18 @@ async fn load_modules() {
     }
 }
 
+/// What the companion's task is told of the board's MCU.
+struct Mcu {
+    device: ::companion::Device,
+    /// The tty of it that is there.
+    tty: watch::Sender<Option<String>>,
+    /// The slot has committed, and the root is mounted: its firmware may be flashed.
+    committed: watch::Sender<bool>,
+}
+
 pub struct Devices {
     bus: Bus,
-    /// The board's MCU device, and the tty of it that is there, for the companion.
-    mcu: Option<(::companion::Device, watch::Sender<Option<String>>)>,
+    mcu: Option<Mcu>,
     /// Block devices already looked at: the scan and a uevent can both report one.
     disks: HashSet<String>,
     /// The partition UUID `qd.root` names: the only device read.
@@ -329,9 +338,13 @@ impl Devices {
                     let ready = self.bus.lock().retains("system/ready");
                     if let (true, Some(root), Some(slot)) = (ready, &self.root, self.slot)
                         && storage::commit(root, slot).await
-                        && let Some(updater) = &self.updater
                     {
-                        updater.committed();
+                        if let Some(updater) = &self.updater {
+                            updater.committed();
+                        }
+                        if let Some(mcu) = &self.mcu {
+                            mcu.committed.send_replace(true);
+                        }
                     }
                 },
             }
@@ -380,15 +393,31 @@ impl Devices {
     /// tty whose device left may still be listed, as a virtio console's is: the
     /// companion's start fails then.
     fn add_tty(&self, name: &str) {
-        let Some((device, tty)) = &self.mcu else { return };
+        let Some(Mcu { device, tty, .. }) = &self.mcu else { return };
         if tty.borrow().is_none() && device.matches(Path::new("/sys/class/tty"), name) {
             tty.send_replace(Some(name.to_owned()));
         }
     }
 
     fn remove_tty(&self, name: &str) {
-        if let Some((_, tty)) = &self.mcu {
+        if let Some(Mcu { tty, .. }) = &self.mcu {
             tty.send_if_modified(|tty| tty.take_if(|tty| tty == name).is_some());
+        }
+    }
+
+    /// Whether the slot this boot runs from the root `root` is committed. A boot
+    /// without slots, the kernel started directly, has no other system to fall
+    /// back to: it counts as committed.
+    async fn committed(&self, root: &str) -> bool {
+        let Some(slot) = self.slot else { return true };
+        let root = root.to_owned();
+        let read = task::spawn_blocking(move || storage::is_committed(&root, slot)).await;
+        match read.map_err(io::Error::other).and_then(|read| read) {
+            Ok(committed) => !self.uncommitted && committed,
+            Err(e) => {
+                warn!("No boot state, so the slot counts as uncommitted: {e}");
+                false
+            }
         }
     }
 
@@ -620,6 +649,11 @@ impl Devices {
         match storage::mount_root(name).await {
             Ok(info) => {
                 self.root = Some(name.to_owned());
+                if let Some(mcu) = &self.mcu
+                    && self.committed(name).await
+                {
+                    mcu.committed.send_replace(true);
+                }
                 if let Some(slot) = self.slot {
                     self.healthy_at = Some(Instant::now() + HEALTHY);
                     if let Some(trust) = self.trust.take() {

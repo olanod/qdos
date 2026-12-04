@@ -9,17 +9,12 @@ mod record;
 use std::{
     fmt,
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom},
     path::Path,
 };
 
 use bootstate::Slot;
 use bundle::{Accept, FileSlot, Manifest, VerifyingKey, Versions};
-use rustix::{
-    fs::{Mode, OFlags, fchmod, fstat, fsync, open, openat, renameat},
-    io::Errno,
-    process::geteuid,
-};
 use tokio::{sync::mpsc, task};
 use tracing::{debug, info, warn};
 
@@ -362,28 +357,13 @@ impl fmt::Display for Tag<'_> {
 }
 
 const RECORD: &str = "record";
-const RECORD_NEW: &str = "record.new";
+/// Far above a record's size, which is bounded: a longer file does not decode.
+const RECORD_MAX: u64 = 64 << 10;
 
 /// The record in `dir`. One that is missing, cannot be read or does not decode
 /// (logged) is empty. Nothing is written: a normal boot writes nothing.
 fn load(dir: &Path) -> Record {
-    let read = || -> io::Result<Option<Vec<u8>>> {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let dir = match open(dir, flags | OFlags::DIRECTORY, Mode::empty()) {
-            Err(Errno::NOENT) => return Ok(None),
-            dir => dir?,
-        };
-        if fstat(&dir)?.st_uid != geteuid().as_raw() {
-            return Err(io::Error::other("its directory belongs to someone else"));
-        }
-        let mut bytes = vec![];
-        match openat(&dir, RECORD, flags, Mode::empty()) {
-            Err(Errno::NOENT) => return Ok(None),
-            file => File::from(file?).read_to_end(&mut bytes)?,
-        };
-        Ok(Some(bytes))
-    };
-    match read() {
+    match storage::read_private(dir, RECORD, RECORD_MAX) {
         Ok(None) => Record::default(),
         Ok(Some(bytes)) => Record::decode(&bytes).unwrap_or_else(|| {
             warn!("The update record does not decode, so it counts as empty");
@@ -399,15 +379,7 @@ fn load(dir: &Path) -> Record {
 /// Replaces the record in `dir` whole, and returns once it is on the device: written
 /// beside, synced, renamed over, and the directory synced.
 fn save(dir: &Path, record: &Record) -> io::Result<()> {
-    let dir = storage::private_dir(dir)?;
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let file = openat(&dir, RECORD_NEW, flags, Mode::RUSR | Mode::WUSR)?;
-    fchmod(&file, Mode::RUSR | Mode::WUSR)?;
-    let mut file = File::from(file);
-    file.write_all(&record.encode())?;
-    file.sync_all()?;
-    renameat(&dir, RECORD_NEW, &dir, RECORD)?;
-    Ok(fsync(&dir)?)
+    storage::replace(dir, RECORD, &record.encode())
 }
 
 #[cfg(test)]
@@ -435,7 +407,7 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&dir.join(RECORD)), 0o600);
-        assert!(!dir.join(RECORD_NEW).exists());
+        assert!(!dir.join("record.new").exists());
 
         fs::write(dir.join(RECORD), b"\x01garbage").unwrap();
         assert_eq!(load(&dir), Record::default(), "a record that does not decode");

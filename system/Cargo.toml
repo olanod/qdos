@@ -25,13 +25,19 @@ postcard = { version = "1", default-features = false, features = ["alloc"], opti
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
 companion = { path = "../companion", optional = true }
+# The MCU firmware's identity, and the checks of what it is flashed with.
+esprom = { path = "../support/esprom", optional = true }
 tty = { path = "../support/tty", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.49.0", features = ["test-util"] }
+# esprom's fake ROM and test images, which the companion's tests share.
+md-5 = { version = "0.11", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+link = { path = "../support/link" }
 
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:postcard", "dep:serde", "dep:tty"]
+distro = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:postcard", "dep:serde", "dep:tty"]
 distro-linux = ["distro"]

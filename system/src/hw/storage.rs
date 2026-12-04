@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     os::{fd::OwnedFd, unix::fs::FileExt},
     path::{Path, PathBuf},
 };
@@ -119,6 +119,48 @@ pub(crate) fn private_dir(dir: &Path) -> io::Result<OwnedFd> {
     }
     fchmod(&fd, Mode::RWXU)?;
     Ok(fd)
+}
+
+/// The file `name` in the directory `dir`, if both are there, and the directory is
+/// ours: up to `limit` bytes of it and one more, so a longer file shows as such.
+/// Nothing is made.
+pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = match open(dir, flags | OFlags::DIRECTORY, Mode::empty()) {
+        Err(Errno::NOENT) => return Ok(None),
+        dir => dir?,
+    };
+    if fstat(&dir)?.st_uid != geteuid().as_raw() {
+        return Err(io::Error::other("its directory belongs to someone else"));
+    }
+    let mut bytes = vec![];
+    match openat(&dir, name, flags, Mode::empty()) {
+        Err(Errno::NOENT) => return Ok(None),
+        file => File::from(file?).take(limit + 1).read_to_end(&mut bytes)?,
+    };
+    Ok(Some(bytes))
+}
+
+/// Replaces the file `name` in the private directory `dir` whole with `bytes`, and
+/// returns once it is on the device: written beside (mode 0600), synced, renamed
+/// over, and the directory synced.
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let dir = private_dir(dir)?;
+    let new = format!("{name}.new");
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = openat(&dir, &new, flags, Mode::RUSR | Mode::WUSR)?;
+    fchmod(&file, Mode::RUSR | Mode::WUSR)?;
+    let mut file = File::from(file);
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    renameat(&dir, &new, &dir, name)?;
+    Ok(rustix::fs::fsync(&dir)?)
+}
+
+/// Whether `running` is the committed slot, as the boot state on the disk of the
+/// partition `root` says.
+pub(crate) fn is_committed(root: &str, running: Slot) -> io::Result<bool> {
+    Ok(BootState::read(root)?.copies.current().is_some_and(|(_, state)| state.slot == running))
 }
 
 /// Commits `running` if this boot is a trial, once the root, mounted from the

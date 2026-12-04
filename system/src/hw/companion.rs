@@ -2,27 +2,38 @@
 //! the link, with its privileges dropped, and tells the daemon what it learns as
 //! [`Report`]s. The daemon starts it on the board's device when that is there, and
 //! again after it ends, with a backoff; whatever it or the MCU do, the system runs on.
+//! Once the slot has committed, the daemon has it flash the firmware the image
+//! carries when the MCU runs another or none ([`firmware`]).
+
+mod firmware;
+mod record;
 
 use std::{
-    fmt, io,
+    fmt,
+    io::{self, IoSlice},
+    mem::MaybeUninit,
     os::fd::{AsFd, OwnedFd},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     time::Duration,
 };
 
-use companion::{Device, REPORT_MAX, Report, SYSTEM_FD, TTY_FD};
+use companion::{COMMAND_MAX, Command, Device, REPORT_MAX, Report, SYSTEM_FD, TTY_FD};
 use qdos_system_api::{DecodeError, decode};
-use rustix::net::{self, AddressFamily, RecvFlags, SocketFlags, SocketType, socketpair};
+use rustix::net::{
+    self, AddressFamily, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
+    sendmsg, socketpair,
+};
 use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{oneshot, watch},
-    task::JoinHandle,
-    time::{Instant, sleep, timeout},
+    task::{JoinHandle, block_in_place},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use tracing::{info, warn};
 
 use crate::child::{Child, how};
+use firmware::{Carried, Firmware, Hand, OutOfTurn};
 
 const PROGRAM: &str = "/companion";
 /// The board's MCU device, which the image names if it has a companion.
@@ -65,10 +76,12 @@ pub struct Companion {
 
 impl Companion {
     /// Starts the companion on the tty `device` names whenever it names one, in the
-    /// cgroup whose directory is `cgroup`, if any.
-    pub fn start(device: watch::Receiver<Option<String>>, cgroup: Option<OwnedFd>) -> Self {
+    /// cgroup whose directory is `cgroup`, if any. The MCU is flashed only once
+    /// `committed` holds: the slot committed, and its root is mounted.
+    pub fn start(device: watch::Receiver<Option<String>>, committed: watch::Receiver<bool>, cgroup: Option<OwnedFd>) -> Self {
         let (stop, stopped) = oneshot::channel();
-        Self { stop, task: tokio::spawn(supervise(device, cgroup, stopped)) }
+        let firmware = Firmware::new(Carried::load(), firmware::DIR);
+        Self { stop, task: tokio::spawn(supervise(device, committed, firmware, cgroup, stopped)) }
     }
 
     /// Kills it, and waits `KILLED` for its end.
@@ -78,7 +91,13 @@ impl Companion {
     }
 }
 
-async fn supervise(mut device: watch::Receiver<Option<String>>, cgroup: Option<OwnedFd>, mut stop: oneshot::Receiver<()>) {
+async fn supervise(
+    mut device: watch::Receiver<Option<String>>,
+    mut committed: watch::Receiver<bool>,
+    mut firmware: Firmware,
+    cgroup: Option<OwnedFd>,
+    mut stop: oneshot::Receiver<()>,
+) {
     let mut wait = Backoff::default();
     loop {
         let name = tokio::select! {
@@ -92,7 +111,9 @@ async fn supervise(mut device: watch::Receiver<Option<String>>, cgroup: Option<O
         let started = Instant::now();
         match spawn(&name, cgroup.as_ref()) {
             Ok(running) => {
-                if running.run(&mut stop).await {
+                let stopped = running.run(&mut firmware, &mut committed, &mut stop).await;
+                firmware.ended();
+                if stopped {
                     return;
                 }
             }
@@ -138,7 +159,7 @@ struct Running {
 fn spawn(name: &str, cgroup: Option<&OwnedFd>) -> io::Result<Running> {
     let tty = OwnedFd::from(tty::Tty::open(Path::new("/dev").join(name))?);
     let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
-    let mut command = Command::new(PROGRAM);
+    let mut command = std::process::Command::new(PROGRAM);
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let fds = [(tty.as_fd(), TTY_FD), (theirs.as_fd(), SYSTEM_FD)];
     let child = Child::spawn(&mut command, ID, cgroup, &fds)?;
@@ -158,9 +179,9 @@ fn credentials(pid: u32) -> String {
 }
 
 impl Running {
-    /// Logs its reports until it ends, breaks the protocol or `stop`, and then
-    /// kills it. True if stopped.
-    async fn run(self, stop: &mut oneshot::Receiver<()>) -> bool {
+    /// Serves it until it ends, breaks the protocol or `stop`, and then kills it.
+    /// True if stopped.
+    async fn run(self, firmware: &mut Firmware, committed: &mut watch::Receiver<bool>, stop: &mut oneshot::Receiver<()>) -> bool {
         let fault = tokio::select! {
             biased;
             _ = &mut *stop => return self.stop().await,
@@ -168,7 +189,7 @@ impl Running {
                 warn!("Companion ended: {}", how(ended));
                 return false;
             }
-            fault = serve(&self.socket) => fault,
+            fault = serve(&self.socket, firmware, committed) => fault,
         };
         // It closes its descriptors as it ends: what ended it follows.
         if let Fault::Closed = fault
@@ -198,20 +219,68 @@ impl Running {
     }
 }
 
-/// Logs each report, at most one each `GAP`, until the first fault.
-async fn serve(socket: &AsyncFd<OwnedFd>) -> Fault {
+/// Logs each report, at most one each `GAP`, and hands the companion a firmware to
+/// flash when `firmware` decides so, on a report, on the MCU's silence or on the
+/// commit, until the first fault. Its decisions read and write `/qdos`, briefly,
+/// in the runtime's thread.
+async fn serve(socket: &AsyncFd<OwnedFd>, firmware: &mut Firmware, committed: &mut watch::Receiver<bool>) -> Fault {
+    firmware.started(std::time::Instant::now());
     loop {
-        match recv(socket).await {
-            Ok(Report::Hello { version, identity: [a, b, c, d, ..] }) => {
-                info!("Companion: hello version {version}, identity {a:02x}{b:02x}{c:02x}{d:02x}")
+        let silence = firmware.deadline().map(Instant::from_std);
+        let hand = tokio::select! {
+            report = recv(socket) => {
+                let report = match report {
+                    Ok(report) => report,
+                    Err(fault) => return fault,
+                };
+                log(report);
+                let hand = block_in_place(|| firmware.report(report, std::time::Instant::now()));
+                sleep(GAP).await;
+                match hand {
+                    Ok(hand) => hand,
+                    Err(OutOfTurn(report)) => return Fault::OutOfTurn(report),
+                }
             }
-            Ok(Report::Up) => info!("Companion up"),
-            Ok(Report::Down) => warn!("Companion down"),
-            Ok(Report::Silent) => warn!("Companion silent"),
-            Err(fault) => return fault,
+            () = sleep_until(silence.unwrap_or_else(Instant::now)), if silence.is_some() => {
+                block_in_place(|| firmware.expired(std::time::Instant::now()))
+            }
+            true = async { committed.wait_for(|committed| *committed).await.is_ok() }, if !firmware.committed() => {
+                block_in_place(|| firmware.commit())
+            }
+        };
+        if let Some(hand) = hand
+            && let Err(e) = send(socket, &hand)
+        {
+            return Fault::Io(e);
         }
-        sleep(GAP).await;
     }
+}
+
+fn log(report: Report) {
+    match report {
+        Report::Hello { version, identity: [a, b, c, d, ..] } => {
+            info!("Companion: hello version {version}, identity {a:02x}{b:02x}{c:02x}{d:02x}")
+        }
+        Report::Up => info!("Companion up"),
+        Report::Down => warn!("Companion down"),
+        Report::Silent => warn!("Companion silent"),
+        Report::Flashing => info!("Companion: flashing"),
+        Report::Flashed => info!("Companion: flashed"),
+        Report::FlashFailed(fault) => warn!("Companion: the flash failed: {fault}"),
+    }
+}
+
+/// The flash command, with the firmware's descriptor. Never waits: the companion
+/// reads its commands, and one fits a socket's buffer many times.
+fn send(socket: &AsyncFd<OwnedFd>, hand: &Hand) -> io::Result<()> {
+    let mut buf = [0; COMMAND_MAX];
+    let command = postcard::to_slice(&Command::Flash { flash_size: hand.flash_size }, &mut buf).map_err(io::Error::other)?;
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    let fds = [hand.file.as_fd()];
+    control.push(SendAncillaryMessage::ScmRights(&fds));
+    sendmsg(socket.get_ref(), &[IoSlice::new(command)], &mut control, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
+    Ok(())
 }
 
 /// Why the daemon gave up on the companion.
@@ -220,6 +289,7 @@ enum Fault {
     Closed,
     Oversized(usize),
     Undecodable(DecodeError),
+    OutOfTurn(Report),
     Io(io::Error),
 }
 
@@ -229,6 +299,7 @@ impl fmt::Display for Fault {
             Fault::Closed => write!(f, "closed its connection"),
             Fault::Oversized(len) => write!(f, "sent a message of {len} bytes, over {REPORT_MAX}"),
             Fault::Undecodable(e) => write!(f, "sent a message that does not decode: {e}"),
+            Fault::OutOfTurn(report) => write!(f, "sent {report:?} out of turn"),
             Fault::Io(e) => write!(f, "broke its connection: {e}"),
         }
     }

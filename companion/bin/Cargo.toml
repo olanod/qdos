@@ -18,5 +18,5 @@ std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate
 companion = { path = ".." }
 link = { path = "../../support/link" }
 postcard = { version = "1.1", default-features = false }
-rustix = { workspace = true, features = ["net", "rand"] }
+rustix = { workspace = true, features = ["event", "net", "rand"] }
 tty = { path = "../../support/tty" }
