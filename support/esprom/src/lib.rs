@@ -18,16 +18,19 @@
 //!
 //! [`Rom`] speaks the protocol over any [`Port`]; [`enter_download`] and
 //! [`run_firmware`] drive the chip's reset lines through any [`Lines`]; [`tty::Tty`]
-//! is both, for the chip's USB serial port on Linux.
+//! is both, for the chip's USB serial port on Linux. [`identity`] reads from an image
+//! the identity its firmware sends in the link's hello.
 
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod image;
 mod lines;
 mod rom;
 mod slip;
 pub mod tty;
 
+pub use image::{BadImage, identity};
 pub use lines::{Lines, enter_download, run_firmware};
 pub use rom::{Error, Op, Region, Rom, SecurityInfo, check};
 
