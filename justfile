@@ -60,7 +60,7 @@ flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
-# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5)
+# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build the daemon for `board`, its user process if it names one, the companion
 # process if it names an MCU and the MCU's firmware if it names one, and pack them
@@ -101,6 +101,21 @@ run *cmdline: (install "qemu-x86" "quick")
         -drive file=out/qdos-qemux86.img,if=virtio,format=raw \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
         -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
+        -append ("console=ttyS0 panic=-1 " + $direct + " {{ cmdline }}")
+
+# Same as `run` with the T4-S3 handed over from the host's USB (303a:1001), on a
+# fresh copy of the disk unless `disk` names one: the daemon finds the MCU, runs the
+# companion and flashes the firmware the image carries. The host needs write access
+# to the device's USB node (a udev rule), and loses its /dev/ttyACM0 meanwhile.
+run_mcu disk="" *cmdline: (install "qemu-x86-mcu" "quick")
+    let disk = if "{{ disk }}" == "" { cp out/qdos-qemux86-mcu.img out/mcu-disk.img; "out/mcu-disk.img" } else { "{{ disk }}" }; \
+    let direct = (open --raw out/direct.cmdline | str trim); \
+    qemu-system-x86_64 -M q35 -cpu host -enable-kvm -m 1024 -smp 2 \
+        -kernel out/vmlinuz-lts -initrd out/initrd.cpio \
+        -device virtio-gpu-pci -vga none -device i6300esb \
+        -drive $"file=($disk),if=virtio,format=raw" \
+        -device qemu-xhci -device usb-host,vendorid=0x303a,productid=0x1001 \
+        -display none -serial mon:stdio -no-reboot \
         -append ("console=ttyS0 panic=-1 " + $direct + " {{ cmdline }}")
 
 # Same as `run` for the aarch64 image (software emulated, slow).

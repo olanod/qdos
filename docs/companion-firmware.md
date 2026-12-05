@@ -330,7 +330,8 @@ flash also on the T4-S3, see "On the bench" below):
   bytes, in decimal, at `/etc/qdos/companion-flash`. qdboot refuses an image the
   daemon would not flash: over 4 MiB, past the flash's end, or with no identity. An
   image without one never flashes (`No companion firmware in this image: the MCU is
-  never flashed`). No profile names one yet: the VM test appends one to the initrd.
+  never flashed`). Only the development profile `qemu-x86-mcu` names one; the VM test appends one to
+  the initrd.
 - **PID 1 decides, the companion flashes.** At the companion's start the daemon reads
   the carried image, checks it as qdboot does, computes its identity with `esprom`
   and keeps it open read-only. What to do is one pure function,
@@ -430,10 +431,8 @@ flash also on the T4-S3, see "On the bench" below):
   the firmware carried, `Companion silent`, then 10 s later `The MCU says nothing:
   flashing the carried firmware`, twice, each failing at the lines, and the end of
   the tries.
-- **Not shown:** the daemon on the T4-S3 (the companion's flash ran there, from the
-  laptop, as "On the bench" says); the ROM's timing under the companion's cgroup
-  (16 MiB, one process) and as uid 1001, since the bench ran as the developer; a
-  power cut mid-write; the companion killed mid-write in the VM; `just install` building a firmware (no profile names one).
+- **Not shown:** a power cut mid-write; the companion killed mid-write in the VM or
+  under PID 1 (only on the bench); the daemon on aarch64 or the A7Z with the MCU.
   The commit's gate on a slot boot (the boot state's current slot, or the health
   timer's commit) runs in no test with a companion: the smoke tests boot without a
   slot, and the boot chain's VMs have no console for an MCU; the host tests give
@@ -510,8 +509,28 @@ expected:
 So `esprom` runs under eyra and drives the T4-S3's reset lines through `Tty`; a
 flash takes 4.1 s, and the new firmware's hello comes 1.4 s after `Flashed`, within
 the 10 s bound. The kill at 1.6 s falls inside those 4.1 s; whether it cut the erase
-or the write, or what the flash held after it, was not read. Not run on the board:
-the daemon itself (PID 1's record and budget), and a power cut mid-write.
+or the write, or what the flash held after it, was not read.
+
+**Under PID 1** (2026-12-05). `just run_mcu` boots the x86 VM of the development
+profile `boards/qemu-x86-mcu.toml`, Alpine's `linux-lts` (it has `cdc_acm`, which
+`linux-virt` lacks) with the profile naming `303a:1001` and the `t4-s3` firmware,
+and hands it the T4-S3 from the host's USB (QEMU's `usb-host`; the host needs a
+udev rule giving its group write access to the device's USB node). Each run on a
+fresh copy of the disk unless said, the daemon as PID 1, the companion as uid 1001
+with no capabilities in its cgroup. B is the carried `t4-s3` build, A an older one,
+D the `display` test binary, which speaks no link:
+
+| Run | Seen in the serial log |
+|---|---|
+| 1. B on the chip, B carried | `ttyACM0` found by vendor:product 0.53 s after the carried firmware is read; hello 0.45 s after the companion's start; B kept as the last good one; nothing written |
+| 2. A on the chip, B carried | A's hello, `flashing the carried firmware`, `try 1 of 2`, `flashed` 4.0 s later, B's hello 1.4 s after that, B kept |
+| 3. run 2's disk again | B's hello and up, nothing else |
+| 4. run 2's disk, D carried | D flashed, `Companion silent`, 10 s after `flashed` D again (`try 2 of 2`), 10 s after that the last good B (`try 1 of 2`), B's hello: `runs the last good firmware … again` |
+| 5. run 4's disk, D carried | B's hello, and once: `the carried firmware … used its 2 flashes without coming up, and nothing else is flashed` |
+
+So the daemon finds the MCU by its USB ids, starts the companion on it, and keeps
+the record and the budget across boots, with the fallback to the last good image,
+on the board. The USB device stays attached through each line reset and flash.
 
 ## Power
 
@@ -696,8 +715,9 @@ Updates first, as on the SBC side.
    counts, the companion flashes through `esprom`, with the faults injected into
    `esprom`'s fake ROM rather than `sim`. On the T4-S3 the same day, the companion
    run from the laptop flashed B over A, left B alone, and recovered from a kill
-   mid-flash ("On the bench"). Not run on the board: the daemon's record and
-   budget, and a power cut mid-write.
+   mid-flash ("On the bench"); on 2026-12-05 the daemon itself, as PID 1 in a VM
+   handed the board over USB, flashed it, kept its record across boots, and fell
+   back to the last good image ("Under PID 1"). Not run: a power cut mid-write.
 5. **Power:** the MCU switches the SBC, covers its boot, and the two agree on shutdown.
 6. **UI:** display and touch, then what the screen is for.
 

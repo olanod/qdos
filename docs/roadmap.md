@@ -436,7 +436,10 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   own two, and the system runs on whatever happens. `/qdos/companion/manual` turns
   it off. On the T4-S3, with the companion run from the laptop: it flashed a new
   image over an old one in 4.1 s, left the board alone when it ran the image, and
-  recovered from a kill mid-flash. Not run there: the daemon's record and budget.
+  recovered from a kill mid-flash. On 2026-12-05 the daemon itself, as PID 1 in an
+  x86 VM handed the board over USB (`just run_mcu`, profile `qemu-x86-mcu` on
+  `linux-lts`), found it by `303a:1001`, flashed it, kept its record across boots
+  and fell back to the last good image when the carried one never said hello.
 
 ### D. Hardware bring-up
 
@@ -1172,7 +1175,7 @@ plan reviewed first:
    and the panel lights. **Milestone 2** (recovery from the laptop): done,
    with our own client. **Milestone 3** (the link): done, in QEMU and between the
    laptop and the T4-S3. **Milestone 4** (the SBC-driven update): done in QEMU and
-   host tests, and the companion's flash on the T4-S3. Next is milestone 5, power,
+   host tests, and on the T4-S3 under PID 1 in a VM. Next is milestone 5, power,
    which needs its hardware settled on the bench; before it, the companion under
    PID 1 on the A7Z.
 
