@@ -166,9 +166,36 @@ reset-request bits. Every word was disassembled with `llvm-mc` before the first 
 - With no console, a value left in SRAM is enough to see what such code did.
 - The RVBAR address of PR #223 holds on this board.
 
+## The console, from FEL (2026-12-05)
+
+With the console on the header (`research/a7z-stock.md`), `a7z-fel/fel_uart.py` sets
+UART0 up word by word through the read and write stubs, as Radxa's U-Boot SPL does
+for its console, and sends one line. The A733 entry of sunxi-tools PR #258 has the
+same gate, pin layout, function and UART. A read-only pass came first; every
+write is read back, and a clock, gate or pin that does not take its value stops the
+script before the UART is touched.
+
+| Register | Read in FEL | Written |
+|---|---|---|
+| `0x02002538` APB UART clock | `0x00000000` | `0` (24 MHz, M = N = 1) |
+| `0x02002e00` UART gates and resets | `0x00000000` | `0x00010001`: UART0's gate open, out of reset |
+| `0x02000104` PB8-15 functions | `0x00000fff` | `0x0000022f`: PB9 and PB10 to function 2 |
+| `0x02000130` PB0-15 pulls | `0x00000000` | `0x00100000`: PB10 pulled up |
+| `0x02000040` PIO power mode | `0x0aaaaaaa` | not written |
+
+Then LCR `0x83`, divisor 13, LCR `0x03`, FIFOs on: LSR read `0x60`, and the console
+read back the line whole, `qdos: our first words on the A7Z's console, through FEL`.
+
+- The addresses hold: the CCU at `0x02002000`, the pin controller's bank B at
+  `0x02000100` (`0x80` a bank, after a virtual port at `+0x80`), UART0 at
+  `0x02500000`, 115200 from the 24 MHz crystal.
+- In FEL the ROM leaves UART0 gated and in reset and its pins disabled (`0xf`);
+  PB11-15 read 0, as if bank B had only PB0-10.
+- The host did each access through the ROM; no program of ours ran on its own.
+
 ## What it does not show
 
 - DRAM, or any load bigger than 64 bytes. The swap-thunk SPL path, and so a U-Boot
-  SPL, still needs a serial console to be seen, and DRAM needs Allwinner's blob.
+  SPL, can now be seen on the console; DRAM needs Allwinner's blob.
 - Why the watchdog's 16 s interval did not hold.
 - What `0x030060A0` means on the A733.
