@@ -55,4 +55,75 @@ The capture's log stays in `target/a7z/`, out of git.
   of track D.
 - The figure to beat is about 40 s from power to the kernel, 17 s of it DRAM.
 
-Not seen: the login (nothing was typed), DP Alt Mode, Wi-Fi, power draw.
+## Inside, logged in (2026-12-05)
+
+Logged in on the console with Radxa's default account (`radxa`), to read what the
+stock system runs before our image replaces it.
+
+- **Memory:** 8 GiB LPDDR4, `MemTotal` 7.74 GiB (8,117,396 kB); 8 cores.
+- **Card layout:** the bootloader raw from sector 256 (128 KiB), then GPT partitions
+  from sector 32768 (16 MiB): `config` (vfat, 16 MiB), `efi` (vfat, 300 MiB),
+  `rootfs` (ext4). U-Boot boots `/boot/extlinux/extlinux.conf` from the rootfs.
+- **Kernel:** Radxa's `6.6.98-8-aw2511`, `/boot/vmlinuz-6.6.98-8-aw2511` (24 MB),
+  device tree `/usr/lib/linux-image-6.6.98-8-aw2511/allwinner/sun60i-a733-cubie-a7z.dtb`.
+  Its command line: `console=ttyAS0,115200n8 earlyprintk=sunxi-uart,0x2500000
+  rootwait clk_ignore_unused … earlycon consoleblank=0 console=tty1 coherent_pool=2M
+  irqchip.gicv3_pseudo_nmi=0 cgroup_enable=cpuset cgroup_memory=1
+  cgroup_enable=memory swapaccount=1 kasan=off`.
+- **Its configuration**, for our daemon: built in are the watchdog, DRM (`AW_DRM`),
+  evdev, xHCI, EHCI and OHCI, Type-C, MMC, ext4, cgroups with the memory and pids
+  controllers, PSI, user namespaces, seccomp, `PACKET`, `UNIX`, IPv6, CRC32C,
+  devtmpfs, and initrds in gzip or zstd. Modules, **compressed with xz**: btrfs,
+  vfat, `usb-storage`, `cdc-acm` (`USB_ACM`), USB serial, 8250. `PANIC_TIMEOUT=10`.
+- **Modules loaded** in the stock system: Wi-Fi and Bluetooth (`aic8800_fdrv`,
+  `aic_btusb`, from DKMS), sound, the PowerVR GPU (`pvrsrvkm`), `libcomposite`,
+  zram, and a few more; almost everything else is built in.
+- **Watchdog:** `/dev/watchdog` from `2050000.watchdog`, the block FEL resets
+  through; no sysfs attributes.
+- **Display:** `card0` with `DP-1` and `HDMI-A-1` (both disconnected), `card1` and
+  `renderD128`. **Type-C:** `port0`, and `port1` with the laptop as partner, in
+  device mode (sink). **Wi-Fi:** an AIC8800D80 on internal USB (`a69c:8d81`).
+- **Packages:** `linux-image-6.6.98-8-aw2511` and `u-boot-dlan17` /
+  `u-boot-radxa-a733` 2026.04-6 from `radxa-repo.github.io/a733-trixie`;
+  `/usr/lib/u-boot/radxa-a733/u-boot-sunxi-with-spl.bin` (1.5 MB), which Radxa's
+  `setup.sh` writes at sector 256 of an SD card (2064 on UFS).
+- **Signing:** `a733-trixie`'s `InRelease` is signed by `Radxa APT Key 2024`
+  (`EF18 1314 AFE1 8346 94A3 4CC6 5D93 177D 0752 732A`), shipped in
+  `radxa-archive-keyring` 0.2.2 as `radxa-archive-keyring-2024.gpg` (SHA-256
+  `da8105278c323c26cd40fcf5958331ab056f09a16194d874e23e70672ef07f05`); the board's
+  copy, from the image checked against Radxa's SHA-512, is the same file. The
+  package's default `radxa-archive-keyring.gpg` links to the 2025 key, which does
+  not verify that repository. The package also holds 2022, 2023 and 2026 keys.
+
+## U-Boot, at its prompt
+
+Stopped at `Hit any key to stop autoboot`:
+
+- `bootcmd=run distro_bootcmd`, `boot_targets=fel mmc_auto scsi0 nvme0 usb0 pxe
+  dhcp`; the scan looks for `boot.scr.uimg` and `boot.scr` under `/` and `/boot/`
+  of the partitions flagged bootable, else partition 1, as Alpine's U-Boot does in
+  `just bootchain`.
+- `kernel_addr_r=0x40080000`, `fdt_addr_r=0x4FA00000`, `ramdisk_addr_r=0x4FF00000`,
+  `scriptaddr=0x4FC00000`, `fdtfile=allwinner/sun60i-a733-cubie-a7z.dtb`.
+- No `ums`, `wget` or `bootmeth`; it has `fastboot usb` and `tftpboot`. Its USB
+  Ethernet gadget (`ping`) shows on the host as a CDC Ethernet device, `1f3a:1010`,
+  with the fixed address `de:ad:be:ef:00:00`; giving it an address on the host is a
+  change to the host's network settings.
+
+## A reboot that came back in FEL
+
+The first `reboot` from the stock system came back through U-Boot. The second,
+after a boot that U-Boot's USB Ethernet had run in, came back in FEL, with nothing
+on the console; a software reset from FEL (`fel_reset.py now`) came back in FEL
+again. The RTC's general-purpose registers `0x07090200`, `…204` and `…208` read 0
+(read only; nothing was written there), so no boot-to-FEL flag was set. The likely
+cause, not confirmed: the card left in 1.8 V signalling by Linux, which a warm
+reset does not power off, so the ROM cannot read it. Only a power cycle brings the
+board back.
+
+This bears on the A/B scheme: a trial that fails is ended by a warm reboot or the
+watchdog. Whether either reaches U-Boot again on this board, and whether the
+kernel can be kept from switching the card to 1.8 V, is to be found out before the
+scheme is trusted here.
+
+Not seen: DP Alt Mode, Wi-Fi, power draw.
