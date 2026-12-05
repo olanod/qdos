@@ -460,9 +460,10 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   ROM's scratchpad and returns; the secure-boot word reads 0 (not fused, if it means
   what it does on older chips); the host resets the board from FEL and it comes back
   in FEL in under 2 s; and 64-bit code of ours, entered through RVBAR and RMR, leaves
-  a marker in SRAM that the host reads after the reset. Next is an SPL through the
-  swap thunk, which needs the serial console attached, and DRAM, which needs
-  Allwinner's blob (`research/a7z-fel.md`).
+  a marker in SRAM that the host reads after the reset. Done 2026-12-05 with the
+  console: 64-bit code of ours, started from FEL, sets up UART0 itself, prints on it
+  and resets back into FEL, 3 runs of 3. Next is an SPL through the swap thunk, and
+  DRAM, which needs Allwinner's blob (`research/a7z-fel.md`).
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.

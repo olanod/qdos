@@ -193,6 +193,25 @@ read back the line whole, `qdos: our first words on the A7Z's console, through F
   PB11-15 read 0, as if bank B had only PB0-10.
 - The host did each access through the ROM; no program of ours ran on its own.
 
+Then our own code did it. `a7z-fel/uart.s`, 272 bytes of AArch64 assembled with
+`llvm-mc` and read back with `llvm-objdump`, makes the same writes itself, sends its
+line, waits for the transmitter to empty, stores `0xc0dea641` at `0x60000` and
+resets through `srst`. `a7z-fel/fel_aarch64_uart.py` enters it at `0x60100` as
+`fel_aarch64.py` does (RVBAR, then RMR), and refuses to unless UART0's gate and
+reset read 0, as the ROM leaves them after a reset, so the line can only come from
+the program. Before the first run the board was reset into FEL and `fel_uart.py
+--read` showed every register back at its FEL value.
+
+| Run | Gone | Back in FEL | Console | `0x60000` after |
+|---|---|---|---|---|
+| 1 | 0.10 s | 1.92 s | `qdos: printed by our own AArch64 code on the A733` | `0xc0dea641` |
+| 2 | | 1.92 s | the same | `0xc0dea641` |
+| 3 | | 1.92 s | the same | `0xc0dea641` |
+
+- 64-bit code of ours, loaded and started over USB, brings up the console and
+  prints on it, then hands the board back to FEL. That is the shape of an SPL of
+  ours: anything it does can now be seen.
+
 ## What it does not show
 
 - DRAM, or any load bigger than 64 bytes. The swap-thunk SPL path, and so a U-Boot
