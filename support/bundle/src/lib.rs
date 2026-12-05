@@ -8,12 +8,17 @@
 //! | 8 | [`MAGIC`] |
 //! | 2 | the manifest's length `n`, little-endian, at most [`MANIFEST_MAX`] |
 //! | `n` | the [`Manifest`], in postcard |
-//! | 64 | an ed25519 signature over [`MAGIC`] followed by the manifest's bytes |
+//! | 29792 | an SLH-DSA-SHA2-256s signature over [`MAGIC`] followed by the manifest's bytes |
 //! | `image_len` | the image: the slot partition, cut after its last used block |
 //!
 //! The signed message starts with the tag, so a signature made by the same key over
 //! another kind of object (the companion's firmware will have its own tag) cannot pass
 //! for one over a slot image.
+//!
+//! The signature is SLH-DSA (FIPS 205), hash-based, with the parameter set
+//! SLH-DSA-SHA2-256s: pure, not pre-hashed, with an empty context, and deterministic,
+//! so the same key gives the same bundle for the same image. The format before,
+//! [`MAGIC_ED25519`], was signed with Ed25519 and is refused by its tag.
 
 use std::{
     fmt,
@@ -23,20 +28,37 @@ use std::{
     os::unix::fs::FileExt,
 };
 
-use ed25519_dalek::{Signature, Signer};
-pub use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub use slh_dsa::signature::Keypair;
+use slh_dsa::{
+    Sha2_256s, Signature,
+    signature::{Signer, Verifier},
+};
+
+/// The key bundles are signed with.
+pub type SigningKey = slh_dsa::SigningKey<Sha2_256s>;
+/// The key bundles are checked with.
+pub type VerifyingKey = slh_dsa::VerifyingKey<Sha2_256s>;
 
 /// The format tag, which also opens the signed message.
-pub const MAGIC: [u8; 8] = *b"QDSLOT01";
+pub const MAGIC: [u8; 8] = *b"QDSLOT02";
+/// The tag of the format before, signed with Ed25519, which is refused.
+pub const MAGIC_ED25519: [u8; 8] = *b"QDSLOT01";
 /// The longest manifest a reader takes.
 pub const MANIFEST_MAX: usize = 1024;
 /// The longest board name.
 pub const BOARD_MAX: usize = 64;
 /// The unit of an image, and the first block, which is written last.
 pub const BLOCK: u64 = 4096;
-const SIGNATURE: usize = 64;
+/// The length of a signature.
+pub const SIGNATURE: usize = 29_792;
+/// The length of a public key: PK.seed, then PK.root.
+pub const PUBLIC_KEY: usize = 64;
+/// The length of a secret key: SK.seed, SK.prf, then the public key.
+pub const SECRET_KEY: usize = 128;
+/// The length of the seeds a key pair is made from: SK.seed, SK.prf, PK.seed.
+pub const SEEDS: usize = 96;
 /// How much of the image is held in memory at a time.
 const CHUNK: u64 = 1 << 20;
 
@@ -76,6 +98,8 @@ pub enum Error {
     Truncated,
     /// It does not start with [`MAGIC`].
     Magic,
+    /// It starts with [`MAGIC_ED25519`].
+    Ed25519,
     /// The header gives a manifest longer than [`MANIFEST_MAX`].
     ManifestLength(usize),
     /// The signature does not hold for the key.
@@ -102,6 +126,7 @@ impl fmt::Display for Error {
             Self::Read(e) => write!(f, "reading the bundle: {e}"),
             Self::Truncated => f.write_str("the bundle ends before its image does"),
             Self::Magic => f.write_str("not a slot bundle"),
+            Self::Ed25519 => f.write_str("a slot bundle of the old format, signed with Ed25519, which is no longer taken"),
             Self::ManifestLength(n) => write!(f, "a manifest of {n} bytes, at most {MANIFEST_MAX} allowed"),
             Self::Signature => f.write_str("the bundle's signature does not hold"),
             Self::Manifest => f.write_str("the signed manifest cannot be read"),
@@ -177,6 +202,20 @@ impl Slot for FileSlot<'_> {
     }
 }
 
+/// The key pair of `seeds`, which the caller draws from a random source as
+/// `slh_keygen` does (FIPS 205, algorithm 21).
+pub fn key_pair(seeds: &[u8; SEEDS]) -> SigningKey {
+    let (sk_seed, rest) = seeds.split_at(SEEDS / 3);
+    let (sk_prf, pk_seed) = rest.split_at(SEEDS / 3);
+    SigningKey::slh_keygen_internal(sk_seed, sk_prf, pk_seed)
+}
+
+/// The secret key `bytes` encode, if its public half is the one its seeds give.
+pub fn secret_key(bytes: &[u8]) -> Option<SigningKey> {
+    let key = key_pair(bytes.first_chunk()?);
+    (key.to_bytes()[..] == *bytes).then_some(key)
+}
+
 /// Writes a bundle of `image` for `board` at `version`, signed with `key`.
 pub fn write(out: &mut impl Write, board: &str, version: u64, image: &[u8], key: &SigningKey) -> io::Result<()> {
     let invalid = |what: String| Err(io::Error::new(io::ErrorKind::InvalidInput, what));
@@ -189,11 +228,11 @@ pub fn write(out: &mut impl Write, board: &str, version: u64, image: &[u8], key:
     }
     let manifest = Manifest { board: board.into(), version, image_len, image_sha256: Sha256::digest(image).into() };
     let manifest = postcard::to_allocvec(&manifest).map_err(io::Error::other)?;
-    let signature = key.sign(&[&MAGIC[..], &manifest].concat());
+    let signature = sign(key, &[&MAGIC[..], &manifest].concat());
     out.write_all(&MAGIC)?;
     out.write_all(&(manifest.len() as u16).to_le_bytes())?;
     out.write_all(&manifest)?;
-    out.write_all(&signature.to_bytes())?;
+    out.write_all(&signature)?;
     out.write_all(image)
 }
 
@@ -213,22 +252,24 @@ pub struct Verified {
 pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, Error> {
     let mut header = [0; MAGIC.len() + 2];
     read_exact(bundle, &mut header)?;
-    if header[..MAGIC.len()] != MAGIC {
-        return Err(Error::Magic);
+    let [tag @ .., len_0, len_1] = header;
+    match tag {
+        MAGIC => {}
+        MAGIC_ED25519 => return Err(Error::Ed25519),
+        _ => return Err(Error::Magic),
     }
-    let len = u16::from_le_bytes([header[8], header[9]]) as usize;
+    let len = u16::from_le_bytes([len_0, len_1]) as usize;
     if len > MANIFEST_MAX {
         return Err(Error::ManifestLength(len));
     }
     let mut message = MAGIC.to_vec();
     message.resize(MAGIC.len() + len, 0);
     read_exact(bundle, &mut message[MAGIC.len()..])?;
-    let mut signature = [0; SIGNATURE];
+    let mut signature = vec![0; SIGNATURE];
     read_exact(bundle, &mut signature)?;
-    accept
-        .key
-        .verify_strict(&message, &Signature::from_bytes(&signature))
-        .map_err(|_| Error::Signature)?;
+    if !verify(accept.key, &message, &signature) {
+        return Err(Error::Signature);
+    }
 
     let manifest = match postcard::take_from_bytes::<Manifest>(&message[MAGIC.len()..]) {
         Ok((manifest, [])) => manifest,
@@ -315,6 +356,16 @@ fn hash_back(slot: &mut impl Slot, len: u64, mut hash: Sha256, buf: &mut [u8]) -
         hash.update(&*buf);
     }
     Ok(hash.finalize().into())
+}
+
+// Not generic, so that tests built unoptimised call the optimised build of these.
+
+fn sign(key: &SigningKey, message: &[u8]) -> Vec<u8> {
+    key.sign(message).to_bytes().to_vec()
+}
+
+fn verify(key: &VerifyingKey, message: &[u8], signature: &[u8]) -> bool {
+    Signature::try_from(signature).is_ok_and(|signature| key.verify(message, &signature).is_ok())
 }
 
 /// Whether an image of `len` bytes is whole blocks, at least one.

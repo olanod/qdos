@@ -1,10 +1,16 @@
-use bundle::{Accept, BLOCK, Error, FileSlot, MAGIC, Manifest, Slot, SigningKey, Versions, holds, read_header, write, write_image};
+use bundle::{
+    Accept, BLOCK, Error, FileSlot, Keypair, MAGIC, MANIFEST_MAX, Manifest, SEEDS, SIGNATURE, SigningKey, Slot, Versions,
+    holds, key_pair, read_header, secret_key, write, write_image,
+};
 use sha2::{Digest, Sha256};
+use slh_dsa::signature::Signer;
 use std::{
     fs::{File, OpenOptions},
     io,
     os::unix::fs::FileExt,
     path::Path,
+    sync::LazyLock,
+    thread,
 };
 
 const BOARD: &str = "qemu-aarch64";
@@ -14,8 +20,9 @@ const OLD: u8 = 0xaa;
 /// A block, as a length.
 const B: usize = BLOCK as usize;
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[7; 32])
+fn key() -> &'static SigningKey {
+    static KEY: LazyLock<SigningKey> = LazyLock::new(|| key_pair(&[7; SEEDS]));
+    &KEY
 }
 
 /// An image of `blocks` blocks with no zero byte, different for each `seed`.
@@ -26,7 +33,7 @@ fn image(blocks: usize, seed: u64) -> Vec<u8> {
 
 fn bundle_of(image: &[u8], version: u64) -> Vec<u8> {
     let mut out = vec![];
-    write(&mut out, BOARD, version, image, &key()).unwrap();
+    write(&mut out, BOARD, version, image, key()).unwrap();
     out
 }
 
@@ -194,7 +201,7 @@ fn a_cut_stream_leaves_no_first_block() {
         assert!(slot.first_block().iter().all(|&b| b == 0), "cut at {cut}: a first block");
     }
     // Cut before the image: nothing is written.
-    for cut in [0, 5, MAGIC.len() + 2, at - 64, at - 1] {
+    for cut in [0, 5, MAGIC.len() + 2, at - SIGNATURE, at - 1] {
         let mut slot = MemSlot::new();
         assert!(matches!(apply_to(&bundle[..cut], &mut slot), Err(Error::Truncated)), "cut at {cut}");
         assert!(slot.untouched(), "cut at {cut}: written");
@@ -302,7 +309,7 @@ fn a_failing_slot_never_ends_with_the_first_block() {
 #[test]
 fn refusals_come_before_any_write() {
     let image = image(2, 10);
-    let other = SigningKey::from_bytes(&[8; 32]);
+    let other = key_pair(&[8; SEEDS]);
     let check = |bundle: &[u8], key: &SigningKey, board: &str, versions: Versions, expected: fn(&Error) -> bool| {
         let mut slot = MemSlot::new();
         let key = key.verifying_key();
@@ -312,12 +319,12 @@ fn refusals_come_before_any_write() {
     };
     let bundle = bundle_of(&image, 7);
     check(&bundle, &other, BOARD, Versions::Any, |e| matches!(e, Error::Signature));
-    check(&bundle, &key(), "librem5", Versions::Any, |e| matches!(e, Error::Board(b) if b == BOARD));
-    check(&bundle, &key(), BOARD, Versions::Above(7), |e| matches!(e, Error::Version(7)));
-    check(&bundle, &key(), BOARD, Versions::Above(u64::MAX), |e| matches!(e, Error::Version(7)));
+    check(&bundle, key(), "librem5", Versions::Any, |e| matches!(e, Error::Board(b) if b == BOARD));
+    check(&bundle, key(), BOARD, Versions::Above(7), |e| matches!(e, Error::Version(7)));
+    check(&bundle, key(), BOARD, Versions::Above(u64::MAX), |e| matches!(e, Error::Version(7)));
     let mut big = vec![];
-    write(&mut big, BOARD, 1, &self::image(SLOT / B + 1, 11), &key()).unwrap();
-    check(&big, &key(), BOARD, Versions::Any, |e| matches!(e, Error::ImageLength(n) if *n == SLOT as u64 + BLOCK));
+    write(&mut big, BOARD, 1, &self::image(SLOT / B + 1, 11), key()).unwrap();
+    check(&big, key(), BOARD, Versions::Any, |e| matches!(e, Error::ImageLength(n) if *n == SLOT as u64 + BLOCK));
 
     let mut slot = MemSlot::new();
     let key = key().verifying_key();
@@ -328,20 +335,31 @@ fn refusals_come_before_any_write() {
 fn write_refuses_what_a_reader_would() {
     let mut out = vec![];
     let key = key();
-    assert!(write(&mut out, BOARD, 1, &[], &key).is_err());
-    assert!(write(&mut out, BOARD, 1, &[1; B + 1], &key).is_err());
-    assert!(write(&mut out, &"x".repeat(bundle::BOARD_MAX + 1), 1, &[1; B], &key).is_err());
+    assert!(write(&mut out, BOARD, 1, &[], key).is_err());
+    assert!(write(&mut out, BOARD, 1, &[1; B + 1], key).is_err());
+    assert!(write(&mut out, &"x".repeat(bundle::BOARD_MAX + 1), 1, &[1; B], key).is_err());
     assert!(out.is_empty());
-    write(&mut out, &"x".repeat(bundle::BOARD_MAX), 1, &[1; B], &key).unwrap();
+    write(&mut out, &"x".repeat(bundle::BOARD_MAX), 1, &[1; B], key).unwrap();
 }
 
 /// Signs `manifest` as `write` would and appends `payload`: a bundle whose signature
 /// holds whatever the manifest's bytes are.
 fn signed(manifest: &[u8], payload: &[u8]) -> Vec<u8> {
-    use ed25519_dalek::Signer;
     let signature = key().sign(&[&MAGIC[..], manifest].concat());
     let len = (manifest.len() as u16).to_le_bytes();
     [&MAGIC[..], &len, manifest, &signature.to_bytes(), payload].concat()
+}
+
+/// `f` of each item, in order, made on all cores.
+fn on_all_cores<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = thread::available_parallelism().map_or(1, |n| n.get());
+    thread::scope(|s| {
+        let workers: Vec<_> = items
+            .chunks(items.len().div_ceil(threads).max(1))
+            .map(|items| s.spawn(|| items.iter().map(&f).collect::<Vec<_>>()))
+            .collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    })
 }
 
 #[test]
@@ -350,9 +368,70 @@ fn the_format_is_as_documented() {
     let bundle = bundle_of(&image, 3);
     let len = u16::from_le_bytes([bundle[8], bundle[9]]) as usize;
     let manifest = &bundle[10..10 + len];
+    assert_eq!(bundle[..8], *b"QDSLOT02");
+    assert_eq!(bundle.len(), 10 + len + 29_792 + image.len());
     assert_eq!(signed(manifest, &image), bundle);
     let decoded: Manifest = postcard::from_bytes(manifest).unwrap();
     assert_eq!(decoded.image_len, B as u64);
+}
+
+/// A bundle of the format before, signed with Ed25519, as qdboot wrote one until
+/// 2026-12-06 (`ed25519.bundle`), is refused by its tag, past which nothing is read.
+#[test]
+fn an_ed25519_bundle_is_refused() {
+    let old = include_bytes!("ed25519.bundle");
+    let key = key().verifying_key();
+    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let mut rest = &old[..];
+    let error = read_header(&mut rest, &accept).unwrap_err();
+    assert!(matches!(error, Error::Ed25519), "{error:?}");
+    assert!(error.to_string().contains("Ed25519"), "{error}");
+    assert_eq!(rest, &old[10..]);
+    let mut slot = MemSlot::new();
+    assert!(apply_to(old, &mut slot).is_err());
+    assert!(slot.untouched());
+}
+
+/// One byte changed in the manifest or the signature fails the signature; in the
+/// image, the hash.
+#[test]
+fn a_changed_byte_is_refused() {
+    let image = image(2, 20);
+    let bundle = bundle_of(&image, 1);
+    let at = payload_at(&bundle, &image);
+    let signature = at - SIGNATURE;
+    let changes = [(10, "manifest"), (signature - 1, "manifest"), (signature, "signature"), (at - SIGNATURE / 2, "signature")];
+    let changes = changes.into_iter().chain([(at - 1, "signature"), (at, "image"), (bundle.len() - 1, "image")]);
+    for (i, what) in changes {
+        let mut changed = bundle.clone();
+        changed[i] ^= 1;
+        let mut slot = MemSlot::new();
+        let result = apply_to(&changed, &mut slot);
+        match what {
+            "image" => assert!(matches!(result, Err(Error::Hash)), "{what} byte {i}: {result:?}"),
+            _ => assert!(matches!(result, Err(Error::Signature)) && slot.untouched(), "{what} byte {i}: {result:?}"),
+        }
+    }
+    apply_to(&bundle, &mut MemSlot::new()).unwrap();
+}
+
+/// A secret key is its seeds, SK.seed, SK.prf and PK.seed, then PK.root: it is
+/// refused when PK.root is not the one the seeds give, or with another length.
+#[test]
+fn a_secret_key_is_checked_against_its_seeds() {
+    let bytes = key().to_bytes();
+    assert_eq!(bytes.len(), bundle::SECRET_KEY);
+    assert_eq!(bytes[bundle::SECRET_KEY - bundle::PUBLIC_KEY..], key().verifying_key().to_bytes()[..]);
+    assert_eq!(secret_key(&bytes).as_ref(), Some(key()));
+    // SK.seed, PK.seed, PK.root. SK.prf does not make the public key.
+    for i in [0, SEEDS - 1, bundle::SECRET_KEY - 1] {
+        let mut changed = bytes.to_vec();
+        changed[i] ^= 1;
+        assert!(secret_key(&changed).is_none(), "byte {i} changed");
+    }
+    assert!(secret_key(&bytes[..bundle::SECRET_KEY - 1]).is_none());
+    assert!(secret_key(&[&bytes[..], &[0]].concat()).is_none());
+    assert!(secret_key(&[]).is_none());
 }
 
 #[test]
@@ -427,57 +506,75 @@ fn only_the_original_is_accepted() {
     let original = bundle_of(&image, 3);
     let at = payload_at(&original, &image);
     let mut rng = Rng(15);
-    let mut tried = 0;
-    let mut accepted = 0;
-    let mut check = |input: &[u8]| {
+    // Whether `input` was accepted. Checks are made on all cores: each that reaches
+    // the signature takes half a millisecond.
+    let check = |input: &[u8]| {
         let mut slot = MemSlot::new();
-        let result = apply_to(input, &mut slot);
-        tried += 1;
-        if result.is_ok() {
-            assert_eq!(input, &original[..], "another input was accepted");
-            accepted += 1;
-        } else {
-            assert_ne!(slot.first_block(), &image[..B], "a refused input left the first block");
+        let accepted = apply_to(input, &mut slot).is_ok();
+        match accepted {
+            true => assert_eq!(input, &original[..], "another input was accepted"),
+            false => assert_ne!(slot.first_block(), &image[..B], "a refused input left the first block"),
         }
+        accepted
     };
+    let mut results = vec![check(&original)];
 
-    check(&original);
     // Any bytes; most stop at the tag.
-    for _ in 0..5000 {
-        check(&rng.some(300));
-    }
-    // The tag and any length, then any bytes: these reach the signature.
-    for _ in 0..2000 {
-        check(&[&MAGIC[..], &rng.some(1200)].concat());
-    }
-    // Any manifest bytes, signed: these reach the decoder and the checks after it.
-    for _ in 0..2000 {
-        let manifest = rng.some(200);
-        check(&signed(&manifest, &rng.some(3 * B)));
-    }
-    // A well-formed manifest of any values, signed, with any payload.
-    for _ in 0..1000 {
-        let board = if rng.below(2) == 0 { BOARD.to_string() } else { String::from_utf8_lossy(&rng.some(80)).into() };
-        let image_len = match rng.below(3) {
-            0 => rng.next(),
-            1 => rng.below(4) as u64 * BLOCK,
-            _ => rng.below(5 * B) as u64,
-        };
-        let manifest = Manifest { board, version: rng.next(), image_len, image_sha256: rng.bytes(32).try_into().unwrap() };
-        check(&signed(&postcard::to_allocvec(&manifest).unwrap(), &rng.some(5 * B)));
-    }
+    let mut inputs: Vec<_> = (0..5000).map(|_| rng.some(300)).collect();
+    // The tag and a length a reader takes, then any bytes: those long enough reach the
+    // signature.
+    inputs.extend((0..2000).map(|_| {
+        let len = (rng.below(MANIFEST_MAX + 1) as u16).to_le_bytes();
+        [&MAGIC[..], &len, &rng.some(MANIFEST_MAX + SIGNATURE + 3 * B)].concat()
+    }));
+    // Signed, with any payload: any manifest bytes, which reach the decoder and the
+    // checks after it, and well-formed manifests of any values. A signature takes a
+    // third of a second, so 50 and 50 where Ed25519 allowed 2000 and 1000;
+    // `a_manifest_of_any_values_is_never_written` takes the 1000 past the signature.
+    let mut unsigned: Vec<_> = (0..50).map(|_| (rng.some(200), rng.some(3 * B))).collect();
+    unsigned.extend((0..50).map(|_| (postcard::to_allocvec(&any_manifest(&mut rng)).unwrap(), rng.some(5 * B))));
+    inputs.extend(on_all_cores(&unsigned, |(manifest, payload)| signed(manifest, payload)));
+    results.extend(on_all_cores(&inputs, |input| check(input)));
     // Every prefix.
-    for n in 0..original.len() {
-        check(&original[..n]);
-    }
-    // Every single-byte change of the header, the manifest and the signature.
-    for i in 0..at {
-        for flip in 1..=255 {
-            let mut input = original.clone();
-            input[i] ^= flip;
-            check(&input);
-        }
-    }
-    println!("{tried} inputs, {accepted} accepted");
+    let prefixes: Vec<_> = (0..original.len()).collect();
+    results.extend(on_all_cores(&prefixes, |&n| check(&original[..n])));
+    // Every single-byte change of the header and the manifest. Of the signature, one
+    // change of each byte, by 1 to 255 in turn along it: all 255 of each would take
+    // 7.6 million checks.
+    let mut changes: Vec<_> = (0..at - SIGNATURE).flat_map(|i| (1..=255).map(move |flip| (i, flip))).collect();
+    changes.extend((at - SIGNATURE..at).map(|i| (i, (i % 255 + 1) as u8)));
+    results.extend(on_all_cores(&changes, |&(i, flip)| {
+        let mut input = original.clone();
+        input[i] ^= flip;
+        check(&input)
+    }));
+    let accepted = results.iter().filter(|&&accepted| accepted).count();
+    println!("{} inputs, {accepted} accepted", results.len());
     assert_eq!(accepted, 1);
+}
+
+/// A well-formed manifest of any values.
+fn any_manifest(rng: &mut Rng) -> Manifest {
+    let board = if rng.below(2) == 0 { BOARD.to_string() } else { String::from_utf8_lossy(&rng.some(80)).into() };
+    let image_len = match rng.below(3) {
+        0 => rng.next(),
+        1 => rng.below(4) as u64 * BLOCK,
+        _ => rng.below(5 * B) as u64,
+    };
+    Manifest { board, version: rng.next(), image_len, image_sha256: rng.bytes(32).try_into().unwrap() }
+}
+
+/// Past the signature, a manifest of any values with any payload is never written
+/// whole: the slot is left untouched or without its first block.
+#[test]
+fn a_manifest_of_any_values_is_never_written() {
+    let mut rng = Rng(21);
+    for _ in 0..1000 {
+        let manifest = any_manifest(&mut rng);
+        let payload = rng.some(5 * B);
+        let mut slot = MemSlot::new();
+        let result = write_image(&mut &payload[..], &manifest, &mut slot);
+        assert!(result.is_err(), "{manifest:?}");
+        assert!(slot.untouched() || slot.first_block().iter().all(|&b| b == 0), "{manifest:?}: {result:?}");
+    }
 }

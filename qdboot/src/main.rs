@@ -80,7 +80,7 @@ fn main() -> Result<()> {
 }
 
 /// `--bundle-key <file>` and `--bundle-version <n>`, which go together. The file holds
-/// the 32 raw bytes of an ed25519 secret key (its seed).
+/// the 128 raw bytes of an SLH-DSA-SHA2-256s secret key, as `keygen` writes it.
 fn signing(args: &mut pico_args::Arguments) -> Result<Option<installer::Signing>> {
     let key: Option<PathBuf> = args.opt_value_from_str("--bundle-key")?;
     let version: Option<u64> = args.opt_value_from_str("--bundle-version")?;
@@ -90,28 +90,31 @@ fn signing(args: &mut pico_args::Arguments) -> Result<Option<installer::Signing>
         _ => return Err(eyre!("--bundle-key and --bundle-version go together")),
     };
     let bytes = fs::read(&key).map_err(|e| eyre!("{}: {e}", key.display()))?;
-    let seed: [u8; 32] = bytes.try_into().map_err(|bytes: Vec<u8>| {
-        eyre!("{}: a bundle key is 32 raw bytes, this file has {}", key.display(), bytes.len())
+    let secret = bundle::secret_key(&bytes).ok_or_else(|| match bytes.len() {
+        bundle::SECRET_KEY => eyre!("{}: not a bundle key, its public half is not its seeds'", key.display()),
+        n => eyre!("{}: a bundle key is {} raw bytes, this file has {n}", key.display(), bundle::SECRET_KEY),
     })?;
-    Ok(Some(installer::Signing { key: bundle::SigningKey::from_bytes(&seed), version }))
+    Ok(Some(installer::Signing { key: secret, version }))
 }
 
-/// `--bundle-pub <file>`: the 32 raw bytes of the ed25519 public key the image's
-/// updater takes bundles signed with.
-fn bundle_pub(args: &mut pico_args::Arguments) -> Result<Option<[u8; 32]>> {
+/// `--bundle-pub <file>`: the 64 raw bytes of the SLH-DSA-SHA2-256s public key the
+/// image's updater takes bundles signed with.
+fn bundle_pub(args: &mut pico_args::Arguments) -> Result<Option<[u8; bundle::PUBLIC_KEY]>> {
     let Some(path) = args.opt_value_from_str::<_, PathBuf>("--bundle-pub")? else {
         return Ok(None);
     };
     let bytes = fs::read(&path).map_err(|e| eyre!("{}: {e}", path.display()))?;
-    let key = <[u8; 32]>::try_from(&bytes[..]).ok().filter(|key| bundle::VerifyingKey::from_bytes(key).is_ok());
-    let key = key.ok_or_else(|| eyre!("{}: not a bundle public key, which is 32 raw bytes", path.display()))?;
+    let key = bytes.try_into().map_err(|bytes: Vec<u8>| {
+        eyre!("{}: a bundle public key is {} raw bytes, this file has {}", path.display(), bundle::PUBLIC_KEY, bytes.len())
+    })?;
     Ok(Some(key))
 }
 
-/// Writes a new key pair for signing bundles: `<path>.key`, the 32-byte seed, readable
+/// Writes a new key pair for signing bundles: `<path>.key`, the secret key, readable
 /// by its owner only and never overwritten, then `<path>.pub`, the public key, which
 /// is replaced so that the two always belong together.
 fn keygen(path: &Path) -> Result<()> {
+    use bundle::Keypair;
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let with = |extension: &str| {
         let mut name = path.as_os_str().to_owned();
@@ -119,17 +122,18 @@ fn keygen(path: &Path) -> Result<()> {
         PathBuf::from(name)
     };
     let (secret, public) = (with(".key"), with(".pub"));
-    let mut seed = [0; 32];
-    getrandom::fill(&mut seed).map_err(|e| eyre!("no randomness for a key: {e}"))?;
+    let mut seeds = [0; bundle::SEEDS];
+    getrandom::fill(&mut seeds).map_err(|e| eyre!("no randomness for a key: {e}"))?;
+    let key = bundle::key_pair(&seeds);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&secret)
         .map_err(|e| eyre!("{}: {e}", secret.display()))?;
-    file.write_all(&seed)?;
+    file.write_all(&key.to_bytes())?;
     file.sync_all()?;
-    fs::write(&public, bundle::SigningKey::from_bytes(&seed).verifying_key().to_bytes())?;
+    fs::write(&public, key.verifying_key().to_bytes())?;
     println!("{}: written, keep it out of git\n{}: written", secret.display(), public.display());
     Ok(())
 }
@@ -303,7 +307,7 @@ pub mod installer {
             self,
             profile: &Path,
             out_dir: &Path,
-            bundle_pub: Option<[u8; 32]>,
+            bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
             signing: Option<&Signing>,
         ) -> Result<()> {
             let board = Board::load(profile)?;
@@ -830,23 +834,29 @@ mod tests {
         assert!(parse(&["--board", "b.toml", "init"]).unwrap().is_none());
     }
 
+    /// A secret key, as `keygen` writes one.
+    fn secret() -> Vec<u8> {
+        bundle::key_pair(&[7; bundle::SEEDS]).to_bytes().to_vec()
+    }
+
     #[test]
     fn a_key_and_a_version() {
-        let key = key_file("qdboot-test-key", &[7; 32]);
+        let key = key_file("qdboot-test-key", &secret());
         let signing = parse(&["--bundle-key", key.to_str().unwrap(), "--bundle-version", "42"]).unwrap().unwrap();
         assert_eq!(signing.version, 42);
-        assert_eq!(signing.key.to_bytes(), [7; 32]);
+        assert_eq!(signing.key.to_bytes()[..], secret());
     }
 
     #[test]
     fn one_without_the_other_is_an_error() {
-        let key = key_file("qdboot-test-key-alone", &[7; 32]);
+        let key = key_file("qdboot-test-key-alone", &secret());
         for args in [&["--bundle-key", key.to_str().unwrap()][..], &["--bundle-version", "1"]] {
             let error = parse(args).err().unwrap().to_string();
             assert_eq!(error, "--bundle-key and --bundle-version go together");
         }
     }
 
+    /// The pair signs and checks a bundle, and the secret half is its owner's alone.
     #[test]
     fn keygen_writes_a_pair_and_never_overwrites_the_secret() {
         use std::os::unix::fs::PermissionsExt;
@@ -855,38 +865,52 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("dev");
         keygen(&path).unwrap();
-        let seed: [u8; 32] = fs::read(dir.join("dev.key")).unwrap().try_into().unwrap();
-        let public = bundle::SigningKey::from_bytes(&seed).verifying_key().to_bytes();
-        assert_eq!(fs::read(dir.join("dev.pub")).unwrap(), public);
+        let (secret, public) = (fs::read(dir.join("dev.key")).unwrap(), fs::read(dir.join("dev.pub")).unwrap());
+        assert_eq!((secret.len(), public.len()), (bundle::SECRET_KEY, bundle::PUBLIC_KEY));
+        let mut signed = vec![];
+        bundle::write(&mut signed, "b", 1, &[1; bundle::BLOCK as usize], &bundle::secret_key(&secret).unwrap()).unwrap();
+        let key = bundle::VerifyingKey::try_from(&public[..]).unwrap();
+        let accept = bundle::Accept { key: &key, board: "b", versions: bundle::Versions::Any };
+        bundle::read_header(&mut &signed[..], &accept).unwrap();
         assert_eq!(fs::metadata(dir.join("dev.key")).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(keygen(&path).is_err());
-        assert_eq!(fs::read(dir.join("dev.key")).unwrap(), seed, "the secret was overwritten");
+        assert_eq!(fs::read(dir.join("dev.key")).unwrap(), secret, "the secret was overwritten");
         assert_eq!(fs::read(dir.join("dev.pub")).unwrap(), public);
     }
 
     #[test]
-    fn a_public_key_is_32_bytes_of_a_point() {
+    fn a_public_key_is_64_bytes() {
         let parse = |bytes: &[u8]| {
             let path = key_file("qdboot-test-pub", bytes);
             bundle_pub(&mut pico_args::Arguments::from_vec(vec!["--bundle-pub".into(), path.into()]))
         };
-        let public = bundle::SigningKey::from_bytes(&[7; 32]).verifying_key().to_bytes();
+        let public: [u8; bundle::PUBLIC_KEY] = secret()[bundle::SECRET_KEY - bundle::PUBLIC_KEY..].try_into().unwrap();
         assert_eq!(parse(&public).unwrap(), Some(public));
-        assert!(parse(&public[..31]).is_err());
+        let error = parse(&public[..63]).err().unwrap().to_string();
+        assert!(error.ends_with(": a bundle public key is 64 raw bytes, this file has 63"), "{error}");
         assert!(parse(&[public, public].concat()).is_err());
-        // Not the encoding of a point on the curve.
-        let off_curve = (0..=u8::MAX).map(|b| [b; 32]).find(|k| bundle::VerifyingKey::from_bytes(k).is_err());
-        assert!(parse(&off_curve.unwrap()).is_err());
+        // An Ed25519 public key, as the image took before.
+        assert!(parse(&[7; 32]).is_err());
     }
 
     #[test]
     fn a_bad_key_file_is_a_clear_error() {
-        let hex = key_file("qdboot-test-key-hex", "07".repeat(32).as_bytes());
-        let error = parse(&["--bundle-key", hex.to_str().unwrap(), "--bundle-version", "1"]).err().unwrap();
-        assert_eq!(error.to_string(), format!("{}: a bundle key is 32 raw bytes, this file has 64", hex.display()));
+        let refused = |name, bytes: &[u8]| {
+            let path = key_file(name, bytes);
+            let error = parse(&["--bundle-key", path.to_str().unwrap(), "--bundle-version", "1"]).err().unwrap();
+            error.to_string().strip_prefix(&format!("{}: ", path.display())).unwrap().to_owned()
+        };
+        let in_hex = secret().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(refused("qdboot-test-key-hex", in_hex.as_bytes()), "a bundle key is 128 raw bytes, this file has 256");
+        // An Ed25519 seed, as qdboot took before.
+        assert_eq!(refused("qdboot-test-key-ed25519", &[7; 32]), "a bundle key is 128 raw bytes, this file has 32");
+        let mut other_public = secret();
+        other_public[bundle::SECRET_KEY - 1] ^= 1;
+        let error = refused("qdboot-test-key-other-public", &other_public);
+        assert_eq!(error, "not a bundle key, its public half is not its seeds'");
         let error = parse(&["--bundle-key", "/nonexistent/key", "--bundle-version", "1"]).err().unwrap();
         assert!(error.to_string().starts_with("/nonexistent/key: "), "{error}");
-        let key = key_file("qdboot-test-key-version", &[7; 32]);
+        let key = key_file("qdboot-test-key-version", &secret());
         assert!(parse(&["--bundle-key", key.to_str().unwrap(), "--bundle-version", "-1"]).is_err());
     }
 }

@@ -47,8 +47,8 @@ impl Trust {
                 return None;
             }
         };
-        let Some(key) = <[u8; 32]>::try_from(&key[..]).ok().and_then(|key| VerifyingKey::from_bytes(&key).ok()) else {
-            warn!("{BUNDLE_PUB} is not a key: updates are off");
+        let Ok(key) = VerifyingKey::try_from(&key[..]) else {
+            warn!("{BUNDLE_PUB} is not a key of {} bytes: updates are off", bundle::PUBLIC_KEY);
             return None;
         };
         match std::fs::read_to_string(BOARD).map(|board| board.trim().to_owned()) {
@@ -305,7 +305,8 @@ struct Source {
 
 /// Where bundles come from: a whole disk that is not the root's and starts with the
 /// bundle tag, such as a USB stick the laptop wrote with `dd`, or a drive given to
-/// QEMU. `None` for any other device.
+/// QEMU. `None` for any other device. A bundle of the Ed25519 format is let through,
+/// for the reader to refuse by name.
 fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
     let sys = Path::new("/sys/class/block").join(name);
     if sys.join("partition").exists() || std::fs::canonicalize(&sys)? == storage::root_disk(root)? {
@@ -317,7 +318,7 @@ fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         read => read?,
     }
-    if tag != bundle::MAGIC {
+    if tag != bundle::MAGIC && tag != bundle::MAGIC_ED25519 {
         return Ok(None);
     }
     let len = file.seek(SeekFrom::End(0))?;

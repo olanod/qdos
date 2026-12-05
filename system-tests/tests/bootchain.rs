@@ -10,7 +10,7 @@
 mod common;
 
 use bootstate::{Copies, Position, Seq, Slot, State, Write, env::Blob};
-use bundle::{Accept, FileSlot, SigningKey, Versions};
+use bundle::{Accept, FileSlot, Keypair, SigningKey, VerifyingKey, Versions};
 use common::Vm;
 use std::{
     env,
@@ -567,11 +567,13 @@ fn image_of(disk: &File, parts: &Partitions, oem: &[u8; 8]) -> Vec<u8> {
 /// A bundle of `image` at `version`, signed with the development key the image takes,
 /// and how the daemon names it in the log.
 fn signed(image: &[u8], version: u64) -> (Vec<u8>, String) {
-    let key = dev_key();
+    let keys = common::root().join("keys");
     let mut bundle = vec![];
-    bundle::write(&mut bundle, BOARD, version, image, &key).unwrap();
-    let accept = Accept { key: &key.verifying_key(), board: BOARD, versions: Versions::Any };
-    let id = bundle::read_header(&mut &bundle[..], &accept).unwrap().id;
+    bundle::write(&mut bundle, BOARD, version, image, &dev_key()).unwrap();
+    // Checked with the key the image carries.
+    let public = VerifyingKey::try_from(&fs::read(keys.join("dev.pub")).unwrap()[..]).expect("keys/dev.pub is a key");
+    let accept = Accept { key: &public, board: BOARD, versions: Versions::Any };
+    let id = bundle::read_header(&mut &bundle[..], &accept).expect("keys/dev.key is the private half of keys/dev.pub").id;
     let tag = format!("Bundle {:02x}{:02x}{:02x}{:02x} version {version}", id[0], id[1], id[2], id[3]);
     (bundle, tag)
 }
@@ -579,22 +581,19 @@ fn signed(image: &[u8], version: u64) -> (Vec<u8>, String) {
 /// `keys/dev.key`, whose public half `keys/dev.pub` the image carries.
 fn dev_key() -> SigningKey {
     let keys = common::root().join("keys");
-    let seed = fs::read(keys.join("dev.key")).unwrap_or_else(|e| {
+    let secret = fs::read(keys.join("dev.key")).unwrap_or_else(|e| {
         panic!(
             "keys/dev.key: {e}. It is the private half of keys/dev.pub and is not in git: copy it from \
              the development host, or make a new pair with `cargo run -p qdboot -- keygen keys/dev`, which \
              replaces keys/dev.pub, and commit that"
         )
     });
-    let key = SigningKey::from_bytes(&seed.try_into().expect("keys/dev.key is 32 bytes"));
-    let public = fs::read(keys.join("dev.pub")).unwrap();
-    assert_eq!(public, key.verifying_key().to_bytes(), "keys/dev.key is not the private half of keys/dev.pub");
-    key
+    bundle::secret_key(&secret).expect("keys/dev.key is not a bundle secret key")
 }
 
 /// The test's own key; a fixed one is as good as any.
 fn bundle_key() -> SigningKey {
-    SigningKey::from_bytes(&[1; 32])
+    bundle::key_pair(&[1; bundle::SEEDS])
 }
 
 /// A bundle of `image` for this board.

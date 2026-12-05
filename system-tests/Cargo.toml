@@ -22,4 +22,4 @@ link = { path = "../support/link" }
 # An initrd that carries an MCU firmware: an archive appended to the packed one.
 companion = { path = "../companion" }
 cpio = "0.4.1"
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }

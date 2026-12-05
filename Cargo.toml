@@ -27,8 +27,13 @@ members = [
 flate2 = "1.1.5"
 rustix = "1.1"
 
-# Unoptimised, a signature check takes milliseconds, and the bundle tests make thousands.
-[profile.dev.package.curve25519-dalek]
+# Unoptimised, an SLH-DSA signature takes seconds and its check 10 ms, and the bundle
+# tests make tens of thousands of checks. `bundle` holds the code generic over the
+# parameter set, which is compiled where it is instantiated.
+[profile.dev.package.bundle]
+opt-level = 3
+
+[profile.dev.package.slh-dsa]
 opt-level = 3
 
 [profile.dev.package.sha2]
