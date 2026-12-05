@@ -125,6 +125,12 @@ first time too). What differed before the second: a session at the U-Boot prompt
 that brought up its USB Ethernet gadget, then a manual `boot`. The first test after
 the power cycle is several plain reboots from the stock system, U-Boot untouched.
 
+2026-12-06: the first power cycle came back in FEL too, with nothing on the console;
+with the card reseated, the next one booted to the login prompt. Its first plain
+`sudo reboot`, nothing done at U-Boot, came back in FEL again. So a cold boot reads
+the card and a warm reset from Linux does not: the card left in a state a warm reset
+does not undo, such as 1.8 V signalling, fits again, and is still to be shown.
+
 This bears on the A/B scheme: a trial that fails is ended by a warm reboot or the
 watchdog. Whether either reaches U-Boot again on this board, and whether the
 kernel can be kept from switching the card to 1.8 V, is to be found out before the
