@@ -131,6 +131,35 @@ with the card reseated, the next one booted to the login prompt. Its first plain
 the card and a warm reset from Linux does not: the card left in a state a warm reset
 does not undo, such as 1.8 V signalling, fits again, and is still to be shown.
 
+Later the same night:
+
+- **Power:** with the console adapter's USB left in, a replug of the board's power
+  came back in FEL twice; with the adapter unplugged as well, the next one booted
+  without the card being touched. Consistent, in two runs, with the adapter feeding
+  the board through its TX wire, which idles high, so that a replug is not a power
+  cycle.
+- **The card's mode:** the stock system runs it at 1.8 V, `sd uhs SDR12`, 25 MHz;
+  the device tree's SD node (`/soc@3000000/sdmmc@4020000`) lists `sd-uhs-sdr50`,
+  `sd-uhs-sdr104` and `sd-uhs-ddr50`, besides `cap-sd-highspeed`.
+- **Its supply** is `axp8191-dc1sw2`, shared with the fan and others, so Linux does
+  not switch the card off before a reboot.
+- `reset` at the U-Boot prompt, the card not yet switched by Linux, came back through
+  Allwinner's first stage to U-Boot.
+- The stock kernel booted by hand from U-Boot with those three properties removed
+  (`fdt rm`) ran the card at 3.3 V, legacy timing, 25 MHz: no slower. Its `reboot`
+  then printed `reboot: Restarting system` and nothing after it, with no FEL device
+  on USB: neither a boot nor FEL, one run. That boot also had other arguments than
+  `extlinux.conf`'s.
+- The console log, read again, shows two of the earlier reboots from Linux reaching
+  U-Boot, one with `Card did not respond to voltage select! : -110` from U-Boot's own
+  card driver before it read the card anyway. The captures were not timestamped
+  then, so which reboot ended in FEL is not certain for every case; they are now.
+
+No cause is settled. The next steps, cheapest first and stopping at the first that
+does not come back: the hardware watchdog left unfed (the dead-kernel case), the
+immediate restart with the watchdog armed (the panic case), then `reboot`, each
+from a boot whose only change from Radxa's is the device tree.
+
 This bears on the A/B scheme: a trial that fails is ended by a warm reboot or the
 watchdog. Whether either reaches U-Boot again on this board, and whether the
 kernel can be kept from switching the card to 1.8 V, is to be found out before the
