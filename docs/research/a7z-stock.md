@@ -116,14 +116,45 @@ The first `reboot` from the stock system came back through U-Boot. The second,
 after a boot that U-Boot's USB Ethernet had run in, came back in FEL, with nothing
 on the console; a software reset from FEL (`fel_reset.py now`) came back in FEL
 again. The RTC's general-purpose registers `0x07090200`, `…204` and `…208` read 0
-(read only; nothing was written there), so no boot-to-FEL flag was set. The likely
-cause, not confirmed: the card left in 1.8 V signalling by Linux, which a warm
-reset does not power off, so the ROM cannot read it. Only a power cycle brings the
-board back.
+(read only; nothing was written there), so no boot-to-FEL flag was set. Only a power
+cycle brings the board back.
+
+The cause is not known. The same kernel's first warm reboot reached U-Boot, so the
+kernel alone does not explain it (a card left at 1.8 V, say, would have shown the
+first time too). What differed before the second: a session at the U-Boot prompt
+that brought up its USB Ethernet gadget, then a manual `boot`. The first test after
+the power cycle is several plain reboots from the stock system, U-Boot untouched.
 
 This bears on the A/B scheme: a trial that fails is ended by a warm reboot or the
 watchdog. Whether either reaches U-Boot again on this board, and whether the
 kernel can be kept from switching the card to 1.8 V, is to be found out before the
 scheme is trusted here.
+
+## The image qdboot builds for it (`boards/a7z.toml`)
+
+- The 1,496,221 bytes at 128 KiB of `out/qdos-a7z.img` are byte-identical to the same
+  range of Radxa's `rsdk-r9` image (checked against its SHA-512).
+- The blob names one environment file, `uboot.env`, and has no `redund` string: its
+  environment is most likely not redundant, so `env import -c` takes the 4-byte CRC
+  header `boot.cmd` writes. Seen on the board only when a trial runs.
+
+## Review of 2026-12-05, by Opus 5.5 in the main session
+
+Of the A7Z profile and qdboot's Debian source (f051e73 and before):
+
+- `openpgp.rs` read whole: packets and subpackets bounds-checked; the signed text is
+  the dash-unescaped lines without trailing white space, joined by CRLF, and only that
+  text is returned; the hash covers the text, the hashed part and the `04 FF` trailer
+  with its length (RFC 4880, 5.2.4); PKCS #1 v1.5 through `rsa` with the digest's
+  prefix; unknown critical subpackets, other signature types, algorithms and hashes
+  refused; the issuer subpackets only choose the key to try.
+- `apk.rs`: `Release` is read only from the verified text; `Packages` and each `.deb`
+  are checked by size and SHA-256 before they are parsed; a build trusts the lock and
+  re-checks the cache; each component of a `Filename` must be a `Name` (no `..`, no
+  `/`), so it cannot leave the cache.
+- Found: the first signer, called unidentified, is Radxa's 2025 key, the stock image's
+  default keyring; now pinned too (516bd0d), with a test that it verifies alone.
+- Left to the user: our own verifier rather than a crate, and `ring` (C and assembly)
+  in the build tool for HTTPS.
 
 Not seen: DP Alt Mode, Wi-Fi, power draw.
