@@ -1,0 +1,50 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux"]
+# Development images only: the stand-in for the user process, packed at /user.
+user = "qdos-user-test"
+# The T4-S3, plugged into the A7Z's USB.
+companion = "303a:1001"
+companion_firmware = { bin = "t4-s3", flash_mib = 16 }
+
+# Loaded at boot in this order, each after what it needs. Radxa's kernel builds in
+# almost everything else: the watchdog, its display driver, evdev, the USB host
+# controllers, MMC, SCSI disks, CRC32C (which btrfs asks for at mount time), the
+# packet socket. Wi-Fi is not here: the AIC8800's driver is a DKMS module outside the
+# kernel package.
+modules = [
+    # The root filesystem.
+    "btrfs",
+    # The companion MCU.
+    "cdc_acm",
+    # USB sticks with an update bundle. With UAS in the kernel, usb-storage leaves a
+    # stick that speaks UAS alone, so uas is needed too.
+    "usb_storage", "uas",
+]
+
+# Radxa's own boot chain stays: Allwinner's first stage, U-Boot and TF-A, written raw
+# at 128 KiB as Radxa's setup.sh writes them; the partitions start at 16 MiB, as on
+# Radxa's image, after the 1.5 MB blob.
+[boot]
+image = "qdos-a7z.img"
+kernel = "vmlinuz-6.6.98-8-aw2511"
+dtb = "usr/lib/linux-image-6.6.98-8-aw2511/allwinner/sun60i-a733-cubie-a7z.dtb"
+# Radxa's hardware arguments: its console, early console, clocks, DMA pool and GIC.
+cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 vt.global_cursor_default=0"
+first_partition = 32768
+# The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
+firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
+
+# Radxa's repository for the A733 (docs/research/a7z-stock.md, "Signing").
+[debian]
+url = "https://radxa-repo.github.io/a733-trixie"
+suite = "a733-trixie"
+component = "main"
+arch = "arm64"
+# "Radxa APT Key 2024", from radxa-archive-keyring 0.2.2. A rotation adds the new
+# key here; the repository's InRelease is accepted when any one of these signed it.
+keys = [
+    { file = "../keys/radxa-archive-2024.gpg", sha256 = "da8105278c323c26cd40fcf5958331ab056f09a16194d874e23e70672ef07f05", fingerprint = "EF181314AFE1834694A34CC65D93177D0752732A" },
+]
+# u-boot-radxa-a733 holds only documents and depends on u-boot-dlan17.
+packages = ["linux-image-6.6.98-8-aw2511", "u-boot-dlan17"]

@@ -60,7 +60,7 @@ flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
-# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5)
+# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build the daemon for `board`, its user process if it names one, the companion
 # process if it names an MCU and the MCU's firmware if it names one, and pack them
