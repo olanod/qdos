@@ -445,11 +445,14 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
 
 On the desk since 2026-12-03: the Cubie A7Z with a serial console, and the T4-S3.
 Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 is
-`/dev/ttyACM0`. The A7Z is on USB in its ROM's mode; no serial adapter for its
-console was attached that day.
+`/dev/ttyACM0`. The A7Z's console has had a USB serial adapter (a CH343, a
+`/dev/ttyACM*`) since 2026-12-05.
 
 - Boot the A7Z with Radxa's stock image first: serial console, DP Alt Mode with the
-  glasses, power draw with the PiSugar.
+  glasses, power draw with the PiSugar. The console is done (2026-12-05,
+  `research/a7z-stock.md`): Radxa's `rsdk-r9` image from a microSD card reaches its
+  login prompt 84 s after the first line, 40 s to the kernel, 17 s of that in
+  Allwinner's closed DRAM stage. DP Alt Mode and power draw are still to do.
 - Done, as a first contact: the A7Z's boot ROM answers a version query over USB from
   this host, with no driver and no external tool (`research/a7z-fel.md`). It reports
   SoC id `0x1903`, which the published `sunxi-fel` does not know.
