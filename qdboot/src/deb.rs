@@ -42,12 +42,11 @@ impl<'a> Release<'a> {
     /// Fails unless it is of `suite` and lists `component` and `arch`: another suite's
     /// or architecture's index carries an equally good signature.
     pub fn check(&self, suite: &str, component: &str, arch: &str) -> io::Result<()> {
-        let field = |key| self.0.require(key);
-        if field("Suite")? != suite && field("Codename")? != suite {
-            return Err(error(format!("of suite {:?}, not {suite}", field("Suite")?)));
+        if !["Suite", "Codename"].iter().any(|key| self.0.get(key) == Some(suite)) {
+            return Err(error(format!("of suite {:?}, not {suite}", self.0.get("Suite").unwrap_or_default())));
         }
         for (key, wanted) in [("Components", component), ("Architectures", arch)] {
-            if !field(key)?.split_whitespace().any(|v| v == wanted) {
+            if !self.0.require(key)?.split_whitespace().any(|v| v == wanted) {
                 return Err(error(format!("its {key} do not include {wanted}")));
             }
         }

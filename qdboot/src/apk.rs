@@ -546,7 +546,7 @@ pub type File<'a> = tar::Entry<'a, Data<'a>>;
 /// A package's data tar, unpacked as it is read.
 pub enum Data<'a> {
     Gzip(MultiGzDecoder<&'a [u8]>),
-    Xz(XzReader<&'a [u8]>),
+    Xz(Box<XzReader<&'a [u8]>>),
 }
 
 impl Read for Data<'_> {
@@ -626,7 +626,7 @@ impl Package {
         let data = &self.bytes[self.data.clone()];
         let mut tar = tar::Archive::new(match self.compression {
             Compression::Gzip => Data::Gzip(MultiGzDecoder::new(data)),
-            Compression::Xz => Data::Xz(XzReader::new(data, false)),
+            Compression::Xz => Data::Xz(Box::new(XzReader::new(data, false))),
         });
         let relative = |path: &Path| path.strip_prefix(".").unwrap_or(path).to_path_buf();
 
@@ -1293,5 +1293,216 @@ mod tests {
         let lock = "arch = \"x86_64\"\nalpine = \"v3.24\"\n\n[[package]]\nname = \"linux-virt\"\n\
                     version = \"../../x\"\nrepo = \"main\"\nsize = 1\nsha256 = \"\"\n";
         assert!(load("bad_names", lock, PROFILE).contains("not a valid name"));
+    }
+
+    // A Debian repository.
+
+    const REPO: &str = "https://repo.example/debian";
+    const DISTS: &str = "https://repo.example/debian/dists/test";
+    const DEB_PATH: &str = "pool/main/l/linux/linux-image_1.0-1_arm64.deb";
+    const ELF: &[u8] = b"\x7fELF\x02\x01\x01 btrfs";
+
+    fn xz(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut xz = lzma_rust2::XzWriter::new(Vec::new(), Default::default()).unwrap();
+        xz.write_all(data).unwrap();
+        xz.finish().unwrap()
+    }
+
+    /// A tar whose paths start with `./`, as dpkg-deb writes them; the tar crate's
+    /// own path setter would drop it.
+    fn dot_tar(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut header = tar::Header::new_ustar();
+            header.as_ustar_mut().unwrap().name[..path.len() + 2].copy_from_slice(format!("./{path}").as_bytes());
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append(&header, *data).unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    /// A kernel package with one module, xz-compressed in an xz data tar.
+    fn deb() -> Vec<u8> {
+        let module = xz(ELF);
+        let data = dot_tar(&[
+            ("boot/vmlinuz-1", b"kernel"),
+            ("lib/modules/1/kernel/fs/btrfs/btrfs.ko.xz", &module),
+            ("lib/modules/1/modules.dep", b"kernel/fs/btrfs/btrfs.ko.xz:\n"),
+        ]);
+        deb::testing::ar(&[("debian-binary", b"2.0\n"), ("control.tar.xz", b"unread"), ("data.tar.xz", &xz(&data))])
+    }
+
+    /// A key, its file in the test's directory and a profile that pins it.
+    struct Signer {
+        key: rsa::PrivateKey,
+        fingerprint: [u8; 20],
+        profile: String,
+    }
+
+    fn signer(test: &str) -> Signer {
+        let (key, file, fingerprint) = openpgp::testing::key(1000, 0);
+        let path = scratch(test).join("key.gpg");
+        fs::write(&path, &file).unwrap();
+        let pin = openpgp::Key::parse(&file).unwrap().fingerprint();
+        let profile = format!(
+            "arch = \"aarch64\"\n[debian]\nurl = \"{REPO}\"\nsuite = \"test\"\ncomponent = \"main\"\narch = \"arm64\"\n\
+             packages = [\"linux-image\"]\nkeys = [{{ file = \"{}\", sha256 = \"{}\", fingerprint = \"{pin}\" }}]\n",
+            path.display(),
+            sha256_hex(&file)
+        );
+        Signer { key, fingerprint, profile }
+    }
+
+    /// The repository's files, its `Release` of `suite`, signed by `signer`, and the
+    /// package for `arch`.
+    fn debian_files(signer: &Signer, suite: &str, arch: &str) -> HashMap<String, Vec<u8>> {
+        let deb = deb();
+        let packages = format!(
+            "Package: linux-image\nVersion: 1.0-1\nArchitecture: {arch}\nFilename: {DEB_PATH}\nSize: {}\nSHA256: {}\n\n\
+             Package: other\nVersion: 2\n",
+            deb.len(),
+            sha256_hex(&deb)
+        );
+        let release = format!(
+            "Suite: {suite}\nArchitectures: all arm64\nComponents: main\nSHA256:\n {} {} main/binary-arm64/Packages\n",
+            sha256_hex(packages.as_bytes()),
+            packages.len()
+        );
+        let inrelease = openpgp::testing::clearsign(&release, &[(&signer.key, signer.fingerprint)], 2000);
+        HashMap::from([
+            (format!("{DISTS}/InRelease"), inrelease.into_bytes()),
+            (format!("{DISTS}/main/binary-arm64/Packages"), packages.into_bytes()),
+            (format!("{REPO}/{DEB_PATH}"), deb),
+        ])
+    }
+
+    fn debian_lock(test: &str, edit: impl FnOnce(&mut HashMap<String, Vec<u8>>)) -> io::Result<(Lock, PathBuf)> {
+        let signer = signer(&format!("{test}-key"));
+        let mut files = debian_files(&signer, "test", "arm64");
+        edit(&mut files);
+        let cache = scratch(test);
+        Ok((lock_from(files, &signer.profile, &cache)?, cache))
+    }
+
+    fn linux_image() -> Name {
+        Name::try_from("linux-image".to_owned()).unwrap()
+    }
+
+    #[test]
+    fn debian_lock_records_the_signed_index() {
+        let (lock, cache) = debian_lock("debian_lock", |_| {}).unwrap();
+        let [p] = &lock.packages[..] else { panic!("one package") };
+        assert_eq!((&*p.name, &*p.version, p.repo, p.file.as_deref()), ("linux-image", "1.0-1", Repo::Debian, Some(DEB_PATH)));
+        assert_eq!((p.size, &*p.sha256), (deb().len() as u64, &*sha256_hex(&deb())));
+        let cached = cache.join("aarch64/repo.example_debian_pool_main_l_linux/linux-image_1.0-1_arm64.deb");
+        assert_eq!(fs::read(cached).unwrap(), deb());
+
+        let text = lock.to_toml();
+        let parsed: Lock = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.to_toml(), text);
+        assert!(parsed.stale(&board(&signer("debian_lock-profile").profile)).is_none());
+
+        // Built offline from the cache, with the paths relative.
+        let package = offline(&cache, |m| m.package(&lock, &linux_image())).unwrap();
+        let mut paths = Vec::new();
+        package
+            .process_entries(|path, _| {
+                paths.push(path);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(paths[0], Path::new("boot/vmlinuz-1"));
+    }
+
+    /// The module of a `.deb` is found through its `modules.dep` and unpacked from xz.
+    #[test]
+    fn debian_modules_are_selected_and_unpacked() {
+        use crate::modules::{Pack, Selection, unpack};
+        let package = Package::deb(deb()).unwrap();
+        let wanted = ["btrfs".to_owned().try_into().unwrap()];
+        let selection = Selection::of(&package, &wanted).unwrap().expect("a modules.dep");
+        assert_eq!(selection.names().collect::<Vec<_>>(), ["btrfs"]);
+        let mut unpacked = Vec::new();
+        package
+            .process_entries(|path, entry| {
+                if let (Entry::File(file), Pack::Module(name)) = (entry, selection.pack(&path)) {
+                    unpacked.push((name.to_owned(), unpack(&path, file)?));
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(unpacked, [("btrfs".to_owned(), ELF.to_vec())]);
+    }
+
+    #[test]
+    fn debian_lock_refuses_a_bad_signature() {
+        let err = error(debian_lock("debian_bad_signature", |files| {
+            let inrelease = files.get_mut(&format!("{DISTS}/InRelease")).unwrap();
+            let at = inrelease.windows(5).position(|w| w == b"Suite").unwrap();
+            inrelease[at + 7] ^= 1;
+        }));
+        assert!(err.contains("InRelease: no signature by a pinned key verifies") && err.contains("does not verify"), "{err}");
+    }
+
+    #[test]
+    fn debian_lock_refuses_a_key_not_pinned() {
+        let other = signer("debian_not_pinned-other");
+        let err = error(debian_lock("debian_not_pinned", |files| *files = debian_files(&other, "test", "arm64")));
+        assert!(err.contains("not pinned"), "{err}");
+    }
+
+    #[test]
+    fn debian_lock_refuses_another_suite_or_arch() {
+        let signer = signer("debian_other-key");
+        for (suite, arch, expected) in [("other", "arm64", "of suite \"other\""), ("test", "amd64", "has it for amd64, not arm64")] {
+            let err = error(lock_from(debian_files(&signer, suite, arch), &signer.profile, &scratch("debian_other")));
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn debian_lock_refuses_a_tampered_index() {
+        let packages = format!("{DISTS}/main/binary-arm64/Packages");
+        let flip = |files: &mut HashMap<String, Vec<u8>>| files.get_mut(&packages).unwrap()[3] ^= 1;
+        let err = error(debian_lock("debian_tampered_index", flip));
+        assert!(err.contains("Packages: SHA-256 is") && err.contains("InRelease says"), "{err}");
+        let err = error(debian_lock("debian_longer_index", |files| files.get_mut(&packages).unwrap().push(b'\n')));
+        assert!(err.contains("Packages: size is") && err.contains("InRelease says"), "{err}");
+    }
+
+    #[test]
+    fn debian_lock_refuses_a_tampered_package() {
+        let deb = format!("{REPO}/{DEB_PATH}");
+        let err = error(debian_lock("debian_tampered_deb", |files| *files.get_mut(&deb).unwrap().last_mut().unwrap() ^= 1));
+        assert!(err.contains("arm64.deb: SHA-256 is") && err.contains("the index says"), "{err}");
+        let err = error(debian_lock("debian_longer_deb", |files| files.get_mut(&deb).unwrap().push(0)));
+        assert!(err.contains("arm64.deb: size is") && err.contains("the index says"), "{err}");
+    }
+
+    #[test]
+    fn locked_debian_build_rejects_a_tampered_cache() {
+        let (lock, cache) = debian_lock("debian_locked_flipped", |_| {}).unwrap();
+        let path = cache.join("aarch64/repo.example_debian_pool_main_l_linux/linux-image_1.0-1_arm64.deb");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[100] ^= 1;
+        fs::write(&path, bytes).unwrap();
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_image())));
+        assert!(err.contains("arm64.deb: SHA-256") && err.contains("the lock says"), "{err}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn bad_urls_and_pool_paths() {
+        for bad in ["ftp://x", "https://", "https://x/", "https://x/../y", "https://x?y", "https://user@x", "x"] {
+            assert!(Url::try_from(bad.to_owned()).is_err(), "{bad:?}");
+        }
+        assert!(Url::try_from(REPO.to_owned()).is_ok());
+        for bad in ["", "/pool/x.deb", "pool//x.deb", "pool/../x.deb", "pool/x y.deb"] {
+            assert!(PoolPath::try_from(bad.to_owned()).is_err(), "{bad:?}");
+        }
+        assert!(PoolPath::try_from(DEB_PATH.to_owned()).is_ok());
     }
 }

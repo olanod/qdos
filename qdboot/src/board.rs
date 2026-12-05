@@ -68,11 +68,9 @@ impl Boot {
     /// made of it: the kernel and the device tree by file name, the firmware blob at
     /// its own path.
     pub fn output(&self, path: &Path) -> Option<PathBuf> {
-        let file_name = || path.file_name().map(PathBuf::from);
-        if path.strip_prefix("boot").is_ok_and(|p| p == Path::new(&*self.kernel)) {
-            file_name()
-        } else if self.dtb.as_ref().is_some_and(|dtb| dtb.0 == path) {
-            file_name()
+        let kernel = path.strip_prefix("boot").is_ok_and(|p| p == Path::new(&*self.kernel));
+        if kernel || self.dtb.as_ref().is_some_and(|dtb| dtb.0 == path) {
+            path.file_name().map(PathBuf::from)
         } else if self.firmware.as_ref().is_some_and(|f| f.file.0 == path) {
             Some(path.into())
         } else {
@@ -299,16 +297,81 @@ mod tests {
     use crate::{apk::Lock, target::Target};
     use strum::VariantArray;
 
+    /// Each profile loads, its Debian keys match their pins, and its lock fits it and
+    /// is written back byte for byte.
     #[test]
     fn committed_profiles_and_locks() {
         let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards");
         for target in Target::VARIANTS {
             let profile = boards.join(format!("{}.toml", target.as_ref()));
             let board = Board::load(&profile).unwrap();
-            if profile.with_extension("lock").exists() {
-                Lock::load(&profile, &board).unwrap();
+            if let Some(debian) = &board.debian {
+                debian.keys().unwrap();
+            }
+            let path = profile.with_extension("lock");
+            if path.exists() {
+                let lock = Lock::load(&profile, &board).unwrap();
+                assert_eq!(lock.to_toml(), fs::read_to_string(&path).unwrap(), "{}", path.display());
             }
         }
+    }
+
+    /// A Debian kernel package keeps its device trees under `usr/lib`, not `boot/`.
+    #[test]
+    fn files_the_image_is_made_of() {
+        let boot: Boot = toml::from_str(
+            "image = \"a.img\"\nkernel = \"vmlinuz-6.6\"\ncmdline = \"\"\nfirst_partition = 32768\n\
+             dtb = \"usr/lib/linux-image-6.6/allwinner/a7z.dtb\"\nfirmware = { file = \"usr/lib/u-boot/a7s/spl.bin\", offset = 131072 }\n",
+        )
+        .unwrap();
+        let output = |path: &str| boot.output(Path::new(path));
+        assert_eq!(output("boot/vmlinuz-6.6"), Some("vmlinuz-6.6".into()));
+        assert_eq!(output("usr/lib/linux-image-6.6/allwinner/a7z.dtb"), Some("a7z.dtb".into()));
+        assert_eq!(boot.dtb_output(), Some(Path::new("a7z.dtb")));
+        assert_eq!(output("usr/lib/u-boot/a7s/spl.bin"), Some("usr/lib/u-boot/a7s/spl.bin".into()));
+        for other in ["vmlinuz-6.6", "boot/config-6.6", "boot/a7z.dtb", "usr/lib/linux-image-6.6/allwinner/a7s.dtb", "usr/lib/u-boot/a7z/spl.bin"] {
+            assert_eq!(output(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn debian_keys_are_pinned() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
+        fs::create_dir_all(&dir).unwrap();
+        let profile = dir.join("debian-keys.toml");
+        let key = Path::new(env!("CARGO_MANIFEST_DIR")).join("../keys/radxa-archive-2024.gpg");
+        let (sha256, fingerprint) = ("da8105278c323c26cd40fcf5958331ab056f09a16194d874e23e70672ef07f05", "EF181314AFE1834694A34CC65D93177D0752732A");
+        let keys = |keys: &str| {
+            let text = format!(
+                "arch = \"aarch64\"\n[debian]\nurl = \"https://x/y\"\nsuite = \"s\"\ncomponent = \"main\"\narch = \"arm64\"\npackages = []\nkeys = [{keys}]\n"
+            );
+            fs::write(&profile, text).unwrap();
+            Board::load(&profile).unwrap().debian.unwrap().keys()
+        };
+        let pin = |file: &Path, sha256: &str, fingerprint: &str| {
+            format!("{{ file = \"{}\", sha256 = \"{sha256}\", fingerprint = \"{fingerprint}\" }}", file.display())
+        };
+        assert_eq!(keys(&pin(&key, sha256, fingerprint)).unwrap()[0].fingerprint(), fingerprint);
+        // Relative to the profile's directory.
+        keys(&pin(Path::new("../../keys/radxa-archive-2024.gpg"), sha256, fingerprint)).unwrap();
+        for (keys_text, expected) in [
+            (pin(&key, &sha256.replace('d', "e"), fingerprint), "the profile pins"),
+            (pin(&key, sha256, &fingerprint.replace('E', "F")), "the key is EF181314"),
+            (String::new(), "no keys pinned"),
+        ] {
+            let err = keys(&keys_text).err().unwrap().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn alpine_packages_need_a_release() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
+        fs::create_dir_all(&dir).unwrap();
+        let profile = dir.join("no-alpine.toml");
+        fs::write(&profile, "arch = \"aarch64\"\npackages = [\"linux-virt\"]\n").unwrap();
+        let err = Board::load(&profile).err().unwrap().to_string();
+        assert!(err.contains("without an `alpine` release"), "{err}");
     }
 
     #[test]
