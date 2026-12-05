@@ -8,8 +8,10 @@ use std::{
 
 mod apk;
 mod board;
+mod deb;
 pub mod image;
 mod modules;
+mod openpgp;
 mod tui;
 
 const USAGE: &str = "usage:
@@ -244,7 +246,7 @@ pub mod installer {
         let initrd = read(Path::new("initrd.cpio"))?;
         // Read by the boot script with `env import -t`.
         let cmdline = format!("bootargs={}\n", boot.cmdline);
-        let dtb = boot.dtb.as_ref().map(|dtb| read(&dtb.0)).transpose()?;
+        let dtb = boot.dtb_output().map(read).transpose()?;
         let mut files = vec![("Image", &kernel[..]), ("initrd", &initrd[..]), ("cmdline", cmdline.as_bytes())];
         files.extend(dtb.as_deref().map(|dtb| ("dtb", dtb)));
         Ok(SlotImage::new(&files)?)
@@ -427,7 +429,10 @@ pub mod installer {
             let mirror = Mirror::default();
             // The module names in load order, one per line.
             let mut order = None::<String>;
-            for pkg in &board.packages {
+            // An Alpine package is packed whole; of a Debian one, only what the image is
+            // made of.
+            let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (p, true));
+            for (pkg, only_named) in board.packages.iter().map(|p| (p, false)).chain(debian) {
                 let package = mirror.package(&lock, pkg)?;
                 let selection = match &board.modules {
                     Some(wanted) => {
@@ -444,6 +449,7 @@ pub mod installer {
                         return Ok(());
                     }
                     let pack = selection.as_ref().map_or(Pack::File, |s| s.pack(&path));
+                    let output = board.boot.as_ref().and_then(|b| b.output(&path));
                     match (entry, pack) {
                         (_, Pack::Skip) => {}
                         (apk::Entry::File(file), Pack::Module(name)) => {
@@ -452,6 +458,13 @@ pub mod installer {
                             Self::put(&mut archive, out_dir, &path, 0o100644, &ko)?;
                             stored.insert(name);
                             let _ = self.updater.send(Update::File(path));
+                        }
+                        (apk::Entry::File(mut file), _) if let Some(output) = output => {
+                            Self::copy_to_dir(out_dir, &output, &mut file)?;
+                            let _ = self.updater.send(Update::BootFile(output));
+                        }
+                        (_, _) if only_named => {
+                            let _ = self.updater.send(Update::Ignored(path));
                         }
                         (apk::Entry::File(mut file), _) => {
                             let mode = file.header().mode()?;
@@ -760,6 +773,8 @@ mod target {
         RpiZero2W,
         #[strum(serialize = "librem5")]
         Librem5,
+        #[strum(serialize = "a7z")]
+        A7z,
     }
 }
 

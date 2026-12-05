@@ -1,10 +1,11 @@
-//! Alpine packages, pinned by a board's lock file. The lock is resolved against the
-//! signed repository index (see docs/roadmap.md, "Package verification").
+//! Alpine and Debian packages, pinned by a board's lock file. The lock is resolved
+//! against the signed repository index (see docs/roadmap.md, "Package verification").
 
-use crate::board::Board;
+use crate::{board::Board, deb, openpgp};
 use base64ct::{Base64, Encoding};
 use directories::ProjectDirs;
 use flate2::bufread::{GzDecoder, MultiGzDecoder};
+use lzma_rust2::XzReader;
 use rsa::{Pkcs1v15Sign, PublicKey, pkcs8::DecodePublicKey};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -12,7 +13,7 @@ use sha2::Sha256;
 use std::{
     fmt, fs,
     io::{self, Read},
-    ops::Deref,
+    ops::{Deref, Range},
     path::{Path, PathBuf},
 };
 
@@ -41,6 +42,8 @@ const SIGNATURE_MEMBER_MAX: u64 = 64 << 10;
 /// An index is downloaded before it is authenticated, so cap it (Alpine's largest is
 /// about 2.5 MiB).
 const INDEX_MAX: u64 = 16 << 20;
+/// Likewise a Debian repository's `InRelease` (Radxa's is 18 KiB).
+const INRELEASE_MAX: u64 = 1 << 20;
 
 /// A package name, version or architecture: these end up in paths and URLs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -82,6 +85,44 @@ impl TryFrom<String> for Branch {
     }
 }
 
+/// A repository's address: `http://` or `https://`, then a host and path in plain
+/// characters, without a trailing `/`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Url(String);
+
+impl TryFrom<String> for Url {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._~/-".contains(&b);
+        let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"));
+        match rest {
+            Some(rest) if !rest.is_empty() && !rest.ends_with('/') && !rest.contains("..") && rest.bytes().all(allowed) => {
+                Ok(Url(s))
+            }
+            _ => Err(format!("{s:?} is not a repository URL like \"https://host/path\"")),
+        }
+    }
+}
+
+/// A file's path in a Debian repository, such as `pool/main/l/linux/linux_1_arm64.deb`:
+/// names joined by `/`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct PoolPath(String);
+
+impl TryFrom<String> for PoolPath {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.split('/').all(|c| Name::try_from(c.to_owned()).is_ok()) {
+            true => Ok(PoolPath(s)),
+            false => Err(format!("{s:?} is not a path in a repository")),
+        }
+    }
+}
+
 macro_rules! as_str {
     ($($t:ty),*) => {$(
         impl Deref for $t {
@@ -97,7 +138,7 @@ macro_rules! as_str {
         }
     )*};
 }
-as_str!(Name, Branch);
+as_str!(Name, Branch, Url, PoolPath);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -105,14 +146,17 @@ enum Repo {
     Main,
     Community,
     Postmarketos,
+    Debian,
 }
 
 const ALPINE: &[Repo] = &[Repo::Main, Repo::Community];
 const PMOS: &[Repo] = &[Repo::Postmarketos];
+const DEBIAN: &[Repo] = &[Repo::Debian];
 
 /// The packages `board` consumes and the repositories each may come from.
 fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
     let pmos = board.postmarketos.iter().flat_map(|p| &p.packages);
+    let debian = board.debian.iter().flat_map(|d| &d.packages);
     let bootloader = board.boot.iter().flat_map(|b| &b.bootloader).map(|b| &b.package);
     board
         .packages
@@ -120,6 +164,7 @@ fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
         .chain(bootloader)
         .map(|n| (n, ALPINE))
         .chain(pmos.map(|n| (n, PMOS)))
+        .chain(debian.map(|n| (n, DEBIAN)))
 }
 
 /// A board's pinned packages: `boards/<name>.lock`, written by `qdboot lock`.
@@ -127,11 +172,25 @@ fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
 #[serde(deny_unknown_fields)]
 pub struct Lock {
     arch: Name,
-    alpine: Branch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alpine: Option<Branch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     postmarketos: Option<Branch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    debian: Option<DebianSource>,
     #[serde(default, rename = "package", skip_serializing_if = "Vec::is_empty")]
     packages: Vec<Locked>,
+}
+
+/// The Debian repository a lock was made from. Its keys are not recorded: they matter
+/// only while locking.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DebianSource {
+    url: Url,
+    suite: Name,
+    component: Name,
+    arch: Name,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -140,29 +199,35 @@ struct Locked {
     name: Name,
     version: Name,
     repo: Repo,
+    /// A Debian package's path in its repository, which its name and version do not
+    /// give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<PoolPath>,
     size: u64,
-    /// Of the whole `.apk` file.
+    /// Of the whole package file.
     sha256: String,
 }
 
 impl Locked {
     fn open(&self, bytes: Vec<u8>) -> io::Result<Package> {
-        if bytes.len() as u64 != self.size {
-            return Err(io::Error::other(format!(
-                "size is {} bytes, the lock says {}",
-                bytes.len(),
-                self.size
-            )));
+        check(&bytes, self.size, &self.sha256, "the lock")?;
+        match self.repo {
+            Repo::Debian => Package::deb(bytes),
+            _ => Package::apk(bytes),
         }
-        let sha256 = sha256_hex(&bytes);
-        if sha256 != self.sha256 {
-            return Err(io::Error::other(format!(
-                "SHA-256 is {sha256}, the lock says {}",
-                self.sha256
-            )));
-        }
-        Package::new(bytes)
     }
+}
+
+/// Fails unless `bytes` has `size` and `sha256`, as `by` says.
+fn check(bytes: &[u8], size: u64, sha256: &str, by: &str) -> io::Result<()> {
+    if bytes.len() as u64 != size {
+        return Err(io::Error::other(format!("size is {} bytes, {by} says {size}", bytes.len())));
+    }
+    let actual = sha256_hex(bytes);
+    if actual != sha256 {
+        return Err(io::Error::other(format!("SHA-256 is {actual}, {by} says {sha256}")));
+    }
+    Ok(())
 }
 
 impl Lock {
@@ -187,19 +252,19 @@ impl Lock {
 
     /// Why the lock does not fit `board`, if it does not.
     fn stale(&self, board: &Board) -> Option<String> {
-        let pmos = board.postmarketos.as_ref().map(|p| &p.branch);
-        if self.arch != board.arch
-            || self.alpine != board.alpine
-            || self.postmarketos.as_ref() != pmos
+        let wants = Lock::for_board(board);
+        if self.arch != wants.arch
+            || self.alpine != wants.alpine
+            || self.postmarketos != wants.postmarketos
+            || self.debian != wants.debian
         {
-            return Some(format!(
-                "it was made for {}, the profile wants {}",
-                self.target(),
-                Lock::for_board(board).target()
-            ));
+            return Some(format!("it was made for {}, the profile wants {}", self.target(), wants.target()));
+        }
+        if let Some(p) = self.packages.iter().find(|p| (p.repo == Repo::Debian) != p.file.is_some()) {
+            return Some(format!("{}: a file is named for a Debian package, and only for one", p.name));
         }
         wanted(board)
-            .find(|(name, _)| !self.packages.iter().any(|p| p.name == **name))
+            .find(|(name, repos)| !self.packages.iter().any(|p| p.name == **name && repos.contains(&p.repo)))
             .map(|(name, _)| format!("it has no entry for {name}"))
     }
 
@@ -209,33 +274,49 @@ impl Lock {
             arch: board.arch.clone(),
             alpine: board.alpine.clone(),
             postmarketos: board.postmarketos.as_ref().map(|p| p.branch.clone()),
+            debian: board.debian.as_ref().map(|d| DebianSource {
+                url: d.url.clone(),
+                suite: d.suite.clone(),
+                component: d.component.clone(),
+                arch: d.arch.clone(),
+            }),
             packages: Vec::new(),
         }
     }
 
     fn target(&self) -> String {
-        let pmos = self
-            .postmarketos
-            .as_ref()
-            .map(|b| format!(" + postmarketOS {b}"));
-        format!(
-            "{} Alpine {}{}",
-            self.arch,
-            self.alpine,
-            pmos.unwrap_or_default()
-        )
+        let alpine = self.alpine.as_ref().map(|b| format!("Alpine {b}"));
+        let pmos = self.postmarketos.as_ref().map(|b| format!("postmarketOS {b}"));
+        let debian = self.debian.as_ref().map(|d| format!("{} {} {} of {}", d.suite, d.component, d.arch, d.url));
+        let sources: Vec<_> = [alpine, pmos, debian].into_iter().flatten().collect();
+        format!("{} {}", self.arch, sources.join(" + "))
     }
 
     fn repo_url(&self, repo: Repo) -> io::Result<String> {
+        let missing = |what: &str| io::Error::other(format!("a {what} package, but no {what} source"));
         Ok(match repo {
-            Repo::Main => format!("{ALPINE_MIRROR}/{}/main/{}", self.alpine, self.arch),
-            Repo::Community => format!("{ALPINE_MIRROR}/{}/community/{}", self.alpine, self.arch),
+            Repo::Main | Repo::Community => {
+                let branch = self.alpine.as_ref().ok_or_else(|| missing("Alpine"))?;
+                let repo = if repo == Repo::Main { "main" } else { "community" };
+                format!("{ALPINE_MIRROR}/{branch}/{repo}/{}", self.arch)
+            }
             Repo::Postmarketos => {
-                let branch = self.postmarketos.as_ref().ok_or_else(|| {
-                    io::Error::other("a postmarketOS package, but no postmarketOS branch")
-                })?;
+                let branch = self.postmarketos.as_ref().ok_or_else(|| missing("postmarketOS"))?;
                 format!("{PMOS_MIRROR}/{branch}/{}", self.arch)
             }
+            Repo::Debian => self.debian.as_ref().ok_or_else(|| missing("Debian"))?.url.to_string(),
+        })
+    }
+
+    /// Where `locked` is: the URL of its directory and its file name there.
+    fn location(&self, locked: &Locked) -> io::Result<(String, String)> {
+        let url = self.repo_url(locked.repo)?;
+        Ok(match &locked.file {
+            Some(path) => match path.rsplit_once('/') {
+                Some((dir, file)) => (format!("{url}/{dir}"), file.to_owned()),
+                None => (url, path.to_string()),
+            },
+            None => (url, format!("{}-{}.apk", locked.name, locked.version)),
         })
     }
 
@@ -299,8 +380,7 @@ impl Mirror<'_> {
             .iter()
             .find(|p| p.name == *name)
             .ok_or_else(|| io::Error::other(format!("{name} is not in the lock")))?;
-        let file = format!("{name}-{}.apk", locked.version);
-        let url = lock.repo_url(locked.repo)?;
+        let (url, file) = lock.location(locked)?;
         self.fetch(&lock.arch, &url, &file, locked.size, |bytes| {
             locked.open(bytes)
         })
@@ -328,16 +408,16 @@ impl Mirror<'_> {
             let archive = (self.get)(&url, INDEX_MAX)?;
             let index = verify_index(&archive, self.keys).map_err(at(&url))?;
             // The index of another release carries the same signature: tell them apart.
-            if ALPINE.contains(&repo) && !index.is_for(&lock.alpine) {
+            if let Some(branch) = lock.alpine.as_ref().filter(|b| ALPINE.contains(&repo) && !index.is_for(b)) {
                 return Err(io::Error::other(format!(
-                    "{url}: the index is of {:?}, not {}",
+                    "{url}: the index is of {:?}, not {branch}",
                     index.description.trim(),
-                    lock.alpine
                 )));
             }
             indexes.push((repo, index));
         }
-        for (name, repos) in wanted(board) {
+        let debian = board.debian.as_ref().map(|d| self.debian_index(d)).transpose()?;
+        for (name, repos) in wanted(board).filter(|(_, repos)| *repos != DEBIAN) {
             let (repo, info) = indexes
                 .iter()
                 .filter(|(r, _)| repos.contains(r))
@@ -360,11 +440,55 @@ impl Mirror<'_> {
                 name: name.clone(),
                 version,
                 repo,
+                file: None,
                 size: info.size,
                 sha256: sha256_hex(&package.bytes),
             });
         }
+        if let (Some(board), Some((url, index))) = (&board.debian, &debian) {
+            for name in &board.packages {
+                let entry = deb::stanza(index, name)
+                    .map_err(at(url))?
+                    .ok_or_else(|| io::Error::other(format!("{name}: not in {url}")))?;
+                let field = |key| entry.require(key).map_err(|e| io::Error::other(format!("{url}: {name}: {e}")));
+                let arch = field("Architecture")?;
+                if arch != &*board.arch && arch != "all" {
+                    return Err(io::Error::other(format!("{name}: {url} has it for {arch}, not {}", board.arch)));
+                }
+                let invalid = |e: String| io::Error::other(format!("{url}: {name}: {e}"));
+                let version = Name::try_from(field("Version")?.to_owned()).map_err(invalid)?;
+                let file = PoolPath::try_from(field("Filename")?.to_owned()).map_err(invalid)?;
+                let size = field("Size")?.parse().map_err(|_| invalid("a bad Size".into()))?;
+                let sha256 = field("SHA256")?;
+                let mut locked = Locked { name: name.clone(), version, repo: Repo::Debian, file: Some(file), size, sha256: sha256.into() };
+                let (dir, file) = lock.location(&locked)?;
+                let package = self.fetch(&lock.arch, &dir, &file, size, |bytes| {
+                    check(&bytes, size, sha256, "the index")?;
+                    Package::deb(bytes)
+                })?;
+                locked.sha256 = sha256_hex(&package.bytes);
+                lock.packages.push(locked);
+            }
+        }
         Ok(lock)
+    }
+
+    /// The `Packages` index of `debian`'s repository and its URL, checked against
+    /// `InRelease` once that is verified with the profile's pinned keys.
+    fn debian_index(&self, debian: &crate::board::Debian) -> io::Result<(String, String)> {
+        let keys = debian.keys()?;
+        let dists = format!("{}/dists/{}", debian.url, debian.suite);
+        let url = format!("{dists}/InRelease");
+        let text = openpgp::verify_cleartext(&(self.get)(&url, INRELEASE_MAX)?, &keys).map_err(at(&url))?;
+        let release = deb::Release::new(&text);
+        release.check(&debian.suite, &debian.component, &debian.arch).map_err(at(&url))?;
+        let path = format!("{}/binary-{}/Packages", debian.component, debian.arch);
+        let (size, sha256) = release.sha256(&path).map_err(at(&url))?;
+        let url = format!("{dists}/{path}");
+        let index = (self.get)(&url, size + 1)?;
+        check(&index, size, sha256, "InRelease").map_err(at(&url))?;
+        let index = String::from_utf8(index).map_err(|_| io::Error::other(format!("{url}: not UTF-8")))?;
+        Ok((url, index))
     }
 
     /// `file` from the cache, else from `repo_url`, if `check` accepts it. A cached file
@@ -378,7 +502,7 @@ impl Mirror<'_> {
         check: impl Fn(Vec<u8>) -> io::Result<Package>,
     ) -> io::Result<Package> {
         // Per repository and arch, so no repository can answer for another.
-        let repo = repo_url.trim_start_matches("http://").replace('/', "_");
+        let repo = repo_url.split_once("://").map_or(repo_url, |(_, r)| r).replace('/', "_");
         let dir = self.cache.join(&**arch).join(repo);
         fs::create_dir_all(&dir)?;
         let path = dir.join(file);
@@ -417,31 +541,57 @@ fn get(url: &str, limit: u64) -> io::Result<Vec<u8>> {
     body.map_err(at(url))
 }
 
-pub type File<'a> = tar::Entry<'a, MultiGzDecoder<&'a [u8]>>;
+pub type File<'a> = tar::Entry<'a, Data<'a>>;
 
-/// An entry from an Alpine package — either a regular file or a symlink.
+/// A package's data tar, unpacked as it is read.
+pub enum Data<'a> {
+    Gzip(MultiGzDecoder<&'a [u8]>),
+    Xz(XzReader<&'a [u8]>),
+}
+
+impl Read for Data<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Data::Gzip(r) => r.read(buf),
+            Data::Xz(r) => r.read(buf),
+        }
+    }
+}
+
+/// An entry from a package — either a regular file or a symlink.
 pub enum Entry<'a> {
     File(File<'a>),
     Symlink { target: PathBuf },
 }
 
+/// How a package's data tar is compressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Compression {
+    Gzip,
+    Xz,
+}
+
 /// A package file that matched its lock or index entry.
 pub struct Package {
     bytes: Vec<u8>,
-    control_start: usize,
-    data_start: usize,
+    /// The data tar.
+    data: Range<usize>,
+    compression: Compression,
 }
 
 impl Package {
-    fn new(bytes: Vec<u8>) -> io::Result<Self> {
+    /// An `.apk`: three gzip members, signature, control and data.
+    fn apk(bytes: Vec<u8>) -> io::Result<Self> {
         // The package's own signature member is not checked: the index vouches for it.
         let control_start = member_len(&bytes)?;
         let data_start = control_start + member_len(&bytes[control_start..])?;
-        Ok(Package {
-            bytes,
-            control_start,
-            data_start,
-        })
+        Ok(Package { data: data_start..bytes.len(), bytes, compression: Compression::Gzip })
+    }
+
+    /// A `.deb`, whose index entry vouches for the whole file.
+    fn deb(bytes: Vec<u8>) -> io::Result<Self> {
+        let (data, compression) = deb::data(&bytes)?;
+        Ok(Package { bytes, data, compression })
     }
 
     /// Checks a package against its signed index entry: the size, the control member
@@ -454,34 +604,40 @@ impl Package {
                 info.size
             )));
         }
-        let package = Package::new(bytes)?;
-        let control = &package.bytes[package.control_start..package.data_start];
+        let package = Package::apk(bytes)?;
+        let control = &package.bytes[member_len(&package.bytes)?..package.data.start];
         if checksum(control) != info.checksum {
             return Err(io::Error::other(
                 "control checksum does not match the index",
             ));
         }
-        if sha256_hex(&package.bytes[package.data_start..]) != datahash(control)? {
+        if sha256_hex(&package.bytes[package.data.clone()]) != datahash(control)? {
             return Err(io::Error::other("data hash does not match the control"));
         }
         Ok(package)
     }
 
-    /// Visits the files and symlinks of the verified data part.
+    /// Visits the files and symlinks of the verified data part. Paths are relative,
+    /// without the `./` Debian's start with.
     pub fn process_entries<F>(&self, mut callback: F) -> Result<(), io::Error>
     where
         F: FnMut(PathBuf, Entry<'_>) -> Result<(), io::Error>,
     {
-        let mut tar = tar::Archive::new(MultiGzDecoder::new(&self.bytes[self.data_start..]));
+        let data = &self.bytes[self.data.clone()];
+        let mut tar = tar::Archive::new(match self.compression {
+            Compression::Gzip => Data::Gzip(MultiGzDecoder::new(data)),
+            Compression::Xz => Data::Xz(XzReader::new(data, false)),
+        });
+        let relative = |path: &Path| path.strip_prefix(".").unwrap_or(path).to_path_buf();
 
         for entry in tar.entries()? {
             let entry = entry?;
             let etype = entry.header().entry_type();
             if etype.is_file() {
-                let path = entry.path()?.to_path_buf();
+                let path = relative(&entry.path()?);
                 callback(path, Entry::File(entry))?;
             } else if etype.is_symlink() {
-                let path = entry.path()?.to_path_buf();
+                let path = relative(&entry.path()?);
                 let target = entry
                     .link_name()?
                     .map(|l| l.to_path_buf())
@@ -505,7 +661,7 @@ fn checksum(control: &[u8]) -> String {
     format!("Q1{}", Base64::encode_string(&Sha1::digest(control)))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))

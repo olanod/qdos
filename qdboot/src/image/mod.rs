@@ -105,6 +105,17 @@ pub fn create(
             "partitions from sector {first_partition} do not fit between the partition tables"
         )));
     }
+    if let Some((data, offset)) = &firmware {
+        let end = offset.checked_add(data.len() as u64);
+        if *offset < TABLE_END || end.is_none_or(|end| end > at[BOOT]) {
+            return Err(io::Error::other(format!(
+                "firmware of {} bytes at offset {offset} does not fit between the partition \
+                 table, which ends at {TABLE_END}, and the first partition, at {}",
+                data.len(),
+                at[BOOT]
+            )));
+        }
+    }
     let mut partitions: Vec<_> = PARTITIONS
         .iter()
         .zip(at.windows(2))
@@ -118,13 +129,6 @@ pub fn create(
     let guids = gpt::write(&mut f, DISK_SIZE, &partitions)?;
 
     if let Some((data, offset)) = firmware {
-        if offset < TABLE_END || offset + data.len() as u64 > at[BOOT] {
-            return Err(io::Error::other(format!(
-                "firmware of {} bytes at offset {offset} does not fit between the partition \
-                 table and the first partition",
-                data.len()
-            )));
-        }
         f.seek(SeekFrom::Start(offset))?;
         f.write_all(&data)?;
     }
@@ -225,6 +229,30 @@ mod tests {
         assert!(disk[payload.len()..].iter().all(|&b| b == 0), "the slot has bytes after its payload");
         let last = disk.iter().rposition(|&b| b != 0).unwrap();
         assert_eq!(last / 4096, payload.len() / 4096 - 1, "the payload ends in a block of zeros");
+    }
+
+    /// A firmware blob that would overwrite the partition table or the first
+    /// partition is refused before anything is written.
+    #[test]
+    fn firmware_overlapping_the_table_or_a_partition() {
+        let dir = std::env::current_exe().unwrap().with_file_name("qdboot-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("firmware-overlap.img");
+        let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
+        // The A7Z's U-Boot: 1,496,221 bytes at 128 KiB, which ends past 1 MiB.
+        let u_boot = vec![0x55; 1_496_221];
+        for (first_partition, offset, len) in [(2048, 131072, u_boot.len()), (32768, 8192, 16), (32768, 0, 1), (32768, (16 << 20) - 1, 2)] {
+            let _ = std::fs::remove_file(&path);
+            let err = create(&path, first_partition, &slot, Some((u_boot[..len].to_vec(), offset))).unwrap_err();
+            assert!(err.to_string().contains("does not fit between the partition table"), "{err}");
+            assert!(!path.exists(), "written before the refusal");
+        }
+        create(&path, 32768, &slot, Some((u_boot.clone(), 131072))).unwrap();
+        let mut image = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(File::open(&path).unwrap(), 2 * MIB), &mut image).unwrap();
+        assert!(image[131072..131072 + u_boot.len()] == u_boot[..]);
+        assert!(image[TABLE_END as usize..131072].iter().all(|&b| b == 0));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

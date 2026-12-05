@@ -24,7 +24,7 @@ modules = [
 [boot]
 image = "qdos-librem5.img"
 kernel = "vmlinuz-lts"
-dtb = "dtbs-lts/freescale/imx8mq-librem5-r4.dtb"
+dtb = "boot/dtbs-lts/freescale/imx8mq-librem5-r4.dtb"
 cmdline = "quiet console=ttymxc0,115200 vt.global_cursor_default=0"
 first_partition = 4096
 firmware = { file = "usr/share/u-boot/librem5/phone-boot.img", offset = 33792 }

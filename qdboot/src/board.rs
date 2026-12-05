@@ -1,6 +1,9 @@
 //! Board profiles, `boards/<name>.toml`.
 
-use crate::apk::{Branch, Name};
+use crate::{
+    apk::{Branch, Name, Url, sha256_hex},
+    openpgp,
+};
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
     fmt, fs, io,
@@ -28,8 +31,10 @@ pub struct Board {
     /// it flashed with. Without it the MCU is never flashed.
     pub companion_firmware: Option<CompanionFirmware>,
     pub arch: Name,
-    /// The Alpine release branch the packages come from.
-    pub alpine: Branch,
+    /// The Alpine release branch `packages` come from.
+    pub alpine: Option<Branch>,
+    /// Alpine packages: all their files are packed but for the modules not selected.
+    #[serde(default)]
     pub packages: Vec<Name>,
     /// The kernel modules the daemon loads, in this order after what they depend
     /// on. Required with `boot`: no others are packed.
@@ -37,6 +42,7 @@ pub struct Board {
     /// None for the container, which is packed as a directory instead of an image.
     pub boot: Option<Boot>,
     pub postmarketos: Option<Postmarketos>,
+    pub debian: Option<Debian>,
 }
 
 #[derive(Deserialize)]
@@ -46,7 +52,7 @@ pub struct Boot {
     pub image: Name,
     /// The kernel's file name in the package's `boot/`.
     pub kernel: Name,
-    /// Its path in the kernel package's `boot/`; it becomes the slot's `dtb`.
+    /// Its path in the kernel package; it becomes the slot's `dtb`.
     pub dtb: Option<RelativePath>,
     pub cmdline: String,
     /// In 512-byte sectors.
@@ -55,6 +61,29 @@ pub struct Boot {
     /// Copied next to the image and kept out of the initrd: the U-Boot that
     /// `just bootchain` starts the image with.
     pub bootloader: Option<PackageFile>,
+}
+
+impl Boot {
+    /// Where the package file at `path` goes in the output directory if the image is
+    /// made of it: the kernel and the device tree by file name, the firmware blob at
+    /// its own path.
+    pub fn output(&self, path: &Path) -> Option<PathBuf> {
+        let file_name = || path.file_name().map(PathBuf::from);
+        if path.strip_prefix("boot").is_ok_and(|p| p == Path::new(&*self.kernel)) {
+            file_name()
+        } else if self.dtb.as_ref().is_some_and(|dtb| dtb.0 == path) {
+            file_name()
+        } else if self.firmware.as_ref().is_some_and(|f| f.file.0 == path) {
+            Some(path.into())
+        } else {
+            None
+        }
+    }
+
+    /// The device tree's path in the output directory.
+    pub fn dtb_output(&self) -> Option<&Path> {
+        self.dtb.as_ref().and_then(|dtb| dtb.0.file_name()).map(Path::new)
+    }
 }
 
 /// One file of an Alpine package.
@@ -81,6 +110,58 @@ pub struct Firmware {
 pub struct Postmarketos {
     pub branch: Branch,
     pub packages: Vec<Name>,
+}
+
+/// A Debian repository and the packages taken from it. Of a package only the files
+/// the image is made of are packed: the kernel, the device tree, the firmware blob and
+/// the selected modules.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Debian {
+    /// The repository's root, which holds `dists/` and `pool/`.
+    pub url: Url,
+    pub suite: Name,
+    pub component: Name,
+    /// Debian's name for the architecture, such as `arm64`.
+    pub arch: Name,
+    /// The keys `InRelease` may be signed by, any one of them.
+    pub keys: Vec<PinnedKey>,
+    pub packages: Vec<Name>,
+}
+
+/// An OpenPGP key file, pinned by its hash and the key's fingerprint.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedKey {
+    /// Relative to the profile's directory.
+    pub file: PathBuf,
+    /// Of the file, in lower-case hex.
+    pub sha256: String,
+    /// In upper-case hex without spaces.
+    pub fingerprint: String,
+}
+
+impl Debian {
+    /// The pinned keys, each read and checked against its pins.
+    pub fn keys(&self) -> io::Result<Vec<openpgp::Key>> {
+        if self.keys.is_empty() {
+            return Err(io::Error::other("no keys pinned for the Debian repository"));
+        }
+        let keys = self.keys.iter().map(|pin| {
+            let at = |e: &dyn fmt::Display| io::Error::other(format!("{}: {e}", pin.file.display()));
+            let bytes = fs::read(&pin.file).map_err(|e| at(&e))?;
+            let sha256 = sha256_hex(&bytes);
+            if sha256 != pin.sha256 {
+                return Err(at(&format_args!("SHA-256 is {sha256}, the profile pins {}", pin.sha256)));
+            }
+            let key = openpgp::Key::parse(&bytes).map_err(|e| at(&e))?;
+            if key.fingerprint() != pin.fingerprint {
+                return Err(at(&format_args!("the key is {}, the profile pins {}", key.fingerprint(), pin.fingerprint)));
+            }
+            Ok(key)
+        });
+        keys.collect()
+    }
 }
 
 /// A tty's name, or a USB device's `vendor:product`.
@@ -183,8 +264,19 @@ impl Board {
     pub fn load(profile: &Path) -> io::Result<Board> {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
-        let board: Board = toml::from_str(&text)
+        let mut board: Board = toml::from_str(&text)
             .map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
+        let dir = profile.parent().unwrap_or(Path::new("."));
+        for key in board.debian.iter_mut().flat_map(|d| &mut d.keys) {
+            key.file = dir.join(&key.file);
+        }
+        let alpine = board.boot.iter().flat_map(|b| &b.bootloader).next().is_some() || !board.packages.is_empty();
+        if alpine && board.alpine.is_none() {
+            return Err(io::Error::other(format!(
+                "{}: Alpine packages without an `alpine` release to take them from",
+                profile.display()
+            )));
+        }
         if board.companion_firmware.is_some() && board.companion.is_none() {
             return Err(io::Error::other(format!(
                 "{}: `companion_firmware` without a `companion` to flash it into",
