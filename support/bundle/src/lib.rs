@@ -270,8 +270,14 @@ pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, 
     if !verify(accept.key, &message, &signature) {
         return Err(Error::Signature);
     }
+    let manifest = manifest(&message[MAGIC.len()..], accept)?;
+    Ok(Verified { manifest, id: Sha256::digest(&message).into() })
+}
 
-    let manifest = match postcard::take_from_bytes::<Manifest>(&message[MAGIC.len()..]) {
+/// The manifest of the signed `bytes`, if they decode with no byte left over and name
+/// the board and a version `accept` takes.
+fn manifest(bytes: &[u8], accept: &Accept) -> Result<Manifest, Error> {
+    let manifest = match postcard::take_from_bytes::<Manifest>(bytes) {
         Ok((manifest, [])) => manifest,
         _ => return Err(Error::Manifest),
     };
@@ -283,7 +289,7 @@ pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, 
     {
         return Err(Error::Version(manifest.version));
     }
-    Ok(Verified { manifest, id: Sha256::digest(&message).into() })
+    Ok(manifest)
 }
 
 /// Writes the image of `manifest`, the next `image_len` bytes of `bundle`, to `slot`,
@@ -383,4 +389,48 @@ fn read_exact(bundle: &mut impl Read, buf: &mut [u8]) -> Result<(), Error> {
         io::ErrorKind::UnexpectedEof => Error::Truncated,
         _ => Error::Read(e),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a signature lets through to the decoder: any bytes, and a valid manifest
+    /// with one byte changed. The decoder must not panic, and takes only a manifest of
+    /// the board at a version above the one refused. (Signed, as in the integration
+    /// tests, each of these would take a third of a second.)
+    #[test]
+    fn any_signed_bytes_reach_the_decoder() {
+        let key = VerifyingKey::try_from(&[0; PUBLIC_KEY][..]).unwrap();
+        let accept = Accept { key: &key, board: "b", versions: Versions::Above(5) };
+        let valid = Manifest { board: "b".into(), version: 6, image_len: BLOCK, image_sha256: [3; 32] };
+        let valid = postcard::to_allocvec(&valid).unwrap();
+        let mut state = 0u64;
+        // splitmix64
+        let mut next = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut accepted = 0;
+        for i in 0..4000 {
+            let bytes = match i % 2 {
+                0 => (0..next() % 200).map(|_| next() as u8).collect(),
+                _ => {
+                    let mut bytes = valid.clone();
+                    let at = next() as usize % bytes.len();
+                    bytes[at] ^= (next() % 255 + 1) as u8;
+                    bytes
+                }
+            };
+            if let Ok(manifest) = manifest(&bytes, &accept) {
+                assert!(manifest.board == "b" && manifest.version > 5, "{manifest:?}");
+                accepted += 1;
+            }
+        }
+        // Changes of the version, the length or the hash.
+        assert!(accepted > 0);
+        assert_eq!(manifest(&valid, &accept).unwrap().version, 6);
+    }
 }

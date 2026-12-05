@@ -521,6 +521,8 @@ fn only_the_original_is_accepted() {
 
     // Any bytes; most stop at the tag.
     let mut inputs: Vec<_> = (0..5000).map(|_| rng.some(300)).collect();
+    // The tag and any length, then any bytes; most stop at the length.
+    inputs.extend((0..2000).map(|_| [&MAGIC[..], &rng.some(1200)].concat()));
     // The tag and a length a reader takes, then any bytes: those long enough reach the
     // signature.
     inputs.extend((0..2000).map(|_| {
@@ -530,7 +532,8 @@ fn only_the_original_is_accepted() {
     // Signed, with any payload: any manifest bytes, which reach the decoder and the
     // checks after it, and well-formed manifests of any values. A signature takes a
     // third of a second, so 50 and 50 where Ed25519 allowed 2000 and 1000;
-    // `a_manifest_of_any_values_is_never_written` takes the 1000 past the signature.
+    // past the signature, the decoder's unit test takes 4000 inputs and
+    // `a_manifest_of_any_values_is_never_written` 1000 manifests to the write.
     let mut unsigned: Vec<_> = (0..50).map(|_| (rng.some(200), rng.some(3 * B))).collect();
     unsigned.extend((0..50).map(|_| (postcard::to_allocvec(&any_manifest(&mut rng)).unwrap(), rng.some(5 * B))));
     inputs.extend(on_all_cores(&unsigned, |(manifest, payload)| signed(manifest, payload)));

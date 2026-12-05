@@ -501,15 +501,17 @@ The updater (`system/src/hw/update.rs`), as built:
 
 Tests:
 
-- Host: about 90 000 inputs to the reader (random bytes; random bytes after the tag and
-  a length the reader takes, long enough to reach the signature; 100 random signed
+- Host: about 92 000 inputs to the reader (random bytes; random bytes after the tag;
+  random bytes after the tag and a length the reader takes, long enough to reach the
+  signature; 100 random signed
   manifests; every prefix of a valid bundle; every header and manifest byte set to
   every other value, and each of the 29 792 signature bytes changed once, by 1 to 255
   in turn), of which only the original is accepted. With ed25519 there were 3000
   signed manifests and all 255 changes of each signature byte; at a third of a second
   a signature and half a millisecond a check, that is 17 minutes and 7.6 million
-  checks, so 1000 manifests of any values go past the signature straight to the
-  write instead. Also: one byte changed in the manifest, the signature or the image;
+  checks. Instead, past the signature, the decoder takes 4000 inputs in a unit test
+  (any bytes, and a valid manifest with one byte changed) and 1000 manifests of any
+  values go straight to the write. Also: one byte changed in the manifest, the signature or the image;
   another key; an ed25519 bundle (`support/bundle/tests/ed25519.bundle`, written by
   the code before) refused by its tag; a secret key whose public half is not its
   seeds'; key files of the wrong size refused by qdboot. A fake slot that records
