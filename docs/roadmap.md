@@ -564,9 +564,11 @@ memory.
   RSA keys. Anything else is refused, and so are a critical subpacket it does not
   know, a signature made after its key expired (the expiry comes from the key file's
   latest self-signature, which is not itself verified: the file is pinned whole) and
-  one past its own expiry. Today's `InRelease` carries two signatures, the first by a
-  key we do not pin (`4AEC 3372 35A9 7EDD 397E 3DCD 67A4 74DD 4040 2951`); signatures
-  by keys not pinned, or that it cannot read, are passed over. Its unit tests run Radxa's real `InRelease`
+  one past its own expiry. Today's `InRelease` carries two signatures, by Radxa's
+  2025 key (`4AEC 3372 35A9 7EDD 397E 3DCD 67A4 74DD 4040 2951`) and its 2024 key;
+  the profile pins both, each verifies on its own, and the 2025 file is the one the
+  stock image links as its default keyring. Signatures by keys not pinned, or that
+  it cannot read, are passed over. Its unit tests run Radxa's real `InRelease`
   (`qdboot/testdata/`) against the committed key, besides signatures made in the test.
 - **Transport:** HTTPS, because GitHub Pages, where the repository is, answers HTTP
   with a redirect. ureq's `rustls` feature added ten crates to `Cargo.lock`: `rustls`,

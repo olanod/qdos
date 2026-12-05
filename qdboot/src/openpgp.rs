@@ -491,6 +491,7 @@ mod tests {
     /// unknown key, then by the 2024 key.
     const INRELEASE: &[u8] = include_bytes!("../testdata/a733-trixie-InRelease");
     const RADXA_2024: &[u8] = include_bytes!("../../keys/radxa-archive-2024.gpg");
+    const RADXA_2025: &[u8] = include_bytes!("../../keys/radxa-archive-2025.gpg");
 
     fn error<T>(result: io::Result<T>) -> String {
         result.err().expect("verification should fail").to_string()
@@ -510,6 +511,12 @@ mod tests {
         assert!(text.starts_with("Origin: a733-trixie\n"), "{text}");
         assert!(text.contains(" d27bb2a6b6e27e4ac06680574d34d773e2648cb458e2b0d1356089c5cff24191   164663 main/binary-arm64/Packages\n"));
         assert!(!text.contains("PGP"));
+    }
+
+    #[test]
+    fn its_first_signature_verifies_on_its_own() {
+        let text = verify_cleartext(INRELEASE, &[Key::parse(RADXA_2025).unwrap()]).unwrap();
+        assert_eq!(text, verify_cleartext(INRELEASE, &[Key::parse(RADXA_2024).unwrap()]).unwrap());
     }
 
     #[test]

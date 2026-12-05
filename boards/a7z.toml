@@ -41,10 +41,12 @@ url = "https://radxa-repo.github.io/a733-trixie"
 suite = "a733-trixie"
 component = "main"
 arch = "arm64"
-# "Radxa APT Key 2024", from radxa-archive-keyring 0.2.2. A rotation adds the new
-# key here; the repository's InRelease is accepted when any one of these signed it.
+# "Radxa APT Key 2024" and "2025", from radxa-archive-keyring 0.2.2; InRelease
+# carries a signature by each today. A rotation adds the new key here; the
+# repository's InRelease is accepted when any one of these signed it.
 keys = [
     { file = "../keys/radxa-archive-2024.gpg", sha256 = "da8105278c323c26cd40fcf5958331ab056f09a16194d874e23e70672ef07f05", fingerprint = "EF181314AFE1834694A34CC65D93177D0752732A" },
+    { file = "../keys/radxa-archive-2025.gpg", sha256 = "1127d15f997afee05a32ac13e558273be97440fcf809a0f43eea9a1f9440f818", fingerprint = "4AEC337235A97EDD397E3DCD67A474DD40402951" },
 ]
 # u-boot-radxa-a733 holds only documents and depends on u-boot-dlan17.
 packages = ["linux-image-6.6.98-8-aw2511", "u-boot-dlan17"]
