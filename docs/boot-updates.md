@@ -87,6 +87,46 @@ line; a backup anywhere else is found by neither (verified, E11). An image copie
 larger card therefore has no usable backup, which is one more reason for qdboot to write
 the card.
 
+### On the A7Z
+
+`just install a7z` (2026-12-05) builds this layout for Radxa's own boot chain; nothing
+of ours runs before `boot.scr`. Built and read back byte by byte without mounting it,
+not yet booted.
+
+- **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
+  stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
+  where Radxa's `setup.sh` writes it on an SD card. It is
+  `usr/lib/u-boot/radxa-cubie-a7s/` in `u-boot-dlan17` 2026.04-6: `radxa-a733` is a
+  link to that directory, and `u-boot-radxa-a733` holds only documents.
+- **Partitions** from sector 32768 (16 MiB), as on Radxa's image: `boot` 64 MiB, two
+  1 MiB state copies, two 256 MiB slots, `data` the rest of the 1 GiB image (429 MiB).
+- **A slot:** `Image`, the raw kernel unpacked from the package's gzip `vmlinuz`
+  (24,345,088 bytes; its header's `image_size`, BSS included, is 24,969,216); the
+  A7Z's `dtb` (195,337 bytes) from `usr/lib/linux-image-6.6.98-8-aw2511/allwinner/`;
+  the initrd (5.1 MB); `cmdline`.
+- **Memory:** U-Boot's `kernel_addr_r` is `0x40080000`; `booti` moves a kernel that
+  may sit anywhere up to the next 2 MiB, `0x40200000`, where it ends at `0x419D0000`,
+  224 MiB below `fdt_addr_r` (`0x4FA00000`). `scriptaddr` is `0x4FC00000` and
+  `ramdisk_addr_r` `0x4FF00000`; `source` runs a copy of the script.
+- **Modules** in the initrd, in load order: `xor_neon xor lzo_compress zlib_deflate
+  raid6_pq libcrc32c lzo_decompress btrfs cdc_acm usb_storage uas`, each identical to
+  `xz -d` of the package's file.
+- **U-Boot's commands:** every one the script uses is in this U-Boot's help text:
+  `part start|number|uuid`, `env import -t|-c`, `env export -c -s`, `setexpr … gsub`,
+  `mmc read|write`, `load`, `test -e`, `booti`. Its distro boot finds `boot.scr` on
+  partition 1, which no partition being flagged bootable leaves it.
+
+To check on the board, which a reading of the blob cannot show:
+
+- whether `test … -gt` reads `0x…` as hex, as Alpine's does;
+- whether `env import -c` takes our 4-byte header, or 5 (a redundant environment): with
+  5, the script finds no valid state copy, boots A with `qd.state=lost` and trials do
+  not work;
+- U-Boot waits 3 s for a key (`bootdelay=3`), and `boot_targets` starts with `fel`;
+- a warm reboot came back in FEL once (`research/a7z-stock.md`): rollback depends on
+  a reset reaching U-Boot;
+- the T4-S3 needs a port in host mode; the stock system had `port1` in device mode.
+
 ## State
 
 Three variables: `slot` (the committed slot, `A` or `B`), `next` (what to boot next;

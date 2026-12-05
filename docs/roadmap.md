@@ -63,6 +63,15 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    packages (see "Package verification"). A key the builder does not know is an error.
    - Still to come with the image layout: a local kernel build as a source (A733), the
      per-board module list, and the outputs `initrd` and `bundle`.
+   - Done 2026-12-05: a Debian repository as a second kind of source, `[debian]` in a
+     profile (its URL, suite, component, architecture, pinned keys and packages),
+     locked like Alpine's (see "Package verification"). `boards/a7z.toml` takes
+     Radxa's vendor kernel and U-Boot from it. Of a Debian package only what the image
+     is made of is packed: the kernel, the device tree, the firmware blob and the
+     selected modules. A profile names its `dtb` by its path in the package, since
+     Radxa's are under `usr/lib/linux-image-*/`; the Pi's and Librem 5's now say
+     `boot/…`. A kernel that is a plain gzip file, as Radxa's is, is unpacked to the raw
+     `Image` like Alpine's zboot.
    - The FAT32 writer picks the cluster size `mkfs.fat` would for the partition's
      size, so slot partitions smaller than today's 512 MiB are valid FAT32 (at least
      33 MiB). Its volumes pass `fsck.fat` at 64 MiB, 256 MiB, 512 MiB and 2 GiB: the
@@ -140,7 +149,10 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      writes the 64-byte header itself.
    - `extlinux.conf` is gone, and `--patch` rewrites both slots through the function
      the build uses.
-   - Not verified on hardware: the Librem 5 and the Pi get this layout too, and the
+   - A firmware blob that would overlap the partition table or the first partition is
+     refused before the image file is written (unit test with the A7Z's 1.5 MB U-Boot
+     at 128 KiB and partitions from 1 MiB).
+   - Not verified on hardware: the Librem 5, the Pi and the A7Z get this layout too, and the
      script has run only on Alpine's U-Boot for QEMU. A board whose slot has a `dtb`
      needs a U-Boot that defines `fdt_addr_r` (QEMU's does not; that branch was run
      by hand). The Pi image carries neither the Pi's firmware nor a U-Boot, so nothing
@@ -464,6 +476,11 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   console: 64-bit code of ours, started from FEL, sets up UART0 itself, prints on it
   and resets back into FEL, 3 runs of 3. Next is an SPL through the swap thunk, and
   DRAM, which needs Allwinner's blob (`research/a7z-fel.md`).
+- Built 2026-12-05, not yet booted: `just install a7z`, an SD card image of our A/B
+  layout on Radxa's own boot chain and vendor kernel `6.6.98-8-aw2511`, with our
+  initrd. Layout, contents and what is to be checked on the board:
+  `boot-updates.md`, "On the A7Z". This is a stopgap until the boot chain and kernel
+  below are ours; the kernel decision (mainline + patch stack) stands.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.
@@ -520,6 +537,41 @@ memory.
   package needs a second preimage, which is out of reach, but nothing else should be
   built on these hashes.
 - Crates: `rsa`, `sha1`, `sha2` (pure Rust).
+
+**Debian repositories** (2026-12-05, for Radxa's `a733-trixie`):
+
+- **Trust roots:** the profile's `[debian] keys`, each an OpenPGP key file pinned by
+  its SHA-256 and the key's fingerprint; a signature by any one of them is accepted,
+  so a key rotation is an edit of the profile. The A7Z pins `keys/radxa-archive-2024.gpg`
+  ("Radxa APT Key 2024", `EF18 1314 AFE1 8346 94A3 4CC6 5D93 177D 0752 732A`).
+- **Locking:** `dists/<suite>/InRelease` (at most 1 MiB before it is verified), a
+  cleartext-signed `Release`. Nothing before or after the signed block is accepted,
+  and `Release` is read only from the text the signature covers. It must name the
+  profile's suite (another suite's carries an equally good signature) and list its
+  component and architecture. Its `SHA256` field pins
+  `<component>/binary-<arch>/Packages` (uncompressed) by size and hash, and the
+  package's entry there pins the `.deb` by `Size` and `SHA256` and gives its path,
+  which the lock records (`file`), with the version. An entry of another
+  architecture than the profile's or `all` is refused, and so is a package listed
+  twice: qdboot does not compare Debian versions.
+- **Building** is as for Alpine: the lock's size and SHA-256 of the whole `.deb`,
+  from the cache or the repository, verified on every use, offline once cached. Of a
+  `.deb` (an `ar` archive) only `data.tar.xz` or `.gz` is read.
+- **The signature:** qdboot's own verifier (`qdboot/src/openpgp.rs`, about 390 lines without its tests, on
+  `rsa` 0.10): v4 RSA signatures of type "canonical text" over SHA-256 or SHA-512, v4
+  RSA keys. Anything else is refused, and so are a critical subpacket it does not
+  know, a signature made after its key expired (the expiry comes from the key file's
+  latest self-signature, which is not itself verified: the file is pinned whole) and
+  one past its own expiry. Today's `InRelease` carries two signatures, the first by a
+  key we do not pin (`4AEC 3372 35A9 7EDD 397E 3DCD 67A4 74DD 4040 2951`); signatures
+  by keys not pinned are passed over. Its unit tests run Radxa's real `InRelease`
+  (`qdboot/testdata/`) against the committed key, besides signatures made in the test.
+- **Transport:** HTTPS, because GitHub Pages, where the repository is, answers HTTP
+  with a redirect. ureq's `rustls` feature added ten crates to `Cargo.lock`: `rustls`,
+  `rustls-webpki`, `rustls-pki-types`, `webpki-roots`, `ring` (C and assembly, built
+  with `cc`), `untrusted`, `cc`, `find-msvc-tools`, `shlex`, and `windows-sys` 0.52 (not
+  built on Linux). Redirects are still refused. Authenticity still comes from the
+  signature, not from TLS.
 
 ## Baseline
 
@@ -1229,6 +1281,17 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 - The user process's log is limited to 8 KiB at once and 2 KiB a second, and past
   that it blocks in its write instead of losing lines: a process that logs heavily
   runs slower. The figures come from a 115200-baud console (B5).
+- The OpenPGP verifier for Debian repositories is our own, on `rsa`, not the `pgp`
+  crate: `pgp` 0.21 with its default features off would have added 91 crates to
+  `Cargo.lock`, a second RSA implementation (`rsa` 0.9) and every cipher and curve of
+  OpenPGP among them, for one RSA signature check (A1).
+- Of a Debian package only the kernel, the device tree, the firmware blob and the
+  selected modules are packed, while an Alpine package is packed whole; a package
+  listed twice in a Debian index is an error rather than the newer version (A1).
+- The A7Z's module list holds `uas` beside `usb_storage`: with UAS in the kernel,
+  usb-storage leaves a stick that speaks UAS to the uas driver (`usb.c` of 6.6.98).
+  Its command line keeps Radxa's hardware arguments and drops `splash`,
+  `console=tty1`, the cgroup v1 flags and `kasan=off` (D).
 
 **Open:**
 
@@ -1245,3 +1308,5 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   fixed list a profile without one cannot be built, so they need a first guess.
 - The Librem 5's packages are not locked: its U-Boot comes from postmarketOS, whose
   key is not pinned. It stays a target as it is.
+- The A7Z image's first boot, and the checks listed in `boot-updates.md`, "On the
+  A7Z".
