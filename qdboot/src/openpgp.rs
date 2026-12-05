@@ -101,30 +101,33 @@ impl Key {
     }
 }
 
-/// The text of a cleartext-signed `message` with LF line endings, if a signature in it
-/// by one of `keys` verifies. Signatures by other keys are passed over. Nothing may
-/// come before or after the signed message.
+/// The text of a cleartext-signed `message` as signed, its lines without trailing
+/// white space and ending in LF, if a signature in it by one of `keys` verifies.
+/// Signatures by other keys, or that cannot be read, are passed over. Nothing may come
+/// before or after the signed message.
 pub fn verify_cleartext(message: &[u8], keys: &[Key]) -> io::Result<String> {
     let message = std::str::from_utf8(message).map_err(|_| error("not UTF-8 text"))?;
     let (lines, signatures) = cleartext(message)?;
-    let mut text = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            text.extend_from_slice(b"\r\n");
-        }
-        text.extend_from_slice(line.trim_end_matches([' ', '\t']).as_bytes());
-    }
+    // Trailing white space is not signed (RFC 4880, 7.1).
+    let lines: Vec<&str> = lines.iter().map(|l| l.trim_end_matches([' ', '\t'])).collect();
+    let text = lines.join("\r\n");
     let mut refused = Vec::new();
     for (tag, body) in packets(&signatures)? {
         if tag != SIGNATURE {
             return Err(error(format!("a packet of type {tag} among the signatures")));
         }
-        let signature = Signature::parse(body)?;
+        let signature = match Signature::parse(body) {
+            Ok(signature) => signature,
+            Err(e) => {
+                refused.push(format!("a signature: {e}"));
+                continue;
+            }
+        };
         let Some(key) = keys.iter().find(|k| signature.issued_by(&k.fingerprint)) else {
             refused.push(format!("{}: not pinned", signature.issuer()));
             continue;
         };
-        match signature.verify(&text, key) {
+        match signature.verify(text.as_bytes(), key) {
             Ok(()) => return Ok(lines.iter().flat_map(|l| [l, "\n"]).collect()),
             Err(e) => refused.push(format!("{}: {e}", key.fingerprint())),
         }
@@ -432,8 +435,13 @@ pub mod testing {
                 packet(SIGNATURE, &sign(text, key, &subpackets))
             })
             .collect();
+        armor(text, &signatures)
+    }
+
+    /// `text` and the packets `signatures` as a cleartext-signed message.
+    pub fn armor(text: &str, signatures: &[u8]) -> String {
         let escaped: String = text.lines().map(|l| if l.starts_with('-') { format!("- {l}\n") } else { format!("{l}\n") }).collect();
-        let base64 = Base64::encode_string(&signatures);
+        let base64 = Base64::encode_string(signatures);
         let wrapped: Vec<_> = base64.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap()).collect();
         format!(
             "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n{escaped}-----BEGIN PGP SIGNATURE-----\n\n{}\n=AAAA\n-----END PGP SIGNATURE-----\n",
@@ -531,8 +539,15 @@ mod tests {
         let key = Key::parse(&file).unwrap();
         for signers in [&[(&pinned, fingerprint)][..], &[(&other, other_fingerprint), (&pinned, fingerprint)]] {
             let text = verify_cleartext(clearsign(TEXT, signers, 2000).as_bytes(), std::slice::from_ref(&key)).unwrap();
-            assert_eq!(text, TEXT);
+            // As signed: without the trailing white space.
+            assert_eq!(text, TEXT.replace("trailing  ", "trailing"));
         }
+        // A signature that cannot be read, such as a v5 one, is passed over.
+        let created = issuer(&fingerprint, vec![(CREATED, 2000u32.to_be_bytes().to_vec())]);
+        let signatures = [packet(SIGNATURE, &[5, 1, 1, 10]), packet(SIGNATURE, &sign(TEXT, &pinned, &created))].concat();
+        verify_cleartext(armor(TEXT, &signatures).as_bytes(), std::slice::from_ref(&key)).unwrap();
+        let err = error(verify_cleartext(armor(TEXT, &signatures[..10]).as_bytes(), std::slice::from_ref(&key)));
+        assert!(err.contains("a signature: a version 5 signature"), "{err}");
         let err = error(verify_cleartext(clearsign(TEXT, &[(&other, other_fingerprint)], 2000).as_bytes(), &[key]));
         assert!(err.contains("not pinned") && !err.contains("does not verify"), "{err}");
     }
@@ -595,7 +610,7 @@ mod tests {
 
     #[test]
     fn malformed_packets() {
-        for bad in [&[0x00][..], &[0xc2, 0xe0, 0], &[0x8b], &[0xc2, 10, 1, 2]] {
+        for bad in [&[0x00][..], &[0xc2, 0xe1], &[0x8b], &[0xc2, 10, 1, 2]] {
             assert!(packets(bad).is_err(), "{bad:?}");
         }
         assert!(Key::parse(&packet(USER_ID, b"x")).is_err());

@@ -165,6 +165,12 @@ mod tests {
         assert_eq!(release.sha256("main/binary-arm64/Packages").unwrap(), (164663, "d27b"));
         assert!(release.sha256("main/binary-riscv64/Packages").is_err());
         release.check("a733-trixie", "main", "arm64").unwrap();
+        // The suite may be named by either field.
+        for other in ["Suite: stable", "Codename: trixie"] {
+            let field = other.split(':').next().unwrap();
+            let text = RELEASE.replace(&format!("{field}: a733-trixie"), other);
+            Release::new(&text).check("a733-trixie", "main", "arm64").unwrap();
+        }
         for (suite, component, arch, expected) in [
             ("a733-bookworm", "main", "arm64", "of suite \"a733-trixie\""),
             ("a733-trixie", "non-free", "arm64", "Components do not include non-free"),
@@ -191,6 +197,7 @@ mod tests {
         assert_eq!((&deb[range], compression), (&b"data"[..], Compression::Xz));
         for (bad, expected) in [
             (ar(&[("control.tar.xz", b"c"), ("data.tar.xz", b"d")]), "not a version 2"),
+            (ar(&[("debian-binary", b"3.0\n"), ("data.tar.xz", b"d")]), "not a version 2"),
             (ar(&[("debian-binary", b"2.0\n"), ("data.tar.zst", b"d")]), "a compression qdboot cannot unpack"),
             (ar(&[("debian-binary", b"2.0\n"), ("control.tar.xz", b"c")]), "no data.tar"),
             (b"!<arch\n".to_vec(), "not an ar archive"),
