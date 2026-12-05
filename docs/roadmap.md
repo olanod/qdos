@@ -557,14 +557,16 @@ memory.
 - **Building** is as for Alpine: the lock's size and SHA-256 of the whole `.deb`,
   from the cache or the repository, verified on every use, offline once cached. Of a
   `.deb` (an `ar` archive) only `data.tar.xz` or `.gz` is read.
-- **The signature:** qdboot's own verifier (`qdboot/src/openpgp.rs`, about 390 lines without its tests, on
-  `rsa` 0.10): v4 RSA signatures of type "canonical text" over SHA-256 or SHA-512, v4
+- Not covered, as for Alpine: an older `InRelease` of the same suite, replayed while
+  locking, is accepted (its `Valid-Until` is not read). It shows in the lock's diff.
+- **The signature:** qdboot's own verifier (`qdboot/src/openpgp.rs`, about 390 lines
+  without its tests, on `rsa` 0.10): v4 RSA signatures of type "canonical text" over SHA-256 or SHA-512, v4
   RSA keys. Anything else is refused, and so are a critical subpacket it does not
   know, a signature made after its key expired (the expiry comes from the key file's
   latest self-signature, which is not itself verified: the file is pinned whole) and
   one past its own expiry. Today's `InRelease` carries two signatures, the first by a
   key we do not pin (`4AEC 3372 35A9 7EDD 397E 3DCD 67A4 74DD 4040 2951`); signatures
-  by keys not pinned are passed over. Its unit tests run Radxa's real `InRelease`
+  by keys not pinned, or that it cannot read, are passed over. Its unit tests run Radxa's real `InRelease`
   (`qdboot/testdata/`) against the committed key, besides signatures made in the test.
 - **Transport:** HTTPS, because GitHub Pages, where the repository is, answers HTTP
   with a redirect. ureq's `rustls` feature added ten crates to `Cargo.lock`: `rustls`,
@@ -1282,8 +1284,8 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   that it blocks in its write instead of losing lines: a process that logs heavily
   runs slower. The figures come from a 115200-baud console (B5).
 - The OpenPGP verifier for Debian repositories is our own, on `rsa`, not the `pgp`
-  crate: `pgp` 0.21 with its default features off would have added 91 crates to
-  `Cargo.lock`, a second RSA implementation (`rsa` 0.9) and every cipher and curve of
+  crate: `pgp` 0.21 with its default features off would have added 90 crates to
+  `Cargo.lock` (and moved `rand` from 0.8.5 to 0.8.8), a second RSA implementation (`rsa` 0.9) and every cipher and curve of
   OpenPGP among them, for one RSA signature check (A1).
 - Of a Debian package only the kernel, the device tree, the firmware blob and the
   selected modules are packed, while an Alpine package is packed whole; a package

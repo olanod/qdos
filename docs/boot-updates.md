@@ -111,10 +111,23 @@ not yet booted.
 - **Modules** in the initrd, in load order: `xor_neon xor lzo_compress zlib_deflate
   raid6_pq libcrc32c lzo_decompress btrfs cdc_acm usb_storage uas`, each identical to
   `xz -d` of the package's file.
-- **U-Boot's commands:** every one the script uses is in this U-Boot's help text:
-  `part start|number|uuid`, `env import -t|-c`, `env export -c -s`, `setexpr … gsub`,
-  `mmc read|write`, `load`, `test -e`, `booti`. Its distro boot finds `boot.scr` on
-  partition 1, which no partition being flagged bootable leaves it.
+- **U-Boot's commands,** as the blob's strings show them. In its help text: `part
+  start|number|uuid`, `env import [-d] [-t [-r] | -b | -c]`, `env export [-t | -b |
+  -c] [-s size]`, `setexpr name gsub r s [t]`, `mmc read|write addr blk# cnt`, and
+  the one-line descriptions of `load` ("load binary file from a filesystem"),
+  `source` ("run script from memory"), `booti` ("boot Linux kernel 'Image' format
+  from memory") and `test` ("minimal test like /bin/sh"). `test -e` is used by its own
+  default environment. Its distro boot finds `boot.scr` on partition 1, which no
+  partition being flagged bootable leaves it. Its environment is a file, `uboot.env`;
+  no string tells whether it is built with a redundant environment.
+- **The daemon on 6.6,** read rather than run (no VM runs this kernel): the root's
+  btrfs features (mixed backrefs, big metadata, extended irefs, skinny metadata, no
+  holes, CRC32C) are all older than 3.14; `pidfd_open` and `pidfd_send_signal`,
+  `cgroup.kill`, `memory.oom.group`, `memory.events` and `pids.max` are in 6.6, and its
+  configuration has `MEMCG` and `CGROUP_PIDS`. The kernel knows `cgroup_disable=` but
+  not `cgroup_enable=`, so the memory controller is on without Radxa's
+  `cgroup_enable=memory`. Neither a network interface nor a display is needed to
+  reach "System ready".
 
 To check on the board, which a reading of the blob cannot show:
 
