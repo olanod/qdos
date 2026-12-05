@@ -440,8 +440,8 @@ flash also on the T4-S3, see "On the bench" below):
   the commit to PID 1's decisions directly. The count is ordered by time, not
   acknowledged: the companion writes once it has sent `Flashing`, without waiting,
   so a PID 1 that dies before its save lets one flash go uncounted.
-- **Open question:** should a failed MCU update roll the SBC back to its previous
-  slot? Not now: the SBC's health is its own (ready, root read-write for 30 s), and
+- **Decided (2026-12-05):** a failed MCU update does not roll the SBC back to its
+  previous slot. The SBC's health is its own (ready, root read-write for 30 s), and
   it runs on without the MCU.
 
 Review of 2026-12-04, by Opus 5.5 in the main session, of `companion/src/flash.rs`,

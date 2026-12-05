@@ -46,6 +46,7 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | Try loading a bootloader into the A7Z's RAM over FEL, with a client of our own | 2026-12-04 |
 | Companion firmware rule: the RTC watchdog's timeout less its feed period is at least 1 s, so the flasher can turn it off over USB after a reset | 2026-12-04 |
 | The T4-S3's display test lights the panel: the square blinks where it should (seen by Daniel) | 2026-12-04 |
+| A failed MCU update does not roll the SBC back: the SBC's health is its own, and it runs on without the MCU | 2026-12-05 |
 
 ## Tracks
 
@@ -1162,9 +1163,8 @@ plan reviewed first:
 3. **B4:** done.
 4. **A, milestone 2: trial and rollback:** done, but for arming from the daemon,
    which comes with the updater.
-   Since then, milestone 3: the watchdog is built, on the x86 board. Of milestone 4:
-   the bundle's format and the slot write are built; the updater's three
-   decisions are made (2026-12-04); it is next (A6).
+   Since then, milestone 3: the watchdog is built, on the x86 board; and milestone
+   4, the updater, done 2026-12-04. Milestone 5 is the A733's own boot chain (D).
 5. **B5:** done: the spawner with the test process, the protocol, input as
    descriptors, the display as a lease, the process's cgroup and the limit on its
    log. What each leaves open is listed in its section.
@@ -1182,12 +1182,9 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
 
 **Decisions needed, and what each unblocks:**
 
-- None open but the next. The answers of 2026-12-04 are in "Decisions". Still to
+- None open. The answers of 2026-12-04 and 2026-12-05 are in "Decisions". Still to
   fix within them: the size of the user process's memory reserve (256 MiB for now, to confirm with the
   A7Z's RAM in hand), and the release signing key.
-- Should a failed MCU update roll the SBC back to its previous slot? Built as no: the
-  SBC's health is its own (ready, root read-write for 30 s) and it runs on without the
-  MCU; a yes would make the MCU's hello part of what commits a slot (C, milestone 4).
 
 **Built one way, reversible, to confirm or turn around:**
 
