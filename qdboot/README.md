@@ -24,7 +24,8 @@ program at `/user`, where the daemon starts it as the less-privileged user proce
 `just install` passes it when the board's profile names one.
 `--bundle-key <file> --bundle-version <n>` also writes the update bundle of the image's
 slot next to it (`out/<image name>.bundle`), for board `<profile name>` at version `n`,
-signed with the ed25519 key whose 32 raw bytes are in the file. No recipe passes them.
+signed with the SLH-DSA-SHA2-256s secret key whose 128 raw bytes are in the file, as
+`qdboot keygen` writes it. No recipe passes them.
 
 ## Boards
 

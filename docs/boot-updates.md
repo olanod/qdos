@@ -398,8 +398,8 @@ daemon that uses them (2026-12-04, below).
   qdboot test holds it to that). So what ships in an update is what was tested as an
   image, 48 MiB for the QEMU aarch64 board's release build in a 256 MiB slot. After
   an update the rest of the slot keeps old bytes that nothing reads.
-- Applying: check the signature (ed25519; this sketch has the public key compiled into
-  the daemon), the board and the version; write the image to the inactive slot as described under
+- Applying: check the signature (SLH-DSA since 2026-12-06, first ed25519; this sketch
+  has the public key compiled into the daemon), the board and the version; write the image to the inactive slot as described under
   "Writing a slot"; read it back and compare the hash; record the trial; arm. Arming is
   the only step that changes what boots.
 - How a bundle arrives (network, USB stick, the MCU link) is a separate matter.
@@ -408,12 +408,23 @@ As built:
 
 | bytes | content |
 |---|---|
-| 8 | the tag `QDSLOT01` |
+| 8 | the tag `QDSLOT02` |
 | 2 | the manifest's length, at most 1024 |
 | n | the manifest in `postcard`: board, version, the image's length and SHA-256 |
-| 64 | an ed25519 signature over the tag followed by the manifest |
+| 29792 | an SLH-DSA-SHA2-256s signature over the tag followed by the manifest |
 | the rest | the image, whole 4 KiB blocks |
 
+- The signature is SLH-DSA (FIPS 205), hash-based, parameter set SLH-DSA-SHA2-256s
+  (decision of 2026-12-06): pure, not pre-hashed, with an empty context, and
+  deterministic, so one key gives the same bundle for the same image. Its public key
+  is 64 bytes, its secret key 128. On the development host (x86, the release profile,
+  `opt-level = "z"`) a signature takes 0.6 s and a check 0.8 ms; in the tests'
+  build, 0.35 s and 0.45 ms.
+- `QDSLOT01` was the first format, signed with ed25519 (64 bytes). A bundle that
+  starts with it is refused by name ("a slot bundle of the old format, signed with
+  Ed25519, which is no longer taken"), nothing after its header read; the updater
+  lets such a drive through to that refusal, which it logs. There was no transition:
+  nothing was deployed.
 - The tag is signed with the manifest, so that a signature the same key makes over
   another kind of object, the MCU's firmware for one, cannot pass for a slot image.
 - Nothing but the 10-byte header is read before the signature holds. Then the
@@ -434,12 +445,14 @@ As built:
   `/etc/qdos/board`. qdboot puts both in every image's initrd: the key from
   `--bundle-pub`, the board as its profile's name. An image without the key logs
   `No bundle key: updates are off` and writes no slot.
-- Keys: `qdboot keygen <path>` writes `<path>.key` (the 32-byte seed, mode 0600, never
-  overwritten) and `<path>.pub`. The development pair is `keys/dev.key`, which git
-  ignores and the development host keeps, and `keys/dev.pub`, committed, which
-  `just install` passes. Building an image needs only the public half. qdboot writes
-  `out/<image>.bundle` when given `--bundle-key` (the seed) and `--bundle-version`; no
-  recipe does.
+- Keys: `qdboot keygen <path>` writes `<path>.key` (the 128-byte secret key: SK.seed,
+  SK.prf, PK.seed, PK.root; mode 0600, never overwritten) and `<path>.pub` (the
+  64-byte public key: PK.seed, PK.root). The three seeds come from `getrandom`. The
+  development pair is `keys/dev.key`, which git ignores and the development host
+  keeps, and `keys/dev.pub`, committed, which `just install` passes. Building an
+  image needs only the public half. qdboot writes `out/<image>.bundle` when given
+  `--bundle-key` (the secret key, refused unless its public half is the one its seeds
+  give) and `--bundle-version`; no recipe does.
 
 The updater (`system/src/hw/update.rs`), as built:
 
@@ -488,9 +501,18 @@ The updater (`system/src/hw/update.rs`), as built:
 
 Tests:
 
-- Host: about 54 000 inputs to the reader (random bytes, random signed manifests,
-  every prefix of a valid bundle, and every header, manifest and signature byte set to
-  every other value), of which only the original is accepted; a fake slot that records
+- Host: about 90 000 inputs to the reader (random bytes; random bytes after the tag and
+  a length the reader takes, long enough to reach the signature; 100 random signed
+  manifests; every prefix of a valid bundle; every header and manifest byte set to
+  every other value, and each of the 29 792 signature bytes changed once, by 1 to 255
+  in turn), of which only the original is accepted. With ed25519 there were 3000
+  signed manifests and all 255 changes of each signature byte; at a third of a second
+  a signature and half a millisecond a check, that is 17 minutes and 7.6 million
+  checks, so 1000 manifests of any values go past the signature straight to the
+  write instead. Also: one byte changed in the manifest, the signature or the image;
+  another key; an ed25519 bundle (`support/bundle/tests/ed25519.bundle`, written by
+  the code before) refused by its tag; a secret key whose public half is not its
+  seeds'; key files of the wrong size refused by qdboot. A fake slot that records
   the order of writes and syncs and fails each of them in turn; bytes after the image
   left unread; the bundle's identity; the updater's decision table; the record's
   codec, an undecodable record, and its file's modes; a stop that fails the next read.
@@ -537,7 +559,8 @@ before the model changed), of `support/bundle`, `system/src/hw/update.rs`,
 - **The parser and its process:** the updater runs in PID 1, as root. Before the
   signature holds it reads 10 header bytes, at most `MANIFEST_MAX` manifest bytes
   and 64 signature bytes, and parses nothing but the tag and a length; postcard sees
-  the manifest only after `verify_strict`. That surface is small enough to leave in
+  the manifest only after `verify_strict`. (Since 2026-12-06 the signature is
+  29792 bytes of SLH-DSA, checked by `slh-dsa`'s `verify`; the rest holds.) That surface is small enough to leave in
   PID 1 for now. It reads any whole disk that is not the root's; it writes only the
   root disk's slot partitions and `/qdos/update`.
 - **The record:** `/qdos/update` must be a 0700 directory owned by the daemon, both

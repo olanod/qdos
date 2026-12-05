@@ -47,6 +47,7 @@ glasses over USB-C DisplayPort) gets a Vulkan 3D UI, designed later.
 | Companion firmware rule: the RTC watchdog's timeout less its feed period is at least 1 s, so the flasher can turn it off over USB after a reset | 2026-12-04 |
 | The T4-S3's display test lights the panel: the square blinks where it should (seen by Daniel) | 2026-12-04 |
 | A failed MCU update does not roll the SBC back: the SBC's health is its own, and it runs on without the MCU | 2026-12-05 |
+| Update bundles are signed with SLH-DSA-SHA2-256s (FIPS 205), hash-based, alone, with no Ed25519 beside it and no transition (nothing is deployed). Reason: the NSA's advisory of 2026-12-02 to accelerate the post-quantum migration, and warnings to assume RSA and elliptic curves affected. Alpine's and Radxa's RSA signatures stay a check at `just lock` time only; builds trust the lock's SHA-256 | 2026-12-06 |
 
 ## Tracks
 
@@ -242,7 +243,7 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    - The smoke disks are attached with `cache=unsafe`, as the boot chain's: a guest
      flush could otherwise outlast the timer on a loaded host.
 6. **Update bundle:** manifest + the image of a slot partition + optional MCU firmware,
-   signed (ed25519). Applying one does not care how it arrived (network, USB, the MCU link),
+   signed (SLH-DSA-SHA2-256s since 2026-12-06, ed25519 before). Applying one does not care how it arrived (network, USB, the MCU link),
    since WiFi is an open risk on the target. Security review before it lands.
    - Built: `support/bundle`, with the format, a reader that parses nothing but a
      10-byte header before the signature holds, and the slot write in the order of
