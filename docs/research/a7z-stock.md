@@ -155,10 +155,38 @@ Later the same night:
   card driver before it read the card anyway. The captures were not timestamped
   then, so which reboot ended in FEL is not certain for every case; they are now.
 
-No cause is settled. The next steps, cheapest first and stopping at the first that
-does not come back: the hardware watchdog left unfed (the dead-kernel case), the
-immediate restart with the watchdog armed (the panic case), then `reboot`, each
-from a boot whose only change from Radxa's is the device tree.
+## Why a reboot did not come back (2026-12-06)
+
+Each run below boots Radxa's kernel, initrd and arguments from `extlinux.conf` by
+hand at the U-Boot prompt (`target/a7z/boot33.sh`), the one change being the SD
+node's three `sd-uhs-*` properties removed; the card then runs at 3.3 V.
+
+| Run | What ends the boot | Back to U-Boot |
+|---|---|---|
+| 1 | `/dev/watchdog0` opened and never fed (the dead-kernel case) | yes, 16 s later |
+| 2 | the same, then `sysrq b`, Linux's immediate restart (the panic case) | yes, 17 s later |
+| 3 | the same as 2, timed from `sysrq: Resetting` to Allwinner's first banner | yes, 15.2 s later |
+| earlier | `reboot`, no watchdog armed | no: nothing after `reboot: Restarting system` |
+
+- **Linux's restart does not restart this board.** Its restart handler hangs; the
+  watchdog, about 16 s later, is what resets it. The watchdog's reset works every
+  time.
+- **The card's 1.8 V mode is what sent those resets to FEL.** A reset does not power
+  the card off, so a card left at 1.8 V cannot be read by the ROM; at 3.3 V all
+  three came back. The earlier reboots that came back in FEL fit this: systemd
+  arms the watchdog for its reboot (`RebootWatchdogUSec`), and its reset found the
+  card at 1.8 V.
+
+For our image this means:
+
+1. The device tree qdboot puts in the slot drops the SD node's UHS modes, so the card
+   stays at 3.3 V: no slower here (25 MHz either way).
+2. Every reboot of ours goes through the watchdog: PID 1 already holds it, so a
+   panic or a hung kernel is reset by it. For a deliberate reboot, setting its
+   timeout to the shortest it takes before `reboot(2)` makes that reset come at
+   once instead of after 16 s.
+3. A panic before PID 1 opens the watchdog hangs for good: U-Boot leaves the
+   watchdog off (`WDT: Not starting watchdog`).
 
 This bears on the A/B scheme: a trial that fails is ended by a warm reboot or the
 watchdog. Whether either reaches U-Boot again on this board, and whether the
