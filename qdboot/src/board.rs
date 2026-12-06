@@ -54,6 +54,10 @@ pub struct Boot {
     pub kernel: Name,
     /// Its path in the kernel package; it becomes the slot's `dtb`.
     pub dtb: Option<RelativePath>,
+    /// Properties taken out of the slot's `dtb`, each its node's full path then its
+    /// name. One the tree lacks fails the build.
+    #[serde(default)]
+    pub dtb_remove: Vec<String>,
     pub cmdline: String,
     /// In 512-byte sectors.
     pub first_partition: u64,
@@ -281,6 +285,12 @@ impl Board {
                 profile.display()
             )));
         }
+        if board.boot.as_ref().is_some_and(|b| b.dtb.is_none() && !b.dtb_remove.is_empty()) {
+            return Err(io::Error::other(format!(
+                "{}: `dtb_remove` without a `dtb` to remove from",
+                profile.display()
+            )));
+        }
         if board.boot.is_some() && board.modules.is_none() {
             return Err(io::Error::other(format!(
                 "{}: no `modules`; a board with [boot] must list the kernel modules it loads",
@@ -372,6 +382,19 @@ mod tests {
         fs::write(&profile, "arch = \"aarch64\"\npackages = [\"linux-virt\"]\n").unwrap();
         let err = Board::load(&profile).err().unwrap().to_string();
         assert!(err.contains("without an `alpine` release"), "{err}");
+    }
+
+    #[test]
+    fn dtb_remove_needs_a_dtb() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
+        fs::create_dir_all(&dir).unwrap();
+        let profile = dir.join("dtb-remove.toml");
+        let boot = "arch = \"aarch64\"\nmodules = []\n[boot]\nimage = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 2048\n";
+        fs::write(&profile, format!("{boot}dtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap();
+        let err = Board::load(&profile).err().unwrap().to_string();
+        assert!(err.ends_with("`dtb_remove` without a `dtb` to remove from"), "{err}");
+        fs::write(&profile, format!("{boot}dtb = \"a.dtb\"\ndtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap();
+        assert_eq!(Board::load(&profile).unwrap().boot.unwrap().dtb_remove, ["/soc/mmc/uhs"]);
     }
 
     #[test]

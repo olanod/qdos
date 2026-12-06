@@ -250,7 +250,17 @@ pub mod installer {
         let initrd = read(Path::new("initrd.cpio"))?;
         // Read by the boot script with `env import -t`.
         let cmdline = format!("bootargs={}\n", boot.cmdline);
-        let dtb = boot.dtb_output().map(read).transpose()?;
+        // The package's, less the properties the board removes, if any.
+        let dtb = match boot.dtb_output() {
+            Some(path) => {
+                let mut dtb = read(path)?;
+                if !boot.dtb_remove.is_empty() {
+                    image::fdt::remove_properties(&mut dtb, &boot.dtb_remove).map_err(|e| eyre!("{}: {e}", path.display()))?;
+                }
+                Some(dtb)
+            }
+            None => None,
+        };
         let mut files = vec![("Image", &kernel[..]), ("initrd", &initrd[..]), ("cmdline", cmdline.as_bytes())];
         files.extend(dtb.as_deref().map(|dtb| ("dtb", dtb)));
         Ok(SlotImage::new(&files)?)
@@ -817,6 +827,28 @@ mod tests {
             let error = installer::companion_firmware(&path, mib(n)).err().unwrap().to_string();
             assert!(error.ends_with(&format!("not an MCU firmware the daemon flashes: {expected}")), "{error}");
         }
+    }
+
+    /// The slot's `dtb` goes through the board's `dtb_remove`, and is taken as it is
+    /// without one.
+    #[test]
+    fn the_slot_device_tree_goes_through_dtb_remove() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-slot");
+        fs::create_dir_all(&out).unwrap();
+        for (name, bytes) in [("vmlinuz", &b"kernel"[..]), ("initrd.cpio", b"initrd"), ("a.dtb", b"not a tree")] {
+            fs::write(out.join(name), bytes).unwrap();
+        }
+        let slot = |remove: &str| {
+            let profile = format!(
+                "arch = \"x86_64\"\n[boot]\nimage = \"a.img\"\nkernel = \"vmlinuz\"\ncmdline = \"\"\nfirst_partition = 2048\n\
+                 dtb = \"usr/a.dtb\"\ndtb_remove = [{remove}]\n"
+            );
+            let board: board::Board = toml::from_str(&profile).unwrap();
+            installer::slot(&out, &board, board.boot.as_ref().unwrap()).map(drop)
+        };
+        slot("").unwrap();
+        let err = slot("\"/soc/mmc/uhs\"").unwrap_err().to_string();
+        assert!(err.starts_with("a.dtb: not a flattened device tree: "), "{err}");
     }
 
     fn parse(args: &[&str]) -> Result<Option<installer::Signing>> {
