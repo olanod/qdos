@@ -133,6 +133,19 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
     Ok((devices, companion))
 }
 
+/// Restarts at once through the kernel's emergency restart, a panic's: the reboot
+/// notifiers and the drivers' shutdown hooks do not run, so a watchdog armed before
+/// keeps running through it. Writing to `/proc/sysrq-trigger` needs root only, not
+/// `kernel.sysrq`. Returns only if the restart could not be asked for.
+pub fn emergency_restart() {
+    // It does not wait for the serial console either, and would cut short what was
+    // logged last (seen in the VM). On anything but a tty this does nothing.
+    let _ = rustix::termios::tcdrain(std::io::stderr());
+    if let Err(e) = std::fs::write("/proc/sysrq-trigger", "b") {
+        warn!("supervisor: no emergency restart: {e}");
+    }
+}
+
 /// The cgroup the user process is to run in, made in a cgroup v2 mounted at
 /// `/sys/fs/cgroup`: its directory, through which the process joins it and is
 /// killed with whatever it started. At most 1024 processes run in it, and they may

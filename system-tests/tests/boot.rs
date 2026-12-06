@@ -41,6 +41,10 @@ const NO_WATCHDOG: &str = "No watchdog: a hang will not reset the machine";
 const WATCHDOG_RUNS_ON: &str = "watchdog did not stop";
 /// The daemon's report, in the boot after the watchdog reset the machine.
 const WATCHDOG_RESET: &str = "The last boot ended in a watchdog reset";
+/// The kernel's line for the emergency restart, sysrq-b.
+const EMERGENCY_RESTART: &str = "sysrq: Resetting";
+/// The kernel's line for a restart through `reboot(2)`.
+const KERNEL_RESTART: &str = "reboot: Restarting system";
 /// The kernel's line when sysrq-c crashes it.
 const KERNEL_PANIC: &str = "Kernel panic - not syncing: sysrq triggered crash";
 /// The supervisor's unmount of the root, before it ends the machine.
@@ -182,6 +186,38 @@ fn a_killed_system_process_powers_off() {
         "supervisor: powering off (code=137)",
     ];
     vm.check_board(BOOT_MARKERS, &ending);
+}
+
+/// As above in a trial the boot script consumed (`qd.trial`): the supervisor
+/// restarts at once, through the kernel's emergency restart with the watchdog armed
+/// at its shortest timeout. QEMU runs without `-no-reboot`, so the machine boots
+/// again; that boot does not report a watchdog reset, and is stopped with
+/// ctrl-alt-del.
+#[test]
+#[ignore = "boots a VM twice; run with `just smoke`"]
+fn a_failed_trial_restarts_with_the_watchdog_armed() {
+    const RESTART: &str = "supervisor: rebooting after a failure (code=137)";
+    let cmdline = format!("panic=-1 {} qd.trial sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot_with("a_failed_trial_restarts_with_the_watchdog_armed", &cmdline, &[]);
+    let second_boot_ready = |log: &str| {
+        log.split_once(RESTART).is_some_and(|(_, second)| BOOT_MARKERS.iter().all(|m| second.contains(m)))
+    };
+    if vm.booted() {
+        vm.monitor("sendkey alt-sysrq-i");
+        vm.wait_until(BOOT_TIMEOUT, second_boot_ready);
+        if second_boot_ready(&vm.log()) {
+            vm.monitor("sendkey ctrl-alt-delete");
+            vm.wait_for_exit();
+        }
+    }
+    let armed = board(&var("QDOS_BOARD")).watchdog.map(|_| "supervisor: watchdog armed for the restart: 1 s");
+    let first = ["supervisor: system stopped by signal 9", UNMOUNT_MARKER, RESTART];
+    let ending = [&first[..], armed.as_slice(), &[EMERGENCY_RESTART, "System ready", "supervisor: powering off (code=0)"]];
+    vm.check_board(BOOT_MARKERS, &ending.concat());
+    let log = vm.log();
+    assert!(second_boot_ready(&log), "the second boot lacks a boot marker");
+    assert!(!log.contains(WATCHDOG_RESET), "a restart was reported as a watchdog reset");
+    assert!(!log.contains(KERNEL_RESTART), "the restart went through reboot(2)");
 }
 
 /// The OOM killer kills one process, the largest: the system process, as PID 1 is

@@ -4,9 +4,9 @@
 use std::{ffi::{CStr, c_int}, time::Duration};
 
 use rustix::{
-    fd::OwnedFd,
+    fd::{IntoRawFd, OwnedFd},
     fs::{Mode, OFlags, open as open_file},
-    io::write,
+    io::{Errno, write},
     ioctl::{Getter, Opcode, Updater, ioctl, opcode},
 };
 use tracing::{info, warn};
@@ -52,13 +52,7 @@ pub fn open() -> Option<Device> {
     if status.is_ok_and(|status| status & CARD_RESET != 0) {
         warn!("The last boot ended in a watchdog reset");
     }
-    // The driver writes back what it granted; if it refuses, it keeps its own.
-    let mut granted = TIMEOUT;
-    // SAFETY: WDIOC_SETTIMEOUT reads and writes an int.
-    let set = unsafe { ioctl(&fd, Updater::<SET_TIMEOUT, c_int>::new(&mut granted)) };
-    // SAFETY: WDIOC_GETTIMEOUT writes an int.
-    let timeout = set.map(|()| granted).or_else(|_| unsafe { ioctl(&fd, Getter::<GET_TIMEOUT, c_int>::new()) });
-    let Some(secs) = timeout.ok().and_then(|secs| u64::try_from(secs).ok()).filter(|&secs| secs > 0) else {
+    let Some(secs) = set_timeout(&fd, TIMEOUT) else {
         stop(fd);
         warn!("No watchdog: a hang will not reset the machine (its timeout is unknown)");
         return None;
@@ -71,6 +65,37 @@ pub fn open() -> Option<Device> {
     });
     info!("Watchdog {identity}: {secs} s");
     Some(Device { fd, timeout: Duration::from_secs(secs) })
+}
+
+/// Asks the driver for a timeout of `secs`, and returns the one it runs with: what it
+/// granted, or its own if it refused. None if that is unknown.
+fn set_timeout(fd: &OwnedFd, secs: c_int) -> Option<u64> {
+    // The driver writes back what it granted; if it refuses, it keeps its own.
+    let mut granted = secs;
+    // SAFETY: WDIOC_SETTIMEOUT reads and writes an int.
+    let set = unsafe { ioctl(fd, Updater::<SET_TIMEOUT, c_int>::new(&mut granted)) };
+    // SAFETY: WDIOC_GETTIMEOUT writes an int.
+    let timeout = set.map(|()| granted).or_else(|_| unsafe { ioctl(fd, Getter::<GET_TIMEOUT, c_int>::new()) });
+    timeout.ok().and_then(|secs| u64::try_from(secs).ok()).filter(|&secs| secs > 0)
+}
+
+/// For the emergency restart that follows: opens the watchdog, which starts it, with
+/// the shortest timeout the driver grants, and leaves it open and running, so that a
+/// restart that hangs is still a reset; where the restart works it comes first.
+/// Nothing if there is no watchdog.
+pub fn arm_for_restart() {
+    let fd = match open_file("/dev/watchdog", OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return,
+        Err(e) => return warn!("supervisor: no watchdog for the restart: {e}"),
+    };
+    match set_timeout(&fd, 1) {
+        Some(secs) => info!("supervisor: watchdog armed for the restart: {secs} s"),
+        None => warn!("supervisor: watchdog armed for the restart, its timeout unknown"),
+    }
+    // Never closed: closing it would not stop it, but the kernel would log
+    // `watchdog did not stop`.
+    let _ = fd.into_raw_fd();
 }
 
 /// Writes the magic character, which has the driver stop the timer at the close.

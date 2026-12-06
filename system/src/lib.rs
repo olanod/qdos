@@ -198,8 +198,9 @@ fn failure_header(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) 
     format!("time: {time}\nkernel: {kernel}\nended: {ended}\nran: {ran:.3} s\n\n")
 }
 
-/// Kills what is left, syncs, unmounts the root and runs `cmd`; exits with `code`
-/// where that is not permitted.
+/// Kills what is left, syncs, unmounts the root and runs `cmd`: a restart is the
+/// emergency restart with the watchdog armed, else `reboot(2)`. Exits with `code`
+/// where neither is permitted.
 fn end(code: i32, cmd: RebootCommand) -> ! {
     // First, so that what they wrote last is synced too.
     kill_the_rest();
@@ -209,6 +210,16 @@ fn end(code: i32, cmd: RebootCommand) -> ! {
         (RebootCommand::Restart, 42) => warn!("supervisor: restart requested by system"),
         (RebootCommand::Restart, _) => warn!("supervisor: rebooting after a failure (code={code})"),
         _ => warn!("supervisor: powering off (code={code})"),
+    }
+    // Linux's restart hangs on the A7Z, and `reboot(2)` stops its watchdog first, in
+    // the core's reboot notifier and in the driver's shutdown hook; the emergency
+    // restart runs neither, so the timer resets the board where the restart hangs
+    // (docs/boot-updates.md, "Health and the watchdog"). Skipping the shutdown hooks
+    // loses nothing relied on: the filesystems are synced and the root unmounted. The
+    // timer is armed only now, since the sync has no bound.
+    if cmd == RebootCommand::Restart {
+        hw::watchdog::arm_for_restart();
+        hw::emergency_restart();
     }
     let _ = reboot(cmd);
     exit(code)

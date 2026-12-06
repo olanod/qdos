@@ -49,6 +49,9 @@ pub fn user_cgroup() -> Option<OwnedFd> {
 /// The host owns /qdos: there is nothing to unmount.
 pub fn unmount_root() {}
 
+/// `/proc/sysrq-trigger` is the host's: the container ends through `reboot(2)`.
+pub fn emergency_restart() {}
+
 /// The host keeps the container's logs.
 pub fn keep_failure_log(_header: &str, _log: &[u8]) {}
 
@@ -61,6 +64,8 @@ pub mod watchdog {
     pub fn open() -> Option<Device> {
         None
     }
+
+    pub fn arm_for_restart() {}
 
     impl crate::system::Watchdog for Device {
         fn timeout(&self) -> Duration {
