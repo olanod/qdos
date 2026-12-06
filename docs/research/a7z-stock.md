@@ -188,6 +188,59 @@ For our image this means:
 3. A panic before PID 1 opens the watchdog hangs for good: U-Boot leaves the
    watchdog off (`WDT: Not starting watchdog`).
 
+Built, 2026-12-06:
+
+1. b2e1485 (qdboot) and 1e16f6c (boards): the profile's `dtb_remove` names the three
+   properties, and the slot's `dtb` from `just install a7z` lacks them; it is the
+   package's byte for byte but for those 36 bytes, now NOP tokens (both slots; `dtc`
+   reads it). Not booted yet.
+2. 3ccb27d (system): a restart arms the watchdog at its shortest timeout after the
+   sync, then restarts through the kernel's emergency restart (`b` written to
+   `/proc/sysrq-trigger`), not `reboot(2)`, which on this kernel stops the timer
+   before the restart (below). That is the path of runs 2 and 3, with a timeout of
+   about 1 s instead of 16 s. Not run on the board.
+3. Not built: Radxa's kernel offers no way to have the timer run before PID 1
+   (below).
+
+## Radxa's watchdog driver, read in its binary (2026-12-06)
+
+Disassembled from `vmlinuz-6.6.98-8-aw2511` with its `System.map`, both from the
+locked package: `sunxi_wdt` (compatible `allwinner,wdt-v103`, the A7Z's node). Not
+run.
+
+- **Probe** stops the timer (it writes the mode register's key alone), sets the
+  core's stop-on-reboot flag, gives its restart handler priority 128, and never
+  reports the timer as running. Its only parameters are `sunxi_wdt.timeout` and
+  `sunxi_wdt.nowayout`.
+- **Shutdown:** the platform driver has a `.shutdown` hook that stops the timer the
+  same way, unconditionally.
+- **`reboot(2)`** runs the reboot notifiers, then every driver's shutdown hook, and
+  only then the restart handlers. The core's notifier, registered for a driver with
+  the stop-on-reboot flag, stops the timer at restart, halt and power-off when it is
+  marked running, which opening the device does (`watchdog_start` sets the flag); the
+  shutdown hook stops it again. So a timer armed before `reboot(2)` is stopped twice
+  before the restart begins. `watchdog.stop_on_reboot=0` would keep the first stop
+  away, not the second.
+- **The restart handlers:** PSCI's has priority 129 and runs first; if it never
+  returns, as the runs above suggest, the driver's own (128) is never reached.
+- **Panic and `sysrq b`** go through the emergency restart, which runs neither the
+  notifiers nor the shutdown hooks: the timer runs on, which is runs 2 and 3 above.
+  Our restart takes this path (3ccb27d).
+- The stock reboots that came back in FEL cannot then have been reset by a timer
+  systemd armed before `reboot(2)`, as said above; what reset them is not known.
+
+What follows:
+
+- The run that checks 3ccb27d: our image at 3.3 V, a restart (a failed trial, say),
+  timed from `sysrq: Resetting` to Allwinner's first banner, a few times. About 1 s:
+  the timer reset the board. At once: the emergency restart itself worked. Never:
+  the timer did not survive, against this reading.
+- **Before PID 1** (consequence 3) the timer cannot be running: probe stops it, so
+  `watchdog.handle_boot_enabled` (on in this kernel) and `watchdog.open_timeout` have
+  nothing to act on, and a timer a U-Boot of ours armed would be stopped at probe
+  too. With this driver, the earliest guard is PID 1 opening the device itself at its
+  start, which leaves a panic before PID 1 unguarded.
+
 This bears on the A/B scheme: a trial that fails is ended by a warm reboot or the
 watchdog. Whether either reaches U-Boot again on this board, and whether the
 kernel can be kept from switching the card to 1.8 V, is to be found out before the

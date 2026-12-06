@@ -228,8 +228,18 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      system process leaves it running, which bounds the supervisor's ending. What the
      timer does when its holder ends in each way was measured first
      (`docs/research/watchdog.md`), and that is why the supervisor needs no watchdog
-     code. Markers: `Watchdog i6300ESB timer: 10 s` on the x86 board,
+     code for a power-off. Markers: `Watchdog i6300ESB timer: 10 s` on the x86 board,
      `No watchdog: a hang will not reset the machine` on the aarch64 one.
+   - A restart is the kernel's emergency restart with the watchdog armed
+     (2026-12-06), since the A7Z's restart hangs: after the sync the supervisor
+     opens the device again at 1 s, drains the console and writes `b` to
+     `/proc/sysrq-trigger`, with `reboot(2)` only if that fails. `reboot(2)` would
+     stop the timer first (the core's reboot notifier, and Radxa's shutdown hook,
+     read in the binary). Smoke case `a_failed_trial_restarts_with_the_watchdog_armed`
+     requires the armed timeout on x86, `sysrq: Resetting`, no `reboot: Restarting
+     system`, and a second boot that reports no watchdog reset; seen to fail without
+     the arming, without the emergency restart, and without the drain. Details in
+     `docs/boot-updates.md`, "Health and the watchdog".
    - Tests, x86 only: every smoke boot requires the marker; a clean stop must not
      leave the kernel's `watchdog did not stop`; `just smoke_slow` runs past the
      timeout, so it is the guard on feeding, and it panics a kernel with `panic=0`
@@ -482,6 +492,16 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   initrd. Layout, contents and what is to be checked on the board:
   `boot-updates.md`, "On the A7Z". This is a stopgap until the boot chain and kernel
   below are ours; the kernel decision (mainline + patch stack) stands.
+- Found 2026-12-06 (`research/a7z-stock.md`, "Why a reboot did not come back"):
+  Linux's restart hung on the A7Z where its watchdog reset it, and a reset that finds
+  the card at 1.8 V falls into FEL. Built: the slot's device tree drops the SD
+  node's UHS modes (`dtb_remove` in the profile; qdboot overwrites the properties
+  with NOP tokens, and a property the tree lacks fails the build), so the card stays
+  at 3.3 V at the same 25 MHz; and a restart is the emergency restart with the
+  watchdog armed at 1 s, since Radxa's watchdog driver, read in its binary, stops
+  the timer inside `reboot(2)`. The same driver stops it at probe, so nothing
+  guards a panic before PID 1. To run on the board: our image, a restart, timed
+  (`research/a7z-stock.md`).
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.

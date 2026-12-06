@@ -137,7 +137,12 @@ To check on the board, which a reading of the blob cannot show:
   not work;
 - U-Boot waits 3 s for a key (`bootdelay=3`), and `boot_targets` starts with `fel`;
 - a warm reboot came back in FEL once (`research/a7z-stock.md`): rollback depends on
-  a reset reaching U-Boot;
+  a reset reaching U-Boot. A reset left the card at 1.8 V, which the ROM cannot
+  read; the slot's `dtb` now drops the SD node's UHS modes (`dtb_remove` in
+  `boards/a7z.toml`), so the card stays at 3.3 V. Linux's restart hangs there, so a
+  restart of ours is the emergency restart with the watchdog armed at 1 s, which
+  is to reset the board about a second later ("Health and the watchdog"); not
+  run on the board yet;
 - the T4-S3 needs a port in host mode; the stock system had `port1` in device mode.
 
 ## State
@@ -284,9 +289,32 @@ on the locked 6.18 kernels of both QEMU boards).
     has no bound. A system process that is killed or crashes leaves the timer
     running, which gives the supervisor one timeout to end the machine in; measured
     in the VM that takes 3 to 15 ms.
-  - The supervisor has no watchdog code: the kernel stops the timer itself at halt,
-    power-off and restart on the QEMU, A733-family and Pi drivers, so a power-off is
-    not turned into a reset.
+  - At halt and power-off the kernel stops the timer itself on the QEMU,
+    A733-family and Pi drivers, so a power-off is not turned into a reset.
+  - **A restart is the emergency restart, with the watchdog armed** (3ccb27d). After
+    the sync, which has no bound, and the unmount, the supervisor opens the device
+    again, asks for 1 s, logs what the driver granted (`supervisor: watchdog armed
+    for the restart: 1 s` on the x86 board) and keeps it open. It waits for the
+    serial console to drain, then writes `b` to `/proc/sysrq-trigger` (root only;
+    `kernel.sysrq` does not apply there). If that write fails, it calls `reboot(2)`
+    as before. With no device it is the emergency restart alone.
+  - **Why not `reboot(2)`.** Linux's restart hangs on the A7Z and only its watchdog
+    resets it (`research/a7z-stock.md`). `reboot(2)` stops the timer before the
+    restart begins: the core's reboot notifier does, for `i6300esb`, `sunxi_wdt` and
+    `bcm2835_wdt` (`research/watchdog.md`), and Radxa's `sunxi_wdt` stops it again in
+    its shutdown hook, read in its binary (`research/a7z-stock.md`, "Radxa's
+    watchdog driver"). PSCI's restart handler runs first, so the hang is most
+    likely there. The emergency restart, a panic's and `sysrq b`'s, runs neither
+    the notifiers nor the shutdown hooks, so the timer survives: runs 2 and 3 of
+    the A7Z were reset by it. Where the restart works, as in QEMU, it resets at
+    once.
+  - What the emergency restart skips loses nothing relied on: the filesystems are
+    synced and the root unmounted before it. The drivers' shutdown hooks do not run,
+    nor the console's flush, which the drain before it stands in for: without it
+    the VM lost the supervisor's last lines.
+  - Waiting for the timer instead, with `reboot(2)` after it, was not taken: every
+    restart would then show as a watchdog reset in the next boot. The x86 smoke case
+    requires that the boot after a restart does not report one.
   - Where the driver records it, the boot after an expiry logs
     `The last boot ended in a watchdog reset`. The A733-family driver does not.
   - What this leaves out, against the proposal: a hung supervisor is not covered; a
@@ -319,7 +347,9 @@ on the locked 6.18 kernels of both QEMU boards).
 - **Before the daemon runs,** only the bootloader can arm the watchdog. Our own U-Boot
   build will, on the board. The kernel then feeds it until userspace opens the device,
   for ever unless `watchdog.open_timeout=` bounds it (unconfirmed). Stock U-Boot in
-  QEMU cannot arm one (§5).
+  QEMU cannot arm one (§5). Radxa's A733 kernel stops the timer when its driver
+  probes, so with that kernel a timer the bootloader armed does not last to
+  userspace (`research/a7z-stock.md`, "Radxa's watchdog driver").
 - **A cut between the consume and the trial's own start** uses up the attempt although
   the new slot never ran (verified, E4d). The retry rule above covers it.
 
@@ -334,7 +364,7 @@ on the locked 6.18 kernels of both QEMU boards).
 | A slot is complete but wrong | nothing checks its content | it is started; whatever happens next decides | not covered until slots are FIT images |
 | Device switched off during a trial | the record on `/qdos` | committed slot boots and arms the trial again, three trials in all | boot-chain test (a trial reset before its commit is armed again); the third failed trial is a host test |
 | U-Boot cannot write the state | the script | committed slot; the trial stays pending | verified, E10 |
-| New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only |
+| New kernel hangs before the daemon | watchdog armed by U-Boot | committed slot at the next boot | hardware only; not with Radxa's A733 kernel, whose driver stops the timer at probe |
 | System process crashes, in a trial | supervisor | reboot, committed slot | boot-chain test (killed with sysrq) |
 | System process never gets ready, in a trial | nothing yet: the daemon's watchdog is opened only once the modules are loaded | the trial is not committed; the next boot, whenever it comes, is the committed slot | needs a watchdog armed by the bootloader |
 | System process hangs (its main loop) | nothing feeds the watchdog | reset; in a trial that means the committed slot | x86 smoke: a watchdog opened and never fed resets the VM (seen as a fail-first); that a stuck loop feeds nothing is a host test |
