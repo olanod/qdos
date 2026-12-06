@@ -29,6 +29,15 @@ modules = [
 image = "qdos-a7z.img"
 kernel = "vmlinuz-6.6.98-8-aw2511"
 dtb = "usr/lib/linux-image-6.6.98-8-aw2511/allwinner/sun60i-a733-cubie-a7z.dtb"
+# The SD card's UHS modes: with them the kernel switches the card to 1.8 V, a reset
+# does not power it off, and the ROM, which cannot read it then, falls into FEL.
+# Without them the card stays at 3.3 V at the same 25 MHz, and resets boot again
+# (docs/research/a7z-stock.md, "Why a reboot did not come back").
+dtb_remove = [
+    "/soc@3000000/sdmmc@4020000/sd-uhs-sdr50",
+    "/soc@3000000/sdmmc@4020000/sd-uhs-sdr104",
+    "/soc@3000000/sdmmc@4020000/sd-uhs-ddr50",
+]
 # Radxa's hardware arguments: its console, early console, clocks, DMA pool and GIC.
 cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 vt.global_cursor_default=0"
 first_partition = 32768
