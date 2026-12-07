@@ -32,7 +32,7 @@ pub async fn panel<'d>(
     let power = Output::new(power, Level::High, OutputConfig::default());
     let reset = Output::new(reset, Level::High, OutputConfig::default());
     // Reads need a clock period of 150 ns or more (data sheet §7.6.2); one slow clock
-    // for everything keeps a single configuration. A valid one.
+    // for everything keeps a single configuration, which is valid.
     let spi = Spi::new(spi, Config::default().with_frequency(Rate::from_mhz(5)))
         .unwrap()
         .with_sck(sck)

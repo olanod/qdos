@@ -81,9 +81,10 @@ async fn main(_spawner: Spawner) -> ! {
 }
 
 /// Feeds the watchdog, and blinks the square in the link's colour. Once the start is
-/// over the watchdog is fed here and only here. The link shares this task, and lets it run whatever the port
-/// does: it gives up on a hello that cannot be written after a timeout, and yields
-/// after each chunk it reads, however fast the bytes come.
+/// over the watchdog is fed here and only here. The link shares this task, and lets
+/// it run whatever the port does: it gives up on a hello that cannot be written
+/// after a timeout, and yields after each chunk it reads, however fast the bytes
+/// come.
 async fn blink(link: &Link, mut panel: Rm690b0<'_>, mut rtc: Rtc<'_>, mut log: UartTx<'_, Blocking>) -> ! {
     let (mut lit, mut up) = (false, false);
     loop {
