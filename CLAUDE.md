@@ -10,6 +10,9 @@ For anyone working on qdos, people and agents alike. The plan is in
 - **Simplicity and ergonomics are the final check.** Before anything is done, look at
   it once more only for this: could the code, its interface, the recipe or the doc be
   simpler, or easier to use?
+- **Few markdown files.** The repo keeps concise documentation for people who use or
+  read the code. Development notes, such as research, design discussion, plans and
+  status, go in GitHub issues and pull request descriptions.
 - **The system never shells out.** Product code uses kernel APIs or Rust crates, never
   an external binary.
 - **Concise, idiomatic Rust.** No dead code, nothing kept behind `allow`. Mocks and
