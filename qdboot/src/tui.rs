@@ -8,7 +8,7 @@ use std::{
 };
 
 use color_eyre::{Result, eyre::eyre};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -158,6 +158,10 @@ impl Form {
     }
 
     fn press(&mut self, event: KeyEvent) -> Step {
+        // The terminal is raw: Ctrl-C is a key, not a signal.
+        if event.code == KeyCode::Char('c') && event.modifiers.contains(KeyModifiers::CONTROL) {
+            return Step::Quit;
+        }
         if let Some(list) = &mut self.picking {
             match event.code {
                 KeyCode::Up => list.select_previous(),
@@ -297,7 +301,6 @@ fn progress(frame: &mut Frame, update: &Update) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
 
     fn press(form: &mut Form, code: KeyCode) -> Step {
         form.press(KeyEvent::new(code, KeyModifiers::NONE))
@@ -341,7 +344,7 @@ mod tests {
         assert_eq!(programs.all().map(|(what, _)| what).collect::<Vec<_>>(), ["init"]);
     }
 
-    /// A form that cannot be packed from says why and stays; Esc leaves it.
+    /// A form that cannot be packed from says why and stays; Esc or Ctrl-C leaves it.
     #[test]
     fn what_is_missing_is_said_in_the_form() {
         let mut form = form();
@@ -349,5 +352,8 @@ mod tests {
         let error = form.error.clone().unwrap();
         assert!(error.starts_with("not built yet: ") && error.contains("`just binaries "), "{error}");
         assert!(matches!(press(&mut form, KeyCode::Esc), Step::Quit));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        press(&mut form, KeyCode::Right);
+        assert!(matches!(form.press(ctrl_c), Step::Quit));
     }
 }
