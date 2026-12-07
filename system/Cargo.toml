@@ -28,6 +28,8 @@ companion = { path = "../companion", optional = true }
 # The MCU firmware's identity, and the checks of what it is flashed with.
 esprom = { path = "../support/esprom", optional = true }
 tty = { path = "../support/tty", optional = true }
+# The root's partition GUID, which the kernel lists only since 6.13.
+gpt = { path = "../support/gpt", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.49.0", features = ["test-util"] }
@@ -39,5 +41,5 @@ link = { path = "../support/link" }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:postcard", "dep:serde", "dep:tty"]
+distro = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:tty"]
 distro-linux = ["distro"]

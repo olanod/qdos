@@ -309,7 +309,7 @@ struct Source {
 /// for the reader to refuse by name.
 fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
     let sys = Path::new("/sys/class/block").join(name);
-    if sys.join("partition").exists() || std::fs::canonicalize(&sys)? == storage::root_disk(root)? {
+    if sys.join("partition").exists() || std::fs::canonicalize(&sys)? == storage::disk_of(root)? {
         return Ok(None);
     }
     let mut file = File::open(storage::dev_path(name))?;

@@ -1877,6 +1877,7 @@ dependencies = [
  "esprom",
  "etherparse",
  "eyra",
+ "gpt",
  "link",
  "md-5",
  "postcard",

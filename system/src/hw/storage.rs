@@ -14,7 +14,7 @@ use rustix::{
     process::geteuid,
 };
 use tokio::{fs, io, task::spawn_blocking};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const ROOT_MOUNT: &str = "/qdos";
 const LOG_DIR: &str = "/qdos/log";
@@ -27,10 +27,23 @@ pub(crate) fn dev_path(name: &str) -> String {
     format!("/dev/{name}")
 }
 
-/// The partition UUID the kernel lists for the partition `name`.
+/// The unique GUID of the partition `name`, read from its disk's GPT, as the kernel and
+/// U-Boot write it: the uevent has it as `PARTUUID` only since Linux 6.13. `None` for a
+/// whole disk, and, logged, for a partition whose disk gives none.
 pub async fn part_uuid(name: &str) -> Option<String> {
-    let uevent = fs::read_to_string(format!("/sys/class/block/{name}/uevent")).await.ok()?;
-    uevent.lines().find_map(|line| line.strip_prefix("PARTUUID=")).map(str::to_owned)
+    let number = fs::read_to_string(format!("/sys/class/block/{name}/partition")).await.ok()?;
+    let part = name.to_owned();
+    let read = spawn_blocking(move || {
+        let number = number.trim().parse().map_err(io::Error::other)?;
+        let disk = disk_of(&part)?;
+        let sector = std::fs::read_to_string(disk.join("queue/logical_block_size"))?;
+        let sector = sector.trim().parse().map_err(io::Error::other)?;
+        let disk = disk.file_name().and_then(|disk| disk.to_str()).ok_or_else(|| io::Error::other("no disk name"))?;
+        let guid = gpt::partition_guid(File::open(dev_path(disk))?, sector, number);
+        guid.map(|guid| guid.to_string()).ok_or_else(|| io::Error::other(format!("no GPT entry {number} on {disk} checks")))
+    });
+    let read = read.await.map_err(io::Error::other).and_then(|read| read);
+    read.inspect_err(|e| debug!("No partition UUID for {name}: {e}")).ok()
 }
 
 /// Mounts the btrfs filesystem on `name` at the root mount point: read-write if it
@@ -259,7 +272,7 @@ fn trial_commit(copies: &Copies, running: Slot) -> Result<Option<bootstate::Writ
 /// partition `root`, and on no other: a second disk cannot redirect a write.
 pub(crate) fn partitions_named<const N: usize>(root: &str, names: [&str; N]) -> io::Result<[String; N]> {
     let mut found = [const { None }; N];
-    for entry in std::fs::read_dir(root_disk(root)?)? {
+    for entry in std::fs::read_dir(disk_of(root)?)? {
         // Not every entry is a partition, nor even a directory.
         let Ok(uevent) = std::fs::read_to_string(entry?.path().join("uevent")) else {
             continue;
@@ -274,10 +287,10 @@ pub(crate) fn partitions_named<const N: usize>(root: &str, names: [&str; N]) -> 
     found.into_iter().collect::<Option<Vec<_>>>().and_then(|found| found.try_into().ok()).ok_or_else(missing)
 }
 
-/// The sysfs directory of the disk that holds the partition `root`.
-pub(crate) fn root_disk(root: &str) -> io::Result<PathBuf> {
-    let part = std::fs::canonicalize(format!("/sys/class/block/{root}"))?;
-    let disk = part.parent().ok_or_else(|| io::Error::other("the root has no disk"))?;
+/// The sysfs directory of the disk that holds the partition `part`.
+pub(crate) fn disk_of(part: &str) -> io::Result<PathBuf> {
+    let part = std::fs::canonicalize(format!("/sys/class/block/{part}"))?;
+    let disk = part.parent().ok_or_else(|| io::Error::other("the partition has no disk"))?;
     Ok(disk.to_owned())
 }
 
