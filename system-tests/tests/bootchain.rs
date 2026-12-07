@@ -253,7 +253,7 @@ fn lost_state_is_written_again() {
 #[test]
 #[ignore = "boots a VM through U-Boot for over 30 s; run with `just bootchain_slow`"]
 fn a_bundle_on_a_drive_is_installed_once() {
-    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_bundle_on_a_drive_is_installed_once", |disk, parts| {
+    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_bundle_on_a_drive_is_installed_once", Plugged::Virtio, |disk, parts| {
         let image = image_of(disk, parts, b"QDTEST01");
         let (bundle, tag) = signed(&image, 2);
         (bundle, (image, tag))
@@ -288,7 +288,7 @@ fn a_bundle_on_a_drive_is_installed_once() {
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_trial_cut_short_is_armed_again() {
-    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_trial_cut_short_is_armed_again", |disk, parts| {
+    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_trial_cut_short_is_armed_again", Plugged::Virtio, |disk, parts| {
         let image = image_of(disk, parts, b"QDTEST02");
         let (bundle, tag) = signed(&image, 2);
         (bundle, (image, tag))
@@ -320,7 +320,7 @@ fn a_trial_cut_short_is_armed_again() {
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_trial_writes_no_slot() {
-    let (mut chain, tag) = Chain::boot_with_drive("a_trial_writes_no_slot", |disk, parts| {
+    let (mut chain, tag) = Chain::boot_with_drive("a_trial_writes_no_slot", Plugged::Virtio, |disk, parts| {
         let (bundle, tag) = signed(&image_of(disk, parts, b"QDTEST03"), 3);
         arm_b(disk, parts);
         (bundle, tag)
@@ -337,12 +337,40 @@ fn a_trial_writes_no_slot() {
     assert!(written.is_none(), "the trial wrote outside the state partitions: {}", written.unwrap());
 }
 
+/// A card holding a bundle is put into a USB card reader that was there, empty, since
+/// the boot: the daemon had the kernel check the reader for media, the card's `change`
+/// uevent comes, and the updater writes the bundle to slot B and arms it.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn a_card_put_into_a_reader_is_offered() {
+    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_card_put_into_a_reader_is_offered", Plugged::Reader, |disk, parts| {
+        let image = image_of(disk, parts, b"QDTEST05");
+        let (bundle, tag) = signed(&image, 2);
+        (bundle, (image, tag))
+    });
+    let polled = "sda is removable: its media is checked every 2000 ms";
+    let armed = format!("{tag} on sda: written to slot B, armed");
+    let installed = [SLOT_A, &[polled, &armed]].concat();
+    if chain.reached(1, &[SLOT_A, &[polled]].concat()) {
+        chain.insert_card();
+        if chain.reached(1, &installed) {
+            chain.stop();
+        }
+    }
+    let state = chain.state();
+    let written = chain.first_write(&["state1", "state2", "slot-b"]);
+    chain.check(&[&installed]);
+    assert_eq!(state, chain.factory_plus(1, Slot::A, Slot::B), "armed, nothing more");
+    assert!(written.is_none(), "the boot wrote outside the state partitions and slot B: {}", written.unwrap());
+    assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
+}
+
 /// A signed bundle whose image was changed fails its hash: nothing is armed, and the
 /// next boot skips it without writing it again.
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_bundle_with_a_bad_image_fails_once() {
-    let (mut chain, tag) = Chain::boot_with_drive("a_bundle_with_a_bad_image_fails_once", |disk, parts| {
+    let (mut chain, tag) = Chain::boot_with_drive("a_bundle_with_a_bad_image_fails_once", Plugged::Virtio, |disk, parts| {
         let image = image_of(disk, parts, b"QDTEST04");
         let (mut bundle, tag) = signed(&image, 4);
         let at = bundle.len() - image.len() / 2;
@@ -388,20 +416,29 @@ impl Chain {
     /// Copies the image to the test's directory, lets `prepare` change the copy and
     /// boots it. Returns what `prepare` did.
     fn boot<T>(test: &str, prepare: impl FnOnce(&File, &Partitions) -> T) -> (Chain, T) {
-        Self::start(test, |disk, parts| (None, prepare(disk, parts)))
+        Self::start(test, Plugged::Virtio, |disk, parts| (None, prepare(disk, parts)))
     }
 
     /// As [`Chain::boot`], with a second drive, read-only, holding the bundle `prepare`
-    /// returns, padded to whole sectors as a stick written with `dd` is.
-    fn boot_with_drive<T>(test: &str, prepare: impl FnOnce(&File, &Partitions) -> (Vec<u8>, T)) -> (Chain, T) {
-        Self::start(test, |disk, parts| {
+    /// returns, padded to whole sectors as a stick written with `dd` is, plugged in as
+    /// `plugged` says.
+    fn boot_with_drive<T>(
+        test: &str,
+        plugged: Plugged,
+        prepare: impl FnOnce(&File, &Partitions) -> (Vec<u8>, T),
+    ) -> (Chain, T) {
+        Self::start(test, plugged, |disk, parts| {
             let (mut bundle, prepared) = prepare(disk, parts);
             bundle.resize(bundle.len().next_multiple_of(512), 0);
             (Some(bundle), prepared)
         })
     }
 
-    fn start<T>(test: &str, prepare: impl FnOnce(&File, &Partitions) -> (Option<Vec<u8>>, T)) -> (Chain, T) {
+    fn start<T>(
+        test: &str,
+        plugged: Plugged,
+        prepare: impl FnOnce(&File, &Partitions) -> (Option<Vec<u8>>, T),
+    ) -> (Chain, T) {
         let var = |name| env::var(name).unwrap_or_else(|_| panic!("{name} is unset; run with `just bootchain`"));
         let out = common::root().join("out");
         let image = out.join(var("QDOS_IMAGE"));
@@ -427,15 +464,28 @@ impl Chain {
             // after QEMU exits.
             .arg("-drive")
             .arg(format!("file={},if=virtio,format=raw,cache=unsafe", path.display()));
-        // After the disk, so that the guest names it vdb.
         if let Some(drive) = drive {
             let path = work.join("drive.img");
             fs::write(&path, drive).unwrap();
-            qemu.arg("-drive").arg(format!("file={},if=virtio,format=raw,readonly=on", path.display()));
+            match plugged {
+                // After the disk, so that the guest names it vdb.
+                Plugged::Virtio => {
+                    qemu.arg("-drive").arg(format!("file={},if=virtio,format=raw,readonly=on", path.display()));
+                }
+                Plugged::Reader => {
+                    qemu.args(["-device", "qemu-xhci", "-drive", "if=none,id=card"])
+                        .args(["-device", "usb-storage,drive=card,removable=on"]);
+                }
+            }
         }
         let started = Instant::now();
         let vm = Vm::start(qemu, &work, SLOWDOWN);
         (Chain { vm, work, image, disk, parts, factory, started }, prepared)
+    }
+
+    /// Puts the drive into the reader it was left out of ([`Plugged::Reader`]).
+    fn insert_card(&mut self) {
+        self.vm.monitor(&format!("change card {} raw read-only", self.work.join("drive.img").display()));
     }
 
     /// Waits until the `run`th run of the script (from 1) has printed `markers`, and
@@ -526,6 +576,16 @@ impl Chain {
         println!("before the data partition: {}", written.as_deref().unwrap_or("unchanged"));
         written
     }
+}
+
+/// Where the drive with the bundle is plugged in.
+#[derive(Clone, Copy)]
+enum Plugged {
+    /// A virtio disk, there from the start.
+    Virtio,
+    /// A card for an empty USB card reader, which is there from the start: the test
+    /// puts the card in ([`Chain::insert_card`]).
+    Reader,
 }
 
 /// The log of each run of the script, from its first line.

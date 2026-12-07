@@ -48,6 +48,8 @@ struct Uevent {
     path: String,
     subsystem: Option<String>,
     devname: Option<String>,
+    /// A whole disk's media changed (`DISK_MEDIA_CHANGE=1`) or its size did (`RESIZE=1`).
+    media: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -628,6 +630,11 @@ impl Devices {
                     debug!("Block device removed: {devname}");
                 }
             }
+            // A card put into a reader that was there, or taken out: offered afresh.
+            Action::Change if event.media => {
+                self.disks.remove(devname);
+                self.add_block(devname).await;
+            }
             Action::Change => {}
         }
     }
@@ -686,6 +693,7 @@ impl Devices {
             return;
         }
         debug!("Block device added: {name}");
+        storage::poll_media(name).await;
         if let Some(updater) = &self.updater {
             updater.disk(name);
         }
@@ -764,11 +772,13 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
         "remove" => Action::Remove,
         _ => Action::Change,
     };
+    let set = |key| fields.get(key) == Some(&"1");
     Some(Uevent {
         action,
         path: format!("/sys/{}", fields.get("DEVPATH")?.trim_start_matches('/')),
         subsystem: fields.get("SUBSYSTEM").map(|s| s.to_string()),
         devname: fields.get("DEVNAME").map(|s| s.to_string()),
+        media: fields.get("DEVTYPE") == Some(&"disk") && (set("DISK_MEDIA_CHANGE") || set("RESIZE")),
     })
 }
 
@@ -797,6 +807,20 @@ mod tests {
         retries.failed("sda1", start).unwrap();
         retries.forget("sda1");
         assert_eq!(retries.failed("sda1", start), Some(ROOT_RETRY));
+    }
+
+    #[test]
+    fn a_whole_disks_new_media_or_size_is_told_apart() {
+        let media = |fields: &str| {
+            let uevent = format!("ACTION=change\0DEVPATH=/devices/x/block/sda\0SUBSYSTEM=block\0DEVNAME=sda\0{fields}");
+            super::parse_uevent(uevent.replace(' ', "\0").as_bytes()).unwrap().media
+        };
+        assert!(media("DEVTYPE=disk DISK_MEDIA_CHANGE=1"));
+        assert!(media("DEVTYPE=disk RESIZE=1"));
+        assert!(!media("DEVTYPE=disk"), "another change");
+        assert!(!media("DEVTYPE=partition DISK_MEDIA_CHANGE=1"));
+        assert!(!media("DISK_MEDIA_CHANGE=1"), "no type");
+        assert!(!media("DEVTYPE=disk DISK_MEDIA_CHANGE=0"));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use rustix::{
     process::geteuid,
 };
 use tokio::{fs, io, task::spawn_blocking, time::timeout};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const ROOT_MOUNT: &str = "/qdos";
 const LOG_DIR: &str = "/qdos/log";
@@ -61,6 +61,27 @@ pub async fn part_uuid(name: &str) -> io::Result<Option<String>> {
         return Err(io::Error::other(format!("its disk's GPT was not read within {GPT_READ_LIMIT:?}")));
     };
     read.map_err(io::Error::other)?.map(Some)
+}
+
+/// How often, in ms, the kernel checks a removable disk for media. Nothing else asks
+/// it to without udev, and then a card put into a reader that is already there sends
+/// no uevent (seen on the A7Z).
+const MEDIA_POLL: &str = "2000";
+
+/// Has the kernel check the disk `name` for media every [`MEDIA_POLL`] ms, if it is
+/// removable and not checked so already: a card put in or taken out then sends a
+/// `change` uevent with `DISK_MEDIA_CHANGE=1`.
+pub async fn poll_media(name: &str) {
+    let sys = Path::new("/sys/class/block").join(name);
+    let read = async |attr| fs::read_to_string(sys.join(attr)).await.unwrap_or_default().trim().to_owned();
+    if read("removable").await != "1" || read("events_poll_msecs").await == MEDIA_POLL {
+        return;
+    }
+    // A disk whose driver reports no media events refuses it.
+    match fs::write(sys.join("events_poll_msecs"), MEDIA_POLL).await {
+        Ok(()) => info!("{name} is removable: its media is checked every {MEDIA_POLL} ms"),
+        Err(e) => debug!("{name} is removable, but its media is not checked: {e}"),
+    }
 }
 
 /// Mounts the btrfs filesystem on `name` at the root mount point: read-write if it
