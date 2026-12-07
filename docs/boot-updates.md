@@ -522,7 +522,10 @@ The updater (`system/src/hw/update.rs`), as built:
 
 - Bundles come from a whole disk that is not the root's and starts with the tag: a
   stick the laptop wrote with `dd`, or in QEMU a second drive. Block devices are looked
-  at when they appear, and those already there once the root is mounted. The source is
+  at when they appear, and those already there once the root is mounted. The kernel
+  is asked to check a removable disk for media every 2 s, which udev would ask
+  elsewhere, so a card put into a reader that is already there is looked at too
+  (`just bootchain`, `a_card_put_into_a_reader_is_offered`, in QEMU's USB reader). The source is
   one function, so a spool on the data partition can replace or join it.
 - It runs in a blocking task of its own, which takes the boot, this boot's commit and
   the drives in order.
