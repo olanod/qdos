@@ -43,6 +43,11 @@ cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_poo
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
+# Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
+# the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
+# does. Without it Linux's power-off and restart hang until the watchdog resets the
+# board (docs/research/a7z-stock.md, "With the ARISC running").
+before_booti = "sunxi_boot_arisc"
 
 # Radxa's repository for the A733 (docs/research/a7z-stock.md, "Signing").
 [debian]

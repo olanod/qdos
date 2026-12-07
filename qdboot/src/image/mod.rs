@@ -91,13 +91,15 @@ impl SlotImage {
 }
 
 /// Writes a new image at `path`: the partition table, `firmware` (bytes and their
-/// offset) before the first partition, `boot.scr`, the factory state, `slot` in both
-/// slots and an empty `data`. Returns the partition UUID of `data`.
+/// offset) before the first partition, `boot` (names and bytes) in the boot partition,
+/// the factory state, `slot` in both slots and an empty `data`. Returns the partition
+/// UUID of `data`.
 pub fn create(
     path: &Path,
     first_partition: u64,
     slot: &SlotImage,
     firmware: Option<(Vec<u8>, u64)>,
+    boot: &[(&str, &[u8])],
 ) -> io::Result<String> {
     let at = offsets(first_partition);
     let last = gpt::last_usable(DISK_SIZE);
@@ -134,9 +136,11 @@ pub fn create(
         f.write_all(&data)?;
     }
 
-    let mut boot = Fat32Writer::new(PARTITIONS[BOOT].2)?;
-    boot.add_file("boot.scr", &boot_scr())?;
-    boot.write(&mut f, at[BOOT])?;
+    let mut fat = Fat32Writer::new(PARTITIONS[BOOT].2)?;
+    for (name, data) in boot {
+        fat.add_file(name, data)?;
+    }
+    fat.write(&mut f, at[BOOT])?;
 
     // As any writer finding no state would write it: committed A, nothing pending, in
     // the first copy. The second stays blank, which the script reads as invalid.
@@ -168,16 +172,18 @@ pub fn write_slots(path: &Path, first_partition: u64, slot: &SlotImage) -> io::R
 /// `boot.cmd` as U-Boot's `source` takes it, and as `mkimage -A arm64 -O linux -T script
 /// -C none` would write it: a 64-byte legacy image header (`include/image.h`, all
 /// fields big-endian), then the script's length, a zero ending the list of lengths, and
-/// the script, padded to 4 bytes. The time is 0, so builds are reproducible.
-fn boot_scr() -> Vec<u8> {
+/// the script, padded to 4 bytes. The time is 0, so builds are reproducible. The board's
+/// `before_booti` command, if any, is set in a line before the script, which runs it.
+pub fn boot_scr(before_booti: Option<&str>) -> Vec<u8> {
     const MAGIC: u32 = 0x2705_1956;
     const OS_LINUX: u8 = 5;
     const ARCH_ARM64: u8 = 22;
     const TYPE_SCRIPT: u8 = 6;
     const COMP_NONE: u8 = 0;
-    let script = include_bytes!("boot.cmd");
+    let mut script = before_booti.map(|c| format!("setenv qd_before_booti \"{c}\"\n")).unwrap_or_default().into_bytes();
+    script.extend_from_slice(include_bytes!("boot.cmd"));
     let mut payload = [(script.len() as u32).to_be_bytes(), [0; 4]].concat();
-    payload.extend_from_slice(script);
+    payload.extend_from_slice(&script);
     payload.resize(payload.len().next_multiple_of(4), 0);
 
     let mut header = [0u8; 64];
@@ -197,7 +203,7 @@ mod tests {
 
     #[test]
     fn boot_scr_header() {
-        let scr = boot_scr();
+        let scr = boot_scr(None);
         let be32 = |at: usize| u32::from_be_bytes(scr[at..at + 4].try_into().unwrap());
         let mut header = scr[..64].to_vec();
         header[4..8].fill(0);
@@ -206,6 +212,18 @@ mod tests {
         assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
         assert_eq!(be32(64) as usize, include_bytes!("boot.cmd").len());
         assert_eq!(&scr[72..72 + 6], b"# qdOS");
+    }
+
+    /// A board's command is set in one line before the script, which is otherwise the same.
+    #[test]
+    fn boot_scr_sets_the_board_command() {
+        let scr = boot_scr(Some("sunxi_boot_arisc"));
+        let len = u32::from_be_bytes(scr[64..68].try_into().unwrap()) as usize;
+        let script = &scr[72..72 + len];
+        let line = b"setenv qd_before_booti \"sunxi_boot_arisc\"\n";
+        assert_eq!(&script[..line.len()], line);
+        assert_eq!(&script[line.len()..], include_bytes!("boot.cmd"));
+        assert_eq!(u32::from_be_bytes(scr[24..28].try_into().unwrap()), crc32fast::hash(&scr[64..]));
     }
 
     /// An update carries a slot cut after its last used block, so the slot's filesystem
@@ -244,11 +262,11 @@ mod tests {
         let u_boot = vec![0x55; 1_496_221];
         for (first_partition, offset, len) in [(2048, 131072, u_boot.len()), (32768, 8192, 16), (32768, 0, 1), (32768, (16 << 20) - 1, 2)] {
             let _ = std::fs::remove_file(&path);
-            let err = create(&path, first_partition, &slot, Some((u_boot[..len].to_vec(), offset))).unwrap_err();
+            let err = create(&path, first_partition, &slot, Some((u_boot[..len].to_vec(), offset)), &[]).unwrap_err();
             assert!(err.to_string().contains("does not fit between the partition table"), "{err}");
             assert!(!path.exists(), "written before the refusal");
         }
-        create(&path, 32768, &slot, Some((u_boot.clone(), 131072))).unwrap();
+        create(&path, 32768, &slot, Some((u_boot.clone(), 131072)), &[]).unwrap();
         let mut image = Vec::new();
         io::Read::read_to_end(&mut io::Read::take(File::open(&path).unwrap(), 2 * MIB), &mut image).unwrap();
         assert!(image[131072..131072 + u_boot.len()] == u_boot[..]);

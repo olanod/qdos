@@ -577,7 +577,8 @@ pub mod installer {
                 });
                 let path = out_dir.join(&*boot.image);
                 let slot = slot(out_dir, &board, boot)?;
-                let root = image::create(&path, boot.first_partition, &slot, firmware.transpose()?)?;
+                let scr = image::boot_scr(boot.before_booti.as_deref());
+                let root = image::create(&path, boot.first_partition, &slot, firmware.transpose()?, &[("boot.scr", &scr)])?;
                 // What the boot script adds and QEMU's direct kernel boot does not.
                 fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
                 let _ = self.updater.send(Update::File(DIRECT_CMDLINE.into()));

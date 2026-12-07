@@ -97,6 +97,14 @@ trial consumed by `boot.scr`, slot B committed. A second update, to slot A, was 
 short by a power cut. It rolled back to B, was armed again (attempt 2 of 3) and then
 committed (`research/a7z-stock.md`, "Our image on the board").
 
+On this board `boot.scr` starts the ARISC, the power-management core: just before
+`booti`, with the slot's `dtb` at `fdt_addr_r`, it runs `sunxi_boot_arisc`
+(`before_booti` in `boards/a7z.toml`), which writes the trained DRAM parameters into
+that tree. Run by hand that way, power-off works and Linux's restart resets the board
+at once; without it both hang until the watchdog resets the board
+(`research/a7z-stock.md`, "With the ARISC running"). The script has not yet booted
+from a written card with it.
+
 - **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
   stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
   where Radxa's `setup.sh` writes it on an SD card. It is

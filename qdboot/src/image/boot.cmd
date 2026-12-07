@@ -72,12 +72,22 @@ for s in ${qd_order}; do
     load ${qd_dev}:${qd_pn} ${qd_fdt} /dtb || setenv qd_ok 0
   fi
   if test ${qd_ok} = 1 && load ${qd_dev}:${qd_pn} ${kernel_addr_r} /Image && load ${qd_dev}:${qd_pn} ${ramdisk_addr_r} /initrd; then
+    # Taken now: the board's command below may load something and change filesize.
+    setenv qd_initrd ${ramdisk_addr_r}:${filesize}
     # A "--" would hand everything after it to init, the parameters below included.
     setexpr bootargs gsub "(^| )--( |$)" " " "${bootargs}"
     setenv bootargs "${bootargs} panic=5 watchdog.open_timeout=60 gpt qd.slot=${s} qd.root=${qd_root}${qd_extra}"
     if test ${qd_trial_run} = 1; then setenv bootargs "${bootargs} qd.trial"; fi
+    # The board's command before the kernel, `before_booti` in its profile, which qdboot
+    # sets above this script. On the A7Z it starts the power-management core and writes
+    # the trained DRAM parameters into the device tree at fdt_addr_r; without it Linux's
+    # power-off and restart hang. So it runs only with the slot's own tree there, and
+    # the boot goes on if it fails.
+    if test -n "${qd_before_booti}" && test "${qd_fdt}" = "${fdt_addr_r}"; then
+      run qd_before_booti || echo "QD: ${qd_before_booti} failed"
+    fi
     echo "QD: booting slot ${s}: ${bootargs}"
-    booti ${kernel_addr_r} ${ramdisk_addr_r}:${filesize} ${qd_fdt}
+    booti ${kernel_addr_r} ${qd_initrd} ${qd_fdt}
   fi
   echo "QD: slot ${s} failed"
   setenv qd_trial_run 0

@@ -62,6 +62,9 @@ pub struct Boot {
     /// In 512-byte sectors.
     pub first_partition: u64,
     pub firmware: Option<Firmware>,
+    /// A U-Boot command `boot.scr` runs just before `booti`, when the slot's device
+    /// tree is at `fdt_addr_r`.
+    pub before_booti: Option<UbootCommand>,
     /// Copied next to the image and kept out of the initrd: the U-Boot that
     /// `just bootchain` starts the image with.
     pub bootloader: Option<PackageFile>,
@@ -237,6 +240,33 @@ impl TryFrom<String> for Module {
 }
 
 impl Deref for Module {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A plain U-Boot command: a name and arguments of letters, digits, `_` and spaces, so
+/// nothing in it is quoted, expanded or splits it into more commands.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+pub struct UbootCommand(String);
+
+impl TryFrom<String> for UbootCommand {
+    type Error = String;
+
+    fn try_from(command: String) -> Result<Self, String> {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || b"_ ".contains(&b);
+        if !command.trim().is_empty() && command.bytes().all(allowed) {
+            Ok(UbootCommand(command))
+        } else {
+            Err(format!("{command:?} is not a plain U-Boot command"))
+        }
+    }
+}
+
+impl Deref for UbootCommand {
     type Target = str;
 
     fn deref(&self) -> &str {
@@ -447,6 +477,22 @@ mod tests {
             );
         }
         assert!(RelativePath::try_from(PathBuf::from("dtbs/a/b.dtb")).is_ok());
+    }
+
+    #[test]
+    fn before_booti() {
+        let boot = |rest: &str| {
+            let profile = format!("image = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 2048\n{rest}");
+            toml::from_str::<Boot>(&profile).map(|b| b.before_booti.map(|c| c.to_string()))
+        };
+        assert_eq!(boot("").unwrap(), None);
+        for good in ["sunxi_boot_arisc", "mmc dev 1"] {
+            assert_eq!(boot(&format!("before_booti = \"{good}\"\n")).unwrap().as_deref(), Some(good));
+        }
+        for bad in ["", " ", "echo \\\"x\\\"", "a; reset", "echo ${x}", "a\\nreset", "echo 'x'", "a && b"] {
+            let err = boot(&format!("before_booti = \"{bad}\"\n")).err().unwrap().to_string();
+            assert!(err.contains("is not a plain U-Boot command"), "{bad:?}: {err}");
+        }
     }
 
     #[test]
