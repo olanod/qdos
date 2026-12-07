@@ -107,8 +107,8 @@ at once; without it both hang until the watchdog resets the board
 that default, taken from the blob at build time, with `bootdelay=0` and without
 `preboot=usb start`, which drops the 3 s countdown and the 4.5 s USB scan
 (`[boot.uboot_env]` in `boards/a7z.toml`). It is 64 KiB with a 4-byte CRC header, as
-U-Boot's "Environment size: 5402/65532 bytes" shows. Neither the ARISC start nor
-`uboot.env` has yet booted from a written card.
+U-Boot's "Environment size: 5402/65532 bytes" shows. Both have booted from a written
+card (`research/a7z-stock.md`, "The image built at e2297ec").
 
 - **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
   stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
@@ -176,7 +176,7 @@ differs from `slot` only while a trial is pending) and `seq` (a counter).
 - **Format:** U-Boot's environment blob, so the boot script reads it with one command:
   a little-endian CRC-32, then `key=value` entries, zero-padded to 4 KiB (verified byte
   for byte, §3). The header is 4 bytes, or 5 if the U-Boot build has a redundant
-  environment; the board profile fixes which. Our builds keep it at 4.
+  environment; ours is always 4.
 - **Two copies.** A copy is valid when its CRC matches and its three values make sense.
   Readers take the valid copy with the higher `seq` (the first one on a tie). Writers
   overwrite the other one with `seq + 1`. The boot script does all of this on stock
@@ -253,7 +253,7 @@ The script, in words:
 
 The logic lives in `boot.scr` because stock U-Boot runs it with no configuration
 (verified, §4). The same file works on the board: the script takes the device from
-variables that U-Boot's standard boot sets. It is under 90 lines.
+variables that U-Boot's standard boot sets.
 
 What a script cannot fix is U-Boot's own configuration. Stock U-Boot waits 2 s for a
 key on the serial console, and when it finds no `boot.scr` it tries to boot from the
