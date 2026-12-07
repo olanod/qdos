@@ -20,6 +20,9 @@
 //! so the same key gives the same bundle for the same image. The format before,
 //! [`MAGIC_ED25519`], was signed with Ed25519 and is refused by its tag.
 
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use std::{
     fmt,
     fs::File,
@@ -262,15 +265,15 @@ pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, 
     if len > MANIFEST_MAX {
         return Err(Error::ManifestLength(len));
     }
-    let mut message = MAGIC.to_vec();
-    message.resize(MAGIC.len() + len, 0);
-    read_exact(bundle, &mut message[MAGIC.len()..])?;
+    let mut bytes = vec![0; len];
+    read_exact(bundle, &mut bytes)?;
     let mut signature = vec![0; SIGNATURE];
     read_exact(bundle, &mut signature)?;
+    let message = [&MAGIC[..], &bytes].concat();
     if !verify(accept.key, &message, &signature) {
         return Err(Error::Signature);
     }
-    let manifest = manifest(&message[MAGIC.len()..], accept)?;
+    let manifest = manifest(&bytes, accept)?;
     Ok(Verified { manifest, id: Sha256::digest(&message).into() })
 }
 
@@ -320,19 +323,19 @@ pub fn write_image(bundle: &mut impl Read, manifest: &Manifest, slot: &mut impl 
     let mut first = [0; BLOCK as usize];
     read_exact(bundle, &mut first)?;
     let mut hash = Sha256::new_with_prefix(first);
-    let mut buf = vec![0; CHUNK.min(len) as usize];
+    let mut buf = vec![];
     for (at, chunk) in chunks(len) {
-        let buf = &mut buf[..chunk];
-        read_exact(bundle, buf)?;
-        hash.update(&*buf);
-        slot.write_at(buf, at).map_err(Error::Slot)?;
+        buf.resize(chunk, 0);
+        read_exact(bundle, &mut buf)?;
+        hash.update(&buf);
+        slot.write_at(&buf, at).map_err(Error::Slot)?;
     }
     slot.sync().map_err(Error::Slot)?;
     if hash.finalize()[..] != manifest.image_sha256 {
         return Err(Error::Hash);
     }
 
-    if hash_back(slot, len, Sha256::new_with_prefix(first), &mut buf).map_err(Error::Slot)? != manifest.image_sha256 {
+    if hash_back(slot, len, Sha256::new_with_prefix(first)).map_err(Error::Slot)? != manifest.image_sha256 {
         return Err(Error::ReadBack);
     }
 
@@ -349,17 +352,17 @@ pub fn holds(slot: &mut impl Slot, len: u64, sha256: &[u8; 32]) -> io::Result<bo
     }
     let mut first = [0; BLOCK as usize];
     slot.read_back(&mut first, 0)?;
-    let mut buf = vec![0; CHUNK.min(len) as usize];
-    Ok(hash_back(slot, len, Sha256::new_with_prefix(first), &mut buf)? == *sha256)
+    Ok(hash_back(slot, len, Sha256::new_with_prefix(first))? == *sha256)
 }
 
 /// `hash` continued over what `slot` reads back of the first `len` bytes after the
-/// first block, through `buf`.
-fn hash_back(slot: &mut impl Slot, len: u64, mut hash: Sha256, buf: &mut [u8]) -> io::Result<[u8; 32]> {
+/// first block.
+fn hash_back(slot: &mut impl Slot, len: u64, mut hash: Sha256) -> io::Result<[u8; 32]> {
+    let mut buf = vec![];
     for (at, chunk) in chunks(len) {
-        let buf = &mut buf[..chunk];
-        slot.read_back(buf, at)?;
-        hash.update(&*buf);
+        buf.resize(chunk, 0);
+        slot.read_back(&mut buf, at)?;
+        hash.update(&buf);
     }
     Ok(hash.finalize().into())
 }
