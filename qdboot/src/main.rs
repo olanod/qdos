@@ -45,6 +45,7 @@ fn main() -> Result<ExitCode> {
             finish(args)?;
             let build = installer::Build { cargo_profile, bundle_pub, signing };
             build.install(&profile, &out, &mut |_| Ok(()))?;
+            println!("{}: packed into {}", profile.display(), out.display());
         }
         Some("lock") => {
             let profile: PathBuf = args.value_from_str("--board")?;
@@ -136,8 +137,6 @@ fn lock(profile: &Path) -> Result<()> {
     Ok(())
 }
 
-
-
 /// Images as `just firmware` writes them, with their identities.
 #[cfg(test)]
 #[path = "../../support/esprom/tests/common/image.rs"]
@@ -209,7 +208,7 @@ mod tests {
 
     #[test]
     fn no_bundle_options_no_bundle() {
-        assert!(parse(&["--board", "b.toml", "init"]).unwrap().is_none());
+        assert!(parse(&["--board", "b.toml"]).unwrap().is_none());
     }
 
     /// A secret key, as `keygen` writes one.

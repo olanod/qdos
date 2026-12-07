@@ -270,7 +270,7 @@ fn empty(dir: &Path) -> Result<()> {
     emptied.map_err(|e| eyre!("{}: {e}", dir.display()))
 }
 
-/// Packs the board's packages:an Alpine package whole, but for the kernel modules
+/// Packs the board's packages: an Alpine package whole, but for the kernel modules
 /// not selected and its `boot/` files, which go to `out_dir`; of a Debian one only
 /// what the image is made of. The postmarketOS packages go to `out_dir` whole.
 fn pack_packages(
