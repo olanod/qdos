@@ -45,6 +45,13 @@ const GREEN: u16 = 0x07E0;
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) -> ! {
     let p = esp_hal::init(esp_hal::Config::default());
+    // At once: init turned off the watchdog the bootloader left running. The timeout
+    // first: enable() starts the count with whatever stage 0 holds, and sets stage 0's
+    // action to a system reset.
+    let mut rtc = Rtc::new(p.RTC_TIMER);
+    rtc.rwdt.set_timeout(RwdtStage::Stage0, Duration::from_millis(WATCHDOG_MS));
+    rtc.rwdt.enable();
+
     // The default configuration is valid.
     let mut log = UartTx::new(p.UART0, uart::Config::default()).unwrap().with_tx(p.GPIO43);
     let _ = writeln!(log, "{}", t4_s3::boot_line("t4-s3"));
@@ -59,12 +66,8 @@ async fn main(_spawner: Spawner) -> ! {
         let _ = write!(log, "{b:02x}");
     }
     let _ = writeln!(log);
-
-    // The timeout first: enable() starts the count with whatever stage 0 holds, and
-    // sets stage 0's action to a system reset.
-    let mut rtc = Rtc::new(p.RTC_TIMER);
-    rtc.rwdt.set_timeout(RwdtStage::Stage0, Duration::from_millis(WATCHDOG_MS));
-    rtc.rwdt.enable();
+    // The panel's reset and init wait about a second before `blink` first feeds it.
+    rtc.rwdt.feed();
 
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
@@ -95,8 +98,8 @@ async fn main(_spawner: Spawner) -> ! {
     }
 }
 
-/// Feeds the watchdog, and blinks the square in the link's colour. The watchdog is fed
-/// here and only here. The link shares this task, and lets it run whatever the port
+/// Feeds the watchdog, and blinks the square in the link's colour. Once the start is
+/// over the watchdog is fed here and only here. The link shares this task, and lets it run whatever the port
 /// does: it gives up on a hello that cannot be written after a timeout, and yields
 /// after each chunk it reads, however fast the bytes come.
 async fn blink(link: &Link, mut panel: Rm690b0<'_>, mut rtc: Rtc<'_>, mut log: UartTx<'_, Blocking>) -> ! {

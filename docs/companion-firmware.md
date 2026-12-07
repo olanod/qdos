@@ -587,14 +587,19 @@ firmware/
   one goes out on time, and its leading zero cuts off what the dropped one left. A
   hello whose time has passed is skipped, never sent late. `run` returns only when
   the stream ends. No message types yet. `no_std`, no `unsafe`.
-- **`boards/t4-s3`, binary `t4-s3`**, in this order at start: logs to UART0 (GPIO43,
+- **`boards/t4-s3`, binary `t4-s3`**, in this order at start: arms the RTC watchdog
+  (system reset after 4 s, fed each second: 3 s for the flasher) as soon as esp-hal's
+  init has turned off the one the bootloader left running; logs to UART0 (GPIO43,
   the P2 connector, 115200 baud) through esp-hal's own driver; reads its identity;
-  draws its session id; arms the RTC watchdog (system reset after 4 s, fed each
-  second: 3 s for the flasher); brings up the panel; then runs the link on the USB
-  port beside a loop that feeds the watchdog and blinks the display binary's square,
-  white while the link is down and green while it is up. The USB port carries link
-  frames alone, except a panic's text, which esp-backtrace prints there before the
-  reset. The watchdog is fed only by that loop, which shares a task with the link: the
+  draws its session id; feeds the watchdog; brings up the panel, whose reset and
+  init wait about a second; then runs the link on the USB port beside a loop that
+  feeds the watchdog and blinks the display binary's square, white while the link
+  is down and green while it is up. The longest wait between feeds is therefore the
+  panel's bring-up, not timed on the chip; the T4-S3 said hello 1.63 s after a
+  reset, bootloader included, which bounds it and leaves the flasher over 2 s. The
+  USB port carries link frames alone, except a panic's text, which esp-backtrace
+  prints there before the reset. Once the start is over the watchdog is fed only by
+  that loop, which shares a task with the link: the
   link yields after each chunk it reads, since the port's read returns at once while
   it holds bytes and a fast writer would otherwise keep the loop from running. If the
   link task ever returned, the firmware panics and resets rather than run on without
