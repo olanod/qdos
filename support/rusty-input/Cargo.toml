@@ -4,15 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["std"]
-alloc = []
-std = ["alloc"]
 # Virtual-device creation via /dev/uinput. Enable for tests and debug tools.
-uinput = ["std"]
+uinput = []
 
 [dependencies]
 rustix = { workspace = true, features = ["fs"] }
-
-[[example]]
-name = "dump"
-required-features = ["std"]

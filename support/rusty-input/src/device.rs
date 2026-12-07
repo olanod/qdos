@@ -1,8 +1,6 @@
 //! evdev device: opens `/dev/input/eventN`, queries capabilities, classifies.
 
-use alloc::string::String;
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
 
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -114,10 +112,8 @@ impl AsRawFd for Device {
 /// an attacker replacing a device node with a symlink or regular file
 /// to get us to read arbitrary content.
 pub fn open(id: DeviceId) -> Result<OwnedFd> {
-    let mut path_buf = [0u8; EVENT_PATH_BUF];
-    let path = format_event_path(&mut path_buf, id.0);
     let fd = rustix::fs::open(
-        path,
+        format!("/dev/input/{id}"),
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )
@@ -138,44 +134,6 @@ pub fn open(id: DeviceId) -> Result<OwnedFd> {
 /// Fails with [`Error::Disconnected`] if it was already revoked.
 pub fn revoke(fd: impl AsFd) -> Result<()> {
     sys::revoke(fd.as_fd())
-}
-
-/// Prefix of every `/dev/input/eventN` path.
-const EVENT_PATH_PREFIX: &[u8] = b"/dev/input/event";
-
-/// Maximum decimal digits required for a `u32` (u32::MAX = 4294967295 → 10).
-const U32_MAX_DIGITS: usize = 10;
-
-/// Fixed buffer size sufficient for `EVENT_PATH_PREFIX` + the longest
-/// decimal representation of a `u32`.
-const EVENT_PATH_BUF: usize = EVENT_PATH_PREFIX.len() + U32_MAX_DIGITS;
-
-/// Format `"/dev/input/eventN"` into a fixed-size buffer. The buffer is
-/// sized exactly to the worst case, so the assert never fires in practice
-/// but guards against future widening of [`DeviceId`]'s inner type.
-fn format_event_path(buf: &mut [u8; EVENT_PATH_BUF], idx: u32) -> &str {
-    buf[..EVENT_PATH_PREFIX.len()].copy_from_slice(EVENT_PATH_PREFIX);
-
-    let mut tmp = [0u8; U32_MAX_DIGITS];
-    let mut n = idx;
-    let mut len = 0;
-    if n == 0 {
-        tmp[0] = b'0';
-        len = 1;
-    } else {
-        while n > 0 {
-            tmp[len] = b'0' + (n % 10) as u8;
-            n /= 10;
-            len += 1;
-        }
-    }
-    for i in 0..len {
-        buf[EVENT_PATH_PREFIX.len() + i] = tmp[len - 1 - i];
-    }
-    let total = EVENT_PATH_PREFIX.len() + len;
-    // Safety: bytes written are ASCII (the prefix is ASCII, `tmp` contains
-    // only `'0'..='9'`), so the slice is valid UTF-8.
-    unsafe { core::str::from_utf8_unchecked(&buf[..total]) }
 }
 
 fn read_name(fd: BorrowedFd<'_>) -> Result<String> {
@@ -230,31 +188,3 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
     Ok(DeviceKind::Other)
 }
 
-/// The `/dev/input/eventN` devices present, in order.
-pub fn enumerate_input_devices() -> Result<Vec<DeviceId>> {
-    use rustix::fs::{Dir, Mode, OFlags};
-
-    let dir_fd = rustix::fs::open(
-        "/dev/input",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(Error::from)?;
-
-    let mut dir = Dir::read_from(&dir_fd).map_err(Error::from)?;
-    let mut out = Vec::new();
-    while let Some(entry) = dir.next() {
-        let entry = entry.map_err(Error::from)?;
-        let name = entry.file_name().to_bytes();
-        let Ok(name) = core::str::from_utf8(name) else {
-            continue;
-        };
-        if let Some(idx) = name.strip_prefix("event")
-            && let Ok(idx) = idx.parse::<u32>()
-        {
-            out.push(DeviceId(idx));
-        }
-    }
-    out.sort_unstable();
-    Ok(out)
-}

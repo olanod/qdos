@@ -6,19 +6,12 @@
 //! (the qdos user process, which gets each device as a descriptor) handle
 //! keymapping, modifier tracking, hotkey routing, and similar policy.
 //!
-//! # Layering
-//!
-//! - [`Device`] — open `/dev/input/eventN`, query capabilities, read events
-//! - [`enumerate_input_devices`] — discover currently-present devices
+//! [`Device`] opens `/dev/input/eventN`, queries its capabilities and reads
+//! its events. Which devices exist is the caller's to find out (the daemon
+//! reads sysfs and uevents).
 //!
 //! All file descriptors are non-blocking and exposed via `AsFd`, so the
 //! consumer integrates them with whatever async reactor it uses.
-
-#![no_std]
-#![cfg_attr(not(feature = "std"), allow(unused_imports))]
-
-#[cfg(feature = "alloc")]
-extern crate alloc;
 
 pub mod codes;
 mod device;
@@ -27,7 +20,7 @@ mod sys;
 #[cfg(feature = "uinput")]
 pub mod uinput;
 
-pub use device::{Device, DeviceId, DeviceInfo, DeviceKind, enumerate_input_devices, open, revoke};
+pub use device::{Device, DeviceId, DeviceInfo, DeviceKind, open, revoke};
 pub use error::{Error, Result};
 pub use sys::{INPUT_EVENT_SIZE, InputEvent};
 

@@ -3,10 +3,9 @@
 //! Lets you create a virtual keyboard (or other device) from userspace, then
 //! inject events that are indistinguishable from real hardware. Used by the
 //! rusty-input test suite to exercise the full evdev reader pipeline without
-//! physical devices, and by the `dump` example for manual verification.
+//! physical devices.
 
-use alloc::string::String;
-use core::ffi::c_void;
+use std::ffi::c_void;
 
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Mode, OFlags};
@@ -312,7 +311,7 @@ fn sys_name_to_event_index(fd: &impl AsFd) -> Option<u32> {
     let mut buf = [0u8; 128];
     let n = unsafe { rustix::ioctl::ioctl(fd.as_fd(), UiGetSysname::new(&mut buf)) }.ok()?;
     let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
-    let sys_name = core::str::from_utf8(&buf[..end]).ok()?;
+    let sys_name = std::str::from_utf8(&buf[..end]).ok()?;
 
     // Find the eventN entry under /sys/devices/virtual/input/<sys_name>/
     let path = String::from("/sys/devices/virtual/input/") + sys_name;
@@ -326,7 +325,7 @@ fn sys_name_to_event_index(fd: &impl AsFd) -> Option<u32> {
     while let Some(entry) = dir.next() {
         let entry = entry.ok()?;
         let name = entry.file_name().to_bytes();
-        let Ok(name) = core::str::from_utf8(name) else {
+        let Ok(name) = std::str::from_utf8(name) else {
             continue;
         };
         if let Some(idx) = name.strip_prefix("event")

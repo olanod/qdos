@@ -3,7 +3,7 @@
 //! Everything in this module is crate-internal. The only types we re-export
 //! are [`InputEvent`] and [`INPUT_EVENT_SIZE`] (via `lib.rs`).
 
-use core::ffi::c_void;
+use std::ffi::c_void;
 
 use rustix::fd::{AsFd, BorrowedFd};
 use rustix::io::Errno;
@@ -29,7 +29,7 @@ pub struct InputEvent {
     pub value: i32,
 }
 
-pub const INPUT_EVENT_SIZE: usize = core::mem::size_of::<InputEvent>();
+pub const INPUT_EVENT_SIZE: usize = std::mem::size_of::<InputEvent>();
 
 /// Reinterpret an [`InputEvent`] as a mutable byte array for raw I/O.
 ///
@@ -130,7 +130,7 @@ pub(crate) fn read_bytes(fd: BorrowedFd<'_>, ioc: ReadBytes<'_>) -> Result<usize
 }
 
 /// `_IOW('E', 0x91, int)`, as `<linux/input.h>` has it.
-const EVIOCREVOKE: Opcode = opcode::write::<core::ffi::c_int>(E, 0x91);
+const EVIOCREVOKE: Opcode = opcode::write::<std::ffi::c_int>(E, 0x91);
 
 /// `EVIOCREVOKE`: evdev refuses any argument but a null one.
 pub(crate) fn revoke(fd: BorrowedFd<'_>) -> Result<()> {

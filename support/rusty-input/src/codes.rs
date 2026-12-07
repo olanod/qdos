@@ -1,8 +1,5 @@
-//! evdev key/event codes from `linux/input-event-codes.h`.
-//!
-//! Only the subset relevant to keyboards, mice, and touchscreens is exposed.
-
-#![allow(non_upper_case_globals, dead_code)]
+//! The evdev codes from `linux/input-event-codes.h` that the classifier and the
+//! virtual keyboard use. Others can be given as numbers.
 
 // -- Event types (struct input_event::type) --
 
@@ -10,42 +7,12 @@ pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
 pub const EV_REL: u16 = 0x02;
 pub const EV_ABS: u16 = 0x03;
-pub const EV_MSC: u16 = 0x04;
-pub const EV_SW: u16 = 0x05;
-pub const EV_LED: u16 = 0x11;
-pub const EV_SND: u16 = 0x12;
-pub const EV_REP: u16 = 0x14;
-pub const EV_FF: u16 = 0x15;
-pub const EV_PWR: u16 = 0x16;
-pub const EV_FF_STATUS: u16 = 0x17;
-pub const EV_MAX: u16 = 0x1f;
-pub const EV_CNT: usize = (EV_MAX + 1) as usize;
 
 // -- Sync codes --
 pub const SYN_REPORT: u16 = 0;
-pub const SYN_DROPPED: u16 = 3;
 
-// -- Relative axes (mouse) --
-pub const REL_X: u16 = 0x00;
-pub const REL_Y: u16 = 0x01;
-pub const REL_HWHEEL: u16 = 0x06;
-pub const REL_WHEEL: u16 = 0x08;
+// -- Key codes: the virtual keyboard's, of which the classifier uses A and Z --
 
-// -- Absolute axes (touch / tablet) --
-pub const ABS_X: u16 = 0x00;
-pub const ABS_Y: u16 = 0x01;
-pub const ABS_MT_SLOT: u16 = 0x2f;
-pub const ABS_MT_POSITION_X: u16 = 0x35;
-pub const ABS_MT_POSITION_Y: u16 = 0x36;
-pub const ABS_MT_TRACKING_ID: u16 = 0x39;
-
-// -- Key codes (subset; full list in linux/input-event-codes.h) --
-//
-// We deliberately do not constify all 700+ keys here — only the ones the
-// text keys need, plus the buttons needed for classification.
-// Anything else can be referred to numerically.
-
-pub const KEY_RESERVED: u16 = 0;
 pub const KEY_ESC: u16 = 1;
 pub const KEY_1: u16 = 2;
 pub const KEY_2: u16 = 3;
@@ -100,7 +67,6 @@ pub const KEY_COMMA: u16 = 51;
 pub const KEY_DOT: u16 = 52;
 pub const KEY_SLASH: u16 = 53;
 pub const KEY_RIGHTSHIFT: u16 = 54;
-pub const KEY_KPASTERISK: u16 = 55;
 pub const KEY_LEFTALT: u16 = 56;
 pub const KEY_SPACE: u16 = 57;
 pub const KEY_CAPSLOCK: u16 = 58;
@@ -132,15 +98,8 @@ pub const KEY_LEFTMETA: u16 = 125;
 pub const KEY_RIGHTMETA: u16 = 126;
 
 // -- Buttons (also in EV_KEY space) used for classification --
-pub const BTN_MISC: u16 = 0x100;
-pub const BTN_MOUSE: u16 = 0x110;
 pub const BTN_LEFT: u16 = 0x110;
-pub const BTN_RIGHT: u16 = 0x111;
-pub const BTN_MIDDLE: u16 = 0x112;
-pub const BTN_SIDE: u16 = 0x113;
-pub const BTN_EXTRA: u16 = 0x114;
 pub const BTN_TOUCH: u16 = 0x14a;
-pub const BTN_TOOL_PEN: u16 = 0x140;
 pub const BTN_TOOL_FINGER: u16 = 0x145;
 pub const BTN_GAMEPAD: u16 = 0x130;
 
