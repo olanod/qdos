@@ -83,16 +83,6 @@ impl Record {
     }
 }
 
-/// What happened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event {
-    /// The root is mounted, or this boot committed: the record is compared with the
-    /// boot state.
-    Boot,
-    /// A bundle whose header verified was found.
-    Bundle(Bundle),
-}
-
 /// The boot, as the updater sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct Now {
@@ -111,8 +101,10 @@ impl Now {
     }
 }
 
+/// What to do about the pending install once the root is mounted, and again once
+/// this boot committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
+pub enum Boot {
     Nothing,
     /// The pending write was cut short, so the slot has no first block: forget it.
     Drop,
@@ -123,69 +115,67 @@ pub enum Action {
     Rearm { attempts: u8 },
     /// The pending bundle used its last trial: it is marked failed.
     GiveUp,
-    /// Write the bundle to this slot and arm it.
-    Install(Slot),
-    Ignore(Ignored),
 }
 
+/// What to do about a bundle whose header verified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ignored {
+pub enum Offer {
+    /// Write the bundle to this slot and arm it.
+    Install(Slot),
+    /// Ignored: a trial is running.
     Trial,
+    /// Ignored: it failed before.
     Failed,
-    /// The slot holds the bundle already, or it is pending there.
+    /// Ignored: the slot holds the bundle already, or it is pending there.
     In(Slot),
 }
 
-/// What to do about `event`, given the `record` and the boot `now`.
-pub fn decide(record: &Record, now: &Now, event: Event) -> Action {
-    let bundle = match event {
-        Event::Boot => return reconcile(record, now),
-        Event::Bundle(bundle) => bundle,
-    };
-    let other = other(now.running);
-    let pending_there = record.pending.as_ref().is_some_and(|p| p.bundle.id == bundle.id && p.target == other);
-    let holds = |slot| record.holds(slot).is_some_and(|held| held.id == bundle.id);
-    if now.trial() {
-        Action::Ignore(Ignored::Trial)
-    } else if record.failed.contains(&bundle.id) {
-        Action::Ignore(Ignored::Failed)
-    } else if pending_there || holds(other) {
-        Action::Ignore(Ignored::In(other))
-    } else if holds(now.running) {
-        Action::Ignore(Ignored::In(now.running))
-    } else {
-        Action::Install(other)
-    }
-}
-
-/// The pending install against the boot state.
-fn reconcile(record: &Record, now: &Now) -> Action {
+/// The pending install in `record` against the boot `now`.
+pub fn reconcile(record: &Record, now: &Now) -> Boot {
     let (Some(pending), Some(state)) = (&record.pending, now.state) else {
         // Nothing pending; or the state is lost, and the commit writes it afresh first.
-        return Action::Nothing;
+        return Boot::Nothing;
     };
     // Also in a trial: a committed slot that did not load is no news of the bundle.
     if state.slot == pending.target {
-        return Action::Landed;
+        return Boot::Landed;
     }
     if now.trial() {
-        return Action::Nothing;
+        return Boot::Nothing;
     }
     let Phase::Armed { seq } = pending.phase else {
-        return Action::Drop;
+        return Boot::Drop;
     };
     if state.seq.get() < seq {
         // The arm never reached the state, or lost state was written afresh since:
         // no trial is known to have run.
-        Action::Rearm { attempts: pending.attempts }
+        Boot::Rearm { attempts: pending.attempts }
     } else if state.next == pending.target {
         // U-Boot has not consumed it yet.
-        Action::Nothing
+        Boot::Nothing
     } else if pending.attempts.saturating_add(1) < ATTEMPTS {
         // Consumed, or overwritten, and not committed: a trial was used.
-        Action::Rearm { attempts: pending.attempts + 1 }
+        Boot::Rearm { attempts: pending.attempts + 1 }
     } else {
-        Action::GiveUp
+        Boot::GiveUp
+    }
+}
+
+/// What to do about `bundle`, given the `record` and the boot `now`.
+pub fn offer(record: &Record, now: &Now, bundle: Bundle) -> Offer {
+    let other = other(now.running);
+    let pending_there = record.pending.as_ref().is_some_and(|p| p.bundle.id == bundle.id && p.target == other);
+    let holds = |slot| record.holds(slot).is_some_and(|held| held.id == bundle.id);
+    if now.trial() {
+        Offer::Trial
+    } else if record.failed.contains(&bundle.id) {
+        Offer::Failed
+    } else if pending_there || holds(other) {
+        Offer::In(other)
+    } else if holds(now.running) {
+        Offer::In(now.running)
+    } else {
+        Offer::Install(other)
     }
 }
 
@@ -225,7 +215,7 @@ mod slot {
 mod tests {
     use super::*;
     use bootstate::Seq;
-    use Action::*;
+    use Boot::*;
     use Slot::{A, B};
 
     const X: Bundle = Bundle { id: [1; 32], version: 7 };
@@ -249,7 +239,7 @@ mod tests {
 
     #[test]
     fn a_boot_reconciles_the_pending_install() {
-        let rows: &[(&str, Record, Now, Action)] = &[
+        let rows: &[(&str, Record, Now, Boot)] = &[
             ("nothing pending", Record::default(), now(A, state(4, A, A), false), Nothing),
             ("cut while writing", pending(B, Phase::Writing, 0), now(A, state(4, A, A), false), Drop),
             ("the arm was lost", pending(B, ARMED, 0), now(A, state(4, A, A), false), Rearm { attempts: 0 }),
@@ -272,7 +262,7 @@ mod tests {
             ("a qd.trial boot", pending(A, Phase::Armed { seq: 5 }, 0), now(B, state(6, B, B), true), Nothing),
         ];
         for (name, record, now, expected) in rows {
-            assert_eq!(decide(record, now, Event::Boot), *expected, "{name}");
+            assert_eq!(reconcile(record, now), *expected, "{name}");
         }
     }
 
@@ -283,24 +273,24 @@ mod tests {
         let in_a = Record { holds: [Some(X), Some(Y)], ..Record::default() };
         let other_pending = Record { pending: Some(Pending { bundle: Y, ..pending(B, ARMED, 0).pending.unwrap() }), ..Record::default() };
         let committed_a = now(A, state(4, A, A), false);
-        let rows: &[(&str, Record, Now, Action)] = &[
-            ("a new bundle", Record::default(), committed_a, Install(B)),
-            ("running B", Record::default(), now(B, state(4, B, B), false), Install(A)),
-            ("in a trial", Record::default(), now(B, state(6, A, A), true), Ignore(Ignored::Trial)),
-            ("in a trial without qd.trial", Record::default(), now(A, state(6, B, B), false), Ignore(Ignored::Trial)),
-            ("in a trial, committed already", Record::default(), now(B, state(7, B, B), true), Ignore(Ignored::Trial)),
-            ("state lost", Record::default(), now(A, None, true), Ignore(Ignored::Trial)),
-            ("failed before", failed, committed_a, Ignore(Ignored::Failed)),
-            ("failed, in a trial", Record { failed: vec![X.id], ..Record::default() }, now(B, state(6, A, A), true), Ignore(Ignored::Trial)),
-            ("the other slot holds it", in_b.clone(), committed_a, Ignore(Ignored::In(B))),
-            ("pending in the other slot", pending(B, ARMED, 0), committed_a, Ignore(Ignored::In(B))),
-            ("being written there", pending(B, Phase::Writing, 0), committed_a, Ignore(Ignored::In(B))),
-            ("the running slot holds it", in_b, now(B, state(7, B, B), false), Ignore(Ignored::In(B))),
-            ("the running slot holds it, A", in_a, committed_a, Ignore(Ignored::In(A))),
-            ("another bundle is pending", other_pending, committed_a, Install(B)),
+        let rows: &[(&str, Record, Now, Offer)] = &[
+            ("a new bundle", Record::default(), committed_a, Offer::Install(B)),
+            ("running B", Record::default(), now(B, state(4, B, B), false), Offer::Install(A)),
+            ("in a trial", Record::default(), now(B, state(6, A, A), true), Offer::Trial),
+            ("in a trial without qd.trial", Record::default(), now(A, state(6, B, B), false), Offer::Trial),
+            ("in a trial, committed already", Record::default(), now(B, state(7, B, B), true), Offer::Trial),
+            ("state lost", Record::default(), now(A, None, true), Offer::Trial),
+            ("failed before", failed, committed_a, Offer::Failed),
+            ("failed, in a trial", Record { failed: vec![X.id], ..Record::default() }, now(B, state(6, A, A), true), Offer::Trial),
+            ("the other slot holds it", in_b.clone(), committed_a, Offer::In(B)),
+            ("pending in the other slot", pending(B, ARMED, 0), committed_a, Offer::In(B)),
+            ("being written there", pending(B, Phase::Writing, 0), committed_a, Offer::In(B)),
+            ("the running slot holds it", in_b, now(B, state(7, B, B), false), Offer::In(B)),
+            ("the running slot holds it, A", in_a, committed_a, Offer::In(A)),
+            ("another bundle is pending", other_pending, committed_a, Offer::Install(B)),
         ];
         for (name, record, now, expected) in rows {
-            assert_eq!(decide(record, now, Event::Bundle(X)), *expected, "{name}");
+            assert_eq!(offer(record, now, X), *expected, "{name}");
         }
     }
 

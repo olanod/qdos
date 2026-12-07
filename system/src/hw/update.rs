@@ -1,7 +1,7 @@
 //! The updater: writes a signed bundle from a drive into the slot that is not running,
 //! records it on `/qdos` and arms its trial, and arms it again after a trial cut
 //! short (`docs/boot-updates.md`, "The update bundle"). What to do is decided by
-//! [`record::decide`]; this module reads and writes around it, in a blocking task of
+//! [`record::reconcile`] and [`record::offer`]; this module reads and writes around it, in a blocking task of
 //! its own that takes what happens in order.
 
 mod record;
@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::storage::{self, BootState};
 use crate::bus::Bus;
-use record::{ATTEMPTS, Action, Bundle, Event, Ignored, Now, Pending, Phase, Record, decide};
+use record::{ATTEMPTS, Boot, Bundle, Now, Offer, Pending, Phase, Record, offer, reconcile};
 
 const BOARD: &str = "/etc/qdos/board";
 const BUNDLE_PUB: &str = "/etc/qdos/bundle.pub";
@@ -129,20 +129,20 @@ impl Task {
         let mut record = load(Path::new(RECORD_DIR));
         let Some(pending) = record.pending.clone() else { return };
         let (tag, target) = (Tag(pending.bundle, None), pending.target);
-        match decide(&record, &now, Event::Boot) {
-            Action::Nothing => {}
-            Action::Drop => {
+        match reconcile(&record, &now) {
+            Boot::Nothing => {}
+            Boot::Drop => {
                 record.pending = None;
                 self.keep(&record, tag);
                 info!("{tag}: its write to slot {target} was cut short, forgotten");
             }
-            Action::Landed => {
+            Boot::Landed => {
                 record.pending = None;
                 record.set_holds(target, Some(pending.bundle));
                 self.keep(&record, tag);
                 info!("{tag}: committed in slot {target}");
             }
-            Action::Rearm { attempts } => {
+            Boot::Rearm { attempts } => {
                 if attempts > pending.attempts {
                     info!("{tag}: its trial in slot {target} did not commit");
                 } else {
@@ -150,15 +150,13 @@ impl Task {
                 }
                 self.rearm(record, Pending { attempts, ..pending });
             }
-            Action::GiveUp => {
+            Boot::GiveUp => {
                 record.pending = None;
                 record.set_holds(target, Some(pending.bundle));
                 record.fail(pending.bundle.id);
                 self.keep(&record, tag);
                 warn!("{tag} failed: its trial in slot {target} did not commit, {ATTEMPTS} times");
             }
-            // Only for a bundle.
-            Action::Install(_) | Action::Ignore(_) => {}
         }
     }
 
@@ -215,8 +213,8 @@ impl Task {
         let tag = Tag(bundle, Some(name));
         let Some(now) = self.now() else { return };
         let mut record = load(Path::new(RECORD_DIR));
-        match decide(&record, &now, Event::Bundle(bundle)) {
-            Action::Install(target) => {
+        match offer(&record, &now, bundle) {
+            Offer::Install(target) => {
                 // Checked before any write, so that a drive which ends early later on
                 // was pulled out, which is not the bundle's failure.
                 let image_at = reader.file.stream_position().unwrap_or(len);
@@ -227,11 +225,9 @@ impl Task {
                 }
                 self.install(record, verified.manifest, &mut reader, target, tag);
             }
-            Action::Ignore(Ignored::Trial) => info!("{tag}: ignored, a trial is running"),
-            Action::Ignore(Ignored::Failed) => info!("{tag}: ignored, it failed before"),
-            Action::Ignore(Ignored::In(slot)) => info!("{tag}: already in slot {slot}"),
-            // Only for a boot.
-            Action::Nothing | Action::Drop | Action::Landed | Action::Rearm { .. } | Action::GiveUp => {}
+            Offer::Trial => info!("{tag}: ignored, a trial is running"),
+            Offer::Failed => info!("{tag}: ignored, it failed before"),
+            Offer::In(slot) => info!("{tag}: already in slot {slot}"),
         }
     }
 

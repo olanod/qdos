@@ -554,7 +554,8 @@ The updater (`system/src/hw/update.rs`), as built:
   The target committed: it holds the bundle. With the state lost nothing is written
   until the commit has written it afresh; its `seq` of 1 then reads as a lost arm, so
   the slot is armed again without a trial used.
-- That decision is one pure function (`record.rs`), with a host table of every case.
+- Those decisions are two pure functions (`record.rs`), `reconcile` for a boot and `offer`
+  for a bundle, with a host table of every case.
 - Log lines, as the tests match them: `Bundle 9c48a0ff version 2 on vdb: written to
   slot B, armed`, `... ignored, a trial is running`, `... already in slot B`,
   `... ignored, it failed before`, `... failed: <why>`, `Bundle 9c48a0ff version 2:
