@@ -1,9 +1,10 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::net::Ipv4Addr;
+use std::path::Path;
 
 use qdos_system_api::network;
 
-use crate::bus::Bus;
+use crate::{bus::Bus, read_sysfs};
 use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
 use tokio::{
     fs, io,
@@ -80,19 +81,19 @@ pub async fn run(mut inbox: mpsc::Receiver<Iface>, bus: Bus) {
 
 /// Reads the network interface `name` from sysfs.
 pub async fn read_iface(name: &str) -> InterfaceInfo {
-    let sys = format!("/sys/class/net/{name}");
+    let sys = Path::new("/sys/class/net").join(name);
     let info = InterfaceInfo {
         name: name.into(),
-        mac: sysfs(&sys, "address").await,
+        mac: read_sysfs(sys.join("address")).await,
         kind: iface_kind(&sys).await,
-        link_state: match sysfs(&sys, "operstate").await.as_str() {
+        link_state: match read_sysfs(sys.join("operstate")).await.as_str() {
             "up" => LinkState::Up,
             "down" => LinkState::Down,
             "dormant" => LinkState::Dormant,
             _ => LinkState::Unknown,
         },
-        index: sysfs(&sys, "ifindex").await.parse().unwrap_or(0),
-        mtu: sysfs(&sys, "mtu").await.parse().unwrap_or(1500),
+        index: read_sysfs(sys.join("ifindex")).await.parse().unwrap_or(0),
+        mtu: read_sysfs(sys.join("mtu")).await.parse().unwrap_or(1500),
     };
     debug!(
         "Interface {name} ({:?}) link={:?} mac={}",
@@ -101,31 +102,20 @@ pub async fn read_iface(name: &str) -> InterfaceInfo {
     info
 }
 
-async fn sysfs(sys: &str, attr: &str) -> String {
-    fs::read_to_string(format!("{sys}/{attr}"))
-        .await
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default()
-}
-
-async fn iface_kind(sys: &str) -> InterfaceKind {
-    let exists = async |path: &str| {
-        fs::try_exists(format!("{sys}/{path}"))
-            .await
-            .unwrap_or(false)
-    };
+async fn iface_kind(sys: &Path) -> InterfaceKind {
+    let exists = async |path: &str| fs::try_exists(sys.join(path)).await.unwrap_or(false);
     // ARPHRD_* type
-    match sysfs(sys, "type").await.parse::<u32>().unwrap_or(0) {
+    match read_sysfs(sys.join("type")).await.parse::<u32>().unwrap_or(0) {
         772 => InterfaceKind::Loopback,
         1 if exists("wireless").await || exists("phy80211").await => InterfaceKind::Wifi,
-        1 if fs::read_link(format!("{sys}/device/subsystem"))
+        1 if fs::read_link(sys.join("device/subsystem"))
             .await
             .is_ok_and(|s| s.ends_with("bluetooth")) =>
         {
             InterfaceKind::Bluetooth
         }
         1 => InterfaceKind::Ethernet,
-        _ if sysfs(sys, "device/uevent")
+        _ if read_sysfs(sys.join("device/uevent"))
             .await
             .to_lowercase()
             .contains("lora") =>

@@ -63,14 +63,6 @@ enum Action {
 /// trial commits (docs/boot-updates.md, "Health and the watchdog").
 const HEALTHY: Duration = Duration::from_secs(30);
 
-/// Read a sysfs file and trim whitespace. Returns empty string on failure.
-pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
-    fs::read_to_string(path)
-        .await
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
-
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
 /// the board's modules, the last that may be loaded. Starts the companion's task if
 /// the image has one: the devices tell it when its tty is there.

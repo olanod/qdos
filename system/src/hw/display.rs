@@ -9,7 +9,7 @@ use crate::bus::Bus;
 use tokio::fs;
 use tracing::{debug, info};
 
-use super::read_sysfs_trimmed;
+use crate::read_sysfs;
 
 /// The DRM cards and their last known connectors, each retained on the bus as
 /// its `Ready`.
@@ -133,7 +133,7 @@ async fn probe(class: &Path, card: &str) -> Vec<ConnectorInfo> {
             continue;
         };
         let base = entry.path();
-        let status = read_sysfs_trimmed(&base.join("status").to_string_lossy()).await;
+        let status = read_sysfs(base.join("status")).await;
         let connected = parse_connector_status(&status);
         let preferred_mode = if connected {
             read_preferred_mode_from_file(&base.join("modes").to_string_lossy()).await

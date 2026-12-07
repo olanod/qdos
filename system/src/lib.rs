@@ -33,6 +33,11 @@ mod network;
 mod system;
 mod user_process;
 
+/// The sysfs attribute at `path`, trimmed; empty if it cannot be read.
+pub(crate) async fn read_sysfs(path: impl AsRef<std::path::Path>) -> String {
+    tokio::fs::read_to_string(path).await.map(|s| s.trim().to_owned()).unwrap_or_default()
+}
+
 unsafe extern "C" {
     fn fork() -> i32;
     fn kill(pid: i32, signal: i32) -> i32;
