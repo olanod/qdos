@@ -163,9 +163,12 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      the offsets it computes.
    - Done: the root is the partition `qd.root` names, which the script sets to the
      `data` partition's UUID. The daemon takes the last `qd.root` on the command
-     line (the script appends its own after the slot's text), compares it with the
-     `PARTUUID` the kernel lists in sysfs, and opens no other device: it reads no
-     partition table and no other disk's filesystem. The label decides nothing.
+     line (the script appends its own after the slot's text) and compares it with
+     each partition's unique GUID, which it reads from the GPT of the partition's
+     disk (`support/gpt`, since 2026-12-07: the uevent's `PARTUUID` is in Linux only
+     since 6.13, and the A7Z's 6.6 lacks it). It reads the partition table of every
+     disk with partitions, and no other disk's filesystem. The label decides
+     nothing.
      - Without `qd.root` no root is mounted, in any build. The design kept the
        label as a fallback for QEMU builds; that is gone. A direct kernel boot gets
        the argument from `out/direct.cmdline`, which qdboot writes next to the
@@ -487,7 +490,7 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   console: 64-bit code of ours, started from FEL, sets up UART0 itself, prints on it
   and resets back into FEL, 3 runs of 3. Next is an SPL through the swap thunk, and
   DRAM, which needs Allwinner's blob (`research/a7z-fel.md`).
-- Built 2026-12-05, not yet booted: `just install a7z`, an SD card image of our A/B
+- Built 2026-12-05, booted 2026-12-07: `just install a7z`, an SD card image of our A/B
   layout on Radxa's own boot chain and vendor kernel `6.6.98-8-aw2511`, with our
   initrd. Layout, contents and what is to be checked on the board:
   `boot-updates.md`, "On the A7Z". This is a stopgap until the boot chain and kernel
@@ -500,8 +503,14 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   at 3.3 V at the same 25 MHz; and a restart is the emergency restart with the
   watchdog armed at 1 s, since Radxa's watchdog driver, read in its binary, stops
   the timer inside `reboot(2)`. The same driver stops it at probe, so nothing
-  guards a panic before PID 1. To run on the board: our image, a restart, timed
-  (`research/a7z-stock.md`).
+  guards a panic before PID 1.
+- Run 2026-12-07 (`research/a7z-stock.md`, "Our image on the board"): written over
+  U-Boot's fastboot, the image boots slot A to "System ready" with the watchdog
+  held. A restart hung and the 1 s watchdog reset the board 1.05 s after sysrq's
+  reset; it came back to slot A on its own. The root was not mounted: the daemon
+  took the partition UUID from the uevent's `PARTUUID`, which Radxa's 6.6 lacks; it
+  now reads the disk's GPT (07cde82, 244e285), not yet run on the board. Open:
+  whether `sunxi_wdt` tells the next boot that the watchdog reset it.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.
@@ -1188,7 +1197,9 @@ Known issues in the current code:
   anyway. The QEMU aarch64 board's slots do so on purpose, for the boot-chain test.
 - **Narrowed: the root filesystem was found by its label,** which any disk can
   carry. It is now the partition whose UUID the boot script passes, and the daemon
-  reads nothing from any other device (A2). What is left: every card written from
+  reads no other device's filesystem (A2); of any disk with partitions it reads the
+  GPT, to learn their UUIDs, through a reader that checks before it uses (since
+  2026-12-07). What is left: every card written from
   one image file has the same UUID, and the running system shows it in
   `/proc/cmdline`. A disk made to carry it and attached before the scan can still be
   seen first. Closing that takes knowing which device the board boots from.
@@ -1333,5 +1344,5 @@ Track D can start beside them: the A7Z is on the desk with a serial console.
   fixed list a profile without one cannot be built, so they need a first guess.
 - The Librem 5's packages are not locked: its U-Boot comes from postmarketOS, whose
   key is not pinned. It stays a target as it is.
-- The A7Z image's first boot, and the checks listed in `boot-updates.md`, "On the
-  A7Z".
+- The A7Z image with its root mounted (it boots, 2026-12-07), and the checks listed
+  in `boot-updates.md`, "On the A7Z".

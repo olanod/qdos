@@ -90,8 +90,9 @@ the card.
 ### On the A7Z
 
 `just install a7z` (2026-12-05) builds this layout for Radxa's own boot chain; nothing
-of ours runs before `boot.scr`. Built and read back byte by byte without mounting it,
-not yet booted.
+of ours runs before `boot.scr`. Built and read back byte by byte without mounting it;
+booted to "System ready" on 2026-12-07, without its root (`research/a7z-stock.md`,
+"Our image on the board").
 
 - **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
   stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
@@ -243,9 +244,13 @@ needs, `qd.root=<UUID>`, to `out/direct.cmdline`, and `just run` and the smoke t
 pass it on.
 
 **Naming the root** (landed 2026-12-03). The daemon mounts the partition `qd.root`
-names and no other, and reads nothing from any other device. The kernel lists each
-partition's UUID in sysfs, so the daemon reads no partition table (verified, E8, and
-on the locked 6.18 kernels of both QEMU boards).
+names and no other. It reads each partition's UUID from the GPT of its disk
+(`support/gpt`, 2026-12-07): the kernel lists it in the uevent as `PARTUUID` only
+since 6.13 (verified there, E8, and on the locked 6.18 kernels of both QEMU boards),
+and Radxa's 6.6 on the A7Z does not. So the daemon reads the partition table of every
+disk with partitions, any drive plugged in included, through a reader that checks
+each field and both CRCs before it uses them, and falls back to the backup table as
+Linux does with `gpt`.
 
 - It takes the last `qd.root` on the command line: the script appends its own after
   the slot's text.

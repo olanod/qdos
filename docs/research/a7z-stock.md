@@ -274,3 +274,42 @@ Of the A7Z profile and qdboot's Debian source (f051e73 and before):
   in the build tool for HTTPS.
 
 Not seen: DP Alt Mode, Wi-Fi, power draw.
+
+## Our image on the board (2026-12-07)
+
+Run by Opus 5.5 in the main session, with `out/qdos-a7z.img` from `just install a7z`
+at 865c199.
+
+- **Writing it:** over U-Boot's fastboot, `fastboot flash 0:0`, the whole card.
+  Radxa's U-Boot 2026.04 exposes the card as `0:0` with a 32 MiB buffer, and the
+  Android client sends the image as sparse pieces: 195 s for the 1 GiB. Read back in
+  U-Boot, its CRC32 is 85982e38, the file's.
+- **The boot:** the card boots through Radxa's SPL and U-Boot and our `boot.scr`, slot
+  A, to "System ready", with the 10 s watchdog held. The second state copy reads
+  "bad CRC", as it should on a fresh image (v2=0).
+- **The root was not mounted,** and nothing said so: no "Mounted root", no "Failed to
+  mount", so no commit timer, and the failure log had nowhere to go ("supervisor:
+  failure log: no root to keep it"). A/B cannot work without it. The daemon compared
+  `qd.root` with the `PARTUUID` in the partition's uevent, which Linux adds only since
+  6.13 (74f4a8dc0dd8, "block: add partition uuid into uevent as "PARTUUID"", October
+  2024). Radxa's kernel is 6.6.98: its `Image` has the format strings `PARTN=%` and
+  `PARTNAME=%s` and no `PARTUUID=%s`. QEMU runs Alpine's 6.18, so the smoke tests never
+  saw it. Fixed in 07cde82 and 244e285: the daemon reads the GUID from the disk's GPT
+  itself, on every kernel, so QEMU runs the same code. For partition 6 of this image
+  the reader gives `e3f1553c-8fb3-4836-b77b-24b8e1c48358`, which U-Boot's `part uuid
+  mmc 0:6` printed on the board and the image's `direct.cmdline` holds. Not run on the
+  board yet.
+- **SysRq** is off by default in Radxa's kernel (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0`):
+  a serial BREAK does nothing unless the command line has `sysrq_always_enabled`.
+  `/proc/sysrq-trigger`, which the restart uses, is not affected.
+- **The restart** (3ccb27d), timed from a boot by hand with `sysrq_always_enabled` and
+  SysRq `i` at 47.7 s uptime: "watchdog armed for the restart: 1 s", then "sysrq:
+  Resetting" 0.639 s after the BREAK, then the first-stage loader's first line
+  ("SPL-2.0 - preboot") at 1.694 s, 1.05 s later. The emergency restart hung and the
+  1 s watchdog reset the board, as on the stock kernel. The board came back to slot A
+  and "System ready" with no help.
+- The first-stage loader trains the LPDDR4 for about 16.7 s on every boot, before
+  U-Boot's SPL banner. The board has 8 GiB.
+- The next boot did not report "The last boot ended in a watchdog reset", though that
+  reset was the watchdog's: on this board the line's absence says nothing. Whether
+  `sunxi_wdt` reports a boot status (`WDIOC_GETBOOTSTATUS`) is not known.
