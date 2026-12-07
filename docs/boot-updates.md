@@ -465,7 +465,7 @@ daemon that uses them (2026-12-04, below).
   image, 48 MiB for the QEMU aarch64 board's release build in a 256 MiB slot. After
   an update the rest of the slot keeps old bytes that nothing reads.
 - Applying: check the signature (SLH-DSA since 2026-12-06, first ed25519; this sketch
-  has the public key compiled into the daemon), the board and the version; write the image to the inactive slot as described under
+  has the public key compiled into the daemon) and the board; write the image to the inactive slot as described under
   "Writing a slot"; read it back and compare the hash; record the trial; arm. Arming is
   the only step that changes what boots.
 - How a bundle arrives (network, USB stick, the MCU link) is a separate matter.
@@ -486,16 +486,14 @@ As built:
   is 64 bytes, its secret key 128. On the development host (x86, the release profile,
   `opt-level = "z"`) a signature takes 0.6 s and a check 0.8 ms; in the tests'
   build, 0.35 s and 0.45 ms.
-- `QDSLOT01` was the first format, signed with ed25519 (64 bytes). A bundle that
-  starts with it is refused by name ("a slot bundle of the old format, signed with
-  Ed25519, which is no longer taken"), nothing after its header read; the updater
-  lets such a drive through to that refusal, which it logs. There was no transition:
-  nothing was deployed.
+- `QDSLOT01` was the first format, signed with ed25519 (64 bytes). Like any other
+  tag, it is refused as not a slot bundle, and the updater does not take a drive
+  that starts with it. There was no transition: nothing was deployed.
 - The tag is signed with the manifest, so that a signature the same key makes over
   another kind of object, the MCU's firmware for one, cannot pass for a slot image.
 - Nothing but the 10-byte header is read before the signature holds. Then the
-  manifest must decode with no byte left over, name the caller's board and a version
-  the caller takes, and give a length of whole blocks that fits the slot. Any refusal
+  manifest must decode with no byte left over, name the caller's board, and give a
+  length of whole blocks that fits the slot. Any refusal
   comes before the first write to the slot.
 - Two functions. `read_header` checks all of the above and names the bundle by the
   SHA-256 of its signed message (the tag and the manifest), which through the
@@ -506,8 +504,8 @@ As built:
   on it. A stream that ends early or does not match the hash leaves the slot without
   its first block. One exception is in the nature of the order: a failure of the very
   last sync leaves the first block written but perhaps not on the medium.
-- The caller says which key, board and versions it accepts. The daemon takes any
-  version (decision of 2026-12-04), the key in `/etc/qdos/bundle.pub` and the board in
+- The caller says which key and board it accepts; any version is taken (decision of
+  2026-12-04). The daemon takes the key in `/etc/qdos/bundle.pub` and the board in
   `/etc/qdos/board`. qdboot puts both in every image's initrd: the key from
   `--bundle-pub`, the board as its profile's name. An image without the key logs
   `No bundle key: updates are off` and writes no slot.
@@ -580,8 +578,8 @@ Tests:
   checks. Instead, past the signature, the decoder takes 4000 inputs in a unit test
   (any bytes, and a valid manifest with one byte changed) and 1000 manifests of any
   values go straight to the write. Also: one byte changed in the manifest, the signature or the image;
-  another key; an ed25519 bundle (`support/bundle/tests/ed25519.bundle`, written by
-  the code before) refused by its tag; a secret key whose public half is not its
+  another key; another board; another tag, the ed25519 format's `QDSLOT01` among
+  them; a secret key whose public half is not its
   seeds'; key files of the wrong size refused by qdboot. A fake slot that records
   the order of writes and syncs and fails each of them in turn; bytes after the image
   left unread; the bundle's identity; the updater's decision table; the record's
@@ -619,8 +617,8 @@ Review of 2026-12-04, by Opus 5.5 in the main session (the review was Mythos's
 before the model changed), of `support/bundle`, `system/src/hw/update.rs`,
 `update/record.rs`, qdboot's `keygen` and `--bundle-pub`, and the daemon's wiring:
 
-- **Downgrade and replay:** accepted on purpose. `Versions::Any` installs any bundle
-  the key signed (decision of 2026-12-04), so a stick holding an old signed bundle
+- **Downgrade and replay:** accepted on purpose. The reader compares no versions and
+  installs any bundle the key signed (decision of 2026-12-04), so a stick holding an old signed bundle
   rolls a device back to it. To be revisited before a release, with the release key.
 - **Nothing armed before the read-back:** holds. `write_image` returns only after the
   hash, the read-back and the first block, and `arm` runs only on its `Ok`. `arm`
