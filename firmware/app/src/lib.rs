@@ -5,7 +5,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use core::{cell::RefCell, future::Future, num::NonZeroU32, time::Duration};
+use core::{
+    cell::{Cell, RefCell},
+    future::Future,
+    num::NonZeroU32,
+    time::Duration,
+};
 use embassy_futures::{
     select::{Either, select},
     yield_now,
@@ -20,6 +25,9 @@ pub const PERIOD: Duration = Duration::from_secs(1);
 /// next hello goes out at its time.
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const _: () = assert!(WRITE_TIMEOUT.as_nanos() < PERIOD.as_nanos());
+/// The link is down once the peer has sent no hello for this long: three of its
+/// periods, as the SBC's side counts it.
+pub const SILENCE: Duration = Duration::from_secs(3);
 
 /// Time as the link task needs it, from an origin of the board's choosing.
 pub trait Clock {
@@ -39,30 +47,34 @@ pub fn session_id(mut random: impl FnMut() -> u32) -> NonZeroU32 {
 /// This side of the link.
 pub struct Link {
     session: RefCell<Session>,
+    /// When the peer's latest hello came, on the clock `run` was given.
+    heard_at: Cell<Duration>,
 }
 
 impl Link {
     /// `id` must be new at each start (see [`Session::new`]).
     pub fn new(id: NonZeroU32, identity: [u8; 32]) -> Self {
-        Self { session: RefCell::new(Session::new(id, identity)) }
+        Self { session: RefCell::new(Session::new(id, identity)), heard_at: Cell::new(Duration::ZERO) }
     }
 
-    /// The peer holds our hello, of our version.
-    pub fn is_up(&self) -> bool {
-        self.session.borrow().is_up()
+    /// The peer holds our hello, of our version, and has said hello within
+    /// [`SILENCE`] of `now`, on the clock `run` was given.
+    pub fn is_up(&self, now: Duration) -> bool {
+        self.session.borrow().is_up() && now < self.heard_at.get() + SILENCE
     }
 
     /// Sends a hello now and every [`PERIOD`] after, and takes the peer's frames as
     /// they come, the two independently. Returns when `rx` ends or fails; a write
     /// that fails is a hello lost, like one that times out.
     pub async fn run<R: Read, W: Write>(&self, rx: R, tx: W, clock: &impl Clock) -> Result<(), R::Error> {
-        match select(self.receive(rx), self.send(tx, clock)).await {
+        match select(self.receive(rx, clock), self.send(tx, clock)).await {
             Either::First(ended) => ended,
             Either::Second(never) => match never {},
         }
     }
 
-    async fn receive<R: Read>(&self, mut rx: R) -> Result<(), R::Error> {
+    async fn receive<R: Read>(&self, mut rx: R, clock: &impl Clock) -> Result<(), R::Error> {
+        let ours = self.session.borrow().hello().session;
         let mut decoder = Decoder::new();
         let mut buf = [0; 64];
         loop {
@@ -72,6 +84,10 @@ impl Link {
             }
             for &byte in buf.iter().take(n) {
                 if let Some(frame) = decoder.push(byte) {
+                    // Our own hello, echoed, says nothing of the peer.
+                    if matches!(frame, Frame::Hello(hello) if hello.session != ours) {
+                        self.heard_at.set(clock.now());
+                    }
                     // Nothing to act on yet: no message types, and `is_up` holds the rest.
                     self.session.borrow_mut().receive(frame);
                 }

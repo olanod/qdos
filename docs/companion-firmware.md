@@ -581,7 +581,9 @@ firmware/
   (embedded-io-async's `Read` and `Write`), given a `Clock` (now, sleep until) and a
   session id. It sends a hello at the start and every second on the clock's deadlines,
   takes the peer's frames as they come, the two independently, and says whether the
-  link is up. A write not done in 100 ms is dropped and that hello is lost: the next
+  link is up: the peer holds our hello and has said hello in the last 3 s, three
+  periods, as the SBC's side counts silence. A hello with our own session id, our
+  own echoed, does not count. A write not done in 100 ms is dropped and that hello is lost: the next
   one goes out on time, and its leading zero cuts off what the dropped one left. A
   hello whose time has passed is skipped, never sent late. `run` returns only when
   the stream ends. No message types yet. `no_std`, no `unsafe`.
@@ -625,7 +627,9 @@ firmware/
   not undo the setting (cargo merges arrays). `just firmware` builds with `-p t4-s3`,
   so that `sim`'s features (embedded-io's `std`) stay out of the Xtensa build.
 - **Tests** (`just test`): `app` against a fake stream and clock stepped by the
-  millisecond (the hello's cadence, up after a peer's hello that heard us, a write
+  millisecond (the hello's cadence, up after a peer's hello that heard us, down 3 s
+  after the peer's last hello whatever our echo says and up again when its hellos
+  resume, a write
   that never ends stalls neither the reads nor the next hellos, a stream always
   ready with more bytes stalls no hello, the end of the stream, a session id of 0
   drawn again); `sim` against a `link` endpoint on its

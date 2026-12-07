@@ -124,7 +124,15 @@ fn link() -> Link {
 }
 
 fn peer_hello(heard: Option<NonZeroU32>) -> Vec<u8> {
-    let hello = Hello { version: VERSION, session: id(PEER), heard, identity: [0xEE; 32] };
+    encoded(Hello { version: VERSION, session: id(PEER), heard, identity: [0xEE; 32] })
+}
+
+/// Our own latest hello, as an echo brings it back.
+fn echo() -> Vec<u8> {
+    encoded(Hello { version: VERSION, session: id(ID), heard: Some(id(PEER)), identity: IDENTITY })
+}
+
+fn encoded(hello: Hello) -> Vec<u8> {
     encode(Frame::Hello(hello), &mut [0; WIRE_MAX]).unwrap().to_vec()
 }
 
@@ -163,7 +171,7 @@ fn a_hello_at_start_and_every_period() {
     for (_, hello) in hellos {
         assert_eq!(hello, Hello { version: VERSION, session: id(ID), heard: None, identity: IDENTITY });
     }
-    assert!(!link.is_up());
+    assert!(!link.is_up(world.now.get()));
 }
 
 #[test]
@@ -180,7 +188,7 @@ fn up_once_a_peer_hello_has_heard_us() {
         if now == ms(1500) {
             inject(&peer_hello(Some(id(ID))));
         }
-        up.push((now, link.is_up()));
+        up.push((now, link.is_up(now)));
     });
     let heard: Vec<_> = hellos(&world).iter().map(|(at, h)| (*at, h.heard)).collect();
     assert_eq!(heard, [(ms(0), None), (ms(1000), Some(id(PEER))), (ms(2000), Some(id(PEER))), (ms(3000), Some(id(PEER)))]);
@@ -194,18 +202,41 @@ fn up_once_a_peer_hello_has_heard_us() {
 fn a_write_that_never_ends_stalls_nothing() {
     let (link, world) = (link(), World::default());
     world.stalled.set(true);
+    let mut up_while_stalled = false;
     drive(&link, &world, ms(5500), |now| {
         if now == ms(1500) {
             world.inbound.borrow_mut().extend(peer_hello(Some(id(ID))));
         }
         if now == ms(3500) {
+            up_while_stalled = link.is_up(now);
             world.stalled.set(false);
         }
     });
     // Frames were taken while every write hung.
-    assert!(link.is_up());
+    assert!(up_while_stalled);
     // The hellos of 0 to 3 s were dropped, not sent late; the next ones are on time.
     assert_eq!(times(&hellos(&world)), [ms(4000), ms(5000)]);
+}
+
+#[test]
+fn down_after_three_periods_without_a_peer_hello_and_up_again_when_they_resume() {
+    let (link, world) = (link(), World::default());
+    let mut up = vec![(ms(0), false)];
+    drive(&link, &world, ms(9000), |now| {
+        let inject = |bytes: &[u8]| world.inbound.borrow_mut().extend(bytes);
+        if [500, 1500, 2500, 7000, 8000].map(ms).contains(&now) {
+            inject(&peer_hello(Some(id(ID))));
+        }
+        // Our own, echoed: no hello of the peer's.
+        if now == ms(4000) {
+            inject(&echo());
+        }
+        if up.last().is_some_and(|(_, up)| *up != link.is_up(now)) {
+            up.push((now, link.is_up(now)));
+        }
+    });
+    // Up from the step after a hello, and down 3 s after the last one, at 5.5 s.
+    assert_eq!(up, [(ms(0), false), (ms(501), true), (ms(5500), false), (ms(7001), true)]);
 }
 
 #[test]

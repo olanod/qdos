@@ -105,7 +105,7 @@ async fn blink(link: &Link, mut panel: Rm690b0<'_>, mut rtc: Rtc<'_>, mut log: U
     loop {
         rtc.rwdt.feed();
         Timer::after_millis(FEED_MS).await;
-        if link.is_up() != up {
+        if link.is_up(Embassy.now()) != up {
             up = !up;
             let _ = writeln!(log, "link {}", if up { "up" } else { "down" });
         }

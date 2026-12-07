@@ -49,16 +49,16 @@ async fn run(path: &str) -> io::Result<()> {
     let (link, clock) = (Link::new(id, IDENTITY), Tokio(Instant::now()));
     tokio::select! {
         ended = link.run(Io(rx), Io(tx), &clock) => ended,
-        never = log_changes(&link) => match never {},
+        never = log_changes(&link, &clock) => match never {},
     }
 }
 
 /// Says when the link goes up or down, as the board does.
-async fn log_changes(link: &Link) -> std::convert::Infallible {
+async fn log_changes(link: &Link, clock: &Tokio) -> std::convert::Infallible {
     let mut up = false;
     loop {
         sleep(Duration::from_millis(50)).await;
-        if link.is_up() != up {
+        if link.is_up(clock.now()) != up {
             up = !up;
             eprintln!("sim: link {}", if up { "up" } else { "down" });
         }
