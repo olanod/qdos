@@ -15,17 +15,15 @@ use embassy_futures::select::{Either, select};
 use embassy_time::{Instant, Timer};
 use esp_bootloader_esp_idf::partitions::{self, PARTITION_TABLE_MAX_LEN};
 use esp_hal::Blocking;
-use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::peripherals::{ADC1, FLASH, RNG};
 use esp_hal::rng::{Rng, TrngSource};
 use esp_hal::rtc_cntl::{Rtc, RwdtStage};
-use esp_hal::spi::master::{Config, Spi};
-use esp_hal::time::{Duration, Rate};
+use esp_hal::time::Duration;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::uart::{self, UartTx};
 use esp_hal::usb::usb_serial_jtag::UsbSerialJtag;
 use esp_storage::FlashStorage;
-use t4_s3::rm690b0::{HEIGHT, Rm690b0, WIDTH};
+use t4_s3::rm690b0::{BLACK, GREEN, HEIGHT, Rm690b0, WHITE, WIDTH};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -36,11 +34,6 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const WATCHDOG_MS: u64 = 4000;
 const FEED_MS: u64 = 1000;
 const _: () = assert!(WATCHDOG_MS - FEED_MS >= 1000);
-
-const SQUARE: u16 = 16;
-const BLACK: u16 = 0x0000;
-const WHITE: u16 = 0xFFFF;
-const GREEN: u16 = 0x07E0;
 
 #[esp_rtos::main]
 async fn main(_spawner: Spawner) -> ! {
@@ -72,19 +65,8 @@ async fn main(_spawner: Spawner) -> ! {
     let timg0 = TimerGroup::new(p.TIMG0);
     esp_rtos::start(timg0.timer0, p.FROM_CPU_INTR0);
 
-    let _panel_power = Output::new(p.GPIO9, Level::High, OutputConfig::default());
-    let reset = Output::new(p.GPIO13, Level::High, OutputConfig::default());
-    // The display binary's bus: one slow clock, which reads need (data sheet §7.6.2).
-    let spi = Spi::new(p.SPI2, Config::default().with_frequency(Rate::from_mhz(5)))
-        .unwrap()
-        .with_sck(p.GPIO15)
-        .with_cs(p.GPIO11)
-        .with_sio0(p.GPIO14)
-        .with_sio1(p.GPIO10)
-        .with_sio2(p.GPIO16)
-        .with_sio3(p.GPIO12);
-    let mut panel = Rm690b0::new(spi, reset);
-    panel.reset().await;
+    let sio = (p.GPIO14, p.GPIO10, p.GPIO16, p.GPIO12);
+    let mut panel = t4_s3::panel(p.SPI2, p.GPIO9, p.GPIO13, p.GPIO15, p.GPIO11, sio).await;
     let init = panel.init().await.and_then(|()| panel.fill(0, 0, WIDTH, HEIGHT, BLACK));
     let _ = writeln!(log, "panel {init:?}");
 
@@ -103,7 +85,6 @@ async fn main(_spawner: Spawner) -> ! {
 /// does: it gives up on a hello that cannot be written after a timeout, and yields
 /// after each chunk it reads, however fast the bytes come.
 async fn blink(link: &Link, mut panel: Rm690b0<'_>, mut rtc: Rtc<'_>, mut log: UartTx<'_, Blocking>) -> ! {
-    let (x, y) = ((WIDTH - SQUARE) / 4 * 2, (HEIGHT - SQUARE) / 4 * 2);
     let (mut lit, mut up) = (false, false);
     loop {
         rtc.rwdt.feed();
@@ -118,7 +99,7 @@ async fn blink(link: &Link, mut panel: Rm690b0<'_>, mut rtc: Rtc<'_>, mut log: U
             (true, false) => WHITE,
             (true, true) => GREEN,
         };
-        if let Err(e) = panel.fill(x, y, SQUARE, SQUARE, colour) {
+        if let Err(e) = panel.square(colour) {
             let _ = writeln!(log, "square {e:?}");
         }
     }

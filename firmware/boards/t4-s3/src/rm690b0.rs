@@ -46,15 +46,25 @@ const INIT: [(u8, &[u8], u64); 13] = [
 /// default), power mode (0A: 08 in sleep, 9C once on) and signal mode (0E: bit 7 is TE).
 const STATUS: [u8; 5] = [0xDA, 0xDB, 0xDC, 0x0A, 0x0E];
 
+/// The side of the square [`Rm690b0::square`] fills.
+const SQUARE: u16 = 16;
+
+/// RGB565 colours.
+pub const BLACK: u16 = 0x0000;
+pub const WHITE: u16 = 0xFFFF;
+pub const GREEN: u16 = 0x07E0;
+
 pub struct Rm690b0<'d> {
     spi: Spi<'d, Blocking>,
     reset: Output<'d>,
+    /// The panel's supply, on while this is held.
+    _power: Output<'d>,
 }
 
 impl<'d> Rm690b0<'d> {
     /// Takes the bus with SIO0 on the panel's SDA: reads come back on that one line.
-    pub fn new(spi: Spi<'d, Blocking>, reset: Output<'d>) -> Self {
-        Self { spi, reset }
+    pub fn new(spi: Spi<'d, Blocking>, reset: Output<'d>, power: Output<'d>) -> Self {
+        Self { spi, reset, _power: power }
     }
 
     /// LilyGO's reset pulse and timings (LilyGo_AMOLED.cpp, `initBUS`).
@@ -115,6 +125,12 @@ impl<'d> Rm690b0<'d> {
             )?;
         }
         Ok(())
+    }
+
+    /// Fills a small square at the centre of the glass, on the even coordinates the
+    /// controller takes.
+    pub fn square(&mut self, rgb565: u16) -> Result<(), Error> {
+        self.fill((WIDTH - SQUARE) / 4 * 2, (HEIGHT - SQUARE) / 4 * 2, SQUARE, SQUARE, rgb565)
     }
 
     fn write(&mut self, cmd: u8, params: &[u8]) -> Result<(), Error> {
