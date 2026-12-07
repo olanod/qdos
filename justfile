@@ -23,6 +23,7 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
+    cargo check -p qdos-system
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings

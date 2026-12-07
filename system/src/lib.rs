@@ -20,10 +20,10 @@ use tracing::{error, info, trace, warn};
 
 use crate::{line_ring::LineRing, system::Outcome};
 
-#[cfg(not(feature = "distro"))]
+#[cfg(not(feature = "distro-linux"))]
 #[path = "hw/container.rs"]
 pub mod hw;
-#[cfg(feature = "distro")]
+#[cfg(feature = "distro-linux")]
 pub mod hw;
 pub mod bus;
 mod child;

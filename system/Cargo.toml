@@ -41,5 +41,4 @@ link = { path = "../support/link" }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:tty"]
-distro-linux = ["distro"]
+distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:tty"]
