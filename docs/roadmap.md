@@ -517,6 +517,12 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   trial with our script, and slot B committed 30 s after "System ready". A second
   update to slot A was cut short by a power cut. It rolled back to B and was armed
   again (attempt 2 of 3), then committed on the next boot.
+- Power-off and restart on the board, 2026-12-07: `boot.scr` starts the ARISC, the
+  power-management core (e2297ec). Power-off then works, and a restart resets the
+  board 0.70 s after sysrq's reset, five times in a row, instead of waiting for the
+  watchdog. A trial crashed by a kernel panic rolled back to A and was armed again,
+  then committed. A `uboot.env` drops U-Boot's countdown and USB scan: "System
+  ready" now comes about 35 s after power-on, 16.7 s of which is DRAM training.
 - The T4-S3 on the A7Z's USB-C port, 2026-12-07: the daemon started the companion
   on `ttyACM0` without privileges, and it came up running the carried firmware
   (identity 27387fc3), so it was not flashed. When unplugged, the companion

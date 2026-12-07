@@ -329,8 +329,8 @@ at 865c199.
     consumed: wrote seq=8 next=B", slot A with `qd.trial`, the bundle "ignored, a
     trial is running", and "Committed slot A" 30.0 s after "System ready".
 
-  Every reset here was a power cut. Not yet seen on the board: a trial that resets on
-  its own (a panic or the watchdog) before it commits.
+  Every reset here was a power cut. A trial that resets on its own, by a panic, ran
+  later (below, "A trial that crashes").
 - **The T4-S3 on the USB-C port.** When the T4 was unplugged and plugged in again,
   the daemon logged "Companion ended: exit code 1" and "starting again in 1 s if its
   device is there". 4.7 s later, once the T4 was back, it logged "Started the
@@ -371,6 +371,16 @@ at 865c199.
     "rebooting after a failure", then the first stage's banner 0.70 s after "sysrq:
     Resetting" each time (0.696 to 0.700 s). Each boot came back from the card to
     "System ready" and mounted the root. None came back in FEL.
+  - A trial that crashes. Bundle version 4, built at e2297ec, came from the card
+    reader and was "written to slot B, armed". A SysRq restart booted it as a trial:
+    "trial of B consumed: wrote seq=3 next=A", then "Booted slot B". SysRq `c` at
+    9.5 s of uptime gave "Kernel panic - not syncing: sysrq triggered crash" and
+    "Rebooting in 5 seconds..". The board reset through the ARISC and came back from
+    the card in slot A ("seq=3 slot=A next=A"). The daemon logged "Bundle ea6db1ad
+    version 4: its trial in slot B did not commit" and armed B again; the next boot
+    read "seq=4 slot=A next=B". One more SysRq restart booted the trial ("wrote seq=5
+    next=A"), and "Committed slot B" came 30 s after "System ready". No hands were
+    needed after the reader was plugged in.
 - **U-Boot runs the card at 25 MHz in legacy mode.** `mmc info` gives "SD version
   1.0", "Mode: MMC legacy", 4-bit, so a slot loads at 5.7 MiB/s. Its I2C bus 0
   (`i2c@2510000`) answered `i2c probe` with no device. Bus 1 is the PMIC's and was not
