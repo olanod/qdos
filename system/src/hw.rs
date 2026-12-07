@@ -639,7 +639,8 @@ impl Devices {
     }
 
     /// Mounts the partition `name` as the root if `qd.root` names it and no root is
-    /// mounted yet. Otherwise only the updater reads it, for a bundle.
+    /// mounted yet: a partition's UUID is read from its disk's GPT. Otherwise only the
+    /// updater reads it, for a bundle.
     async fn add_block(&mut self, name: &str) {
         if !self.disks.insert(name.to_owned()) {
             return;
