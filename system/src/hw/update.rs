@@ -258,13 +258,12 @@ impl Task {
             record.pending = None;
             // The image itself is bad; not a read error, which may be a drive pulled
             // out, nor the slot's, nor a stop.
-            if matches!(e, bundle::Error::Hash | bundle::Error::ReadBack | bundle::Error::ImageLength(_)) {
+            let failed = matches!(e, bundle::Error::Hash | bundle::Error::ReadBack | bundle::Error::ImageLength(_));
+            if failed {
                 record.fail(tag.0.id);
-                warn!("{tag} failed: {e}");
-            } else {
-                warn!("{tag}: not installed: {e}");
             }
-            return self.keep(&record, tag);
+            self.keep(&record, tag);
+            return if failed { warn!("{tag} failed: {e}") } else { warn!("{tag}: not installed: {e}") };
         }
         match self.arm(&mut record, pending) {
             Ok(()) => info!("{tag}: written to slot {target}, armed"),
@@ -273,7 +272,8 @@ impl Task {
     }
 
     /// Saves `record`, about the bundle of `tag`, after a step that needs it on the
-    /// device only to save work: the next boot finds out what it was otherwise.
+    /// device only to save work: the next boot finds out what it was otherwise. The
+    /// step is logged after, so that its line tells the record is on the device.
     fn keep(&self, record: &Record, tag: Tag) {
         if let Err(e) = save(Path::new(RECORD_DIR), record) {
             warn!("{tag}: the update record cannot be written: {e}");

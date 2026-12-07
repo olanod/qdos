@@ -547,7 +547,9 @@ The updater (`system/src/hw/update.rs`), as built:
   slot B, armed`, `... ignored, a trial is running`, `... already in slot B`,
   `... ignored, it failed before`, `... failed: <why>`, `Bundle 9c48a0ff version 2:
   its trial in slot B did not commit`, `Slot B armed again (attempt 2 of 3)`,
-  `...: committed in slot B`.
+  `...: committed in slot B`. A line that tells of a change to the record, such as
+  `failed` or `committed`, is logged once the record is on the device, or after the
+  warning that it cannot be written.
 - In the boot chain the write of a 70 MB image (the quick build's), with its hash and
   read-back, took 8 s with three VMs running and 18 s with nine.
 
