@@ -28,6 +28,10 @@ struct World {
     inbound: RefCell<VecDeque<u8>>,
     /// The stream ends once `inbound` is read.
     closed: Cell<bool>,
+    /// The stream is always ready with more noise, as a writer faster than the link.
+    flooded: Cell<bool>,
+    /// Reads in the current step.
+    reads: Cell<u32>,
     /// Each write the link finished, and when.
     written: RefCell<Vec<(Duration, Vec<u8>)>>,
     /// Writes wait for as long as this holds.
@@ -57,7 +61,15 @@ impl ErrorType for Tx<'_> {
 
 impl Read for Rx<'_> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Infallible> {
+        let reads = self.0.reads.get() + 1;
+        self.0.reads.set(reads);
+        // Fails where a link that never yields would hang the test.
+        assert!(reads < 1000, "the link reads on and lets nothing else run");
         poll_fn(|_| {
+            if self.0.flooded.get() {
+                buf.fill(0x55);
+                return Poll::Ready(Ok(buf.len()));
+            }
             let mut inbound = self.0.inbound.borrow_mut();
             if inbound.is_empty() && !self.0.closed.get() {
                 return Poll::Pending;
@@ -89,6 +101,7 @@ fn drive(link: &Link, world: &World, end: Duration, mut each: impl FnMut(Duratio
     let mut run = pin!(link.run(Rx(world), Tx(world), world));
     let mut cx = Context::from_waker(Waker::noop());
     while world.now.get() <= end {
+        world.reads.set(0);
         each(world.now.get());
         if let Poll::Ready(ended) = run.as_mut().poll(&mut cx) {
             return Some(ended);
@@ -193,6 +206,14 @@ fn a_write_that_never_ends_stalls_nothing() {
     assert!(link.is_up());
     // The hellos of 0 to 3 s were dropped, not sent late; the next ones are on time.
     assert_eq!(times(&hellos(&world)), [ms(4000), ms(5000)]);
+}
+
+#[test]
+fn a_reader_that_is_always_ready_stalls_no_hello() {
+    let (link, world) = (link(), World::default());
+    world.flooded.set(true);
+    assert_eq!(drive(&link, &world, ms(5500), |_| {}), None);
+    assert_eq!(times(&hellos(&world)), (0..6).map(|n| PERIOD * n).collect::<Vec<_>>());
 }
 
 #[test]

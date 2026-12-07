@@ -592,7 +592,9 @@ firmware/
   port beside a loop that feeds the watchdog and blinks the display binary's square,
   white while the link is down and green while it is up. The USB port carries link
   frames alone, except a panic's text, which esp-backtrace prints there before the
-  reset. The watchdog is fed only by that loop, which the link cannot hold up; if the
+  reset. The watchdog is fed only by that loop, which shares a task with the link: the
+  link yields after each chunk it reads, since the port's read returns at once while
+  it holds bytes and a fast writer would otherwise keep the loop from running. If the
   link task ever returned, the firmware panics and resets rather than run on without
   it. The test binaries keep their log on the USB port (esp-println's backend is one
   per package).
@@ -624,8 +626,9 @@ firmware/
   so that `sim`'s features (embedded-io's `std`) stay out of the Xtensa build.
 - **Tests** (`just test`): `app` against a fake stream and clock stepped by the
   millisecond (the hello's cadence, up after a peer's hello that heard us, a write
-  that never ends stalls neither the reads nor the next hellos, the end of the
-  stream, a session id of 0 drawn again); `sim` against a `link` endpoint on its
+  that never ends stalls neither the reads nor the next hellos, a stream always
+  ready with more bytes stalls no hello, the end of the stream, a session id of 0
+  drawn again); `sim` against a `link` endpoint on its
   socket (both up within four periods, and the sim exits when the socket closes);
   `esprom`'s identity against built images, changed and cut.
 - Also built: a display test and the test binaries that milestone 2 recovers from

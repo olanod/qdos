@@ -6,7 +6,10 @@
 #![forbid(unsafe_code)]
 
 use core::{cell::RefCell, future::Future, num::NonZeroU32, time::Duration};
-use embassy_futures::select::{Either, select};
+use embassy_futures::{
+    select::{Either, select},
+    yield_now,
+};
 use embedded_io_async::{Read, Write};
 use link::{Decoder, Frame, Session, WIRE_MAX};
 
@@ -73,6 +76,10 @@ impl Link {
                     self.session.borrow_mut().receive(frame);
                 }
             }
+            // A port's read returns at once while it holds bytes, so a writer faster
+            // than this loop would keep the hellos, and whatever shares the task, from
+            // ever running.
+            yield_now().await;
         }
     }
 
