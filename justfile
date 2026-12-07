@@ -30,6 +30,7 @@ test:
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
+    cargo clippy -p bench -- -D warnings
     cargo clippy -p app -p sim --all-targets -- -D warnings
 
 # ── Companion firmware ───────────────────────────────────────────
@@ -55,6 +56,45 @@ sim socket:
 # Build that image and write it into the T4-S3 on `tty`, through its ROM.
 flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
     cargo run -p esprom -- {{ tty }} flash 16M 0x0={{ fw }}/{{ bin }}.merged.bin
+
+# ── The A7Z on the bench ─────────────────────────────────────────
+
+# `bench`: one process holds the board's console (the CH343 adapter, found by its USB
+# ids) for a whole step, reopening it when it goes, its lines stamped with the seconds
+# since the start and its raw bytes appended to target/bench/console.log.
+bench := "cargo run -q -p bench --profile quick --"
+
+# Flags are `bench console --help`'s, such as `--for 60` or `--until login:`.
+# Watch the A7Z's console until stopped.
+console *flags:
+    {{ bench }} console {{ flags }}
+
+# Stop the A7Z at U-Boot's prompt: power it on within `seconds`.
+uboot seconds="600":
+    {{ bench }} console --uboot --for {{ seconds }}
+
+# Send the A7Z's Linux the magic SysRq `key` (`h` lists them) and watch for `seconds`.
+sysrq key seconds="10":
+    {{ bench }} console --sysrq {{ key }} --for {{ seconds }}
+
+# U-Boot reads the card back into RAM at 0x80000000 and prints its CRC-32, which must
+# be the image's. Power the board on within ten minutes.
+# Write `image`, exactly 1 GiB, to the A7Z's card through U-Boot's fastboot and check it.
+a7z_card image="out/qdos-a7z.img":
+    if (ls {{ image }} | get 0.size) != 1GiB { error make { msg: "{{ image }} is not 1 GiB" } }
+    {{ bench }} console --uboot --send "fastboot usb 0" --for 600
+    fastboot flash 0:0 {{ image }}
+    {{ bench }} console --ctrl-c --until "=>" --for 10
+    let card = ({{ bench }} console --send "mmc dev 0; mmc read 0x80000000 0 0x200000; crc32 0x80000000 0x40000000" \
+        --until "==> [0-9a-f]{8}" --for 300 | tee { print } | parse -r "==> (?<crc>[0-9a-f]{8})" | last | get crc); \
+    let image = ({{ bench }} crc32 {{ image }} | str trim); \
+    if $card != $image { error make { msg: $"the card's CRC-32 is ($card), the image's ($image)" } }; \
+    print $"the card holds the image, CRC-32 ($card)"
+
+# Through UDisks2, without root; any disk not of exactly `size` bytes is refused.
+# Write `bundle` to the start of the USB stick `device` (such as sdb) and read it back.
+stick bundle device size:
+    {{ bench }} stick {{ bundle }} --device {{ device }} --size {{ size }}
 
 # ── Install (build + pack initrd) ───────────────────────────────
 

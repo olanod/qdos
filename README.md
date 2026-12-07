@@ -48,6 +48,11 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: a normal boot that writes nothing, a trial cut short, an unloadable kernel, a failing trial that rolls back, an applied update bundle, and an update cut short (about 20 s) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit: an armed slot is committed, and lost state is written again (about 80 s) |
 | `just rc` | run the daemon in a podman container |
+| `just console [flags…]` | watch the A7Z's serial console (the CH343 adapter), reopened when it goes, lines stamped with seconds, raw bytes appended to `target/bench/console.log`; flags as in `bench console --help`, e.g. `--until login: --for 120` |
+| `just uboot [seconds]` | stop the A7Z at U-Boot's prompt: power it on within `seconds` (600) |
+| `just sysrq <key> [seconds]` | send the A7Z's Linux a magic SysRq key over the console and watch for `seconds` (10) |
+| `just a7z_card [image]` | write the 1 GiB `out/qdos-a7z.img` to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
+| `just stick <bundle> <device> <size>` | write a file to the start of a USB stick (`sdb`) through UDisks2, without root, refusing any disk not of exactly `size` bytes, and read it back |
 
 The `quick` profile skips LTO and keeps line tables for fast rebuilds; images for
 hardware use `release`. qdboot builds with exactly the package versions in the board's
