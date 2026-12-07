@@ -514,8 +514,9 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   next boot, so there a watchdog reset is not detected.
 - A/B on the board, 2026-12-07: a bundle on a USB card reader in the USB-C port
   (host mode works) was written to slot B and armed, Radxa's U-Boot consumed the
-  trial with our script, and slot B committed 30 s after "System ready". Not yet
-  on the board: a rollback.
+  trial with our script, and slot B committed 30 s after "System ready". A second
+  update to slot A was cut short by a power cut. It rolled back to B and was armed
+  again (attempt 2 of 3), then committed on the next boot.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.

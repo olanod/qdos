@@ -316,8 +316,21 @@ at 865c199.
   - The daemon: "Booted slot B", "System ready", "Mounted root mmcblk1p6",
     "Bundle 1e833d92 version 2 on sda: ignored, a trial is running", and 30.0 s after
     "System ready", "Committed slot B".
-  Not seen on the board yet: a rollback (a trial that fails or is cut short), and the
-  next boot's "committed in slot B" from the updater.
+- **A rollback, then the update again.** A second bundle (version 3, image built from
+  0acd329) was written to the card the same way. With slot B committed, the daemon
+  logged "Bundle a0647b2b version 3 on sda: written to slot A, armed". Then:
+  - A power cycle: "state copy1: seq=5 slot=B next=A", "trial of A consumed: wrote
+    seq=6 next=B at block 28800", then slot A with `qd.trial` and "Booted slot A".
+    Power was cut there, before the commit.
+  - The next boot: "state copy2: seq=6 slot=B next=B", slot B without `qd.trial`, and
+    the daemon: "Bundle a0647b2b version 3: its trial in slot A did not commit", then
+    "Slot A armed again (attempt 2 of 3)" 3 s after "System ready".
+  - One more power cycle, left alone: "state copy1: seq=7 slot=B next=A", "trial of A
+    consumed: wrote seq=8 next=B", slot A with `qd.trial`, the bundle "ignored, a
+    trial is running", and "Committed slot A" 30.0 s after "System ready".
+
+  Every reset here was a power cut. Not yet seen on the board: a trial that resets on
+  its own (a panic or the watchdog) before it commits.
 - **SysRq** is off by default in Radxa's kernel (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0`):
   a serial BREAK does nothing unless the command line has `sysrq_always_enabled`.
   `/proc/sysrq-trigger`, which the restart uses, is not affected.

@@ -93,8 +93,9 @@ the card.
 of ours runs before `boot.scr`. Built and read back byte by byte without mounting it;
 booted to "System ready" on 2026-12-07, first without its root, then with it (79315fd),
 and through a whole update: a bundle from a USB drive written to slot B and armed, the
-trial consumed by `boot.scr`, slot B committed (`research/a7z-stock.md`, "Our image
-on the board").
+trial consumed by `boot.scr`, slot B committed. A second update, to slot A, was cut
+short by a power cut. It rolled back to B, was armed again (attempt 2 of 3) and then
+committed (`research/a7z-stock.md`, "Our image on the board").
 
 - **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
   stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
