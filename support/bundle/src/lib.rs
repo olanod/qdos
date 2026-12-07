@@ -18,7 +18,7 @@
 //! The signature is SLH-DSA (FIPS 205), hash-based, with the parameter set
 //! SLH-DSA-SHA2-256s: pure, not pre-hashed, with an empty context, and deterministic,
 //! so the same key gives the same bundle for the same image. The format before,
-//! [`MAGIC_ED25519`], was signed with Ed25519 and is refused by its tag.
+//! `QDSLOT01`, was signed with Ed25519; its tag is not [`MAGIC`], so it is refused.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -46,8 +46,6 @@ pub type VerifyingKey = slh_dsa::VerifyingKey<Sha2_256s>;
 
 /// The format tag, which also opens the signed message.
 pub const MAGIC: [u8; 8] = *b"QDSLOT02";
-/// The tag of the format before, signed with Ed25519, which is refused.
-pub const MAGIC_ED25519: [u8; 8] = *b"QDSLOT01";
 /// The longest manifest a reader takes.
 pub const MANIFEST_MAX: usize = 1024;
 /// The longest board name.
@@ -76,20 +74,11 @@ pub struct Manifest {
     pub image_sha256: [u8; 32],
 }
 
-/// Which versions a device takes. The policy is not decided, so the caller says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Versions {
-    Any,
-    /// Only versions greater than this one.
-    Above(u64),
-}
-
-/// What the device accepts.
+/// What the device accepts: bundles signed with `key` for `board`, at any version.
 #[derive(Clone, Copy, Debug)]
 pub struct Accept<'a> {
     pub key: &'a VerifyingKey,
     pub board: &'a str,
-    pub versions: Versions,
 }
 
 /// Why a bundle was not applied.
@@ -101,8 +90,6 @@ pub enum Error {
     Truncated,
     /// It does not start with [`MAGIC`].
     Magic,
-    /// It starts with [`MAGIC_ED25519`].
-    Ed25519,
     /// The header gives a manifest longer than [`MANIFEST_MAX`].
     ManifestLength(usize),
     /// The signature does not hold for the key.
@@ -111,8 +98,6 @@ pub enum Error {
     Manifest,
     /// The manifest names another board.
     Board(String),
-    /// The version is one the caller refuses.
-    Version(u64),
     /// The image is not whole blocks, is empty, or is larger than the slot.
     ImageLength(u64),
     /// The image is not the one the manifest names.
@@ -129,12 +114,10 @@ impl fmt::Display for Error {
             Self::Read(e) => write!(f, "reading the bundle: {e}"),
             Self::Truncated => f.write_str("the bundle ends before its image does"),
             Self::Magic => f.write_str("not a slot bundle"),
-            Self::Ed25519 => f.write_str("a slot bundle of the old format, signed with Ed25519, which is no longer taken"),
             Self::ManifestLength(n) => write!(f, "a manifest of {n} bytes, at most {MANIFEST_MAX} allowed"),
             Self::Signature => f.write_str("the bundle's signature does not hold"),
             Self::Manifest => f.write_str("the signed manifest cannot be read"),
             Self::Board(board) => write!(f, "the bundle is for board {board:?}"),
-            Self::Version(v) => write!(f, "version {v} is refused"),
             Self::ImageLength(n) => write!(f, "an image of {n} bytes does not fit the slot in whole blocks"),
             Self::Hash => f.write_str("the image does not match the manifest's hash"),
             Self::ReadBack => f.write_str("the slot does not read back what was written"),
@@ -250,16 +233,14 @@ pub struct Verified {
 
 /// Reads the header, the manifest and the signature from `bundle`, and checks them
 /// against `accept`: the signature first, nothing but the 10-byte header parsed before
-/// it holds, then the manifest, which must decode with no byte left over, name the
-/// board and a version `accept` takes. `bundle` is left at the image's first byte.
+/// it holds, then the manifest, which must decode with no byte left over and name the
+/// board `accept` takes. `bundle` is left at the image's first byte.
 pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, Error> {
     let mut header = [0; MAGIC.len() + 2];
     read_exact(bundle, &mut header)?;
     let [tag @ .., len_0, len_1] = header;
-    match tag {
-        MAGIC => {}
-        MAGIC_ED25519 => return Err(Error::Ed25519),
-        _ => return Err(Error::Magic),
+    if tag != MAGIC {
+        return Err(Error::Magic);
     }
     let len = u16::from_le_bytes([len_0, len_1]) as usize;
     if len > MANIFEST_MAX {
@@ -278,7 +259,7 @@ pub fn read_header(bundle: &mut impl Read, accept: &Accept) -> Result<Verified, 
 }
 
 /// The manifest of the signed `bytes`, if they decode with no byte left over and name
-/// the board and a version `accept` takes.
+/// the board `accept` takes.
 fn manifest(bytes: &[u8], accept: &Accept) -> Result<Manifest, Error> {
     let manifest = match postcard::take_from_bytes::<Manifest>(bytes) {
         Ok((manifest, [])) => manifest,
@@ -286,11 +267,6 @@ fn manifest(bytes: &[u8], accept: &Accept) -> Result<Manifest, Error> {
     };
     if manifest.board != accept.board {
         return Err(Error::Board(manifest.board));
-    }
-    if let Versions::Above(n) = accept.versions
-        && manifest.version <= n
-    {
-        return Err(Error::Version(manifest.version));
     }
     Ok(manifest)
 }
@@ -400,12 +376,12 @@ mod tests {
 
     /// What a signature lets through to the decoder: any bytes, and a valid manifest
     /// with one byte changed. The decoder must not panic, and takes only a manifest of
-    /// the board at a version above the one refused. (Signed, as in the integration
-    /// tests, each of these would take a third of a second.)
+    /// the board. (Signed, as in the integration tests, each of these would take a third
+    /// of a second.)
     #[test]
     fn any_signed_bytes_reach_the_decoder() {
         let key = VerifyingKey::try_from(&[0; PUBLIC_KEY][..]).unwrap();
-        let accept = Accept { key: &key, board: "b", versions: Versions::Above(5) };
+        let accept = Accept { key: &key, board: "b" };
         let valid = Manifest { board: "b".into(), version: 6, image_len: BLOCK, image_sha256: [3; 32] };
         let valid = postcard::to_allocvec(&valid).unwrap();
         let mut state = 0u64;
@@ -428,7 +404,7 @@ mod tests {
                 }
             };
             if let Ok(manifest) = manifest(&bytes, &accept) {
-                assert!(manifest.board == "b" && manifest.version > 5, "{manifest:?}");
+                assert_eq!(manifest.board, "b", "{manifest:?}");
                 accepted += 1;
             }
         }

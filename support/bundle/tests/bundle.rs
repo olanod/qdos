@@ -1,5 +1,5 @@
 use bundle::{
-    Accept, BLOCK, Error, FileSlot, Keypair, MAGIC, MANIFEST_MAX, Manifest, SEEDS, SIGNATURE, SigningKey, Slot, Versions,
+    Accept, BLOCK, Error, FileSlot, Keypair, MAGIC, MANIFEST_MAX, Manifest, SEEDS, SIGNATURE, SigningKey, Slot,
     holds, key_pair, read_header, secret_key, write, write_image,
 };
 use sha2::{Digest, Sha256};
@@ -109,7 +109,7 @@ fn apply(mut bundle: &[u8], accept: &Accept, slot: &mut impl Slot) -> Result<Man
 
 fn apply_to(bundle: &[u8], slot: &mut MemSlot) -> Result<Manifest, Error> {
     let key = key().verifying_key();
-    apply(bundle, &Accept { key: &key, board: BOARD, versions: Versions::Any }, slot)
+    apply(bundle, &Accept { key: &key, board: BOARD }, slot)
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn a_file_slot_writes_its_range_only() {
     let image = image(5, 4);
     let range = SLOT as u64..2 * SLOT as u64;
     let key = key().verifying_key();
-    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let accept = Accept { key: &key, board: BOARD };
     apply(&bundle_of(&image, 1), &accept, &mut FileSlot::new(&file, range.clone())).unwrap();
 
     let mut disk = vec![0; 3 * SLOT];
@@ -215,7 +215,7 @@ fn bytes_after_the_image_are_not_read() {
     let bundle = bundle_of(&image, 1);
     let padded = [&bundle[..], &[0x55; 700]].concat();
     let key = key().verifying_key();
-    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let accept = Accept { key: &key, board: BOARD };
     let mut rest = &padded[..];
     let verified = read_header(&mut rest, &accept).unwrap();
     let mut slot = MemSlot::new();
@@ -230,7 +230,7 @@ fn the_header_names_the_bundle() {
     let image = image(1, 17);
     let bundle = bundle_of(&image, 4);
     let key = key().verifying_key();
-    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let accept = Accept { key: &key, board: BOARD };
     let mut rest = &bundle[..];
     let verified = read_header(&mut rest, &accept).unwrap();
     let len = u16::from_le_bytes([bundle[8], bundle[9]]) as usize;
@@ -310,25 +310,25 @@ fn a_failing_slot_never_ends_with_the_first_block() {
 fn refusals_come_before_any_write() {
     let image = image(2, 10);
     let other = key_pair(&[8; SEEDS]);
-    let check = |bundle: &[u8], key: &SigningKey, board: &str, versions: Versions, expected: fn(&Error) -> bool| {
+    let check = |bundle: &[u8], key: &SigningKey, board: &str, expected: fn(&Error) -> bool| {
         let mut slot = MemSlot::new();
         let key = key.verifying_key();
-        let result = apply(bundle, &Accept { key: &key, board, versions }, &mut slot);
+        let result = apply(bundle, &Accept { key: &key, board }, &mut slot);
         assert!(result.as_ref().is_err_and(expected), "{result:?}");
         assert!(slot.untouched(), "{result:?}: the slot was written");
     };
     let bundle = bundle_of(&image, 7);
-    check(&bundle, &other, BOARD, Versions::Any, |e| matches!(e, Error::Signature));
-    check(&bundle, key(), "librem5", Versions::Any, |e| matches!(e, Error::Board(b) if b == BOARD));
-    check(&bundle, key(), BOARD, Versions::Above(7), |e| matches!(e, Error::Version(7)));
-    check(&bundle, key(), BOARD, Versions::Above(u64::MAX), |e| matches!(e, Error::Version(7)));
+    check(&bundle, &other, BOARD, |e| matches!(e, Error::Signature));
+    check(&bundle, key(), "librem5", |e| matches!(e, Error::Board(b) if b == BOARD));
+    // Another tag, such as that of the format before, signed with Ed25519.
+    for tag in [b"QDSLOT01", b"QDSLOT03"] {
+        check(&[&tag[..], &bundle[MAGIC.len()..]].concat(), key(), BOARD, |e| matches!(e, Error::Magic));
+    }
     let mut big = vec![];
     write(&mut big, BOARD, 1, &self::image(SLOT / B + 1, 11), key()).unwrap();
-    check(&big, key(), BOARD, Versions::Any, |e| matches!(e, Error::ImageLength(n) if *n == SLOT as u64 + BLOCK));
+    check(&big, key(), BOARD, |e| matches!(e, Error::ImageLength(n) if *n == SLOT as u64 + BLOCK));
 
-    let mut slot = MemSlot::new();
-    let key = key().verifying_key();
-    apply(&bundle, &Accept { key: &key, board: BOARD, versions: Versions::Above(6) }, &mut slot).unwrap();
+    apply_to(&bundle, &mut MemSlot::new()).unwrap();
 }
 
 #[test]
@@ -373,23 +373,6 @@ fn the_format_is_as_documented() {
     assert_eq!(signed(manifest, &image), bundle);
     let decoded: Manifest = postcard::from_bytes(manifest).unwrap();
     assert_eq!(decoded.image_len, B as u64);
-}
-
-/// A bundle of the format before, signed with Ed25519, as qdboot wrote one until
-/// 2026-12-06 (`ed25519.bundle`), is refused by its tag, past which nothing is read.
-#[test]
-fn an_ed25519_bundle_is_refused() {
-    let old = include_bytes!("ed25519.bundle");
-    let key = key().verifying_key();
-    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
-    let mut rest = &old[..];
-    let error = read_header(&mut rest, &accept).unwrap_err();
-    assert!(matches!(error, Error::Ed25519), "{error:?}");
-    assert!(error.to_string().contains("Ed25519"), "{error}");
-    assert_eq!(rest, &old[10..]);
-    let mut slot = MemSlot::new();
-    assert!(apply_to(old, &mut slot).is_err());
-    assert!(slot.untouched());
 }
 
 /// One byte changed in the manifest or the signature fails the signature; in the

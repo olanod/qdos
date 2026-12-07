@@ -10,7 +10,7 @@
 mod common;
 
 use bootstate::{Copies, Position, Seq, Slot, State, Write, env::Blob};
-use bundle::{Accept, FileSlot, Keypair, SigningKey, VerifyingKey, Versions};
+use bundle::{Accept, FileSlot, Keypair, SigningKey, VerifyingKey};
 use common::Vm;
 use std::{
     env,
@@ -572,7 +572,7 @@ fn signed(image: &[u8], version: u64) -> (Vec<u8>, String) {
     bundle::write(&mut bundle, BOARD, version, image, &dev_key()).unwrap();
     // Checked with the key the image carries.
     let public = VerifyingKey::try_from(&fs::read(keys.join("dev.pub")).unwrap()[..]).expect("keys/dev.pub is a key");
-    let accept = Accept { key: &public, board: BOARD, versions: Versions::Any };
+    let accept = Accept { key: &public, board: BOARD };
     let id = bundle::read_header(&mut &bundle[..], &accept).expect("keys/dev.key is the private half of keys/dev.pub").id;
     let tag = format!("Bundle {:02x}{:02x}{:02x}{:02x} version {version}", id[0], id[1], id[2], id[3]);
     (bundle, tag)
@@ -606,7 +606,7 @@ fn bundle_of(image: &[u8]) -> Vec<u8> {
 /// Applies `bundle` to the slot at `range` of `disk`, as the updater does.
 fn apply_bundle(disk: &File, range: Range<u64>, mut bundle: &[u8]) -> Result<(), bundle::Error> {
     let key = bundle_key().verifying_key();
-    let accept = Accept { key: &key, board: BOARD, versions: Versions::Any };
+    let accept = Accept { key: &key, board: BOARD };
     let verified = bundle::read_header(&mut bundle, &accept)?;
     bundle::write_image(&mut bundle, &verified.manifest, &mut FileSlot::new(disk, range))
 }

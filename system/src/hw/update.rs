@@ -14,7 +14,7 @@ use std::{
 };
 
 use bootstate::Slot;
-use bundle::{Accept, FileSlot, Manifest, VerifyingKey, Versions};
+use bundle::{Accept, FileSlot, Manifest, VerifyingKey};
 use tokio::{sync::mpsc, task};
 use tracing::{debug, info, warn};
 
@@ -206,7 +206,7 @@ impl Task {
             Err(e) => return debug!("Updater: {name} is not read: {e}"),
         };
         let mut reader = Stoppable { file, bus: &self.bus };
-        let accept = Accept { key: &self.trust.key, board: &self.trust.board, versions: Versions::Any };
+        let accept = Accept { key: &self.trust.key, board: &self.trust.board };
         let verified = match bundle::read_header(&mut reader, &accept) {
             Ok(verified) => verified,
             Err(e) => return warn!("Bundle on {name} refused: {e}"),
@@ -305,8 +305,7 @@ struct Source {
 
 /// Where bundles come from: a whole disk that is not the root's and starts with the
 /// bundle tag, such as a USB stick the laptop wrote with `dd`, or a drive given to
-/// QEMU. `None` for any other device. A bundle of the Ed25519 format is let through,
-/// for the reader to refuse by name.
+/// QEMU. `None` for any other device.
 fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
     let sys = Path::new("/sys/class/block").join(name);
     if sys.join("partition").exists() || std::fs::canonicalize(&sys)? == storage::disk_of(root)? {
@@ -318,7 +317,7 @@ fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         read => read?,
     }
-    if tag != bundle::MAGIC && tag != bundle::MAGIC_ED25519 {
+    if tag != bundle::MAGIC {
         return Ok(None);
     }
     let len = file.seek(SeekFrom::End(0))?;
