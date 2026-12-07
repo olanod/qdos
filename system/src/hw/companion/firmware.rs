@@ -218,10 +218,7 @@ impl Firmware {
         let says = Says(event, self);
         match decide(&self.record, &now, event) {
             Action::Nothing | Action::Leave(Left::NoFirmware) => None,
-            Action::Flash(image) => {
-                info!("The MCU {says}: flashing {}", self.name(image));
-                self.hand(image)
-            }
+            Action::Flash(image) => self.hand(image, event),
             Action::Count(image) => {
                 let id = self.identity(image)?;
                 self.record.count(id);
@@ -261,9 +258,12 @@ impl Firmware {
         }
     }
 
-    /// The firmware `image`, to hand over, once the record is known to be writable.
-    fn hand(&mut self, image: Image) -> Option<Hand> {
+    /// The firmware `image`, to hand over about `event`, once the record is known to
+    /// be writable. Logged either way.
+    fn hand(&mut self, image: Image, event: Event) -> Option<Hand> {
+        let says = Says(event, self).to_string();
         if self.broken || self.run.handed.is_some() {
+            info!("The MCU {says}: {} not handed over", self.name(image));
             return None;
         }
         let file = match image {
@@ -274,6 +274,7 @@ impl Firmware {
         let ready = file.and_then(|file| self.save().map(|()| file));
         match ready {
             Ok(file) => {
+                info!("The MCU {says}: flashing {}", self.name(image));
                 self.run.handed = Some((image, false));
                 Some(Hand { file, flash_size })
             }
