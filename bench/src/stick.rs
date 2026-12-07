@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     error::Error,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::fd::{FromRawFd, OwnedFd},
     path::Path,
 };
@@ -39,6 +39,11 @@ pub fn write(file: &Path, device: &str, size: u64) -> Result<(), Box<dyn Error>>
         return Err(format!("{} is larger than {name}", file.display()).into());
     }
     let mut disk = open(&mut bus, &object, "OpenForRestore")?;
+    // The size again, of what was opened: the name may have moved to another disk.
+    if disk.seek(SeekFrom::End(0))? != size {
+        return Err(format!("{name} changed before it was opened: not written").into());
+    }
+    disk.rewind()?;
     let mut want = Sha256::new();
     let len = crate::chunks(src, |chunk| {
         want.update(chunk);

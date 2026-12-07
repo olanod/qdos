@@ -1,6 +1,9 @@
 //! Drives a development board from the bench: its serial console, the CRC-32 of an
 //! image written to it, a USB stick for it.
 
+#![deny(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use bench::console::{self, Port, Steps};
 use clap::Parser;
 use std::{
