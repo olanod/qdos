@@ -362,29 +362,15 @@ impl fmt::Display for Tag<'_> {
 }
 
 const RECORD: &str = "record";
-/// Far above a record's size, which is bounded: a longer file does not decode.
-const RECORD_MAX: u64 = 64 << 10;
 
-/// The record in `dir`. One that is missing, cannot be read or does not decode
-/// (logged) is empty. Nothing is written: a normal boot writes nothing.
+/// The record in `dir`, empty if there is none that reads: a normal boot writes nothing.
 fn load(dir: &Path) -> Record {
-    match storage::read_private(dir, RECORD, RECORD_MAX) {
-        Ok(None) => Record::default(),
-        Ok(Some(bytes)) => Record::decode(&bytes).unwrap_or_else(|| {
-            warn!("The update record does not decode, so it counts as empty");
-            Record::default()
-        }),
-        Err(e) => {
-            warn!("The update record cannot be read, so it counts as empty: {e}");
-            Record::default()
-        }
-    }
+    storage::load(dir, RECORD, "The update record")
 }
 
-/// Replaces the record in `dir` whole, and returns once it is on the device: written
-/// beside, synced, renamed over, and the directory synced.
+/// Replaces the record in `dir` whole, and returns once it is on the device.
 fn save(dir: &Path, record: &Record) -> io::Result<()> {
-    storage::replace(dir, RECORD, &record.encode())
+    storage::save(dir, RECORD, record)
 }
 
 #[cfg(test)]

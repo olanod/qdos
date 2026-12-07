@@ -21,8 +21,6 @@ use crate::hw::storage;
 /// Where the record and the last good image are kept.
 pub const DIR: &str = "/qdos/companion";
 const RECORD: &str = "record";
-/// Far above a record's size, which is bounded: a longer file does not decode.
-const RECORD_MAX: u64 = 4 << 10;
 const GOOD: &str = "good";
 /// There, it turns automatic flashing off, for firmware flashed by hand.
 const MANUAL: &str = "manual";
@@ -154,17 +152,7 @@ impl Firmware {
     /// The slot committed: the record is read, and what the MCU said is decided on.
     pub fn commit(&mut self) -> Option<Hand> {
         self.committed = true;
-        self.record = match storage::read_private(&self.dir, RECORD, RECORD_MAX) {
-            Ok(None) => Record::default(),
-            Ok(Some(bytes)) => Record::decode(&bytes).unwrap_or_else(|| {
-                warn!("The companion record does not decode, so it counts as empty");
-                Record::default()
-            }),
-            Err(e) => {
-                warn!("The companion record cannot be read, so it counts as empty: {e}");
-                Record::default()
-            }
-        };
+        self.record = storage::load(&self.dir, RECORD, "The companion record");
         self.good = match storage::read_private(&self.dir, GOOD, IMAGE_MAX as u64) {
             Ok(None) => None,
             Ok(Some(image)) => esprom::identity(&image).inspect_err(|e| warn!("The last good companion firmware: {e}")).ok(),
@@ -300,7 +288,7 @@ impl Firmware {
     }
 
     fn save(&self) -> io::Result<()> {
-        storage::replace(&self.dir, RECORD, &self.record.encode())
+        storage::save(&self.dir, RECORD, &self.record)
     }
 
     fn identity(&self, image: Image) -> Option<Identity> {

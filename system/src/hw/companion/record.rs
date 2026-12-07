@@ -12,8 +12,6 @@ pub const BUDGET: u8 = 2;
 /// How many images' counts are kept; the oldest is dropped. The carried image and
 /// the last good one are all that count at a time.
 const IMAGES_MAX: usize = 8;
-/// The first byte of the record's file, before the postcard.
-const FORMAT: u8 = 1;
 
 pub type Identity = [u8; 32];
 
@@ -24,23 +22,6 @@ pub struct Record {
 }
 
 impl Record {
-    /// The record in a file's bytes, or `None` if they are not one.
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        match bytes {
-            [FORMAT, rest @ ..] => match postcard::take_from_bytes(rest) {
-                Ok((record, [])) => Some(record),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = vec![FORMAT];
-        bytes.extend(postcard::to_allocvec(self).expect("a record serialises"));
-        bytes
-    }
-
     /// Flashes begun of `image` since it was last seen up.
     pub fn tries(&self, image: Identity) -> u8 {
         self.tries.iter().find_map(|&(id, n)| (id == image).then_some(n)).unwrap_or(0)
@@ -163,6 +144,7 @@ pub fn decide(record: &Record, now: &Now, event: Event) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hw::storage::{decode, encode};
     use Action::*;
     use Event::*;
     use Image::{Carried, Good as Kept};
@@ -265,19 +247,19 @@ mod tests {
     #[test]
     fn a_record_round_trips() {
         let record = tried(&[(C, 2), (G, 1)]);
-        let bytes = record.encode();
-        assert_eq!(bytes[0], FORMAT);
-        assert_eq!(Record::decode(&bytes), Some(record));
-        assert_eq!(Record::decode(&Record::default().encode()), Some(Record::default()));
+        let bytes = encode(&record);
+        assert_eq!(bytes[0], 1, "the format");
+        assert_eq!(decode::<Record>(&bytes), Some(record));
+        assert_eq!(decode::<Record>(&encode(&Record::default())), Some(Record::default()));
     }
 
     #[test]
     fn a_record_that_does_not_decode_is_none() {
-        let bytes = tried(&[(C, 2)]).encode();
-        assert_eq!(Record::decode(&[]), None);
-        assert_eq!(Record::decode(&bytes[..bytes.len() - 1]), None);
-        assert_eq!(Record::decode(&[&bytes[..], &[0]].concat()), None, "a byte after it");
-        assert_eq!(Record::decode(&[&[2], &bytes[1..]].concat()), None, "another format");
-        assert_eq!(Record::decode(&[FORMAT, 0xff, 0xff, 0xff]), None);
+        let bytes = encode(&tried(&[(C, 2)]));
+        assert_eq!(decode::<Record>(&[]), None);
+        assert_eq!(decode::<Record>(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(decode::<Record>(&[&bytes[..], &[0]].concat()), None, "a byte after it");
+        assert_eq!(decode::<Record>(&[&[2], &bytes[1..]].concat()), None, "another format");
+        assert_eq!(decode::<Record>(&[1, 0xff, 0xff, 0xff]), None);
     }
 }

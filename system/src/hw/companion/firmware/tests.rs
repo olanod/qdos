@@ -326,7 +326,7 @@ impl Rig {
     }
 
     fn record(&self) -> Record {
-        Record::decode(&fs::read(self.dir.join(RECORD)).unwrap()).unwrap()
+        storage::decode(&fs::read(self.dir.join(RECORD)).unwrap()).unwrap()
     }
 
     fn good(&self) -> Option<Identity> {

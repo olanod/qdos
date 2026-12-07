@@ -14,6 +14,7 @@ use rustix::{
     mount::{MountFlags, UnmountFlags, mount_remount, unmount},
     process::geteuid,
 };
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::{fs, io, task::spawn_blocking, time::timeout};
 use tracing::{debug, info, warn};
 
@@ -196,6 +197,50 @@ pub(crate) fn read_private(dir: &Path, name: &str, limit: u64) -> io::Result<Opt
     let mut bytes = vec![];
     file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
+}
+
+/// The first byte of a record's file, before its postcard.
+const FORMAT: u8 = 1;
+/// Far above a record's size, which is bounded: a longer file does not decode.
+const RECORD_MAX: u64 = 64 << 10;
+
+/// A record as its file holds it: [`FORMAT`], then postcard.
+pub(crate) fn encode<T: Serialize>(record: &T) -> Vec<u8> {
+    let mut bytes = vec![FORMAT];
+    bytes.extend(postcard::to_allocvec(record).expect("a record serialises"));
+    bytes
+}
+
+/// The record in a file's bytes, or `None` if they are not one.
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    match bytes {
+        [FORMAT, rest @ ..] => match postcard::take_from_bytes(rest) {
+            Ok((record, [])) => Some(record),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The record `name` in the private directory `dir`, `what` in the log. One that is
+/// missing, cannot be read or does not decode (logged) is empty. Nothing is written.
+pub(crate) fn load<T: DeserializeOwned + Default>(dir: &Path, name: &str, what: &str) -> T {
+    match read_private(dir, name, RECORD_MAX) {
+        Ok(None) => T::default(),
+        Ok(Some(bytes)) => decode(&bytes).unwrap_or_else(|| {
+            warn!("{what} does not decode, so it counts as empty");
+            T::default()
+        }),
+        Err(e) => {
+            warn!("{what} cannot be read, so it counts as empty: {e}");
+            T::default()
+        }
+    }
+}
+
+/// Replaces the record `name` in `dir` whole, as [`replace`] does.
+pub(crate) fn save<T: Serialize>(dir: &Path, name: &str, record: &T) -> io::Result<()> {
+    replace(dir, name, &encode(record))
 }
 
 /// Replaces the file `name` in the private directory `dir` whole with `bytes`, and

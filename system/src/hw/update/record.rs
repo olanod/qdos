@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 pub const ATTEMPTS: u8 = 3;
 /// How many failed bundles are remembered; the oldest is dropped.
 const FAILED_MAX: usize = 8;
-/// The first byte of the record's file, before the postcard.
-const FORMAT: u8 = 1;
 
 /// A bundle: the hash of its signed message, and its version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,23 +47,6 @@ pub struct Record {
 }
 
 impl Record {
-    /// The record in a file's bytes, or `None` if they are not one.
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        match bytes {
-            [FORMAT, rest @ ..] => match postcard::take_from_bytes(rest) {
-                Ok((record, [])) => Some(record),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = vec![FORMAT];
-        bytes.extend(postcard::to_allocvec(self).expect("a record serialises"));
-        bytes
-    }
-
     pub fn holds(&self, slot: Slot) -> Option<Bundle> {
         self.holds[at(slot)]
     }
@@ -225,6 +206,7 @@ mod slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hw::storage::{decode, encode};
     use bootstate::Seq;
     use Boot::*;
     use Slot::{A, B};
@@ -332,29 +314,29 @@ mod tests {
         let mut record = pending(B, ARMED, 2);
         record.holds = [Some(Y), None];
         record.fail([3; 32]);
-        let bytes = record.encode();
-        assert_eq!(bytes[0], FORMAT);
-        assert_eq!(Record::decode(&bytes), Some(record));
-        assert_eq!(Record::decode(&Record::default().encode()), Some(Record::default()));
+        let bytes = encode(&record);
+        assert_eq!(bytes[0], 1, "the format");
+        assert_eq!(decode::<Record>(&bytes), Some(record));
+        assert_eq!(decode::<Record>(&encode(&Record::default())), Some(Record::default()));
     }
 
     #[test]
     fn a_record_that_does_not_decode_is_none() {
-        let bytes = pending(B, Phase::Writing, 0).encode();
-        assert_eq!(Record::decode(&[]), None);
-        assert_eq!(Record::decode(&bytes[..bytes.len() - 1]), None);
-        assert_eq!(Record::decode(&[&bytes[..], &[0]].concat()), None, "a byte after it");
-        assert_eq!(Record::decode(&[&[2], &bytes[1..]].concat()), None, "another format");
+        let bytes = encode(&pending(B, Phase::Writing, 0));
+        assert_eq!(decode::<Record>(&[]), None);
+        assert_eq!(decode::<Record>(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(decode::<Record>(&[&bytes[..], &[0]].concat()), None, "a byte after it");
+        assert_eq!(decode::<Record>(&[&[2], &bytes[1..]].concat()), None, "another format");
         // Slot 2 does not exist. The target follows the format, two empty holds, the
         // option's tag, the id, the version, the length (two bytes of varint) and the hash.
         let target = 1 + 2 + 1 + 32 + 1 + 2 + 32;
         let mut bad = bytes.clone();
         assert_eq!(bad[target], 1);
         bad[target] = 2;
-        assert_eq!(Record::decode(&bad), None);
+        assert_eq!(decode::<Record>(&bad), None);
         bad[target] = 1;
-        assert_eq!(Record::decode(&bad).unwrap().pending.unwrap().target, B);
-        assert_eq!(Record::decode(&[FORMAT, 0xff, 0xff, 0xff]), None);
+        assert_eq!(decode::<Record>(&bad).unwrap().pending.unwrap().target, B);
+        assert_eq!(decode::<Record>(&[1, 0xff, 0xff, 0xff]), None);
     }
 
     #[test]
