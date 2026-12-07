@@ -91,8 +91,10 @@ the card.
 
 `just install a7z` (2026-12-05) builds this layout for Radxa's own boot chain; nothing
 of ours runs before `boot.scr`. Built and read back byte by byte without mounting it;
-booted to "System ready" on 2026-12-07, without its root (`research/a7z-stock.md`,
-"Our image on the board").
+booted to "System ready" on 2026-12-07, first without its root, then with it (79315fd),
+and through a whole update: a bundle from a USB drive written to slot B and armed, the
+trial consumed by `boot.scr`, slot B committed (`research/a7z-stock.md`, "Our image
+on the board").
 
 - **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
   stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
@@ -132,10 +134,12 @@ booted to "System ready" on 2026-12-07, without its root (`research/a7z-stock.md
 
 To check on the board, which a reading of the blob cannot show:
 
-- whether `test … -gt` reads `0x…` as hex, as Alpine's does;
-- whether `env import -c` takes our 4-byte header, or 5 (a redundant environment): with
-  5, the script finds no valid state copy, boots A with `qd.state=lost` and trials do
-  not work;
+- whether `test … -gt` reads `0x…` as hex, as Alpine's does. On 2026-12-07 it chose
+  copy 2 (`seq=2`) over copy 1 (`seq=1`), which hex and decimal agree on; a `seq`
+  with a letter in it has not been seen there;
+- whether `env import -c` takes our 4-byte header, or 5 (a redundant environment).
+  Done 2026-12-07: it takes 4. The script read both copies (`v1=1 v2=1`), consumed a
+  trial with `env export -c` and `mmc write`, and booted slot B with `qd.trial`;
 - U-Boot waits 3 s for a key (`bootdelay=3`), and `boot_targets` starts with `fel`;
 - a warm reboot came back in FEL once (`research/a7z-stock.md`): rollback depends on
   a reset reaching U-Boot. A reset left the card at 1.8 V, which the ROM cannot
@@ -147,6 +151,8 @@ To check on the board, which a reading of the blob cannot show:
   after sysrq's reset, and the board came back to its slot
   (`research/a7z-stock.md`, "Our image on the board");
 - the T4-S3 needs a port in host mode; the stock system had `port1` in device mode.
+  On 2026-12-07 a USB card reader on the USB-C port came up as `sda` under our image,
+  so the port works in host mode, at least for a drive.
 
 ## State
 

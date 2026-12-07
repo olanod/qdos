@@ -510,8 +510,12 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   reset; it came back to slot A on its own. The root was not mounted: the daemon
   took the partition UUID from the uevent's `PARTUUID`, which Radxa's 6.6 lacks; it
   now reads the GPT of the disk with the `data` partition (07cde82, 244e285,
-  79315fd), not yet run on the board. The watchdog reset went unreported to the
+  79315fd), and on the board it mounts. The watchdog reset went unreported to the
   next boot, so there a watchdog reset is not detected.
+- A/B on the board, 2026-12-07: a bundle on a USB card reader in the USB-C port
+  (host mode works) was written to slot B and armed, Radxa's U-Boot consumed the
+  trial with our script, and slot B committed 30 s after "System ready". Not yet
+  on the board: a rollback.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.

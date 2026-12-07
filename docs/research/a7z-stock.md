@@ -303,6 +303,21 @@ at 865c199.
   logs "Mounted root mmcblk1p6 at /qdos (read-write)" 45 ms after "System ready", with
   no warning; Linux names the card `mmcblk1`. Slot A was already the committed slot,
   so that boot wrote no state.
+- **An update, end to end.** A bundle (version 2, 33,944,723 bytes, signed with the
+  development key; its image built from 7558f46, its initrd 48 bytes larger than slot
+  A's) was written raw at the start of a spare microSD card in a USB card reader, read
+  back equal. Plugged into the board's USB-C port while our image ran, the reader came
+  up as `sda`, and the daemon logged "Bundle 1e833d92 version 2 on sda: written to
+  slot B, armed". The USB-C port works in host mode. After a power cycle, with the
+  reader left in:
+  - `boot.scr`: "state copy2: seq=2 slot=A next=B (v1=1 v2=1)", "trial of B consumed:
+    wrote seq=3 next=A at block 28000", then slot B with `qd.trial`. Radxa's U-Boot
+    takes our 4-byte `env import -c` header and writes the card.
+  - The daemon: "Booted slot B", "System ready", "Mounted root mmcblk1p6",
+    "Bundle 1e833d92 version 2 on sda: ignored, a trial is running", and 30.0 s after
+    "System ready", "Committed slot B".
+  Not seen on the board yet: a rollback (a trial that fails or is cut short), and the
+  next boot's "committed in slot B" from the updater.
 - **SysRq** is off by default in Radxa's kernel (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0`):
   a serial BREAK does nothing unless the command line has `sysrq_always_enabled`.
   `/proc/sysrq-trigger`, which the restart uses, is not affected.
