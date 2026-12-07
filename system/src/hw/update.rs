@@ -302,7 +302,6 @@ impl Task {
     }
 }
 
-
 /// A drive holding a bundle, from its start.
 struct Source {
     file: File,

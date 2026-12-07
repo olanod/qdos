@@ -337,10 +337,13 @@ impl Devices {
                     }
                     if lost {
                         // A device may have gone, or come back under another name,
-                        // unseen: all but the mounted root is looked at afresh.
+                        // unseen: disks but the mounted root, the MCU's tty and input
+                        // devices are looked at afresh, and root candidates tried at
+                        // once. Interfaces and displays are not (#11).
                         input::forget_all(&self.bus);
                         let root = &self.root;
                         self.disks.retain(|name| root.as_ref() == Some(name));
+                        self.retries = Retries::default();
                         if let Some(mcu) = &self.mcu {
                             mcu.tty.send_replace(None);
                         }

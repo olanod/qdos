@@ -74,8 +74,7 @@ const MEDIA_POLL: &str = "2000";
 /// `change` uevent with `DISK_MEDIA_CHANGE=1`.
 pub async fn poll_media(name: &str) {
     let sys = Path::new("/sys/class/block").join(name);
-    let read = async |attr| fs::read_to_string(sys.join(attr)).await.unwrap_or_default().trim().to_owned();
-    if read("removable").await != "1" || read("events_poll_msecs").await == MEDIA_POLL {
+    if crate::read_sysfs(sys.join("removable")).await != "1" || crate::read_sysfs(sys.join("events_poll_msecs")).await == MEDIA_POLL {
         return;
     }
     // A disk whose driver reports no media events refuses it.
