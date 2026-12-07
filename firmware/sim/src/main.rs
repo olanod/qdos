@@ -8,8 +8,8 @@ use app::{Clock, Link, session_id};
 use embedded_io_async::{ErrorType, Read, Write};
 use std::{
     env,
-    hash::{BuildHasher, RandomState},
-    io,
+    fs::File,
+    io::{self, Read as _},
     process::ExitCode,
     time::Duration,
 };
@@ -43,8 +43,12 @@ async fn main() -> ExitCode {
 
 async fn run(path: &str) -> io::Result<()> {
     let (rx, tx) = UnixStream::connect(path).await?.into_split();
-    // A new hasher's keys come from the OS's random source, once per process.
-    let id = session_id(|| RandomState::new().hash_one(()) as u32);
+    let mut urandom = File::open("/dev/urandom")?;
+    let id = session_id(|| {
+        let mut word = [0; 4];
+        urandom.read_exact(&mut word).expect("/dev/urandom reads");
+        u32::from_ne_bytes(word)
+    });
     eprintln!("sim: session {id:#010x}");
     let (link, clock) = (Link::new(id, IDENTITY), Tokio(Instant::now()));
     tokio::select! {
