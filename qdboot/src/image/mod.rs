@@ -16,7 +16,7 @@ mod gpt;
 pub mod kernel;
 pub mod uboot_env;
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufWriter, Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -160,14 +160,6 @@ pub fn create(
     f.flush()?;
     btrfs::format(f.get_ref(), at[DATA], (last + 1) * SECTOR - at[DATA], ROOT_LABEL)?;
     Ok(gpt::guid_text(&guids[DATA]))
-}
-
-/// Rewrites both slots of the image at `path`, made by [`create`] with the same
-/// `first_partition`. Nothing else in it changes.
-pub fn write_slots(path: &Path, first_partition: u64, slot: &SlotImage) -> io::Result<()> {
-    let mut f = BufWriter::with_capacity(MIB as usize, OpenOptions::new().write(true).open(path)?);
-    slot.write_both(&mut f, &offsets(first_partition))?;
-    f.flush()
 }
 
 /// `boot.cmd` as U-Boot's `source` takes it, and as `mkimage -A arm64 -O linux -T script

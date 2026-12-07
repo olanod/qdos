@@ -148,8 +148,7 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      arguments it adds, and it loads the slot's `/dtb` when there is one. Its scratch
      memory is at `${kernel_addr_r}`, so it holds no board-specific address. qdboot
      writes the 64-byte header itself.
-   - `extlinux.conf` is gone, and `--patch` rewrites both slots through the function
-     the build uses.
+   - `extlinux.conf` is gone.
    - A firmware blob that would overlap the partition table or the first partition is
      refused before the image file is written (unit test with the A7Z's 1.5 MB U-Boot
      at 128 KiB and partitions from 1 MiB).
@@ -159,8 +158,6 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
      by hand). The Pi image carries neither the Pi's firmware nor a U-Boot, so nothing
      starts its script; it did not carry them before either. The Librem 5's initrd
      may not fit a 256 MiB slot until its module list exists.
-   - Open: `--patch` trusts that the image has this layout and writes the slots at
-     the offsets it computes.
    - Done: the root is the partition `qd.root` names, which the script sets to the
      `data` partition's UUID. The daemon takes the last `qd.root` on the command
      line (the script appends its own after the slot's text) and compares it with

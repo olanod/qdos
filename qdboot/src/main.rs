@@ -16,11 +16,10 @@ mod tui;
 
 const USAGE: &str = "usage:
   qdboot --board <profile> [--out <dir>] [--user <path>] [--companion <path>] [--companion-firmware <image>]
-         [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+         [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>] <init>
   qdboot lock --board <profile>
   qdboot keygen <path>    (writes <path>.key and <path>.pub)
-  qdboot --patch <initrd.cpio> --board <profile> [--bin <path>]... [--dir <src>:<dest>]...
-  qdboot [--user <path>] [--companion <path>] [--companion-firmware <image>] [--bin <path>]... [--dir <src>:<dest>]... <init>
+  qdboot [--user <path>] [--companion <path>] [--companion-firmware <image>] <init>
          (interactive)";
 
 fn main() -> Result<()> {
@@ -29,51 +28,23 @@ fn main() -> Result<()> {
 
     let profile: Option<PathBuf> = args.opt_value_from_str("--board")?;
     let out_dir: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
-    let patch_path: Option<PathBuf> = args.opt_value_from_str("--patch")?;
     let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
     let companion: Option<PathBuf> = args.opt_value_from_str("--companion")?;
     let companion_firmware: Option<PathBuf> = args.opt_value_from_str("--companion-firmware")?;
     let signing = signing(&mut args)?;
     let bundle_pub = bundle_pub(&mut args)?;
-    let extra_bins: Vec<PathBuf> = args
-        .values_from_str("--bin")
-        .unwrap_or_default();
-    let extra_dirs: Vec<String> = args
-        .values_from_str("--dir")
-        .unwrap_or_default();
 
-    match (&args.finish()[..], profile, patch_path) {
-        ([command], Some(profile), None) if command == "lock" => lock(&profile),
-        ([command, path], None, None) if command == "keygen" => keygen(Path::new(path)),
-        ([], Some(profile), Some(cpio_path))
-            if user.is_none()
-                && companion.is_none()
-                && companion_firmware.is_none()
-                && signing.is_none()
-                && bundle_pub.is_none() =>
-        {
-            let board = board::Board::load(&profile)?;
-            installer::patch_initrd(&cpio_path, extra_bins, extra_dirs)?;
-            // After patching the cpio, rewrite the slots of the image next to it.
-            match (cpio_path.parent(), &board.boot) {
-                (Some(out_dir), Some(boot)) => {
-                    let slot = installer::slot(out_dir, &board, boot)?;
-                    let path = out_dir.join(&*boot.image);
-                    image::write_slots(&path, boot.first_partition, &slot)?;
-                    eprintln!("  updated the slots of {}", path.display());
-                    Ok(())
-                }
-                _ => Ok(()),
-            }
-        }
-        ([init_path], Some(profile), None) => {
+    match (&args.finish()[..], profile) {
+        ([command], Some(profile)) if command == "lock" => lock(&profile),
+        ([command, path], None) if command == "keygen" => keygen(Path::new(path)),
+        ([init_path], Some(profile)) => {
             let companion = installer::Companion { program: companion, firmware: companion_firmware };
-            let (qboot, _) = installer::QDboot::new(init_path.into(), user, companion, extra_bins, extra_dirs)?;
+            let (qboot, _) = installer::QDboot::new(init_path.into(), user, companion)?;
             qboot.install(&profile, &out_dir, bundle_pub, signing.as_ref())
         }
-        ([init_path], None, None) if signing.is_none() && bundle_pub.is_none() => {
+        ([init_path], None) if signing.is_none() && bundle_pub.is_none() => {
             let companion = installer::Companion { program: companion, firmware: companion_firmware };
-            run_interactive(init_path.into(), user, companion, extra_bins, extra_dirs)
+            run_interactive(init_path.into(), user, companion)
         }
         _ => Err(eyre!(USAGE)),
     }
@@ -162,11 +133,9 @@ fn run_interactive(
     init_path: PathBuf,
     user: Option<PathBuf>,
     companion: installer::Companion,
-    extra_bins: Vec<PathBuf>,
-    extra_dirs: Vec<String>,
 ) -> Result<()> {
     use tui::Field;
-    let (qboot, updates) = installer::QDboot::new(init_path, user, companion, extra_bins, extra_dirs)?;
+    let (qboot, updates) = installer::QDboot::new(init_path, user, companion)?;
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
@@ -276,8 +245,6 @@ pub mod installer {
         init_binary: PathBuf,
         user: Option<PathBuf>,
         companion: Companion,
-        extra_bins: Vec<PathBuf>,
-        extra_dirs: Vec<(PathBuf, PathBuf)>,
         updater: Sender<Update>,
     }
 
@@ -286,24 +253,13 @@ pub mod installer {
             init_binary: PathBuf,
             user: Option<PathBuf>,
             companion: Companion,
-            extra_bins: Vec<PathBuf>,
-            extra_dirs: Vec<String>,
         ) -> io::Result<(Self, Receiver<Update>)> {
             let (tx, rx) = mpsc::channel();
-            let extra_dirs = extra_dirs
-                .into_iter()
-                .map(|s| {
-                    let (src, dest) = s.split_once(':').expect("--dir requires src:dest format");
-                    (PathBuf::from(src), PathBuf::from(dest))
-                })
-                .collect();
             Ok((
                 Self {
                     init_binary,
                     user,
                     companion,
-                    extra_bins,
-                    extra_dirs,
                     updater: tx,
                 },
                 rx,
@@ -390,53 +346,6 @@ pub mod installer {
             for (path, bytes) in firmware.into_iter().flatten() {
                 Self::put(&mut archive, out_dir, &path, 0o100644, &bytes)?;
                 let _ = self.updater.send(Update::File(path));
-            }
-
-            // Install extra binaries at /bin/<name>
-            for bin_path in &self.extra_bins {
-                let name = bin_path
-                    .file_name()
-                    .expect("extra bin must have a filename");
-                let archive_path = Path::new("bin").join(name);
-                if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
-                    let mut file = File::open(bin_path)?;
-                    let size = file.metadata()?.size();
-                    Self::create_parent_dirs(out, &archive_path, ino, 0o40755, parents)?;
-                    Self::save_file_to_archive(out, &archive_path, ino, 0o100755, &mut file, size)?;
-                } else {
-                    let dest = out_dir.join(&archive_path);
-                    if let Some(parent) = dest.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    fs::copy(bin_path, &dest)?;
-                }
-                let _ = self.updater.send(Update::File(archive_path));
-            }
-
-            // Install extra directories recursively
-            for (src, dest) in &self.extra_dirs {
-                for entry in walkdir::WalkDir::new(src) {
-                    let entry = entry?;
-                    let rel = entry.path().strip_prefix(src).unwrap();
-                    let archive_path = dest.join(rel);
-                    if entry.file_type().is_dir() {
-                        if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
-                            Self::create_parent_dirs(out, &archive_path.join("_"), ino, 0o40755, parents)?;
-                        } else {
-                            fs::create_dir_all(out_dir.join(&archive_path))?;
-                        }
-                    } else if entry.file_type().is_file() {
-                        let mut file = File::open(entry.path())?;
-                        let size = entry.metadata()?.len();
-                        if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
-                            Self::create_parent_dirs(out, &archive_path, ino, 0o40755, parents)?;
-                            Self::save_file_to_archive(out, &archive_path, ino, 0o100644, &mut file, size)?;
-                        } else {
-                            Self::copy_to_dir(out_dir, &archive_path, &mut file)?;
-                        }
-                        let _ = self.updater.send(Update::File(archive_path));
-                    }
-                }
             }
 
             // Process packages
@@ -708,73 +617,6 @@ pub mod installer {
         File(PathBuf),
         Ignored(PathBuf),
     }
-
-    /// Append updated binaries/dirs to an existing initrd cpio.
-    /// The kernel uses the last entry for duplicate paths.
-    pub fn patch_initrd(
-        cpio_path: &Path,
-        extra_bins: Vec<PathBuf>,
-        extra_dirs: Vec<String>,
-    ) -> Result<()> {
-        let extra_dirs: Vec<(PathBuf, PathBuf)> = extra_dirs
-            .into_iter()
-            .map(|s| {
-                let (src, dest) = s.split_once(':').expect("--dir requires src:dest format");
-                (PathBuf::from(src), PathBuf::from(dest))
-            })
-            .collect();
-
-        // Read existing archive, strip its trailer (last 124+ bytes = TRAILER!!! entry)
-        let existing = fs::read(cpio_path)?;
-        let trailer_marker = b"TRAILER!!!";
-        let trailer_pos = existing
-            .windows(trailer_marker.len())
-            .rposition(|w| w == trailer_marker)
-            .expect("no TRAILER found in existing cpio");
-        // The newc header is 110 bytes before the name field; search backwards for "070701"
-        let header_pos = existing[..trailer_pos]
-            .windows(6)
-            .rposition(|w| w == b"070701")
-            .expect("no newc header for trailer");
-
-        let mut out = BufWriter::new(File::create(cpio_path)?);
-        out.write_all(&existing[..header_pos])?;
-
-        let mut ino = 10000u32; // high base to avoid collisions
-        let mut parents = HashSet::new();
-
-        for bin_path in &extra_bins {
-            let name = bin_path.file_name().expect("bin must have filename");
-            let archive_path = Path::new("bin").join(name);
-            let mut file = File::open(bin_path)?;
-            let size = file.metadata()?.size();
-            QDboot::create_parent_dirs(&mut out, &archive_path, &mut ino, 0o40755, &mut parents)?;
-            QDboot::save_file_to_archive(&mut out, &archive_path, &mut ino, 0o100755, &mut file, size)?;
-            eprintln!("  patched {}", archive_path.display());
-        }
-
-        for (src, dest) in &extra_dirs {
-            for entry in walkdir::WalkDir::new(src) {
-                let entry = entry?;
-                let rel = entry.path().strip_prefix(src).unwrap();
-                let archive_path = dest.join(rel);
-                if entry.file_type().is_dir() {
-                    QDboot::create_parent_dirs(&mut out, &archive_path.join("_"), &mut ino, 0o40755, &mut parents)?;
-                } else if entry.file_type().is_file() {
-                    let mut file = File::open(entry.path())?;
-                    let size = entry.metadata()?.len();
-                    QDboot::create_parent_dirs(&mut out, &archive_path, &mut ino, 0o40755, &mut parents)?;
-                    QDboot::save_file_to_archive(&mut out, &archive_path, &mut ino, 0o100644, &mut file, size)?;
-                }
-            }
-            eprintln!("  patched {}/", dest.display());
-        }
-
-        trailer(out)?;
-        eprintln!("initrd patched: {}", cpio_path.display());
-        Ok(())
-    }
-
 }
 
 /// The boards the interactive installer offers, by profile name in `boards/`.

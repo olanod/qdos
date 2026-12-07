@@ -1935,7 +1935,6 @@ dependencies = [
  "tui-prompts",
  "tui-widget-list",
  "ureq",
- "walkdir",
 ]
 
 [[package]]

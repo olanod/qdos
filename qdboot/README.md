@@ -13,10 +13,6 @@ cargo run -p qdboot -- --board boards/qemu-x86.toml \
 
 # Pin the board's packages to what the signed index offers now
 cargo run -p qdboot -- lock --board boards/qemu-x86.toml
-
-# Patch binaries into an existing image (fast iteration)
-cargo run -p qdboot -- --patch out/initrd.cpio --board boards/qemu-x86.toml \
-    --bin target/release/some-tool
 ```
 
 Without `--board` it asks for the board interactively. `--user <path>` packs that
