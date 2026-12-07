@@ -5,10 +5,12 @@
 //! write never loses the last good state. [`Copies`] holds that rule.
 
 #![no_std]
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod env;
 
-use core::{fmt, str};
+use core::fmt;
 
 use env::Blob;
 
@@ -82,18 +84,19 @@ impl Seq {
         Self::new(self.0 + 1)
     }
 
-    fn to_hex(self, buf: &mut [u8; 8]) -> &str {
-        let mut n = self.0;
-        let mut at = buf.len();
-        loop {
-            at -= 1;
-            buf[at] = b"0123456789abcdef"[n as usize & 0xf];
-            n >>= 4;
-            if n == 0 {
-                break;
-            }
+    /// The counter in lowercase hex without leading zeros, written to `buf`.
+    fn to_hex(self, buf: &mut [u8; 8]) -> &[u8] {
+        for (shift, digit) in (0..32).step_by(4).rev().zip(buf.iter_mut()) {
+            let nibble = (self.0 >> shift) as u8 & 0xf;
+            *digit = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
         }
-        str::from_utf8(&buf[at..]).expect("hex digits are ASCII")
+        let mut digits = buf.as_slice();
+        while let [b'0', rest @ ..] = digits
+            && !rest.is_empty()
+        {
+            digits = rest;
+        }
+        digits
     }
 }
 
@@ -133,12 +136,11 @@ impl State {
     /// Encodes the state as one copy, byte for byte as U-Boot's `env export -c` would.
     pub fn encode(&self) -> Blob {
         let mut hex = [0; 8];
-        env::encode(&[
-            ("next", self.next.as_str()),
+        env::write([
+            ("next", self.next.as_str().as_bytes()),
             ("seq", self.seq.to_hex(&mut hex)),
-            ("slot", self.slot.as_str()),
+            ("slot", self.slot.as_str().as_bytes()),
         ])
-        .expect("the state's keys and values are in the codec's character set")
     }
 }
 

@@ -51,8 +51,7 @@ pub fn encode(pairs: &[(&str, &str)]) -> Result<Blob, EncodeError> {
     if !pairs.is_sorted_by(|a, b| a.0 < b.0) {
         return Err(EncodeError::Unsorted);
     }
-    let mut blob = [0; SIZE];
-    let mut at = HEADER;
+    let mut end = HEADER;
     for (key, value) in pairs {
         if !is_key(key.as_bytes()) {
             return Err(EncodeError::InvalidKey);
@@ -60,19 +59,25 @@ pub fn encode(pairs: &[(&str, &str)]) -> Result<Blob, EncodeError> {
         if !is_value(value.as_bytes()) {
             return Err(EncodeError::InvalidValue);
         }
-        let end = at + key.len() + 1 + value.len() + 1;
+        end += key.len() + 1 + value.len() + 1;
         if end >= SIZE {
             return Err(EncodeError::TooLarge);
         }
-        let entry = &mut blob[at..end];
-        entry[..key.len()].copy_from_slice(key.as_bytes());
-        entry[key.len()] = b'=';
-        entry[key.len() + 1..][..value.len()].copy_from_slice(value.as_bytes());
-        at = end;
+    }
+    Ok(write(pairs.iter().map(|(key, value)| (*key, value.as_bytes()))))
+}
+
+/// Writes `pairs` as U-Boot's export does, unchecked: [`encode`] checks them first, and
+/// the state's own pairs are valid as made. What does not fit is cut.
+pub(crate) fn write<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Blob {
+    let mut blob = [0; SIZE];
+    let entries = pairs.into_iter().flat_map(|(key, value)| [key.as_bytes(), b"=", value, b"\0"]).flatten();
+    for (to, from) in blob.iter_mut().skip(HEADER).zip(entries) {
+        *to = *from;
     }
     let crc = crc32fast::hash(&blob[HEADER..]);
     blob[..HEADER].copy_from_slice(&crc.to_le_bytes());
-    Ok(blob)
+    blob
 }
 
 /// Decodes `blob`, or returns `None` when its CRC does not match or its content is not
@@ -83,20 +88,19 @@ pub fn decode(blob: &Blob) -> Option<Entries<'_>> {
         return None;
     }
     let mut len = 0;
-    loop {
-        let nul = data[len..].iter().position(|&b| b == 0)?;
-        if nul == 0 {
-            break;
+    for entry in data.split_inclusive(|&b| b == 0) {
+        // None when the content runs to the end without a terminator.
+        let entry = entry.strip_suffix(&[0])?;
+        if entry.is_empty() {
+            return Some(Entries { rest: str::from_utf8(data.get(..len)?).ok()? });
         }
-        let entry = &data[len..len + nul];
-        let eq = entry.iter().position(|&b| b == b'=')?;
-        if !is_key(&entry[..eq]) || !is_value(&entry[eq + 1..]) {
+        let mut parts = entry.splitn(2, |&b| b == b'=');
+        if !is_key(parts.next()?) || !is_value(parts.next()?) {
             return None;
         }
-        len += nul + 1;
+        len += entry.len() + 1;
     }
-    let content = str::from_utf8(&data[..len]).expect("validated entries are ASCII");
-    Some(Entries { rest: content })
+    None
 }
 
 /// The `(key, value)` pairs of a decoded blob, in the order they are stored.
