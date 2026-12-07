@@ -9,6 +9,7 @@ use std::{
 mod apk;
 mod board;
 mod deb;
+mod lock;
 pub mod image;
 mod modules;
 mod openpgp;
@@ -114,7 +115,7 @@ fn lock(profile: &Path) -> Result<()> {
     let board = board::Board::load(profile)?;
     let path = profile.with_extension("lock");
     let old = fs::read_to_string(&path).ok();
-    let lock = apk::Mirror::default().lock(&board)?;
+    let lock = lock::Mirror::default().lock(&board)?;
     let text = lock.to_toml();
     if old.as_deref() == Some(&text) {
         println!("{}: unchanged", path.display());
@@ -124,7 +125,7 @@ fn lock(profile: &Path) -> Result<()> {
     for change in lock.changes(old.as_ref()) {
         println!("  {change}");
     }
-    apk::store(&path, text.as_bytes())?;
+    lock::store(&path, text.as_bytes())?;
     println!("{}: written", path.display());
     Ok(())
 }
@@ -168,7 +169,8 @@ pub mod installer {
     };
 
     use crate::{
-        apk::{self, Lock, Mirror},
+        apk,
+        lock::{Lock, Mirror},
         board::{Board, Boot, FlashMib, PackageFile},
         image::{self, SlotImage},
         modules::{self, Pack, Selection},

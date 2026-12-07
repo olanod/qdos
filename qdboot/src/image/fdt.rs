@@ -288,7 +288,8 @@ mod tests {
     #[ignore = "reads the cached A7Z kernel package"]
     fn the_a7z_tree_loses_its_uhs_modes() {
         use crate::{
-            apk::{Entry, Lock, Mirror},
+            apk::Entry,
+            lock::{Lock, Mirror},
             board::Board,
         };
         use std::{io::Read, path::Path};

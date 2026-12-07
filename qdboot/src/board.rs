@@ -358,7 +358,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{apk::Lock, target::Target};
+    use crate::{lock::Lock, target::Target};
     use strum::VariantArray;
 
     /// Each profile loads, its Debian keys match their pins, and its lock fits it and
