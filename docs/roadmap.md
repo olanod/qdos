@@ -517,6 +517,11 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   trial with our script, and slot B committed 30 s after "System ready". A second
   update to slot A was cut short by a power cut. It rolled back to B and was armed
   again (attempt 2 of 3), then committed on the next boot.
+- The T4-S3 on the A7Z's USB-C port, 2026-12-07: the daemon started the companion
+  on `ttyACM0` without privileges, and it came up running the carried firmware
+  (identity 27387fc3), so it was not flashed. When unplugged, the companion
+  process ended and was started again when the T4 was back. "Companion up" came
+  1.3 s after the start.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.

@@ -331,6 +331,30 @@ at 865c199.
 
   Every reset here was a power cut. Not yet seen on the board: a trial that resets on
   its own (a panic or the watchdog) before it commits.
+- **The T4-S3 on the USB-C port.** When the T4 was unplugged and plugged in again,
+  the daemon logged "Companion ended: exit code 1" and "starting again in 1 s if its
+  device is there". 4.7 s later, once the T4 was back, it logged "Started the
+  companion on ttyACM0" (uid 1001, no capabilities). Then it logged "hello version 1,
+  identity 27387fc3", the firmware the image carries, and "Companion up" 1.3 s after
+  the start.
+- **Our boot does not start the ARISC,** the power-management core. Radxa's
+  extlinux boot prints "Starting ARISC" and "[SCP] INFO: injected trained DRAM
+  parameters: clk=708 type=8 para1=311a para2=20001001 tpr13=6067". Our `boot.scr`
+  prints neither. Its U-Boot has the command `sunxi_boot_arisc` ("Load and run arisc
+  cpu"), and the messages "Sunxi System Reset: SCP error" and "Sunxi System Off: SCP
+  error". Whether suspend, restart and power-off work once it runs is untested.
+- **Where a boot's 42 s go** (power-on to "System ready", 2026-12-07):
+  - DRAM training: 16.7 s;
+  - the rest of the first stage, plus TF-A: 0.7 s;
+  - U-Boot's USB start and scan: 4.5 s;
+  - its 3 s autoboot countdown: 3.0 s;
+  - the rest of U-Boot: about 1.3 s;
+  - loading the slot: 5.2 s;
+  - the kernel to "Booted slot": 9.3 s;
+  - the daemon to "System ready": 0.7 s.
+
+  U-Boot looks for `uboot.env` on partition 1 and does not find it. An environment
+  there could drop the countdown and the USB scan.
 - **SysRq** is off by default in Radxa's kernel (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0`):
   a serial BREAK does nothing unless the command line has `sysrq_always_enabled`.
   `/proc/sysrq-trigger`, which the restart uses, is not affected.
