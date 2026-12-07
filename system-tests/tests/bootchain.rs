@@ -473,7 +473,7 @@ impl Chain {
                     qemu.arg("-drive").arg(format!("file={},if=virtio,format=raw,readonly=on", path.display()));
                 }
                 Plugged::Reader => {
-                    qemu.args(["-device", "qemu-xhci", "-drive", "if=none,id=card"])
+                    qemu.args(["-device", "qemu-xhci", "-drive", "if=none,id=card,readonly=on"])
                         .args(["-device", "usb-storage,drive=card,removable=on"]);
                 }
             }
@@ -485,7 +485,7 @@ impl Chain {
 
     /// Puts the drive into the reader it was left out of ([`Plugged::Reader`]).
     fn insert_card(&mut self) {
-        self.vm.monitor(&format!("change card {} raw read-only", self.work.join("drive.img").display()));
+        self.vm.monitor(&format!("change card {} raw", self.work.join("drive.img").display()));
     }
 
     /// Waits until the `run`th run of the script (from 1) has printed `markers`, and
