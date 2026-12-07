@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, de::IgnoredAny};
 use std::{
+    collections::BTreeMap,
     fmt, fs, io,
     ops::Deref,
     path::{Component, Path, PathBuf},
@@ -65,6 +66,8 @@ pub struct Boot {
     /// A U-Boot command `boot.scr` runs just before `booti`, when the slot's device
     /// tree is at `fdt_addr_r`.
     pub before_booti: Option<UbootCommand>,
+    /// `uboot.env` in the boot partition, made from the default environment in `firmware`.
+    pub uboot_env: Option<UbootEnv>,
     /// Copied next to the image and kept out of the initrd: the U-Boot that
     /// `just bootchain` starts the image with.
     pub bootloader: Option<PackageFile>,
@@ -108,6 +111,21 @@ pub struct Firmware {
     pub file: RelativePath,
     /// In bytes from the start of the image.
     pub offset: u64,
+}
+
+/// U-Boot's environment file: its default environment with some variables changed or
+/// left out, each of which the default must have.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UbootEnv {
+    /// In bytes, the 4-byte CRC included: U-Boot's `ENV_SIZE`.
+    pub size: usize,
+    /// Variables given another value.
+    #[serde(default)]
+    pub set: BTreeMap<String, String>,
+    /// Variables left out.
+    #[serde(default)]
+    pub remove: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +339,12 @@ impl Board {
                 profile.display()
             )));
         }
+        if board.boot.as_ref().is_some_and(|b| b.firmware.is_none() && b.uboot_env.is_some()) {
+            return Err(io::Error::other(format!(
+                "{}: `uboot_env` without a `firmware` to take the default environment from",
+                profile.display()
+            )));
+        }
         if board.boot.is_some() && board.modules.is_none() {
             return Err(io::Error::other(format!(
                 "{}: no `modules`; a board with [boot] must list the kernel modules it loads",
@@ -425,6 +449,21 @@ mod tests {
         assert!(err.ends_with("`dtb_remove` without a `dtb` to remove from"), "{err}");
         fs::write(&profile, format!("{boot}dtb = \"a.dtb\"\ndtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap();
         assert_eq!(Board::load(&profile).unwrap().boot.unwrap().dtb_remove, ["/soc/mmc/uhs"]);
+    }
+
+    #[test]
+    fn uboot_env_needs_a_firmware() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
+        fs::create_dir_all(&dir).unwrap();
+        let profile = dir.join("uboot-env.toml");
+        let boot = "arch = \"aarch64\"\nmodules = []\n[boot]\nimage = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 32768\n";
+        let env = "[boot.uboot_env]\nsize = 0x10000\nset = { bootdelay = \"0\" }\nremove = [\"preboot\"]\n";
+        fs::write(&profile, format!("{boot}{env}")).unwrap();
+        let err = Board::load(&profile).err().unwrap().to_string();
+        assert!(err.ends_with("`uboot_env` without a `firmware` to take the default environment from"), "{err}");
+        fs::write(&profile, format!("{boot}firmware = {{ file = \"u-boot.bin\", offset = 131072 }}\n{env}")).unwrap();
+        let env = Board::load(&profile).unwrap().boot.unwrap().uboot_env.unwrap();
+        assert_eq!((env.size, env.set["bootdelay"].as_str(), env.remove), (0x10000, "0", vec!["preboot".to_string()]));
     }
 
     #[test]

@@ -575,10 +575,16 @@ pub mod installer {
                 let firmware = boot.firmware.as_ref().map(|f| {
                     fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset))
                 });
+                let firmware = firmware.transpose()?;
                 let path = out_dir.join(&*boot.image);
                 let slot = slot(out_dir, &board, boot)?;
-                let scr = image::boot_scr(boot.before_booti.as_deref());
-                let root = image::create(&path, boot.first_partition, &slot, firmware.transpose()?, &[("boot.scr", &scr)])?;
+                let mut files = vec![("boot.scr", image::boot_scr(boot.before_booti.as_deref()))];
+                // A profile with `uboot_env` and no `firmware` is refused.
+                if let (Some(env), Some(f), Some((blob, _))) = (&boot.uboot_env, &boot.firmware, &firmware) {
+                    let env = image::uboot_env::build(blob, env).map_err(|e| eyre!("{}: {e}", f.file.0.display()))?;
+                    files.push(("uboot.env", env));
+                }
+                let root = image::create(&path, boot.first_partition, &slot, firmware, &files)?;
                 // What the boot script adds and QEMU's direct kernel boot does not.
                 fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
                 let _ = self.updater.send(Update::File(DIRECT_CMDLINE.into()));

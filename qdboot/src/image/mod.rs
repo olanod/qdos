@@ -2,7 +2,7 @@
 //!
 //! | # | name | content |
 //! |---|---|---|
-//! | 1 | `boot` | FAT32 holding `boot.scr` |
+//! | 1 | `boot` | FAT32 holding `boot.scr`, and `uboot.env` on a board with one |
 //! | 2, 3 | `state1`, `state2` | the two copies of the boot state |
 //! | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `cmdline` and maybe `dtb` |
 //! | 6 | `data` | btrfs labelled `qdos`, empty: the root, which `qd.root` names by partition UUID |
@@ -14,6 +14,7 @@ mod fat32;
 pub mod fdt;
 mod gpt;
 pub mod kernel;
+pub mod uboot_env;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Cursor, Seek, SeekFrom, Write};
@@ -99,7 +100,7 @@ pub fn create(
     first_partition: u64,
     slot: &SlotImage,
     firmware: Option<(Vec<u8>, u64)>,
-    boot: &[(&str, &[u8])],
+    boot: &[(&str, Vec<u8>)],
 ) -> io::Result<String> {
     let at = offsets(first_partition);
     let last = gpt::last_usable(DISK_SIZE);
@@ -271,6 +272,26 @@ mod tests {
         io::Read::read_to_end(&mut io::Read::take(File::open(&path).unwrap(), 2 * MIB), &mut image).unwrap();
         assert!(image[131072..131072 + u_boot.len()] == u_boot[..]);
         assert!(image[TABLE_END as usize..131072].iter().all(|&b| b == 0));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Each file given for the boot partition is in it whole.
+    #[test]
+    fn boot_files_are_in_the_boot_partition() {
+        let dir = std::env::current_exe().unwrap().with_file_name("qdboot-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("boot-files.img");
+        let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
+        let env: Vec<u8> = (0..0x10000u32).map(|i| (i % 253) as u8 | 0x80).collect();
+        create(&path, 2048, &slot, None, &[("boot.scr", boot_scr(None)), ("uboot.env", env.clone())]).unwrap();
+        let at = offsets(2048);
+        let mut boot = vec![0; (at[STATE1] - at[BOOT]) as usize];
+        let mut f = File::open(&path).unwrap();
+        f.seek(SeekFrom::Start(at[BOOT])).unwrap();
+        io::Read::read_exact(&mut f, &mut boot).unwrap();
+        for (name, data) in [("boot.scr", boot_scr(None)), ("uboot.env", env)] {
+            assert!(boot.windows(data.len()).any(|w| w == data), "{name}");
+        }
         std::fs::remove_file(&path).unwrap();
     }
 

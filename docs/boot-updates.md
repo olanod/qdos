@@ -38,7 +38,7 @@ from two sets of notes:
 | # | Name | Content | Written by |
 |---|---|---|---|
 | | (gap) | bootloader blob; on the A733 at 128 KiB, so partition 1 starts at 16 MiB | image builder |
-| 1 | `boot` | FAT32 holding `boot.scr` | image builder, never again |
+| 1 | `boot` | FAT32 holding `boot.scr`, and `uboot.env` on a board with one | image builder, never again |
 | 2, 3 | `state1`, `state2` | raw; one 4 KiB state blob each | Linux and U-Boot, see "State" |
 | 4, 5 | `slot-a`, `slot-b` | FAT32 holding `Image`, `initrd`, `dtb`, `cmdline` | image builder; the updater, as a whole image, the inactive one only |
 | 6 | `data` | btrfs labelled `qdos` | the daemon |
@@ -102,8 +102,13 @@ On this board `boot.scr` starts the ARISC, the power-management core: just befor
 (`before_booti` in `boards/a7z.toml`), which writes the trained DRAM parameters into
 that tree. Run by hand that way, power-off works and Linux's restart resets the board
 at once; without it both hang until the watchdog resets the board
-(`research/a7z-stock.md`, "With the ARISC running"). The script has not yet booted
-from a written card with it.
+(`research/a7z-stock.md`, "With the ARISC running"). The boot partition also holds
+`uboot.env`, which Radxa's U-Boot loads in place of its built-in default environment:
+that default, taken from the blob at build time, with `bootdelay=0` and without
+`preboot=usb start`, which drops the 3 s countdown and the 4.5 s USB scan
+(`[boot.uboot_env]` in `boards/a7z.toml`). It is 64 KiB with a 4-byte CRC header, as
+U-Boot's "Environment size: 5402/65532 bytes" shows. Neither the ARISC start nor
+`uboot.env` has yet booted from a written card.
 
 - **Before the partitions:** Radxa's `u-boot-sunxi-with-spl.bin` (Allwinner's first
   stage, U-Boot SPL, TF-A, U-Boot 2026.04), 1,496,221 bytes at 128 KiB (sector 256),
@@ -130,8 +135,8 @@ from a written card with it.
   `source` ("run script from memory"), `booti` ("boot Linux kernel 'Image' format
   from memory") and `test` ("minimal test like /bin/sh"). `test -e` is used by its own
   default environment. Its distro boot finds `boot.scr` on partition 1, which no
-  partition being flagged bootable leaves it. Its environment is a file, `uboot.env`;
-  no string tells whether it is built with a redundant environment.
+  partition being flagged bootable leaves it. Its environment is a file, `uboot.env`,
+  not redundant: on the board `env import -c` takes the 4-byte header (below).
 - **The daemon on 6.6,** read rather than run (no VM runs this kernel): the root's
   btrfs features (mixed backrefs, big metadata, extended irefs, skinny metadata, no
   holes, CRC32C) are all older than 3.14; `pidfd_open` and `pidfd_send_signal`,

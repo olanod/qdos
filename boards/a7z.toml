@@ -49,6 +49,17 @@ firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", 
 # board (docs/research/a7z-stock.md, "With the ARISC running").
 before_booti = "sunxi_boot_arisc"
 
+# Radxa's U-Boot loads its environment from `uboot.env` on the boot partition, else
+# its built-in default; one that loads replaces the default whole. So the file is that
+# default, taken from `firmware` at build time, with these changes, each to a variable
+# the default must have. 64 KiB, as its "Environment size: …/65532 bytes" shows.
+[boot.uboot_env]
+size = 0x10000
+# No 3 s countdown: U-Boot looks once for a key on the console and boots.
+set = { bootdelay = "0" }
+# No `usb start` before the boot, 4.5 s: boot.scr does not read USB, Linux does.
+remove = ["preboot"]
+
 # Radxa's repository for the A733 (docs/research/a7z-stock.md, "Signing").
 [debian]
 url = "https://radxa-repo.github.io/a733-trixie"
