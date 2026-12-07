@@ -1,4 +1,4 @@
-//! The ROM's commands, as the T4-S3's ROM answers them (`docs/research/t4-s3.md`).
+//! The ROM's commands, as the T4-S3's ROM answered them on the board.
 //!
 //! A request is `00`, the opcode, the body's length (2 bytes), a checksum word (only
 //! FLASH_DATA's is not 0) and the body. A reply is `01`, the opcode, the body's length,

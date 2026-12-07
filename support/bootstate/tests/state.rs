@@ -25,10 +25,11 @@ fn raw(data: &[u8]) -> Blob {
     blob
 }
 
-/// Copy 1 as U-Boot wrote it in exp5 item 4a, and copy 2 as the host builder wrote it
-/// there (`ubenv.py`); U-Boot read the latter and Linux wrote byte-identical copies.
+/// Copy 1 as Alpine's U-Boot for QEMU wrote it when the boot script consumed a trial,
+/// and copy 2 as a host tool wrote it for that run; U-Boot read the latter, and Linux
+/// wrote byte-identical copies.
 #[test]
-fn exp5_copies() {
+fn copies_written_by_uboot_and_the_host() {
     let mut uboot = [0; SIZE];
     uboot[..4].copy_from_slice(&[0xd4, 0xd6, 0x26, 0x3d]);
     uboot[4..][..21].copy_from_slice(b"next=A\0seq=3\0slot=A\0\0");
@@ -42,7 +43,7 @@ fn exp5_copies() {
     assert_eq!(State::decode(&host), Some(state(4, B, B)));
 }
 
-/// "flip" in exp5 item 2: one data byte (blob offset 6) of a valid blob XORed.
+/// A damaged copy: one data byte (blob offset 6) of a valid blob XORed.
 fn flipped(seq: u32, slot: Slot, next: Slot) -> Blob {
     let mut blob = blob(seq, slot, next);
     blob[6] ^= 0x01;
@@ -55,7 +56,8 @@ fn at(position: Position, seq: u32, slot: Slot, next: Slot) -> Current {
     Some((position, state(seq, slot, next)))
 }
 
-/// The 15 cases of exp5 item 2, which the boot script decided on both U-Boot builds.
+/// 15 cases of newer, tied and damaged copies, as the boot script decided them on
+/// Alpine's U-Boot for QEMU, 2026.04 and 2026.10.
 #[test]
 fn choice_agrees_with_the_script() {
     let zero = [0; SIZE];

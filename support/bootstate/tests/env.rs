@@ -13,9 +13,10 @@ fn pairs(blob: &Blob) -> Option<Vec<(&str, &str)>> {
     env::decode(blob).map(Iterator::collect)
 }
 
-/// Written by U-Boot's `env export -c` in exp5 item 4a (copy 1, `seq=3`).
+/// Written by U-Boot's `env export -c` when the boot script consumed a trial, on
+/// Alpine's U-Boot for QEMU (copy 1, `seq=3`).
 #[test]
-fn exp5_copy_written_by_uboot() {
+fn a_copy_written_by_uboot() {
     let mut uboot = [0; SIZE];
     uboot[..4].copy_from_slice(&[0xd4, 0xd6, 0x26, 0x3d]);
     uboot[4..][..21].copy_from_slice(b"next=A\0seq=3\0slot=A\0\0");
@@ -30,11 +31,14 @@ fn exp5_copy_written_by_uboot() {
     );
 }
 
-/// Written by U-Boot's `env export -c` in exp2, with the variables of that experiment.
+/// Written by U-Boot's `env export -c` on Alpine's U-Boot for QEMU, with the
+/// variables of an earlier scheme: a tries counter per slot.
 #[test]
-fn abstate_bin_round_trips() {
-    let uboot: &Blob = include_bytes!("../../../docs/research/uboot-ab/abstate.bin");
-    let decoded = pairs(uboot).unwrap();
+fn counters_written_by_uboot_round_trip() {
+    let mut uboot = [0; SIZE];
+    uboot[..4].copy_from_slice(&[0x86, 0xcb, 0x9b, 0x3e]);
+    uboot[4..][..44].copy_from_slice(b"BOOT_A_LEFT=3\0BOOT_B_LEFT=3\0BOOT_ORDER=A B\0\0");
+    let decoded = pairs(&uboot).unwrap();
     assert_eq!(
         decoded,
         [
@@ -43,7 +47,7 @@ fn abstate_bin_round_trips() {
             ("BOOT_ORDER", "A B")
         ]
     );
-    assert_eq!(&env::encode(&decoded).unwrap(), uboot);
+    assert_eq!(env::encode(&decoded).unwrap(), uboot);
 }
 
 #[test]

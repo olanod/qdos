@@ -249,7 +249,7 @@ fn a_second_flash_starts_over() {
     assert!(fake.holds(&images));
 }
 
-/// Each wait as long as the research file's measurements, with a margin, and no longer.
+/// Each wait as long as measured on the T4-S3, with a margin, and no longer.
 #[test]
 fn the_deadlines() {
     let images = [Image { offset: 0, data: vec![3; MIB as usize] }];

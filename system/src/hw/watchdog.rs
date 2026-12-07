@@ -1,5 +1,8 @@
-//! The hardware watchdog, which resets the machine unless it is fed. What it does
-//! at each ending: docs/research/watchdog.md.
+//! The hardware watchdog, which resets the machine unless it is fed. Measured on
+//! QEMU's i6300esb and read in the boards' drivers: a close without the magic
+//! character, or a holder that is killed, leaves the timer running; the kernel stops
+//! it at halt, power-off and `reboot(2)` on the QEMU, A733 and Pi drivers, while the
+//! Librem 5's cannot be stopped once started.
 
 use std::{ffi::{CStr, c_int}, time::Duration};
 

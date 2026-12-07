@@ -1,5 +1,5 @@
 //! The companion process: the SBC's end of the link to the companion MCU
-//! (`docs/companion-firmware.md`, "Link"). The system process starts it with the MCU's
+//! (`docs/how-it-works.md`, "The companion"). The system process starts it with the MCU's
 //! serial device, raw, as [`TTY_FD`] and a socket to itself as [`SYSTEM_FD`], and
 //! nothing else. It runs a `link` session over the device and tells the system
 //! process, as one postcard [`Report`] per datagram, what it learns of the peer.

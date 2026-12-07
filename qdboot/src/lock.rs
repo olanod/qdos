@@ -1,6 +1,6 @@
 //! A board's lock file, which pins its packages, and the mirror they come from. The
-//! lock is resolved against the signed repository indexes (see docs/roadmap.md,
-//! "Package verification").
+//! lock is resolved against the signed repository indexes; a build reads no index and
+//! trusts the lock's size and SHA-256 of each file (`docs/how-it-works.md`, "The image").
 
 use crate::{
     apk::{Branch, KEYS, Keys, Name, Package, PoolPath, Url, sha256_hex, verify_index},

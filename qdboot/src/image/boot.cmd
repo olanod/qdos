@@ -1,4 +1,4 @@
-# qdOS A/B boot (docs/boot-updates.md, "Boot"). qdboot wraps it as /boot.scr.
+# qdOS A/B boot (docs/how-it-works.md, "Boot"). qdboot wraps it as /boot.scr.
 echo "QD: boot.scr on ${devtype} ${devnum}:${distro_bootpart}"
 setenv qd_dev "${devtype} ${devnum}"
 # Scratch for the state copies and the slot's cmdline, each used up before the next

@@ -1,5 +1,5 @@
 //! Update bundles: a signed manifest and the image of a slot partition, and how one is
-//! written to the inactive slot (`docs/boot-updates.md`, "Writing a slot").
+//! written to the inactive slot (`docs/how-it-works.md`, "Updates").
 //!
 //! A bundle, in this order:
 //!

@@ -1,5 +1,5 @@
 //! What the updater remembers on `/qdos`, and what it does with a boot or a bundle
-//! given that and the boot state (`docs/boot-updates.md`, "Health and the watchdog").
+//! given that and the boot state (`docs/how-it-works.md`, "Updates").
 
 use bootstate::{Slot, State};
 use serde::{Deserialize, Serialize};

@@ -1,7 +1,7 @@
 //! A client for the serial protocol of the ESP32-S3's ROM, enough to write the
 //! companion's flash through the chip's own download mode and nothing more
-//! (`docs/companion-firmware.md`, "Updates"). What it relies on was measured on a
-//! T4-S3 (`docs/research/t4-s3.md`).
+//! (`docs/how-it-works.md`, "The companion"). What it relies on was measured on a
+//! T4-S3's ROM.
 //!
 //! The chip is less trusted than the host, so the client is narrow by construction:
 //!

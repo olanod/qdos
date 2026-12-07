@@ -1,7 +1,7 @@
 #![allow(dead_code)] // each test file uses a part
 
 //! A fake of the ESP32-S3's ROM in download mode, answering with the bytes captured
-//! from the T4-S3 (`docs/research/t4-s3.md`), and what the tests drive it with. The
+//! from a T4-S3's ROM, and what the tests drive it with. The
 //! companion's tests in the system crate use it too, through `#[path]`.
 
 use esprom::{Error, Port, Region, Rom};
@@ -517,7 +517,8 @@ pub fn unslip(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A request on the wire, as the research file writes it.
+/// A request on the wire: SLIP-framed, `00`, the opcode, the body's length, the
+/// checksum word and the body.
 pub fn request(op: u8, body: &[u8], checksum: u32) -> Vec<u8> {
     let mut content = vec![0, op];
     content.extend((body.len() as u16).to_le_bytes());
@@ -539,7 +540,7 @@ pub fn words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// Bytes from the research file's notation: hex, spaces ignored.
+/// Bytes written as hex, spaces ignored, as the captures are.
 pub fn hex(s: &str) -> Vec<u8> {
     let digits: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     digits.chunks(2).map(|d| u8::from_str_radix(std::str::from_utf8(d).unwrap(), 16).unwrap()).collect()
@@ -582,7 +583,8 @@ impl FakeRom {
     }
 }
 
-/// The bytes `flashwrite.py`'s `pattern` makes.
+/// `size` bytes of a linear congruential sequence from `seed`, the pattern written to
+/// the chip when its behaviours were captured.
 pub fn pattern(seed: u32, size: usize) -> Vec<u8> {
     let mut x = seed;
     let mut out = vec![];

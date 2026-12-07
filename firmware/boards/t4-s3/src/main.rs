@@ -27,10 +27,10 @@ use t4_s3::rm690b0::{BLACK, GREEN, HEIGHT, Rm690b0, WHITE, WIDTH};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// The RTC watchdog resets the whole system if it is not fed for this long
-/// (`docs/companion-firmware.md`, invariant 1). After forcing download mode the
-/// flasher has this less the feed period to turn it off, which stays at a second or
-/// more ("Updates").
+/// The RTC watchdog resets the whole system if it is not fed for this long, so a
+/// firmware that hangs comes back. It keeps counting in the ROM's download mode: after
+/// forcing that mode the flasher has this less the feed period to turn it off, which
+/// stays at a second or more (`docs/how-it-works.md`, "The companion").
 const WATCHDOG_MS: u64 = 4000;
 const FEED_MS: u64 = 1000;
 const _: () = assert!(WATCHDOG_MS - FEED_MS >= 1000);

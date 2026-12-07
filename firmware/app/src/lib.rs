@@ -1,6 +1,6 @@
-//! The companion's logic, whatever the board (`docs/companion-firmware.md`,
-//! "Structure"). So far the link task: a `link` session over a byte stream, given a
-//! clock and a session id by the board.
+//! The companion's logic, whatever the board: each board crate gives it its I/O, and
+//! it builds for the host, where it is tested. So far the link task: a `link` session
+//! over a byte stream, given a clock and a session id by the board.
 
 #![no_std]
 #![forbid(unsafe_code)]

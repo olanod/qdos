@@ -1,6 +1,5 @@
-//! The research file's bytes and behaviours (`docs/research/t4-s3.md`): what the client
-//! sends is what was sent to the chip, and what the fake answers is what the chip
-//! answered.
+//! The bytes and behaviours captured from a T4-S3's ROM: what the client sends is what
+//! was sent to the chip, and what the fake answers is what the chip answered.
 
 mod common;
 
@@ -12,8 +11,7 @@ use std::time::Instant;
 const SYNC_TX: &str = "c0 00 08 2400 00000000 07071220 \
     55555555 55555555 55555555 55555555 55555555 55555555 55555555 55555555 c0";
 
-/// The RTC watchdog turned off on the board (2026-12-04, after the research file): its
-/// key, WDTCONFIG0 = 0, the lock.
+/// The RTC watchdog turned off on the board: its key, WDTCONFIG0 = 0, the lock.
 const WATCHDOG_TX: [&str; 3] = [
     "c0 00 09 1000 00000000 b0800060 a13ad850 ffffffff 00000000 c0",
     "c0 00 09 1000 00000000 98800060 00000000 ffffffff 00000000 c0",
@@ -131,7 +129,8 @@ fn the_flash_is_2_mib_until_spi_set_params() {
     assert_eq!(outcome(&md5(&mut fake, 0xFF_F000, 0x2000))[..2], [1, 9], "past 16 MiB");
 }
 
-/// `flashwrite.py badsum2`: the block after a refused one lands where it belonged.
+/// As on the chip: a block refused for its checksum is still counted, and the block
+/// after it lands where the refused one belonged.
 #[test]
 fn a_block_with_a_bad_checksum_is_refused_but_counted() {
     let mut fake = FakeRom::new(5);
@@ -147,7 +146,8 @@ fn a_block_with_a_bad_checksum_is_refused_but_counted() {
     assert_eq!(fake.read_flash(0x86_0400, 1024), [0xFF; 1024]);
 }
 
-/// `flashwrite.py badseq`.
+/// As on the chip: a block sent out of sequence is refused, and the blocks then sent in
+/// order are written.
 #[test]
 fn a_block_out_of_sequence_is_refused_and_the_right_one_then_taken() {
     let mut fake = FakeRom::new(6);
@@ -161,8 +161,8 @@ fn a_block_out_of_sequence_is_refused_and_the_right_one_then_taken() {
     assert_eq!(fake.read_flash(0x83_0000, 4096), image);
 }
 
-/// `flashwrite.py unaligned`: a refused FLASH_BEGIN keeps its offset, and the next block
-/// programs flash that was not erased.
+/// As on the chip, for an unaligned offset: a refused FLASH_BEGIN keeps its offset, and
+/// the next block programs flash that was not erased.
 #[test]
 fn a_refused_flash_begin_keeps_its_offset() {
     let mut fake = FakeRom::new(7);

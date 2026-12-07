@@ -31,8 +31,7 @@ kernel = "vmlinuz-6.6.98-8-aw2511"
 dtb = "usr/lib/linux-image-6.6.98-8-aw2511/allwinner/sun60i-a733-cubie-a7z.dtb"
 # The SD card's UHS modes: with them the kernel switches the card to 1.8 V, a reset
 # does not power it off, and the ROM, which cannot read it then, falls into FEL.
-# Without them the card stays at 3.3 V at the same 25 MHz, and resets boot again
-# (docs/research/a7z-stock.md, "Why a reboot did not come back").
+# Without them the card stays at 3.3 V at the same 25 MHz, and resets boot again.
 dtb_remove = [
     "/soc@3000000/sdmmc@4020000/sd-uhs-sdr50",
     "/soc@3000000/sdmmc@4020000/sd-uhs-sdr104",
@@ -51,7 +50,7 @@ firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", 
 # Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
 # the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
 # does. Without it Linux's power-off and restart hang until the watchdog resets the
-# board (docs/research/a7z-stock.md, "With the ARISC running").
+# board.
 before_booti = "sunxi_boot_arisc"
 
 # Radxa's U-Boot loads its environment from `uboot.env` on the boot partition, else
@@ -65,7 +64,7 @@ set = { bootdelay = "0" }
 # No `usb start` before the boot, 4.5 s: boot.scr does not read USB, Linux does.
 remove = ["preboot"]
 
-# Radxa's repository for the A733 (docs/research/a7z-stock.md, "Signing").
+# Radxa's repository for the A733.
 [debian]
 url = "https://radxa-repo.github.io/a733-trixie"
 suite = "a733-trixie"

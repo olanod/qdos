@@ -1,7 +1,7 @@
 //! The chip's reset lines and the two sequences over them.
 //!
 //! The ESP32-S3's USB-Serial-JTAG device reads the host's DTR and RTS as a pair
-//! (TRM Table 33.3-2, `docs/research/esp32-s3.md` §1.2), written here as (DTR, RTS):
+//! (the ESP32-S3's Technical Reference Manual, Table 33.3-2), written here as (DTR, RTS):
 //! (1,0) sets the download flag, (0,1) resets the chip, (0,0) clears the flag and
 //! (1,1) does nothing. Linux sends both lines in one request whenever either changes,
 //! so changing them one at a time passes through a pair of its own: from the (1,1) of

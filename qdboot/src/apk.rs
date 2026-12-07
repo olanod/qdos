@@ -1,5 +1,7 @@
 //! Alpine and Debian packages: their names, the signed Alpine index, and a package
-//! file checked and unpacked (see docs/roadmap.md, "Package verification").
+//! file checked and unpacked. An Alpine package is checked against its signed index
+//! entry alone: the entry's `C:` is the SHA-1 of the package's control member, whose
+//! `datahash` is the SHA-256 of the rest.
 
 use crate::{board::RelativePath, deb};
 use base64ct::{Base64, Encoding};

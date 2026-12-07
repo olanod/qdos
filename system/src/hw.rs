@@ -60,7 +60,7 @@ enum Action {
 }
 
 /// How long the root stays mounted before the running slot counts as healthy and a
-/// trial commits (docs/boot-updates.md, "Health and the watchdog").
+/// trial commits (docs/how-it-works.md, "Health and the watchdog").
 const HEALTHY: Duration = Duration::from_secs(30);
 
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads

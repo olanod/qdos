@@ -58,7 +58,7 @@ so that board cannot be locked.
 ## Output
 
 - **Hardware targets**: `out/<image>` — raw GPT disk image, laid out as in
-  [docs/boot-updates.md](../docs/boot-updates.md)
+  [docs/how-it-works.md](../docs/how-it-works.md), "The image"
   - `boot`: FAT32 holding `boot.scr`, the U-Boot script that picks a slot, and on a
     board with `[boot.uboot_env]` (the A7Z) `uboot.env`, U-Boot's environment
   - `state1`, `state2`: the two raw copies of the boot state

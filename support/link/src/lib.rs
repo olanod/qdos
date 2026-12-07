@@ -1,6 +1,6 @@
 //! The link between the SBC and its companion microcontroller: frames over a byte
 //! stream, the hello that opens a session, and the session's rules
-//! (`docs/companion-firmware.md`, "Link").
+//! (`docs/how-it-works.md`, "The companion").
 //!
 //! A frame on the wire:
 //!

@@ -1,7 +1,7 @@
 # Development rules
 
-For anyone working on qdos, people and agents alike. The plan is in
-[docs/roadmap.md](docs/roadmap.md).
+For anyone working on qdos, people and agents alike. The plan lives in GitHub issues;
+how the system works is in [docs/how-it-works.md](docs/how-it-works.md).
 
 - **Rust everything.** Scripts are the one exception, and they are nushell, run from the
   [`justfile`](justfile) (`set shell := ["nu", "-c"]`): no Python, no Bash. A tool

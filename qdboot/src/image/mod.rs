@@ -1,4 +1,4 @@
-//! Disk image builder: a GPT image laid out as in `docs/boot-updates.md`, "Layout".
+//! Disk image builder: a GPT image laid out as in `docs/how-it-works.md`, "The image".
 //!
 //! | # | name | content |
 //! |---|---|---|

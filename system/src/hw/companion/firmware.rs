@@ -2,7 +2,7 @@
 //! [`record::decide`] says what to do about what the companion reports, and the
 //! companion flashes what it is handed, as a descriptor. What is remembered across
 //! boots, the flashes each image began and the last good image, is on `/qdos`, in a
-//! directory only the system can read (`docs/companion-firmware.md`, "Updates").
+//! directory only the system can read (`docs/how-it-works.md`, "The companion").
 
 use std::{
     fmt,

@@ -1,6 +1,6 @@
 //! What the system remembers on `/qdos` of the MCU's firmware, and what it does
 //! about what the companion reports, given that and the boot
-//! (`docs/companion-firmware.md`, "Updates").
+//! (`docs/how-it-works.md`, "The companion").
 
 use serde::{Deserialize, Serialize};
 

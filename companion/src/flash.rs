@@ -1,5 +1,5 @@
 //! The flash that the system process orders: its firmware written into the MCU
-//! through the chip's ROM, with `esprom` (`docs/companion-firmware.md`, "Updates").
+//! through the chip's ROM, with `esprom` (`docs/how-it-works.md`, "The companion").
 //! The companion decides nothing: what to write, and when, is the system's.
 
 use std::{fmt, fs::File, os::unix::fs::FileExt};
