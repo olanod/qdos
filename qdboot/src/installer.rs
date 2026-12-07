@@ -1,22 +1,21 @@
 use color_eyre::{Result, eyre::eyre};
 use cpio::{
     NewcBuilder,
-    newc::{ModeFileType, trailer},
+    newc::{ModeFileType, Writer, trailer},
 };
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},
     iter::successors,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
 };
 
 use crate::{
     apk,
+    board::{Board, Boot, FlashMib, PackageFile, RelativePath},
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
-    board::{Board, Boot, FlashMib, PackageFile},
     image::{self, SlotImage},
     modules::{self, Pack, Selection},
 };
@@ -88,51 +87,39 @@ pub struct Signing {
     pub version: u64,
 }
 
-pub struct QDboot {
-    init_binary: PathBuf,
-    user: Option<PathBuf>,
-    companion: Companion,
-    updater: Sender<Update>,
+/// What an image is made of besides its board's packages.
+pub struct Build {
+    /// The daemon, packed at `/init`.
+    pub init: PathBuf,
+    /// The user process, packed at `/user`, if the board names one.
+    pub user: Option<PathBuf>,
+    pub companion: Companion,
+    /// The key the image's updater takes bundles signed with; without it the image
+    /// takes no update.
+    pub bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
+    /// With it, the update bundle of the image's slot is written next to the image.
+    pub signing: Option<Signing>,
 }
 
-impl QDboot {
-    pub fn new(
-        init_binary: PathBuf,
-        user: Option<PathBuf>,
-        companion: Companion,
-    ) -> io::Result<(Self, Receiver<Update>)> {
-        let (tx, rx) = mpsc::channel();
-        Ok((
-            Self {
-                init_binary,
-                user,
-                companion,
-                updater: tx,
-            },
-            rx,
-        ))
-    }
+/// What `install` has just done, for a progress display.
+pub enum Update {
+    BootFile(PathBuf),
+    File(PathBuf),
+    Ignored(PathBuf),
+}
 
-    /// Packs the board of `profile` into `out_dir`, with `bundle_pub` as the key the
-    /// updater takes bundles signed with, and with `signing` the update bundle of its
-    /// slot next to the image.
-    pub fn install(
-        self,
-        profile: &Path,
-        out_dir: &Path,
-        bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
-        signing: Option<&Signing>,
-    ) -> Result<()> {
+/// Takes each [`Update`].
+pub type Report<'a> = &'a mut dyn FnMut(Update) -> io::Result<()>;
+
+impl Build {
+    /// Packs the board of `profile` into `out_dir`, which it empties first, telling
+    /// `report` each step.
+    pub fn install(&self, profile: &Path, out_dir: &Path, report: Report) -> Result<()> {
         let board = Board::load(profile)?;
         // The device names itself as its profile is named.
         let name = profile.file_stem().and_then(|s| s.to_str());
         let name = name.ok_or_else(|| eyre!("{}: no board name", profile.display()))?;
         let lock = Lock::load(profile, &board)?;
-        if out_dir.exists() {
-            fs::remove_dir_all(out_dir)?;
-        }
-        fs::create_dir(out_dir)?;
-        let container = board.boot.is_none();
         let mcu = match (&board.companion, &self.companion.program) {
             (Some(device), Some(_)) => Some(device.to_string()),
             (None, None) => None,
@@ -149,318 +136,399 @@ impl QDboot {
                 return Err(eyre!("--companion-firmware: {} names no companion firmware", profile.display()));
             }
         };
+        let emptied = match fs::remove_dir_all(out_dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => fs::create_dir_all(out_dir),
+        };
+        emptied.map_err(|e| eyre!("{}: {e}", out_dir.display()))?;
 
-        let mut archive = match container {
-            true => None,
-            false => Some((BufWriter::new(File::create(out_dir.join("initrd.cpio"))?), 0u32, HashSet::new())),
+        // The container is the directory itself; a board boots an initrd.
+        let mut output = match board.boot {
+            None => Output::Dir(out_dir.into()),
+            Some(_) => Output::cpio(&out_dir.join("initrd.cpio"))?,
         };
         // The daemon at /init, the user process, if any, at /user and the companion,
-        // if any, at /companion: copied to the directory or added to the archive.
+        // if any, at /companion.
         let programs = [
-            Some(("init", &self.init_binary)),
+            Some(("init", &self.init)),
             self.user.as_ref().map(|user| ("user", user)),
             self.companion.program.as_ref().map(|companion| ("companion", companion)),
         ];
         for (name, path) in programs.into_iter().flatten() {
-            match &mut archive {
-                Some((out, ino, _)) => {
-                    let mut file = File::open(path)?;
-                    let size = file.metadata()?.size();
-                    Self::save_file_to_archive(out, Path::new(name), ino, 0o100755, &mut file, size)?;
-                }
-                None => {
-                    fs::copy(path, out_dir.join(name))?;
-                }
-            }
-            let _ = self.updater.send(Update::File(name.into()));
+            let mut file = File::open(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
+            let size = file.metadata()?.size();
+            output.file(Path::new(name), 0o100755, &mut file, size)?;
+            report(Update::File(name.into()))?;
         }
-
         // What the updater checks a bundle against: the board it names and the key
         // that signed it. Without the key, the image takes no update. And the
         // device the companion is started on.
         let identity = [
             (BOARD_FILE, Some(name.as_bytes())),
-            (BUNDLE_PUB_FILE, bundle_pub.as_ref().map(|k| &k[..])),
+            (BUNDLE_PUB_FILE, self.bundle_pub.as_ref().map(|k| &k[..])),
             (COMPANION_FILE, mcu.as_ref().map(String::as_bytes)),
         ];
         for (path, bytes) in identity {
             if let Some(bytes) = bytes {
-                Self::put(&mut archive, out_dir, Path::new(path), 0o100644, bytes)?;
-                let _ = self.updater.send(Update::File(path.into()));
+                output.bytes(Path::new(path), bytes)?;
+                report(Update::File(path.into()))?;
             }
         }
         // The MCU firmware the daemon has the companion flash, and its flash size.
         for (path, bytes) in firmware.into_iter().flatten() {
-            Self::put(&mut archive, out_dir, &path, 0o100644, &bytes)?;
-            let _ = self.updater.send(Update::File(path));
+            output.bytes(&path, &bytes)?;
+            report(Update::File(path))?;
         }
 
-        // Process packages
         let mirror = Mirror::default();
-        // The module names in load order, one per line.
-        let mut order = None::<String>;
-        // An Alpine package is packed whole; of a Debian one, only what the image is
-        // made of.
-        let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (p, DEBIAN));
-        for (pkg, repos) in board.packages.iter().map(|p| (p, ALPINE)).chain(debian) {
-            let package = mirror.package(&lock, pkg, repos)?;
-            let selection = match &board.modules {
-                Some(wanted) => {
-                    Selection::of(&package, wanted).map_err(|e| eyre!("{pkg}: {e}"))?
-                }
-                None => None,
-            };
-            let mut stored = HashSet::new();
-            package.process_entries(|path, entry| {
-                if let Some(fname) = path.file_name()
-                    && fname.as_encoded_bytes().starts_with(b".")
-                {
-                    let _ = self.updater.send(Update::Ignored(path));
-                    return Ok(());
-                }
-                let pack = selection.as_ref().map_or(Pack::File, |s| s.pack(&path));
-                let output = board.boot.as_ref().and_then(|b| b.output(&path));
-                match (entry, pack) {
-                    (_, Pack::Skip) => {}
-                    (apk::Entry::File(file), Pack::Module(name)) => {
-                        let ko = modules::unpack(&path, file)?;
-                        let path = PathBuf::from(format!("lib/modules/{name}.ko"));
-                        Self::put(&mut archive, out_dir, &path, 0o100644, &ko)?;
-                        stored.insert(name);
-                        let _ = self.updater.send(Update::File(path));
-                    }
-                    (apk::Entry::File(mut file), _) if let Some(output) = output => {
-                        Self::copy_to_dir(out_dir, &output, &mut file)?;
-                        let _ = self.updater.send(Update::BootFile(output));
-                    }
-                    (_, _) if repos == DEBIAN => {
-                        let _ = self.updater.send(Update::Ignored(path));
-                    }
-                    (apk::Entry::File(mut file), _) => {
-                        let mode = file.header().mode()?;
-                        let size = file.size();
-                        if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
-                            if let Ok(boot_file) = path.strip_prefix("boot/") {
-                                Self::copy_to_dir(out_dir, boot_file, &mut file)?;
-                                let _ = self.updater.send(Update::BootFile(boot_file.into()));
-                            } else {
-                                Self::create_parent_dirs(out, &path, ino, 0o40755, parents)?;
-                                Self::save_file_to_archive(out, &path, ino, mode, &mut file, size)?;
-                                let _ = self.updater.send(Update::File(path));
-                            }
-                        } else {
-                            Self::copy_to_dir(out_dir, &path, &mut file)?;
-                            let _ = self.updater.send(Update::File(path));
-                        }
-                    }
-                    (apk::Entry::Symlink { target }, _) => {
-                        if let Some((ref mut out, ref mut ino, ref mut parents)) = archive {
-                            Self::create_parent_dirs(out, &path, ino, 0o40755, parents)?;
-                            Self::save_symlink_to_archive(out, &path, &target, ino)?;
-                            let _ = self.updater.send(Update::File(path));
-                        } else {
-                            let dest = out_dir.join(&path);
-                            if let Some(parent) = dest.parent() {
-                                fs::create_dir_all(parent)?;
-                            }
-                            std::os::unix::fs::symlink(&target, &dest)?;
-                            let _ = self.updater.send(Update::File(path));
-                        }
-                    }
-                }
-                Ok(())
-            })?;
-            if let Some(selection) = &selection {
-                let missing: Vec<_> = selection.names().filter(|m| !stored.contains(m)).collect();
-                if !missing.is_empty() {
-                    return Err(eyre!("{pkg}: modules.dep names files it lacks: {}", missing.join(", ")));
-                }
-                let names = order.get_or_insert_default();
-                names.extend(selection.names().flat_map(|m| [m, "\n"]));
-            }
-        }
-        match (&board.modules, order) {
-            (Some(_), None) => {
-                let profile = profile.display();
-                return Err(eyre!("{profile}: lists modules, but no package has a modules.dep"));
-            }
-            (_, Some(order)) => {
-                Self::put(&mut archive, out_dir, Path::new("lib/modules/order"), 0o100644, order.as_bytes())?;
-            }
-            (None, None) => {}
-        }
-
-        // Fetch postmarketOS packages (e.g. u-boot firmware)
-        for pkg in board.postmarketos.iter().flat_map(|p| &p.packages) {
-            let package = mirror.package(&lock, pkg, PMOS)?;
-            package.process_entries(|path, entry| {
-                if let apk::Entry::File(mut file) = entry {
-                    // Extract firmware files directly to out_dir
-                    Self::copy_to_dir(out_dir, &path, &mut file)?;
-                    let _ = self.updater.send(Update::File(path));
-                }
-                Ok(())
-            })?;
-        }
-
-        if let Some(bootloader) = board.boot.as_ref().and_then(|b| b.bootloader.as_ref()) {
-            let PackageFile { package, file } = bootloader;
-            let name = Path::new(file.0.file_name().expect("a relative path has a file name"));
-            let mut found = false;
-            mirror.package(&lock, package, ALPINE)?.process_entries(|path, entry| {
-                if let apk::Entry::File(mut data) = entry
-                    && path == file.0
-                {
-                    Self::copy_to_dir(out_dir, name, &mut data)?;
-                    found = true;
-                }
-                Ok(())
-            })?;
-            if !found {
-                return Err(eyre!("{package} has no {}", file.0.display()));
-            }
-            let _ = self.updater.send(Update::BootFile(name.into()));
-        }
-
-        if let Some((out, _, _)) = archive {
-            trailer(out)?;
-        }
+        pack_packages(&board, profile, &lock, &mirror, &mut output, out_dir, report)?;
+        copy_bootloader(&board, &lock, &mirror, out_dir, report)?;
+        output.finish()?;
 
         if let Some(boot) = &board.boot {
-            let _ = self.updater.send(Update::File((&*boot.image).into()));
-            let firmware = boot.firmware.as_ref().map(|f| {
-                fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset))
-            });
-            let firmware = firmware.transpose()?;
-            let path = out_dir.join(&*boot.image);
-            let slot = slot(out_dir, &board, boot)?;
-            let mut files = vec![("boot.scr", image::boot_scr(boot.before_booti.as_deref()))];
-            // A profile with `uboot_env` and no `firmware` is refused.
-            if let (Some(env), Some(f), Some((blob, _))) = (&boot.uboot_env, &boot.firmware, &firmware) {
-                let env = image::uboot_env::build(blob, env).map_err(|e| eyre!("{}: {e}", f.file.0.display()))?;
-                files.push(("uboot.env", env));
-            }
-            let root = image::create(&path, boot.first_partition, &slot, firmware, &files)?;
-            // What the boot script adds and QEMU's direct kernel boot does not.
-            fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
-            let _ = self.updater.send(Update::File(DIRECT_CMDLINE.into()));
-
-            if let Some(Signing { key, version }) = signing {
-                let file = Path::new(&*boot.image).with_extension("bundle");
-                let mut out = BufWriter::new(File::create(out_dir.join(&file))?);
-                bundle::write(&mut out, name, *version, &slot.payload()?, key)?;
-                out.flush()?;
-                let _ = self.updater.send(Update::File(file));
-            }
+            self.write_image(&board, boot, name, out_dir, report)?;
         }
-
         Ok(())
     }
 
-    fn save_symlink_to_archive(
-        output: &mut impl Write,
-        path: &Path,
-        target: &Path,
-        ino: &mut u32,
-    ) -> Result<(), io::Error> {
-        let target_bytes = target.to_string_lossy();
-        let builder = NewcBuilder::new(&path.to_string_lossy())
-            .ino(*ino)
-            .uid(0)
-            .gid(0)
-            .mode(0o120777)
-            .set_mode_file_type(ModeFileType::Symlink);
-        *ino += 1;
-
-        let mut writer = builder.write(output, target_bytes.len() as u32);
-        writer.write_all(target_bytes.as_bytes())?;
-        writer.finish()?;
-        Ok(())
-    }
-
-    fn save_file_to_archive(
-        output: &mut impl Write,
-        path: &Path,
-        ino: &mut u32,
-        mode: u32,
-        file: &mut impl Read,
-        size: u64,
-    ) -> Result<(), io::Error> {
-        let builder = NewcBuilder::new(&path.to_string_lossy())
-            .ino(*ino)
-            .uid(0)
-            .gid(0)
-            .mode(mode)
-            .set_mode_file_type(ModeFileType::Regular);
-        *ino += 1;
-
-        let mut writer = builder.write(output, size as u32);
-        io::copy(file, &mut writer)?;
-        writer.finish()?;
-        Ok(())
-    }
-
-    /// Writes `bytes` at `path` in the archive, or in `out_dir` without one.
-    fn put(
-        archive: &mut Option<(BufWriter<File>, u32, HashSet<PathBuf>)>,
-        out_dir: &Path,
-        path: &Path,
-        mode: u32,
-        mut bytes: &[u8],
-    ) -> Result<(), io::Error> {
-        match archive {
-            Some((out, ino, parents)) => {
-                Self::create_parent_dirs(out, path, ino, 0o40755, parents)?;
-                let size = bytes.len() as u64;
-                Self::save_file_to_archive(out, path, ino, mode, &mut bytes, size)
-            }
-            None => Self::copy_to_dir(out_dir, path, &mut bytes),
+    /// Writes the disk image of `board` from the files in `out_dir`, the boot
+    /// command line its direct boot needs and, with a key, the update bundle.
+    fn write_image(&self, board: &Board, boot: &Boot, name: &str, out_dir: &Path, report: Report) -> Result<()> {
+        report(Update::File((&*boot.image).into()))?;
+        let firmware = boot.firmware.as_ref().map(|f| fs::read(out_dir.join(&f.file.0)).map(|data| (data, f.offset)));
+        let firmware = firmware.transpose()?;
+        let path = out_dir.join(&*boot.image);
+        let slot = slot(out_dir, board, boot)?;
+        let mut files = vec![("boot.scr", image::boot_scr(boot.before_booti.as_deref()))];
+        // A profile with `uboot_env` and no `firmware` is refused.
+        if let (Some(env), Some(f), Some((blob, _))) = (&boot.uboot_env, &boot.firmware, &firmware) {
+            let env = image::uboot_env::build(blob, env).map_err(|e| eyre!("{}: {e}", f.file.0.display()))?;
+            files.push(("uboot.env", env));
         }
-    }
+        let root = image::create(&path, boot.first_partition, &slot, firmware, &files)?;
+        // What the boot script adds and QEMU's direct kernel boot does not.
+        fs::write(out_dir.join(DIRECT_CMDLINE), format!("qd.root={root}\n"))?;
+        report(Update::File(DIRECT_CMDLINE.into()))?;
 
-    fn copy_to_dir(
-        dest_dir: &Path,
-        path: &Path,
-        file: &mut impl Read,
-    ) -> Result<(), io::Error> {
-        let dest = dest_dir.join(path);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut out = BufWriter::new(File::create(dest)?);
-        io::copy(file, &mut out)?;
-        Ok(())
-    }
-
-    fn create_parent_dirs(
-        output: &mut impl Write,
-        path: &Path,
-        ino: &mut u32,
-        mode: u32,
-        created_dirs: &mut HashSet<PathBuf>,
-    ) -> Result<(), io::Error> {
-        let dirs_to_create = successors(path.parent(), |p| p.parent())
-            .take_while(|p| !p.as_os_str().is_empty())
-            .take_while(|p| created_dirs.insert(p.to_path_buf()))
-            .collect::<Vec<_>>();
-
-        for dir in dirs_to_create.iter().rev() {
-            let writer = NewcBuilder::new(&dir.to_string_lossy())
-                .ino(*ino)
-                .uid(0)
-                .gid(0)
-                .mode(mode)
-                .set_mode_file_type(ModeFileType::Directory)
-                .write(&mut *output, 0);
-            *ino += 1;
-            writer.finish()?;
+        if let Some(Signing { key, version }) = &self.signing {
+            let file = Path::new(&*boot.image).with_extension("bundle");
+            let mut out = BufWriter::new(File::create(out_dir.join(&file))?);
+            bundle::write(&mut out, name, *version, &slot.payload()?, key)?;
+            out.flush()?;
+            report(Update::File(file))?;
         }
         Ok(())
     }
 }
 
-pub enum Update {
-    BootFile(PathBuf),
-    File(PathBuf),
-    Ignored(PathBuf),
+/// Packs the board's packages: an Alpine package whole, but for the kernel modules
+/// not selected and its `boot/` files, which go to `out_dir`; of a Debian one only
+/// what the image is made of. The postmarketOS packages go to `out_dir` whole.
+fn pack_packages(
+    board: &Board,
+    profile: &Path,
+    lock: &Lock,
+    mirror: &Mirror,
+    output: &mut Output,
+    out_dir: &Path,
+    report: Report,
+) -> Result<()> {
+    // The module names in load order, one per line.
+    let mut order = None::<String>;
+    let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (p, DEBIAN));
+    for (pkg, repos) in board.packages.iter().map(|p| (p, ALPINE)).chain(debian) {
+        let package = mirror.package(lock, pkg, repos)?;
+        let selection = match &board.modules {
+            Some(wanted) => Selection::of(&package, wanted).map_err(|e| eyre!("{pkg}: {e}"))?,
+            None => None,
+        };
+        let mut stored = HashSet::new();
+        package.process_entries(|path, entry| {
+            if path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b".")) {
+                return report(Update::Ignored(path));
+            }
+            let pack = selection.as_ref().map_or(Pack::File, |s| s.pack(&path));
+            let boot_output = board.boot.as_ref().and_then(|b| b.output(&path));
+            match (entry, pack) {
+                (_, Pack::Skip) => Ok(()),
+                (apk::Entry::File(file), Pack::Module(name)) => {
+                    let ko = modules::unpack(&path, file)?;
+                    let path = PathBuf::from(format!("lib/modules/{name}.ko"));
+                    output.bytes(&path, &ko)?;
+                    stored.insert(name);
+                    report(Update::File(path))
+                }
+                (apk::Entry::File(mut file), _) if let Some(boot_output) = boot_output => {
+                    copy_into(out_dir, &boot_output, 0o644, &mut file)?;
+                    report(Update::BootFile(boot_output))
+                }
+                (_, _) if repos == DEBIAN => report(Update::Ignored(path)),
+                (apk::Entry::File(mut file), _) => match path.strip_prefix("boot/") {
+                    Ok(boot_file) if matches!(output, Output::Cpio { .. }) => {
+                        copy_into(out_dir, boot_file, 0o644, &mut file)?;
+                        report(Update::BootFile(boot_file.into()))
+                    }
+                    _ => {
+                        let (mode, size) = (file.header().mode()?, file.size());
+                        output.file(&path, mode, &mut file, size)?;
+                        report(Update::File(path))
+                    }
+                },
+                (apk::Entry::Symlink { target }, _) => {
+                    output.symlink(&path, &target)?;
+                    report(Update::File(path))
+                }
+            }
+        })?;
+        if let Some(selection) = &selection {
+            let missing: Vec<_> = selection.names().filter(|m| !stored.contains(m)).collect();
+            if !missing.is_empty() {
+                return Err(eyre!("{pkg}: modules.dep names files it lacks: {}", missing.join(", ")));
+            }
+            let names = order.get_or_insert_default();
+            names.extend(selection.names().flat_map(|m| [m, "\n"]));
+        }
+    }
+    match (&board.modules, order) {
+        (Some(_), None) => {
+            return Err(eyre!("{}: lists modules, but no package has a modules.dep", profile.display()));
+        }
+        (_, Some(order)) => output.bytes(Path::new("lib/modules/order"), order.as_bytes())?,
+        (None, None) => {}
+    }
+
+    // Such as the Librem 5's U-Boot.
+    for pkg in board.postmarketos.iter().flat_map(|p| &p.packages) {
+        mirror.package(lock, pkg, PMOS)?.process_entries(|path, entry| match entry {
+            apk::Entry::File(mut file) => {
+                copy_into(out_dir, &path, 0o644, &mut file)?;
+                report(Update::File(path))
+            }
+            apk::Entry::Symlink { .. } => Ok(()),
+        })?;
+    }
+    Ok(())
+}
+
+/// Copies the board's `bootloader` file, if it names one, to `out_dir`.
+fn copy_bootloader(board: &Board, lock: &Lock, mirror: &Mirror, out_dir: &Path, report: Report) -> Result<()> {
+    let Some(PackageFile { package, file }) = board.boot.as_ref().and_then(|b| b.bootloader.as_ref()) else {
+        return Ok(());
+    };
+    let name = Path::new(file.0.file_name().ok_or_else(|| eyre!("{}: no file name", file.0.display()))?);
+    let mut found = false;
+    mirror.package(lock, package, ALPINE)?.process_entries(|path, entry| {
+        if let apk::Entry::File(mut data) = entry
+            && path == file.0
+        {
+            copy_into(out_dir, name, 0o644, &mut data)?;
+            found = true;
+        }
+        Ok(())
+    })?;
+    if !found {
+        return Err(eyre!("{package} has no {}", file.0.display()));
+    }
+    Ok(report(Update::BootFile(name.into()))?)
+}
+
+/// Where the root's files go: the initrd, or a directory.
+enum Output {
+    Cpio(Archive),
+    Dir(PathBuf),
+}
+
+impl Output {
+    fn cpio(path: &Path) -> io::Result<Output> {
+        Ok(Output::Cpio(Archive { out: BufWriter::new(File::create(path)?), ino: 0, dirs: HashSet::new() }))
+    }
+
+    /// `size` bytes of `data` at `path`, with `mode`'s permissions.
+    fn file(&mut self, path: &Path, mode: u32, data: &mut impl Read, size: u64) -> io::Result<()> {
+        match self {
+            Output::Cpio(archive) => {
+                let size = u32::try_from(size).map_err(|_| io::Error::other(format!("{}: over 4 GiB", path.display())))?;
+                let mut writer = archive.entry(path, mode, ModeFileType::Regular, size)?;
+                io::copy(data, &mut writer)?;
+                writer.finish().map(drop)
+            }
+            Output::Dir(dir) => copy_into(dir, path, mode, data),
+        }
+    }
+
+    /// `bytes` at `path`, readable by all.
+    fn bytes(&mut self, path: &Path, mut bytes: &[u8]) -> io::Result<()> {
+        let size = bytes.len() as u64;
+        self.file(path, 0o100644, &mut bytes, size)
+    }
+
+    fn symlink(&mut self, path: &Path, target: &Path) -> io::Result<()> {
+        match self {
+            Output::Cpio(archive) => {
+                let target = target.as_os_str().as_encoded_bytes();
+                let mut writer = archive.entry(path, 0o120777, ModeFileType::Symlink, target.len() as u32)?;
+                writer.write_all(target)?;
+                writer.finish().map(drop)
+            }
+            Output::Dir(dir) => {
+                let dest = dir.join(path);
+                refuse_symlinks(dir, path)?;
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                std::os::unix::fs::symlink(target, dest)
+            }
+        }
+    }
+
+    /// Ends the archive.
+    fn finish(self) -> io::Result<()> {
+        match self {
+            Output::Cpio(archive) => trailer(archive.out)?.flush(),
+            Output::Dir(_) => Ok(()),
+        }
+    }
+}
+
+/// A newc archive, which gets the directories each entry needs before it.
+struct Archive {
+    out: BufWriter<File>,
+    /// The next entry's inode number.
+    ino: u32,
+    /// The directories it has.
+    dirs: HashSet<PathBuf>,
+}
+
+impl Archive {
+    /// The entry for `path`, after the directories it needs.
+    fn entry(&mut self, path: &Path, mode: u32, kind: ModeFileType, size: u32) -> io::Result<Writer<&mut BufWriter<File>>> {
+        let parents: Vec<_> = successors(path.parent(), |p| p.parent())
+            .take_while(|p| !p.as_os_str().is_empty())
+            .take_while(|p| self.dirs.insert(p.to_path_buf()))
+            .collect();
+        for dir in parents.iter().rev() {
+            self.header(dir, 0o40755, ModeFileType::Directory)?.write(&mut self.out, 0).finish()?;
+        }
+        Ok(self.header(path, mode, kind)?.write(&mut self.out, size))
+    }
+
+    fn header(&mut self, path: &Path, mode: u32, kind: ModeFileType) -> io::Result<NewcBuilder> {
+        let name = path.to_str().ok_or_else(|| io::Error::other(format!("{}: not UTF-8", path.display())))?;
+        let header = NewcBuilder::new(name).ino(self.ino).uid(0).gid(0).mode(mode).set_mode_file_type(kind);
+        self.ino += 1;
+        Ok(header)
+    }
+}
+
+/// Writes `data` at `path` in `dir`, with `mode`'s permissions.
+fn copy_into(dir: &Path, path: &Path, mode: u32, data: &mut impl Read) -> io::Result<()> {
+    let dest = dir.join(path);
+    refuse_symlinks(dir, path)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new().write(true).create(true).truncate(true).mode(mode & 0o777).open(dest)?;
+    let mut out = BufWriter::new(file);
+    io::copy(data, &mut out)?;
+    out.flush()
+}
+
+/// Fails unless `path` is a plain relative path none of whose parts is a symlink in
+/// `dir`: a package's symlink is never written through.
+fn refuse_symlinks(dir: &Path, path: &Path) -> io::Result<()> {
+    RelativePath::try_from(path.to_path_buf()).map_err(io::Error::other)?;
+    let mut at = dir.to_path_buf();
+    for part in path {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_symlink() => {
+                return Err(io::Error::other(format!("{}: {} is a symlink", path.display(), at.display())));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-output").join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A package's symlink in the container's directory is never written through: not
+    /// by a file beneath it, nor by one at its own path.
+    #[test]
+    fn a_directory_is_never_written_through_a_symlink() {
+        let dir = scratch("symlinks");
+        let outside = scratch("symlinks-outside");
+        let mut output = Output::Dir(dir.join("root"));
+        output.symlink(Path::new("usr/lib"), &outside).unwrap();
+        output.symlink(Path::new("etc/passwd"), &outside.join("passwd")).unwrap();
+        for path in ["usr/lib/evil", "etc/passwd", "usr/lib/a/b"] {
+            let err = output.bytes(Path::new(path), b"evil").unwrap_err().to_string();
+            assert!(err.ends_with(" is a symlink"), "{path}: {err}");
+            let err = output.symlink(Path::new(path), Path::new("/")).unwrap_err().to_string();
+            assert!(err.ends_with(" is a symlink"), "{path}: {err}");
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        output.bytes(Path::new("usr/bin/ok"), b"ok").unwrap();
+        assert_eq!(fs::read(dir.join("root/usr/bin/ok")).unwrap(), b"ok");
+    }
+
+    /// Whatever its caller passes, a path that leaves the directory is refused.
+    #[test]
+    fn a_path_out_of_the_directory_is_refused() {
+        let dir = scratch("out-of-dir");
+        let mut output = Output::Dir(dir.join("root"));
+        for path in ["../evil", "/evil", "a/../../evil", "./evil"] {
+            let err = output.bytes(Path::new(path), b"evil").unwrap_err().to_string();
+            assert!(err.ends_with(" is not a plain relative path"), "{path}: {err}");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    /// The archive has each directory once, before what is in it, then the files and
+    /// symlinks with their modes, numbered in order.
+    #[test]
+    fn the_archive_adds_each_directory_once() {
+        let dir = scratch("cpio");
+        let path = dir.join("initrd.cpio");
+        let mut output = Output::cpio(&path).unwrap();
+        output.file(Path::new("init"), 0o100755, &mut &b"daemon"[..], 6).unwrap();
+        output.bytes(Path::new("etc/qdos/board"), b"a7z").unwrap();
+        output.symlink(Path::new("etc/qdos/link"), Path::new("board")).unwrap();
+        output.finish().unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let mut entries = vec![];
+        let mut rest = &bytes[..];
+        loop {
+            let mut reader = cpio::NewcReader::new(rest).unwrap();
+            if reader.entry().is_trailer() {
+                break;
+            }
+            let entry = reader.entry();
+            let (name, ino, mode) = (entry.name().to_owned(), entry.ino(), entry.mode());
+            let mut data = vec![];
+            reader.read_to_end(&mut data).unwrap();
+            entries.push((name, ino, mode, data));
+            rest = reader.finish().unwrap();
+        }
+        let expected = [
+            ("init", 0, 0o100755, &b"daemon"[..]),
+            ("etc", 1, 0o40755, b""),
+            ("etc/qdos", 2, 0o40755, b""),
+            ("etc/qdos/board", 3, 0o100644, b"a7z"),
+            ("etc/qdos/link", 4, 0o120777, b"board"),
+        ];
+        let expected: Vec<_> = expected.iter().map(|&(n, i, m, d)| (n.to_owned(), i, m, d.to_vec())).collect();
+        assert_eq!(entries, expected);
+    }
 }

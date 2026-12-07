@@ -41,8 +41,8 @@ fn main() -> Result<()> {
         ([command, path], None) if command == "keygen" => keygen(Path::new(path)),
         ([init_path], Some(profile)) => {
             let companion = installer::Companion { program: companion, firmware: companion_firmware };
-            let (qboot, _) = installer::QDboot::new(init_path.into(), user, companion)?;
-            qboot.install(&profile, &out_dir, bundle_pub, signing.as_ref())
+            let build = installer::Build { init: init_path.into(), user, companion, bundle_pub, signing };
+            build.install(&profile, &out_dir, &mut |_| Ok(()))
         }
         ([init_path], None) if signing.is_none() && bundle_pub.is_none() => {
             let companion = installer::Companion { program: companion, firmware: companion_firmware };
@@ -137,13 +137,14 @@ fn run_interactive(
     companion: installer::Companion,
 ) -> Result<()> {
     use tui::Field;
-    let (qboot, updates) = installer::QDboot::new(init_path, user, companion)?;
+    let build = installer::Build { init: init_path, user, companion, bundle_pub: None, signing: None };
+    let (tx, updates) = std::sync::mpsc::channel();
 
     let (mut app, start) = tui::App::new(updates);
     let _ = spawn(move || {
         let config = start.recv().expect("UI start");
         let profile = Path::new("boards").join(format!("{}.toml", config[&Field::Target]));
-        qboot.install(&profile, Path::new(&config[&Field::OutDir]), None, None).expect("ok")
+        build.install(&profile, Path::new(&config[&Field::OutDir]), &mut |u| Ok(drop(tx.send(u)))).expect("ok")
     });
 
     let code = match ratatui::run(|terminal| app.run(terminal))? {
