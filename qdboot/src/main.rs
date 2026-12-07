@@ -2,8 +2,7 @@ use color_eyre::{Result, eyre::eyre};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::exit,
-    thread::spawn,
+    process::ExitCode,
 };
 
 mod apk;
@@ -16,39 +15,58 @@ mod modules;
 mod openpgp;
 mod tui;
 
-const USAGE: &str = "usage:
-  qdboot --board <profile> [--out <dir>] [--user <path>] [--companion <path>] [--companion-firmware <image>]
-         [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>] <init>
+const USAGE: &str = "usage, from the repository's root:
+  qdboot                  pick a board and pack its image, guided
+  qdboot build --board <profile> [--out <dir>] [--cargo-profile <name>] [--bundle-pub <file>]
+               [--bundle-key <file> --bundle-version <n>]
+                          pack what `just binaries <board> <cargo profile>` built
   qdboot lock --board <profile>
-  qdboot keygen <path>    (writes <path>.key and <path>.pub)
-  qdboot [--user <path>] [--companion <path>] [--companion-firmware <image>] <init>
-         (interactive)";
+  qdboot keygen <path>    write a bundle key pair: <path>.key and <path>.pub";
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     color_eyre::install()?;
     let mut args = pico_args::Arguments::from_env();
-
-    let profile: Option<PathBuf> = args.opt_value_from_str("--board")?;
-    let out_dir: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
-    let user: Option<PathBuf> = args.opt_value_from_str("--user")?;
-    let companion: Option<PathBuf> = args.opt_value_from_str("--companion")?;
-    let companion_firmware: Option<PathBuf> = args.opt_value_from_str("--companion-firmware")?;
-    let signing = signing(&mut args)?;
-    let bundle_pub = bundle_pub(&mut args)?;
-
-    match (&args.finish()[..], profile) {
-        ([command], Some(profile)) if command == "lock" => lock(&profile),
-        ([command, path], None) if command == "keygen" => keygen(Path::new(path)),
-        ([init_path], Some(profile)) => {
-            let companion = installer::Companion { program: companion, firmware: companion_firmware };
-            let build = installer::Build { init: init_path.into(), user, companion, bundle_pub, signing };
-            build.install(&profile, &out_dir, &mut |_| Ok(()))
+    if args.contains(["-h", "--help"]) {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    match args.subcommand()?.as_deref() {
+        None => {
+            finish(args)?;
+            return tui::run();
         }
-        ([init_path], None) if signing.is_none() && bundle_pub.is_none() => {
-            let companion = installer::Companion { program: companion, firmware: companion_firmware };
-            run_interactive(init_path.into(), user, companion)
+        Some("build") => {
+            let profile: PathBuf = args.value_from_str("--board")?;
+            let out: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
+            let cargo_profile = args.opt_value_from_str("--cargo-profile")?.unwrap_or_else(|| "release".into());
+            let bundle_pub: Option<PathBuf> = args.opt_value_from_str("--bundle-pub")?;
+            let bundle_pub = bundle_pub.map(|path| installer::bundle_pub(&path)).transpose()?;
+            let signing = signing(&mut args)?;
+            finish(args)?;
+            let build = installer::Build { cargo_profile, bundle_pub, signing };
+            build.install(&profile, &out, &mut |_| Ok(()))?;
         }
-        _ => Err(eyre!(USAGE)),
+        Some("lock") => {
+            let profile: PathBuf = args.value_from_str("--board")?;
+            finish(args)?;
+            lock(&profile)?;
+        }
+        Some("keygen") => {
+            let path: PathBuf = args.free_from_str()?;
+            finish(args)?;
+            keygen(&path)?;
+        }
+        Some(other) => return Err(eyre!("{other}: no such command\n{USAGE}")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Fails if anything is left of the command line.
+fn finish(args: pico_args::Arguments) -> Result<()> {
+    let rest = args.finish();
+    match rest.is_empty() {
+        true => Ok(()),
+        false => Err(eyre!("{}: not understood\n{USAGE}", rest.join(" ".as_ref()).display())),
     }
 }
 
@@ -68,19 +86,6 @@ fn signing(args: &mut pico_args::Arguments) -> Result<Option<installer::Signing>
         n => eyre!("{}: a bundle key is {} raw bytes, this file has {n}", key.display(), bundle::SECRET_KEY),
     })?;
     Ok(Some(installer::Signing { key: secret, version }))
-}
-
-/// `--bundle-pub <file>`: the 64 raw bytes of the SLH-DSA-SHA2-256s public key the
-/// image's updater takes bundles signed with.
-fn bundle_pub(args: &mut pico_args::Arguments) -> Result<Option<[u8; bundle::PUBLIC_KEY]>> {
-    let Some(path) = args.opt_value_from_str::<_, PathBuf>("--bundle-pub")? else {
-        return Ok(None);
-    };
-    let bytes = fs::read(&path).map_err(|e| eyre!("{}: {e}", path.display()))?;
-    let key = bytes.try_into().map_err(|bytes: Vec<u8>| {
-        eyre!("{}: a bundle public key is {} raw bytes, this file has {}", path.display(), bundle::PUBLIC_KEY, bytes.len())
-    })?;
-    Ok(Some(key))
 }
 
 /// Writes a new key pair for signing bundles: `<path>.key`, the secret key, readable
@@ -131,50 +136,7 @@ fn lock(profile: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run_interactive(
-    init_path: PathBuf,
-    user: Option<PathBuf>,
-    companion: installer::Companion,
-) -> Result<()> {
-    use tui::Field;
-    let build = installer::Build { init: init_path, user, companion, bundle_pub: None, signing: None };
-    let (tx, updates) = std::sync::mpsc::channel();
 
-    let (mut app, start) = tui::App::new(updates);
-    let _ = spawn(move || {
-        let config = start.recv().expect("UI start");
-        let profile = Path::new("boards").join(format!("{}.toml", config[&Field::Target]));
-        build.install(&profile, Path::new(&config[&Field::OutDir]), &mut |u| Ok(drop(tx.send(u)))).expect("ok")
-    });
-
-    let code = match ratatui::run(|terminal| app.run(terminal))? {
-        tui::ExitStatus::Cancelled => 130,
-        tui::ExitStatus::Done => 0,
-    };
-    exit(code)
-}
-
-/// The boards the interactive installer offers, by profile name in `boards/`.
-mod target {
-    use strum::{AsRefStr, VariantArray};
-
-    #[derive(Default, Clone, Copy, VariantArray, AsRefStr)]
-    pub enum Target {
-        #[default]
-        #[strum(serialize = "container")]
-        Container,
-        #[strum(serialize = "qemu-aarch64")]
-        QemuAarch64,
-        #[strum(serialize = "qemu-x86")]
-        QemuX86,
-        #[strum(serialize = "rpi-zero2w")]
-        RpiZero2W,
-        #[strum(serialize = "librem5")]
-        Librem5,
-        #[strum(serialize = "a7z")]
-        A7z,
-    }
-}
 
 /// Images as `just firmware` writes them, with their identities.
 #[cfg(test)]
@@ -298,10 +260,10 @@ mod tests {
     fn a_public_key_is_64_bytes() {
         let parse = |bytes: &[u8]| {
             let path = key_file("qdboot-test-pub", bytes);
-            bundle_pub(&mut pico_args::Arguments::from_vec(vec!["--bundle-pub".into(), path.into()]))
+            installer::bundle_pub(&path)
         };
         let public: [u8; bundle::PUBLIC_KEY] = secret()[bundle::SECRET_KEY - bundle::PUBLIC_KEY..].try_into().unwrap();
-        assert_eq!(parse(&public).unwrap(), Some(public));
+        assert_eq!(parse(&public).unwrap(), public);
         let error = parse(&public[..63]).err().unwrap().to_string();
         assert!(error.ends_with(": a bundle public key is 64 raw bytes, this file has 63"), "{error}");
         assert!(parse(&[public, public].concat()).is_err());

@@ -6,28 +6,37 @@ single `.img` file that can be flashed to an SD card or booted in QEMU.
 
 ## Usage
 
+From the repository's root:
+
 ```sh
-# Pack an image for a board (`just install <board>` builds the daemon first)
-cargo run -p qdboot -- --board boards/qemu-x86.toml \
-    target/x86_64-unknown-linux-gnu/release/qdos-system
+# Pick a board and pack its image into out/, guided
+cargo run -p qdboot
+
+# The same for a script: pack what `just binaries qemu-x86` built
+# (`just install qemu-x86` does both)
+cargo run -p qdboot -- build --board boards/qemu-x86.toml --bundle-pub keys/dev.pub
 
 # Pin the board's packages to what the signed index offers now
 cargo run -p qdboot -- lock --board boards/qemu-x86.toml
 ```
 
-Without `--board` it asks for the board interactively. `--user <path>` packs that
-program at `/user`, where the daemon starts it as the less-privileged user process;
-`just install` passes it when the board's profile names one.
-`--bundle-key <file> --bundle-version <n>` also writes the update bundle of the image's
-slot next to it (`out/<image name>.bundle`), for board `<profile name>` at version `n`,
-signed with the SLH-DSA-SHA2-256s secret key whose 128 raw bytes are in the file, as
-`qdboot keygen` writes it. No recipe passes them.
+An image carries the daemon at `/init` and, if its profile names them, the user
+process at `/user`, the companion process at `/companion` and the MCU's firmware,
+all as `just binaries <board> [<cargo profile>]` builds them (`build` takes
+`--cargo-profile`, `release` by default). The guided build shows which are built.
+`--bundle-pub <file>` is the key the image takes updates signed with; without it the
+image takes none. `--bundle-key <file> --bundle-version <n>` also writes the update
+bundle of the image's slot next to it (`out/<image name>.bundle`), for board
+`<profile name>` at version `n`, signed with the SLH-DSA-SHA2-256s secret key whose
+128 raw bytes are in the file, as `qdboot keygen <path>` writes it. No recipe passes
+them. The output directory is emptied first, unless it holds files qdboot did not
+write.
 
 ## Boards
 
 A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
-target and features and the package of its user process, if any (read by the
-justfile), the Alpine release branch, the
+target and features and the package of its user process, if any, the Alpine
+release branch, the
 packages, the kernel modules the daemon loads, and the boot section (image name,
 kernel, device tree, command line, first partition, firmware blob, bootloader
 file). The container profile has no boot section and
@@ -50,7 +59,8 @@ so that board cannot be locked.
 
 - **Hardware targets**: `out/<image>` — raw GPT disk image, laid out as in
   [docs/boot-updates.md](../docs/boot-updates.md)
-  - `boot`: FAT32 holding only `boot.scr`, the U-Boot script that picks a slot
+  - `boot`: FAT32 holding `boot.scr`, the U-Boot script that picks a slot, and on a
+    board with `[boot.uboot_env]` (the A7Z) `uboot.env`, U-Boot's environment
   - `state1`, `state2`: the two raw copies of the boot state
   - `slot-a`, `slot-b`: FAT32 holding `Image`, `initrd`, `cmdline` and the board's `dtb`;
     both get the same bytes

@@ -36,9 +36,7 @@ esprom = { path = "../support/esprom" }
 color-eyre = "0.6.5"
 crossterm = "0.29.0"
 ratatui = "0.30.0"
-strum = { version = "0.28", features = ["derive"] }
 tui-prompts = "0.6.1"
-tui-widget-list = "0.15.0"
 
 [dev-dependencies]
 # The OS RNG for a throwaway test key; rsa 0.10 takes a rand_core 0.10 RNG.

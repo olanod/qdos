@@ -170,8 +170,8 @@ under PID 1 in a VM handed the board, "Under PID 1" in "Updates", and on the A7Z
 - **The board names the device:** `companion = "<tty>"` or `"<vendor>:<product>"` in
   its profile (`hvc0` on the QEMU boards; the T4-S3's would be `303a:1001`, served
   by `cdc_acm`). qdboot then packs the companion at `/companion` and the device's
-  name at `/etc/qdos/companion`; a profile with one and no `--companion`, or the
-  reverse, is an error. A USB device matches by the `idVendor` and `idProduct` of
+  name at `/etc/qdos/companion`; a profile with one whose companion is not built
+  is an error. A USB device matches by the `idVendor` and `idProduct` of
   the tty's interface's parent in sysfs: a host test on a fake tree, and on the
   development host `/sys/class/tty/ttyACM0/device/../idVendor` and `idProduct` read
   `303a` and `1001` (sysfs only; the device was not opened). The QEMU kernels have no USB serial driver, so in QEMU the MCU is a

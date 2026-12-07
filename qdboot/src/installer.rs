@@ -30,11 +30,62 @@ const BUNDLE_PUB_FILE: &str = "etc/qdos/bundle.pub";
 /// The board's companion MCU device, in an image with a companion.
 const COMPANION_FILE: &str = "etc/qdos/companion";
 
-/// The companion process, and the MCU firmware the image carries for it to
-/// flash, each if the board names one.
-pub struct Companion {
-    pub program: Option<PathBuf>,
+/// Where the justfile's `firmware` recipe leaves the merged image of a firmware (its
+/// `fw`).
+const FIRMWARE_DIR: &str = "firmware/target/xtensa-esp32s3-none-elf/release";
+
+/// What an image carries that `just binaries` builds, where it leaves them, from the
+/// repository's root: the daemon at `/init`, then, each if the board names one, the
+/// user process at `/user`, the companion process at `/companion` and the merged
+/// image of the MCU's firmware.
+pub struct Programs {
+    pub init: PathBuf,
+    pub user: Option<PathBuf>,
+    pub companion: Option<PathBuf>,
     pub firmware: Option<PathBuf>,
+}
+
+impl Programs {
+    /// Those of `board`, built with cargo's `profile`.
+    pub fn of(board: &Board, profile: &str) -> Result<Programs> {
+        let target = board.rust_target.as_ref().ok_or_else(|| eyre!("no `rust_target` to build for"))?;
+        let built = |package: &str| Path::new("target").join(&**target).join(profile).join(package);
+        Ok(Programs {
+            init: built("qdos-system"),
+            user: board.user.as_deref().map(built),
+            companion: board.companion.as_ref().map(|_| built("qdos-companion")),
+            firmware: board.companion_firmware.as_ref().map(|f| Path::new(FIRMWARE_DIR).join(format!("{}.merged.bin", f.bin))),
+        })
+    }
+
+    /// The programs, each with its path in the image.
+    pub fn programs(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+        let all = [("init", Some(&self.init)), ("user", self.user.as_ref()), ("companion", self.companion.as_ref())];
+        all.into_iter().filter_map(|(name, path)| Some((name, path?.as_path())))
+    }
+
+    /// All of them, each with what it is.
+    pub fn all(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+        self.programs().chain(self.firmware.as_deref().map(|path| ("MCU firmware", path)))
+    }
+
+    /// Fails unless all are built, saying how to build them.
+    pub fn check(&self, board: &str, profile: &str) -> Result<()> {
+        let missing: Vec<_> = self.all().filter(|(_, path)| !path.is_file()).map(|(_, path)| path.display().to_string()).collect();
+        match missing.is_empty() {
+            true => Ok(()),
+            false => Err(eyre!("not built yet: {}; `just binaries {board} {profile}` builds them", missing.join(", "))),
+        }
+    }
+}
+
+/// The 64 raw bytes of an SLH-DSA-SHA2-256s public key in the file at `path`: the key
+/// an image's updater takes bundles signed with.
+pub fn bundle_pub(path: &Path) -> Result<[u8; bundle::PUBLIC_KEY]> {
+    let bytes = fs::read(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
+    bytes.try_into().map_err(|bytes: Vec<u8>| {
+        eyre!("{}: a bundle public key is {} raw bytes, this file has {}", path.display(), bundle::PUBLIC_KEY, bytes.len())
+    })
 }
 
 /// The files of the MCU firmware the image carries: the merged image at `path`,
@@ -87,13 +138,10 @@ pub struct Signing {
     pub version: u64,
 }
 
-/// What an image is made of besides its board's packages.
+/// How to build an image.
 pub struct Build {
-    /// The daemon, packed at `/init`.
-    pub init: PathBuf,
-    /// The user process, packed at `/user`, if the board names one.
-    pub user: Option<PathBuf>,
-    pub companion: Companion,
+    /// The cargo profile its programs were built with.
+    pub cargo_profile: String,
     /// The key the image's updater takes bundles signed with; without it the image
     /// takes no update.
     pub bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
@@ -120,42 +168,21 @@ impl Build {
         let name = profile.file_stem().and_then(|s| s.to_str());
         let name = name.ok_or_else(|| eyre!("{}: no board name", profile.display()))?;
         let lock = Lock::load(profile, &board)?;
-        let mcu = match (&board.companion, &self.companion.program) {
-            (Some(device), Some(_)) => Some(device.to_string()),
-            (None, None) => None,
-            (Some(_), None) => return Err(eyre!("{}: names a companion, and no --companion", profile.display())),
-            (None, Some(_)) => return Err(eyre!("--companion: {} names no companion", profile.display())),
-        };
-        let firmware = match (&board.companion_firmware, &self.companion.firmware) {
+        let built = Programs::of(&board, &self.cargo_profile).map_err(|e| eyre!("{}: {e}", profile.display()))?;
+        built.check(name, &self.cargo_profile)?;
+        let firmware = match (&board.companion_firmware, &built.firmware) {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
-            (None, None) => None,
-            (Some(_), None) => {
-                return Err(eyre!("{}: names a companion firmware, and no --companion-firmware", profile.display()));
-            }
-            (None, Some(_)) => {
-                return Err(eyre!("--companion-firmware: {} names no companion firmware", profile.display()));
-            }
+            _ => None,
         };
-        let emptied = match fs::remove_dir_all(out_dir) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => fs::create_dir_all(out_dir),
-        };
-        emptied.map_err(|e| eyre!("{}: {e}", out_dir.display()))?;
+        empty(out_dir)?;
 
         // The container is the directory itself; a board boots an initrd.
         let mut output = match board.boot {
             None => Output::Dir(out_dir.into()),
             Some(_) => Output::cpio(&out_dir.join("initrd.cpio"))?,
         };
-        // The daemon at /init, the user process, if any, at /user and the companion,
-        // if any, at /companion.
-        let programs = [
-            Some(("init", &self.init)),
-            self.user.as_ref().map(|user| ("user", user)),
-            self.companion.program.as_ref().map(|companion| ("companion", companion)),
-        ];
-        for (name, path) in programs.into_iter().flatten() {
-            let mut file = File::open(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
+        for (name, program) in built.programs() {
+            let mut file = File::open(program).map_err(|e| eyre!("{}: {e}", program.display()))?;
             let size = file.metadata()?.size();
             output.file(Path::new(name), 0o100755, &mut file, size)?;
             report(Update::File(name.into()))?;
@@ -163,6 +190,7 @@ impl Build {
         // What the updater checks a bundle against: the board it names and the key
         // that signed it. Without the key, the image takes no update. And the
         // device the companion is started on.
+        let mcu = board.companion.as_ref().map(|device| device.to_string());
         let identity = [
             (BOARD_FILE, Some(name.as_bytes())),
             (BUNDLE_PUB_FILE, self.bundle_pub.as_ref().map(|k| &k[..])),
@@ -221,7 +249,22 @@ impl Build {
     }
 }
 
-/// Packs the board's packages: an Alpine package whole, but for the kernel modules
+/// Makes `dir` an empty directory, if it is absent or holds what qdboot wrote, which
+/// starts with the initrd or the container's `/init`.
+fn empty(dir: &Path) -> Result<()> {
+    let others = fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+        && !["initrd.cpio", "init"].iter().any(|first| dir.join(first).exists());
+    if others {
+        return Err(eyre!("{}: holds files qdboot did not write; empty it, or pack elsewhere", dir.display()));
+    }
+    let emptied = match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => fs::create_dir_all(dir),
+    };
+    emptied.map_err(|e| eyre!("{}: {e}", dir.display()))
+}
+
+/// Packs the board's packages:an Alpine package whole, but for the kernel modules
 /// not selected and its `boot/` files, which go to `out_dir`; of a Debian one only
 /// what the image is made of. The postmarketOS packages go to `out_dir` whole.
 fn pack_packages(
@@ -461,6 +504,43 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// An output directory is emptied only if absent or qdboot's.
+    #[test]
+    fn only_what_qdboot_wrote_is_emptied() {
+        let dir = scratch("empty");
+        let out = dir.join("a/out");
+        empty(&out).unwrap();
+        fs::write(out.join("initrd.cpio"), b"").unwrap();
+        fs::create_dir(out.join("usr")).unwrap();
+        empty(&out).unwrap();
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        fs::write(out.join("notes"), b"mine").unwrap();
+        let err = empty(&out).unwrap_err().to_string();
+        assert!(err.ends_with("out: holds files qdboot did not write; empty it, or pack elsewhere"), "{err}");
+        assert_eq!(fs::read(out.join("notes")).unwrap(), b"mine");
+    }
+
+    /// The programs are where `just binaries` builds them, for the board's target and
+    /// the cargo profile, and the firmware where `just firmware` leaves it.
+    #[test]
+    fn programs_are_where_just_builds_them() {
+        let profile = "arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\nuser = \"qdos-user-test\"\n\
+                       companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\n";
+        let board: Board = toml::from_str(profile).unwrap();
+        let programs = Programs::of(&board, "quick").unwrap();
+        let all: Vec<_> = programs.all().map(|(what, path)| (what, path.to_str().unwrap())).collect();
+        assert_eq!(all, [
+            ("init", "target/aarch64-unknown-linux-gnu/quick/qdos-system"),
+            ("user", "target/aarch64-unknown-linux-gnu/quick/qdos-user-test"),
+            ("companion", "target/aarch64-unknown-linux-gnu/quick/qdos-companion"),
+            ("MCU firmware", "firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin"),
+        ]);
+        let err = programs.check("a7z", "quick").unwrap_err().to_string();
+        assert!(err.ends_with("; `just binaries a7z quick` builds them"), "{err}");
+        let bare: Board = toml::from_str("arch = \"aarch64\"\n").unwrap();
+        assert!(Programs::of(&bare, "release").is_err());
     }
 
     /// A package's symlink in the container's directory is never written through: not

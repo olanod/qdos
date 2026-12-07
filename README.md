@@ -40,6 +40,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just t` / `just test` | every test that needs no VM |
 | `just b` / `just build [target] [features] [profile] [package]` | build the system daemon, or another package the same way (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`, `qdos-system`) |
 | `just i` / `just install [board] [profile]` | build + pack an image into `out/` for a profile in `boards/` (`qemu-x86`, `qemu-aarch64`, `rpi-zero2w`, `librem5`) |
+| `just binaries [board] [profile]` | build only what the board's image carries; then `cargo run -p qdboot` picks a board and packs it, guided |
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
 | `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |

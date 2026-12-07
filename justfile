@@ -101,27 +101,18 @@ stick bundle device size:
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
-# Build the daemon for `board`, its user process if it names one, the companion
-# process if it names an MCU and the MCU's firmware if it names one, and pack them
-# into an image at out/.
-install board="qemu-x86" profile="release":
+# Build what the image of `board` carries and pack it into an image at out/.
+install board="qemu-x86" profile="release": (binaries board profile)
+    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
+
+# `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
+# Build the daemon for `board` and what else its image carries: its user process, companion process and MCU firmware, each if it names one.
+binaries board="qemu-x86" profile="release":
     let cfg = (open boards/{{ board }}.toml); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
-    let user = if $cfg.user? == null { [] } else { \
-        just build $cfg.rust_target "" {{ profile }} $cfg.user; \
-        ["--user" $"target/($cfg.rust_target)/{{ profile }}/($cfg.user)"] \
-    }; \
-    let companion = if $cfg.companion? == null { [] } else { \
-        just build $cfg.rust_target "" {{ profile }} qdos-companion; \
-        ["--companion" $"target/($cfg.rust_target)/{{ profile }}/qdos-companion"] \
-    }; \
-    let firmware = if $cfg.companion_firmware? == null { [] } else { \
-        let bin = $cfg.companion_firmware.bin; \
-        just firmware $bin; \
-        ["--companion-firmware" $"{{ fw }}/($bin).merged.bin"] \
-    }; \
-    cargo run -p qdboot --release -- --board boards/{{ board }}.toml ...$user ...$companion ...$firmware \
-        --bundle-pub keys/dev.pub $"target/($cfg.rust_target)/{{ profile }}/qdos-system"
+    if $cfg.user? != null { just build $cfg.rust_target "" {{ profile }} $cfg.user }; \
+    if $cfg.companion? != null { just build $cfg.rust_target "" {{ profile }} qdos-companion }; \
+    if $cfg.companion_firmware? != null { just firmware $cfg.companion_firmware.bin }
 
 # Pin the packages of `board` to what the signed index offers now.
 lock board:
@@ -198,11 +189,8 @@ _bootchain profile filter: (install "qemu-aarch64" profile)
     cargo test -p qdos-system-tests --test bootchain -- --ignored {{ filter }}
 
 # Build the daemon without hw drivers and pack it into out-container/.
-_pack_container:
-    let cfg = (open boards/container.toml); \
-    just build $cfg.rust_target ($cfg.features | str join ","); \
-    cargo run -p qdboot --release -- --board boards/container.toml --out out-container \
-        $"target/($cfg.rust_target)/release/qdos-system"
+_pack_container: (binaries "container")
+    cargo run -p qdboot --release -- build --board boards/container.toml --out out-container
 
 # Run the system daemon foregrounded in a podman container.
 run_container: _pack_container

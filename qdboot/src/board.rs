@@ -17,14 +17,14 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Board {
-    /// Read by the justfile, which builds the daemon.
-    #[serde(default, rename = "rust_target")]
-    _rust_target: IgnoredAny,
+    /// The Rust target the daemon and the processes the image carries are built for,
+    /// by `just binaries`, and so where qdboot finds them.
+    pub rust_target: Option<Name>,
+    /// The daemon's features, read by the justfile.
     #[serde(default, rename = "features")]
     _features: IgnoredAny,
     /// The cargo package of the user process, packed at `/user`.
-    #[serde(default, rename = "user")]
-    _user: IgnoredAny,
+    pub user: Option<Name>,
     /// The companion MCU's serial device: the image gets the companion process,
     /// which the daemon starts on it.
     pub companion: Option<Companion>,
@@ -211,9 +211,8 @@ impl fmt::Display for Companion {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionFirmware {
-    /// Read by the justfile, which builds it.
-    #[serde(rename = "bin")]
-    _bin: IgnoredAny,
+    /// The firmware's binary, which `just binaries` builds.
+    pub bin: Name,
     pub flash_mib: FlashMib,
 }
 
@@ -310,6 +309,19 @@ impl TryFrom<PathBuf> for RelativePath {
     }
 }
 
+/// The names of the profiles in `dir`, sorted.
+pub fn names(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))? {
+        let path = entry?.path();
+        if let (Some("toml"), Some(name)) = (path.extension().and_then(|e| e.to_str()), path.file_stem().and_then(|s| s.to_str())) {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 impl Board {
     pub fn load(profile: &Path) -> io::Result<Board> {
         let text = fs::read_to_string(profile)
@@ -358,16 +370,17 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{lock::Lock, target::Target};
-    use strum::VariantArray;
+    use crate::lock::Lock;
 
     /// Each profile loads, its Debian keys match their pins, and its lock fits it and
     /// is written back byte for byte.
     #[test]
     fn committed_profiles_and_locks() {
         let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards");
-        for target in Target::VARIANTS {
-            let profile = boards.join(format!("{}.toml", target.as_ref()));
+        let names = names(&boards).unwrap();
+        assert!(names.len() > 1 && names.is_sorted(), "{names:?}");
+        for name in names {
+            let profile = boards.join(format!("{name}.toml"));
             let board = Board::load(&profile).unwrap();
             if let Some(debian) = &board.debian {
                 debian.keys().unwrap();
