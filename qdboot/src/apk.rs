@@ -1,7 +1,7 @@
 //! Alpine and Debian packages: their names, the signed Alpine index, and a package
 //! file checked and unpacked (see docs/roadmap.md, "Package verification").
 
-use crate::deb;
+use crate::{board::RelativePath, deb};
 use base64ct::{Base64, Encoding};
 use flate2::bufread::{GzDecoder, MultiGzDecoder};
 use lzma_rust2::XzReader;
@@ -206,8 +206,9 @@ impl Package {
         Ok(package)
     }
 
-    /// Visits the files and symlinks of the verified data part. Paths are relative,
-    /// without the `./` Debian's start with.
+    /// Visits the files and symlinks of the verified data part. Paths are plain relative
+    /// UTF-8 paths, without the `./` Debian's start with; any other path is an error,
+    /// so no entry is written outside the directory it is unpacked into.
     pub fn process_entries<F>(&self, mut callback: F) -> Result<(), io::Error>
     where
         F: FnMut(PathBuf, Entry<'_>) -> Result<(), io::Error>,
@@ -217,16 +218,19 @@ impl Package {
             Compression::Gzip => Data::Gzip(MultiGzDecoder::new(data)),
             Compression::Xz => Data::Xz(Box::new(XzReader::new(data, false))),
         });
-        let relative = |path: &Path| path.strip_prefix(".").unwrap_or(path).to_path_buf();
+        let relative = |path: &Path| match RelativePath::try_from(path.strip_prefix(".").unwrap_or(path).to_path_buf()) {
+            Ok(RelativePath(path)) if path.to_str().is_some() => Ok(path),
+            _ => Err(io::Error::other(format!("{}: not a plain relative UTF-8 path", path.display()))),
+        };
 
         for entry in tar.entries()? {
             let entry = entry?;
             let etype = entry.header().entry_type();
             if etype.is_file() {
-                let path = relative(&entry.path()?);
+                let path = relative(&entry.path()?)?;
                 callback(path, Entry::File(entry))?;
             } else if etype.is_symlink() {
-                let path = relative(&entry.path()?);
+                let path = relative(&entry.path()?)?;
                 let target = entry
                     .link_name()?
                     .map(|l| l.to_path_buf())
@@ -443,6 +447,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::{testing::*, *};
+    use flate2::write::GzEncoder;
 
     /// Start of the `n`th gzip member.
     fn member_start(bytes: &[u8], n: usize) -> usize {
@@ -474,6 +479,25 @@ mod tests {
             })
             .unwrap();
         assert_eq!(paths, [PathBuf::from("boot/vmlinuz-virt")]);
+    }
+
+    /// An entry whose path leaves the directory it is unpacked into, or is not UTF-8,
+    /// is an error, before anything sees it.
+    #[test]
+    fn an_entry_outside_the_package_is_refused() {
+        for (bad, symlink) in [(&b"../evil"[..], false), (b"/etc/evil", false), (b"./a/../../evil", true), (b"a/\xffb", false)] {
+            let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Default::default()));
+            let mut header = tar::Header::new_ustar();
+            header.as_ustar_mut().unwrap().name[..bad.len()].copy_from_slice(bad);
+            header.set_entry_type(if symlink { tar::EntryType::Symlink } else { tar::EntryType::Regular });
+            header.set_size(0);
+            header.set_cksum();
+            tar.append(&header, &[][..]).unwrap();
+            let bytes = tar.into_inner().unwrap().finish().unwrap();
+            let package = Package { data: 0..bytes.len(), bytes, compression: Compression::Gzip };
+            let err = error(package.process_entries(|path, _| panic!("{} was let through", path.display())));
+            assert!(err.ends_with(": not a plain relative UTF-8 path"), "{err}");
+        }
     }
 
     #[test]

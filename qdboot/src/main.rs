@@ -368,7 +368,7 @@ pub mod installer {
                 let mut stored = HashSet::new();
                 package.process_entries(|path, entry| {
                     if let Some(fname) = path.file_name()
-                        && fname.to_str().unwrap().starts_with('.')
+                        && fname.as_encoded_bytes().starts_with(b".")
                     {
                         let _ = self.updater.send(Update::Ignored(path));
                         return Ok(());
