@@ -116,8 +116,13 @@ pub fn run(
     let banner = Regex::new(BANNER)?;
     let mut screen = Screen { start: Instant::now(), out, line: Vec::new(), tail: VecDeque::new() };
     let deadline = steps.span.map(|span| screen.start + span);
-    let mut todo =
-        Todo { uboot: steps.uboot, banner: false, sysrq: steps.sysrq, ctrl_c: steps.ctrl_c, send: steps.send.as_deref() };
+    let mut todo = Todo {
+        uboot: steps.uboot,
+        banner: false,
+        sysrq: steps.sysrq,
+        ctrl_c: steps.ctrl_c,
+        send: steps.send.as_deref(),
+    };
     let (mut port, mut failed, mut key_at, mut buf) = (None::<Tty>, String::new(), screen.start, [0; 4096]);
     loop {
         let now = Instant::now();
@@ -125,6 +130,8 @@ pub fn run(
             screen.end_line()?;
             let waited = match (&todo, &steps.until) {
                 (Todo { uboot: true, .. }, _) => "U-Boot's prompt".to_string(),
+                // A step left unsent: the console never opened.
+                (todo, _) if !todo.done() => "open console".to_string(),
                 (_, Some(until)) => format!("/{until}/"),
                 _ => return Ok(()),
             };

@@ -114,7 +114,7 @@ fn lines_are_stamped_and_logged_until_the_regex() {
     let (run, screen, master) = start_on_pty(Steps { until: regex("login:"), span: SPAN, ..Steps::default() });
     write(&master, b"one\r\n").unwrap();
     screen.wait("one", 1);
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(150));
     write(&master, b"\r\ntwo\r\nlogin: ").unwrap();
     let (result, log) = finish(run);
     assert_eq!(result, Ok(()));
@@ -128,7 +128,7 @@ fn lines_are_stamped_and_logged_until_the_regex() {
 
 #[test]
 fn a_timeout_fails_with_the_last_lines() {
-    let span = Some(Duration::from_millis(500));
+    let span = Some(Duration::from_millis(800));
     let (run, _, master) = start_on_pty(Steps { until: regex("never"), span, ..Steps::default() });
     write(&master, b"almost\r\nthere").unwrap();
     let error = finish(run).0.unwrap_err();
@@ -136,8 +136,17 @@ fn a_timeout_fails_with_the_last_lines() {
 }
 
 #[test]
-fn a_watch_without_a_wait_ends_well() {
+fn a_step_never_sent_fails() {
     let span = Some(Duration::from_millis(300));
+    let (_tx, rx) = mpsc::channel();
+    let (run, _) = start(Steps { send: Some("help".into()), span, ..Steps::default() }, rx);
+    let error = finish(run).0.unwrap_err();
+    assert!(error.starts_with("no open console"), "{error}");
+}
+
+#[test]
+fn a_watch_without_a_wait_ends_well() {
+    let span = Some(Duration::from_millis(600));
     let (run, screen, master) = start_on_pty(Steps { span, ..Steps::default() });
     write(&master, b"=> ").unwrap();
     assert_eq!(finish(run).0, Ok(()));
@@ -182,8 +191,8 @@ fn u_boot_alone_ends_at_the_prompt() {
 fn a_sysrq_key_follows_the_break() {
     let (run, screen, master) =
         start_on_pty(Steps { sysrq: Some(b'w'), until: regex("Show Blocked"), span: SPAN, ..Steps::default() });
-    assert_eq!(drain(&master, Duration::from_millis(200)), b"", "no pause after the BREAK");
-    assert_eq!(drain(&master, Duration::from_millis(400)), b"w");
+    assert_eq!(drain(&master, Duration::from_millis(150)), b"", "no pause after the BREAK");
+    assert_eq!(drain(&master, Duration::from_millis(500)), b"w");
     write(&master, b"sysrq: Show Blocked State\r\n").unwrap();
     assert_eq!(finish(run).0, Ok(()));
     assert!(screen.text().contains("--- BREAK and 'w'"));

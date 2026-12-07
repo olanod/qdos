@@ -74,10 +74,13 @@ fn disk_size(bus: &mut RpcConn, object: &str) -> Result<u64, Box<dyn Error>> {
 
 /// The disk, opened by UDisks with `method` (`OpenForRestore` or `OpenForBackup`).
 fn open(bus: &mut RpcConn, object: &str, method: &str) -> Result<File, Box<dyn Error>> {
-    let reply = call(bus, object, "org.freedesktop.UDisks2.Block", method, |body| {
-        body.push_param(HashMap::<String, Arg<u32>>::new())
-    })?;
+    let reply = call(bus, object, "org.freedesktop.UDisks2.Block", method, no_options)?;
     Ok(File::from(own(reply.body.parser().get()?)?))
+}
+
+/// The methods' one argument, their options (`a{sv}`), empty.
+fn no_options(body: &mut MarshalledMessageBody) -> Result<(), MarshalError> {
+    body.push_param(HashMap::<String, Arg<u32>>::new())
 }
 
 /// A method call to UDisks that may ask the user to authorise it.
@@ -111,4 +114,14 @@ fn own(fd: UnixFd) -> io::Result<OwnedFd> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_options_are_a_dict_of_variants() {
+        let mut msg = rustbus::MessageBuilder::new().call("OpenForBackup").on("/").build();
+        super::no_options(&mut msg.body).unwrap();
+        assert_eq!(msg.get_sig(), "a{sv}");
+    }
 }
