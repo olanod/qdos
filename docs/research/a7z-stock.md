@@ -294,8 +294,9 @@ at 865c199.
   6.13 (74f4a8dc0dd8, "block: add partition uuid into uevent as "PARTUUID"", October
   2024). Radxa's kernel is 6.6.98: its `Image` has the format strings `PARTN=%` and
   `PARTNAME=%s` and no `PARTUUID=%s`. QEMU runs Alpine's 6.18, so the smoke tests never
-  saw it. Fixed in 07cde82 and 244e285: the daemon reads the GUID from the disk's GPT
-  itself, on every kernel, so QEMU runs the same code. For partition 6 of this image
+  saw it. Fixed in 07cde82, 244e285 and 79315fd: the daemon reads the GUID from the
+  disk's GPT itself, on every kernel, so QEMU runs the same code, only for a partition
+  named `data`, and waits at most 5 s for it. For partition 6 of this image
   the reader gives `e3f1553c-8fb3-4836-b77b-24b8e1c48358`, which U-Boot's `part uuid
   mmc 0:6` printed on the board and the image's `direct.cmdline` holds. Not run on the
   board yet.
@@ -311,5 +312,7 @@ at 865c199.
 - The first-stage loader trains the LPDDR4 for about 16.7 s on every boot, before
   U-Boot's SPL banner. The board has 8 GiB.
 - The next boot did not report "The last boot ended in a watchdog reset", though that
-  reset was the watchdog's: on this board the line's absence says nothing. Whether
-  `sunxi_wdt` reports a boot status (`WDIOC_GETBOOTSTATUS`) is not known.
+  reset was the watchdog's: it went unreported, as mainline's `sunxi_wdt`, which sets
+  no boot status (`WDIOC_GETBOOTSTATUS`), would leave it. On this board a watchdog
+  reset is not detected, and the next boot cannot tell a restart from one. Whether
+  Radxa's `sunxi_wdt` reports it in some other way is not known.

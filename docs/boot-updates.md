@@ -142,8 +142,10 @@ To check on the board, which a reading of the blob cannot show:
   read; the slot's `dtb` now drops the SD node's UHS modes (`dtb_remove` in
   `boards/a7z.toml`), so the card stays at 3.3 V. Linux's restart hangs there, so a
   restart of ours is the emergency restart with the watchdog armed at 1 s, which
-  is to reset the board about a second later ("Health and the watchdog"); not
-  run on the board yet;
+  is to reset the board about a second later ("Health and the watchdog"). Done
+  2026-12-07: the emergency restart hung, the 1 s watchdog reset the board 1.05 s
+  after sysrq's reset, and the board came back to its slot
+  (`research/a7z-stock.md`, "Our image on the board");
 - the T4-S3 needs a port in host mode; the stock system had `port1` in device mode.
 
 ## State
@@ -244,13 +246,16 @@ needs, `qd.root=<UUID>`, to `out/direct.cmdline`, and `just run` and the smoke t
 pass it on.
 
 **Naming the root** (landed 2026-12-03). The daemon mounts the partition `qd.root`
-names and no other. It reads each partition's UUID from the GPT of its disk
+names and no other. It reads the UUID of a partition from the GPT of its disk
 (`support/gpt`, 2026-12-07): the kernel lists it in the uevent as `PARTUUID` only
 since 6.13 (verified there, E8, and on the locked 6.18 kernels of both QEMU boards),
-and Radxa's 6.6 on the A7Z does not. So the daemon reads the partition table of every
-disk with partitions, any drive plugged in included, through a reader that checks
-each field and both CRCs before it uses them, and falls back to the backup table as
-Linux does with `gpt`.
+and Radxa's 6.6 on the A7Z does not. Only a partition named `data` (the uevent's
+`PARTNAME`), the root's name in our layout, is a candidate, so only a disk with such
+a partition is opened, any drive plugged in included. The reader checks each field
+and both CRCs before it uses them, and falls back to the backup table as Linux does
+with `gpt`. The device loop waits at most 5 s for it: a drive that does not answer
+(USB storage's timeouts and resets can run for minutes) is skipped with a warning,
+its blocked read left behind.
 
 - It takes the last `qd.root` on the command line: the script appends its own after
   the slot's text.
@@ -321,13 +326,19 @@ Linux does with `gpt`.
     restart would then show as a watchdog reset in the next boot. The x86 smoke case
     requires that the boot after a restart does not report one.
   - Where the driver records it, the boot after an expiry logs
-    `The last boot ended in a watchdog reset`. The A733-family driver does not.
+    `The last boot ended in a watchdog reset`. Mainline's `sunxi_wdt` sets no boot
+    status, and on the A7Z the watchdog reset of 2026-12-07 was not reported to the
+    next boot: there a watchdog reset is not detected, and the next boot cannot tell
+    a restart from one.
   - What this leaves out, against the proposal: a hung supervisor is not covered; a
     hang while the modules load is not either, since the device does not exist yet;
     a service task that blocks does not stop the feeding, only a stuck main loop
     does; and a committed slot that hangs early is reset again and again. On
     hardware the first two are the job of a watchdog the bootloader arms.
-  - Not tried on any board. On the Librem 5's driver the timer cannot be stopped, so
+  - On the A7Z (2026-12-07): the emergency restart hung, the 1 s watchdog reset the
+    board 1.05 s after sysrq's reset, and the board came back to its slot
+    (`research/a7z-stock.md`, "Our image on the board"). On the Librem 5's driver
+    the timer cannot be stopped, so
     neither the orderly stop nor the bounded ending holds there as described.
 - **A failure during a trial reboots.** No restart, no power-off: the next boot is the
   previous slot. Built: the supervisor reboots after any failure of the system process

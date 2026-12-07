@@ -164,11 +164,11 @@ Developed entirely in QEMU first; hardware only swaps the board profile.
    - Done: the root is the partition `qd.root` names, which the script sets to the
      `data` partition's UUID. The daemon takes the last `qd.root` on the command
      line (the script appends its own after the slot's text) and compares it with
-     each partition's unique GUID, which it reads from the GPT of the partition's
-     disk (`support/gpt`, since 2026-12-07: the uevent's `PARTUUID` is in Linux only
-     since 6.13, and the A7Z's 6.6 lacks it). It reads the partition table of every
-     disk with partitions, and no other disk's filesystem. The label decides
-     nothing.
+     the unique GUID of each partition named `data`, which it reads from the GPT of
+     the partition's disk within 5 s (`support/gpt`, since 2026-12-07: the uevent's
+     `PARTUUID` is in Linux only since 6.13, and the A7Z's 6.6 lacks it). It reads
+     the partition table only of disks with a partition named `data`, and no other
+     disk's filesystem. The label decides nothing.
      - Without `qd.root` no root is mounted, in any build. The design kept the
        label as a fallback for QEMU builds; that is gone. A direct kernel boot gets
        the argument from `out/direct.cmdline`, which qdboot writes next to the
@@ -509,8 +509,9 @@ Since the host's restart of 2026-12-04 it has its USB serial drivers: the T4-S3 
   held. A restart hung and the 1 s watchdog reset the board 1.05 s after sysrq's
   reset; it came back to slot A on its own. The root was not mounted: the daemon
   took the partition UUID from the uevent's `PARTUUID`, which Radxa's 6.6 lacks; it
-  now reads the disk's GPT (07cde82, 244e285), not yet run on the board. Open:
-  whether `sunxi_wdt` tells the next boot that the watchdog reset it.
+  now reads the GPT of the disk with the `data` partition (07cde82, 244e285,
+  79315fd), not yet run on the board. The watchdog reset went unreported to the
+  next boot, so there a watchdog reset is not detected.
 - Then the boot chain (TF-A + U-Boot), kernel + patch stack and an A7Z device tree.
 - Open risk: WiFi. The AIC8800 driver is out-of-tree, and WPA needs a supplicant; with no
   external binaries that means a Rust one.
@@ -1197,9 +1198,9 @@ Known issues in the current code:
   anyway. The QEMU aarch64 board's slots do so on purpose, for the boot-chain test.
 - **Narrowed: the root filesystem was found by its label,** which any disk can
   carry. It is now the partition whose UUID the boot script passes, and the daemon
-  reads no other device's filesystem (A2); of any disk with partitions it reads the
-  GPT, to learn their UUIDs, through a reader that checks before it uses (since
-  2026-12-07). What is left: every card written from
+  reads no other device's filesystem (A2); of a disk with a partition named `data` it
+  reads the GPT, to learn that partition's UUID, through a reader that checks before
+  it uses, and waits at most 5 s for it (since 2026-12-07). What is left: every card written from
   one image file has the same UUID, and the running system shows it in
   `/proc/cmdline`. A disk made to carry it and attached before the scan can still be
   seen first. Closing that takes knowing which device the board boots from.
