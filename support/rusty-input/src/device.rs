@@ -121,7 +121,7 @@ pub fn open(id: DeviceId) -> Result<OwnedFd> {
 
     // Confirm we actually opened a character device. Guards against
     // someone having replaced /dev/input/eventN with a regular file
-    // or fifo between enumeration and open.
+    // or fifo before we open it.
     let stat = rustix::fs::fstat(&fd).map_err(Error::from)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
         return Err(Error::NotACharacterDevice);
@@ -146,7 +146,7 @@ fn read_name(fd: BorrowedFd<'_>) -> Result<String> {
 
 fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
     // Supported event types
-    let mut ev_bits = [0u8; 4]; // EV_MAX = 0x1f, fits in 4 bytes
+    let mut ev_bits = [0u8; 4]; // event types end at 0x1f: 4 bytes
     read_bytes(fd, ReadBytes::supported_event_types(&mut ev_bits))?;
 
     let has_key = sys::bit_set(&ev_bits, codes::EV_KEY as usize);
