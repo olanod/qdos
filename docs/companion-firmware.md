@@ -606,9 +606,10 @@ after each read and counts the SBC's silence, and the watchdog is armed first):
   draws its session id; feeds the watchdog; brings up the panel, whose reset and
   init wait about a second; then runs the link on the USB port beside a loop that
   feeds the watchdog and blinks the display binary's square, white while the link
-  is down and green while it is up. The longest wait between feeds is therefore the
-  panel's bring-up, not timed on the chip; the T4-S3 said hello 1.63 s after a
-  reset, bootloader included, which bounds it and leaves the flasher over 2 s. The
+  is down and green while it is up. Neither wait of the start, from arming to the
+  first feed or from there to the loop's, was timed on the chip; the T4-S3 said
+  hello 1.63 s after a reset, bootloader included, which bounds both and leaves the
+  flasher over 2 s. The
   USB port carries link frames alone, except a panic's text, which esp-backtrace
   prints there before the reset. Once the start is over the watchdog is fed only by
   that loop, which shares a task with the link: the
