@@ -84,6 +84,12 @@ impl Tty {
         }
     }
 
+    /// Sends a BREAK, a quarter of a second or more of a held line; Linux reads one on
+    /// its serial console as the start of a magic SysRq.
+    pub fn send_break(&mut self) -> io::Result<()> {
+        Ok(termios::tcsendbreak(&self.fd)?)
+    }
+
     /// Sets DTR and RTS together, in one request.
     pub fn set_lines(&mut self, dtr: bool, rts: bool) -> io::Result<()> {
         modem::set(&self.fd, dtr, rts)
