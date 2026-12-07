@@ -298,8 +298,11 @@ at 865c199.
   disk's GPT itself, on every kernel, so QEMU runs the same code, only for a partition
   named `data`, and waits at most 5 s for it. For partition 6 of this image
   the reader gives `e3f1553c-8fb3-4836-b77b-24b8e1c48358`, which U-Boot's `part uuid
-  mmc 0:6` printed on the board and the image's `direct.cmdline` holds. Not run on the
-  board yet.
+  mmc 0:6` printed on the board and the image's `direct.cmdline` holds. On the board,
+  the image built at 01030ed (written the same way, CRC32 14b416fe read back equal)
+  logs "Mounted root mmcblk1p6 at /qdos (read-write)" 45 ms after "System ready", with
+  no warning; Linux names the card `mmcblk1`. Slot A was already the committed slot,
+  so that boot wrote no state.
 - **SysRq** is off by default in Radxa's kernel (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0`):
   a serial BREAK does nothing unless the command line has `sysrq_always_enabled`.
   `/proc/sysrq-trigger`, which the restart uses, is not affected.
