@@ -36,11 +36,15 @@ test:
 
 fw := "firmware/target/xtensa-esp32s3-none-elf/release"
 
-# Espressif's compiler comes from espup's ~/export-esp.sh. The image is for offset 0
-# of the flash: Espressif's bootloader, a partition table and the app.
+# Espressif's gcc and libclang are the ones espup installs beside its toolchain, set
+# as its ~/export-esp.sh would. The image is for offset 0 of the flash: Espressif's
+# bootloader, a partition table and the app.
 # Build the T4-S3 firmware's binary `bin` and pack it into an image beside it.
 firmware bin="t4-s3":
-    cd firmware; bash -c ". ~/export-esp.sh && cargo build --release -p t4-s3 --bin {{ bin }}"
+    let esp = ($env.HOME | path join .rustup/toolchains/esp); \
+    $env.PATH = ($env.PATH | prepend (glob $"($esp)/xtensa-esp-elf/*/xtensa-esp-elf/bin" | sort | last)); \
+    $env.LIBCLANG_PATH = (glob $"($esp)/xtensa-esp32-elf-clang/*/esp-clang/lib" | sort | last); \
+    cd firmware; cargo build --release --bin {{ bin }}
     espflash save-image -S --chip esp32s3 --merge --skip-padding --flash-size 16mb {{ fw }}/{{ bin }} {{ fw }}/{{ bin }}.merged.bin
 
 # Run the companion's app on the host with its link on `socket`, a Unix socket it
