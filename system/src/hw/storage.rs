@@ -15,7 +15,7 @@ use rustix::{
     process::geteuid,
 };
 use tokio::{fs, io, task::spawn_blocking, time::timeout};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 const ROOT_MOUNT: &str = "/qdos";
 const LOG_DIR: &str = "/qdos/log";
@@ -35,14 +35,16 @@ pub(crate) fn dev_path(name: &str) -> String {
 /// The unique GUID of the partition `name`, read from its disk's GPT, as the kernel and
 /// U-Boot write it: the uevent has it as `PARTUUID` only since Linux 6.13. Only a
 /// partition named `data`, the root's name in our layout, is a candidate: no other
-/// disk is opened. `None` for any other device, and, logged, for a `data` partition
-/// whose disk gives none or does not answer within [`GPT_READ_LIMIT`]. The read is
-/// abandoned then, not stopped: the blocked thread stays.
-pub async fn part_uuid(name: &str) -> Option<String> {
-    let uevent = fs::read_to_string(format!("/sys/class/block/{name}/uevent")).await.ok()?;
+/// disk is opened. `None` for any other device, or one gone; an error for a `data`
+/// partition whose disk gives none or does not answer within [`GPT_READ_LIMIT`]. The
+/// read is abandoned then, not stopped: the blocked thread stays.
+pub async fn part_uuid(name: &str) -> io::Result<Option<String>> {
+    let Ok(uevent) = fs::read_to_string(format!("/sys/class/block/{name}/uevent")).await else {
+        return Ok(None);
+    };
     let field = |key| uevent.lines().find_map(|line| line.strip_prefix(key));
     if field("PARTNAME=") != Some("data") {
-        return None;
+        return Ok(None);
     }
     let number = field("PARTN=").map(str::to_owned);
     let part = name.to_owned();
@@ -56,11 +58,9 @@ pub async fn part_uuid(name: &str) -> Option<String> {
         guid.map(|guid| guid.to_string()).ok_or_else(|| io::Error::other(format!("no GPT entry {number} on {disk} checks")))
     });
     let Ok(read) = timeout(GPT_READ_LIMIT, read).await else {
-        warn!("{name}: its disk's GPT was not read within {GPT_READ_LIMIT:?}, skipped");
-        return None;
+        return Err(io::Error::other(format!("its disk's GPT was not read within {GPT_READ_LIMIT:?}")));
     };
-    let read = read.map_err(io::Error::other).and_then(|read| read);
-    read.inspect_err(|e| debug!("No partition UUID for {name}: {e}")).ok()
+    read.map_err(io::Error::other)?.map(Some)
 }
 
 /// Mounts the btrfs filesystem on `name` at the root mount point: read-write if it

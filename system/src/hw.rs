@@ -17,6 +17,7 @@ use rustix::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    fmt,
     fs::File,
     os::fd::OwnedFd,
     path::Path,
@@ -120,6 +121,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         bus,
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
+        retries: Retries::default(),
         root: None,
         slot,
         uncommitted: args.trial || args.state_lost,
@@ -304,6 +306,8 @@ pub struct Devices {
     disks: HashSet<String>,
     /// The partition UUID `qd.root` names: the only device read.
     root_uuid: Option<String>,
+    /// Root candidates that failed, to try again until a root is mounted.
+    retries: Retries,
     /// The device the root filesystem was mounted from. Kept after its removal:
     /// the mount outlives the device node.
     root: Option<String>,
@@ -344,6 +348,11 @@ impl Devices {
                     }
                 },
                 _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
+                () = sleep_until(self.retries.next()) => {
+                    for name in self.retries.take_due(Instant::now()) {
+                        self.add_block(&name).await;
+                    }
+                },
                 () = sleep_until(self.healthy_at) => {
                     self.healthy_at = None;
                     // A system that is stopping, for a failure perhaps, is not healthy:
@@ -445,6 +454,50 @@ impl Devices {
             Action::Remove => input::remove(&self.bus, id),
             Action::Change => {}
         }
+    }
+}
+
+/// How often a root candidate is tried in all, and the wait after its first failure,
+/// which grows by as much after each: a card that is slow to answer at first, or a
+/// mount that fails once, does not leave the boot without its root.
+const ROOT_TRIES: u32 = 4;
+const ROOT_RETRY: Duration = Duration::from_secs(2);
+
+/// Root candidates that failed, by name: how often, and when each is tried next.
+#[derive(Default)]
+struct Retries(HashMap<String, (u32, Option<Instant>)>);
+
+impl Retries {
+    /// `name` failed at `now`: the wait before it is tried again, none once it has had
+    /// all its tries.
+    fn failed(&mut self, name: &str, now: Instant) -> Option<Duration> {
+        let (failures, due) = self.0.entry(name.to_owned()).or_default();
+        *failures += 1;
+        let wait = (*failures < ROOT_TRIES).then(|| ROOT_RETRY * *failures);
+        *due = wait.map(|wait| now + wait);
+        wait
+    }
+
+    /// When the next try is due.
+    fn next(&self) -> Option<Instant> {
+        self.0.values().filter_map(|&(_, due)| due).min()
+    }
+
+    /// Those due at `now`, in the order of their names: each is due again only once it
+    /// failed again.
+    fn take_due(&mut self, now: Instant) -> Vec<String> {
+        let mut due: Vec<_> = self
+            .0
+            .iter_mut()
+            .filter_map(|(name, (_, due))| due.take_if(|due| *due <= now).map(|_| name.clone()))
+            .collect();
+        due.sort();
+        due
+    }
+
+    /// `name` is gone: one that comes back has all its tries.
+    fn forget(&mut self, name: &str) {
+        self.0.remove(name);
     }
 }
 
@@ -559,6 +612,7 @@ impl Devices {
         match event.action {
             Action::Add => self.add_block(devname).await,
             Action::Remove => {
+                self.retries.forget(devname);
                 if !self.disks.remove(devname) {
                     return;
                 }
@@ -632,8 +686,10 @@ impl Devices {
         let Some(root_uuid) = &self.root_uuid else {
             return;
         };
-        if !storage::part_uuid(name).await.is_some_and(|uuid| uuid.eq_ignore_ascii_case(root_uuid)) {
-            return;
+        match storage::part_uuid(name).await {
+            Ok(Some(uuid)) if uuid.eq_ignore_ascii_case(root_uuid) => {}
+            Ok(_) => return,
+            Err(e) => return self.root_failed(name, format_args!("{name}: no partition UUID: {e}")),
         }
         // A copy of the same card: the first one seen stays the root.
         if self.root.is_some() {
@@ -643,6 +699,7 @@ impl Devices {
         match storage::mount_root(name).await {
             Ok(info) => {
                 self.root = Some(name.to_owned());
+                self.retries = Retries::default();
                 if let Some(mcu) = &self.mcu
                     && self.committed(name).await
                 {
@@ -662,7 +719,20 @@ impl Devices {
                 }
                 self.bus.lock().retain("storage/root", qdos_system_api::storage::Event::Root(info));
             }
-            Err(e) => warn!("Failed to mount {name}: {e}"),
+            Err(e) => self.root_failed(name, format_args!("Failed to mount {name}: {e}")),
+        }
+    }
+
+    /// The root candidate `name` failed, as `why` says: until a root is mounted, it is
+    /// tried again a few times, after a wait that grows.
+    fn root_failed(&mut self, name: &str, why: fmt::Arguments) {
+        let wait = if self.root.is_none() { self.retries.failed(name, Instant::now()) } else { None };
+        match wait {
+            Some(wait) => {
+                self.disks.remove(name);
+                warn!("{why}; tried again in {} s", wait.as_secs());
+            }
+            None => warn!("{why}"),
         }
     }
 
@@ -698,7 +768,39 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BootArgs, MIN_USER_MEMORY, memory_limit};
+    use super::{BootArgs, Duration, Instant, MIN_USER_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, memory_limit};
+
+    #[test]
+    fn a_failed_root_is_tried_again_a_few_times_after_a_growing_wait() {
+        let (mut retries, start) = (Retries::default(), Instant::now());
+        assert_eq!(retries.next(), None);
+        let mut now = start;
+        for failure in 1..ROOT_TRIES {
+            let wait = retries.failed("vda4", now).unwrap();
+            assert_eq!(wait, ROOT_RETRY * failure);
+            assert_eq!(retries.next(), Some(now + wait));
+            assert!(retries.take_due(now + wait - Duration::from_millis(1)).is_empty(), "early");
+            now += wait;
+            assert_eq!(retries.take_due(now), ["vda4"]);
+            assert_eq!((retries.next(), retries.take_due(now + ROOT_RETRY * 10)), (None, vec![]), "due only once");
+        }
+        assert_eq!(retries.failed("vda4", now), None, "its tries are used");
+        assert_eq!(retries.next(), None);
+        // Another, removed in its wait and plugged in again, has all its tries.
+        retries.failed("sda1", start).unwrap();
+        retries.failed("sda1", start).unwrap();
+        retries.forget("sda1");
+        assert_eq!(retries.failed("sda1", start), Some(ROOT_RETRY));
+    }
+
+    #[test]
+    fn failed_roots_due_together_are_tried_in_the_order_of_their_names() {
+        let (mut retries, now) = (Retries::default(), Instant::now());
+        for name in ["vdb4", "sda4", "vda4"] {
+            retries.failed(name, now);
+        }
+        assert_eq!(retries.take_due(now + ROOT_RETRY), ["sda4", "vda4", "vdb4"]);
+    }
 
     #[test]
     fn the_user_process_gets_all_memory_but_the_reserve() {
