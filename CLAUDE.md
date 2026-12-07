@@ -1,0 +1,25 @@
+# Development rules
+
+For anyone working on qdos, people and agents alike. The plan is in
+[docs/roadmap.md](docs/roadmap.md).
+
+- **Rust everything.** Scripts are the one exception, and they are nushell, run from the
+  [`justfile`](justfile) (`set shell := ["nu", "-c"]`): no Python, no Bash. A tool
+  that needs real logic, such as a serial console or USB, is a Rust crate that a
+  recipe runs.
+- **Simplicity and ergonomics are the final check.** Before anything is done, look at
+  it once more only for this: could the code, its interface, the recipe or the doc be
+  simpler, or easier to use?
+- **The system never shells out.** Product code uses kernel APIs or Rust crates, never
+  an external binary.
+- **Concise, idiomatic Rust.** No dead code, nothing kept behind `allow`. Mocks and
+  test doubles live in tests only.
+- **No vendored or patched crate sources.** Look for another way first.
+- **Untrusted input** (devices, USB sticks, the companion's link, downloads) is parsed
+  by crates that forbid `unsafe` and deny indexing, `unwrap`, `expect` and `panic`
+  outside tests, and `just test` runs clippy on them.
+- **Commits** start with an area (`system:`, `qdboot:`, `docs:` …) and say in plain
+  sentences what is now true. No `Co-Authored-By` lines.
+- **Board logs** with serial numbers or MAC addresses stay in `target/`, out of git.
+- Keep large scratch files out of `/tmp`, a RAM disk on the development machine; use
+  `target/`.
