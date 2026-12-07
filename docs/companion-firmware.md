@@ -147,7 +147,8 @@ nothing and depends on nothing.
 - **Builds for the ESP32-S3** with Espressif's toolchain (`cargo +esp check -p link
   --target xtensa-esp32s3-none-elf -Zbuild-std=core`, with the development host's
   `esp` toolchain, Rust 1.97 since 2026-12-04), and for `thumbv6m-none-eabi`.
-  It uses edition 2021 and inherits nothing from the workspace. Not run on a chip.
+  It uses edition 2021 and inherits nothing from the workspace. It runs on the
+  T4-S3, in the firmware's link task (milestone 3).
 
 Logs are meant to travel as link frames, once the link has messages. Until then the
 `t4-s3` binary logs to UART0 (the T4-S3 brings it out; on the T-Watch S3 only TX is
@@ -161,7 +162,9 @@ only typed messages: of the link now, of power and shutdown later (milestone 5).
 decoder is the shared crate: no `unsafe`, no allocation, bounded frames. Input events
 are to be passed on like those of any other input device.
 
-**As built on the SBC** (2026-12-04, milestone 3; in QEMU, not yet with the board):
+**As built on the SBC** (2026-12-04, milestone 3, in QEMU; with the T4-S3 since,
+under PID 1 in a VM handed the board, "Under PID 1" in "Updates", and on the A7Z on
+2026-12-07, [research/a7z-stock.md](research/a7z-stock.md)):
 
 - **The board names the device:** `companion = "<tty>"` or `"<vendor>:<product>"` in
   its profile (`hvc0` on the QEMU boards; the T4-S3's would be `303a:1001`, served
@@ -241,8 +244,8 @@ are to be passed on like those of any other input device.
   never seen; with a companion that died on boot text, the link was down after the
   noise; with a hello that did not end silence, no second `Companion up`; with the
   uevent's tty ignored, no companion for the late console.
-- **Not shown:** a USB tty and the T4-S3 itself (no device was opened: another
-  session held the board); a protocol fault in a VM (nothing in the VM can make the
+- **Not shown** in these tests, which ran before the board did: a USB tty and the
+  T4-S3 itself, shown since under PID 1 in a VM and on the A7Z; a protocol fault in a VM (nothing in the VM can make the
   companion send a bad message; the decoder's faults are host tests, and the kill
   that follows one is not run); `pids.max` stopping a fork, and the companion's fd
   table, which are not looked at from inside; the companion's own memory use.
@@ -432,7 +435,8 @@ flash also on the T4-S3, see "On the bench" below):
   flashing the carried firmware`, twice, each failing at the lines, and the end of
   the tries.
 - **Not shown:** a power cut mid-write; the companion killed mid-write in the VM or
-  under PID 1 (only on the bench); the daemon on aarch64 or the A7Z with the MCU.
+  under PID 1 (only on the bench); a flash driven by the A7Z, where on 2026-12-07
+  the MCU already ran the carried firmware and nothing was written.
   The commit's gate on a slot boot (the boot state's current slot, or the health
   timer's commit) runs in no test with a companion: the smoke tests boot without a
   slot, and the boot chain's VMs have no console for an MCU; the host tests give
@@ -575,7 +579,10 @@ firmware/
   that runs the real daemon. Protocol, handshake and the daemon's side of the update
   flow are developed there. Flashing itself needs the board.
 
-**As built** (2026-12-04, milestone 3, the MCU's side; not yet run on the board):
+**As built** (2026-12-04, milestone 3, the MCU's side; run on the board the same day,
+[research/t4-s3.md](research/t4-s3.md), "The link on the board". Changed on
+2026-12-07 after a review, and not yet run on the board since: the link yields
+after each read and counts the SBC's silence, and the watchdog is armed first):
 
 - **`app`** holds the link task, `Link`: a `link` session over any byte stream
   (embedded-io-async's `Read` and `Write`), given a `Clock` (now, sleep until) and a
@@ -583,8 +590,12 @@ firmware/
   takes the peer's frames as they come, the two independently, and says whether the
   link is up: the peer holds our hello and has said hello in the last 3 s, three
   periods, as the SBC's side counts silence. A hello with our own session id, our
-  own echoed, does not count. A write not done in 100 ms is dropped and that hello is lost: the next
-  one goes out on time, and its leading zero cuts off what the dropped one left. A
+  own echoed, does not count. A write not done in 100 ms is given up on, and the next
+  hello goes out on time; its leading zero cuts off whatever the one given up on
+  left on the wire. That one is not necessarily lost: on the T4-S3, esp-hal's write
+  puts the packet's bytes in the port's buffer before it waits for the host, so a
+  hello given up on may still reach the host late, with a stale "heard". What a
+  write into a buffer the host has not drained does was not seen. A
   hello whose time has passed is skipped, never sent late. `run` returns only when
   the stream ends. No message types yet. `no_std`, no `unsafe`.
 - **`boards/t4-s3`, binary `t4-s3`**, in this order at start: arms the RTC watchdog
@@ -719,8 +730,9 @@ Updates first, as on the SBC side.
    virtio console. On the bench the companion binary, run from the laptop, holds the
    link with the board, reports its silence while the chip sits in its ROM, and holds
    it again once the watchdog brings the firmware back
-   ([research/t4-s3.md](research/t4-s3.md)). Not run: the companion under PID 1 on
-   the A7Z.
+   ([research/t4-s3.md](research/t4-s3.md)). On 2026-12-07 the companion ran under
+   PID 1 on the A7Z with the T4-S3 on its USB-C port, and came up
+   ([research/a7z-stock.md](research/a7z-stock.md)).
 4. **SBC-driven update** with rollback to the last good image, the faults injected in
    `sim` first and then on the board. Done in QEMU and host tests, 2026-12-04 (see
    "As built" in "Updates"): the image carries the firmware, PID 1 decides and

@@ -21,8 +21,9 @@ use link::{Decoder, Frame, Session, WIRE_MAX};
 /// How often the hello goes out.
 pub const PERIOD: Duration = Duration::from_secs(1);
 /// How long a hello may take to write. A host that does not read, a closed port or a
-/// pulled cable leave a write waiting forever; it is dropped at this point, and the
-/// next hello goes out at its time.
+/// pulled cable leave a write waiting forever; it is given up on at this point, and
+/// the next hello goes out at its time. What the port already took of it may still
+/// reach the host late.
 pub const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const _: () = assert!(WRITE_TIMEOUT.as_nanos() < PERIOD.as_nanos());
 /// The link is down once the peer has sent no hello for this long: three of its
@@ -65,7 +66,7 @@ impl Link {
 
     /// Sends a hello now and every [`PERIOD`] after, and takes the peer's frames as
     /// they come, the two independently. Returns when `rx` ends or fails; a write
-    /// that fails is a hello lost, like one that times out.
+    /// that fails is given up on, like one that times out.
     pub async fn run<R: Read, W: Write>(&self, rx: R, tx: W, clock: &impl Clock) -> Result<(), R::Error> {
         match select(self.receive(rx, clock), self.send(tx, clock)).await {
             Either::First(ended) => ended,
@@ -106,8 +107,8 @@ impl Link {
             clock.sleep_until(next).await;
             let hello = Frame::Hello(self.session.borrow().hello());
             // A hello always encodes. It is shorter than a USB packet, so the board's
-            // port sends it whole without a flush. What a dropped write leaves on the
-            // wire is cut off by the zero that starts the next frame.
+            // port sends it whole without a flush. What a write given up on leaves on
+            // the wire is cut off by the zero that starts the next frame.
             if let Ok(bytes) = link::encode(hello, &mut wire) {
                 select(tx.write_all(bytes), clock.sleep_until(next + WRITE_TIMEOUT)).await;
             }

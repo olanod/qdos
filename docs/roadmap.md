@@ -451,8 +451,9 @@ research behind it in [research/esp32-s3.md](research/esp32-s3.md). In short:
   1001, with no capabilities, in a cgroup of its own, and starts it again after it
   ends, after 1 s up to 32 s. The companion runs the link's session and reports only
   the peer's hello, up, down and silent (3 s), which the daemon logs; a bad report
-  kills it. Five VM tests play the MCU on a virtio console, on x86 and aarch64. Not
-  yet with the T4-S3.
+  kills it. Five VM tests play the MCU on a virtio console, on x86 and aarch64. With
+  the T4-S3 since: under PID 1 in an x86 VM on 2026-12-05 and on the A7Z on
+  2026-12-07 (below).
 - Built the same day, milestone 4 in QEMU and host tests (see "As built" in the
   proposal's "Updates"): the image carries the MCU's firmware when its board profile
   names one (`companion_firmware`), and once the slot has committed PID 1 has the
@@ -1325,8 +1326,8 @@ The next phase, in no fixed order yet:
 - The MCU's update: two flashes per image, then the last good image's own two; 10 s
   for the MCU's hello; images up to 4 MiB; the counts of 8 images kept. All choices
   (C, milestone 4).
-- `firmware/` holds one board crate and no `app` or `sim` yet: nothing
-  board-independent exists to put in them (C).
+- `firmware/` holds one board crate, `boards/t4-s3`; the link task is in `app`,
+  board-independent and host-tested, and `sim` runs it on the host (C).
 - The firmware's build names its linker, because on the development host
   Espressif's `xtensa-esp32s3-elf-gcc` is a link to the generic compiler and links
   for the wrong byte order. Restoring the wrapper would make the line unneeded (C).
