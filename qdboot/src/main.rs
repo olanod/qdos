@@ -909,7 +909,7 @@ mod tests {
         let mut signed = vec![];
         bundle::write(&mut signed, "b", 1, &[1; bundle::BLOCK as usize], &bundle::secret_key(&secret).unwrap()).unwrap();
         let key = bundle::VerifyingKey::try_from(&public[..]).unwrap();
-        let accept = bundle::Accept { key: &key, board: "b", versions: bundle::Versions::Any };
+        let accept = bundle::Accept { key: &key, board: "b" };
         bundle::read_header(&mut &signed[..], &accept).unwrap();
         assert_eq!(fs::metadata(dir.join("dev.key")).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(keygen(&path).is_err());
