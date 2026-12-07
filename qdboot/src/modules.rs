@@ -228,13 +228,13 @@ kernel/b.ko.gz: kernel/a.ko.gz
     #[ignore = "reads the cached linux-rpi package"]
     fn unpacks_the_pi_kernel() {
         use crate::{
-            lock::{Lock, Mirror},
+            lock::{ALPINE, Lock, Mirror},
             board::Board,
         };
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards/rpi-zero2w.toml");
         let board = Board::load(&profile).unwrap();
         let lock = Lock::load(&profile, &board).unwrap();
-        let package = Mirror::default().package(&lock, &"linux-rpi".to_string().try_into().unwrap()).unwrap();
+        let package = Mirror::default().package(&lock, &"linux-rpi".to_string().try_into().unwrap(), ALPINE).unwrap();
         let mut count = 0;
         package
             .process_entries(|path, entry| {

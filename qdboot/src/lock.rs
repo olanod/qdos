@@ -26,16 +26,17 @@ const INRELEASE_MAX: u64 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Repo {
+pub enum Repo {
     Main,
     Community,
     Postmarketos,
     Debian,
 }
 
-const ALPINE: &[Repo] = &[Repo::Main, Repo::Community];
-const PMOS: &[Repo] = &[Repo::Postmarketos];
-const DEBIAN: &[Repo] = &[Repo::Debian];
+/// The repositories a package of each source may come from.
+pub const ALPINE: &[Repo] = &[Repo::Main, Repo::Community];
+pub const PMOS: &[Repo] = &[Repo::Postmarketos];
+pub const DEBIAN: &[Repo] = &[Repo::Debian];
 
 /// The packages `board` consumes and the repositories each may come from.
 fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
@@ -148,8 +149,13 @@ impl Lock {
             return Some(format!("{}: a file is named for a Debian package, and only for one", p.name));
         }
         wanted(board)
-            .find(|(name, repos)| !self.packages.iter().any(|p| p.name == **name && repos.contains(&p.repo)))
+            .find(|(name, repos)| self.entry(name, repos).is_none())
             .map(|(name, _)| format!("it has no entry for {name}"))
+    }
+
+    /// The entry of `name` from one of `repos`.
+    fn entry(&self, name: &Name, repos: &[Repo]) -> Option<&Locked> {
+        self.packages.iter().find(|p| p.name == *name && repos.contains(&p.repo))
     }
 
     /// An empty lock for `board`.
@@ -217,7 +223,7 @@ impl Lock {
             changes.push(format!("{} -> {}", old.target(), self.target()));
         }
         for p in &self.packages {
-            match old_packages.iter().find(|o| o.name == p.name) {
+            match old_packages.iter().find(|o| o.name == p.name && o.repo == p.repo) {
                 None => changes.push(format!("{} {} (new)", p.name, p.version)),
                 Some(o) if o.version != p.version => {
                     changes.push(format!("{} {} -> {}", p.name, o.version, p.version))
@@ -230,7 +236,7 @@ impl Lock {
             }
         }
         for o in old_packages {
-            if !self.packages.iter().any(|p| p.name == o.name) {
+            if self.entry(&o.name, &[o.repo]).is_none() {
                 changes.push(format!("{} {} (removed)", o.name, o.version));
             }
         }
@@ -257,12 +263,10 @@ impl Default for Mirror<'static> {
 }
 
 impl Mirror<'_> {
-    /// The package `lock` names, checked against the lock.
-    pub fn package(&self, lock: &Lock, name: &Name) -> io::Result<Package> {
+    /// The package `name` from one of `repos`, as `lock` pins it.
+    pub fn package(&self, lock: &Lock, name: &Name, repos: &[Repo]) -> io::Result<Package> {
         let locked = lock
-            .packages
-            .iter()
-            .find(|p| p.name == *name)
+            .entry(name, repos)
             .ok_or_else(|| io::Error::other(format!("{name} is not in the lock")))?;
         let (url, file) = lock.location(locked)?;
         self.fetch(&lock.arch, &url, &file, locked.size, |bytes| {
@@ -637,7 +641,7 @@ mod tests {
     #[test]
     fn locked_build_from_cache() {
         let (lock, cache, _) = locked("locked_cache");
-        offline(&cache, |m| m.package(&lock, &linux_virt())).unwrap();
+        offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)).unwrap();
     }
 
     #[test]
@@ -650,9 +654,9 @@ mod tests {
             keys: &keys,
             get: &get,
         };
-        mirror.package(&lock, &linux_virt()).unwrap();
+        mirror.package(&lock, &linux_virt(), ALPINE).unwrap();
         // The second time it is cached.
-        offline(&cache, |m| m.package(&lock, &linux_virt())).unwrap();
+        offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)).unwrap();
     }
 
     #[test]
@@ -661,7 +665,7 @@ mod tests {
         let mut bytes = fs::read(&path).unwrap();
         bytes[100] ^= 1;
         fs::write(&path, bytes).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt())));
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)));
         assert!(err.contains("linux-virt-1.0-r0.apk: SHA-256"), "{err}");
         assert!(!path.exists());
     }
@@ -670,7 +674,7 @@ mod tests {
     fn locked_build_rejects_wrong_size() {
         let (mut lock, cache, path) = locked("locked_size");
         lock.packages[0].size += 1;
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt())));
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)));
         assert!(err.contains("size is"), "{err}");
         assert!(!path.exists());
     }
@@ -679,9 +683,28 @@ mod tests {
     fn locked_version_gone_from_mirror() {
         let (mut lock, cache, _) = locked("locked_gone");
         lock.packages[0].version = Name::try_from("0.9-r0".to_owned()).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt())));
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)));
         assert!(err.contains("neither cached nor on the mirror"), "{err}");
         assert!(err.contains("qdboot lock"), "{err}");
+    }
+
+    /// A name in two repositories is two packages: each is found, and compared with
+    /// the old lock, in its own.
+    #[test]
+    fn a_name_in_two_repositories() {
+        let (mut lock, cache, _) = locked("locked_two_repos");
+        lock.postmarketos = Some(Branch::try_from("v25.06".to_owned()).unwrap());
+        let mut pmos = toml::from_str::<Locked>(&toml::to_string(&lock.packages[0]).unwrap()).unwrap();
+        (pmos.repo, pmos.version) = (Repo::Postmarketos, Name::try_from("2.0-r0".to_owned()).unwrap());
+        lock.packages.insert(0, pmos);
+        offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)).unwrap();
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), PMOS)));
+        assert!(err.contains("postmarketos/v25.06/x86_64/linux-virt-2.0-r0.apk"), "{err}");
+
+        let old: Lock = toml::from_str(&lock.to_toml()).unwrap();
+        assert!(lock.changes(Some(&old)).is_empty());
+        lock.packages.remove(0);
+        assert_eq!(lock.changes(Some(&old)), ["linux-virt 2.0-r0 (removed)"]);
     }
 
     /// `Lock::load` on `lock` for `profile`.
@@ -874,7 +897,7 @@ mod tests {
         assert!(parsed.stale(&board(&signer("debian_lock-profile").profile)).is_none());
 
         // Built offline from the cache, with the paths relative.
-        let package = offline(&cache, |m| m.package(&lock, &linux_image())).unwrap();
+        let package = offline(&cache, |m| m.package(&lock, &linux_image(), DEBIAN)).unwrap();
         let mut paths = Vec::new();
         package
             .process_entries(|path, _| {
@@ -957,7 +980,7 @@ mod tests {
         let mut bytes = fs::read(&path).unwrap();
         bytes[100] ^= 1;
         fs::write(&path, bytes).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_image())));
+        let err = error(offline(&cache, |m| m.package(&lock, &linux_image(), DEBIAN)));
         assert!(err.contains("arm64.deb: SHA-256") && err.contains("the lock says"), "{err}");
         assert!(!path.exists());
     }

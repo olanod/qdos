@@ -289,7 +289,7 @@ mod tests {
     fn the_a7z_tree_loses_its_uhs_modes() {
         use crate::{
             apk::Entry,
-            lock::{Lock, Mirror},
+            lock::{DEBIAN, Lock, Mirror},
             board::Board,
         };
         use std::{io::Read, path::Path};
@@ -301,7 +301,7 @@ mod tests {
         let kernel = board.debian.as_ref().unwrap().packages.iter().find(|p| p.starts_with("linux-image-")).unwrap();
         let mut original = Vec::new();
         Mirror::default()
-            .package(&lock, kernel)
+            .package(&lock, kernel, DEBIAN)
             .unwrap()
             .process_entries(|path, entry| match entry {
                 Entry::File(mut file) if path == *dtb => file.read_to_end(&mut original).map(drop),

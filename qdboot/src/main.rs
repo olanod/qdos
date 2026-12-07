@@ -170,7 +170,7 @@ pub mod installer {
 
     use crate::{
         apk,
-        lock::{Lock, Mirror},
+        lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
         board::{Board, Boot, FlashMib, PackageFile},
         image::{self, SlotImage},
         modules::{self, Pack, Selection},
@@ -356,9 +356,9 @@ pub mod installer {
             let mut order = None::<String>;
             // An Alpine package is packed whole; of a Debian one, only what the image is
             // made of.
-            let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (p, true));
-            for (pkg, only_named) in board.packages.iter().map(|p| (p, false)).chain(debian) {
-                let package = mirror.package(&lock, pkg)?;
+            let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (p, DEBIAN));
+            for (pkg, repos) in board.packages.iter().map(|p| (p, ALPINE)).chain(debian) {
+                let package = mirror.package(&lock, pkg, repos)?;
                 let selection = match &board.modules {
                     Some(wanted) => {
                         Selection::of(&package, wanted).map_err(|e| eyre!("{pkg}: {e}"))?
@@ -388,7 +388,7 @@ pub mod installer {
                             Self::copy_to_dir(out_dir, &output, &mut file)?;
                             let _ = self.updater.send(Update::BootFile(output));
                         }
-                        (_, _) if only_named => {
+                        (_, _) if repos == DEBIAN => {
                             let _ = self.updater.send(Update::Ignored(path));
                         }
                         (apk::Entry::File(mut file), _) => {
@@ -447,7 +447,7 @@ pub mod installer {
 
             // Fetch postmarketOS packages (e.g. u-boot firmware)
             for pkg in board.postmarketos.iter().flat_map(|p| &p.packages) {
-                let package = mirror.package(&lock, pkg)?;
+                let package = mirror.package(&lock, pkg, PMOS)?;
                 package.process_entries(|path, entry| {
                     if let apk::Entry::File(mut file) = entry {
                         // Extract firmware files directly to out_dir
@@ -462,7 +462,7 @@ pub mod installer {
                 let PackageFile { package, file } = bootloader;
                 let name = Path::new(file.0.file_name().expect("a relative path has a file name"));
                 let mut found = false;
-                mirror.package(&lock, package)?.process_entries(|path, entry| {
+                mirror.package(&lock, package, ALPINE)?.process_entries(|path, entry| {
                     if let apk::Entry::File(mut data) = entry
                         && path == file.0
                     {
