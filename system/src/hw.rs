@@ -342,8 +342,14 @@ impl Devices {
                         self.handle(event).await;
                     }
                     if lost {
-                        // The daemon reads no input device, so it would never notice.
+                        // A device may have gone, or come back under another name,
+                        // unseen: all but the mounted root is looked at afresh.
                         input::forget_all(&self.bus);
+                        let root = &self.root;
+                        self.disks.retain(|name| root.as_ref() == Some(name));
+                        if let Some(mcu) = &self.mcu {
+                            mcu.tty.send_replace(None);
+                        }
                         self.scan().await;
                     }
                 },

@@ -693,8 +693,10 @@ and the smoke test green on both profiles:
    - Done, and since replaced by the fixed module list (A1): drivers were loaded
      for devices plugged in after boot. The smoke test still plugs in a USB stick
      that qualifies as the root and requires the refusal (about 1.4 s, most of it
-     the kernel's own settle delay). When the uevent buffer overflows, the scan runs again; a
-     lost `remove` is not recovered, except for input devices (below).
+     the kernel's own settle delay). When the uevent buffer overflows, the disks seen
+     (but the mounted root), the MCU's tty and the input devices (below) are forgotten
+     and the scan runs again, so a lost `remove` of one of them is recovered; for
+     network interfaces and displays it is not.
 3. **Input devices** — done. They are state of the device task, which is now the only
    uevent reader. The input manager's own socket, its coldplug re-trigger and its
    retries are gone. Marker: a keyboard is announced at boot.
