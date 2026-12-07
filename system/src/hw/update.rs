@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::storage::{self, BootState};
 use crate::bus::Bus;
-use record::{ATTEMPTS, Boot, Bundle, Now, Offer, Pending, Phase, Record, offer, reconcile};
+use record::{ATTEMPTS, Boot, Bundle, Now, Offer, Pending, Phase, Record, fell_back_from, offer, reconcile};
 
 const BOARD: &str = "/etc/qdos/board";
 const BUNDLE_PUB: &str = "/etc/qdos/bundle.pub";
@@ -80,11 +80,13 @@ impl Updater {
     pub fn start(trust: Trust, root: String, running: Slot, uncommitted: bool, bus: Bus) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _ = tx.send(Message::Boot { committed: false });
-        let mut updater = Task { trust, root, running, uncommitted, bus };
+        let mut updater = Task { trust, root, running, uncommitted, fell_back: false, bus };
         task::spawn_blocking(move || {
             while let Some(message) = rx.blocking_recv() {
                 match message {
                     Message::Boot { committed } => {
+                        // A commit is written only in a trial: one not booted as such fell back.
+                        updater.fell_back |= committed && !updater.uncommitted;
                         updater.uncommitted &= !committed;
                         updater.reconcile();
                     }
@@ -112,6 +114,7 @@ struct Task {
     root: String,
     running: Slot,
     uncommitted: bool,
+    fell_back: bool,
     bus: Bus,
 }
 
@@ -120,13 +123,19 @@ impl Task {
     fn now(&self) -> Option<Now> {
         let state = BootState::read(&self.root).inspect_err(|e| warn!("Updater: no boot state: {e}")).ok()?;
         let state = state.copies.current().map(|(_, state)| state);
-        Some(Now { running: self.running, state, uncommitted: self.uncommitted })
+        Some(Now { running: self.running, state, uncommitted: self.uncommitted, fell_back: self.fell_back })
     }
 
     /// Compares the record with the boot state, and acts on it.
     fn reconcile(&self) {
         let Some(now) = self.now() else { return };
         let mut record = load(Path::new(RECORD_DIR));
+        if let Some((slot, held)) = fell_back_from(&record, &now) {
+            record.set_holds(slot, None);
+            let tag = Tag(held, None);
+            self.keep(&record, tag);
+            info!("{tag}: slot {slot} did not load and is committed over, so it no longer counts as there");
+        }
         let Some(pending) = record.pending.clone() else { return };
         let (tag, target) = (Tag(pending.bundle, None), pending.target);
         match reconcile(&record, &now) {

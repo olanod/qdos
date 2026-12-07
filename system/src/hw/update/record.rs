@@ -92,6 +92,9 @@ pub struct Now {
     pub state: Option<State>,
     /// Booted with `qd.trial` or `qd.state=lost`, and not committed since.
     pub uncommitted: bool,
+    /// Booted a slot that was not the committed one without either, a fallback, and
+    /// committed it since: the slot fallen back from did not load.
+    pub fell_back: bool,
 }
 
 impl Now {
@@ -159,6 +162,14 @@ pub fn reconcile(record: &Record, now: &Now) -> Boot {
     } else {
         Boot::GiveUp
     }
+}
+
+/// The slot this boot fell back from and committed over, and the bundle the `record`
+/// says it holds, if any: it did not load, so that is not known any more. Without
+/// this, the bundle would be refused as already there, for ever.
+pub fn fell_back_from(record: &Record, now: &Now) -> Option<(Slot, Bundle)> {
+    let other = other(now.running);
+    record.holds(other).filter(|_| now.fell_back).map(|held| (other, held))
 }
 
 /// What to do about `bundle`, given the `record` and the boot `now`.
@@ -231,7 +242,7 @@ mod tests {
     }
 
     fn now(running: Slot, state: Option<State>, uncommitted: bool) -> Now {
-        Now { running, state, uncommitted }
+        Now { running, state, uncommitted, fell_back: false }
     }
 
     /// B armed at seq 5 from A, committed at 4.
@@ -292,6 +303,28 @@ mod tests {
         for (name, record, now, expected) in rows {
             assert_eq!(offer(record, now, X), *expected, "{name}");
         }
+    }
+
+    /// Committed B, which held X, did not load: A ran without `qd.trial` and committed.
+    #[test]
+    fn a_fallback_forgets_what_the_slot_fallen_back_from_holds() {
+        let in_b = Record { holds: [Some(Y), Some(X)], ..Record::default() };
+        let fell_back = Now { fell_back: true, ..now(A, state(8, A, A), false) };
+        let rows: &[(&str, Record, Now, Option<(Slot, Bundle)>)] = &[
+            ("fallen back from B", in_b.clone(), fell_back, Some((B, X))),
+            ("fallen back, B's bundle not known", Record { holds: [Some(Y), None], ..Record::default() }, fell_back, None),
+            ("a trial of A committed: B still holds X", in_b.clone(), now(A, state(8, A, A), false), None),
+            ("lost state committed afresh", in_b.clone(), now(A, state(1, A, A), false), None),
+            ("not committed yet", in_b, now(A, state(7, B, B), false), None),
+        ];
+        for (name, record, now, expected) in rows {
+            assert_eq!(fell_back_from(record, now), *expected, "{name}");
+        }
+        // The bundle is then offered afresh, not refused as in B.
+        let mut record = Record { holds: [Some(Y), Some(X)], ..Record::default() };
+        let (slot, _) = fell_back_from(&record, &fell_back).unwrap();
+        record.set_holds(slot, None);
+        assert_eq!(offer(&record, &fell_back, X), Offer::Install(B));
     }
 
     #[test]
