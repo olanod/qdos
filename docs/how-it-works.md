@@ -121,6 +121,8 @@ An update bundle is one file, read from the start of a disk:
   trial that ran and did not commit (switched off, a panic, a failure) has its slot's
   hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
   A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
+  A boot that fell back from the other slot forgets what that slot held, so the
+  bundle on a stick left in is offered again.
 - **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`
   (committed) and `keys/dev.key` (kept out of git).
 

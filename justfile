@@ -81,7 +81,7 @@ sysrq key seconds="10":
 # U-Boot reads the card back into RAM at 0x80000000 and prints its CRC-32, which must
 # be the image's. Power the board on within ten minutes.
 # Write `image`, exactly 1 GiB, to the A7Z's card through U-Boot's fastboot and check it.
-a7z_card image="out/qdos-a7z.img":
+card image="out/qdos-a7z.img":
     if (ls {{ image }} | get 0.size) != 1GiB { error make { msg: "{{ image }} is not 1 GiB" } }
     {{ bench }} console --uboot --send "fastboot usb 0" --for 600
     fastboot flash 0:0 {{ image }}
@@ -161,7 +161,7 @@ run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
 
 # Hardware gets `release`: run `just smoke release` when boot behaviour changes.
 # Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
-# Boot the image of `board` seventeen times, seven with an MCU on a virtio console, end each in its own way and check the serial logs.
+# Boot the image of `board` once for each way a run can end, some with an MCU on a virtio console, and check the serial logs.
 smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset")
 
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.

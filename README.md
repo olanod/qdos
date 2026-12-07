@@ -52,8 +52,8 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
 | `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, user processes that misbehave, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
-| `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: a normal boot that writes nothing, a trial cut short, an unloadable kernel, a failing trial that rolls back, an applied update bundle, and an update cut short (about 20 s) |
-| `just bootchain_slow [profile]` | the cases that wait for a commit: an armed slot is committed, and lost state is written again (about 80 s) |
+| `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, bad images, and update bundles from a drive or a card put into a reader (about a minute) |
+| `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once (about 80 s) |
 | `just rc` / `just run_container` | run the daemon in a podman container |
 | `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |
 | `just flash [bin] [tty]` | build it and write it into the T4-S3 through its ROM |
@@ -61,8 +61,9 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just console [flags…]` | watch the A7Z's serial console (the CH343 adapter), reopened when it goes, lines stamped with seconds, raw bytes appended to `target/bench/console.log`; flags as in `bench console --help`, e.g. `--until login: --for 120` |
 | `just uboot [seconds]` | stop the A7Z at U-Boot's prompt: power it on within `seconds` (600) |
 | `just sysrq <key> [seconds]` | send the A7Z's Linux a magic SysRq key over the console and watch for `seconds` (10) |
-| `just a7z_card [image]` | write the 1 GiB `out/qdos-a7z.img` to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
+| `just card [image]` | write the 1 GiB `out/qdos-a7z.img` to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
 | `just stick <bundle> <device> <size>` | write a file to the start of a USB stick or card (e.g. `sda`) through UDisks2, without root, refusing any disk not of exactly `size` bytes, and read it back |
+| `just clean` | remove `out/` and `out-container/` |
 
 The `quick` profile skips LTO and keeps line tables for fast rebuilds; images for
 hardware use `release`. qdboot builds with exactly the package versions in the board's

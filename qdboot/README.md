@@ -35,12 +35,13 @@ write.
 ## Boards
 
 A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
-target and features and the package of its user process, if any, the Alpine
-release branch, the
-packages, the kernel modules the daemon loads, and the boot section (image name,
-kernel, device tree, command line, first partition, firmware blob, bootloader
-file). The container profile has no boot section and
-is packed as a directory.
+target and features, the package of its user process, the companion MCU's USB id
+(`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
+packages, the kernel modules the daemon loads, packages from postmarketOS
+(`[postmarketos]`) or Debian (`[debian]`, Radxa's kernel for the A7Z), and the boot
+section (image name, kernel, device tree, command line, first partition, firmware
+blob, bootloader file, U-Boot environment). The container profile has no boot section
+and is packed as a directory.
 
 `modules` is required with a boot section. Its order is the load order, each
 module after what it depends on. The initrd holds exactly those, unpacked, as
@@ -72,7 +73,8 @@ so that board cannot be locked.
   update bundle of the slot, the same bytes as `slot-a` up to its last used block
 - A board's `bootloader` file, if it names one, is copied next to the image
   (`out/u-boot.bin` for the aarch64 QEMU board)
-- **Container**: `out/` directory with OCI-compatible rootfs
+- **Container**: a directory with an OCI-compatible rootfs (`out-container/` from
+  `just rc`)
 
 ## No external tools
 
