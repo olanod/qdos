@@ -27,6 +27,7 @@ test:
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
+    cargo clippy -p gpt -- -D warnings
     cargo clippy -p companion -- -D warnings
     cargo +esp test {{ fw_manifest }} -p app -p sim
     cargo +esp clippy {{ fw_manifest }} -p app -p sim --all-targets -- -D warnings

@@ -15,6 +15,7 @@ members = [
   "support/btrfs",
   "support/bootstate",
   "support/bundle",
+  "support/gpt",
   "support/link",
   "support/esprom",
   "support/tty",
@@ -37,6 +38,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.sha2]
+opt-level = 3
+
+# The GPT reader's CRC is bitwise, and its tests read tables thousands of times.
+[profile.dev.package.gpt]
 opt-level = 3
 
 [profile.release]

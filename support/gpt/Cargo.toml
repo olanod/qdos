@@ -1,0 +1,11 @@
+[package]
+name = "gpt"
+version = "0.1.0"
+edition = "2024"
+
+# None: the reader parses any drive plugged in, and all of what it runs is here.
+[dependencies]
+
+[dev-dependencies]
+# The tests' tables are sealed with another CRC than the reader's.
+crc32fast = "1"

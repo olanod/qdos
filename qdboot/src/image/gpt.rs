@@ -168,6 +168,28 @@ mod tests {
         }
     }
 
+    /// The daemon's reader finds each GUID written, from either table, as `guid_text`
+    /// writes it for `qd.root`.
+    #[test]
+    fn the_daemon_reads_the_guids() {
+        let size = 64 << 20;
+        let mut buf = vec![0u8; size as usize];
+        let parts = [
+            Partition { name: "boot", kind: BASIC_DATA, first: 2048, last: 4095 },
+            Partition { name: "state1", kind: BOOT_STATE, first: 4096, last: 6143 },
+            Partition { name: "data", kind: LINUX, first: 6144, last: last_usable(size) },
+        ];
+        let guids = write(&mut io::Cursor::new(&mut buf), size, &parts).unwrap();
+        let read = |buf: &[u8], number| ::gpt::partition_guid(io::Cursor::new(buf), 512, number).map(|g| g.to_string());
+        for (number, guid) in (1..).zip(&guids) {
+            assert_eq!(read(&buf, number), Some(guid_text(guid)));
+        }
+        assert_eq!(read(&buf, 4), None);
+        // The primary header lost: the backup at the disk's end.
+        buf[512..1024].fill(0);
+        assert_eq!(read(&buf, 3), Some(guid_text(&guids[2])));
+    }
+
     #[test]
     fn guid_byte_order() {
         // EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 as the UEFI specification stores it.
