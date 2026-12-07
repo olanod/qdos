@@ -156,9 +156,10 @@ reachable, on a test pad), and the USB port carries link frames alone, except a
 panic, which esp-backtrace prints there before the reset, and the ROM's boot text.
 
 **On the SBC, a companion process of its own owns the link** (Daniel, 2026-12-04).
-PID 1 spawns it and gives it the MCU's serial device; it parses frames with dropped
-privileges, will do the flashing over the same device (milestone 4), and hands PID 1
-only typed messages: of the link now, of power and shutdown later (milestone 5). Its
+The system process, the daemon's child that PID 1 only supervises, spawns it and
+gives it the MCU's serial device; it parses frames with dropped privileges, will do
+the flashing over the same device (milestone 4), and hands the system process only
+typed messages: of the link now, of power and shutdown later (milestone 5). Its
 decoder is the shared crate: no `unsafe`, no allocation, bounded frames. Input events
 are to be passed on like those of any other input device.
 
@@ -335,7 +336,7 @@ flash also on the T4-S3, see "On the bench" below):
   image without one never flashes (`No companion firmware in this image: the MCU is
   never flashed`). Only the development profile `qemu-x86-mcu` names one; the VM test appends one to
   the initrd.
-- **PID 1 decides, the companion flashes.** At the companion's start the daemon reads
+- **The system process decides, the companion flashes.** At the companion's start the daemon reads
   the carried image, checks it as qdboot does, computes its identity with `esprom`
   and keeps it open read-only. What to do is one pure function,
   `decide(record, now, event)` (`system/src/hw/companion/record.rs`), of the record
@@ -391,11 +392,11 @@ flash also on the T4-S3, see "On the bench" below):
   then starts a new link session on the same tty. A chip whose security info the
   client refuses is not written and is reset back into its firmware; a write that
   fails leaves the chip in its ROM, silent, so the next decision flashes it again.
-  PID 1 kills a companion that reports a flash out of turn: begun with nothing
+  The system process kills a companion that reports a flash out of turn: begun with nothing
   handed over, or ended with none begun.
 - **Tests.** Host: every row of `decide` (35); the record's codec, its bounded and
   per-image counts; the record's and the last good image's modes and whole
-  replacement. Scenarios, through PID 1's decisions, the companion's `Link` and its
+  replacement. Scenarios, through the system process's decisions, the companion's `Link` and its
   `flash` against `esprom`'s fake ROM with a fake clock: the carried firmware running
   is left alone (no line toggled, nothing written); another firmware is flashed, the
   new identity comes and the link is up; a silent MCU is flashed after the bound; a
@@ -435,14 +436,14 @@ flash also on the T4-S3, see "On the bench" below):
   flashing the carried firmware`, twice, each failing at the lines, and the end of
   the tries.
 - **Not shown:** a power cut mid-write; the companion killed mid-write in the VM or
-  under PID 1 (only on the bench); a flash driven by the A7Z, where on 2026-12-07
+  under the daemon (only on the bench); a flash driven by the A7Z, where on 2026-12-07
   the MCU already ran the carried firmware and nothing was written.
   The commit's gate on a slot boot (the boot state's current slot, or the health
   timer's commit) runs in no test with a companion: the smoke tests boot without a
   slot, and the boot chain's VMs have no console for an MCU; the host tests give
-  the commit to PID 1's decisions directly. The count is ordered by time, not
-  acknowledged: the companion writes once it has sent `Flashing`, without waiting,
-  so a PID 1 that dies before its save lets one flash go uncounted.
+  the commit to the system process's decisions directly. The count is ordered by
+  time, not acknowledged: the companion writes once it has sent `Flashing`, without
+  waiting, so a system process that dies before its save lets one flash go uncounted.
 - **Decided (2026-12-05):** a failed MCU update does not roll the SBC back to its
   previous slot. The SBC's health is its own (ready, root read-write for 30 s), and
   it runs on without the MCU.
@@ -474,7 +475,7 @@ qdboot's packing:
   committed (30 s) was left until the next boot, since only a hello was kept for the
   commit to decide on. The silence is now kept too; the host test
   `a_silent_mcu_is_flashed_at_the_commit` failed before the fix.
-- **Left as it is:** one flash may go uncounted if PID 1 dies between `Flashing` and
+- **Left as it is:** one flash may go uncounted if the system process dies between `Flashing` and
   its save, as "Not shown" says. The decisions read and write `/qdos` inside
   `block_in_place`, in the multi-threaded runtime.
 
@@ -482,7 +483,7 @@ qdboot's packing:
 images that differ only by `BUILD_TIME`: `just firmware t4-s3`, copy
 `firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin` to `A.bin`, build
 again a few seconds later, copy to `B.bin`; `cargo run -p esprom -- identity B.bin`
-gives B's identity. `companion_bench.py` plays PID 1 for the companion binary and
+gives B's identity. `companion_bench.py` plays the system process for the companion binary and
 hands it a firmware as the daemon does: `companion_bench.py <qdos-companion> <tty>
 <seconds> <image> <flash-bytes> <identity> [<tries> [<kill-after>]]`. Run once on a
 pseudo-terminal with the eyra binary and two tries: `Silent` at 3 s, `Flashing`,
@@ -670,19 +671,20 @@ download mode, which needs two pins that the M1s dock does not bring out.
   the SBC's power and inject input. Accepted for now: the port is inside the case, and
   the alternative is eFuses (invariant 4).
 - The SBC treats everything from the MCU as untrusted input except in one respect: it is
-  an input device. Link frames are parsed by the companion process, not by PID 1. It
-  runs as a user of its own, neither root nor the user process's, with no
-  capabilities, in a cgroup of its own that lets it start nothing, and holds the
-  MCU's tty and a socket to PID 1 and nothing else. The user process can neither
+  an input device. Link frames are parsed by the companion process, not by the
+  system process. It runs as a user of its own, neither root nor the user process's,
+  with no capabilities, in a cgroup of its own that lets it start nothing, and holds
+  the MCU's tty and a socket to the system process and nothing else. The user process can neither
   signal nor trace it, and cannot see it in `/proc`; it can read its pid from the
   cgroup tree. The companion can still read what any user may read in the image, and
   write to its tty and socket.
-- PID 1 reads from the companion only fixed messages of at most 36 bytes, at most ten
-  a second, and kills it on any other: a companion taken over through the link can
-  make PID 1 log those lines and restart it, no more. A peer alone cannot make the
+- The system process reads from the companion only fixed messages of at most 36
+  bytes, at most ten a second, and kills it on any other: a companion taken over
+  through the link can make it log those lines and restart it, no more. A peer alone cannot make the
   companion send more than four a second.
-- The flasher is the same companion process. It gets each firmware from PID 1 as a
-  read-only descriptor, never a path, and opens nothing itself; PID 1 counts every
+- The flasher is the same companion process. It gets each firmware from the system
+  process as a read-only descriptor, never a path, and opens nothing itself; the
+  system process counts every
   flash it begins and hands over two per image at most.
 - Once the slot has committed, any MCU on the board's device that does not say the
   carried identity is overwritten with it: on a board that names `303a:1001`, any
@@ -726,8 +728,8 @@ Updates first, as on the SBC side.
    `esprom` recovered each of those, and firmware with the RTC watchdog armed or the
    super watchdog unfed, every time. The client is our own.
 3. **Link:** the `link` crate, the handshake, `sim`, and the daemon's side in QEMU.
-   Done 2026-12-04: the firmware runs the link on the T4-S3's USB port, PID 1 starts
-   the companion process on the board's device, and the VM tests play the MCU on a
+   Done 2026-12-04: the firmware runs the link on the T4-S3's USB port, the system
+   process starts the companion process on the board's device, and the VM tests play the MCU on a
    virtio console. On the bench the companion binary, run from the laptop, holds the
    link with the board, reports its silence while the chip sits in its ROM, and holds
    it again once the watchdog brings the firmware back
@@ -736,8 +738,8 @@ Updates first, as on the SBC side.
    ([research/a7z-stock.md](research/a7z-stock.md)).
 4. **SBC-driven update** with rollback to the last good image, the faults injected in
    `sim` first and then on the board. Done in QEMU and host tests, 2026-12-04 (see
-   "As built" in "Updates"): the image carries the firmware, PID 1 decides and
-   counts, the companion flashes through `esprom`, with the faults injected into
+   "As built" in "Updates"): the image carries the firmware, the system process
+   decides and counts, the companion flashes through `esprom`, with the faults injected into
    `esprom`'s fake ROM rather than `sim`. On the T4-S3 the same day, the companion
    run from the laptop flashed B over A, left B alone, and recovered from a kill
    mid-flash ("On the bench"); on 2026-12-05 the daemon itself, as PID 1 in a VM

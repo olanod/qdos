@@ -629,12 +629,13 @@ before the model changed), of `support/bundle`, `system/src/hw/update.rs`,
   hash, the read-back and the first block, and `arm` runs only on its `Ok`. `arm`
   also refuses unless the copies it has just read name the running slot as
   committed, and `open_slot` refuses the running slot.
-- **The parser and its process:** the updater runs in PID 1, as root. Before the
+- **The parser and its process:** the updater runs in the system process, the
+  daemon's child that PID 1 only supervises, as root. Before the
   signature holds it reads 10 header bytes, at most `MANIFEST_MAX` manifest bytes
   and 64 signature bytes, and parses nothing but the tag and a length; postcard sees
   the manifest only after `verify_strict`. (Since 2026-12-06 the signature is
   29792 bytes of SLH-DSA, checked by `slh-dsa`'s `verify`; the rest holds.) That surface is small enough to leave in
-  PID 1 for now. It reads any whole disk that is not the root's; it writes only the
+  the system process for now. It reads any whole disk that is not the root's; it writes only the
   root disk's slot partitions and `/qdos/update`.
 - **The record:** `/qdos/update` must be a 0700 directory owned by the daemon, both
   the directory and the file are opened without following links, and a record that
