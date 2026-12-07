@@ -42,18 +42,18 @@ pub(crate) mod watchdog;
 pub(crate) use storage::{keep_failure_log, unmount_root};
 
 /// A uevent: what happened to which device.
-mod device {
-    pub enum Event {
-        Added(Info),
-        Removed(Info),
-        Changed(Info),
-    }
+struct Uevent {
+    action: Action,
+    path: String,
+    subsystem: Option<String>,
+    devname: Option<String>,
+}
 
-    pub struct Info {
-        pub path: String,
-        pub subsystem: Option<String>,
-        pub devname: Option<String>,
-    }
+#[derive(Clone, Copy)]
+enum Action {
+    Add,
+    Remove,
+    Change,
 }
 
 /// How long the root stays mounted before the running slot counts as healthy and a
@@ -386,16 +386,15 @@ impl Devices {
         }
     }
 
-    async fn handle(&mut self, event: device::Event) {
-        let (device::Event::Added(info) | device::Event::Removed(info) | device::Event::Changed(info)) = &event;
-        match info.subsystem.as_deref() {
+    async fn handle(&mut self, event: Uevent) {
+        match event.subsystem.as_deref() {
             Some("block") => self.handle_block_event(&event).await,
             Some("net") => self.handle_net_event(&event).await,
             Some("drm") => self.handle_drm_event(&event).await,
             Some("input") => self.handle_input_event(&event),
-            Some("tty") => match (&event, info.devname.as_deref()) {
-                (device::Event::Added(_), Some(name)) => self.add_tty(name),
-                (device::Event::Removed(_), Some(name)) => self.remove_tty(name),
+            Some("tty") => match (event.action, event.devname.as_deref()) {
+                (Action::Add, Some(name)) => self.add_tty(name),
+                (Action::Remove, Some(name)) => self.remove_tty(name),
                 _ => {}
             },
             _ => {}
@@ -436,17 +435,15 @@ impl Devices {
 
     /// Acts on `input/eventN` devices only: the subsystem also reports `inputN`,
     /// `mouseN` and `mice`.
-    fn handle_input_event(&self, event: &device::Event) {
-        let (device::Event::Added(info) | device::Event::Removed(info) | device::Event::Changed(info)) =
-            event;
-        let devname = info.devname.as_deref().and_then(|name| name.strip_prefix("input/"));
+    fn handle_input_event(&self, event: &Uevent) {
+        let devname = event.devname.as_deref().and_then(|name| name.strip_prefix("input/"));
         let Some(id) = devname.and_then(input::device_id) else {
             return;
         };
-        match event {
-            device::Event::Added(_) => input::add(&self.bus, id),
-            device::Event::Removed(_) => input::remove(&self.bus, id),
-            device::Event::Changed(_) => {}
+        match event.action {
+            Action::Add => input::add(&self.bus, id),
+            Action::Remove => input::remove(&self.bus, id),
+            Action::Change => {}
         }
     }
 }
@@ -477,7 +474,7 @@ async fn class_entries(class: &str) -> Vec<String> {
 async fn recv_uevents(
     socket: &AsyncFd<OwnedFd>,
     buf: &mut [u8],
-) -> io::Result<(Vec<device::Event>, bool)> {
+) -> io::Result<(Vec<Uevent>, bool)> {
     let mut ready = socket.readable().await?;
     let (mut events, mut lost) = (Vec::new(), false);
     // Each receive returns one datagram: drain the queue before waiting again.
@@ -557,16 +554,11 @@ async fn mount_essential() -> io::Result<()> {
 }
 
 impl Devices {
-    async fn handle_block_event(&mut self, event: &device::Event) {
-        match &event {
-            device::Event::Added(device::Info {
-                devname: Some(devname),
-                ..
-            }) => self.add_block(devname).await,
-            device::Event::Removed(device::Info {
-                devname: Some(devname),
-                ..
-            }) => {
+    async fn handle_block_event(&mut self, event: &Uevent) {
+        let Some(devname) = &event.devname else { return };
+        match event.action {
+            Action::Add => self.add_block(devname).await,
+            Action::Remove => {
                 if !self.disks.remove(devname) {
                     return;
                 }
@@ -576,55 +568,42 @@ impl Devices {
                     debug!("Block device removed: {devname}");
                 }
             }
-            _ => {}
+            Action::Change => {}
         }
     }
 
-    async fn handle_drm_event(&mut self, event: &device::Event) {
-        let info = match &event {
-            device::Event::Added(i) => i,
-            device::Event::Removed(i) => i,
-            device::Event::Changed(i) => i,
-        };
-
-        let Some(card_name) = display::extract_card_name(info.devname.as_deref(), &info.path)
-        else {
+    async fn handle_drm_event(&mut self, event: &Uevent) {
+        let Some(card_name) = display::extract_card_name(event.devname.as_deref(), &event.path) else {
             return;
         };
-
-        match &event {
-            device::Event::Added(_) => self.displays.add(card_name).await,
-            device::Event::Removed(_) => self.displays.remove(card_name),
-            device::Event::Changed(_) => self.displays.refresh().await,
+        match event.action {
+            Action::Add => self.displays.add(card_name).await,
+            Action::Remove => self.displays.remove(card_name),
+            Action::Change => self.displays.refresh().await,
         }
     }
 
-    async fn handle_net_event(&mut self, event: &device::Event) {
-        let info = match &event {
-            device::Event::Added(i) => i,
-            device::Event::Removed(i) => i,
-            device::Event::Changed(i) => i,
-        };
+    async fn handle_net_event(&mut self, event: &Uevent) {
         // Net uevents don't always carry DEVNAME; extract interface name from
         // the sysfs path (e.g. "/sys/devices/.../net/eth0").
-        let iface_name = info
+        let iface_name = event
             .devname
             .as_deref()
-            .or_else(|| Path::new(&info.path).file_name()?.to_str())
+            .or_else(|| Path::new(&event.path).file_name()?.to_str())
             .unwrap_or("");
         if iface_name.is_empty() {
             return;
         }
 
-        match &event {
-            device::Event::Added(_) => self.add_iface(iface_name).await,
-            device::Event::Removed(_) => {
+        match event.action {
+            Action::Add => self.add_iface(iface_name).await,
+            Action::Remove => {
                 if self.ifaces.remove(iface_name).is_some() {
                     debug!("Network interface removed: {iface_name}");
                     let _ = self.net.send(Iface::Removed(iface_name.into())).await;
                 }
             }
-            device::Event::Changed(_) => {
+            Action::Change => {
                 let Some(link) = self.ifaces.get_mut(iface_name) else {
                     return;
                 };
@@ -698,26 +677,23 @@ impl Devices {
     }
 }
 
-fn parse_uevent(data: &[u8]) -> Option<device::Event> {
+fn parse_uevent(data: &[u8]) -> Option<Uevent> {
     let fields: HashMap<&str, &str> = str::from_utf8(data)
         .ok()?
         .split('\0')
         .filter_map(|line| line.split_once('='))
         .collect();
-
-    let info = device::Info {
+    let action = match *fields.get("ACTION")? {
+        "add" => Action::Add,
+        "remove" => Action::Remove,
+        _ => Action::Change,
+    };
+    Some(Uevent {
+        action,
         path: format!("/sys/{}", fields.get("DEVPATH")?.trim_start_matches('/')),
         subsystem: fields.get("SUBSYSTEM").map(|s| s.to_string()),
         devname: fields.get("DEVNAME").map(|s| s.to_string()),
-    };
-
-    let event = match *fields.get("ACTION")? {
-        "add" => device::Event::Added(info),
-        "remove" => device::Event::Removed(info),
-        _ => device::Event::Changed(info),
-    };
-
-    Some(event)
+    })
 }
 
 #[cfg(test)]
