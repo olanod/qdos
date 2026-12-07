@@ -1285,10 +1285,19 @@ plan reviewed first:
    with our own client. **Milestone 3** (the link): done, in QEMU and between the
    laptop and the T4-S3. **Milestone 4** (the SBC-driven update): done in QEMU and
    host tests, and on the T4-S3 under PID 1 in a VM. Next is milestone 5, power,
-   which needs its hardware settled on the bench; before it, the companion under
-   PID 1 on the A7Z.
+   which needs its hardware settled on the bench.
+7. **D, on Radxa's boot chain:** done 2026-12-07. Our image boots on the A7Z, and
+   its updates commit and roll back after a power cut and after a kernel panic.
+   Power-off and restart work through the ARISC. The T4-S3 runs as the companion
+   under PID 1 there. Not run on the board: an MCU flash driven by the A7Z.
 
-Track D can start beside them: the A7Z is on the desk with a serial console.
+The next phase, in no fixed order yet:
+- Suspend through the ARISC, woken by the companion, for a wake in about a second.
+- A shorter cold boot: Allwinner's first stage trains DRAM for 16.7 s on every
+  boot, and U-Boot loads a slot at 5.7 MiB/s.
+- The PiSugar: its watchdog, power switching and RTC wake over I2C.
+- Companion milestone 5 (power), DP Alt Mode with the glasses, an MCU flash
+  from the A7Z, the release signing key, and our own boot chain.
 
 ## Open questions
 
