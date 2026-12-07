@@ -378,6 +378,13 @@ at 865c199.
 
   U-Boot looks for `uboot.env` on partition 1 and does not find it. An environment
   there could drop the countdown and the USB scan.
+- **`uboot.env`, tried with U-Boot's own `saveenv`:** `setenv bootdelay 0; setenv
+  preboot; saveenv` wrote a 65,536-byte `uboot.env` to partition 1. It has a 4-byte
+  CRC and the variables right after it, with no flag byte. On the next boot U-Boot
+  printed "Loading Environment from FAT... OK", did not start USB, and counted down
+  from 0. Keys sent from U-Boot's banner on still stopped it at the prompt. A boot
+  left alone went from U-Boot's banner to `boot.scr` in 1.7 s instead of 9.3 s. From
+  the first stage's banner, "System ready" came at 34.4 s, 7.6 s sooner than before.
 - **SysRq** is off by default in Radxa's kernel (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0`):
   a serial BREAK does nothing unless the command line has `sysrq_always_enabled`.
   `/proc/sysrq-trigger`, which the restart uses, is not affected.
