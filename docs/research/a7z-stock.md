@@ -342,7 +342,30 @@ at 865c199.
   parameters: clk=708 type=8 para1=311a para2=20001001 tpr13=6067". Our `boot.scr`
   prints neither. Its U-Boot has the command `sunxi_boot_arisc` ("Load and run arisc
   cpu"), and the messages "Sunxi System Reset: SCP error" and "Sunxi System Off: SCP
-  error". Whether suspend, restart and power-off work once it runs is untested.
+  error".
+- **With the ARISC running** (slot A booted by hand: the slot's `dtb` loaded at
+  `fdt_addr_r`, then `sunxi_boot_arisc`, which injects the parameters above, then
+  `booti`; `sysrq_always_enabled` added):
+  - Power-off works. SysRq `i` at 15 s of uptime made the supervisor power off
+    after an early failure. Linux printed "reboot: Power down", and the board, its
+    LEDs and the T4 it feeds went dark. Nothing came on the console for 45 s,
+    although the watchdog was still armed with a timeout of about 10 s.
+  - Restart works. SysRq `i` past the 30 s settle window made the supervisor reboot
+    after a failure, with the 1 s watchdog armed. The first stage's banner appeared
+    0.68 s after "sysrq: Resetting", before the watchdog's 1 s, and the board booted
+    from the card. Without the ARISC the same restart hung until the watchdog reset
+    the board 1.05 s after "Resetting".
+  - The first restart run came back in FEL, with the console adapter's TX wired
+    straight to the board. With a 2 kΩ resistor in series on that wire, the run
+    above came back from the card. The first power-on with the resistor and the
+    adapter's USB left in also booted, where before that replug came back in FEL
+    twice. So the ARISC's reset is likely a cold one that the adapter's TX wire
+    upset, and the resistor stops the adapter feeding the board. One run each.
+  - Suspend is untested: our image has no way to ask for it yet.
+- **U-Boot runs the card at 25 MHz in legacy mode.** `mmc info` gives "SD version
+  1.0", "Mode: MMC legacy", 4-bit, so a slot loads at 5.7 MiB/s. Its I2C bus 0
+  (`i2c@2510000`) answered `i2c probe` with no device. Bus 1 is the PMIC's and was not
+  probed.
 - **Where a boot's 42 s go** (power-on to "System ready", 2026-12-07):
   - DRAM training: 16.7 s;
   - the rest of the first stage, plus TF-A: 0.7 s;
