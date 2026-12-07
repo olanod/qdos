@@ -211,9 +211,11 @@ fn end(code: i32, cmd: RebootCommand) -> ! {
         (RebootCommand::Restart, _) => warn!("supervisor: rebooting after a failure (code={code})"),
         _ => warn!("supervisor: powering off (code={code})"),
     }
-    // Linux's restart hangs on the A7Z, and `reboot(2)` stops its watchdog first, in
-    // the core's reboot notifier and in the driver's shutdown hook; the emergency
-    // restart runs neither, so the timer resets the board where the restart hangs
+    // Linux's restart can hang: on the A7Z it did until `boot.scr` started the ARISC,
+    // through which it now resets the board (docs/research/a7z-stock.md, "With the
+    // ARISC running"). `reboot(2)` stops the watchdog first, in the core's reboot
+    // notifier and in the driver's shutdown hook; the emergency restart runs neither,
+    // so the timer resets the board if the restart hangs all the same
     // (docs/boot-updates.md, "Health and the watchdog"). Skipping the shutdown hooks
     // loses nothing relied on: the filesystems are synced and the root unmounted. The
     // timer is armed only now, since the sync has no bound.
