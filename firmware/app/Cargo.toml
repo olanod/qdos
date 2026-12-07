@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# Nothing inherited from the main workspace: the boards' workspace, on Espressif's
+# toolchain, builds this crate too.
 [dependencies]
 embassy-futures = "0.1.2"
 embedded-io-async = "0.7.0"

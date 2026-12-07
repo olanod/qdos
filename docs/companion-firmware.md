@@ -559,12 +559,13 @@ Hardware, to be settled on the bench; the firmware only assumes invariant 1.
 ## Structure
 
 The ESP32-S3 is an Xtensa chip, and Xtensa still needs Espressif's fork of the Rust
-compiler, installed with `espup`. So the firmware is its own workspace with its own
-toolchain file, outside the main one.
+compiler, installed with `espup`. So the boards are a workspace of their own,
+`firmware/`, with its own toolchain file; `app` and `sim`, which build for the host,
+are in the main workspace, as `link` is.
 
 ```
 support/link/            frames, hello and session (built); the messages later. no_std;
-                         a path dependency of both workspaces
+                         built by both workspaces
 firmware/
   app/                   board-independent: link task, power policy, UI state; no_std
   boards/t4-s3/          pins and drivers for one board; the binary
@@ -634,14 +635,13 @@ after each read and counts the SBC's silence, and the watchdog is armed first):
   `-chardev socket,server=on,path=...` is the intended other end), sends the identity
   `qdos companion sim, not an image` in ASCII, logs to stderr and exits when the
   socket closes.
-- **Building host code from the firmware's workspace:** `firmware/.cargo/config.toml`
-  builds for Xtensa with its own `core` (`build-std`), which breaks a host build, and
-  cargo reads its configuration from the working directory, not from the manifest's.
-  So `just test` and `just sim` run `cargo +esp <command> --manifest-path
-  firmware/Cargo.toml` from the repository's root: Espressif's toolchain, which carries the host's `std`,
-  without the firmware's configuration. A `--config 'unstable.build-std=[]'` does
-  not undo the setting (cargo merges arrays). `just firmware` builds with `-p t4-s3`,
-  so that `sim`'s features (embedded-io's `std`) stay out of the Xtensa build.
+- **Two workspaces:** `firmware/Cargo.toml` lists the boards and excludes `app` and
+  `sim`, which the main workspace lists, so `just test` and `just sim` build them
+  with the main toolchain, and the boards' build pulls in `app` as a path
+  dependency. `firmware/.cargo/config.toml` builds for Xtensa with its own `core`
+  (`build-std`), and cargo reads its configuration from the working directory: run
+  cargo for `app` and `sim` from the repository's root, not from inside
+  `firmware/`.
 - **Tests** (`just test`): `app` against a fake stream and clock stepped by the
   millisecond (the hello's cadence, up after a peer's hello that heard us, down 3 s
   after the peer's last hello whatever our echo says and up again when its hellos

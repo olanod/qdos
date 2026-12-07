@@ -4,8 +4,6 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# A host binary: built from the repository's root with `--manifest-path`, where the
-# firmware's cargo configuration, which builds for Xtensa, does not apply.
 [dependencies]
 app = { path = "../app" }
 embedded-io = { version = "0.7.1", features = ["std"] }

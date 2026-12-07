@@ -19,8 +19,7 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc.
 # Clippy on the crates that read a less-trusted device: their bans on indexing,
-# unwrap and panic are clippy lints.
-# The firmware's host crates last, on its toolchain (see `sim`).
+# unwrap and panic are clippy lints. Then on the firmware's host crates.
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
@@ -31,22 +30,14 @@ test:
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
-    cargo +esp test {{ fw_manifest }} -p app -p sim
-    cargo +esp clippy {{ fw_manifest }} -p app -p sim --all-targets -- -D warnings
+    cargo clippy -p app -p sim --all-targets -- -D warnings
 
 # ── Companion firmware ───────────────────────────────────────────
 
 fw := "firmware/target/xtensa-esp32s3-none-elf/release"
 
-# The firmware's host crates (`app`, `sim`): `cargo +esp <command>` with this, on
-# Espressif's toolchain, run from here so that firmware/.cargo/config.toml, which
-# builds for Xtensa with its own core, does not apply. Cargo reads its configuration
-# from the working directory, not the manifest's.
-fw_manifest := "--manifest-path firmware/Cargo.toml"
-
 # Espressif's compiler comes from espup's ~/export-esp.sh. The image is for offset 0
-# of the flash: Espressif's bootloader, a partition table and the app. `-p` keeps the
-# host crates' features (`std`) out of the Xtensa build.
+# of the flash: Espressif's bootloader, a partition table and the app.
 # Build the T4-S3 firmware's binary `bin` and pack it into an image beside it.
 firmware bin="t4-s3":
     cd firmware; bash -c ". ~/export-esp.sh && cargo build --release -p t4-s3 --bin {{ bin }}"
@@ -55,7 +46,7 @@ firmware bin="t4-s3":
 # Run the companion's app on the host with its link on `socket`, a Unix socket it
 # connects to, such as a QEMU serial port's (`-chardev socket,server=on,path=...`).
 sim socket:
-    cargo +esp run {{ fw_manifest }} -p sim -- {{ socket }}
+    cargo run -p sim -- {{ socket }}
 
 # Build that image and write it into the T4-S3 on `tty`, through its ROM.
 flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)

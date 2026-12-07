@@ -21,6 +21,8 @@ members = [
   "support/tty",
   "companion",
   "companion/bin",
+  "firmware/app",
+  "firmware/sim",
   "user-test",
 ]
 

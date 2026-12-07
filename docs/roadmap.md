@@ -1326,8 +1326,9 @@ The next phase, in no fixed order yet:
 - The MCU's update: two flashes per image, then the last good image's own two; 10 s
   for the MCU's hello; images up to 4 MiB; the counts of 8 images kept. All choices
   (C, milestone 4).
-- `firmware/` holds one board crate, `boards/t4-s3`; the link task is in `app`,
-  board-independent and host-tested, and `sim` runs it on the host (C).
+- `firmware/` holds one board crate, `boards/t4-s3`, in a workspace of its own; the
+  link task is in `firmware/app`, board-independent and host-tested, and
+  `firmware/sim` runs it on the host, both in the main workspace (C).
 - The firmware's build names its linker, because on the development host
   Espressif's `xtensa-esp32s3-elf-gcc` is a link to the generic compiler and links
   for the wrong byte order. Restoring the wrapper would make the line unneeded (C).
