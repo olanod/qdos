@@ -1,8 +1,9 @@
 //! The updater: writes a signed bundle from a drive into the slot that is not running,
 //! records it on `/qdos` and arms its trial, and arms it again after a trial cut
 //! short (`docs/boot-updates.md`, "The update bundle"). What to do is decided by
-//! [`record::reconcile`] and [`record::offer`]; this module reads and writes around it, in a blocking task of
-//! its own that takes what happens in order.
+//! [`record::reconcile`], [`record::fell_back_from`] and [`record::offer`]; this
+//! module reads and writes around them, in a blocking task of its own that takes
+//! what happens in order.
 
 mod record;
 
