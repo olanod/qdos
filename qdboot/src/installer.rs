@@ -249,14 +249,20 @@ impl Build {
     }
 }
 
-/// Makes `dir` an empty directory, if it is absent or holds what qdboot wrote, which
-/// starts with the initrd or the container's `/init`.
-fn empty(dir: &Path) -> Result<()> {
+/// Fails unless `dir` is absent, empty or holds what qdboot wrote, which starts with
+/// the initrd or the container's `/init`: what `install` may delete.
+pub fn ours(dir: &Path) -> Result<()> {
     let others = fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
         && !["initrd.cpio", "init"].iter().any(|first| dir.join(first).exists());
-    if others {
-        return Err(eyre!("{}: holds files qdboot did not write; empty it, or pack elsewhere", dir.display()));
+    match others {
+        true => Err(eyre!("{}: holds files qdboot did not write; empty it, or pack elsewhere", dir.display())),
+        false => Ok(()),
     }
+}
+
+/// Makes `dir`, if it is [`ours`], an empty directory.
+fn empty(dir: &Path) -> Result<()> {
+    ours(dir)?;
     let emptied = match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => fs::create_dir_all(dir),

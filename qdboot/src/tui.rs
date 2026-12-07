@@ -58,7 +58,6 @@ pub fn run() -> Result<ExitCode> {
 }
 
 /// What the form was filled in with, checked.
-#[derive(Debug)]
 struct Choice {
     name: String,
     profile: PathBuf,
@@ -74,7 +73,6 @@ enum Row {
 }
 
 /// What a key press leads to.
-#[derive(Debug)]
 enum Step {
     Stay,
     Quit,
@@ -206,6 +204,7 @@ impl Form {
         if out.is_empty() {
             return Err("Out dir: where should the image go?".into());
         }
+        installer::ours(Path::new(out)).map_err(|e| e.to_string())?;
         let bundle_pub = match board.boot {
             Some(_) => Some(installer::bundle_pub(Path::new(self.key.value().trim())).map_err(|e| e.to_string())?),
             None => None,
