@@ -3,6 +3,7 @@ use std::{
     io::{Read, Write},
     os::{fd::OwnedFd, unix::fs::FileExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use bootstate::{Copies, Position, SeqExhausted, Slot, env};
@@ -13,13 +14,17 @@ use rustix::{
     mount::{MountFlags, UnmountFlags, mount_remount, unmount},
     process::geteuid,
 };
-use tokio::{fs, io, task::spawn_blocking};
+use tokio::{fs, io, task::spawn_blocking, time::timeout};
 use tracing::{debug, info, warn};
 
 const ROOT_MOUNT: &str = "/qdos";
 const LOG_DIR: &str = "/qdos/log";
 /// The log of the last failure of the system process.
 const FAILURE_LOG: &str = "/qdos/log/failure";
+/// How long the device loop waits for a disk's GPT: two sectors and at most 1 MiB of
+/// entries, from a working card, take a fraction of it. A drive that hangs (USB
+/// storage's timeouts and resets can run for minutes) must not stall the loop.
+const GPT_READ_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) fn dev_path(name: &str) -> String {
     // name comes from uevent DEVNAME — must be a simple filename
@@ -28,13 +33,21 @@ pub(crate) fn dev_path(name: &str) -> String {
 }
 
 /// The unique GUID of the partition `name`, read from its disk's GPT, as the kernel and
-/// U-Boot write it: the uevent has it as `PARTUUID` only since Linux 6.13. `None` for a
-/// whole disk, and, logged, for a partition whose disk gives none.
+/// U-Boot write it: the uevent has it as `PARTUUID` only since Linux 6.13. Only a
+/// partition named `data`, the root's name in our layout, is a candidate: no other
+/// disk is opened. `None` for any other device, and, logged, for a `data` partition
+/// whose disk gives none or does not answer within [`GPT_READ_LIMIT`]. The read is
+/// abandoned then, not stopped: the blocked thread stays.
 pub async fn part_uuid(name: &str) -> Option<String> {
-    let number = fs::read_to_string(format!("/sys/class/block/{name}/partition")).await.ok()?;
+    let uevent = fs::read_to_string(format!("/sys/class/block/{name}/uevent")).await.ok()?;
+    let field = |key| uevent.lines().find_map(|line| line.strip_prefix(key));
+    if field("PARTNAME=") != Some("data") {
+        return None;
+    }
+    let number = field("PARTN=").map(str::to_owned);
     let part = name.to_owned();
     let read = spawn_blocking(move || {
-        let number = number.trim().parse().map_err(io::Error::other)?;
+        let number = number.ok_or_else(|| io::Error::other("no PARTN"))?.parse().map_err(io::Error::other)?;
         let disk = disk_of(&part)?;
         let sector = std::fs::read_to_string(disk.join("queue/logical_block_size"))?;
         let sector = sector.trim().parse().map_err(io::Error::other)?;
@@ -42,7 +55,11 @@ pub async fn part_uuid(name: &str) -> Option<String> {
         let guid = gpt::partition_guid(File::open(dev_path(disk))?, sector, number);
         guid.map(|guid| guid.to_string()).ok_or_else(|| io::Error::other(format!("no GPT entry {number} on {disk} checks")))
     });
-    let read = read.await.map_err(io::Error::other).and_then(|read| read);
+    let Ok(read) = timeout(GPT_READ_LIMIT, read).await else {
+        warn!("{name}: its disk's GPT was not read within {GPT_READ_LIMIT:?}, skipped");
+        return None;
+    };
+    let read = read.map_err(io::Error::other).and_then(|read| read);
     read.inspect_err(|e| debug!("No partition UUID for {name}: {e}")).ok()
 }
 
