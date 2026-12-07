@@ -362,6 +362,15 @@ at 865c199.
     twice. So the ARISC's reset is likely a cold one that the adapter's TX wire
     upset, and the resistor stops the adapter feeding the board. One run each.
   - Suspend is untested: our image has no way to ask for it yet.
+- **The image built at e2297ec,** written with fastboot (CRC32 0df46aab read back
+  equal). Its `boot.scr` starts the ARISC, its `uboot.env` drops the countdown and
+  the USB scan, and its development command line has `sysrq_always_enabled`.
+  - First boot: "Loading Environment from FAT... OK", no USB start, the ARISC
+    started in 0.3 s. "System ready" came 34.9 s after the first stage's banner.
+  - The restart, five times in a row with no hands: SysRq `i` past the settle window,
+    "rebooting after a failure", then the first stage's banner 0.70 s after "sysrq:
+    Resetting" each time (0.696 to 0.700 s). Each boot came back from the card to
+    "System ready" and mounted the root. None came back in FEL.
 - **U-Boot runs the card at 25 MHz in legacy mode.** `mmc info` gives "SD version
   1.0", "Mode: MMC legacy", 4-bit, so a slot loads at 5.7 MiB/s. Its I2C bus 0
   (`i2c@2510000`) answered `i2c probe` with no device. Bus 1 is the PMIC's and was not
