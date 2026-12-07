@@ -39,7 +39,12 @@ dtb_remove = [
     "/soc@3000000/sdmmc@4020000/sd-uhs-ddr50",
 ]
 # Radxa's hardware arguments: its console, early console, clocks, DMA pool and GIC.
-cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 vt.global_cursor_default=0"
+# Then, for this development profile only, `sysrq_always_enabled`: SysRq over the
+# serial console (a BREAK, then the key), despite the daemon turning SysRq off, so a
+# restart or a crash can be asked for from the bench without a power cycle. A product
+# profile leaves it out. Move the console adapter only while the board is off: noise on
+# the line can read as a BREAK and a key.
+cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 vt.global_cursor_default=0 sysrq_always_enabled"
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }

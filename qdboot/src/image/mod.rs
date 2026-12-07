@@ -173,15 +173,20 @@ pub fn write_slots(path: &Path, first_partition: u64, slot: &SlotImage) -> io::R
 /// `boot.cmd` as U-Boot's `source` takes it, and as `mkimage -A arm64 -O linux -T script
 /// -C none` would write it: a 64-byte legacy image header (`include/image.h`, all
 /// fields big-endian), then the script's length, a zero ending the list of lengths, and
-/// the script, padded to 4 bytes. The time is 0, so builds are reproducible. The board's
-/// `before_booti` command, if any, is set in a line before the script, which runs it.
+/// the script, padded to 4 bytes. The time is 0, so builds are reproducible. A line
+/// before the script sets the board's `before_booti` command, which the script runs, or
+/// clears it, so a value saved in U-Boot's environment is never run.
 pub fn boot_scr(before_booti: Option<&str>) -> Vec<u8> {
     const MAGIC: u32 = 0x2705_1956;
     const OS_LINUX: u8 = 5;
     const ARCH_ARM64: u8 = 22;
     const TYPE_SCRIPT: u8 = 6;
     const COMP_NONE: u8 = 0;
-    let mut script = before_booti.map(|c| format!("setenv qd_before_booti \"{c}\"\n")).unwrap_or_default().into_bytes();
+    let mut script = match before_booti {
+        Some(c) => format!("setenv qd_before_booti \"{c}\"\n"),
+        None => "setenv qd_before_booti\n".to_owned(),
+    }
+    .into_bytes();
     script.extend_from_slice(include_bytes!("boot.cmd"));
     let mut payload = [(script.len() as u32).to_be_bytes(), [0; 4]].concat();
     payload.extend_from_slice(&script);
@@ -211,8 +216,9 @@ mod tests {
         assert_eq!(be32(4), crc32fast::hash(&header));
         assert_eq!(be32(12) as usize, scr.len() - 64);
         assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
-        assert_eq!(be32(64) as usize, include_bytes!("boot.cmd").len());
-        assert_eq!(&scr[72..72 + 6], b"# qdOS");
+        let line = b"setenv qd_before_booti\n";
+        assert_eq!(be32(64) as usize, line.len() + include_bytes!("boot.cmd").len());
+        assert_eq!(&scr[72..72 + line.len() + 6], [&line[..], b"# qdOS"].concat());
     }
 
     /// A board's command is set in one line before the script, which is otherwise the same.
