@@ -4,7 +4,7 @@
 //! whatever it started.
 
 use std::{
-    io,
+    io, mem,
     os::fd::{AsFd, OwnedFd, RawFd},
     process::{Command, Stdio},
     time::Duration,
@@ -215,27 +215,37 @@ fn log_time(bytes: u32) -> Duration {
 }
 
 /// Passes each line `from` sends to `each`, as untrusted bytes: decoded lossily,
-/// control characters escaped, and cut every `MAX_LINE` bytes. Past `LOG_BURST` it
-/// reads at `LOG_RATE`: the rest waits in the pipe, and its writer with it.
+/// control characters escaped, and cut every `MAX_LINE` bytes, before and after
+/// escaping. Past `LOG_BURST` it reads at `LOG_RATE`: the rest waits in the pipe, and
+/// its writer with it.
 async fn read_lines(from: impl AsyncRead + Unpin, mut each: impl FnMut(String)) {
     let mut from = BufReader::new(from);
     let mut line = Vec::with_capacity(MAX_LINE);
     // When what was read so far is paid for at `LOG_RATE`.
     let mut paid = Instant::now();
     loop {
-        let owed = paid.saturating_duration_since(Instant::now());
-        if let Some(over) = owed.checked_sub(log_time(LOG_BURST)) {
-            sleep(over).await;
-        }
+        pay(paid).await;
         line.clear();
         match (&mut from).take(MAX_LINE as u64).read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => return,
             Ok(_) => {
-                let line = escape(line.strip_suffix(b"\n").unwrap_or(&line));
-                paid = paid.max(Instant::now()) + log_time(line.len() as u32 + LOG_PREFIX);
-                each(line);
+                for (i, piece) in escape(line.strip_suffix(b"\n").unwrap_or(&line)).into_iter().enumerate() {
+                    if i > 0 {
+                        pay(paid).await;
+                    }
+                    paid = paid.max(Instant::now()) + log_time(piece.len() as u32 + LOG_PREFIX);
+                    each(piece);
+                }
             }
         }
+    }
+}
+
+/// Waits until what is `paid` for at `LOG_RATE` is at most `LOG_BURST` ahead.
+async fn pay(paid: Instant) {
+    let owed = paid.saturating_duration_since(Instant::now());
+    if let Some(over) = owed.checked_sub(log_time(LOG_BURST)) {
+        sleep(over).await;
     }
 }
 
@@ -250,16 +260,22 @@ fn oom_kill(events: &str) -> Option<&'static str> {
     }
 }
 
-fn escape(bytes: &[u8]) -> String {
-    let mut line = String::with_capacity(bytes.len());
+/// `bytes` decoded lossily, with control characters escaped, in lines of at most
+/// `MAX_LINE` bytes: neither a character nor its escape is cut.
+fn escape(bytes: &[u8]) -> Vec<String> {
+    let (mut lines, mut line) = (Vec::new(), String::with_capacity(bytes.len().min(MAX_LINE)));
     for c in String::from_utf8_lossy(bytes).chars() {
-        if c.is_control() {
-            line.extend(c.escape_debug());
-        } else {
-            line.push(c);
+        let escaped = c.is_control().then(|| c.escape_debug());
+        if line.len() + escaped.as_ref().map_or(c.len_utf8(), ExactSizeIterator::len) > MAX_LINE {
+            lines.push(mem::take(&mut line));
+        }
+        match escaped {
+            Some(escaped) => line.extend(escaped),
+            None => line.push(c),
         }
     }
-    line
+    lines.push(line);
+    lines
 }
 
 #[cfg(test)]
@@ -278,9 +294,39 @@ mod tests {
 
     #[test]
     fn control_characters_are_escaped() {
-        assert_eq!(escape(b"a\tb\x1b[2Jc\r\0\x7f"), r"a\tb\u{1b}[2Jc\r\0\u{7f}");
-        assert_eq!(escape("é \u{85}".as_bytes()), r"é \u{85}");
-        assert_eq!(escape(b"\xff\xfe!"), "\u{fffd}\u{fffd}!");
+        assert_eq!(escape(b"a\tb\x1b[2Jc\r\0\x7f"), [r"a\tb\u{1b}[2Jc\r\0\u{7f}"]);
+        assert_eq!(escape("é \u{85}".as_bytes()), [r"é \u{85}"]);
+        assert_eq!(escape(b"\xff\xfe!"), ["\u{fffd}\u{fffd}!"]);
+        assert_eq!(escape(b""), [""]);
+    }
+
+    /// A line of control characters grows sixfold escaped: it is cut again, between
+    /// escapes, and so is one of characters that do not fill `MAX_LINE` evenly.
+    #[test]
+    fn an_escaped_line_is_cut_at_the_limit() {
+        let lines = escape(&[0x1b; MAX_LINE]);
+        assert_eq!(lines.len(), MAX_LINE.div_ceil(MAX_LINE / 6));
+        assert!(lines.iter().all(|line| line.len() <= MAX_LINE && line.len() % 6 == 0), "{lines:?}");
+        assert_eq!(lines.concat(), r"\u{1b}".repeat(MAX_LINE));
+        let lines = escape("é".repeat(MAX_LINE / 2 + 1).as_bytes());
+        assert_eq!(lines.iter().map(String::len).collect::<Vec<_>>(), [MAX_LINE, 2]);
+    }
+
+    /// The pieces of one line escaped are each paid for: what was logged before
+    /// any of them is never more than `LOG_BURST` ahead of the rate.
+    #[tokio::test(start_paused = true)]
+    async fn each_piece_of_an_escaped_line_is_paid_for() {
+        let input = [[0x1b; MAX_LINE - 1].as_slice(), b"\n"].concat().repeat(4);
+        let started = Instant::now();
+        let mut logged = 0u32;
+        read_lines(input.as_slice(), |line| {
+            let ahead = log_time(logged.saturating_sub(LOG_BURST)).saturating_sub(started.elapsed());
+            assert!(ahead < Duration::from_millis(1), "{ahead:?} ahead of the rate after {logged} bytes");
+            logged += line.len() as u32 + LOG_PREFIX;
+        })
+        .await;
+        // Four lines of 4095 escapes of 6 bytes, each in 7 pieces.
+        assert_eq!(logged, 4 * (6 * (MAX_LINE as u32 - 1) + 7 * LOG_PREFIX));
     }
 
     /// Past its burst a process is read at its rate, however fast it writes and
