@@ -1,2 +1,4 @@
-# Development images: the stand-in for the user process, packed at /user.
-user = "qdos-user-test"
+# Development images: the stand-in for an app, which reports what it was given.
+[app.test]
+package = "qdos-user-test"
+grants = ["display", "input", "power"]

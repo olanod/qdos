@@ -31,7 +31,7 @@ pub mod logs;
 mod line_ring;
 mod network;
 mod system;
-mod user_process;
+mod app;
 
 /// The sysfs attribute at `path`, trimmed; empty if it cannot be read.
 pub(crate) async fn read_sysfs(path: impl AsRef<std::path::Path>) -> String {
@@ -231,8 +231,8 @@ fn end(code: i32, cmd: RebootCommand) -> ! {
     exit(code)
 }
 
-/// Kills and reaps every process left, such as the user process when the system
-/// process died first: it could keep the root busy. The count logged is of those
+/// Kills and reaps every process left, such as an app when the system process
+/// died first: it could keep the root busy. The count logged is of those
 /// reaped, which includes any already dead. Only as PID 1, where `kill(-1)`
 /// spares the caller; off it, that kills every process of the user, which is why no
 /// host test may reach this function, nor `end`. In a container, the supervisor is

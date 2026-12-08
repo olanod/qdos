@@ -31,6 +31,8 @@ bundle = { path = "../support/bundle" }
 companion = { path = "../companion" }
 # The MCU firmware an image carries is checked as the daemon checks it.
 esprom = { path = "../support/esprom" }
+# The grants a distro gives its apps, and the manifest the daemon reads.
+qdos-system-api = { path = "../system-api" }
 
 # TUI
 color-eyre = "0.6.5"

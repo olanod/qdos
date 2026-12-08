@@ -1,4 +1,4 @@
-//! The less-privileged processes the daemon starts, the user process and the
+//! The less-privileged processes the daemon starts, the apps and the
 //! companion: each as a user of its own with no capabilities, in a cgroup of its
 //! own, with only the descriptors it is given, watched through a pidfd.
 

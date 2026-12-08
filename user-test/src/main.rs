@@ -1,4 +1,4 @@
-//! Stands in for the user process in development images: reports on stderr, one
+//! Stands in for an app in development images: reports on stderr, one
 //! fact per line, what it was given and what it can reach, then each message its
 //! connection brings and what the devices and leases it was given allow, and
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
@@ -7,7 +7,7 @@
 //! exits, or fills memory until it is killed; with `=ignore-term` it ignores
 //! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
 //! writes to its stderr without pause; with `=companion` it tries to kill the
-//! companion process.
+//! companion process. `qd.user-test=<app>:<word>` is for the app `<app>` alone.
 
 use std::{
     collections::BTreeMap,
@@ -127,7 +127,10 @@ fn main() {
 /// `read: …`, until the connection closes. Then reads each device once more,
 /// and sets each lease's mode again: by then the daemon has taken them all back.
 fn talk(connection: &OwnedFd) {
-    let hello = encode(&FromUser::Hello { version: VERSION });
+    let hello = match encode(&FromUser::Hello { version: VERSION }) {
+        Ok(hello) => hello,
+        Err(e) => return eprintln!("got: error {e}"),
+    };
     if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
         return eprintln!("got: error {e}");
     }
@@ -411,10 +414,18 @@ fn open_first(dir: &str, prefix: &str) {
     }
 }
 
-/// The last `qd.user-test=` word on the kernel command line.
+/// The last `qd.user-test=` word on the kernel command line for this app, which is
+/// named as its program.
 fn test_word() -> Option<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").ok()?;
-    cmdline.split_ascii_whitespace().filter_map(|word| word.strip_prefix("qd.user-test=")).last().map(Into::into)
+    let program = std::env::args().next()?;
+    let name = program.rsplit('/').next()?;
+    let words = cmdline.split_ascii_whitespace().filter_map(|word| word.strip_prefix("qd.user-test="));
+    let ours = words.filter_map(|word| match word.split_once(':') {
+        Some((app, word)) => (app == name).then_some(word),
+        None => Some(word),
+    });
+    ours.last().map(Into::into)
 }
 
 unsafe extern "C" {

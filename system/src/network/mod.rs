@@ -178,7 +178,7 @@ mod tests {
     }
 
     /// One task publishes everything about an interface, so a quick unplug and
-    /// replug cannot reach the user process as "up" then "down".
+    /// replug cannot reach an app as "up" then "down".
     #[tokio::test]
     async fn events_keep_the_order_reported() {
         let bus = Bus::new(16);

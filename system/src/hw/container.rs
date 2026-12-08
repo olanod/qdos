@@ -42,7 +42,7 @@ impl Devices {
 }
 
 /// The host's cgroups are not the container's.
-pub fn user_cgroup() -> Option<OwnedFd> {
+pub fn app_cgroup(_name: &str, _apps: usize) -> Option<OwnedFd> {
     None
 }
 
