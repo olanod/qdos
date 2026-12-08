@@ -17,6 +17,12 @@ const WATCHDOG_TX: [&str; 3] = [
     "c0 00 09 1000 00000000 98800060 00000000 ffffffff 00000000 c0",
     "c0 00 09 1000 00000000 b0800060 00000000 ffffffff 00000000 c0",
 ];
+const SECURITY_INFO_TX: &str = "c0 00 14 0000 00000000 c0";
+const SET_PARAMS_TX: &str = "c0 00 0b 1800 00000000 00000000 00000001 00000100 00100000 00010000 ffff0000 c0";
+const ATTACH_TX: &str = "c0 00 0d 0800 00000000 00000000 00000000 c0";
+/// 64 KiB at 0.
+const MD5_TX: &str = "c0 00 13 1000 00000000 00000000 00000100 00000000 00000000 c0";
+const BEGIN_TX: &str = "c0 00 02 1400 00000000 00200000 08000000 00040000 00008100 00000000 c0";
 
 /// The frames of "Exchanges, as bytes" and "Writing flash" the client sends, literally.
 #[test]
@@ -26,26 +32,22 @@ fn the_client_sends_the_captured_requests() {
     session(&mut fake, 16 * MIB, std::slice::from_ref(&image)).unwrap();
     let sent = |op| fake.requests.iter().find(|r| r.op == op).unwrap().clone();
     assert_eq!(sent(SYNC).wire, hex(SYNC_TX));
-    assert_eq!(sent(GET_SECURITY_INFO).wire, hex("c0 00 14 0000 00000000 c0"));
+    assert_eq!(sent(GET_SECURITY_INFO).wire, hex(SECURITY_INFO_TX));
     // The watchdog writes as sent to the board, right after GET_SECURITY_INFO.
     let watchdogs: Vec<Vec<u8>> = fake.requests[2..5].iter().map(|r| r.wire.clone()).collect();
     assert_eq!(watchdogs, WATCHDOG_TX.map(hex));
-    assert_eq!(
-        sent(SPI_SET_PARAMS).wire,
-        hex("c0 00 0b 1800 00000000 00000000 00000001 00000100 00100000 00010000 ffff0000 c0")
-    );
-    assert_eq!(sent(SPI_ATTACH).wire, hex("c0 00 0d 0800 00000000 00000000 00000000 c0"));
-    assert_eq!(sent(FLASH_BEGIN).wire, hex("c0 00 02 1400 00000000 00200000 08000000 00040000 00008100 00000000 c0"));
+    assert_eq!(sent(SPI_SET_PARAMS).wire, hex(SET_PARAMS_TX));
+    assert_eq!(sent(SPI_ATTACH).wire, hex(ATTACH_TX));
+    assert_eq!(sent(FLASH_BEGIN).wire, hex(BEGIN_TX));
     // The block holds bytes that are escaped: only the header is compared on the wire.
     let data = sent(FLASH_DATA);
     assert_eq!(data.wire[..25], hex("c0 00 03 1004 45000000 00040000 00000000 00000000 00000000"));
     assert_eq!(data.body[16..], image.data[..1024]);
 
-    // The captured MD5 is of 64 KiB at 0.
     let mut fake = FakeRom::new(2);
     session(&mut fake, 16 * MIB, &[Image { offset: 0, data: vec![0x42; 0x1_0000] }]).unwrap();
     let md5 = fake.requests.iter().find(|r| r.op == SPI_FLASH_MD5).unwrap();
-    assert_eq!(md5.wire, hex("c0 00 13 1000 00000000 00000000 00000100 00000000 00000000 c0"));
+    assert_eq!(md5.wire, hex(MD5_TX));
 }
 
 fn ask(fake: &mut FakeRom, wire: &[u8]) -> Vec<u8> {
@@ -86,23 +88,17 @@ fn the_fake_answers_as_the_chip_did() {
     assert_eq!(ask(&mut fake, &hex(SYNC_TX)), hex("c0 01 08 0400 07071220 00000000 c0").repeat(8));
     assert_eq!(ask(&mut fake, &hex(WATCHDOG_TX[0])), hex("c0 01 09 0400 00000000 00000000 c0"));
     assert_eq!(
-        ask(&mut fake, &hex("c0 00 14 0000 00000000 c0")),
+        ask(&mut fake, &hex(SECURITY_INFO_TX)),
         hex("c0 01 14 1800 00000000 00000000 00 0000000000000c 09000000 00000000 00000000 c0")
     );
-    let params = "c0 00 0b 1800 00000000 00000000 00000001 00000100 00100000 00010000 ffff0000 c0";
-    assert_eq!(ask(&mut fake, &hex(params)), hex("c0 01 0b 0400 07071220 00000000 c0"));
-    assert_eq!(
-        ask(&mut fake, &hex("c0 00 0d 0800 00000000 00000000 00000000 c0")),
-        hex("c0 01 0d 0400 07071220 00000000 c0")
-    );
+    assert_eq!(ask(&mut fake, &hex(SET_PARAMS_TX)), hex("c0 01 0b 0400 07071220 00000000 c0"));
+    assert_eq!(ask(&mut fake, &hex(ATTACH_TX)), hex("c0 01 0d 0400 07071220 00000000 c0"));
 
-    let md5_tx = hex("c0 00 13 1000 00000000 00000000 00000100 00000000 00000000 c0");
     let digest: String = Md5::digest(fake.read_flash(0, 0x1_0000)).iter().map(|b| format!("{b:02x}")).collect();
     let expected = [hex("c0 01 13 2400 07071220"), digest.into_bytes(), hex("00000000 c0")].concat();
-    assert_eq!(ask(&mut fake, &md5_tx), expected);
+    assert_eq!(ask(&mut fake, &hex(MD5_TX)), expected);
 
-    let begin_tx = hex("c0 00 02 1400 00000000 00200000 08000000 00040000 00008100 00000000 c0");
-    assert_eq!(ask(&mut fake, &begin_tx), hex("c0 01 02 0400 07071220 0000ffff c0"));
+    assert_eq!(ask(&mut fake, &hex(BEGIN_TX)), hex("c0 01 02 0400 07071220 0000ffff c0"));
     let first = &pattern(2, 0x2000)[..1024];
     assert_eq!(
         ask(&mut fake, &request(FLASH_DATA, &[words(&[1024, 0, 0, 0]), first.to_vec()].concat(), 0x45)),

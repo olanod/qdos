@@ -118,7 +118,7 @@ mod tests {
 
     /// The app's appended hash, and none for an app changed or an image cut.
     #[test]
-    fn the_identity_is_the_apps_appended_hash() {
+    fn the_identity_is_the_apps_appended_hash_and_a_changed_or_cut_image_has_none() {
         let (image, digest) = image();
         assert_eq!(identity(&image), Ok(digest));
         for at in [0x10000 + HEADER_LEN + 20, image.len() - 1] {

@@ -87,7 +87,7 @@ impl Port for Deaf {
 /// fake ignores a write to the watchdog without its key first: it cannot be turned off
 /// by accident.
 #[test]
-fn an_armed_watchdog_is_turned_off_in_time() {
+fn an_armed_watchdog_is_turned_off_in_time_and_one_that_fires_ends_in_an_error() {
     let images = [Image { offset: 0x1_0000, data: Rng(5).bytes(3000) }];
     // GET_SECURITY_INFO, the key, then the write that turns it off: the third request
     // after the sync.
@@ -202,7 +202,7 @@ fn a_chip_that_is_not_a_plain_esp32s3_gets_nothing_more() {
 /// The banner before the first frame is skipped; endless text while connecting is
 /// refused.
 #[test]
-fn text_before_the_first_frame() {
+fn the_banner_is_skipped_and_endless_text_is_refused() {
     let images = [Image { offset: 0, data: vec![1; 100] }];
     let mut fake = FakeRom::new(1);
     fake.print(BANNER);
