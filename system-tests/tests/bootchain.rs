@@ -395,38 +395,38 @@ fn a_card_put_into_a_reader_is_offered() {
     assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
 }
 
-/// A signed bundle whose image was changed fails its hash: nothing is armed, and the
-/// next boot skips it without writing it again.
+/// A drive holds a bad copy of a signed bundle, one bit of its image changed: it is
+/// refused before anything is written, and not held against the bundle. Mended, the
+/// copy installs at the next boot.
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
-fn a_bundle_with_a_bad_image_fails_once() {
-    let (mut chain, tag) = Chain::boot_with_drive("a_bundle_with_a_bad_image_fails_once", Plugged::Virtio, |disk, parts| {
+fn a_bad_copy_is_refused_and_a_good_one_installs() {
+    let (mut chain, (image, tag, at)) = Chain::boot_with_drive("a_bad_copy_is_refused_and_a_good_one_installs", Plugged::Virtio, |disk, parts| {
         let image = image_of(disk, parts, b"QDTEST04");
         let (mut bundle, tag) = signed(&image, 4);
         let at = bundle.len() - image.len() / 2;
         bundle[at] ^= 1;
-        (bundle, tag)
+        (bundle, (image, tag, at))
     });
-    let failed_line = format!("{tag} on vdb failed: the image does not match the manifest's hash");
-    let failed = [SLOT_A, &[&failed_line]].concat();
-    let skipped = format!("{tag} on vdb: ignored, it failed before");
-    let skipped = [SLOT_A, &[&skipped]].concat();
-    if chain.reached(1, &failed) {
+    let refused = format!("{tag} on vdb: not installed, nothing written: the image does not match the manifest's hash");
+    let armed = format!("{tag} on vdb: written to slot B, armed");
+    let (refused, installed) = ([SLOT_A, &[&refused]].concat(), [SLOT_A, &[&armed]].concat());
+    let mut untouched = None;
+    if chain.reached(1, &refused) {
+        untouched = Some(chain.first_write(&[]));
+        chain.mend_drive(at);
         chain.vm.monitor("system_reset");
-        if chain.reached(2, &skipped) {
+        if chain.reached(2, &installed) {
             chain.stop();
         }
     }
     let state = chain.state();
-    let written = chain.first_write(&["slot-b"]);
-    chain.check(&[&failed, &skipped]);
-    assert_eq!(state, chain.factory_plus(0, Slot::A, Slot::A), "a state write");
-    assert!(written.is_none(), "the boots wrote outside slot B: {}", written.unwrap());
-    let mut first = [1; bundle::BLOCK as usize];
-    chain.disk.read_exact_at(&mut first, chain.parts.get("slot-b").start).unwrap();
-    assert!(first.iter().all(|&b| b == 0), "slot B kept a first block");
-    let log = chain.vm.log();
-    assert!(!runs(&log)[1].contains(&failed_line), "the second boot wrote the bundle again");
+    let written = chain.first_write(&["state1", "state2", "slot-b"]);
+    chain.check(&[&refused, &installed]);
+    assert_eq!(untouched, Some(None), "the bad copy was not refused, or the boot wrote before the data partition");
+    assert_eq!(state, chain.factory_plus(1, Slot::A, Slot::B), "armed, nothing more");
+    assert!(written.is_none(), "the boots wrote outside the state partitions and slot B: {}", written.unwrap());
+    assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
 }
 
 /// A VM booting a copy of the image.
@@ -516,6 +516,15 @@ impl Chain {
     /// Puts the drive into the reader it was left out of ([`Plugged::Reader`]).
     fn insert_card(&mut self) {
         self.vm.monitor(&format!("change card {} raw", self.work.join("drive.img").display()));
+    }
+
+    /// Flips back the bit at `at` of the drive's bundle, which the test flipped, while
+    /// the VM runs: QEMU reads the file as it is now.
+    fn mend_drive(&self, at: usize) {
+        let drive = OpenOptions::new().read(true).write(true).open(self.work.join("drive.img")).unwrap();
+        let mut byte = [0];
+        drive.read_exact_at(&mut byte, at as u64).unwrap();
+        drive.write_all_at(&[byte[0] ^ 1], at as u64).unwrap();
     }
 
     /// Waits until the `run`th run of the script (from 1) has printed `markers`, and

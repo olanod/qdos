@@ -271,6 +271,30 @@ fn manifest(bytes: &[u8], accept: &Accept) -> Result<Manifest, Error> {
     Ok(manifest)
 }
 
+/// Reads the image of `manifest`, the next `image_len` bytes of `bundle`, and compares
+/// its hash with the manifest's, writing nothing: a bad copy of a bundle, such as one
+/// on a stick pulled out in the middle of its write, is told before a slot is touched.
+/// An image that does not fit a slot of `slot_size` bytes in whole blocks is not read.
+pub fn check_image(bundle: &mut impl Read, manifest: &Manifest, slot_size: u64) -> Result<(), Error> {
+    let len = manifest.image_len;
+    if !whole_blocks(len) || len > slot_size {
+        return Err(Error::ImageLength(len));
+    }
+    let mut first = [0; BLOCK as usize];
+    read_exact(bundle, &mut first)?;
+    let mut hash = Sha256::new_with_prefix(first);
+    let mut buf = vec![];
+    for (_, chunk) in chunks(len) {
+        buf.resize(chunk, 0);
+        read_exact(bundle, &mut buf)?;
+        hash.update(&buf);
+    }
+    match hash.finalize()[..] == manifest.image_sha256 {
+        true => Ok(()),
+        false => Err(Error::Hash),
+    }
+}
+
 /// Writes the image of `manifest`, the next `image_len` bytes of `bundle`, to `slot`,
 /// in the order of "Writing a slot": the length checked against the slot; the slot's
 /// first block wiped and synced; the rest of the image written, hashed on the way, and

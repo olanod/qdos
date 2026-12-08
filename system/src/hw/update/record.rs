@@ -42,7 +42,8 @@ pub struct Record {
     /// The bundle slots A and B hold, where known.
     pub holds: [Option<Bundle>; 2],
     pub pending: Option<Pending>,
-    /// Bundles whose image failed, or whose trials did, oldest first.
+    /// Bundles whose image does not fit the slot, or whose trials failed, oldest
+    /// first: no copy of one of these can install.
     pub failed: Vec<[u8; 32]>,
 }
 

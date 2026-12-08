@@ -208,8 +208,8 @@ impl Task {
 
     /// Offers the bundle on the drive `name`, if it holds one.
     fn offer(&self, name: &str) {
-        let Source { file, len } = match bundle_drive(name, &self.root) {
-            Ok(Some(source)) => source,
+        let file = match bundle_drive(name, &self.root) {
+            Ok(Some(file)) => file,
             Ok(None) => return,
             Err(e) => return debug!("Updater: {name} is not read: {e}"),
         };
@@ -222,19 +222,9 @@ impl Task {
         let bundle = Bundle { id: verified.id, version: verified.manifest.version };
         let tag = Tag(bundle, Some(name));
         let Some(now) = self.now() else { return };
-        let mut record = load(Path::new(RECORD_DIR));
+        let record = load(Path::new(RECORD_DIR));
         match offer(&record, &now, bundle) {
-            Offer::Install(target) => {
-                // Checked before any write, so that a drive which ends early later on
-                // was pulled out, which is not the bundle's failure.
-                let image_at = reader.file.stream_position().unwrap_or(len);
-                if len.saturating_sub(image_at) < verified.manifest.image_len {
-                    record.fail(bundle.id);
-                    self.keep(&record, tag);
-                    return warn!("{tag} failed: the drive ends before its image does");
-                }
-                self.install(record, verified.manifest, &mut reader, target, tag);
-            }
+            Offer::Install(target) => self.install(record, verified.manifest, &mut reader, target, tag),
             Offer::Trial => info!("{tag}: ignored, a trial is running"),
             Offer::Failed => info!("{tag}: ignored, it failed before"),
             Offer::In(slot) => info!("{tag}: already in slot {slot}"),
@@ -242,8 +232,27 @@ impl Task {
     }
 
     /// Writes the image of `manifest`, which `reader` is at, to `target`, recorded
-    /// before and after, and arms it.
-    fn install(&self, mut record: Record, manifest: Manifest, reader: &mut impl Read, target: Slot, tag: Tag) {
+    /// before and after, and arms it. The image on the drive is checked first, with
+    /// nothing written: every copy of a bundle has its id, so only an image that does
+    /// not fit the slot marks it failed, not a bad copy nor a write that went wrong.
+    fn install(&self, mut record: Record, manifest: Manifest, reader: &mut Stoppable, target: Slot, tag: Tag) {
+        let (slot, size) = match self.open_slot(target, true) {
+            Ok(slot) => slot,
+            Err(e) => return warn!("{tag}: not installed, slot {target} cannot be opened: {e}"),
+        };
+        let checked = reader.file.stream_position().map_err(bundle::Error::Read).and_then(|image_at| {
+            bundle::check_image(reader, &manifest, size)?;
+            reader.file.seek(SeekFrom::Start(image_at)).map_err(bundle::Error::Read)
+        });
+        match checked {
+            Ok(_) => {}
+            Err(e @ bundle::Error::ImageLength(_)) => {
+                record.fail(tag.0.id);
+                self.keep(&record, tag);
+                return warn!("{tag} failed: {e}");
+            }
+            Err(e) => return warn!("{tag}: not installed, nothing written: {e}"),
+        }
         let pending = Pending {
             bundle: tag.0,
             image_len: manifest.image_len,
@@ -257,19 +266,11 @@ impl Task {
         if let Err(e) = save(Path::new(RECORD_DIR), &record) {
             return warn!("{tag}: not installed, the update record cannot be written: {e}");
         }
-        let written = self.open_slot(target, true).map_err(bundle::Error::Slot).and_then(|(file, len)| {
-            bundle::write_image(reader, &manifest, &mut FileSlot::new(&file, 0..len))
-        });
-        if let Err(e) = written {
+        // A hash that no longer matches means the drive changed since its check.
+        if let Err(e) = bundle::write_image(reader, &manifest, &mut FileSlot::new(&slot, 0..size)) {
             record.pending = None;
-            // The image itself is bad; not a read error, which may be a drive pulled
-            // out, nor the slot's, nor a stop.
-            let failed = matches!(e, bundle::Error::Hash | bundle::Error::ReadBack | bundle::Error::ImageLength(_));
-            if failed {
-                record.fail(tag.0.id);
-            }
             self.keep(&record, tag);
-            return if failed { warn!("{tag} failed: {e}") } else { warn!("{tag}: not installed: {e}") };
+            return warn!("{tag}: not installed: {e}");
         }
         match self.arm(&mut record, pending) {
             Ok(()) => info!("{tag}: written to slot {target}, armed"),
@@ -302,16 +303,10 @@ impl Task {
     }
 }
 
-/// A drive holding a bundle, from its start.
-struct Source {
-    file: File,
-    len: u64,
-}
-
 /// Where bundles come from: a whole disk that is not the root's and starts with the
 /// bundle tag, such as a USB stick the laptop wrote with `dd`, or a drive given to
-/// QEMU. `None` for any other device.
-fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
+/// QEMU, opened at its start. `None` for any other device.
+fn bundle_drive(name: &str, root: &str) -> io::Result<Option<File>> {
     let sys = Path::new("/sys/class/block").join(name);
     if sys.join("partition").exists() || std::fs::canonicalize(&sys)? == storage::disk_of(root)? {
         return Ok(None);
@@ -325,9 +320,8 @@ fn bundle_drive(name: &str, root: &str) -> io::Result<Option<Source>> {
     if tag != bundle::MAGIC {
         return Ok(None);
     }
-    let len = file.seek(SeekFrom::End(0))?;
     file.rewind()?;
-    Ok(Some(Source { file, len }))
+    Ok(Some(file))
 }
 
 /// A drive read until the system stops: then the next read fails, which leaves a slot

@@ -1,6 +1,6 @@
 use bundle::{
     Accept, BLOCK, Error, FileSlot, Keypair, MAGIC, MANIFEST_MAX, Manifest, SEEDS, SIGNATURE, SigningKey, Slot,
-    holds, key_pair, read_header, secret_key, write, write_image,
+    check_image, holds, key_pair, read_header, secret_key, write, write_image,
 };
 use sha2::{Digest, Sha256};
 use slh_dsa::signature::Signer;
@@ -271,6 +271,36 @@ fn another_image_than_the_signed_one_is_an_error() {
         assert!(slot.first_block().iter().all(|&b| b == 0), "corrupt at {corrupt}");
         bundle[corrupt] ^= 0x40;
     }
+}
+
+/// The image is read and checked without a slot: only the signed one passes, the
+/// reader stops after it, and one too long for the slot is not read at all.
+#[test]
+fn an_image_is_checked_before_any_slot() {
+    let image = image(3, 22);
+    let mut bundle = bundle_of(&image, 1);
+    let at = payload_at(&bundle, &image);
+    let key = key().verifying_key();
+    let accept = Accept { key: &key, board: BOARD };
+    let manifest = read_header(&mut &bundle[..], &accept).unwrap().manifest;
+    let check = |bundle: &[u8], slot_size| check_image(&mut &bundle[at..], &manifest, slot_size);
+
+    let padded = [&bundle[..], &[0x55; 700]].concat();
+    let mut rest = &padded[at..];
+    check_image(&mut rest, &manifest, SLOT as u64).unwrap();
+    assert_eq!(rest, &[0x55; 700], "read past the image");
+    assert!(check(&bundle, image.len() as u64).is_ok(), "an image that fills the slot");
+
+    for corrupt in [at, at + B + 10, bundle.len() - 1] {
+        bundle[corrupt] ^= 0x40;
+        assert!(matches!(check(&bundle, SLOT as u64), Err(Error::Hash)), "corrupt at {corrupt}");
+        bundle[corrupt] ^= 0x40;
+    }
+    for cut in [at, at + B - 1, at + B + 1, bundle.len() - 1] {
+        assert!(matches!(check(&bundle[..cut], SLOT as u64), Err(Error::Truncated)), "cut at {cut}");
+    }
+    let small = image.len() as u64 - BLOCK;
+    assert!(matches!(check(&bundle[..at], small), Err(Error::ImageLength(n)) if n == image.len() as u64));
 }
 
 #[test]

@@ -110,14 +110,18 @@ An update bundle is one file, read from the start of a disk:
   they appear and once the root is mounted. The kernel is asked to check removable
   disks for media every 2 s, so a card put into an attached reader is seen too.
 - **Writing a slot:** only the slot that is not running, and only while the running
-  slot is the committed one; during a trial bundles are ignored. The updater wipes
+  slot is the committed one; during a trial bundles are ignored. The updater first
+  reads the image on the drive and compares its hash, writing nothing, so a bad copy,
+  such as a stick pulled out in the middle of its write, is skipped. Then it wipes
   the slot's first block and syncs, writes the rest while hashing it, compares the
   hash, reads the slot back, and writes the first block last, so a slot cut short
   has no filesystem and U-Boot does not load it. Then it arms the slot, and the next
   boot, whenever it comes, tries it.
 - **The record**, `/qdos/update/record`, is replaced whole on every change: what each
   slot holds, the pending install with the `seq` of its arm, and the last 8 failed
-  bundles. At each boot it is compared with the state. A lost arm is armed again. A
+  bundles: those whose image does not fit the slot, and those whose trials gave up.
+  Every copy of a bundle has its id, so a bad copy or a write that went wrong does
+  not mark it failed. At each boot it is compared with the state. A lost arm is armed again. A
   trial that ran and did not commit (switched off, a panic, a failure) has its slot's
   hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
   A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
