@@ -128,7 +128,7 @@ fn a_peer_is_reported_then_up_then_silent() {
 /// and is never reported. A peer that heard our first hello before we heard its own is
 /// up at once.
 #[test]
-fn our_own_echoed_hello_is_not_heard() {
+fn silence_counts_from_the_start_and_our_own_echoed_hello_is_not_heard() {
     let mut rig = Rig::new();
     let ours = wire(Hello { version: VERSION, session: id(SBC), heard: None, identity: IDENTITY });
     rig.feed(ms(2500), &ours);
