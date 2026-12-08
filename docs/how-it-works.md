@@ -47,10 +47,14 @@ kernel and U-Boot) in the profile. The initrd holds the profile's modules alone.
    `boot.scr` from partition 1.
 2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
    slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
-   Then it appends what rollback and the daemon need, so that a slot cannot leave it
-   out: `panic=5 watchdog.open_timeout=60 gpt qd.slot=A|B qd.root=<the data
-   partition's UUID>`, plus `qd.trial` or `qd.state=lost` when they apply. It removes
-   any `--` from the slot's text. Before `booti` it runs the board's `before_booti`
+   Then it appends what rollback and the daemon need, after the slot's text, so that
+   where both give a parameter the script's wins: `panic=5 watchdog.open_timeout=60
+   gpt qd.slot=A|B qd.root=<the data partition's UUID>`, plus `qd.trial` or
+   `qd.state=lost` when they apply. It removes a `--` that stands as a word, between
+   spaces, in the slot's text, which would hand those parameters to `/init`. That
+   guards against a slot's mistake only: a slot can still hide them, with an open
+   quote say; its text comes from a signed bundle, or from whoever holds the card
+   ("Trust"). Before `booti` it runs the board's `before_booti`
    command: on the A7Z `sunxi_boot_arisc`, which starts the ARISC, the
    power-management core, without which power-off and restart hang. If a slot does
    not load, the script tries the other; if neither loads, it resets.
@@ -114,9 +118,11 @@ An update bundle is one file, read from the start of a disk:
   reads the image on the drive and compares its hash, writing nothing, so a bad copy,
   such as a stick pulled out in the middle of its write, is skipped. Then it wipes
   the slot's first block and syncs, writes the rest while hashing it, compares the
-  hash, reads the slot back, and writes the first block last, so a slot cut short
-  has no filesystem and U-Boot does not load it. Then it arms the slot, and the next
-  boot, whenever it comes, tries it.
+  hash, reads the slot back and compares again, and writes the first block last. The
+  read-back goes through the page cache, which still holds what was written, so it
+  catches little more than a write that went elsewhere, not a bad medium. With its
+  first block last, a slot cut short has no filesystem and U-Boot does not load it.
+  Then it arms the slot, and the next boot, whenever it comes, tries it.
 - **The record**, `/qdos/update/record`, is replaced whole on every change: what each
   slot holds, the pending install with the `seq` of its arm, and the last 8 failed
   bundles: those whose image does not fit the slot, and those whose trials gave up.
