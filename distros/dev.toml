@@ -1,0 +1,2 @@
+# Development images: the stand-in for the user process, packed at /user.
+user = "qdos-user-test"

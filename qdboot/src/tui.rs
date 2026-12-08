@@ -1,6 +1,6 @@
-//! The guided build: pick a board from `boards/`, see what its image carries and
-//! whether that is built, say where the image goes and which key it takes updates
-//! signed with, and pack it.
+//! The guided build: pick a board from `boards/` and a distro from `distros/`, see
+//! what their image carries and whether that is built, say where the image goes and
+//! which key it takes updates signed with, and pack it.
 
 use std::{
     path::{Path, PathBuf},
@@ -20,6 +20,7 @@ use tui_prompts::{Prompt, State, TextPrompt, TextState};
 
 use crate::{
     board::{self, Board},
+    distro::Distro,
     installer::{self, Build, Programs, Update},
     lock::Lock,
 };
@@ -29,9 +30,10 @@ const BANNER: &str = "
   ██ ▄ ██ ██  ██ ██▄██ ██▀██ ██▀██  ██
   ▀█████▀ ████▀  ██▄█▀ ▀███▀ ▀███▀  ██
        ▀▀                               ";
-const HELP: &str = "↑↓ move · → pick a board · ↵ pack · Esc quit";
+const HELP: &str = "↑↓ move · → pick · ↵ pack · Esc quit";
 /// Where the profiles are, from the repository's root.
 const BOARDS: &str = "boards";
+const DISTROS: &str = "distros";
 /// The cargo profile of the programs packed: hardware gets `release`.
 const PROFILE: &str = "release";
 /// The development key pair's public half, which `just install` packs too.
@@ -39,13 +41,15 @@ const DEV_KEY: &str = "keys/dev.pub";
 
 /// Runs the guided build; 130 if it was left without packing.
 pub fn run() -> Result<ExitCode> {
-    let mut form = Form::new(Path::new(BOARDS)).map_err(|e| eyre!("{e}; run qdboot from the repository's root"))?;
+    let form = Form::new(Path::new(BOARDS), Path::new(DISTROS));
+    let mut form = form.map_err(|e| eyre!("{e}; run qdboot from the repository's root"))?;
     let packed = ratatui::run(|terminal| -> Result<Option<Choice>> {
         let Some(choice) = form.run(terminal)? else {
             return Ok(None);
         };
         let build = Build { cargo_profile: PROFILE.into(), bundle_pub: choice.bundle_pub, signing: None };
-        build.install(&choice.profile, &choice.out, &mut |update| terminal.draw(|frame| progress(frame, &update)).map(drop))?;
+        let mut report = |update| terminal.draw(|frame| progress(frame, &update)).map(drop);
+        build.install(&choice.board, &choice.distro, &choice.out, &mut report)?;
         Ok(Some(choice))
     })?;
     Ok(match packed {
@@ -60,7 +64,8 @@ pub fn run() -> Result<ExitCode> {
 /// What the form was filled in with, checked.
 struct Choice {
     name: String,
-    profile: PathBuf,
+    board: PathBuf,
+    distro: PathBuf,
     out: PathBuf,
     bundle_pub: Option<[u8; bundle::PUBLIC_KEY]>,
 }
@@ -68,8 +73,43 @@ struct Choice {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Row {
     Board,
+    Distro,
     Out,
     Key,
+}
+
+/// The profiles in a directory, one of them picked.
+struct Profiles {
+    /// What they are, as the form labels them.
+    label: &'static str,
+    dir: PathBuf,
+    names: Vec<String>,
+    picked: usize,
+}
+
+impl Profiles {
+    /// Those in `dir`, of which there must be one.
+    fn new(label: &'static str, dir: &Path) -> Result<Profiles> {
+        let names = board::names(dir)?;
+        if names.is_empty() {
+            return Err(eyre!("{}: no profiles", dir.display()));
+        }
+        Ok(Profiles { label, dir: dir.into(), names, picked: 0 })
+    }
+
+    fn name(&self) -> &str {
+        &self.names[self.picked]
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join(format!("{}.toml", self.name()))
+    }
+
+    /// Their row of the form, which shows the one picked.
+    fn draw(&self, frame: &mut Frame, area: Rect) {
+        let mut name = TextState::new().with_value(self.name().to_owned());
+        TextPrompt::new(self.label.into()).draw(frame, area, &mut name);
+    }
 }
 
 /// What a key press leads to.
@@ -80,33 +120,26 @@ enum Step {
 }
 
 struct Form {
-    /// The profiles' directory, and their names.
-    dir: PathBuf,
-    boards: Vec<String>,
-    /// The board picked, by its index in `boards`.
-    board: usize,
-    /// Its profile and what its image carries, or why they cannot be read.
+    boards: Profiles,
+    distros: Profiles,
+    /// The board's profile and what the image carries, or why they cannot be read.
     loaded: Result<(Board, Programs), String>,
     out: TextState<'static>,
     key: TextState<'static>,
     row: Row,
-    /// The list of boards, while one is being picked.
+    /// The list of the row's profiles, while one is being picked.
     picking: Option<ListState>,
     /// Why the last try to pack did not start.
     error: Option<String>,
 }
 
 impl Form {
-    /// A form on the profiles in `dir`, of which there must be one.
-    fn new(dir: &Path) -> Result<Form> {
-        let boards = board::names(dir)?;
-        if boards.is_empty() {
-            return Err(eyre!("{}: no board profiles", dir.display()));
-        }
+    /// A form on the board profiles in `boards` and the distro profiles in `distros`,
+    /// of each of which there must be one.
+    fn new(boards: &Path, distros: &Path) -> Result<Form> {
         let mut form = Form {
-            dir: dir.into(),
-            boards,
-            board: 0,
+            boards: Profiles::new("Board", boards)?,
+            distros: Profiles::new("Distro", distros)?,
             loaded: Err(String::new()),
             out: TextState::new().with_value("out"),
             key: TextState::new().with_value(DEV_KEY),
@@ -114,32 +147,34 @@ impl Form {
             picking: None,
             error: None,
         };
-        form.pick(0);
+        form.load();
         Ok(form)
     }
 
-    fn pick(&mut self, board: usize) {
-        self.board = board;
-        let profile = self.profile();
+    /// Loads the board and distro picked.
+    fn load(&mut self) {
+        let profile = self.boards.path();
+        let distro = Distro::load(&self.distros.path()).map_err(|e| e.to_string());
         self.loaded = Board::load(&profile).map_err(|e| e.to_string()).and_then(|board| {
-            let programs = Programs::of(&board, PROFILE).map_err(|e| format!("{}: {e}", profile.display()))?;
+            let programs = Programs::of(&board, &distro?, PROFILE).map_err(|e| format!("{}: {e}", profile.display()))?;
             Ok((board, programs))
         });
     }
 
-    fn name(&self) -> &str {
-        &self.boards[self.board]
-    }
-
-    fn profile(&self) -> PathBuf {
-        self.dir.join(format!("{}.toml", self.name()))
+    /// The profiles the row picks from, if it picks.
+    fn profiles(&mut self, row: Row) -> Option<&mut Profiles> {
+        match row {
+            Row::Board => Some(&mut self.boards),
+            Row::Distro => Some(&mut self.distros),
+            Row::Out | Row::Key => None,
+        }
     }
 
     /// The rows the board asks for: the update key only for a board that boots an
     /// image, which an update replaces.
     fn rows(&self) -> Vec<Row> {
         let boots = matches!(&self.loaded, Ok((board, _)) if board.boot.is_some());
-        [Row::Board, Row::Out].into_iter().chain(boots.then_some(Row::Key)).collect()
+        [Row::Board, Row::Distro, Row::Out].into_iter().chain(boots.then_some(Row::Key)).collect()
     }
 
     fn run(&mut self, terminal: &mut ratatui::DefaultTerminal) -> Result<Option<Choice>> {
@@ -167,9 +202,12 @@ impl Form {
                 KeyCode::Up => list.select_previous(),
                 KeyCode::Down => list.select_next(),
                 KeyCode::Enter | KeyCode::Right => {
-                    let board = list.selected().unwrap_or(self.board).min(self.boards.len() - 1);
+                    let selected = list.selected();
                     self.picking = None;
-                    self.pick(board);
+                    if let Some(profiles) = self.profiles(self.row) {
+                        profiles.picked = selected.unwrap_or(profiles.picked).min(profiles.names.len() - 1);
+                    }
+                    self.load();
                 }
                 KeyCode::Esc | KeyCode::Left => self.picking = None,
                 _ => {}
@@ -186,11 +224,11 @@ impl Form {
                 Ok(choice) => return Step::Pack(choice),
                 Err(e) => self.error = Some(e),
             },
-            KeyCode::Right | KeyCode::Char(' ') if self.row == Row::Board => {
-                self.picking = Some(ListState::default().with_selected(Some(self.board)));
+            KeyCode::Right | KeyCode::Char(' ') if let Some(profiles) = self.profiles(self.row) => {
+                self.picking = Some(ListState::default().with_selected(Some(profiles.picked)));
             }
             _ => match self.row {
-                Row::Board => {}
+                Row::Board | Row::Distro => {}
                 Row::Out => self.out.handle_key_event(event),
                 Row::Key => self.key.handle_key_event(event),
             },
@@ -201,8 +239,8 @@ impl Form {
     /// The form's values, if the image can be packed from them.
     fn check(&self) -> Result<Choice, String> {
         let (board, programs) = self.loaded.as_ref().map_err(Clone::clone)?;
-        let profile = self.profile();
-        programs.check(self.name(), PROFILE).map_err(|e| e.to_string())?;
+        let profile = self.boards.path();
+        programs.check(self.boards.name(), PROFILE, self.distros.name()).map_err(|e| e.to_string())?;
         Lock::load(&profile, board).map_err(|e| e.to_string())?;
         let out = self.out.value().trim();
         if out.is_empty() {
@@ -213,7 +251,8 @@ impl Form {
             Some(_) => Some(installer::bundle_pub(Path::new(self.key.value().trim())).map_err(|e| e.to_string())?),
             None => None,
         };
-        Ok(Choice { name: self.name().into(), profile, out: out.into(), bundle_pub })
+        let name = format!("{} with {}", self.boards.name(), self.distros.name());
+        Ok(Choice { name, board: profile, distro: self.distros.path(), out: out.into(), bundle_pub })
     }
 
     fn render(&mut self, frame: &mut Frame) {
@@ -222,7 +261,8 @@ impl Form {
         let mut lines = Vec::new();
         match &self.loaded {
             Ok((_, programs)) => {
-                lines.push(Line::from(format!("Packs, as `just binaries {}` builds them:", self.name())));
+                let (board, distro) = (self.boards.name(), self.distros.name());
+                lines.push(Line::from(format!("Packs, as `just binaries {board} {PROFILE} {distro}` builds them:")));
                 for (what, path) in programs.all() {
                     let (mark, note) = match path.is_file() {
                         true => ("✓".green(), "".into()),
@@ -242,10 +282,8 @@ impl Form {
         for (row, area) in rows.iter().zip(form_rows.iter()).filter(|(_, area)| !area.is_empty()) {
             let selected = *row == self.row && self.picking.is_none();
             match row {
-                Row::Board => {
-                    let mut name = TextState::new().with_value(self.name().to_owned());
-                    TextPrompt::new("Board".into()).draw(frame, *area, &mut name);
-                }
+                Row::Board => self.boards.draw(frame, *area),
+                Row::Distro => self.distros.draw(frame, *area),
                 Row::Out => text_row(frame, *area, "Out dir (emptied first)", &mut self.out, selected),
                 Row::Key => text_row(frame, *area, "Update key", &mut self.key, selected),
             }
@@ -256,11 +294,22 @@ impl Form {
         frame.render_widget(Text::from(lines), rest);
 
         if let Some(list) = &mut self.picking {
-            let height = self.boards.len() as u16 + 2;
-            let popup = Rect::new(area.x + 15, area.y, 24.min(area.width.saturating_sub(15)), height.min(area.height));
+            let profiles = match self.row {
+                Row::Distro => &self.distros,
+                _ => &self.boards,
+            };
+            // At the row it picks for.
+            let above = rows.iter().position(|row| *row == self.row).unwrap_or(0) as u16;
+            let height = profiles.names.len() as u16 + 2;
+            let popup = Rect::new(
+                area.x + 15,
+                area.y + above.min(area.height),
+                24.min(area.width.saturating_sub(15)),
+                height.min(area.height.saturating_sub(above)),
+            );
             frame.render_widget(Clear, popup);
-            let list_widget = List::new(self.boards.iter().map(String::as_str))
-                .block(Block::bordered().title("Board"))
+            let list_widget = List::new(profiles.names.iter().map(String::as_str))
+                .block(Block::bordered().title(profiles.label))
                 .highlight_symbol("› ")
                 .highlight_style(Color::Yellow);
             frame.render_stateful_widget(list_widget, popup, list);
@@ -306,42 +355,77 @@ mod tests {
         form.press(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
     /// A form on the committed profiles. Run from the crate's directory, it finds
     /// nothing built.
     fn form() -> Form {
-        Form::new(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards")).unwrap()
+        Form::new(&root().join("boards"), &root().join("distros")).unwrap()
+    }
+
+    /// Picks `name` from the list of the row's profiles.
+    fn pick(form: &mut Form, name: &str) {
+        press(form, KeyCode::Right);
+        let profiles = form.profiles(form.row).unwrap();
+        let steps = profiles.names.iter().position(|n| n == name).unwrap() as isize - profiles.picked as isize;
+        for _ in 0..steps.unsigned_abs() {
+            press(form, if steps > 0 { KeyCode::Down } else { KeyCode::Up });
+        }
+        press(form, KeyCode::Enter);
+        assert_eq!(form.profiles(form.row).unwrap().name(), name);
+    }
+
+    /// What the image of the board and distro picked carries.
+    fn carried(form: &Form) -> Vec<&'static str> {
+        let (_, programs) = form.loaded.as_ref().unwrap();
+        programs.all().map(|(what, _)| what).collect()
     }
 
     /// Picking a board from the list shows the rows and programs it asks for: the
-    /// container takes no update key and carries the daemon alone.
+    /// container takes no update key.
     #[test]
     fn a_board_asks_for_what_its_image_carries() {
         let mut form = form();
-        let at = |form: &Form, name: &str| form.boards.iter().position(|b| b == name).unwrap();
-        let pick = |form: &mut Form, name: &str| {
-            press(form, KeyCode::Right);
-            let steps = at(form, name) as isize - form.board as isize;
-            for _ in 0..steps.unsigned_abs() {
-                press(form, if steps > 0 { KeyCode::Down } else { KeyCode::Up });
-            }
-            press(form, KeyCode::Enter);
-            assert_eq!(form.name(), name);
-        };
         pick(&mut form, "qemu-x86-mcu");
-        assert_eq!(form.rows(), [Row::Board, Row::Out, Row::Key]);
-        let (_, programs) = form.loaded.as_ref().unwrap();
-        let what: Vec<_> = programs.all().map(|(what, _)| what).collect();
-        assert_eq!(what, ["init", "user", "companion", "MCU firmware"]);
+        press(&mut form, KeyCode::Down);
+        pick(&mut form, "dev");
+        assert_eq!(form.rows(), [Row::Board, Row::Distro, Row::Out, Row::Key]);
+        assert_eq!(carried(&form), ["init", "user", "companion", "MCU firmware"]);
 
         for (key, row) in [(KeyCode::Down, Row::Out), (KeyCode::Down, Row::Key), (KeyCode::Down, Row::Key), (KeyCode::BackTab, Row::Out)] {
             press(&mut form, key);
             assert_eq!(form.row, row);
         }
         press(&mut form, KeyCode::Up);
+        press(&mut form, KeyCode::Up);
         pick(&mut form, "container");
-        assert_eq!(form.rows(), [Row::Board, Row::Out]);
-        let (_, programs) = form.loaded.as_ref().unwrap();
-        assert_eq!(programs.all().map(|(what, _)| what).collect::<Vec<_>>(), ["init"]);
+        assert_eq!(form.rows(), [Row::Board, Row::Distro, Row::Out]);
+        assert_eq!(carried(&form), ["init", "user"]);
+    }
+
+    /// A distro is picked as a board is, and the image carries its programs.
+    #[test]
+    fn a_distro_is_picked_as_a_board_is() {
+        let mut form = form();
+        pick(&mut form, "qemu-x86");
+        press(&mut form, KeyCode::Down);
+        pick(&mut form, "bare");
+        assert_eq!(carried(&form), ["init", "companion"]);
+        pick(&mut form, "dev");
+        assert_eq!(carried(&form), ["init", "user", "companion"]);
+        assert_eq!(form.boards.name(), "qemu-x86");
+
+        // The list of distros is drawn at its row, over the form.
+        press(&mut form, KeyCode::Right);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).unwrap();
+        terminal.draw(|frame| form.render(frame)).unwrap();
+        let cells = terminal.backend().buffer().content();
+        let lines: Vec<String> = cells.chunks(90).map(|row| row.iter().map(|c| c.symbol()).collect()).collect();
+        let at = |text: &str| lines.iter().position(|line| line.contains(text));
+        assert_eq!(at("┌Distro"), at("Distro › dev"), "{lines:#?}");
+        assert!(at("› dev").is_some(), "{lines:#?}");
     }
 
     /// A form that cannot be packed from says why and stays; Esc or Ctrl-C leaves it.

@@ -16,7 +16,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## The image
 
-`qdboot` builds a GPT disk image from a board profile (`boards/<name>.toml`).
+`qdboot` builds a GPT disk image from a board profile (`boards/<name>.toml`), what
+the hardware needs, and a distro profile (`distros/<name>.toml`), which programs run.
 Everything the system runs is in one initrd: no package manager, no shell, no
 external binary.
 

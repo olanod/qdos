@@ -8,6 +8,7 @@ use std::{
 mod apk;
 mod board;
 mod deb;
+mod distro;
 pub mod image;
 mod installer;
 mod lock;
@@ -17,9 +18,9 @@ mod tui;
 
 const USAGE: &str = "usage, from the repository's root:
   qdboot                  pick a board and pack its image, guided
-  qdboot build --board <profile> [--out <dir>] [--cargo-profile <name>] [--bundle-pub <file>]
-               [--bundle-key <file> --bundle-version <n>]
-                          pack what `just binaries <board> <cargo profile>` built
+  qdboot build --board <profile> --distro <profile> [--out <dir>] [--cargo-profile <name>]
+               [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>]
+                          pack what `just binaries <board> <cargo profile> <distro>` built
   qdboot lock --board <profile>
   qdboot keygen <path>    write a bundle key pair: <path>.key and <path>.pub";
 
@@ -36,7 +37,8 @@ fn main() -> Result<ExitCode> {
             return tui::run();
         }
         Some("build") => {
-            let profile: PathBuf = args.value_from_str("--board")?;
+            let board: PathBuf = args.value_from_str("--board")?;
+            let distro: PathBuf = args.value_from_str("--distro")?;
             let out: PathBuf = args.opt_value_from_str("--out")?.unwrap_or_else(|| "out".into());
             let cargo_profile = args.opt_value_from_str("--cargo-profile")?.unwrap_or_else(|| "release".into());
             let bundle_pub: Option<PathBuf> = args.opt_value_from_str("--bundle-pub")?;
@@ -44,8 +46,8 @@ fn main() -> Result<ExitCode> {
             let signing = signing(&mut args)?;
             finish(args)?;
             let build = installer::Build { cargo_profile, bundle_pub, signing };
-            build.install(&profile, &out, &mut |_| Ok(()))?;
-            println!("{}: packed into {}", profile.display(), out.display());
+            build.install(&board, &distro, &out, &mut |_| Ok(()))?;
+            println!("{} with {}: packed into {}", board.display(), distro.display(), out.display());
         }
         Some("lock") => {
             let profile: PathBuf = args.value_from_str("--board")?;

@@ -21,7 +21,7 @@ resolver 3).
   libc.
 - **`system-api`** — the protocol between the daemon and the user process (`postcard`).
 - **`user-test`** — the stand-in for the less-privileged user process the daemon
-  starts; packed into the QEMU images, where the smoke tests read its report.
+  starts; the `dev` distro packs it, and the smoke tests read its report.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
@@ -44,8 +44,8 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 |---|---|
 | `just t` / `just test` | every test that needs no VM |
 | `just b` / `just build [target] [features] [profile] [package]` | build the system daemon, or another package the same way (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`, `qdos-system`) |
-| `just i` / `just install [board] [profile]` | build + pack an image into `out/` for a profile in `boards/` (`qemu-x86`, `qemu-x86-mcu`, `qemu-aarch64`, `a7z`, `rpi-zero2w`, `librem5`) |
-| `just binaries [board] [profile]` | build only what the board's image carries; then `cargo run -p qdboot` picks a board and packs it, guided |
+| `just i` / `just install [board] [profile] [distro]` | build + pack an image into `out/` for a board profile in `boards/` (`qemu-x86`, `qemu-x86-mcu`, `qemu-aarch64`, `a7z`, `rpi-zero2w`, `librem5`) and a distro profile in `distros/` (`dev`, `bare`) |
+| `just binaries [board] [profile] [distro]` | build only what the image carries; then `cargo run -p qdboot` picks a board and packs it, guided |
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
 | `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_mcu [disk] [cmdline…]` | the same with the T4-S3 handed over from the host's USB: the daemon runs the companion and flashes the firmware the image carries |

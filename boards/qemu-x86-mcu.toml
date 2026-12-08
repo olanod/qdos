@@ -3,7 +3,6 @@ rust_target = "x86_64-unknown-linux-gnu"
 features = ["distro-linux"]
 # Development only: the x86 VM with the T4-S3 handed to it from the host over USB
 # (`just run_mcu`), so that the daemon finds, runs and flashes the real MCU.
-user = "qdos-user-test"
 # The ESP32-S3's USB-Serial-JTAG, found by its vendor:product under /sys/class/tty.
 companion = "303a:1001"
 companion_firmware = { bin = "t4-s3", flash_mib = 16 }
