@@ -32,7 +32,7 @@ test:
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
     cargo clippy -p bench -- -D warnings
-    cargo clippy -p app -p sim --all-targets -- -D warnings
+    cargo clippy -p app --all-targets -- -D warnings
 
 # ── Companion firmware ───────────────────────────────────────────
 
@@ -48,11 +48,6 @@ firmware bin="t4-s3":
     $env.LIBCLANG_PATH = (glob $"($esp)/xtensa-esp32-elf-clang/*/esp-clang/lib" | sort | last); \
     cd firmware; cargo build --release --bin {{ bin }}
     espflash save-image -S --chip esp32s3 --merge --skip-padding --flash-size 16mb {{ fw }}/{{ bin }} {{ fw }}/{{ bin }}.merged.bin
-
-# Run the companion's app on the host with its link on `socket`, a Unix socket it
-# connects to, such as a QEMU serial port's (`-chardev socket,server=on,path=...`).
-sim socket:
-    cargo run -p sim -- {{ socket }}
 
 # Build that image and write it into the T4-S3 on `tty`, through its ROM.
 flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)

@@ -24,8 +24,8 @@ resolver 3).
   starts; packed into the QEMU images, where the smoke tests read its report.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
-- **`firmware/`** — the MCU's firmware: `app` (its logic, any board), `sim` (the app
-  on the host), `boards/t4-s3` (the LilyGO T4-S3, its own workspace on the esp toolchain).
+- **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
+  `boards/t4-s3` (the LilyGO T4-S3, its own workspace on the esp toolchain).
 - **`system-tests`** — integration tests that run on the host and in QEMU.
 - **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32, and the guided
   build ([qdboot/README.md](qdboot/README.md)).
@@ -57,7 +57,6 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just rc` / `just run_container` | run the daemon in a podman container |
 | `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |
 | `just flash [bin] [tty]` | build it and write it into the T4-S3 through its ROM |
-| `just sim <socket>` | run the MCU's app on the host, its link on a Unix socket |
 | `just console [flags…]` | watch the A7Z's serial console (the CH343 adapter), reopened when it goes, lines stamped with seconds, raw bytes appended to `target/bench/console.log`; flags as in `bench console --help`, e.g. `--until login: --for 120` |
 | `just uboot [seconds]` | stop the A7Z at U-Boot's prompt: power it on within `seconds` (600) |
 | `just sysrq <key> [seconds]` | send the A7Z's Linux a magic SysRq key over the console and watch for `seconds` (10) |

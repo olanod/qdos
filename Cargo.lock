@@ -2690,17 +2690,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sim"
-version = "0.1.0"
-dependencies = [
- "app",
- "embedded-io 0.7.1",
- "embedded-io-async",
- "link",
- "tokio",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

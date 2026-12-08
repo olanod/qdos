@@ -1,9 +1,9 @@
 # The boards' own workspace: Xtensa needs Espressif's compiler fork, which the main
-# workspace does not use. `app` and `sim` build for the host, in the main workspace.
+# workspace does not use. `app` builds for the host, in the main workspace.
 [workspace]
 resolver = "3"
 members = ["boards/*"]
-exclude = ["app", "sim"]
+exclude = ["app"]
 
 [profile.release]
 codegen-units = 1
