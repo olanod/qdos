@@ -497,18 +497,13 @@ pub const SYNC_BODY: [u8; 36] = {
 
 pub fn unslip(raw: &[u8]) -> Vec<u8> {
     let mut out = vec![];
-    let mut bytes = raw.iter();
-    while let Some(&b) = bytes.next() {
-        out.push(match (b, bytes.as_slice().first()) {
-            (0xDB, Some(0xDC)) => {
-                bytes.next();
-                0xC0
-            }
-            (0xDB, Some(0xDD)) => {
-                bytes.next();
-                0xDB
-            }
-            _ => b,
+    let mut bytes = raw.iter().copied().peekable();
+    while let Some(b) = bytes.next() {
+        let escape = bytes.next_if(|&next| b == 0xDB && [0xDC, 0xDD].contains(&next));
+        out.push(match escape {
+            Some(0xDC) => 0xC0,
+            Some(_) => 0xDB,
+            None => b,
         });
     }
     out
@@ -556,12 +551,9 @@ impl FakeRom {
     pub fn holds(&self, images: &[Image]) -> bool {
         let mut sectors = vec![];
         for image in images {
-            if self.read_flash(image.offset, image.data.len()) != image.data {
-                return false;
-            }
             let end = image.offset + image.data.len() as u32;
             let tail = self.read_flash(end, (end.next_multiple_of(SECTOR) - end) as usize);
-            if tail.iter().any(|&b| b != 0xFF) {
+            if self.read_flash(image.offset, image.data.len()) != image.data || tail.iter().any(|&b| b != 0xFF) {
                 return false;
             }
             sectors.extend((image.offset..end).step_by(SECTOR as usize));
