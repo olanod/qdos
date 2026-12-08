@@ -173,14 +173,8 @@ mod tests {
     use super::*;
 
     fn wifi(link_state: LinkState) -> InterfaceInfo {
-        InterfaceInfo {
-            name: "wlan0".into(),
-            mac: String::new(),
-            kind: InterfaceKind::Wifi,
-            link_state,
-            index: 3,
-            mtu: 1500,
-        }
+        let (name, kind) = ("wlan0".into(), InterfaceKind::Wifi);
+        InterfaceInfo { name, mac: String::new(), kind, link_state, index: 3, mtu: 1500 }
     }
 
     /// One task publishes everything about an interface, so a quick unplug and

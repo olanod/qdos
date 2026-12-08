@@ -228,14 +228,12 @@ mod tests {
         for n in 0..IMAGES_MAX as u8 + 2 {
             record.count([n; 32]);
         }
-        assert_eq!(record.tries([0; 32]), 0, "the oldest was dropped");
-        assert_eq!(record.tries([1; 32]), 0);
-        assert_eq!(record.tries([2; 32]), 1);
+        let tries = |record: &Record, ids: [u8; 3]| ids.map(|id| record.tries([id; 32]));
+        assert_eq!(tries(&record, [0, 1, 2]), [0, 0, 1], "the oldest were dropped");
         // A count makes it the newest.
         record.count([2; 32]);
         record.count([20; 32]);
-        assert_eq!(record.tries([2; 32]), 2);
-        assert_eq!(record.tries([3; 32]), 0);
+        assert_eq!(tries(&record, [2, 3, 4]), [2, 0, 1]);
         record.forget([2; 32]);
         assert_eq!(record.tries([2; 32]), 0);
         for _ in 0..300 {
@@ -244,22 +242,13 @@ mod tests {
         assert_eq!(record.tries([4; 32]), u8::MAX);
     }
 
+    /// What else does not decode is storage's, which the updater's record tests.
     #[test]
     fn a_record_round_trips() {
         let record = tried(&[(C, 2), (G, 1)]);
         let bytes = encode(&record);
-        assert_eq!(bytes[0], 1, "the format");
         assert_eq!(decode::<Record>(&bytes), Some(record));
-        assert_eq!(decode::<Record>(&encode(&Record::default())), Some(Record::default()));
-    }
-
-    #[test]
-    fn a_record_that_does_not_decode_is_none() {
-        let bytes = encode(&tried(&[(C, 2)]));
-        assert_eq!(decode::<Record>(&[]), None);
         assert_eq!(decode::<Record>(&bytes[..bytes.len() - 1]), None);
-        assert_eq!(decode::<Record>(&[&bytes[..], &[0]].concat()), None, "a byte after it");
-        assert_eq!(decode::<Record>(&[&[2], &bytes[1..]].concat()), None, "another format");
-        assert_eq!(decode::<Record>(&[1, 0xff, 0xff, 0xff]), None);
+        assert_eq!(decode::<Record>(&encode(&Record::default())), Some(Record::default()));
     }
 }

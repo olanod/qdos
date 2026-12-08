@@ -62,8 +62,6 @@ struct Board {
     /// The companion is killed as this many FLASH_DATA blocks have gone out.
     kill_at: Option<usize>,
     killed: bool,
-    /// The ROM's requests before the test began.
-    before: usize,
 }
 
 impl Board {
@@ -71,26 +69,17 @@ impl Board {
     fn running(image: &[u8]) -> Self {
         let mut board = Self::blank();
         Rom::connect(&mut board.rom).unwrap().flash(FLASH, &[Region { offset: 0, data: image }]).unwrap();
-        board.before = board.rom.requests.len();
+        // Only the requests since the test began are looked at.
+        board.rom.requests.clear();
         board.boot();
         board
     }
 
     /// Its flash holds no image: it says nothing.
     fn blank() -> Self {
-        let rom = FakeRom::new(7);
-        let mut board = Self {
-            rom,
-            download: false,
-            flag: false,
-            lines: vec![],
-            session: None,
-            resets: 0,
-            stubborn: None,
-            kill_at: None,
-            killed: false,
-            before: 0,
-        };
+        let (rom, lines, session, stubborn, kill_at) = (FakeRom::new(7), vec![], None, None, None);
+        let (download, flag, resets, killed) = (false, false, 0, false);
+        let mut board = Self { rom, download, flag, lines, session, resets, stubborn, kill_at, killed };
         board.boot();
         board
     }
@@ -106,21 +95,13 @@ impl Board {
         self.session.as_ref().map(|s| s.hello().identity)
     }
 
-    /// FLASH_BEGIN and FLASH_DATA requests since the test began.
-    fn writes(&self) -> usize {
-        let ops = [rom::FLASH_BEGIN, rom::FLASH_DATA];
-        self.rom.requests[self.before..].iter().filter(|r| ops.contains(&r.op)).count()
-    }
-
-    fn blocks(&self) -> usize {
-        self.rom.requests[self.before..].iter().filter(|r| r.op == rom::FLASH_DATA).count()
+    /// Requests of any of `ops` since the test began.
+    fn requests(&self, ops: &[u8]) -> usize {
+        self.rom.requests.iter().filter(|r| ops.contains(&r.op)).count()
     }
 
     fn check(&self) -> io::Result<()> {
-        match self.killed {
-            true => Err(io::Error::other("the companion was killed")),
-            false => Ok(()),
-        }
+        if self.killed { Err(io::Error::other("the companion was killed")) } else { Ok(()) }
     }
 }
 
@@ -154,7 +135,7 @@ impl Port for Board {
         if self.download {
             self.rom.write_all(bytes, deadline)?;
         }
-        if self.kill_at.is_some_and(|at| self.blocks() >= at) {
+        if self.kill_at.is_some_and(|at| self.requests(&[rom::FLASH_DATA]) >= at) {
             self.killed = true;
         }
         self.check()
@@ -179,9 +160,8 @@ struct Rig {
     /// The companion's session while it runs, and how many it ran.
     link: Option<Link>,
     sessions: u32,
-    start: Instant,
-    at: Duration,
-    next_hello: Duration,
+    now: Instant,
+    next_hello: Instant,
     /// Every report the system got.
     reports: Vec<Report>,
     /// Commands sent to the companion.
@@ -195,19 +175,9 @@ impl Rig {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-companion").join(test);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        let mut rig = Self {
-            board,
-            firmware: Firmware::new(None, PathBuf::new()),
-            dir: root.join("qdos"),
-            carried,
-            link: None,
-            sessions: 0,
-            start: Instant::now(),
-            at: Duration::ZERO,
-            next_hello: Duration::ZERO,
-            reports: vec![],
-            commands: 0,
-        };
+        let (firmware, dir, now) = (Firmware::new(None, PathBuf::new()), root.join("qdos"), Instant::now());
+        let (link, sessions, reports, commands) = (None, 0, vec![], 0);
+        let mut rig = Self { board, firmware, dir, carried, link, sessions, now, next_hello: now, reports, commands };
         rig.reboot();
         rig
     }
@@ -225,10 +195,15 @@ impl Rig {
     }
 
     fn commit(&mut self) {
-        let now = self.now();
         if let Some(hand) = self.firmware.commit() {
-            self.flash(hand, now);
+            self.flash(hand, self.now);
         }
+    }
+
+    /// The slot commits, and the boot runs on for `time`.
+    fn commit_and_run(&mut self, time: Duration) {
+        self.commit();
+        self.run(time);
     }
 
     /// A last good image on `/qdos`, as an earlier boot kept it.
@@ -236,16 +211,12 @@ impl Rig {
         storage::replace(&self.dir, GOOD, image).unwrap();
     }
 
-    fn now(&self) -> Instant {
-        self.start + self.at
-    }
-
     /// Runs for `time`, a step at a time.
     fn run(&mut self, time: Duration) {
-        let end = self.at + time;
-        while self.at < end {
+        let end = self.now + time;
+        while self.now < end {
             self.step();
-            self.at += STEP;
+            self.now += STEP;
         }
     }
 
@@ -257,13 +228,13 @@ impl Rig {
     }
 
     fn step(&mut self) {
-        let now = self.now();
+        let now = self.now;
         if self.link.is_none() {
             self.session(now);
             self.firmware.started(now);
         }
-        if self.at >= self.next_hello {
-            self.next_hello += Duration::from_secs(1);
+        if now >= self.next_hello {
+            self.next_hello += secs(1);
             if let Some(session) = &self.board.session {
                 let hello = encode(Frame::Hello(session.hello()), &mut [0; WIRE_MAX]).unwrap().to_vec();
                 let mut reports = vec![];
@@ -338,24 +309,12 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// The images the tests make are images, with the identities said.
-#[test]
-fn the_test_images_have_their_identities() {
-    for (image, identity) in [a(), b(), g()] {
-        assert_eq!(esprom::identity(&image), Ok(identity));
-    }
-    assert_ne!(a().1, b().1);
-}
-
 #[test]
 fn the_carried_firmware_running_is_left_alone() {
     let (image, identity) = b();
     let mut rig = Rig::new("running", Some(b()), Board::running(&image));
-    rig.commit();
-    rig.run(secs(30));
-    assert_eq!(rig.board.lines, [], "a line was set");
-    assert_eq!(rig.board.writes(), 0);
-    assert_eq!(rig.commands, 0);
+    rig.commit_and_run(secs(30));
+    assert_eq!((rig.board.lines.len(), rig.commands), (0, 0), "a line was set");
     assert_eq!(rig.hellos(), [identity]);
     assert!(rig.reports.contains(&Report::Up));
     // Kept as the last good one, as it is up.
@@ -366,20 +325,17 @@ fn the_carried_firmware_running_is_left_alone() {
 fn another_firmware_is_flashed_and_comes_up() {
     let (image, identity) = b();
     let mut rig = Rig::new("another", Some(b()), Board::running(&a().0));
-    rig.commit();
-    rig.run(secs(30));
+    rig.commit_and_run(secs(30));
     assert_eq!(rig.commands, 1);
     assert_eq!(rig.flashes(), [Report::Flashing, Report::Flashed]);
     assert_eq!(rig.hellos(), [a().1, identity]);
     assert_eq!(rig.reports.last(), Some(&Report::Up));
-    assert_eq!(rig.board.identity(), Some(identity));
     assert_eq!(rig.board.rom.read_flash(0, image.len()), image);
     assert_eq!(rig.good(), Some(identity));
     assert_eq!(rig.record().tries(identity), 0, "its flash is forgotten once it is up");
     // The next boot finds it running.
     rig.reboot();
-    rig.commit();
-    rig.run(secs(30));
+    rig.commit_and_run(secs(30));
     assert_eq!(rig.commands, 1);
 }
 
@@ -387,8 +343,7 @@ fn another_firmware_is_flashed_and_comes_up() {
 fn a_silent_mcu_is_flashed_after_the_bound() {
     let (_, identity) = b();
     let mut rig = Rig::new("silent", Some(b()), Board::blank());
-    rig.commit();
-    rig.run(QUIET - STEP);
+    rig.commit_and_run(QUIET - STEP);
     assert_eq!(rig.commands, 0, "flashed before the bound");
     rig.run(secs(20));
     assert_eq!(rig.commands, 1);
@@ -404,16 +359,14 @@ fn a_chip_the_rom_refuses_is_never_written() {
     let mut board = Board::running(&a().0);
     board.rom.security_info[0] = SECURE_BOOT;
     let mut rig = Rig::new("refused", Some(b()), board);
-    rig.commit();
-    rig.run(secs(60));
+    rig.commit_and_run(secs(60));
     let failed = [Report::Flashing, Report::FlashFailed(Fault::Chip)];
     assert_eq!(rig.flashes(), failed.repeat(BUDGET.into()));
-    assert_eq!(rig.board.writes(), 0);
+    assert_eq!(rig.board.requests(&[rom::FLASH_BEGIN, rom::FLASH_DATA]), 0, "written");
     assert_eq!(rig.board.identity(), Some(a().1), "not reset into its firmware");
     assert_eq!(rig.record().tries(b().1), BUDGET);
     rig.reboot();
-    rig.commit();
-    rig.run(secs(60));
+    rig.commit_and_run(secs(60));
     assert_eq!(rig.commands, usize::from(BUDGET));
 }
 
@@ -426,8 +379,7 @@ fn a_firmware_that_never_comes_up_is_flashed_until_its_budget_ends() {
     board.stubborn = Some(a().1);
     let mut rig = Rig::new("never", Some(b()), board);
     rig.keep(&g().0);
-    rig.commit();
-    rig.run(secs(120));
+    rig.commit_and_run(secs(120));
     let budget = usize::from(BUDGET);
     assert_eq!(rig.commands, 2 * budget);
     assert_eq!(rig.flashes(), [Report::Flashing, Report::Flashed].repeat(2 * budget));
@@ -435,8 +387,7 @@ fn a_firmware_that_never_comes_up_is_flashed_until_its_budget_ends() {
     assert_eq!(rig.board.rom.read_flash(0, g().0.len()), g().0);
     assert_eq!((rig.record().tries(b().1), rig.record().tries(g().1)), (BUDGET, BUDGET));
     rig.reboot();
-    rig.commit();
-    rig.run(secs(60));
+    rig.commit_and_run(secs(60));
     assert_eq!(rig.commands, 2 * budget);
 }
 
@@ -449,8 +400,7 @@ fn the_last_good_firmware_is_flashed_when_the_carried_one_fails() {
     *broken.last_mut().unwrap() ^= 1;
     let mut rig = Rig::new("fallback", Some((broken, identity)), board);
     rig.keep(&g().0);
-    rig.commit();
-    rig.run(secs(120));
+    rig.commit_and_run(secs(120));
     assert_eq!(rig.commands, usize::from(BUDGET) + 1);
     assert_eq!(rig.hellos().last(), Some(&g().1));
     assert_eq!(rig.reports.last(), Some(&Report::Up));
@@ -458,12 +408,22 @@ fn the_last_good_firmware_is_flashed_when_the_carried_one_fails() {
     assert_eq!(rig.good(), Some(g().1));
 }
 
+/// Nor is a chip touched: no line is set.
 #[test]
-fn without_a_carried_firmware_nothing_is_flashed() {
-    for (name, board) in [("none-running", Board::running(&a().0)), ("none-blank", Board::blank())] {
-        let mut rig = Rig::new(name, None, board);
-        rig.commit();
-        rig.run(secs(60));
+fn without_a_carried_firmware_or_with_manual_flashing_nothing_is_flashed() {
+    let rows = [
+        ("none-running", false, Board::running(&a().0)),
+        ("none-blank", false, Board::blank()),
+        ("manual-running", true, Board::running(&a().0)),
+        ("manual-blank", true, Board::blank()),
+    ];
+    for (name, manual, board) in rows {
+        let mut rig = Rig::new(name, manual.then(b), board);
+        if manual {
+            fs::create_dir_all(&rig.dir).unwrap();
+            fs::write(rig.dir.join(MANUAL), "").unwrap();
+        }
+        rig.commit_and_run(secs(60));
         assert_eq!((rig.commands, rig.board.lines.len()), (0, 0), "{name}");
     }
 }
@@ -477,8 +437,7 @@ fn a_companion_killed_mid_write_flashes_again_within_the_budget() {
     board.kill_at = Some(10);
     let (image, identity) = b();
     let mut rig = Rig::new("killed", Some(b()), board);
-    rig.commit();
-    rig.run(STEP);
+    rig.commit_and_run(STEP);
     assert_eq!((rig.commands, rig.flashes()), (1, vec![Report::Flashing]));
     assert_eq!(rig.record().tries(identity), 1);
     assert_eq!(rig.board.identity(), None, "the cut flash runs");
@@ -490,40 +449,20 @@ fn a_companion_killed_mid_write_flashes_again_within_the_budget() {
     assert_eq!(rig.record().tries(identity), 0);
 }
 
-#[test]
-fn nothing_is_flashed_before_the_commit() {
-    let mut rig = Rig::new("uncommitted", Some(b()), Board::running(&a().0));
-    rig.run(secs(60));
-    assert_eq!((rig.commands, rig.board.lines.len()), (0, 0));
-    assert!(!rig.dir.exists(), "/qdos was written before the commit");
-    rig.commit();
-    rig.run(secs(30));
-    assert_eq!(rig.commands, 1);
-    assert_eq!(rig.board.identity(), Some(b().1));
-}
-
 /// A trial boot commits after 30 s, long past the bound on the MCU's hello: an MCU
-/// silent until then is flashed at the commit, not at the next boot.
+/// that runs another firmware, or is silent, until then is flashed at the commit,
+/// not at the next boot.
 #[test]
-fn a_silent_mcu_is_flashed_at_the_commit() {
-    let mut rig = Rig::new("uncommitted-silent", Some(b()), Board::blank());
-    rig.run(secs(30));
-    assert_eq!(rig.commands, 0);
-    rig.commit();
-    assert_eq!(rig.commands, 1, "not flashed at the commit");
-    rig.run(secs(10));
-    assert_eq!(rig.board.identity(), Some(b().1));
-}
-
-#[test]
-fn manual_flashing_is_left_alone() {
-    for (name, board) in [("manual-running", Board::running(&a().0)), ("manual-blank", Board::blank())] {
+fn nothing_is_flashed_before_the_commit_and_the_mcu_is_flashed_at_it() {
+    for (name, board) in [("uncommitted", Board::running(&a().0)), ("uncommitted-silent", Board::blank())] {
         let mut rig = Rig::new(name, Some(b()), board);
-        fs::create_dir_all(&rig.dir).unwrap();
-        fs::write(rig.dir.join(MANUAL), "").unwrap();
-        rig.commit();
-        rig.run(secs(60));
+        rig.run(secs(30));
         assert_eq!((rig.commands, rig.board.lines.len()), (0, 0), "{name}");
+        assert!(!rig.dir.exists(), "{name}: /qdos was written before the commit");
+        rig.commit();
+        assert_eq!(rig.commands, 1, "{name}: not flashed at the commit");
+        rig.run(secs(10));
+        assert_eq!(rig.board.identity(), Some(b().1), "{name}");
     }
 }
 
@@ -538,8 +477,7 @@ fn the_record_and_the_last_good_image_are_private_and_replaced_whole() {
     fs::create_dir_all(&rig.dir).unwrap();
     fs::write(&record, b"\x01before").unwrap();
     fs::hard_link(&record, &old).unwrap();
-    rig.commit();
-    rig.run(secs(30));
+    rig.commit_and_run(secs(30));
     assert_eq!(rig.commands, 1);
     let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
     assert_ne!(inode(&record), inode(&old));
@@ -556,8 +494,7 @@ fn the_record_and_the_last_good_image_are_private_and_replaced_whole() {
     // and is kept, so nothing is flashed.
     fs::write(rig.dir.join(RECORD), b"\x01garbage").unwrap();
     rig.reboot();
-    rig.commit();
-    rig.run(secs(10));
+    rig.commit_and_run(secs(10));
     assert_eq!(rig.commands, 1);
 }
 

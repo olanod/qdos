@@ -279,9 +279,10 @@ mod tests {
         assert_eq!(record.stopped, [signal_at + Duration::from_millis(100)]);
     }
 
-    /// Asked for, or after a service ended: each stops the watchdog, once.
+    /// A request, a service that ended on its own, a signal: each has its
+    /// outcome, and stops the watchdog once.
     #[tokio::test(start_paused = true)]
-    async fn every_orderly_end_stops_the_watchdog_once() {
+    async fn every_orderly_end_has_its_outcome_and_stops_the_watchdog_once() {
         let ends = [
             (running(), Some(Request::Shutdown), Outcome::Stop),
             (running(), Some(Request::Reboot), Outcome::Reboot),
@@ -312,23 +313,6 @@ mod tests {
         }
         let services = Services { devices, network, ..running() };
         assert_eq!(outcome(services, None, None).await, Outcome::Failure("device task"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_service_ending_on_its_own_is_a_failure() {
-        let services = Services { devices: tokio::spawn(async { Ok(()) }), ..running() };
-        assert_eq!(outcome(services, None, None).await, Outcome::Failure("device task"));
-        let services = Services { network: tokio::spawn(async {}), ..running() };
-        assert_eq!(outcome(services, None, None).await, Outcome::Failure("network task"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn requests_stop_or_reboot() {
-        assert_eq!(outcome(running(), Some(Request::Reboot), None).await, Outcome::Reboot);
-        assert_eq!(outcome(running(), Some(Request::Shutdown), None).await, Outcome::Stop);
-        let (_tx, mut rx) = mpsc::channel(1);
-        let signal = async {};
-        assert_eq!(wait_and_stop(running(), None::<Fake>, &Bus::new(16), &mut rx, signal).await, Outcome::Stop);
     }
 
     /// Tells, when the device task is aborted, whether `Stopping` was published

@@ -139,6 +139,7 @@ mod tests {
         assert!(start == 0 || all[start - 1] == b'\n', "torn: {:?}", String::from_utf8_lossy(&tail));
     }
 
+    /// Each ends with a newline, and one longer than kept is cut.
     #[test]
     fn appended_lines_come_back() {
         let mut ring = ring();
@@ -146,6 +147,8 @@ mod tests {
         ring.append(b"one\n");
         ring.append(b"two");
         assert_eq!(ring.tail(), b"one\ntwo\n");
+        ring.append(&[b'z'; 2 * CAPACITY]);
+        assert_eq!(ring.tail(), [&b"one\ntwo\n"[..], &[b'z'; MAX_LINE - 1], b"\n"].concat());
     }
 
     #[test]
@@ -186,12 +189,5 @@ mod tests {
             ring.count().store(count, Ordering::Relaxed);
             assert!(ring.tail().len() <= CAPACITY - MAX_LINE);
         }
-    }
-
-    #[test]
-    fn a_line_longer_than_kept_is_cut() {
-        let mut ring = ring();
-        ring.append(&[b'z'; 2 * CAPACITY]);
-        assert_eq!(ring.tail(), [&[b'z'; MAX_LINE - 1][..], b"\n"].concat());
     }
 }

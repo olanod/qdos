@@ -187,146 +187,51 @@ async fn read_preferred_mode_from_file(path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests {
     use super::*;
 
-    // -- connector name parsing --
-
     #[test]
-    fn connector_name_from_hdmi() {
-        assert_eq!(
-            parse_connector_name("card0-HDMI-A-1", "card0"),
-            Some("HDMI-A-1")
-        );
-    }
-
-    #[test]
-    fn connector_name_from_virtual() {
-        assert_eq!(
-            parse_connector_name("card0-Virtual-1", "card0"),
-            Some("Virtual-1")
-        );
-    }
-
-    #[test]
-    fn connector_name_from_dp() {
-        assert_eq!(parse_connector_name("card1-DP-2", "card1"), Some("DP-2"));
-    }
-
-    #[test]
-    fn connector_name_skips_card_dir_itself() {
-        assert_eq!(parse_connector_name("card0", "card0"), None);
-    }
-
-    #[test]
-    fn connector_name_skips_wrong_card() {
-        assert_eq!(parse_connector_name("card1-HDMI-A-1", "card0"), None);
-    }
-
-    // -- connector status parsing --
-
-    #[test]
-    fn status_connected() {
-        assert!(parse_connector_status("connected"));
-        assert!(parse_connector_status("connected\n"));
-    }
-
-    #[test]
-    fn status_disconnected() {
-        assert!(!parse_connector_status("disconnected"));
-        assert!(!parse_connector_status("disconnected\n"));
-    }
-
-    #[test]
-    fn status_unknown() {
-        assert!(!parse_connector_status("unknown"));
-        assert!(!parse_connector_status(""));
-    }
-
-    // -- preferred mode parsing --
-
-    #[test]
-    fn preferred_mode_single() {
-        assert_eq!(parse_preferred_mode("1920x1080\n"), Some("1920x1080"));
-    }
-
-    #[test]
-    fn preferred_mode_multiple_picks_first() {
-        let modes = "2560x1440\n1920x1080\n1280x720\n";
-        assert_eq!(parse_preferred_mode(modes), Some("2560x1440"));
-    }
-
-    #[test]
-    fn preferred_mode_empty() {
-        assert_eq!(parse_preferred_mode(""), None);
-        assert_eq!(parse_preferred_mode("\n"), None);
-    }
-
-    // -- card name extraction --
-
-    /// The name is opened as `/dev/dri/{name}`.
-    #[test]
-    fn card_name_is_card_and_a_number() {
-        for name in ["dri/card0/../../sda", "dri/card", "dri/card0x", "dri/cardinal"] {
-            assert_eq!(extract_card_name(Some(name), ""), None, "{name}");
+    fn sysfs_names_status_and_modes_are_parsed() {
+        for (dir, card, name) in [
+            ("card0-HDMI-A-1", "card0", Some("HDMI-A-1")),
+            ("card1-DP-2", "card1", Some("DP-2")),
+            ("card0", "card0", None),
+            ("card0-", "card0", None),
+            ("card1-HDMI-A-1", "card0", None),
+        ] {
+            assert_eq!(parse_connector_name(dir, card), name, "{dir}");
         }
-        assert_eq!(extract_card_name(Some("dri/card12"), ""), Some("card12"));
+        let statuses = [("connected\n", true), ("connected", true), ("disconnected", false), ("unknown", false), ("", false)];
+        for (status, connected) in statuses {
+            assert_eq!(parse_connector_status(status), connected, "{status:?}");
+        }
+        let modes = [("2560x1440\n1920x1080\n", Some("2560x1440")), ("1920x1080", Some("1920x1080")), ("", None), ("\n", None)];
+        for (modes, preferred) in modes {
+            assert_eq!(parse_preferred_mode(modes), preferred, "{modes:?}");
+        }
     }
 
+    /// The name is opened as `/dev/dri/{name}`: `card` and a number, from the
+    /// devname if it has `dri/`, or else the path.
     #[test]
-    fn card_name_from_devname() {
-        assert_eq!(extract_card_name(Some("dri/card0"), ""), Some("card0"));
+    fn a_card_name_is_card_and_a_number() {
+        let pci = |name| format!("/sys/devices/pci0000:00/0000:00:02.0/drm/{name}");
+        for (devname, path, name) in [
+            (Some("dri/card12"), String::new(), Some("card12")),
+            (None, pci("card0"), Some("card0")),
+            (Some("dri/card1"), pci("card0"), Some("card1")),
+            (Some("card0"), pci("card1"), Some("card1")),
+            (Some("dri/renderD128"), String::new(), None),
+            (None, pci("renderD128"), None),
+            (None, pci("card0/card0-Virtual-1"), None),
+            (Some("dri/card0/../../sda"), String::new(), None),
+            (Some("dri/card"), String::new(), None),
+            (Some("dri/card0x"), String::new(), None),
+            (Some("dri/cardinal"), String::new(), None),
+        ] {
+            assert_eq!(extract_card_name(devname, &path), name, "{devname:?} {path}");
+        }
     }
-
-    #[test]
-    fn card_name_from_path() {
-        assert_eq!(
-            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/card0"),
-            Some("card0"),
-        );
-    }
-
-    #[test]
-    fn card_name_filters_render_node() {
-        assert_eq!(extract_card_name(Some("dri/renderD128"), ""), None);
-    }
-
-    #[test]
-    fn card_name_from_path_render_node() {
-        assert_eq!(
-            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/renderD128"),
-            None,
-        );
-    }
-
-    #[test]
-    fn card_name_filters_connector() {
-        assert_eq!(
-            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/card0/card0-Virtual-1"),
-            None,
-        );
-    }
-
-    #[test]
-    fn card_name_prefers_devname_over_path() {
-        assert_eq!(
-            extract_card_name(Some("dri/card1"), "/sys/devices/.../drm/card0"),
-            Some("card1"),
-        );
-    }
-
-    #[test]
-    fn card_name_empty_devname_falls_through() {
-        // devname present but no "dri/" prefix — falls through to path
-        assert_eq!(
-            extract_card_name(Some("card0"), "/sys/devices/.../drm/card1"),
-            Some("card1"),
-        );
-    }
-
-
-    // -- changes --
 
     fn conn(name: &str, connected: bool, mode: Option<&str>) -> ConnectorInfo {
         ConnectorInfo { name: name.into(), connected, preferred_mode: mode.map(Into::into) }
@@ -338,40 +243,22 @@ mod tests {
         keys
     }
 
+    /// A connector that vanished counts as disconnected.
     #[test]
-    fn changes_none_when_unchanged() {
-        let old = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None)];
-        assert!(changes(&old, &old.clone()).is_empty());
+    fn the_changes_are_the_connectors_new_or_changed() {
+        let (hdmi, dp) = (conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None));
+        let old = [hdmi.clone(), dp.clone()];
+        let rows: [(&[ConnectorInfo], &[_]); 5] = [
+            (&old, &[]),
+            (&[hdmi.clone(), conn("DP-1", true, Some("800x600"))], &[("DP-1", true, Some("800x600"))]),
+            (&[conn("HDMI-A-1", true, Some("1280x720")), dp.clone()], &[("HDMI-A-1", true, Some("1280x720"))]),
+            (&[hdmi, dp.clone(), conn("DP-2", false, None)], &[("DP-2", false, None)]),
+            (&[dp], &[("HDMI-A-1", false, None)]),
+        ];
+        for (new, expected) in rows {
+            assert_eq!(keys(&changes(&old, new)), expected, "{:?}", keys(new));
+        }
     }
-
-    #[test]
-    fn changes_status_flip() {
-        let old = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None)];
-        let new = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", true, Some("800x600"))];
-        assert_eq!(keys(&changes(&old, &new)), [("DP-1", true, Some("800x600"))]);
-    }
-
-    #[test]
-    fn changes_mode() {
-        let old = [conn("HDMI-A-1", true, Some("1920x1080"))];
-        let new = [conn("HDMI-A-1", true, Some("1280x720"))];
-        assert_eq!(keys(&changes(&old, &new)), [("HDMI-A-1", true, Some("1280x720"))]);
-    }
-
-    #[test]
-    fn changes_new_connector() {
-        let old = [conn("HDMI-A-1", true, Some("1920x1080"))];
-        let new = [old[0].clone(), conn("DP-2", false, None)];
-        assert_eq!(keys(&changes(&old, &new)), [("DP-2", false, None)]);
-    }
-
-    #[test]
-    fn changes_vanished_connector_is_disconnected() {
-        let old = [conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None)];
-        assert_eq!(keys(&changes(&old, &[])), [("HDMI-A-1", false, None)]);
-    }
-
-    // -- probe and the events, on a fake sysfs class --
 
     /// A fake `/sys/class/drm` under `target/`: card0 with a connected and a
     /// disconnected connector, and card1 with one connector.
@@ -408,24 +295,15 @@ mod tests {
         assert!(displays.polled());
     }
 
-    #[tokio::test]
-    async fn probe_reads_the_cards_connectors() {
-        let class = fake_class("probe");
-        assert_eq!(
-            keys(&probe(&class, "card0").await),
-            [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", false, None)],
-        );
-        assert_eq!(keys(&probe(&class, "card1").await), [("DP-1", true, Some("800x600"))]);
-    }
-
-    /// Fake class → add → `Ready`; a status change → refresh → one
-    /// `ConnectorChanged`, and the retained `Ready` has the change; remove →
-    /// `Lost`, and nothing is retained.
+    /// Fake class → add → `Ready` with the card's connectors alone; a status
+    /// change → refresh → one `ConnectorChanged`, and the retained `Ready` has the
+    /// change; remove → `Lost`, and nothing is retained.
     #[tokio::test]
     async fn events_reach_a_subscriber() {
         use qdos_system_api::Event;
 
         let class = fake_class("events");
+        assert_eq!(keys(&probe(&class, "card1").await), [("DP-1", true, Some("800x600"))]);
         let bus = Bus::new(16);
         let mut rx = bus.subscribe();
         let mut next = || {
@@ -438,10 +316,7 @@ mod tests {
         displays.add("card0").await;
         let display::Event::Ready(info) = next() else { panic!("not ready") };
         assert_eq!(info.card, "card0");
-        assert_eq!(
-            keys(&info.connectors),
-            [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", false, None)],
-        );
+        assert_eq!(keys(&info.connectors), [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", false, None)]);
 
         std::fs::write(class.join("card0-Virtual-1/status"), "connected\n").unwrap();
         displays.refresh().await;
@@ -451,10 +326,7 @@ mod tests {
         let [Event::Display(display::Event::Ready(info))] = &retained(&bus)[..] else {
             panic!("not one display retained")
         };
-        assert_eq!(
-            keys(&info.connectors),
-            [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", true, None)],
-        );
+        assert_eq!(keys(&info.connectors), [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", true, None)]);
 
         // Published after the change, so nothing else came in between.
         displays.remove("card0");

@@ -435,28 +435,22 @@ mod tests {
         Copies::read(&blobs[0], &blobs[1]).current()
     }
 
+    /// A normal boot commits nothing; a trial, a fallback from a committed slot that
+    /// did not load, or lost state commits the running slot over the other copy.
     #[test]
-    fn a_normal_boot_commits_nothing() {
-        let (a, b) = (state(3, Slot::A, Slot::A), state(2, Slot::B, Slot::B));
-        assert_eq!(commit_on(copies([Some(a), Some(b)]), Slot::A), None);
-        assert_eq!(commit_on(copies([None, Some(b)]), Slot::B), None);
-        // A trial U-Boot could not consume stays pending.
-        assert_eq!(commit_on(copies([Some(state(3, Slot::A, Slot::B)), Some(b)]), Slot::A), None);
-    }
-
-    #[test]
-    fn a_trial_commits_the_running_slot_over_the_other_copy() {
-        let consumed = copies([Some(state(3, Slot::A, Slot::A)), Some(state(2, Slot::A, Slot::B))]);
-        assert_eq!(commit_on(consumed, Slot::B), Some((Position::Second, state(4, Slot::B, Slot::B))));
-        // A fallback from a committed slot that did not load.
-        let fell_back = copies([None, Some(state(7, Slot::B, Slot::B))]);
-        assert_eq!(commit_on(fell_back, Slot::A), Some((Position::First, state(8, Slot::A, Slot::A))));
-    }
-
-    #[test]
-    fn lost_state_is_committed_afresh() {
-        let committed = commit_on(copies([None, None]), Slot::B);
-        assert_eq!(committed, Some((Position::First, state(1, Slot::B, Slot::B))));
+    fn only_a_boot_of_a_slot_not_committed_commits_it() {
+        use Slot::{A, B};
+        let rows = [
+            ("a normal boot", [Some(state(3, A, A)), Some(state(2, B, B))], A, None),
+            ("a normal boot, one copy", [None, Some(state(2, B, B))], B, None),
+            ("a trial U-Boot could not consume", [Some(state(3, A, B)), Some(state(2, B, B))], A, None),
+            ("a trial", [Some(state(3, A, A)), Some(state(2, A, B))], B, Some((Position::Second, state(4, B, B)))),
+            ("a fallback", [None, Some(state(7, B, B))], A, Some((Position::First, state(8, A, A)))),
+            ("lost state", [None, None], B, Some((Position::First, state(1, B, B)))),
+        ];
+        for (name, states, running, expected) in rows {
+            assert_eq!(commit_on(copies(states), running), expected, "{name}");
+        }
     }
 
     /// The other copy decides, and the commit goes over the unreadable one.

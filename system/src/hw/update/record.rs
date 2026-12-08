@@ -310,8 +310,10 @@ mod tests {
         assert_eq!(offer(&record, &fell_back, X), Offer::Install(B));
     }
 
+    /// Anything else decodes to none: the bytes are storage's format, a byte, and
+    /// the record in postcard, which the system's other records share.
     #[test]
-    fn a_record_round_trips() {
+    fn a_record_round_trips_and_nothing_else_decodes() {
         let mut record = pending(B, ARMED, 2);
         record.holds = [Some(Y), None];
         record.fail([3; 32]);
@@ -319,10 +321,7 @@ mod tests {
         assert_eq!(bytes[0], 1, "the format");
         assert_eq!(decode::<Record>(&bytes), Some(record));
         assert_eq!(decode::<Record>(&encode(&Record::default())), Some(Record::default()));
-    }
 
-    #[test]
-    fn a_record_that_does_not_decode_is_none() {
         let bytes = encode(&pending(B, Phase::Writing, 0));
         assert_eq!(decode::<Record>(&[]), None);
         assert_eq!(decode::<Record>(&bytes[..bytes.len() - 1]), None);

@@ -847,6 +847,11 @@ mod tests {
         retries.failed("sda1", start).unwrap();
         retries.forget("sda1");
         assert_eq!(retries.failed("sda1", start), Some(ROOT_RETRY));
+        // Those due together are tried in the order of their names.
+        for name in ["vdb4", "sda4"] {
+            retries.failed(name, start);
+        }
+        assert_eq!(retries.take_due(start + ROOT_RETRY), ["sda1", "sda4", "vdb4"]);
     }
 
     #[test]
@@ -863,57 +868,32 @@ mod tests {
         assert!(!media("DEVTYPE=disk DISK_MEDIA_CHANGE=0"));
     }
 
-    #[test]
-    fn failed_roots_due_together_are_tried_in_the_order_of_their_names() {
-        let (mut retries, now) = (Retries::default(), Instant::now());
-        for name in ["vdb4", "sda4", "vda4"] {
-            retries.failed(name, now);
-        }
-        assert_eq!(retries.take_due(now + ROOT_RETRY), ["sda4", "vda4", "vdb4"]);
-    }
-
+    /// All memory but the reserve, unless that leaves less than its minimum.
     #[test]
     fn the_user_process_gets_all_memory_but_the_reserve() {
         const MIB: u64 = 1 << 20;
         assert_eq!(memory_limit(1024 * MIB, 256 * MIB), Some(768 * MIB));
         assert_eq!(memory_limit(256 * MIB + MIN_USER_MEMORY, 256 * MIB), Some(MIN_USER_MEMORY));
-    }
-
-    #[test]
-    fn too_little_memory_leaves_the_user_process_unlimited() {
-        const MIB: u64 = 1 << 20;
         for total in [0, 255 * MIB, 256 * MIB, 256 * MIB + MIN_USER_MEMORY - 1] {
             assert_eq!(memory_limit(total, 256 * MIB), None, "{total}");
         }
     }
 
+    /// The last of each, and nothing from what is absent, empty, merely alike or
+    /// any other text.
     #[test]
     fn boot_args_take_the_last_of_each() {
-        let cmdline = "qd.root=old qd.slot=B quiet qd.slot=A qd.root=AbC-1 qd.state=lost\n";
-        let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), trial: false, state_lost: true };
+        let cmdline = "qd.root=old qd.slot=B quiet qd.slot=A qd.trial qd.root=AbC-1 qd.state=lost\n";
+        let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), trial: true, state_lost: true };
         assert_eq!(BootArgs::parse(cmdline), args);
-    }
-
-    #[test]
-    fn boot_args_absent_empty_or_merely_alike() {
-        assert_eq!(BootArgs::parse(""), BootArgs::default());
-        assert_eq!(BootArgs::parse("quiet console=ttyS0"), BootArgs::default());
-        assert_eq!(BootArgs::parse("qd.root=x qd.slot=A qd.root= qd.slot="), BootArgs::default());
+        assert_eq!(BootArgs::parse("qd.root==").root, Some("="));
         let alike = "xqd.root=a qd.rootfs=b qd.root QD.ROOT=c qd.state=lostx qd.state=found qd.trials xqd.trial";
-        assert_eq!(BootArgs::parse(alike), BootArgs::default());
-    }
-
-    #[test]
-    fn boot_args_take_any_text() {
-        for cmdline in ["=", " = ", "qd.root==", "qd.root=\0", "\u{a0}qd.root=é\u{a0}", "qd.", "\n\t\r"] {
+        let empty = "qd.root=x qd.slot=A qd.root= qd.slot=";
+        for cmdline in ["", "quiet console=ttyS0", empty, alike] {
+            assert_eq!(BootArgs::parse(cmdline), BootArgs::default(), "{cmdline:?}");
+        }
+        for cmdline in ["=", " = ", "qd.root=\0", "\u{a0}qd.root=é\u{a0}", "qd.", "\n\t\r"] {
             BootArgs::parse(cmdline);
         }
-        assert_eq!(BootArgs::parse("qd.root==").root, Some("="));
-    }
-
-    #[test]
-    fn boot_args_tell_a_consumed_trial() {
-        assert!(BootArgs::parse("quiet qd.trial qd.slot=B").trial);
-        assert!(!BootArgs::parse("quiet qd.slot=B").trial);
     }
 }

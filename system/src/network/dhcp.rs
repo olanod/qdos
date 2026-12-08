@@ -327,39 +327,29 @@ fn random_xid() -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use etherparse::{NetSlice, SlicedPacket, TransportSlice};
 
     const MAC: [u8; 6] = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
     const XID: u32 = 0xDEAD_BEEF;
-    const YIADDR: [u8; 4] = [10, 0, 0, 50];
 
     /// Server id 10.0.0.1, mask /16, routers 10.0.0.1 and 10.0.0.2, lease 7200s.
-    const ACK_OPTIONS: &[u8] = &[
-        54, 4, 10, 0, 0, 1, //
-        1, 4, 255, 255, 0, 0, //
-        3, 8, 10, 0, 0, 1, 10, 0, 0, 2, //
-        51, 4, 0, 0, 0x1c, 0x20,
-    ];
+    const ACK_OPTIONS: &[u8] =
+        &[54, 4, 10, 0, 0, 1, 1, 4, 255, 255, 0, 0, 3, 8, 10, 0, 0, 1, 10, 0, 0, 2, 51, 4, 0, 0, 0x1c, 0x20];
 
-    /// A BOOTREPLY to `XID` for `MAC`, offering `YIADDR`, with `options`
+    /// A BOOTREPLY to `XID` for `MAC`, offering 10.0.0.50, with `options`
     /// between the cookie and the end option.
     fn reply_with(options: &[u8]) -> Vec<u8> {
         let mut msg = vec![0; BOOTP_LEN];
-        msg[..4].copy_from_slice(&[BOOTREPLY, HTYPE_ETHER, 6, 0]);
-        msg[4..8].copy_from_slice(&XID.to_be_bytes());
-        msg[16..20].copy_from_slice(&YIADDR);
+        msg[..8].copy_from_slice(&[BOOTREPLY, HTYPE_ETHER, 6, 0, 0xde, 0xad, 0xbe, 0xef]);
+        msg[16..20].copy_from_slice(&[10, 0, 0, 50]);
         msg[28..34].copy_from_slice(&MAC);
-        msg.extend(MAGIC_COOKIE);
-        msg.extend(options);
-        msg.push(OPT_END);
-        msg
+        [msg, MAGIC_COOKIE.to_vec(), options.to_vec(), vec![OPT_END]].concat()
     }
 
     fn reply(msg_type: u8, options: &[u8]) -> Vec<u8> {
         reply_with(&[&[OPT_MESSAGE_TYPE, 1, msg_type], options].concat())
     }
 
-    /// Wrap `payload` as a server would send it (10.0.0.1:67 → broadcast:68).
+    /// `payload` as a server would send it, from 10.0.0.1 to the broadcast address.
     fn from_server(payload: &[u8], src_port: u16, dst_port: u16) -> Vec<u8> {
         let builder = PacketBuilder::ipv4([10, 0, 0, 1], [255; 4], 64).udp(src_port, dst_port);
         let mut pkt = Vec::with_capacity(builder.size(payload.len()));
@@ -375,113 +365,57 @@ mod tests {
         out[9] = 51;
         let total_len = u16::from_be_bytes([out[2], out[3]]) + 12;
         out[2..4].copy_from_slice(&total_len.to_be_bytes());
-        out.extend([17, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]);
-        out.extend(udp);
-        out
+        [out, vec![17, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1], udp.to_vec()].concat()
     }
 
     fn parse(data: &[u8]) -> Option<Reply> {
         parse_reply(data, XID, &MAC)
     }
 
-    fn expected_request(msg_type: u8, options: &[u8]) -> Vec<u8> {
-        let mut msg = vec![0; BOOTP_LEN];
-        msg[..4].copy_from_slice(&[1, 1, 6, 0]);
-        msg[4..8].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-        msg[10] = 0x80;
-        msg[28..34].copy_from_slice(&MAC);
-        msg.extend([99, 130, 83, 99, 53, 1, msg_type]);
-        msg.extend(options);
-        msg.extend([55, 3, 1, 3, 51, 255]);
-        msg
-    }
-
     #[test]
-    fn build_discover_has_correct_fields() {
-        let raw = build_dhcp(XID, &MAC, DHCPDISCOVER, &[]);
-        assert_eq!(raw.len(), 249);
-        assert_eq!(&raw[..4], &[BOOTREQUEST, HTYPE_ETHER, 6, 0]);
-        assert_eq!(&raw[4..8], &XID.to_be_bytes());
-        assert_eq!(&raw[8..10], &[0, 0]); // secs
-        assert_eq!(&raw[10..12], &[0x80, 0]); // broadcast flag
-        assert!(raw[12..28].iter().all(|&b| b == 0)); // ciaddr yiaddr siaddr giaddr
-        assert_eq!(&raw[28..34], &MAC);
-        assert!(raw[34..BOOTP_LEN].iter().all(|&b| b == 0)); // chaddr padding, sname, file
-        assert_eq!(&raw[BOOTP_LEN..240], &MAGIC_COOKIE);
-        assert_eq!(&raw[240..], &[53, 1, 1, 55, 3, 1, 3, 51, 255]);
-        assert_eq!(raw, expected_request(DHCPDISCOVER, &[]));
-    }
-
-    #[test]
-    fn build_request_includes_server_id() {
+    fn the_discover_and_the_request_are_broadcast_bootrequests() {
+        let header = |msg_type, options: &[u8]| {
+            let mut msg = vec![0; BOOTP_LEN];
+            msg[..12].copy_from_slice(&[1, 1, 6, 0, 0xde, 0xad, 0xbe, 0xef, 0, 0, 0x80, 0]);
+            msg[28..34].copy_from_slice(&MAC);
+            [msg, vec![99, 130, 83, 99, 53, 1, msg_type], options.to_vec(), vec![55, 3, 1, 3, 51, 255]].concat()
+        };
+        assert_eq!(build_dhcp(XID, &MAC, DHCPDISCOVER, &[]), header(1, &[]));
         let requested = (OPT_REQUESTED_IP, Ipv4Addr::new(10, 0, 0, 50));
         let server = (OPT_SERVER_ID, Ipv4Addr::new(10, 0, 0, 1));
-        let raw = build_dhcp(XID, &MAC, DHCPREQUEST, &[requested, server]);
-        assert_eq!(
-            &raw[..BOOTP_LEN],
-            &build_dhcp(XID, &MAC, DHCPDISCOVER, &[])[..BOOTP_LEN]
-        );
-        assert_eq!(
-            &raw[BOOTP_LEN..],
-            &[
-                99, 130, 83, 99, 53, 1, 3, 50, 4, 10, 0, 0, 50, 54, 4, 10, 0, 0, 1, 55, 3, 1, 3,
-                51, 255
-            ]
-        );
+        let request = build_dhcp(XID, &MAC, DHCPREQUEST, &[requested, server]);
+        assert_eq!(request, header(3, &[50, 4, 10, 0, 0, 50, 54, 4, 10, 0, 0, 1]));
+        assert_eq!(build_dhcp(XID, &MAC, DHCPREQUEST, &[requested]), header(3, &[50, 4, 10, 0, 0, 50]));
+    }
 
-        let raw = build_dhcp(XID, &MAC, DHCPREQUEST, &[requested]);
-        assert_eq!(raw, expected_request(DHCPREQUEST, &[50, 4, 10, 0, 0, 50]));
+    /// An option absent leaves the default: a /24 mask, no gateway, no lease time.
+    #[test]
+    fn a_reply_gives_its_fields_and_the_lease() {
+        let ack = parse(&reply(DHCPACK, ACK_OPTIONS)).unwrap();
+        let (server, mask) = (Some(Ipv4Addr::new(10, 0, 0, 1)), Some(Ipv4Addr::new(255, 255, 0, 0)));
+        let yiaddr = Ipv4Addr::new(10, 0, 0, 50);
+        let (msg_type, lease_secs) = (DHCPACK, Some(7200));
+        assert_eq!(ack, Reply { msg_type, yiaddr, server_id: server, subnet_mask: mask, router: server, lease_secs });
+        let lease = granted_lease(&ack).unwrap();
+        let got = (lease.client_ip, Some(lease.subnet_mask), lease.gateway, Some(lease.lease_secs));
+        assert_eq!(got, (yiaddr, mask, server, lease_secs));
+
+        let offer = parse(&reply(DHCPOFFER, &[])).unwrap();
+        assert_eq!((offer.msg_type, offer.yiaddr, offer.server_id), (DHCPOFFER, yiaddr, None));
+        let lease = granted_lease(&offer).unwrap();
+        assert_eq!((lease.subnet_mask, lease.gateway, lease.lease_secs), (Ipv4Addr::new(255, 255, 255, 0), None, 0));
     }
 
     #[test]
-    fn parse_ack_extracts_all_fields() {
-        let reply = parse(&reply(DHCPACK, ACK_OPTIONS)).unwrap();
-        assert_eq!(
-            reply,
-            Reply {
-                msg_type: DHCPACK,
-                yiaddr: Ipv4Addr::new(10, 0, 0, 50),
-                server_id: Some(Ipv4Addr::new(10, 0, 0, 1)),
-                subnet_mask: Some(Ipv4Addr::new(255, 255, 0, 0)),
-                router: Some(Ipv4Addr::new(10, 0, 0, 1)),
-                lease_secs: Some(7200),
-            }
-        );
-        let lease = granted_lease(&reply).unwrap();
-        assert_eq!(lease.client_ip, Ipv4Addr::new(10, 0, 0, 50));
-        assert_eq!(lease.subnet_mask, Ipv4Addr::new(255, 255, 0, 0));
-        assert_eq!(lease.gateway, Some(Ipv4Addr::new(10, 0, 0, 1)));
-        assert_eq!(lease.lease_secs, 7200);
-    }
-
-    #[test]
-    fn parse_offer_without_options() {
-        let reply = parse(&reply(DHCPOFFER, &[])).unwrap();
-        assert_eq!(reply.msg_type, DHCPOFFER);
-        assert_eq!(reply.yiaddr, Ipv4Addr::from(YIADDR));
-        assert_eq!(reply.server_id, None);
-
-        let lease = granted_lease(&reply).unwrap();
-        assert_eq!(lease.subnet_mask, Ipv4Addr::new(255, 255, 255, 0));
-        assert_eq!(lease.gateway, None);
-        assert_eq!(lease.lease_secs, 0);
-    }
-
-    #[test]
-    fn parse_skips_padding_unknown_and_overload_options() {
-        let options = [
-            0, 0, 12, 3, b'q', b'd', b'x', 52, 1, 3, 0, 1, 4, 255, 0, 0, 0,
-        ];
-        let reply = parse(&reply(DHCPACK, &options)).unwrap();
-        assert_eq!(reply.subnet_mask, Some(Ipv4Addr::new(255, 0, 0, 0)));
-        // Anything after the end option is ignored.
-        let mut raw = reply_with(&[53, 1, DHCPACK]);
-        raw.extend([1, 2]);
+    fn padding_unknown_options_and_whatever_follows_the_end_are_skipped() {
+        let options = [0, 0, 12, 3, b'q', b'd', b'x', 52, 1, 3, 0, 1, 4, 255, 0, 0, 0];
+        assert_eq!(parse(&reply(DHCPACK, &options)).unwrap().subnet_mask, Some(Ipv4Addr::new(255, 0, 0, 0)));
+        let raw = [reply_with(&[53, 1, DHCPACK]), vec![1, 2]].concat();
         assert_eq!(parse(&raw).unwrap().subnet_mask, None);
     }
 
     #[test]
-    fn parse_rejects_header_mismatch() {
+    fn a_reply_to_another_client_or_not_dhcp_is_refused() {
         let good = reply(DHCPACK, ACK_OPTIONS);
         assert!(parse(&good).is_some());
         let cases: &[(&str, usize, u8)] = &[
@@ -506,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_every_prefix() {
+    fn every_prefix_of_a_reply_is_refused() {
         let full = reply(DHCPACK, ACK_OPTIONS);
         for n in 0..full.len() {
             assert_eq!(parse(&full[..n]), None, "prefix of {n} bytes");
@@ -519,102 +453,71 @@ mod tests {
     }
 
     #[test]
-    fn parse_checks_option_lengths() {
-        for tag in [
-            OPT_SUBNET_MASK,
-            OPT_ROUTER,
-            OPT_LEASE_TIME,
-            OPT_MESSAGE_TYPE,
-            OPT_SERVER_ID,
-        ] {
+    fn an_option_the_client_uses_must_have_its_length() {
+        for tag in [OPT_SUBNET_MASK, OPT_ROUTER, OPT_LEASE_TIME, OPT_MESSAGE_TYPE, OPT_SERVER_ID] {
             for len in 0..=255u8 {
                 let valid = match tag {
                     OPT_ROUTER => len > 0 && len % 4 == 0,
                     OPT_MESSAGE_TYPE => len == 1,
                     _ => len == 4,
                 };
-                let mut options = if tag == OPT_MESSAGE_TYPE {
-                    vec![]
-                } else {
-                    vec![OPT_MESSAGE_TYPE, 1, DHCPACK]
-                };
+                let mut options = if tag == OPT_MESSAGE_TYPE { vec![] } else { vec![OPT_MESSAGE_TYPE, 1, DHCPACK] };
                 options.extend([tag, len]);
                 options.resize(options.len() + usize::from(len), DHCPACK);
                 // The body as declared; one byte short (the end option is
                 // swallowed, leaving the option truncated); one byte long (a pad).
-                let exact = reply_with(&options);
-                assert_eq!(parse(&exact).is_some(), valid, "tag {tag} len {len}");
+                assert_eq!(parse(&reply_with(&options)).is_some(), valid, "tag {tag} len {len}");
                 if len > 0 {
-                    let short = reply_with(&options[..options.len() - 1]);
-                    assert_eq!(parse(&short), None, "tag {tag} len {len} short");
+                    assert_eq!(parse(&reply_with(&options[..options.len() - 1])), None, "tag {tag} len {len} short");
                 }
                 options.push(OPT_PAD);
-                let long = reply_with(&options);
-                assert_eq!(parse(&long).is_some(), valid, "tag {tag} len {len} long");
+                assert_eq!(parse(&reply_with(&options)).is_some(), valid, "tag {tag} len {len} long");
             }
         }
     }
 
     #[test]
-    fn lease_rejects_unusable_address_or_mask() {
+    fn a_lease_of_an_unusable_address_or_mask_is_refused() {
+        let ack = parse(&reply(DHCPACK, &[])).unwrap();
         for ip in ["0.0.0.0", "127.0.0.1", "224.0.0.1", "255.255.255.255"] {
-            let mut ack = parse(&reply(DHCPACK, &[])).unwrap();
-            ack.yiaddr = ip.parse().unwrap();
-            assert!(granted_lease(&ack).is_err(), "{ip}");
+            assert!(granted_lease(&Reply { yiaddr: ip.parse().unwrap(), ..ack }).is_err(), "{ip}");
         }
-        for (mask, ok) in [
-            ("255.0.255.0", false),
-            ("0.255.255.255", false),
-            ("255.255.255.255", true),
-        ] {
-            let mut ack = parse(&reply(DHCPACK, &[])).unwrap();
-            ack.subnet_mask = Some(mask.parse().unwrap());
+        for (mask, ok) in [("255.0.255.0", false), ("0.255.255.255", false), ("255.255.255.255", true)] {
+            let ack = Reply { subnet_mask: Some(mask.parse().unwrap()), ..ack };
             assert_eq!(granted_lease(&ack).is_ok(), ok, "{mask}");
         }
     }
 
+    /// Only an unfragmented UDP datagram from the server's port to the client's,
+    /// behind an authentication header or not.
     #[test]
-    fn unwrap_udp_filters_ports() {
-        let payload = b"hello dhcp";
-        assert_eq!(
-            unwrap_udp(&from_server(payload, 67, 68)),
-            Some(&payload[..])
-        );
-        assert_eq!(unwrap_udp(&from_server(payload, 68, 67)), None);
-        assert_eq!(unwrap_udp(&from_server(payload, 67, 67)), None);
-        assert_eq!(unwrap_udp(&from_server(payload, 1067, 68)), None);
-        assert_eq!(unwrap_udp(&wrap_udp(payload)), None);
-    }
-
-    #[test]
-    fn unwrap_udp_rejects_fragments() {
-        let pkt = from_server(b"hello dhcp", 67, 68);
-        let mut more_fragments = pkt.clone();
+    fn only_a_datagram_from_the_server_port_is_unwrapped() {
+        let payload = &b"hello dhcp"[..];
+        let pkt = from_server(payload, 67, 68);
+        let (mut more_fragments, mut offset) = (pkt.clone(), pkt.clone());
         more_fragments[6] |= 0x20;
-        assert_eq!(unwrap_udp(&more_fragments), None);
-        let mut offset = pkt.clone();
         offset[7] = 1;
-        assert_eq!(unwrap_udp(&offset), None);
-    }
-
-    #[test]
-    fn unwrap_udp_rejects_garbage() {
-        assert!(unwrap_udp(&[0, 1, 2, 3]).is_none());
-        assert!(unwrap_udp(&[]).is_none());
-    }
-
-    #[test]
-    fn unwrap_udp_accepts_auth_header() {
-        let payload = b"hello dhcp";
-        let pkt = with_auth_header(&from_server(payload, 67, 68));
-        assert_eq!(unwrap_udp(&pkt), Some(&payload[..]));
+        assert_eq!(unwrap_udp(&pkt), Some(payload));
+        assert_eq!(unwrap_udp(&with_auth_header(&pkt)), Some(payload));
+        let refused = [
+            from_server(payload, 68, 67),
+            from_server(payload, 67, 67),
+            from_server(payload, 1067, 68),
+            wrap_udp(payload),
+            more_fragments,
+            offset,
+            vec![0, 1, 2, 3],
+            vec![],
+        ];
+        for (i, pkt) in refused.iter().enumerate() {
+            assert_eq!(unwrap_udp(pkt), None, "case {i}");
+        }
     }
 
     #[tokio::test]
     async fn receive_skips_other_packets_and_stops_at_nak() {
         let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
-        let (rx, tx) =
-            net::socketpair(AddressFamily::UNIX, SocketType::DGRAM, flags, None).unwrap();
+        let (rx, tx) = net::socketpair(AddressFamily::UNIX, SocketType::DGRAM, flags, None).unwrap();
         let rx = AsyncFd::new(rx).unwrap();
         let send = |pkt: &[u8]| _ = net::send(&tx, pkt, SendFlags::empty()).unwrap();
 
@@ -624,16 +527,13 @@ mod tests {
         send(&from_server(&reply(DHCPOFFER, ACK_OPTIONS), 67, 67));
         send(&from_server(&reply(DHCPOFFER, &ACK_OPTIONS[..6]), 67, 68));
         let offer = receive(&rx, XID, &MAC, DHCPOFFER).await.unwrap();
-        assert_eq!(offer.server_id, Some(Ipv4Addr::new(10, 0, 0, 1)));
-        assert_eq!(offer.subnet_mask, None);
+        assert_eq!((offer.server_id, offer.subnet_mask), (Some(Ipv4Addr::new(10, 0, 0, 1)), None));
 
         send(&from_server(&reply(DHCPOFFER, &[]), 67, 68));
         send(&from_server(&reply(DHCPNAK, &[]), 67, 68));
         send(&from_server(&reply(DHCPACK, &[]), 67, 68));
-        let err = receive(&rx, XID, &MAC, DHCPACK).await.unwrap_err();
-        assert_eq!(err.to_string(), "DHCP NAK");
-        let ack = receive(&rx, XID, &MAC, DHCPACK).await.unwrap();
-        assert_eq!(ack.msg_type, DHCPACK);
+        assert_eq!(receive(&rx, XID, &MAC, DHCPACK).await.unwrap_err().to_string(), "DHCP NAK");
+        assert_eq!(receive(&rx, XID, &MAC, DHCPACK).await.unwrap().msg_type, DHCPACK);
     }
 
     /// Mutates valid replies, either the whole IP packet (with or without an
@@ -641,11 +541,7 @@ mod tests {
     /// feeds them through the receive path.
     #[test]
     fn fuzz_receive_path() {
-        let payloads = [
-            reply(DHCPOFFER, &ACK_OPTIONS[..6]),
-            reply(DHCPACK, ACK_OPTIONS),
-            reply(DHCPNAK, &[]),
-        ];
+        let payloads = [reply(DHCPOFFER, &ACK_OPTIONS[..6]), reply(DHCPACK, ACK_OPTIONS), reply(DHCPNAK, &[])];
         let mut state = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = move |bound: usize| {
             state ^= state << 13;
@@ -658,12 +554,10 @@ mod tests {
         for i in 0..ITERATIONS {
             let payload = &payloads[next(payloads.len())];
             let raw = i % 2 == 0;
-            let mut data = if raw && next(4) == 0 {
-                with_auth_header(&from_server(payload, 67, 68))
-            } else if raw {
-                from_server(payload, 67, 68)
-            } else {
-                payload.clone()
+            let mut data = match raw {
+                true if next(4) == 0 => with_auth_header(&from_server(payload, 67, 68)),
+                true => from_server(payload, 67, 68),
+                false => payload.clone(),
             };
             for _ in 0..1 + next(4) {
                 let at = next(data.len() + 1);
@@ -691,54 +585,24 @@ mod tests {
         assert!(parsed > ITERATIONS / 20, "{parsed} parsed");
     }
 
+    /// family, protocol, ifindex, hatype, pkttype, halen and the address.
     #[test]
-    fn sockaddr_ll_layout() {
-        let addr = sockaddr_ll(42, &[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
-
-        assert_eq!(addr.address_family(), AddressFamily::PACKET);
-        assert_eq!(addr.addr_len(), 20);
-
+    fn a_sockaddr_ll_is_laid_out_as_the_kernel_reads_it() {
+        let addr = sockaddr_ll(42, &MAC);
+        assert_eq!((addr.address_family(), addr.addr_len()), (AddressFamily::PACKET, 20));
         let bytes: &[u8] = unsafe { core::slice::from_raw_parts(addr.as_ptr().cast::<u8>(), 20) };
-        // protocol = ETH_P_IP big-endian
-        assert_eq!(u16::from_ne_bytes([bytes[2], bytes[3]]), ETH_P_IP_BE);
-        // ifindex = 42
-        assert_eq!(
-            i32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
-            42
-        );
-        // hatype = ARPHRD_ETHER (1)
-        assert_eq!(u16::from_ne_bytes([bytes[8], bytes[9]]), 1);
-        // halen = 6
-        assert_eq!(bytes[11], 6);
-        // addr = MAC
-        assert_eq!(&bytes[12..18], &[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        let (family, ifindex, ether) = (17u16.to_ne_bytes(), 42i32.to_ne_bytes(), 1u16.to_ne_bytes());
+        let expected = [&family[..], &ETH_P_IP_BE.to_ne_bytes(), &ifindex, &ether, &[0, 6], &MAC].concat();
+        assert_eq!(bytes[..18], expected);
     }
 
     #[test]
-    fn wrap_udp_produces_valid_ip_packet() {
-        let payload = vec![0u8; 300]; // DHCP-sized payload
-        let pkt = wrap_udp(&payload);
-        let parsed = SlicedPacket::from_ip(&pkt).expect("valid IP packet");
-
-        // Check IP header
-        let net = parsed.net.expect("has IP layer");
-        match net {
-            NetSlice::Ipv4(ipv4) => {
-                assert_eq!(ipv4.header().source(), [0, 0, 0, 0]);
-                assert_eq!(ipv4.header().destination(), [255, 255, 255, 255]);
-                assert_eq!(ipv4.header().ttl(), 64);
-            }
-            _ => panic!("expected IPv4"),
-        }
-
-        // Check UDP header
-        match parsed.transport.expect("has transport") {
-            TransportSlice::Udp(udp) => {
-                assert_eq!(udp.source_port(), 68);
-                assert_eq!(udp.destination_port(), 67);
-                assert_eq!(udp.payload().len(), 300);
-            }
-            _ => panic!("expected UDP"),
-        }
+    fn a_request_goes_from_the_client_port_to_the_broadcast_address() {
+        let pkt = wrap_udp(&[0; 300]);
+        let ip = Ipv4Slice::from_slice(&pkt).unwrap();
+        let header = ip.header();
+        assert_eq!((header.source(), header.destination(), header.ttl()), ([0; 4], [255; 4], 64));
+        let udp = UdpSlice::from_slice(ip.payload().payload).unwrap();
+        assert_eq!((udp.source_port(), udp.destination_port(), udp.payload().len()), (68, 67, 300));
     }
 }

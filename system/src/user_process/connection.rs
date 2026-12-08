@@ -384,11 +384,12 @@ mod tests {
         time::Duration,
     };
 
-    use qdos_system_api::display;
     use rustix::net::{
         AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, SocketFlags, SocketType, recvmsg, socketpair,
     };
     use tokio::{task::JoinHandle, time::timeout};
+
+    use crate::system::stopping;
 
     /// The process's end, and the descriptors it received, in their order.
     struct Peer {
@@ -396,11 +397,7 @@ mod tests {
         fds: RefCell<Vec<OwnedFd>>,
     }
 
-    fn pair() -> (Connection, Peer) {
-        pair_with(pipes(None).0)
-    }
-
-    fn pair_with(open: Open) -> (Connection, Peer) {
+    fn pair(open: Open) -> (Connection, Peer) {
         let (ours, theirs) =
             socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
         let peer = Peer { socket: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
@@ -411,18 +408,18 @@ mod tests {
     /// grant's file, and the device it was for.
     type Opened = Arc<Mutex<Vec<(Device, io::PipeWriter)>>>;
 
-    /// An opener that hands out, for every device but `broken`, the reading end
-    /// of a new pipe as the grant's file, and keeps the writing end. It sends a
-    /// copy of that file for an input device, and for a card the reading end of
+    /// An opener that hands out, for every device but the `broken`, the reading
+    /// end of a new pipe as the grant's file, and keeps the writing end. It sends
+    /// a copy of that file for an input device, and for a card the reading end of
     /// another pipe, as a lease is another open file. As the kernel would, it
     /// fails a card whose last grant is still open: it has a master. It cannot
     /// revoke a pipe: these tests show which copies are left open, not that a
     /// revoke works.
-    fn pipes(broken: Option<Device>) -> (Open, Opened) {
-        let opened = Opened::default();
+    fn pipes(broken: &[Device]) -> (Open, Opened) {
+        let (opened, broken) = (Opened::default(), broken.to_vec());
         let keep = opened.clone();
         let open = move |device: &Device| {
-            if Some(device) == broken.as_ref() {
+            if broken.contains(device) {
                 return Err(io::ErrorKind::NotFound.into());
             }
             let mut opened = keep.lock().unwrap();
@@ -465,40 +462,49 @@ mod tests {
     }
 
     /// Requires, for each pipe handed out, whether a copy of its reading end is
-    /// still open, waiting up to a second as `closed_soon` does.
-    async fn assert_read_ends(opened: &Opened, expected: &[bool]) {
-        let mut open = Vec::new();
-        for _ in 0..100 {
-            open = opened.lock().unwrap().iter_mut().map(|(_, writer)| read_end_open(writer)).collect();
-            if open == expected {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(open, expected);
+    /// still open; one that is to be closed is given a second, as by `closed_soon`.
+    fn assert_read_ends(opened: &Opened, expected: &[bool]) {
+        let mut opened = opened.lock().unwrap();
+        let open: Vec<_> = (opened.iter_mut().zip(expected))
+            .map(|((_, writer), &open)| if open { read_end_open(writer) } else { !closed_soon(writer) })
+            .collect();
+        assert_eq!((open.as_slice(), opened.len()), (expected, expected.len()));
     }
 
-    /// As `setup`, with devices from `pipes(broken)`.
-    fn setup_grants(broken: Option<Device>) -> (Bus, Opened, Peer, JoinHandle<Result<(), Fault>>) {
+    /// A connection served in a task, as the watcher does, with devices from
+    /// `pipes(broken)`, and the requests that reach the system.
+    struct Test {
+        bus: Bus,
+        rx: mpsc::Receiver<Request>,
+        opened: Opened,
+        peer: Peer,
+        served: JoinHandle<Result<(), Fault>>,
+    }
+
+    fn setup(broken: &[Device]) -> Test {
         let (open, opened) = pipes(broken);
-        let bus = Bus::new(16);
-        let (connection, peer) = pair_with(open);
-        let served = serve(connection, &bus, &mpsc::channel(1).0);
-        (bus, opened, peer, served)
-    }
-
-    fn setup() -> (Bus, mpsc::Sender<Request>, mpsc::Receiver<Request>, Peer, JoinHandle<Result<(), Fault>>) {
-        let bus = Bus::new(16);
-        let (requests, rx) = mpsc::channel(1);
-        let (connection, peer) = pair();
+        let (bus, (requests, rx)) = (Bus::new(16), mpsc::channel(1));
+        let (connection, peer) = pair(open);
         let served = serve(connection, &bus, &requests);
-        (bus, requests, rx, peer, served)
+        Test { bus, rx, opened, peer, served }
     }
 
-    /// Serves `connection` in a task, as the watcher does.
     fn serve(mut connection: Connection, bus: &Bus, requests: &mpsc::Sender<Request>) -> JoinHandle<Result<(), Fault>> {
         let (bus, requests) = (bus.clone(), requests.clone());
         tokio::spawn(async move { connection.serve(&bus, &requests).await })
+    }
+
+    /// A process that holds card0 and input devices 3 and 4, and has closed its
+    /// copies of them.
+    async fn holding() -> Test {
+        let t = setup(&[]);
+        ready(&t.bus, "card0");
+        added(&t.bus, 3);
+        added(&t.bus, 4);
+        t.peer.hello();
+        assert_eq!(t.peer.all().await, ["hello 1", "ready card0 +fd", "added 3 +fd", "added 4 +fd"]);
+        t.peer.fds.borrow_mut().clear();
+        t
     }
 
     impl Peer {
@@ -524,13 +530,12 @@ mod tests {
                 let mut control = RecvAncillaryBuffer::new(&mut space);
                 let flags = RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC;
                 let len = recvmsg(fd, &mut [IoSliceMut::new(&mut buf)], &mut control, flags)?.bytes;
-                let fds: Vec<OwnedFd> = control
-                    .drain()
-                    .flat_map(|msg| match msg {
-                        RecvAncillaryMessage::ScmRights(fds) => fds.collect(),
-                        _ => Vec::new(),
-                    })
-                    .collect();
+                let mut fds = Vec::new();
+                for msg in control.drain() {
+                    if let RecvAncillaryMessage::ScmRights(rights) = msg {
+                        fds.extend(rights);
+                    }
+                }
                 Ok((len, fds))
             });
             let (len, fds) = timeout(Duration::from_millis(300), read).await.ok()?.unwrap();
@@ -545,12 +550,10 @@ mod tests {
         /// The messages until none comes.
         async fn all(&self) -> Vec<String> {
             let mut all = Vec::new();
-            while let Some(msg) = self.next().await {
-                let closed = msg == "closed";
+            while all.last().is_none_or(|msg| msg != "closed")
+                && let Some(msg) = self.next().await
+            {
                 all.push(msg);
-                if closed {
-                    break;
-                }
             }
             all
         }
@@ -589,32 +592,22 @@ mod tests {
         bus.lock().forget(&format!("display/{card}"), display::Event::Lost { card: card.into() });
     }
 
-    /// An event that gives or takes back nothing.
-    fn changed(bus: &Bus) {
+    /// `times` events that give or take back nothing.
+    fn changed(bus: &Bus, times: usize) {
         let info = display::ConnectorInfo { name: "Virtual-1".into(), connected: true, preferred_mode: None };
-        bus.lock().publish(display::Event::ConnectorChanged(info));
+        (0..times).for_each(|_| bus.lock().publish(display::Event::ConnectorChanged(info.clone())));
     }
 
     fn system_ready(bus: &Bus) {
         bus.lock().retain("system/ready", system::Event::Ready);
     }
 
-    fn stopping(bus: &Bus) {
-        crate::system::stopping(bus);
-    }
-
-    #[tokio::test]
-    async fn the_state_at_the_hello_then_the_events_after_it() {
-        let (bus, _requests, _rx, peer, served) = setup();
-        system_ready(&bus);
-        ready(&bus, "card0");
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "ready card0 +fd", "Ready"]);
-
-        lost(&bus, "card0");
-        ready(&bus, "card1");
-        assert_eq!(peer.all().await, ["lost card0", "ready card1 +fd"]);
-        served.abort();
+    /// Fills the socket of a process that reads nothing meanwhile.
+    async fn flood(bus: &Bus) {
+        for _ in 0..10_000 {
+            changed(bus, 1);
+            tokio::task::yield_now().await;
+        }
     }
 
     /// The events sent between the subscription and the snapshot are in it, and
@@ -622,52 +615,50 @@ mod tests {
     #[tokio::test]
     async fn no_event_older_than_the_state_follows_it() {
         let bus = Bus::new(16);
-        let (requests, _rx) = mpsc::channel(1);
-        let (mut connection, peer) = pair();
+        let (mut connection, peer) = pair(pipes(&[]).0);
         connection.events = Some(bus.subscribe());
         ready(&bus, "card0");
         lost(&bus, "card0");
         connection.queue_state(&bus);
         ready(&bus, "card1");
-        let served = serve(connection, &bus, &requests);
+        let served = serve(connection, &bus, &mpsc::channel(1).0);
 
         assert_eq!(peer.all().await, ["ready card1 +fd"]);
         served.abort();
     }
 
-    /// Its receiver holds 16 events, and its task runs only once all 20 are sent.
+    /// Events the bus dropped bring `Lagged` and the state: its receiver holds 16
+    /// events, and the task runs only once all 20 are sent. At `Lagged` every
+    /// grant is dropped, that of a device whose removal was among the events lost
+    /// too, and the state opens each device afresh: the old one could be another
+    /// device by now. A card's old grant is closed before its new one is opened,
+    /// which the opener requires.
     #[tokio::test]
-    async fn events_the_bus_dropped_bring_lagged_then_the_state() {
-        let (bus, _requests, _rx, peer, served) = setup();
-        system_ready(&bus);
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "Ready"]);
-
-        for _ in 0..20 {
-            changed(&bus);
-        }
-        ready(&bus, "card1");
-        assert_eq!(peer.all().await, ["lagged", "ready card1 +fd", "Ready"]);
-        stopping(&bus);
-        assert_eq!(peer.all().await, ["Stopping", "closed"]);
-        assert!(served.await.unwrap().is_ok());
+    async fn events_the_bus_dropped_bring_lagged_then_the_state_which_opens_every_device_again() {
+        let t = holding().await;
+        removed(&t.bus, 4);
+        changed(&t.bus, 20);
+        ready(&t.bus, "card1");
+        assert_eq!(t.peer.all().await, ["lagged", "ready card0 +fd", "ready card1 +fd", "added 3 +fd"]);
+        t.peer.fds.borrow_mut().clear();
+        assert_read_ends(&t.opened, &[false, false, false, true, true, true]);
+        stopping(&t.bus);
+        assert_eq!(t.peer.all().await, ["Stopping", "closed"]);
+        assert!(t.served.await.unwrap().is_ok());
     }
 
     /// The process reads nothing until the socket is full: the daemon does not
     /// wait for it, and drops events until it can send `Lagged` and the state.
     #[tokio::test]
     async fn events_a_full_socket_dropped_bring_lagged_then_the_state() {
-        let (bus, _requests, _rx, peer, served) = setup();
-        system_ready(&bus);
-        peer.hello();
-        for _ in 0..10_000 {
-            changed(&bus);
-            tokio::task::yield_now().await;
-        }
-        ready(&bus, "card1");
-        stopping(&bus);
+        let t = setup(&[]);
+        system_ready(&t.bus);
+        t.peer.hello();
+        flood(&t.bus).await;
+        ready(&t.bus, "card1");
+        stopping(&t.bus);
 
-        let all = peer.all().await;
+        let all = t.peer.all().await;
         let full = all.iter().position(|msg| msg == "lagged").expect("lagged");
         assert!(full > 100, "only {full} sent before the socket was full");
         assert_eq!(all[..2], ["hello 1", "Ready"]);
@@ -676,54 +667,32 @@ mod tests {
         // the process did not read in time, and the state is sent again, now with
         // `Stopping` in it.
         assert_eq!(all[full..], ["lagged", "Ready", "lagged", "ready card1 +fd", "Stopping", "closed"]);
-        assert!(served.await.unwrap().is_ok());
+        assert!(t.served.await.unwrap().is_ok());
     }
 
     /// Requests sent while the socket is full wait, unread, until what is queued
     /// is out: the daemon holds one reply at most.
     #[tokio::test]
     async fn requests_wait_while_the_socket_is_full() {
-        let (bus, _requests, mut rx, peer, served) = setup();
-        system_ready(&bus);
-        peer.hello();
-        for _ in 0..10_000 {
-            changed(&bus);
-            tokio::task::yield_now().await;
-        }
-        peer.request(1, Request::Shutdown);
-        peer.request(2, Request::Reboot);
+        let mut t = setup(&[]);
+        system_ready(&t.bus);
+        t.peer.hello();
+        flood(&t.bus).await;
+        t.peer.request(1, Request::Shutdown);
+        t.peer.request(2, Request::Reboot);
         for _ in 0..100 {
             tokio::task::yield_now().await;
         }
-        assert!(rx.try_recv().is_err(), "a request was read while the socket was full");
+        assert!(t.rx.try_recv().is_err(), "a request was read while the socket was full");
 
-        let all = peer.all().await;
+        let all = t.peer.all().await;
         let full = all.iter().position(|msg| msg == "lagged").expect("lagged");
         let replies: Vec<_> = all.iter().enumerate().filter(|(_, msg)| msg.starts_with("reply")).collect();
         assert!(replies.iter().all(|(at, _)| *at > full), "{all:?}");
         // The system takes one request at a time.
         assert_eq!(replies.iter().map(|(_, msg)| msg.as_str()).collect::<Vec<_>>(), ["reply 1 Ok", "reply 2 Refused"]);
-        assert_eq!(rx.try_recv(), Ok(Request::Shutdown));
-        served.abort();
-    }
-
-    #[tokio::test]
-    async fn stopping_then_the_end() {
-        let bus = Bus::new(16);
-        let (requests, _rx) = mpsc::channel(1);
-        let (mut connection, peer) = pair();
-        peer.hello();
-        let served = async {
-            connection.serve(&bus, &requests).await.unwrap();
-            connection.finish();
-            drop(connection);
-        };
-        let stop = async {
-            assert_eq!(peer.all().await, ["hello 1"]);
-            stopping(&bus);
-        };
-        tokio::join!(served, stop);
-        assert_eq!(peer.all().await, ["Stopping", "closed"]);
+        assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
+        t.served.abort();
     }
 
     /// The stop came before the connection's task had sent what the bus has:
@@ -731,10 +700,9 @@ mod tests {
     #[tokio::test]
     async fn at_a_stop_what_was_not_sent_goes_out() {
         let bus = Bus::new(16);
-        let (requests, _rx) = mpsc::channel(1);
-        let (mut connection, peer) = pair();
+        let (mut connection, peer) = pair(pipes(&[]).0);
         peer.hello();
-        assert!(timeout(Duration::from_millis(100), connection.serve(&bus, &requests)).await.is_err());
+        assert!(timeout(Duration::from_millis(100), connection.serve(&bus, &mpsc::channel(1).0)).await.is_err());
         ready(&bus, "card1");
         stopping(&bus);
         // The devices run until they are stopped, after this.
@@ -746,22 +714,22 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_and_reboot_reach_the_system_and_are_answered() {
-        let (_bus, requests, mut rx, peer, served) = setup();
-        peer.hello();
-        peer.request(7, Request::Shutdown);
-        assert_eq!(peer.all().await, ["hello 1", "reply 7 Ok"]);
-        assert_eq!(rx.try_recv(), Ok(Request::Shutdown));
-        peer.request(8, Request::Reboot);
-        assert_eq!(peer.all().await, ["reply 8 Ok"]);
-        assert_eq!(rx.try_recv(), Ok(Request::Reboot));
+        let mut t = setup(&[]);
+        t.peer.hello();
+        t.peer.request(7, Request::Shutdown);
+        assert_eq!(t.peer.all().await, ["hello 1", "reply 7 Ok"]);
+        assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
+        t.peer.request(8, Request::Reboot);
+        assert_eq!(t.peer.all().await, ["reply 8 Ok"]);
+        assert_eq!(t.rx.try_recv(), Ok(Request::Reboot));
         // The system takes one at a time: the next is refused while it waits.
-        peer.request(9, Request::Reboot);
-        peer.request(10, Request::Shutdown);
-        assert_eq!(peer.all().await, ["reply 9 Ok", "reply 10 Refused"]);
-        drop((rx, requests));
-        peer.request(11, Request::Shutdown);
-        assert_eq!(peer.all().await, ["reply 11 Refused"]);
-        served.abort();
+        t.peer.request(9, Request::Reboot);
+        t.peer.request(10, Request::Shutdown);
+        assert_eq!(t.peer.all().await, ["reply 9 Ok", "reply 10 Refused"]);
+        drop(t.rx);
+        t.peer.request(11, Request::Shutdown);
+        assert_eq!(t.peer.all().await, ["reply 11 Refused"]);
+        t.served.abort();
     }
 
     /// Each ends the connection, with the fault named, and reaches nothing.
@@ -780,163 +748,91 @@ mod tests {
             (&[&hello, &[]], |f| matches!(f, Fault::Closed)),
         ];
         for (datagrams, expected) in cases {
-            let (bus, _requests, mut rx, peer, served) = setup();
-            let mut events = bus.subscribe();
+            let mut t = setup(&[]);
+            let mut events = t.bus.subscribe();
             for datagram in datagrams {
-                peer.send(datagram);
+                t.peer.send(datagram);
             }
-            let fault = served.await.unwrap().unwrap_err();
+            let fault = t.served.await.unwrap().unwrap_err();
             assert!(expected(&fault), "{datagrams:?}: {fault}");
-            assert!(rx.try_recv().is_err() && events.try_recv().is_err());
+            assert!(t.rx.try_recv().is_err() && events.try_recv().is_err());
         }
 
-        let (_bus, _requests, _rx, peer, served) = setup();
-        peer.hello();
-        drop(peer);
-        assert!(matches!(served.await.unwrap(), Err(Fault::Closed)));
+        let t = setup(&[]);
+        t.peer.hello();
+        drop(t.peer);
+        assert!(matches!(t.served.await.unwrap(), Err(Fault::Closed)));
     }
 
     /// Descriptors sent along a message are closed, not received: the last copy
     /// of a pipe's writing end goes, and its reading end ends.
     #[tokio::test]
     async fn descriptors_sent_with_a_message_are_dropped() {
-        let (bus, _requests, _rx, peer, served) = setup();
+        let t = setup(&[]);
         let (mut reader, writer) = io::pipe().unwrap();
         let hello = encode(&FromUser::Hello { version: VERSION });
-        try_send(peer.socket.get_ref(), &(hello, Some(writer.into()))).unwrap();
-        assert_eq!(peer.all().await, ["hello 1"]);
+        try_send(t.peer.socket.get_ref(), &(hello, Some(writer.into()))).unwrap();
+        assert_eq!(t.peer.all().await, ["hello 1"]);
         assert_eq!(io::Read::read(&mut reader, &mut [0; 1]).unwrap(), 0);
-        stopping(&bus);
-        assert!(served.await.unwrap().is_ok());
+        stopping(&t.bus);
+        assert!(t.served.await.unwrap().is_ok());
     }
 
-    /// The descriptor comes with its `DeviceAdded`, in the state and after it,
-    /// and with nothing else, and it is a copy of the grant: the open file the
-    /// opener gave.
+    /// A device comes with its grant, in the state and after it, and nothing else
+    /// comes with one: an input device's descriptor is a copy of the open file
+    /// the opener gave, a card's is its lease, and the daemon keeps the card's
+    /// file. Each grant is dropped before the device's removal goes out: once the
+    /// process closes its copies, none is left. A card announced again gets a new
+    /// lease, opened once its old grant is closed, which the opener requires.
     #[tokio::test]
-    async fn an_input_device_comes_with_a_copy_of_its_grant() {
-        let (bus, opened, peer, served) = setup_grants(None);
-        added(&bus, 3);
-        system_ready(&bus);
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd", "Ready"]);
-        added(&bus, 4);
-        assert_eq!(peer.all().await, ["added 4 +fd"]);
+    async fn a_device_comes_with_its_grant_and_is_taken_back_before_its_removal_goes_out() {
+        let t = setup(&[]);
+        ready(&t.bus, "card0");
+        added(&t.bus, 3);
+        system_ready(&t.bus);
+        t.peer.hello();
+        assert_eq!(t.peer.all().await, ["hello 1", "ready card0 +fd", "added 3 +fd", "Ready"]);
+        changed(&t.bus, 1);
+        added(&t.bus, 4);
+        ready(&t.bus, "card1");
+        assert_eq!(t.peer.all().await, ["changed Virtual-1", "added 4 +fd", "ready card1 +fd"]);
 
-        let fds = peer.fds.borrow();
-        for (i, (_, writer)) in opened.lock().unwrap().iter_mut().enumerate() {
-            writer.write_all(b"key").unwrap();
+        for input in [1, 2] {
+            t.opened.lock().unwrap()[input].1.write_all(b"key").unwrap();
             let mut read = [0; 4];
-            assert_eq!(rustix::io::read(&fds[i], &mut read), Ok(3));
+            assert_eq!(rustix::io::read(&t.peer.fds.borrow()[input], &mut read), Ok(3));
             assert_eq!(&read[..3], b"key");
         }
-        served.abort();
+        t.peer.fds.borrow_mut().clear();
+        assert_read_ends(&t.opened, &[true; 4]);
+        removed(&t.bus, 3);
+        lost(&t.bus, "card0");
+        assert_eq!(t.peer.all().await, ["removed 3", "lost card0"]);
+        assert_read_ends(&t.opened, &[false, false, true, true]);
+        ready(&t.bus, "card1");
+        assert_eq!(t.peer.all().await, ["ready card1 +fd"]);
+        assert_read_ends(&t.opened, &[false, false, true, false, true]);
+        t.served.abort();
     }
 
-
-    /// One that the opener fails is not announced, nor taken back.
+    /// One that the opener fails is not announced, nor taken back; the changes of
+    /// connectors still go out.
     #[tokio::test]
     async fn a_device_that_cannot_be_opened_is_not_announced() {
-        let (bus, opened, peer, served) = setup_grants(Some(Device::Input(input::DeviceId(4))));
-        added(&bus, 3);
-        added(&bus, 4);
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd"]);
-        added(&bus, 4);
-        removed(&bus, 4);
-        removed(&bus, 3);
-        assert_eq!(peer.all().await, ["removed 3"]);
-        assert_eq!(opened.lock().unwrap().len(), 1);
-        served.abort();
-    }
-
-    /// Its grant is dropped before its `DeviceRemoved` goes out: once the
-    /// process closes its copy, none is left.
-    #[tokio::test]
-    async fn a_removed_device_is_taken_back() {
-        let (bus, opened, peer, served) = setup_grants(None);
-        added(&bus, 3);
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "added 3 +fd"]);
-        peer.fds.borrow_mut().clear();
-        assert_read_ends(&opened, &[true]).await;
-        removed(&bus, 3);
-        assert_eq!(peer.all().await, ["removed 3"]);
-        assert_read_ends(&opened, &[false]).await;
-        served.abort();
-    }
-
-    /// A card's lease comes with its `Ready`, in the state and after it, and
-    /// with no other display event. The daemon keeps the card's file, not the
-    /// lease, and closes it before the card's `Lost` goes out.
-    #[tokio::test]
-    async fn a_card_comes_with_its_lease_and_is_taken_back() {
-        let (bus, opened, peer, served) = setup_grants(None);
-        ready(&bus, "card0");
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "ready card0 +fd"]);
-        changed(&bus);
-        ready(&bus, "card1");
-        assert_eq!(peer.all().await, ["changed Virtual-1", "ready card1 +fd"]);
-        peer.fds.borrow_mut().clear();
-        assert_read_ends(&opened, &[true, true]).await;
-        lost(&bus, "card0");
-        assert_eq!(peer.all().await, ["lost card0"]);
-        assert_read_ends(&opened, &[false, true]).await;
-        served.abort();
-    }
-
-    /// One that cannot be leased is not announced, nor taken back; the changes
-    /// of its connectors still go out.
-    #[tokio::test]
-    async fn a_card_that_cannot_be_leased_is_not_announced() {
-        let (bus, opened, peer, served) = setup_grants(Some(Device::Card("card1".into())));
-        ready(&bus, "card0");
-        ready(&bus, "card1");
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "ready card0 +fd"]);
-        changed(&bus);
-        lost(&bus, "card1");
-        lost(&bus, "card0");
-        assert_eq!(peer.all().await, ["changed Virtual-1", "lost card0"]);
-        assert_eq!(opened.lock().unwrap().len(), 1);
-        served.abort();
-    }
-
-    /// A card announced again gets a new lease: its old grant is closed before
-    /// the card is opened again, which the opener requires.
-    #[tokio::test]
-    async fn a_card_announced_again_is_opened_once_its_grant_is_closed() {
-        let (bus, opened, peer, served) = setup_grants(None);
-        ready(&bus, "card0");
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "ready card0 +fd"]);
-        ready(&bus, "card0");
-        assert_eq!(peer.all().await, ["ready card0 +fd"]);
-        assert_read_ends(&opened, &[false, true]).await;
-        served.abort();
-    }
-
-    /// At `Lagged` every grant is dropped, that of a device whose removal was
-    /// among the events lost too, and the state opens each device afresh: the
-    /// old one could be another device by now. A card's old grant is closed
-    /// before its new one is opened, which the opener requires.
-    #[tokio::test]
-    async fn lagged_takes_back_every_device_and_the_state_opens_them_again() {
-        let (bus, opened, peer, served) = setup_grants(None);
-        ready(&bus, "card0");
-        added(&bus, 3);
-        added(&bus, 4);
-        peer.hello();
-        assert_eq!(peer.all().await, ["hello 1", "ready card0 +fd", "added 3 +fd", "added 4 +fd"]);
-        removed(&bus, 4);
-        for _ in 0..20 {
-            changed(&bus);
-        }
-        assert_eq!(peer.all().await, ["lagged", "ready card0 +fd", "added 3 +fd"]);
-        peer.fds.borrow_mut().clear();
-        assert_read_ends(&opened, &[false, false, false, true, true]).await;
-        served.abort();
+        let t = setup(&[Device::Input(input::DeviceId(4)), Device::Card("card1".into())]);
+        added(&t.bus, 3);
+        added(&t.bus, 4);
+        ready(&t.bus, "card1");
+        t.peer.hello();
+        assert_eq!(t.peer.all().await, ["hello 1", "added 3 +fd"]);
+        added(&t.bus, 4);
+        changed(&t.bus, 1);
+        removed(&t.bus, 4);
+        lost(&t.bus, "card1");
+        removed(&t.bus, 3);
+        assert_eq!(t.peer.all().await, ["changed Virtual-1", "removed 3"]);
+        assert_eq!(t.opened.lock().unwrap().len(), 1);
+        t.served.abort();
     }
 
     /// The grant opened for a `DeviceAdded` or a `Ready` the full socket
@@ -946,9 +842,9 @@ mod tests {
     async fn a_device_dropped_on_a_full_socket_holds_no_grant() {
         let cases: [(fn(&Bus), &str); 2] = [(|bus| added(bus, 3), "added 3"), (|bus| ready(bus, "card0"), "ready card0")];
         for (announce, announced) in cases {
-            let (open, opened) = pipes(None);
+            let (open, opened) = pipes(&[]);
             let bus = Bus::new(16);
-            let (mut connection, _peer) = pair_with(open);
+            let (mut connection, _peer) = pair(open);
             while try_send(connection.socket.get_ref(), &(vec![0], None)).is_ok() {}
             let mut events = bus.subscribe();
             announce(&bus);
@@ -956,9 +852,9 @@ mod tests {
 
             let queued = connection.out.iter().map(|(datagram, fd)| (short(&decode(datagram).unwrap()), fd.is_some()));
             assert_eq!(queued.collect::<Vec<_>>(), [("lagged".into(), false), (announced.into(), true)]);
-            assert_read_ends(&opened, &[false, true]).await;
+            assert_read_ends(&opened, &[false, true]);
             drop(connection);
-            assert_read_ends(&opened, &[false, false]).await;
+            assert_read_ends(&opened, &[false, false]);
         }
     }
 
@@ -967,21 +863,15 @@ mod tests {
     #[tokio::test]
     async fn no_grant_outlives_the_connection() {
         for end in ["stop", "fault", "closed"] {
-            let (bus, opened, peer, served) = setup_grants(None);
-            ready(&bus, "card0");
-            added(&bus, 3);
-            added(&bus, 4);
-            peer.hello();
-            assert_eq!(peer.all().await, ["hello 1", "ready card0 +fd", "added 3 +fd", "added 4 +fd"]);
-            peer.fds.borrow_mut().clear();
-            assert_read_ends(&opened, &[true, true, true]).await;
+            let t = holding().await;
+            assert_read_ends(&t.opened, &[true; 3]);
             match end {
-                "stop" => stopping(&bus),
-                "fault" => peer.hello(),
-                _ => drop(peer),
+                "stop" => stopping(&t.bus),
+                "fault" => t.peer.hello(),
+                _ => drop(t.peer),
             }
-            let _ = served.await.unwrap();
-            assert_read_ends(&opened, &[false, false, false]).await;
+            let _ = t.served.await.unwrap();
+            assert_read_ends(&t.opened, &[false; 3]);
         }
     }
 }
