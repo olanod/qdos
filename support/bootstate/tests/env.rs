@@ -52,22 +52,24 @@ fn encode_refuses_what_uboot_would_read_otherwise() {
 #[test]
 fn decode_refuses_a_wrong_crc_and_malformed_entries() {
     let good = env::encode(&[("a", "1")]).unwrap();
-    let mut bad: Vec<Blob> = [0, 3, 4, 6, SIZE - 1]
+    let mut bad: Vec<(String, Blob)> = [0, 3, 4, 6, SIZE - 1]
         .map(|at| {
             let mut blob = good;
             blob[at] ^= 0x01;
-            blob
+            (format!("byte {at} changed"), blob)
         })
         .into();
     let mut unterminated = b"k=".to_vec();
     unterminated.resize(SIZE - 4 - 1, b'v');
     unterminated.push(0);
-    bad.push(raw(&unterminated));
-    let malformed: [&[u8]; 9] =
-        [b"a\0\0", b"a=\0\0", b"=1\0\0", b" a=1\0\0", b"#a=1\0\0", b"a=1\\2\0\0", b"a=1=2\0\0", b"a=1\0b\0\0", b"a=1\0\xff\0\0"];
-    bad.extend(malformed.map(raw));
-    for (i, blob) in bad.iter().enumerate() {
-        assert!(env::decode(blob).is_none(), "case {i}");
+    bad.push(("no terminator".into(), raw(&unterminated)));
+    let malformed: [&[u8]; 9] = [
+        b"a\0\0", b"a=\0\0", b"=1\0\0", b" a=1\0\0", b"#a=1\0\0", b"a=1\\2\0\0", b"a=1=2\0\0", b"a=1\0b\0\0",
+        b"a=1\0\xff\0\0",
+    ];
+    bad.extend(malformed.map(|data| (data.escape_ascii().to_string(), raw(data))));
+    for (what, blob) in &bad {
+        assert!(env::decode(blob).is_none(), "{what}");
     }
 }
 

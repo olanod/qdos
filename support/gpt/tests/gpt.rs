@@ -153,34 +153,37 @@ fn a_table_that_does_not_check_gives_none() {
     let good = primary_only(128);
     assert_eq!(guid(&good, 512, 6).as_deref(), Some(DATA_TEXT));
     let mut bad = vec![
-        with(&good, |d| {
+        ("signature".to_string(), with(&good, |d| {
             d[512 + 7] = b't';
             seal(d, 512, 1);
-        }),
-        with(&good, |d| d[512 + HEADER_CRC] ^= 1),
-        with(&good, |d| {
+        })),
+        ("header CRC".into(), with(&good, |d| d[512 + HEADER_CRC] ^= 1)),
+        ("own LBA".into(), with(&good, |d| {
             put64(d, 512 + MY_LBA, 2);
             seal(d, 512, 1);
-        }),
-        with(&good, |d| d[1024 + 5 * ENTRY + 16] ^= 1),
-        with(&good, |d| d[1024 + 100 * ENTRY] = 1),
-        // The entries' CRC wrong, in a header that checks.
-        with(&good, |d| {
+        })),
+        ("entry 6 changed".into(), with(&good, |d| d[1024 + 5 * ENTRY + 16] ^= 1)),
+        ("an unused entry changed".into(), with(&good, |d| d[1024 + 100 * ENTRY] = 1)),
+        ("entries' CRC, in a header that checks".into(), with(&good, |d| {
             d[512 + ENTRIES_CRC] ^= 1;
             put32(d, 512 + HEADER_CRC, 0);
             let crc = crc32fast::hash(&d[512..512 + 92]);
             put32(d, 512 + HEADER_CRC, crc);
-        }),
-        with(&good, |d| {
+        })),
+        ("type zero".into(), with(&good, |d| {
             d[1024 + 5 * ENTRY..][..16].fill(0);
             seal(d, 512, 1);
-        }),
-        primary_only(8193),
+        })),
+        ("8193 entries".into(), primary_only(8193)),
     ];
-    bad.extend([0, 19, 20, 91, 513, u32::MAX].map(|size| with_field(&good, HEADER_SIZE, size)));
-    bad.extend([0, 1, 511, 512, 1023, 1024, 1024 + 100, ENTRIES_END - 1].map(|len| good[..len].to_vec()));
-    for (i, disk) in bad.iter().enumerate() {
-        assert_eq!(guid(disk, 512, 6), None, "case {i}");
+    for size in [0, 19, 20, 91, 513, u32::MAX] {
+        bad.push((format!("header size {size}"), with_field(&good, HEADER_SIZE, size)));
+    }
+    for len in [0, 1, 511, 512, 1023, 1024, 1124, ENTRIES_END - 1] {
+        bad.push((format!("{len} bytes"), good[..len].to_vec()));
+    }
+    for (what, disk) in &bad {
+        assert_eq!(guid(disk, 512, 6), None, "{what}");
     }
     // A longer header is read whole: its CRC covers the rest of the sector.
     let whole = with_field(&good, HEADER_SIZE, 512);
