@@ -19,7 +19,7 @@
 //! what the companion's hellos say: its session id, which is new at each of its
 //! starts, its identity, and whether it holds ours (`up`).
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use esprom::{Port, Region, Rom, check, enter_download, identity, run_firmware, tty::Tty};
