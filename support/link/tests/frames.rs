@@ -29,7 +29,7 @@ fn next() -> Got {
 /// Every length round trips, as the reference encodes it; a longer body is refused,
 /// with nothing written.
 #[test]
-fn every_length_round_trips() {
+fn every_length_round_trips_and_a_longer_body_is_refused() {
     let mut rng = Rng(2);
     for len in 0..=BODY_MAX {
         for body in [vec![0; len], vec![0xFF; len], rng.bytes(len)] {

@@ -60,7 +60,7 @@ fn no_message_from_another_version() {
 /// The peer, up with this side, restarts: each case is the frames it then sends, and
 /// the event each makes.
 #[test]
-fn a_peer_restart() {
+fn each_restart_of_the_peer_makes_its_events() {
     let other = Hello { identity: [0x77; 32], ..hello(2, 1) };
     let h = |session, heard| Frame::Hello(hello(session, heard));
     let cases = [
