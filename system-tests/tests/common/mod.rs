@@ -83,7 +83,9 @@ impl Vm {
         writeln!(stdin, "{command}").expect("write to the qemu monitor");
     }
 
-    pub fn wait_for_exit(&mut self) {
+    /// Sends `keys` to the VM and waits for QEMU to exit.
+    pub fn end(&mut self, keys: &str) {
+        self.monitor(&format!("sendkey {keys}"));
         let stopping = Instant::now();
         self.wait_until(STOP_TIMEOUT, |_| false);
         println!("waited {:?} for the system to stop", stopping.elapsed());

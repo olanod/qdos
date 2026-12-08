@@ -50,6 +50,12 @@ const KERNEL_RESTART: &str = "reboot: Restarting system";
 const KERNEL_PANIC: &str = "Kernel panic - not syncing: sysrq triggered crash";
 /// The supervisor's unmount of the root, before it ends the machine.
 const UNMOUNT_MARKER: &str = "Unmounted /qdos";
+/// The supervisor's lines for a system process killed, and for how it ends the
+/// machine after a clean stop and after a failure.
+const KILLED: &str = "supervisor: system stopped by signal 9";
+const POWER_OFF: &str = "supervisor: powering off (code=0)";
+const FAILED_POWER_OFF: &str = "supervisor: powering off (code=137)";
+const FAILURE_RESTART: &str = "supervisor: rebooting after a failure (code=137)";
 /// The stand-in user process's last line: its working directory holds /qdos.
 const USER_READY: &str = " INFO user: inside /qdos";
 /// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
@@ -123,7 +129,7 @@ const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn boots_and_stops_on_ctrl_alt_del() {
-    let mut vm = Vm::boot("boots_and_stops_on_ctrl_alt_del", &var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot("boots_and_stops_on_ctrl_alt_del", "");
     if vm.booted() {
         vm.monitor("sendkey alt-sysrq-i");
         vm.wait_until(SYSRQ_GRACE, |_| false);
@@ -136,20 +142,20 @@ fn boots_and_stops_on_ctrl_alt_del() {
             vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log).is_empty());
             // Read through the keyboard's descriptor; ctrl-alt-del's own keys race the stop.
             vm.monitor("sendkey a");
-            vm.wait_until(USER_TIMEOUT, |log| log.contains(&key_a(log)));
-            vm.monitor("sendkey ctrl-alt-delete");
-            vm.wait_for_exit();
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(&read_line(log, KEY_A)));
+            vm.end("ctrl-alt-delete");
         }
     }
     let log = vm.log();
     check_user_report(&log);
     let missing = missing_received(&log);
     assert!(missing.is_empty(), "the user process did not receive {missing:?}");
-    let markers = [BOOT_MARKERS, &[HOTPLUG_MARKER]].concat();
-    let (key, stopping, revoked) = (key_a(&log), format!("{GOT}system stopping"), revoked(&log));
-    let stopped = ["user_process: User process stopped", UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    let ending = [&[key.as_str(), &stopping, &revoked, LEASE_ENDED], &stopped[..]].concat();
-    vm.check_board(&markers, &ending);
+    // The keyboard's descriptor, read once more after its connection ended: the
+    // daemon revoked it before it closed the connection.
+    let (key, revoked) = (read_line(&log, KEY_A), read_line(&log, "No such device (os error 19)"));
+    let stopped = "user_process: User process stopped";
+    let ending = [&*key, &format!("{GOT}system stopping"), &revoked, LEASE_ENDED, stopped, UNMOUNT_MARKER, POWER_OFF];
+    vm.check_board(&[BOOT_MARKERS, &[HOTPLUG_MARKER]].concat(), &ending);
     // The system process stopped its watchdog: the ending ran unguarded.
     assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
     assert_eq!(log.matches("Mounted root").count(), 1, "a root was mounted from the hot-plugged copy");
@@ -160,15 +166,12 @@ fn boots_and_stops_on_ctrl_alt_del() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_failure_without_a_root_keeps_no_log() {
-    let mut vm = Vm::boot("a_failure_without_a_root_keeps_no_log", "sysrq_always_enabled");
+    let test = "a_failure_without_a_root_keeps_no_log";
+    let mut vm = Vm::boot_from(test, "sysrq_always_enabled", &["-no-reboot"], &Media::packed());
     vm.wait_until(BOOT_TIMEOUT, |log| ["System ready", "ready: keyboard"].iter().all(|m| log.contains(m)));
-    vm.monitor("sendkey alt-sysrq-i");
-    vm.wait_for_exit();
-    vm.check_board(&["No qd.root on the kernel command line: no root is mounted"], &[
-        "supervisor: system stopped by signal 9",
-        "supervisor: failure log: no root to keep it",
-        "supervisor: powering off (code=137)",
-    ]);
+    vm.end("alt-sysrq-i");
+    let ending = [KILLED, "supervisor: failure log: no root to keep it", FAILED_POWER_OFF];
+    vm.check_board(&["No qd.root on the kernel command line: no root is mounted"], &ending);
 }
 
 /// The kernel kills every process but init, with no hook in the daemon.
@@ -176,19 +179,11 @@ fn a_failure_without_a_root_keeps_no_log() {
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_killed_system_process_powers_off() {
     // Overrides the daemon's restriction of sysrq.
-    let cmdline = format!("{} sysrq_always_enabled", var("QDOS_CMDLINE"));
-    let mut vm = Vm::boot("a_killed_system_process_powers_off", &cmdline);
+    let mut vm = Vm::boot("a_killed_system_process_powers_off", "sysrq_always_enabled");
     if vm.booted() {
-        vm.monitor("sendkey alt-sysrq-i");
-        vm.wait_for_exit();
+        vm.end("alt-sysrq-i");
     }
-    let ending = [
-        "supervisor: system stopped by signal 9",
-        "supervisor: failure log: kept (",
-        UNMOUNT_MARKER,
-        "supervisor: powering off (code=137)",
-    ];
-    vm.check_board(BOOT_MARKERS, &ending);
+    vm.check_board(BOOT_MARKERS, &[KILLED, "supervisor: failure log: kept (", UNMOUNT_MARKER, FAILED_POWER_OFF]);
 }
 
 /// As above in a trial the boot script consumed (`qd.trial`): the supervisor
@@ -199,26 +194,22 @@ fn a_killed_system_process_powers_off() {
 #[test]
 #[ignore = "boots a VM twice; run with `just smoke`"]
 fn a_failed_trial_restarts_with_the_watchdog_armed() {
-    const RESTART: &str = "supervisor: rebooting after a failure (code=137)";
-    let cmdline = format!("panic=-1 {} qd.trial sysrq_always_enabled", var("QDOS_CMDLINE"));
-    let mut vm = Vm::boot_with("a_failed_trial_restarts_with_the_watchdog_armed", &cmdline, &[]);
-    let second_boot_ready = |log: &str| {
-        log.split_once(RESTART).is_some_and(|(_, second)| BOOT_MARKERS.iter().all(|m| second.contains(m)))
-    };
+    let words = format!("{} qd.trial sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot_from("a_failed_trial_restarts_with_the_watchdog_armed", &words, &[], &Media::packed());
+    let mut again = false;
     if vm.booted() {
         vm.monitor("sendkey alt-sysrq-i");
-        vm.wait_until(BOOT_TIMEOUT, second_boot_ready);
-        if second_boot_ready(&vm.log()) {
-            vm.monitor("sendkey ctrl-alt-delete");
-            vm.wait_for_exit();
+        again = vm.booted_again(FAILURE_RESTART);
+        if again {
+            vm.end("ctrl-alt-delete");
         }
     }
     let armed = board(&var("QDOS_BOARD")).watchdog.map(|_| "supervisor: watchdog armed for the restart: 1 s");
-    let first = ["supervisor: system stopped by signal 9", UNMOUNT_MARKER, RESTART];
-    let ending = [&first[..], armed.as_slice(), &[EMERGENCY_RESTART, "System ready", "supervisor: powering off (code=0)"]];
+    let first = [KILLED, UNMOUNT_MARKER, FAILURE_RESTART];
+    let ending = [&first[..], armed.as_slice(), &[EMERGENCY_RESTART, "System ready", POWER_OFF]];
     vm.check_board(BOOT_MARKERS, &ending.concat());
     let log = vm.log();
-    assert!(second_boot_ready(&log), "the second boot lacks a boot marker");
+    assert!(again, "the second boot lacks a boot marker");
     assert!(!log.contains(WATCHDOG_RESET), "a restart was reported as a watchdog reset");
     assert!(!log.contains(KERNEL_RESTART), "the restart went through reboot(2)");
 }
@@ -229,19 +220,12 @@ fn a_failed_trial_restarts_with_the_watchdog_armed() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn what_the_system_leaves_is_killed() {
-    let cmdline = format!("{} sysrq_always_enabled", var("QDOS_CMDLINE"));
-    let mut vm = Vm::boot("what_the_system_leaves_is_killed", &cmdline);
+    let mut vm = Vm::boot("what_the_system_leaves_is_killed", "sysrq_always_enabled");
     if vm.booted() {
         vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY));
-        vm.monitor("sendkey alt-sysrq-f");
-        vm.wait_for_exit();
+        vm.end("alt-sysrq-f");
     }
-    let ending = [
-        "supervisor: system stopped by signal 9",
-        "supervisor: reaped what was left: 1 process(es)",
-        UNMOUNT_MARKER,
-        "supervisor: powering off (code=137)",
-    ];
+    let ending = [KILLED, "supervisor: reaped what was left: 1 process(es)", UNMOUNT_MARKER, FAILED_POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
 }
 
@@ -272,50 +256,6 @@ fn a_user_process_that_runs_out_of_memory_is_killed() {
     user_process_ends("a_user_process_that_runs_out_of_memory_is_killed", "oom", &ended);
 }
 
-/// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted
-/// without the kernel's process and memory controllers: its cgroup then has no
-/// limits, which the daemon warns of, and serves all the same.
-#[test]
-#[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_ignores_the_stop_is_killed() {
-    let test = "a_user_process_that_ignores_the_stop_is_killed";
-    let words = "cgroup_disable=pids,memory qd.user-test=ignore-term";
-    let mut vm = Vm::boot(test, &format!("{} {words}", var("QDOS_CMDLINE")));
-    if vm.booted() {
-        // It ignores the signal before it reads the daemon's Hello.
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(&format!("{GOT}hello")));
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
-    }
-    let stopped = "user_process: User process stopped: signal 9";
-    let ending = ["System shutting down", stopped, UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    let unlimited = [
-        " WARN hw: No limit on the user process's processes",
-        " WARN hw: No limit on the user process's memory",
-        " INFO user: cgroup: 0::/user",
-    ];
-    vm.check_board(&[BOOT_MARKERS, &unlimited].concat(), &ending);
-}
-
-/// The stand-in writes to its stderr without pause and ignores SIGTERM: the stop
-/// still kills it and ends cleanly. Without the daemon's limit on its log the x86
-/// VM stops hearing its keyboard, ctrl-alt-del included.
-#[test]
-#[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_floods_the_log_is_stopped() {
-    let test = "a_user_process_that_floods_the_log_is_stopped";
-    let mut vm = Vm::boot(test, &format!("{} qd.user-test=flood", var("QDOS_CMDLINE")));
-    if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(" INFO user: xxxxxxxx"));
-        vm.wait_until(Duration::from_secs(1), |_| false);
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
-    }
-    let stopped = "user_process: User process stopped: signal 9";
-    let ending = ["System shutting down", stopped, UNMOUNT_MARKER, "supervisor: powering off (code=0)"];
-    vm.check_board(BOOT_MARKERS, &ending);
-}
-
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
 /// order, and the supervisor's reap of the stand-in's child before the system
 /// stops on ctrl-alt-del, and nothing left at the stop. The reap is not ordered
@@ -323,7 +263,7 @@ fn a_user_process_that_floods_the_log_is_stopped() {
 /// the stand-in only the child's pid, printed before its end: what it prints
 /// after races its kill.
 fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
-    let mut vm = Vm::boot(test, &format!("{} qd.user-test={word}", var("QDOS_CMDLINE")));
+    let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
     let last = ended[ended.len() - 1];
     // Reaped by the supervisor, its parent once the stand-in is gone.
     let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
@@ -331,11 +271,9 @@ fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
     if vm.booted() {
         vm.wait_until(USER_TIMEOUT, |log| log.contains(last) && reaped(log));
         before_stop = vm.log();
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
+        vm.end("ctrl-alt-delete");
     }
-    let ending = [ended, &["System shutting down", UNMOUNT_MARKER, "supervisor: powering off (code=0)"]].concat();
-    vm.check_board(BOOT_MARKERS, &ending);
+    vm.check_board(BOOT_MARKERS, &[ended, &["System shutting down", UNMOUNT_MARKER, POWER_OFF]].concat());
     let child = child_reaped(&vm.log());
     assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");
     // The child died seconds before the stop, so it cannot be counted here.
@@ -348,30 +286,62 @@ fn child_reaped(log: &str) -> Option<String> {
     Some(format!("supervisor: reaped child {pid} ("))
 }
 
+/// The stand-in ignores SIGTERM: the stop kills it, and ends cleanly. Booted
+/// without the kernel's process and memory controllers: its cgroup then has no
+/// limits, which the daemon warns of, and serves all the same.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_ignores_the_stop_is_killed() {
+    let unlimited = [
+        " WARN hw: No limit on the user process's processes",
+        " WARN hw: No limit on the user process's memory",
+        " INFO user: cgroup: 0::/user",
+    ];
+    let test = "a_user_process_that_ignores_the_stop_is_killed";
+    // It ignores the signal before it reads the daemon's Hello.
+    let ready = format!("{GOT}hello");
+    killed_at_the_stop(test, "cgroup_disable=pids,memory qd.user-test=ignore-term", &ready, &unlimited);
+}
+
+/// The stand-in writes to its stderr without pause and ignores SIGTERM: the stop
+/// still kills it and ends cleanly. Without the daemon's limit on its log the x86
+/// VM stops hearing its keyboard, ctrl-alt-del included.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn a_user_process_that_floods_the_log_is_stopped() {
+    let test = "a_user_process_that_floods_the_log_is_stopped";
+    killed_at_the_stop(test, "qd.user-test=flood", " INFO user: xxxxxxxx", &[]);
+}
+
+/// Boots with `words` and stops the system a second after the log holds `ready`:
+/// the stop kills the stand-in, and ends cleanly.
+fn killed_at_the_stop(test: &str, words: &str, ready: &str, markers: &[&str]) {
+    let mut vm = Vm::boot(test, words);
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(ready));
+        vm.wait_until(Duration::from_secs(1), |_| false);
+        vm.end("ctrl-alt-delete");
+    }
+    let ending = ["System shutting down", "user_process: User process stopped: signal 9", UNMOUNT_MARKER, POWER_OFF];
+    vm.check_board(&[BOOT_MARKERS, markers].concat(), &ending);
+}
+
 /// As above, once the system process has run past the supervisor's 30 s: the
 /// failure reboots, which ends QEMU since it runs with `-no-reboot`. The only test
 /// that outlives the watchdog's timeout, so the only guard on its feeding.
 #[test]
 #[ignore = "boots a VM for over 30 s; run with `just smoke_slow`"]
 fn a_late_failure_reboots() {
-    let cmdline = format!("{} sysrq_always_enabled", var("QDOS_CMDLINE"));
-    let mut vm = Vm::boot("a_late_failure_reboots", &cmdline);
+    let mut vm = Vm::boot("a_late_failure_reboots", "sysrq_always_enabled");
     if vm.booted() {
         // The system process started before the boot markers appeared.
         sleep(Duration::from_secs(31));
         // A watchdog left unfed has reset the machine: the check shows where.
         if !vm.exited() {
-            vm.monitor("sendkey alt-sysrq-i");
-            vm.wait_for_exit();
+            vm.end("alt-sysrq-i");
         }
     }
-    let ending = [
-        "supervisor: system stopped by signal 9",
-        "supervisor: failure log: kept (",
-        UNMOUNT_MARKER,
-        "supervisor: rebooting after a failure (code=137)",
-    ];
-    vm.check_board(BOOT_MARKERS, &ending);
+    vm.check_board(BOOT_MARKERS, &[KILLED, "supervisor: failure log: kept (", UNMOUNT_MARKER, FAILURE_RESTART]);
 }
 
 /// The kernel panics and hangs (`panic=0`), the watchdog resets the machine, and
@@ -386,25 +356,20 @@ fn a_dead_kernel_is_reset() {
         return writeln!(io::stderr(), "{why}").unwrap();
     };
     // A panic hangs, rather than rebooting at once.
-    let cmdline = format!("{} panic=0 sysrq_always_enabled", var("QDOS_CMDLINE"));
-    let mut vm = Vm::boot_with("a_dead_kernel_is_reset", &cmdline, &[]);
+    let words = format!("{} panic=0 sysrq_always_enabled", var("QDOS_CMDLINE"));
+    let mut vm = Vm::boot_from("a_dead_kernel_is_reset", &words, &[], &Media::packed());
     vm.wait_until(BOOT_TIMEOUT, |log| log.contains(marker) && log.contains("System ready"));
-    // Even with no marker, so that a missing watchdog shows as a hang.
+    // Even with no marker, so that a missing watchdog shows as a hang. Then the
+    // timeout, the reset and a whole boot.
     vm.monitor("sendkey alt-sysrq-c");
-    let second_boot_ready = |log: &str| {
-        log.split_once(KERNEL_PANIC).is_some_and(|(_, second)| BOOT_MARKERS.iter().all(|m| second.contains(m)))
-    };
-    // The timeout, the reset and a whole boot.
-    vm.wait_until(BOOT_TIMEOUT, second_boot_ready);
-    if second_boot_ready(&vm.log()) {
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
+    if vm.booted_again(KERNEL_PANIC) {
+        vm.end("ctrl-alt-delete");
     }
     // The panic ends the first boot.
     let log = vm.log();
     let (first, second) = log.split_once(KERNEL_PANIC).unwrap_or((&log, ""));
     let reported = (first.contains(marker), second.contains(marker), second.matches(WATCHDOG_RESET).count());
-    vm.check(&[], &[KERNEL_PANIC, "supervisor: powering off (code=0)"]);
+    vm.check(&[], &[KERNEL_PANIC, POWER_OFF]);
     assert!(
         reported == (true, true, 1) && !first.contains(WATCHDOG_RESET),
         "each boot logs the watchdog, and only the second its reset, once: (first, second, resets) = {reported:?}",
@@ -413,25 +378,30 @@ fn a_dead_kernel_is_reset() {
 
 /// For the companion to say what it heard, once the boot markers are in.
 const COMPANION_TIMEOUT: Duration = Duration::from_secs(5);
+const COMPANION_STARTED: &str = " INFO companion: Started the companion on hvc0 (pid ";
 const COMPANION_UP: &str = " INFO companion: Companion up";
 const COMPANION_SILENT: &str = " WARN companion: Companion silent";
 /// The MCU's hello as the daemon logs it: the first four bytes of its identity.
 const COMPANION_HELLO: &str = " INFO companion: Companion: hello version 1, identity 5a5a5a5a";
 const COMPANION_ENDED: &str = "Companion ended";
 /// How the stop ends it.
-const COMPANION_STOPPED: &str = " INFO companion: Companion stopped: signal 9";
+const COMPANION_STOP: &[&str] = &["System shutting down", " INFO companion: Companion stopped: signal 9"];
 
-/// The MCU says hello, the companion answers, and the daemon logs the hello and
-/// the link up. Boot text and bytes at random on the line change nothing: the
-/// companion still hears the MCU, and the MCU it. At no time does the MCU read
-/// its own frames back, or anything but whole frames.
+/// The companion runs as a user of its own, with no capabilities, as the kernel
+/// says: not root, and not the user process, which can see its pid in its cgroup
+/// but cannot kill it. The MCU says hello, the companion answers, and the daemon
+/// logs the hello and the link up. Boot text and bytes at random on the line
+/// change nothing: the companion still hears the MCU, and the MCU it. At no time
+/// does the MCU read its own frames back, or anything but whole frames.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn the_companion_holds_the_link() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_holds_the_link", "", true);
+fn the_companion_runs_as_its_own_user_and_holds_the_link() {
+    let test = "the_companion_runs_as_its_own_user_and_holds_the_link";
+    let (mut vm, mcu, _socket) = boot_with_mcu(test, "qd.user-test=companion", true, &Media::packed());
+    let tried = " INFO user: kill companion ";
     let (mut after_noise, mut heard, mut through) = (String::new(), false, false);
     if vm.booted() {
-        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
+        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP) && log.contains(tried));
         let mark = vm.log().len();
         let hellos = mcu.hellos().len();
         let boot = b"ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)\r\n";
@@ -455,64 +425,52 @@ fn the_companion_holds_the_link() {
         }
         (through, heard) = (mcu.hellos().len() >= hellos + 5, mcu.heard());
         after_noise = vm.log()[mark..].to_string();
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
+        vm.end("ctrl-alt-delete");
     }
     // First: with an echo nothing else holds.
     mcu.check_clean();
     assert!(through, "the SBC's hellos stopped with the noise");
     assert!(heard, "the SBC's last hello did not hear the MCU");
-    for line in [COMPANION_ENDED, COMPANION_SILENT, "Companion down", "Companion: hello"] {
+    for line in [COMPANION_SILENT, "Companion down", "Companion: hello"] {
         assert!(!after_noise.contains(line), "after the noise: {line}");
     }
-    vm.check_board(BOOT_MARKERS, &[COMPANION_HELLO, COMPANION_UP, "System shutting down", COMPANION_STOPPED]);
+    let log = vm.log();
+    assert!(!log.contains(COMPANION_ENDED), "the companion ended");
+    let pid = log.split_once(COMPANION_STARTED).and_then(|(_, rest)| rest.split_once(", ")).map_or("none", |p| p.0);
+    let started = format!("{COMPANION_STARTED}{pid}, uid 1001 1001 1001 1001, capabilities 0000000000000000)");
+    // The stand-in tries as soon as the companion is there, which can be before the link is up.
+    let denied = format!("{tried}{pid}: Operation not permitted (os error 1)");
+    let ending = [&[&*started, COMPANION_HELLO, COMPANION_UP], COMPANION_STOP].concat();
+    vm.check_board(&[BOOT_MARKERS, &[&denied]].concat(), &ending);
 }
 
-/// The MCU stops: the daemon logs it silent. It starts again under a new session
-/// id: its hello is logged again, and the link is up again.
+/// The MCU's console is plugged in once the system is up: the daemon learns of its
+/// tty from the kernel then, and starts the companion on it. Then the MCU stops:
+/// the daemon logs it silent. It starts again under a new session id: its hello is
+/// logged again, and the link is up again.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_silent_mcu_is_noticed_and_its_return_too() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("a_silent_mcu_is_noticed_and_its_return_too", "", true);
+fn a_console_plugged_in_later_gets_the_companion_which_notices_a_silent_mcu() {
+    let test = "a_console_plugged_in_later_gets_the_companion_which_notices_a_silent_mcu";
+    let (mut vm, mcu, _socket) = boot_with_mcu(test, "", false, &Media::packed());
+    let mut before = String::new();
     if vm.booted() {
+        before = vm.log();
+        vm.monitor("device_add virtconsole,chardev=mcu,id=mcu");
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
         mcu.speak(false);
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_SILENT));
         mcu.restart();
         mcu.speak(true);
-        vm.wait_until(COMPANION_TIMEOUT, |log| log.split_once(COMPANION_SILENT).is_some_and(|(_, after)| after.contains(COMPANION_UP)));
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
+        vm.wait_until(COMPANION_TIMEOUT, |log| after(log, COMPANION_SILENT, COMPANION_UP));
+        vm.end("ctrl-alt-delete");
     }
-    let ending = [COMPANION_HELLO, COMPANION_UP, COMPANION_SILENT, COMPANION_HELLO, COMPANION_UP, COMPANION_STOPPED];
-    vm.check_board(BOOT_MARKERS, &ending);
-    assert!(!vm.log().contains(COMPANION_ENDED), "the companion ended");
-    mcu.check_clean();
-}
-
-/// The companion runs as a user of its own, with no capabilities, as the kernel
-/// says: not root, and not the user process, which can see its pid in its cgroup
-/// but cannot kill it.
-#[test]
-#[ignore = "boots a VM; run with `just smoke`"]
-fn the_companion_runs_as_its_own_user() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("the_companion_runs_as_its_own_user", "qd.user-test=companion", true);
-    let tried = " INFO user: kill companion ";
-    if vm.booted() {
-        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP) && log.contains(tried));
-        // Long enough for its end to be logged, had it been killed.
-        sleep(Duration::from_millis(500));
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
-    }
-    let log = vm.log();
-    let started = " INFO companion: Started the companion on hvc0 (pid ";
-    let pid = log.split_once(started).and_then(|(_, rest)| rest.split_once(", ")).map_or("none", |(pid, _)| pid);
-    let started = format!("{started}{pid}, uid 1001 1001 1001 1001, capabilities 0000000000000000)");
-    let denied = format!("{tried}{pid}: Operation not permitted (os error 1)");
-    // The stand-in tries as soon as the companion is there, which can be before the link is up.
-    vm.check_board(&[BOOT_MARKERS, &[&denied]].concat(), &[&started, COMPANION_UP, "System shutting down", COMPANION_STOPPED]);
-    assert!(!log.contains(COMPANION_ENDED), "the companion ended");
+    assert!(!before.contains("companion:"), "the companion before its console");
+    // On aarch64 the tty's uevent can come before its port opens: a first start
+    // then fails with ENODEV, and the next, a second later, holds.
+    let up = [COMPANION_STARTED, COMPANION_HELLO, COMPANION_UP, COMPANION_SILENT, COMPANION_HELLO, COMPANION_UP];
+    vm.check_board(BOOT_MARKERS, &[&up[..], COMPANION_STOP].concat());
+    assert!(!after(&vm.log(), COMPANION_UP, COMPANION_ENDED), "the companion ended");
     mcu.check_clean();
 }
 
@@ -522,7 +480,7 @@ fn the_companion_runs_as_its_own_user() {
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn a_companion_that_ends_is_started_again() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("a_companion_that_ends_is_started_again", "", true);
+    let (mut vm, mcu, _socket) = boot_with_mcu("a_companion_that_ends_is_started_again", "", true, &Media::packed());
     let ended = " WARN companion: Companion ended: exit code 1";
     let failed = " WARN companion: Starting the companion on hvc0 failed";
     if vm.booted() {
@@ -530,37 +488,13 @@ fn a_companion_that_ends_is_started_again() {
         vm.monitor("device_del mcu");
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(failed));
         vm.monitor("device_add virtconsole,chardev=mcu,id=mcu");
-        let up_again = |log: &str| log.split_once(failed).is_some_and(|(_, after)| after.contains(COMPANION_UP));
         // The backoff, at most 4 s by then, and the link.
-        vm.wait_until(COMPANION_TIMEOUT * 2, up_again);
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
+        vm.wait_until(COMPANION_TIMEOUT * 2, |log| after(log, failed, COMPANION_UP));
+        vm.end("ctrl-alt-delete");
     }
     let again = " INFO companion: Companion: starting again in ";
-    let ending = [COMPANION_UP, ended, again, failed, again, "Started the companion on hvc0", COMPANION_HELLO, COMPANION_UP];
-    vm.check_board(BOOT_MARKERS, &[&ending[..], &["System shutting down", COMPANION_STOPPED]].concat());
-    mcu.check_clean();
-}
-
-/// The MCU's console is plugged in once the system is up: the daemon learns of its
-/// tty from the kernel then, and starts the companion on it.
-#[test]
-#[ignore = "boots a VM; run with `just smoke`"]
-fn a_console_plugged_in_later_gets_the_companion() {
-    let (mut vm, mcu, _socket) = boot_with_mcu("a_console_plugged_in_later_gets_the_companion", "", false);
-    let mut before = String::new();
-    if vm.booted() {
-        before = vm.log();
-        vm.monitor("device_add virtconsole,chardev=mcu,id=mcu");
-        vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
-        vm.monitor("sendkey ctrl-alt-delete");
-        vm.wait_for_exit();
-    }
-    assert!(!before.contains("companion:"), "the companion before its console");
-    let started = " INFO companion: Started the companion on hvc0 (pid ";
-    // On aarch64 the tty's uevent can come before its port opens: a first start
-    // then fails with ENODEV, and the next, a second later, holds.
-    vm.check_board(BOOT_MARKERS, &[started, COMPANION_HELLO, COMPANION_UP, "System shutting down", COMPANION_STOPPED]);
+    let ending = [COMPANION_UP, ended, again, failed, again, COMPANION_STARTED, COMPANION_HELLO, COMPANION_UP];
+    vm.check_board(BOOT_MARKERS, &[&ending[..], COMPANION_STOP].concat());
     mcu.check_clean();
 }
 
@@ -580,17 +514,14 @@ fn a_firmware_that_cannot_be_flashed_uses_its_tries_once() {
         " WARN firmware: The MCU runs firmware 5a5a5a5a: the carried firmware {short} used its 2 flashes \
          without coming up, and nothing else is flashed"
     );
-    let ends = ["System shutting down", COMPANION_STOPPED];
     for boot in 1..=2 {
-        let (mut vm, mcu, _socket) = boot_with_mcu_from(&format!("{test}/{boot}"), "", true, &media);
+        let (mut vm, mcu, _socket) = boot_with_mcu(&format!("{test}/{boot}"), "", true, &media);
         if vm.booted() {
-            let up_after = |log: &str| log.split_once(used.as_str()).is_some_and(|(_, after)| after.contains(COMPANION_UP));
-            vm.wait_until(COMPANION_TIMEOUT * 2, up_after);
+            vm.wait_until(COMPANION_TIMEOUT * 2, |log| after(log, &used, COMPANION_UP));
             // Past the daemon's bound on the MCU's hello after a flash failed, 10 s:
             // nothing more is tried.
             sleep(Duration::from_secs(11));
-            vm.monitor("sendkey ctrl-alt-delete");
-            vm.wait_for_exit();
+            vm.end("ctrl-alt-delete");
         }
         let log = vm.log();
         let counts = (log.matches(FLASHING).count(), log.matches(FLASH_FAILED).count(), log.matches(&used).count());
@@ -599,7 +530,7 @@ fn a_firmware_that_cannot_be_flashed_uses_its_tries_once() {
             1 => (vec![&*carried, &tried_1, FLASH_FAILED, &tried_2, FLASH_FAILED, &used, COMPANION_UP], (2, 2, 1)),
             _ => (vec![&*carried, &used, COMPANION_UP], (0, 0, 1)),
         };
-        vm.check_board(BOOT_MARKERS, &[&ending[..], &ends].concat());
+        vm.check_board(BOOT_MARKERS, &[&ending[..], COMPANION_STOP].concat());
         assert_eq!(counts, expected, "boot {boot}: flashes begun, failed, and the end of the tries");
         assert!(!log.contains(COMPANION_ENDED), "boot {boot}: the companion ended");
         mcu.check_clean();
@@ -642,16 +573,11 @@ fn carrying_firmware(test: &str) -> (Media, [u8; 32]) {
     (media, identity)
 }
 
-/// Boots with `words` and a virtio serial device whose port for the MCU, if
+/// Boots `media` with `words` and a virtio serial device whose port for the MCU, if
 /// `console`, is a console, `hvc0` in the VM; its other end is a socket QEMU serves
 /// in the directory returned, with the MCU on it. Without `console`, the test plugs
 /// it in as `device_add virtconsole,chardev=mcu,id=mcu`.
-fn boot_with_mcu(test: &str, words: &str, console: bool) -> (Vm, Mcu, tempfile::TempDir) {
-    boot_with_mcu_from(test, words, console, &Media::packed())
-}
-
-/// As `boot_with_mcu`, from `media`.
-fn boot_with_mcu_from(test: &str, words: &str, console: bool, media: &Media) -> (Vm, Mcu, tempfile::TempDir) {
+fn boot_with_mcu(test: &str, words: &str, console: bool, media: &Media) -> (Vm, Mcu, tempfile::TempDir) {
     // A socket's path is short: not under `target/`.
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("mcu");
@@ -660,8 +586,7 @@ fn boot_with_mcu_from(test: &str, words: &str, console: bool, media: &Media) -> 
     if console {
         args.extend(["-device", "virtconsole,chardev=mcu,id=mcu"]);
     }
-    let cmdline = format!("panic=-1 {} {words}", var("QDOS_CMDLINE"));
-    let vm = Vm::boot_from(test, &cmdline, &args, media);
+    let vm = Vm::boot_from(test, &format!("{} {words}", var("QDOS_CMDLINE")), &args, media);
     (vm, Mcu::connect(&socket), dir)
 }
 
@@ -710,23 +635,20 @@ fn missing_received(log: &str) -> Vec<String> {
     expected.into_iter().filter(|e| !got.iter().any(|line| matches(e, line))).collect()
 }
 
-/// The stand-in's line for the key `a` pressed, read through the keyboard's
-/// descriptor.
-fn key_a(log: &str) -> String {
-    format!("{READ}input {}: key 30 pressed", keyboard_id(log))
-}
+/// What the stand-in reads from the keyboard's descriptor as `a` is pressed.
+const KEY_A: &str = "key 30 pressed";
 
-/// Its line for the keyboard's descriptor, read once more after its connection
-/// ended: the daemon revoked it before it closed the connection.
-fn revoked(log: &str) -> String {
-    format!("{READ}input {}: No such device (os error 19)", keyboard_id(log))
-}
-
-/// The keyboard's id, as the stand-in was told it last.
-fn keyboard_id(log: &str) -> String {
+/// The stand-in's line for `what` it read from the keyboard's descriptor, under the
+/// id it was told last.
+fn read_line(log: &str, what: &str) -> String {
     let added = format!(" added: keyboard {:?};", board(&var("QDOS_BOARD")).keyboard);
     let ids = log.lines().filter_map(|line| line.split_once(GOT)?.1.strip_prefix("input ")?.split_once(&added));
-    ids.last().map_or("none".into(), |(id, _)| id.into())
+    format!("{READ}input {}: {what}", ids.last().map_or("none", |(id, _)| id))
+}
+
+/// Whether `log` holds `then` after its first `mark`.
+fn after(log: &str, mark: &str, then: &str) -> bool {
+    log.split_once(mark).is_some_and(|(_, rest)| rest.contains(then))
 }
 
 /// Whether `line` is `pattern`, where each `#` stands for a number.
@@ -808,18 +730,14 @@ impl Media {
 }
 
 impl Vm {
-    /// Boots the board's image with `cmdline` added to the kernel command line. A
-    /// reset or a kernel panic ends QEMU.
-    fn boot(test: &str, cmdline: &str) -> Vm {
-        Vm::boot_with(test, &format!("panic=-1 {cmdline}"), &["-no-reboot"])
+    /// Boots the board's image with `words` after the arguments the boot script
+    /// would add. A reset or a kernel panic ends QEMU.
+    fn boot(test: &str, words: &str) -> Vm {
+        Vm::boot_from(test, &format!("{} {words}", var("QDOS_CMDLINE")), &["-no-reboot"], &Media::packed())
     }
 
-    /// As `boot`, with `extra` arguments for QEMU, and only `cmdline` added.
-    fn boot_with(test: &str, cmdline: &str, extra: &[&str]) -> Vm {
-        Vm::boot_from(test, cmdline, extra, &Media::packed())
-    }
-
-    /// As `boot_with`, from `media`.
+    /// Boots `media` with `panic=-1` and `cmdline` added to the kernel command line,
+    /// and `extra` arguments for QEMU.
     fn boot_from(test: &str, cmdline: &str, extra: &[&str], media: &Media) -> Vm {
         let board = board(&var("QDOS_BOARD"));
         let work = common::work_dir("smoke", test);
@@ -849,7 +767,7 @@ impl Vm {
             .args(extra)
             .arg("-append")
             // `quiet`, as the boards have it: the kernel's lines would cut into ours.
-            .arg(format!("console={} quiet {cmdline}", board.console));
+            .arg(format!("console={} quiet panic=-1 {cmdline}", board.console));
         Vm::start(qemu, &work, board.slowdown)
     }
 
@@ -866,5 +784,12 @@ impl Vm {
         self.wait_until(BOOT_TIMEOUT, |log| BOOT_MARKERS.iter().all(|m| log.contains(m)));
         println!("waited {:?} for the boot markers", started.elapsed());
         !self.exited()
+    }
+
+    /// As `booted`, for a second boot, after `end` in the log.
+    fn booted_again(&mut self, end: &str) -> bool {
+        let ready = |log: &str| BOOT_MARKERS.iter().all(|m| after(log, end, m));
+        self.wait_until(BOOT_TIMEOUT, ready);
+        ready(&self.log()) && !self.exited()
     }
 }

@@ -70,24 +70,17 @@ fn keyboard(name: &str) -> (VirtualKeyboard, DeviceId) {
 }
 
 /// A number already announced is not announced again: the scan at boot and the
-/// uevents of the drivers loaded before it both report each device.
+/// uevents of the drivers loaded before it both report each device. Its removal is
+/// announced once too.
 #[tokio::test]
-async fn a_keyboard_is_announced_once() {
+async fn a_keyboard_is_announced_once_and_removed_once() {
     let Some(mut h) = setup() else { return };
     let (_kbd, id) = h.add_keyboard("qdos-input-once").await;
     input::add(&h.bus, id);
     assert!(h.event().await.is_none(), "announced again");
-}
-
-#[tokio::test]
-async fn remove_publishes_device_removed_once() {
-    let Some(mut h) = setup() else { return };
-    let (_kbd, id) = h.add_keyboard("qdos-input-remove").await;
     input::remove(&h.bus, id);
-    match h.event().await {
-        Some(api::Event::DeviceRemoved(removed)) => assert_eq!(removed.0, id.0),
-        other => panic!("expected DeviceRemoved, got {other:?}"),
-    }
+    let removed = h.event().await;
+    assert!(matches!(removed, Some(api::Event::DeviceRemoved(r)) if r.0 == id.0), "expected its removal, got {removed:?}");
     input::remove(&h.bus, id);
     assert!(h.event().await.is_none(), "an unknown device removed");
 }

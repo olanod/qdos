@@ -28,8 +28,9 @@ use std::{
 const SCRIPT_RUN: &str = "QD: boot.scr on";
 /// The root mounted, which starts the 30 s after which a trial commits.
 const ROOT: &str = "Mounted root vda6 at /qdos (read-write)";
-/// A run of the script that booted slot A.
+/// A run of the script that booted slot A, or B.
 const SLOT_A: &[&str] = &["QD: booting slot A", "Booted slot A", "System ready", ROOT];
+const SLOT_B: &[&str] = &["QD: booting slot B", "Booted slot B", "System ready", ROOT];
 /// A run of the script that consumed a trial of B and booted it.
 const TRIAL_B: &[&str] = &["QD: trial of B consumed", "QD: booting slot B", "Booted slot B", "System ready"];
 /// A run of the script that consumed a trial of B whose kernel `booti` refused,
@@ -43,6 +44,10 @@ const KILLED: &[&str] = &[
 ];
 /// How a system stopped by ctrl-alt-del ends.
 const ENDING: &[&str] = &["Unmounted /qdos", "supervisor: powering off (code=0)"];
+/// The partitions before `data` that the boots may write: the state copies, and
+/// slot B too.
+const STATE: &[&str] = &["state1", "state2"];
+const STATE_AND_B: &[&str] = &["state1", "state2", "slot-b"];
 /// The board name in the bundles the tests make.
 const BOARD: &str = "qemu-aarch64";
 /// Emulated.
@@ -56,13 +61,7 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(35);
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn boots_slot_a_and_writes_nothing() {
     let (mut chain, ()) = Chain::boot("boots_slot_a_and_writes_nothing", |_, _| ());
-    if chain.reached(1, SLOT_A) {
-        chain.stop();
-    }
-    // Printed first, so a failure of the log check still shows it.
-    let written = chain.first_write(&[]);
-    chain.check(&[SLOT_A]);
-    assert!(written.is_none(), "the boot wrote before the data partition: {}", written.unwrap());
+    chain.run(&[SLOT_A], &[]);
     assert!(!chain.vm.log().contains("qd.trial"), "a normal boot is flagged as a trial");
 }
 
@@ -72,20 +71,10 @@ fn boots_slot_a_and_writes_nothing() {
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_trial_cut_short_boots_the_committed_slot() {
     let (mut chain, armed) = Chain::boot("a_trial_cut_short_boots_the_committed_slot", arm_b);
-    if chain.reached(1, TRIAL_B) {
-        chain.vm.monitor("system_reset");
-        if chain.reached(2, SLOT_A) {
-            chain.stop();
-        }
-    }
-    let state = chain.state();
-    let written = chain.first_write(&["state1", "state2"]);
-    chain.check(&[TRIAL_B, SLOT_A]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
+    chain.run(&[TRIAL_B, SLOT_A], STATE);
+    chain.assert_state(2, Slot::A, Slot::A, "U-Boot consumes the trial, once");
     assert_eq!(chain.copy(armed.position), armed.blob, "the second boot wrote the state");
-    assert!(written.is_none(), "the boots wrote outside the state and data partitions: {}", written.unwrap());
-    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
-    assert_eq!(chain.trial(2, "A"), Some(false), "the committed slot is flagged as a trial");
+    chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
 }
 
 /// `booti` refuses the trial's kernel, and the script boots A in the same run.
@@ -96,37 +85,26 @@ fn an_unloadable_kernel_falls_back_in_the_same_boot() {
         break_kernel_b(disk, parts);
         arm_b(disk, parts)
     });
-    let fallback = [B_REFUSED, SLOT_A].concat();
-    if chain.reached(1, &fallback) {
-        chain.stop();
-    }
-    let state = chain.state();
-    chain.check(&[&fallback]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
-    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
-    assert_eq!(chain.trial(1, "A"), Some(false), "the fallback in the same run is flagged as a trial");
+    chain.run(&[&[B_REFUSED, SLOT_A].concat()], STATE_AND_B);
+    chain.assert_state(2, Slot::A, Slot::A, "U-Boot consumes the trial, once");
+    chain.assert_trials(&[(1, "B", Some(true)), (1, "A", Some(false))]);
 }
 
-/// A bundle of slot A's image is applied to slot B over zeros, as the updater will, and
-/// B is armed: the trial boots what `apply` wrote.
+/// A bundle of a bootable image is applied to slot B over zeros, as the updater will,
+/// and B is armed: the trial boots what `apply` wrote.
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn an_applied_bundle_boots() {
     let (mut chain, _) = Chain::boot("an_applied_bundle_boots", |disk, parts| {
-        let image = slot_a_image(disk, parts);
+        let (bundle, (image, _)) = signed(disk, parts, b"QDTEST06", 1);
         let b = parts.get("slot-b");
         disk.write_all_at(&vec![0; image.len()], b.start).unwrap();
-        apply_bundle(disk, b, &bundle_of(&image)).unwrap();
+        apply_bundle(disk, b, &bundle).unwrap();
         arm_b(disk, parts)
     });
-    let booted = [TRIAL_B, &[ROOT]].concat();
-    if chain.reached(1, &booted) {
-        chain.stop();
-    }
-    let state = chain.state();
-    chain.check(&[&booted]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "armed and consumed, not yet committed");
-    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    chain.run(&[&[TRIAL_B, &[ROOT]].concat()], STATE_AND_B);
+    chain.assert_state(2, Slot::A, Slot::A, "armed and consumed, not yet committed");
+    chain.assert_trials(&[(1, "B", Some(true))]);
 }
 
 /// A bundle that ends in the middle of its image: `apply` fails after it wiped slot B's
@@ -136,22 +114,14 @@ fn an_applied_bundle_boots() {
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn an_update_cut_short_falls_back_in_the_same_boot() {
     let (mut chain, _) = Chain::boot("an_update_cut_short_falls_back_in_the_same_boot", |disk, parts| {
-        let image = slot_a_image(disk, parts);
-        let whole = bundle_of(&image);
-        let cut = &whole[..whole.len() - image.len() / 2];
-        let error = apply_bundle(disk, parts.get("slot-b"), cut).unwrap_err();
+        let (whole, (image, _)) = signed(disk, parts, b"QDTEST07", 1);
+        let error = apply_bundle(disk, parts.get("slot-b"), &whole[..whole.len() - image.len() / 2]).unwrap_err();
         assert!(matches!(error, bundle::Error::Truncated), "{error}");
         arm_b(disk, parts)
     });
-    let fallback = [&["QD: trial of B consumed", "QD: slot B failed"], SLOT_A].concat();
-    if chain.reached(1, &fallback) {
-        chain.stop();
-    }
-    let state = chain.state();
-    chain.check(&[&fallback]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "U-Boot consumes the trial, once");
-    assert_eq!(chain.trial(1, "B"), None, "slot B was booted");
-    assert_eq!(chain.trial(1, "A"), Some(false), "the fallback in the same run is flagged as a trial");
+    chain.run(&[&[&["QD: trial of B consumed", "QD: slot B failed"], SLOT_A].concat()], STATE_AND_B);
+    chain.assert_state(2, Slot::A, Slot::A, "U-Boot consumes the trial, once");
+    chain.assert_trials(&[(1, "B", None), (1, "A", Some(false))]);
 }
 
 /// The system process of a trial of B is killed before it commits: the supervisor
@@ -174,11 +144,9 @@ fn a_failing_trial_rolls_back() {
         }
     }
     println!("the reboot was seen {rebooted:?} after the VM started");
-    let state = chain.state();
-    chain.check(&[&failed, &rolled_back]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "the trial is consumed and not committed");
-    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
-    assert_eq!(chain.trial(2, "A"), Some(false), "the committed slot is flagged as a trial");
+    chain.check(&[&failed, &rolled_back], STATE);
+    chain.assert_state(2, Slot::A, Slot::A, "the trial is consumed and not committed");
+    chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
     // The system process started after the VM: it ran for less than this.
     assert!(
         rebooted.is_some_and(|t| t < Duration::from_secs(30)),
@@ -209,11 +177,9 @@ fn a_trial_that_cannot_commit_rolls_back() {
     if chain.reached(1, TRIAL_B) && chain.reached(1, &gave_up) && chain.reached(2, SLOT_A) {
         chain.stop();
     }
-    let state = chain.state();
-    chain.check(&[&gave_up, SLOT_A]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "the trial is consumed and not committed");
-    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
-    assert_eq!(chain.trial(2, "A"), Some(false), "the committed slot is flagged as a trial");
+    chain.check(&[&gave_up, SLOT_A], STATE_AND_B);
+    chain.assert_state(2, Slot::A, Slot::A, "the trial is consumed and not committed");
+    chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
 }
 
 /// A trial of B that stays healthy for 30 s commits B, and the reset right after keeps
@@ -223,23 +189,18 @@ fn a_trial_that_cannot_commit_rolls_back() {
 fn an_armed_slot_is_committed() {
     let (mut chain, _) = Chain::boot("an_armed_slot_is_committed", arm_b);
     let committed = [TRIAL_B, &[ROOT, "Committed slot B"]].concat();
-    let again: &[&str] = &["QD: booting slot B", "Booted slot B", "System ready", ROOT];
     if chain.reached(1, &committed) {
         // Not a clean stop, which would hide a commit that never left the guest.
         chain.vm.monitor("system_reset");
-        if chain.reached(2, again) {
+        if chain.reached(2, SLOT_B) {
             // The root was mounted before it was seen.
             sleep(Duration::from_secs(35));
             chain.stop();
         }
     }
-    let written = chain.first_write(&["state1", "state2"]);
-    chain.check(&[&committed, again]);
-    let state = chain.state();
-    assert_eq!(state, chain.factory_plus(3, Slot::B, Slot::B), "armed, consumed and committed, nothing more");
-    assert!(written.is_none(), "the boots wrote outside the state and data partitions: {}", written.unwrap());
-    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
-    assert_eq!(chain.trial(2, "B"), Some(false), "the committed slot is flagged as a trial");
+    chain.check(&[&committed, SLOT_B], STATE);
+    chain.assert_state(3, Slot::B, Slot::B, "armed, consumed and committed, nothing more");
+    chain.assert_trials(&[(1, "B", Some(true)), (2, "B", Some(false))]);
     let log = chain.vm.log();
     let quiet = runs(&log).get(1).is_some_and(|run| !run.contains("Committed slot") && !run.contains("uncommitted"));
     assert!(quiet, "the normal boot after the commit logged about committing");
@@ -256,24 +217,14 @@ fn lost_state_is_written_again() {
             disk.write_all_at(&blank, parts.state(at).start).unwrap();
         }
     });
-    let lost = [
-        &["QD: no valid state copy"],
-        SLOT_A,
-        &["Booted slot A, the boot state was lost", "Committed slot A"],
-    ]
-    .concat();
-    if chain.reached(1, &lost) {
-        chain.stop();
-    }
-    chain.check(&[&lost]);
+    let lost = [&["QD: no valid state copy"], SLOT_A, &["Booted slot A, the boot state was lost", "Committed slot A"]];
+    chain.run(&[&lost.concat()], STATE);
     let fresh = Copies::read(&blank, &blank).write(Slot::A, Slot::A).unwrap();
-    let copies = [Position::First, Position::Second].map(|at| chain.copy(at));
-    println!("state: {:?}", Copies::read(&copies[0], &copies[1]).current());
     let expected = match fresh.position {
         Position::First => [fresh.blob, blank],
         Position::Second => [blank, fresh.blob],
     };
-    assert!(copies == expected, "the copies are not a first write of {:?}", fresh.state);
+    assert!(copies(&chain.disk, &chain.parts) == expected, "the copies are not a first write of {:?}", fresh.state);
     let lost_arg = chain.booting(1, "A").is_some_and(|args| args.iter().any(|a| a == "qd.state=lost"));
     assert!(lost_arg, "slot A was not booted with qd.state=lost");
 }
@@ -283,34 +234,16 @@ fn lost_state_is_written_again() {
 #[test]
 #[ignore = "boots a VM through U-Boot for over 30 s; run with `just bootchain_slow`"]
 fn a_bundle_on_a_drive_is_installed_once() {
-    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_bundle_on_a_drive_is_installed_once", Plugged::Virtio, |disk, parts| {
-        let image = image_of(disk, parts, b"QDTEST01");
-        let (bundle, tag) = signed(&image, 2);
-        (bundle, (image, tag))
-    });
-    let (armed, ignored) = (format!("{tag} on vdb: written to slot B, armed"), format!("{tag} on vdb: ignored, a trial is running"));
-    let installed = [SLOT_A, &[&armed]].concat();
-    let landed = format!("{tag}: committed in slot B");
+    let test = "a_bundle_on_a_drive_is_installed_once";
+    let (mut chain, (image, tag)) = Chain::boot_with_drive(test, Plugged::Virtio, |d, p| signed(d, p, b"QDTEST01", 2));
+    let armed = format!("{tag} on vdb: written to slot B, armed");
+    let ignored = format!("{tag} on vdb: ignored, a trial is running");
+    let (landed, already) = (format!("{tag}: committed in slot B"), format!("{tag} on vdb: already in slot B"));
     let committed = [TRIAL_B, &[ROOT, &ignored, "Committed slot B", &landed]].concat();
-    let already = format!("{tag} on vdb: already in slot B");
-    let again: &[&str] = &["QD: booting slot B", "Booted slot B", "System ready", ROOT, &already];
-    if chain.reached(1, &installed) {
-        chain.vm.monitor("system_reset");
-        if chain.reached(2, &committed) {
-            chain.vm.monitor("system_reset");
-            if chain.reached(3, again) {
-                chain.stop();
-            }
-        }
-    }
-    let state = chain.state();
-    let written = chain.first_write(&["state1", "state2", "slot-b"]);
-    chain.check(&[&installed, &committed, again]);
-    assert_eq!(state, chain.factory_plus(3, Slot::B, Slot::B), "armed, consumed and committed, nothing more");
-    assert!(written.is_none(), "the boots wrote outside the state partitions and slot B: {}", written.unwrap());
+    chain.run(&[&[SLOT_A, &[&armed]].concat(), &committed, &[SLOT_B, &[&already]].concat()], STATE_AND_B);
+    chain.assert_state(3, Slot::B, Slot::B, "armed, consumed and committed, nothing more");
     assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
-    let log = chain.vm.log();
-    assert!(!runs(&log)[2].contains("written to slot"), "the third boot wrote a slot");
+    assert!(!runs(&chain.vm.log())[2].contains("written to slot"), "the third boot wrote a slot");
 }
 
 /// The updater's trial of B is reset before it commits: back in A, the updater checks
@@ -318,30 +251,15 @@ fn a_bundle_on_a_drive_is_installed_once() {
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_trial_cut_short_is_armed_again() {
-    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_trial_cut_short_is_armed_again", Plugged::Virtio, |disk, parts| {
-        let image = image_of(disk, parts, b"QDTEST02");
-        let (bundle, tag) = signed(&image, 2);
-        (bundle, (image, tag))
-    });
-    let (armed, ignored) = (format!("{tag} on vdb: written to slot B, armed"), format!("{tag} on vdb: ignored, a trial is running"));
-    let (not_committed, already) = (format!("{tag}: its trial in slot B did not commit"), format!("{tag} on vdb: already in slot B"));
-    let installed = [SLOT_A, &[&armed]].concat();
-    let trial = [TRIAL_B, &[&ignored]].concat();
+    let test = "a_trial_cut_short_is_armed_again";
+    let (mut chain, (image, tag)) = Chain::boot_with_drive(test, Plugged::Virtio, |d, p| signed(d, p, b"QDTEST02", 2));
+    let armed = format!("{tag} on vdb: written to slot B, armed");
+    let ignored = format!("{tag} on vdb: ignored, a trial is running");
+    let not_committed = format!("{tag}: its trial in slot B did not commit");
+    let already = format!("{tag} on vdb: already in slot B");
     let rearmed = [SLOT_A, &[&not_committed, "Slot B armed again (attempt 2 of 3)", &already]].concat();
-    if chain.reached(1, &installed) {
-        chain.vm.monitor("system_reset");
-        if chain.reached(2, &trial) {
-            chain.vm.monitor("system_reset");
-            if chain.reached(3, &rearmed) {
-                chain.stop();
-            }
-        }
-    }
-    let state = chain.state();
-    let written = chain.first_write(&["state1", "state2", "slot-b"]);
-    chain.check(&[&installed, &trial, &rearmed]);
-    assert_eq!(state, chain.factory_plus(3, Slot::A, Slot::B), "armed, consumed, armed again");
-    assert!(written.is_none(), "the boots wrote outside the state partitions and slot B: {}", written.unwrap());
+    chain.run(&[&[SLOT_A, &[&armed]].concat(), &[TRIAL_B, &[&ignored]].concat(), &rearmed], STATE_AND_B);
+    chain.assert_state(3, Slot::A, Slot::B, "armed, consumed, armed again");
     assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
 }
 
@@ -350,21 +268,12 @@ fn a_trial_cut_short_is_armed_again() {
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_trial_writes_no_slot() {
-    let (mut chain, tag) = Chain::boot_with_drive("a_trial_writes_no_slot", Plugged::Virtio, |disk, parts| {
-        let (bundle, tag) = signed(&image_of(disk, parts, b"QDTEST03"), 3);
+    let (mut chain, (_, tag)) = Chain::boot_with_drive("a_trial_writes_no_slot", Plugged::Virtio, |disk, parts| {
         arm_b(disk, parts);
-        (bundle, tag)
+        signed(disk, parts, b"QDTEST03", 3)
     });
-    let ignored = format!("{tag} on vdb: ignored, a trial is running");
-    let ignored = [TRIAL_B, &[ROOT, &ignored]].concat();
-    if chain.reached(1, &ignored) {
-        chain.stop();
-    }
-    let state = chain.state();
-    let written = chain.first_write(&["state1", "state2"]);
-    chain.check(&[&ignored]);
-    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "armed by hand and consumed, nothing more");
-    assert!(written.is_none(), "the trial wrote outside the state partitions: {}", written.unwrap());
+    chain.run(&[&[TRIAL_B, &[ROOT, &format!("{tag} on vdb: ignored, a trial is running")]].concat()], STATE);
+    chain.assert_state(2, Slot::A, Slot::A, "armed by hand and consumed, nothing more");
 }
 
 /// A card holding a bundle is put into a USB card reader that was there, empty, since
@@ -373,11 +282,8 @@ fn a_trial_writes_no_slot() {
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_card_put_into_a_reader_is_offered() {
-    let (mut chain, (image, tag)) = Chain::boot_with_drive("a_card_put_into_a_reader_is_offered", Plugged::Reader, |disk, parts| {
-        let image = image_of(disk, parts, b"QDTEST05");
-        let (bundle, tag) = signed(&image, 2);
-        (bundle, (image, tag))
-    });
+    let test = "a_card_put_into_a_reader_is_offered";
+    let (mut chain, (image, tag)) = Chain::boot_with_drive(test, Plugged::Reader, |d, p| signed(d, p, b"QDTEST05", 2));
     let polled = "sda is removable: its media is checked every 2000 ms";
     let armed = format!("{tag} on sda: written to slot B, armed");
     let installed = [SLOT_A, &[polled, &armed]].concat();
@@ -387,11 +293,8 @@ fn a_card_put_into_a_reader_is_offered() {
             chain.stop();
         }
     }
-    let state = chain.state();
-    let written = chain.first_write(&["state1", "state2", "slot-b"]);
-    chain.check(&[&installed]);
-    assert_eq!(state, chain.factory_plus(1, Slot::A, Slot::B), "armed, nothing more");
-    assert!(written.is_none(), "the boot wrote outside the state partitions and slot B: {}", written.unwrap());
+    chain.check(&[&installed], STATE_AND_B);
+    chain.assert_state(1, Slot::A, Slot::B, "armed, nothing more");
     assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
 }
 
@@ -401,9 +304,9 @@ fn a_card_put_into_a_reader_is_offered() {
 #[test]
 #[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
 fn a_bad_copy_is_refused_and_a_good_one_installs() {
-    let (mut chain, (image, tag, at)) = Chain::boot_with_drive("a_bad_copy_is_refused_and_a_good_one_installs", Plugged::Virtio, |disk, parts| {
-        let image = image_of(disk, parts, b"QDTEST04");
-        let (mut bundle, tag) = signed(&image, 4);
+    let test = "a_bad_copy_is_refused_and_a_good_one_installs";
+    let (mut chain, (image, tag, at)) = Chain::boot_with_drive(test, Plugged::Virtio, |disk, parts| {
+        let (mut bundle, (image, tag)) = signed(disk, parts, b"QDTEST04", 4);
         let at = bundle.len() - image.len() / 2;
         bundle[at] ^= 1;
         (bundle, (image, tag, at))
@@ -413,19 +316,16 @@ fn a_bad_copy_is_refused_and_a_good_one_installs() {
     let (refused, installed) = ([SLOT_A, &[&refused]].concat(), [SLOT_A, &[&armed]].concat());
     let mut untouched = None;
     if chain.reached(1, &refused) {
-        untouched = Some(chain.first_write(&[]));
+        untouched = Some(chain.written(&[]));
         chain.mend_drive(at);
         chain.vm.monitor("system_reset");
         if chain.reached(2, &installed) {
             chain.stop();
         }
     }
-    let state = chain.state();
-    let written = chain.first_write(&["state1", "state2", "slot-b"]);
-    chain.check(&[&refused, &installed]);
+    chain.check(&[&refused, &installed], STATE_AND_B);
     assert_eq!(untouched, Some(None), "the bad copy was not refused, or the boot wrote before the data partition");
-    assert_eq!(state, chain.factory_plus(1, Slot::A, Slot::B), "armed, nothing more");
-    assert!(written.is_none(), "the boots wrote outside the state partitions and slot B: {}", written.unwrap());
+    chain.assert_state(1, Slot::A, Slot::B, "armed, nothing more");
     assert!(chain.slot_b_is(&image), "slot B is not the bundle's image followed by the factory's zeros");
 }
 
@@ -539,13 +439,26 @@ impl Chain {
 
     /// Stops the system with ctrl-alt-del.
     fn stop(&mut self) {
-        self.vm.monitor("sendkey ctrl-alt-delete");
-        self.vm.wait_for_exit();
+        self.vm.end("ctrl-alt-delete");
+    }
+
+    /// Resets the VM, as a power cut would, once each run of the script but the last
+    /// has printed its markers in `expected`, and stops the system once the last has.
+    /// Then checks as [`Chain::check`].
+    fn run(&mut self, expected: &[&[&str]], writable: &[&str]) {
+        for (run, markers) in (1..).zip(expected) {
+            if !self.reached(run, markers) {
+                break;
+            }
+            if run < expected.len() { self.vm.monitor("system_reset") } else { self.stop() }
+        }
+        self.check(expected, writable);
     }
 
     /// Requires one run of the script for each item of `expected`, each with its
-    /// markers, then the [`ENDING`] of the last.
-    fn check(&mut self, expected: &[&[&str]]) {
+    /// markers, then the [`ENDING`] of the last; and no write before the data
+    /// partition outside the partitions in `writable`.
+    fn check(&mut self, expected: &[&[&str]], writable: &[&str]) {
         let log = self.vm.log();
         let seen = runs(&log);
         let missing: Vec<_> = expected
@@ -555,6 +468,9 @@ impl Chain {
             .flat_map(|(i, (markers, run))| markers.iter().filter(|m| !run.contains(**m)).map(move |m| (i + 1, *m)))
             .collect();
         println!("{} runs of the script, {} expected; missing (run, marker): {missing:?}", seen.len(), expected.len());
+        let [first, second] = copies(&self.disk, &self.parts);
+        println!("state: {:?}", Copies::read(&first, &second).current());
+        let written = self.written(writable);
         self.vm.check(&[], ENDING);
         assert!(
             seen.len() == expected.len() && missing.is_empty(),
@@ -563,13 +479,13 @@ impl Chain {
             seen.len(),
             self.work.display(),
         );
+        assert!(written.is_none(), "the boots wrote outside {writable:?}: {}", written.unwrap());
     }
 
-    /// The copy's current state, printed.
-    fn state(&self) -> State {
-        let state = current(&copies(&self.disk, &self.parts));
-        println!("state: {state:?}");
-        state
+    /// Requires the state `writes` state writes after the factory's.
+    fn assert_state(&self, writes: u32, slot: Slot, next: Slot, why: &str) {
+        let expected = State { seq: Seq::new(self.factory.seq.get() + writes).unwrap(), slot, next };
+        assert_eq!(current(&copies(&self.disk, &self.parts)), expected, "{why}");
     }
 
     /// One state copy of the disk.
@@ -589,31 +505,39 @@ impl Chain {
         Some(line.split_ascii_whitespace().map(str::to_owned).collect())
     }
 
-    /// Whether the `run`th run booted `slot` with `qd.trial`; `None` if it did not boot it.
-    fn trial(&self, run: usize, slot: &str) -> Option<bool> {
-        self.booting(run, slot).map(|args| args.iter().any(|a| a == "qd.trial"))
-    }
-
-    /// The state `writes` state writes after the factory's.
-    fn factory_plus(&self, writes: u32, slot: Slot, next: Slot) -> State {
-        State { seq: Seq::new(self.factory.seq.get() + writes).unwrap(), slot, next }
+    /// Requires, for each `(run, slot, trial)`, that the `run`th run booted `slot`
+    /// with `qd.trial` if `trial` is `Some(true)`, without it if `Some(false)`, and
+    /// did not boot it if `None`.
+    fn assert_trials(&self, expected: &[(usize, &str, Option<bool>)]) {
+        for &(run, slot, trial) in expected {
+            let seen = self.booting(run, slot).map(|args| args.iter().any(|a| a == "qd.trial"));
+            assert_eq!(seen, trial, "run {run} booted slot {slot} with qd.trial (None: did not boot it)");
+        }
     }
 
     /// Whether slot B holds `image` followed by zeros, as the factory's slot does after
     /// its last used block.
     fn slot_b_is(&self, image: &[u8]) -> bool {
-        let b = self.parts.get("slot-b");
-        let mut slot = vec![0; (b.end - b.start) as usize];
-        self.disk.read_exact_at(&mut slot, b.start).unwrap();
+        let slot = read(&self.disk, self.parts.get("slot-b"));
         slot[..image.len()] == *image && slot[image.len()..].iter().all(|&x| x == 0)
     }
 
-    /// Where the copy first differs from the image before the `data` partition, outside
-    /// the partitions named in `skip`, printed.
-    fn first_write(&self, skip: &[&str]) -> Option<String> {
-        let written = first_write(&self.image, &self.disk, &self.parts, skip).unwrap();
-        println!("before the data partition: {}", written.as_deref().unwrap_or("unchanged"));
-        written
+    /// Where the copy first differs from the image before the `data` partition, by
+    /// partition, outside the partitions in `writable`; `None` if it does not.
+    fn written(&self, writable: &[&str]) -> Option<String> {
+        let image = File::open(&self.image).unwrap();
+        let end = self.parts.get("data").start;
+        for at in (0..end).step_by(1 << 20) {
+            let range = at..end.min(at + (1 << 20));
+            let (a, b) = (read(&image, range.clone()), read(&self.disk, range));
+            let mut differs = (0..a.len()).filter(|&i| a[i] != b[i]).map(|i| at + i as u64);
+            if a != b
+                && let Some(byte) = differs.find(|&byte| !writable.contains(&self.parts.of(byte)))
+            {
+                return Some(format!("byte {byte} differs first, in {}", self.parts.of(byte)));
+            }
+        }
+        None
     }
 }
 
@@ -641,40 +565,29 @@ fn arm_b(disk: &File, parts: &Partitions) -> Write {
     write
 }
 
-/// Slot A up to its last block that is not all zeros, as an update would carry it.
-/// qdboot cuts at its last used block, which is later if a file ends in a block of
-/// zeros; here that makes no difference, since what follows the cut in slot B is zeros
-/// too: zeroed by the test, or the factory's bytes, which are slot A's.
-fn slot_a_image(disk: &File, parts: &Partitions) -> Vec<u8> {
-    let a = parts.get("slot-a");
-    let mut image = vec![0; (a.end - a.start) as usize];
-    disk.read_exact_at(&mut image, a.start).unwrap();
+/// A bundle at `version`, signed with the development key the image takes, of slot
+/// A's image with `oem` as its filesystem's OEM name (bytes 3 to 11 of the boot
+/// sector), which nothing reads: a bootable image whose bytes differ from both
+/// slots'. Returns the bundle, the image, and how the daemon names the bundle.
+fn signed(disk: &File, parts: &Partitions, oem: &[u8; 8], version: u64) -> (Vec<u8>, (Vec<u8>, String)) {
+    // Slot A up to its last block that is not all zeros, as an update would carry it.
+    // qdboot cuts at its last used block, which is later if a file ends in a block of
+    // zeros; here that makes no difference, since what follows the cut in slot B is
+    // zeros too: zeroed by the test, or the factory's bytes, which are slot A's.
+    let mut image = read(disk, parts.get("slot-a"));
     let block = bundle::BLOCK as usize;
     let used = image.chunks(block).rposition(|b| b.iter().any(|&x| x != 0)).expect("slot A is empty");
     image.truncate((used + 1) * block);
-    image
-}
-
-/// Slot A's image with `oem` as its filesystem's OEM name (bytes 3 to 11 of the boot
-/// sector), which nothing reads: a bootable image whose bytes differ from both slots'.
-fn image_of(disk: &File, parts: &Partitions, oem: &[u8; 8]) -> Vec<u8> {
-    let mut image = slot_a_image(disk, parts);
     image[3..11].copy_from_slice(oem);
-    image
-}
-
-/// A bundle of `image` at `version`, signed with the development key the image takes,
-/// and how the daemon names it in the log.
-fn signed(image: &[u8], version: u64) -> (Vec<u8>, String) {
-    let keys = common::root().join("keys");
     let mut bundle = vec![];
-    bundle::write(&mut bundle, BOARD, version, image, &dev_key()).unwrap();
+    bundle::write(&mut bundle, BOARD, version, &image, &dev_key()).unwrap();
     // Checked with the key the image carries.
-    let public = VerifyingKey::try_from(&fs::read(keys.join("dev.pub")).unwrap()[..]).expect("keys/dev.pub is a key");
+    let public = fs::read(common::root().join("keys/dev.pub")).unwrap();
+    let public = VerifyingKey::try_from(&public[..]).expect("keys/dev.pub is a key");
     let accept = Accept { key: &public, board: BOARD };
     let id = bundle::read_header(&mut &bundle[..], &accept).expect("keys/dev.key is the private half of keys/dev.pub").id;
     let tag = format!("Bundle {:02x}{:02x}{:02x}{:02x} version {version}", id[0], id[1], id[2], id[3]);
-    (bundle, tag)
+    (bundle, (image, tag))
 }
 
 /// `keys/dev.key`, whose public half `keys/dev.pub` the image carries.
@@ -690,24 +603,20 @@ fn dev_key() -> SigningKey {
     bundle::secret_key(&secret).expect("keys/dev.key is not a bundle secret key")
 }
 
-/// The test's own key; a fixed one is as good as any.
-fn bundle_key() -> SigningKey {
-    bundle::key_pair(&[1; bundle::SEEDS])
-}
-
-/// A bundle of `image` for this board.
-fn bundle_of(image: &[u8]) -> Vec<u8> {
-    let mut out = vec![];
-    bundle::write(&mut out, BOARD, 1, image, &bundle_key()).unwrap();
-    out
-}
-
-/// Applies `bundle` to the slot at `range` of `disk`, as the updater does after its check of the image.
+/// Applies `bundle`, signed with the development key, to the slot at `range` of
+/// `disk`, as the updater does after its check of the image.
 fn apply_bundle(disk: &File, range: Range<u64>, mut bundle: &[u8]) -> Result<(), bundle::Error> {
-    let key = bundle_key().verifying_key();
+    let key = dev_key().verifying_key();
     let accept = Accept { key: &key, board: BOARD };
     let verified = bundle::read_header(&mut bundle, &accept)?;
     bundle::write_image(&mut bundle, &verified.manifest, &mut FileSlot::new(disk, range))
+}
+
+/// The bytes of `disk` in `range`.
+fn read(disk: &File, range: Range<u64>) -> Vec<u8> {
+    let mut bytes = vec![0; (range.end - range.start) as usize];
+    disk.read_exact_at(&mut bytes, range.start).unwrap();
+    bytes
 }
 
 /// Both state copies.
@@ -723,72 +632,31 @@ fn current([first, second]: &[Blob; 2]) -> State {
     Copies::read(first, second).current().expect("a valid state copy").1
 }
 
-/// Overwrites the magic of slot B's arm64 `Image`, so `booti` refuses it. Both slots
-/// hold the same filesystem, so slot A must have the same header at the same place.
+/// The offsets of the sectors of slot B of which `holds` holds: a file's data starts
+/// on a sector.
+fn sectors_of_b(disk: &File, parts: &Partitions, holds: impl Fn(&[u8]) -> bool) -> Vec<u64> {
+    let b = parts.get("slot-b");
+    let slot = read(disk, b.clone());
+    (b.start..).step_by(512).zip(slot.chunks(512)).filter(|(_, sector)| holds(sector)).map(|(at, _)| at).collect()
+}
+
+/// Overwrites the magic of slot B's one arm64 `Image`, `ARMd` at 56 in its header,
+/// so `booti` refuses it.
 fn break_kernel_b(disk: &File, parts: &Partitions) {
-    let (a, b) = (parts.get("slot-a").start, parts.get("slot-b"));
-    let at = kernel(disk, b.clone());
-    let header = |at| {
-        let mut header = [0; 64];
-        disk.read_exact_at(&mut header, at).unwrap();
-        header
-    };
-    assert_eq!(header(at), header(a + at - b.start), "slot A's kernel is elsewhere");
-    disk.write_all_at(b"QDOS", at + 56).unwrap();
+    let found = sectors_of_b(disk, parts, |sector| &sector[56..60] == b"ARMd");
+    assert_eq!(found.len(), 1, "one arm64 Image header in slot B, found {found:?}");
+    disk.write_all_at(b"QDOS", found[0] + 56).unwrap();
 }
 
 /// Puts `module_blacklist=btrfs` into slot B's command line, over a word of the same
 /// length, so that B cannot mount the root, which A can.
 fn no_btrfs_in_b(disk: &File, parts: &Partitions) {
     const WORD: &[u8] = b"vt.global_cursor_default=0";
-    let b = parts.get("slot-b");
-    let mut sector = [0; 512];
-    let lines: Vec<_> = b
-        .step_by(512)
-        .filter(|&at| {
-            disk.read_exact_at(&mut sector, at).unwrap();
-            sector.starts_with(b"bootargs=")
-        })
-        .collect();
+    let lines = sectors_of_b(disk, parts, |sector| sector.starts_with(b"bootargs="));
     assert_eq!(lines.len(), 1, "one command line in slot B, found {lines:?}");
-    disk.read_exact_at(&mut sector, lines[0]).unwrap();
+    let sector = read(disk, lines[0]..lines[0] + 512);
     let at = sector.windows(WORD.len()).position(|w| w == WORD).expect("the board's command line has changed");
     disk.write_all_at(format!("{:1$}", "module_blacklist=btrfs", WORD.len()).as_bytes(), lines[0] + at as u64).unwrap();
-}
-
-/// The offset of the one arm64 `Image` header in `range`, without reading the
-/// filesystem: a file's data starts on a sector, and the header has `ARMd` at 56.
-fn kernel(disk: &File, range: Range<u64>) -> u64 {
-    let mut buf = vec![0; 1 << 20];
-    let mut found = vec![];
-    for at in range.clone().step_by(buf.len()) {
-        let n = buf.len().min((range.end - at) as usize);
-        disk.read_exact_at(&mut buf[..n], at).unwrap();
-        found.extend((0..n).step_by(512).filter(|&i| &buf[i + 56..i + 60] == b"ARMd").map(|i| at + i as u64));
-    }
-    assert_eq!(found.len(), 1, "one arm64 Image header in {range:?}, found {found:?}");
-    found[0]
-}
-
-/// Where `copy` first differs from `image` before the image's `data` partition, by
-/// partition, outside the partitions in `skip`; `None` if it does not.
-fn first_write(image: &Path, copy: &File, parts: &Partitions, skip: &[&str]) -> io::Result<Option<String>> {
-    let image = File::open(image)?;
-    let end = parts.get("data").start;
-    let (mut a, mut b) = (vec![0; 1 << 20], vec![0; 1 << 20]);
-    for at in (0..end).step_by(a.len()) {
-        let n = a.len().min((end - at) as usize);
-        image.read_exact_at(&mut a[..n], at)?;
-        copy.read_exact_at(&mut b[..n], at)?;
-        if a[..n] == b[..n] {
-            continue;
-        }
-        let mut differs = (0..n).filter(|&i| a[i] != b[i]).map(|i| at + i as u64);
-        if let Some(byte) = differs.find(|&byte| !skip.contains(&parts.of(byte))) {
-            return Ok(Some(format!("byte {byte} differs first, in {}", parts.of(byte))));
-        }
-    }
-    Ok(None)
 }
 
 /// The names and byte ranges of the partitions in the image's primary GPT.
