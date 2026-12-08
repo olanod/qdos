@@ -33,8 +33,9 @@ const BOOT_MARKERS: &[&str] = &[
     "Display card0 ready",
     "ready: keyboard",
 ];
-/// The daemon's refusal of the hot-plugged copy of the image.
-const HOTPLUG_MARKER: &str = "also has the root's UUID, not mounted";
+/// The daemon's line for the hot-plugged copy of the image, a removable disk: with a
+/// root mounted, it reads no partition's GPT.
+const HOTPLUG_MARKER: &str = "sda is removable: its media is checked every 2000 ms";
 /// The daemon's line on a board without a watchdog.
 const NO_WATCHDOG: &str = "No watchdog: a hang will not reset the machine";
 /// Kernel: the holder of the watchdog closed it without stopping it, so it runs on.
@@ -117,7 +118,8 @@ const SYSRQ_GRACE: Duration = Duration::from_millis(300);
 
 /// Boots, checks the keyboard's sysrq cannot kill the system, plugs in a USB
 /// stick holding the same image, whose partitions have the same UUIDs, and checks
-/// it is refused, then shuts the machine down with ctrl-alt-del.
+/// the daemon saw it and mounted nothing from it, then shuts the machine down with
+/// ctrl-alt-del.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn boots_and_stops_on_ctrl_alt_del() {
@@ -127,10 +129,10 @@ fn boots_and_stops_on_ctrl_alt_del() {
         vm.wait_until(SYSRQ_GRACE, |_| false);
         // If the system was killed, the check shows how it ended.
         if !vm.exited() {
-            vm.monitor("device_add usb-storage,drive=spare,bus=xhci.0");
+            vm.monitor("device_add usb-storage,drive=spare,bus=xhci.0,removable=on");
             let plugged = Instant::now();
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
-            println!("waited {:?} for the hot-plugged disk to be refused", plugged.elapsed());
+            println!("waited {:?} for the hot-plugged disk to be seen", plugged.elapsed());
             vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log).is_empty());
             // Read through the keyboard's descriptor; ctrl-alt-del's own keys race the stop.
             vm.monitor("sendkey a");
@@ -150,6 +152,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
     vm.check_board(&markers, &ending);
     // The system process stopped its watchdog: the ending ran unguarded.
     assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
+    assert_eq!(log.matches("Mounted root").count(), 1, "a root was mounted from the hot-plugged copy");
 }
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a

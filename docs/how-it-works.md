@@ -65,7 +65,7 @@ kernel and U-Boot) in the profile. The initrd holds the profile's modules alone.
    "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
    appears: the partition named `data` whose GUID, read from its disk's GPT within
    5 s, is the last `qd.root`. A candidate that fails gets four tries, 2, 4 and 6 s
-   apart.
+   apart. Once a root is mounted, no disk's GPT is read for one.
 
 The development loop (`just run`, `just smoke`) boots the kernel directly with only
 `qd.root` (`out/direct.cmdline`), so there is no slot to commit.

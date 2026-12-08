@@ -710,7 +710,8 @@ impl Devices {
     /// Mounts the partition `name` as the root if `qd.root` names it and no root is
     /// mounted yet: the UUID of a partition named `data` is read from its disk's GPT,
     /// within a time limit, and no other partition's disk is opened for it. Otherwise
-    /// only the updater reads it, for a bundle.
+    /// only the updater reads it, for a bundle; once a root is mounted, no GPT is read,
+    /// so a copy of the same card is not looked at.
     async fn add_block(&mut self, name: &str) {
         if !self.disks.insert(name.to_owned()) {
             return;
@@ -720,18 +721,13 @@ impl Devices {
         if let Some(updater) = &self.updater {
             updater.disk(name);
         }
-        let Some(root_uuid) = &self.root_uuid else {
+        let Some(root_uuid) = self.root_uuid.as_ref().filter(|_| self.root.is_none()) else {
             return;
         };
         match storage::part_uuid(name).await {
             Ok(Some(uuid)) if uuid.eq_ignore_ascii_case(root_uuid) => {}
             Ok(_) => return,
             Err(e) => return self.root_failed(name, format_args!("{name}: no partition UUID: {e}")),
-        }
-        // A copy of the same card: the first one seen stays the root.
-        if self.root.is_some() {
-            warn!("{name} also has the root's UUID, not mounted");
-            return;
         }
         match storage::mount_root(name).await {
             Ok(info) => {
@@ -763,8 +759,7 @@ impl Devices {
     /// The root candidate `name` failed, as `why` says: until a root is mounted, it is
     /// tried again a few times, after a wait that grows.
     fn root_failed(&mut self, name: &str, why: fmt::Arguments) {
-        let wait = if self.root.is_none() { self.retries.failed(name, Instant::now()) } else { None };
-        match wait {
+        match self.retries.failed(name, Instant::now()) {
             Some(wait) => {
                 self.disks.remove(name);
                 warn!("{why}; tried again in {} s", wait.as_secs());
