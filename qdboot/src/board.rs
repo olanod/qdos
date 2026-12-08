@@ -372,6 +372,19 @@ mod tests {
     use super::*;
     use crate::lock::Lock;
 
+    const X86: &str = "arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\n";
+    const BOOT: &str = "arch = \"aarch64\"\nmodules = []\n[boot]\nimage = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 32768\n";
+    const UBOOT_ENV: &str = "[boot.uboot_env]\nsize = 0x10000\nset = { bootdelay = \"0\" }\nremove = [\"preboot\"]\n";
+    const FIRMWARE: &str = "companion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\n";
+
+    /// `text` loaded as the profile `name` in `target/test-qdboot`.
+    fn load(name: &str, text: &str) -> io::Result<Board> {
+        let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/test-qdboot/{name}.toml"));
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        fs::write(&profile, text).unwrap();
+        Board::load(&profile)
+    }
+
     /// Each profile loads, its Debian keys match their pins, and its lock fits it and
     /// is written back byte for byte.
     #[test]
@@ -413,17 +426,13 @@ mod tests {
 
     #[test]
     fn debian_keys_are_pinned() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
-        fs::create_dir_all(&dir).unwrap();
-        let profile = dir.join("debian-keys.toml");
         let key = Path::new(env!("CARGO_MANIFEST_DIR")).join("../keys/radxa-archive-2024.gpg");
         let (sha256, fingerprint) = ("da8105278c323c26cd40fcf5958331ab056f09a16194d874e23e70672ef07f05", "EF181314AFE1834694A34CC65D93177D0752732A");
         let keys = |keys: &str| {
             let text = format!(
                 "arch = \"aarch64\"\n[debian]\nurl = \"https://x/y\"\nsuite = \"s\"\ncomponent = \"main\"\narch = \"arm64\"\npackages = []\nkeys = [{keys}]\n"
             );
-            fs::write(&profile, text).unwrap();
-            Board::load(&profile).unwrap().debian.unwrap().keys()
+            load("debian-keys", &text).unwrap().debian.unwrap().keys()
         };
         let pin = |file: &Path, sha256: &str, fingerprint: &str| {
             format!("{{ file = \"{}\", sha256 = \"{sha256}\", fingerprint = \"{fingerprint}\" }}", file.display())
@@ -441,94 +450,39 @@ mod tests {
         }
     }
 
+    /// A profile with a misspelt key or a bad value, or that asks for what it gives
+    /// nothing for, is refused.
     #[test]
-    fn alpine_packages_need_a_release() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
-        fs::create_dir_all(&dir).unwrap();
-        let profile = dir.join("no-alpine.toml");
-        fs::write(&profile, "arch = \"aarch64\"\npackages = [\"linux-virt\"]\n").unwrap();
-        let err = Board::load(&profile).err().unwrap().to_string();
-        assert!(err.contains("without an `alpine` release"), "{err}");
-    }
-
-    #[test]
-    fn dtb_remove_needs_a_dtb() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
-        fs::create_dir_all(&dir).unwrap();
-        let profile = dir.join("dtb-remove.toml");
-        let boot = "arch = \"aarch64\"\nmodules = []\n[boot]\nimage = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 2048\n";
-        fs::write(&profile, format!("{boot}dtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap();
-        let err = Board::load(&profile).err().unwrap().to_string();
-        assert!(err.ends_with("`dtb_remove` without a `dtb` to remove from"), "{err}");
-        fs::write(&profile, format!("{boot}dtb = \"a.dtb\"\ndtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap();
-        assert_eq!(Board::load(&profile).unwrap().boot.unwrap().dtb_remove, ["/soc/mmc/uhs"]);
-    }
-
-    #[test]
-    fn uboot_env_needs_a_firmware() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
-        fs::create_dir_all(&dir).unwrap();
-        let profile = dir.join("uboot-env.toml");
-        let boot = "arch = \"aarch64\"\nmodules = []\n[boot]\nimage = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 32768\n";
-        let env = "[boot.uboot_env]\nsize = 0x10000\nset = { bootdelay = \"0\" }\nremove = [\"preboot\"]\n";
-        fs::write(&profile, format!("{boot}{env}")).unwrap();
-        let err = Board::load(&profile).err().unwrap().to_string();
-        assert!(err.ends_with("`uboot_env` without a `firmware` to take the default environment from"), "{err}");
-        fs::write(&profile, format!("{boot}firmware = {{ file = \"u-boot.bin\", offset = 131072 }}\n{env}")).unwrap();
-        let env = Board::load(&profile).unwrap().boot.unwrap().uboot_env.unwrap();
-        assert_eq!((env.size, env.set["bootdelay"].as_str(), env.remove), (0x10000, "0", vec!["preboot".to_string()]));
-    }
-
-    #[test]
-    fn misspelt_key() {
-        let profile = "arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\npostmarketOS = {}\n";
-        let err = toml::from_str::<Board>(profile).err().unwrap().to_string();
-        assert!(err.contains("unknown field `postmarketOS`"), "{err}");
-    }
-
-    #[test]
-    fn companion_devices() {
-        let profile = |device: &str| format!("arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\ncompanion = \"{device}\"\n");
-        for good in ["hvc0", "303a:1001"] {
-            let board = toml::from_str::<Board>(&profile(good)).unwrap();
-            assert_eq!(board.companion.unwrap().to_string(), good);
-        }
-        let err = toml::from_str::<Board>(&profile("../sda")).err().unwrap().to_string();
-        assert!(err.contains("is neither a tty's name nor a USB vendor:product"), "{err}");
-    }
-
-    #[test]
-    fn companion_firmware() {
-        let profile = |rest: &str| format!("arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = []\n{rest}\n");
-        let t4s3 = "companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }";
-        let board = toml::from_str::<Board>(&profile(t4s3)).unwrap();
-        assert_eq!(board.companion_firmware.unwrap().flash_mib.bytes(), 16 << 20);
-        for (bad, expected) in [
-            ("companion_firmware = { bin = \"t4-s3\", flash_mib = 32 }", "a flash of 32 MiB: from 1 to 16"),
-            ("companion_firmware = { bin = \"t4-s3\", flash_mib = 0 }", "a flash of 0 MiB: from 1 to 16"),
-            ("companion_firmware = { flash_mib = 16 }", "missing field `bin`"),
-            ("companion_firmware = { bin = \"t4-s3\" }", "missing field `flash_mib`"),
+    fn a_profile_that_does_not_hold_together_is_refused() {
+        for (text, expected) in [
+            (format!("{X86}postmarketOS = {{}}\n"), "unknown field `postmarketOS`"),
+            ("arch = \"aarch64\"\npackages = [\"linux-virt\"]\n".into(), "without an `alpine` release"),
+            (format!("{BOOT}dtb_remove = [\"/soc/mmc/uhs\"]\n"), "`dtb_remove` without a `dtb` to remove from"),
+            (format!("{BOOT}{UBOOT_ENV}"), "`uboot_env` without a `firmware` to take the default environment from"),
+            (format!("{X86}{FIRMWARE}"), "`companion_firmware` without a `companion`"),
+            (format!("{X86}companion = \"../sda\"\n"), "is neither a tty's name nor a USB vendor:product"),
+            (format!("{X86}companion_firmware = {{ bin = \"t4-s3\", flash_mib = 32 }}\n"), "a flash of 32 MiB: from 1 to 16"),
+            (format!("{X86}companion_firmware = {{ bin = \"t4-s3\", flash_mib = 0 }}\n"), "a flash of 0 MiB: from 1 to 16"),
+            (format!("{X86}companion_firmware = {{ flash_mib = 16 }}\n"), "missing field `bin`"),
+            (format!("{X86}companion_firmware = {{ bin = \"t4-s3\" }}\n"), "missing field `flash_mib`"),
         ] {
-            let err = toml::from_str::<Board>(&profile(bad)).err().unwrap().to_string();
-            assert!(err.contains(expected), "{bad}: {err}");
+            let err = load("refused", &text).err().unwrap().to_string();
+            assert!(err.contains(expected), "{expected}: {err}");
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-qdboot");
-        fs::create_dir_all(&dir).unwrap();
-        let alone = dir.join("firmware-alone.toml");
-        fs::write(&alone, profile("companion_firmware = { bin = \"t4-s3\", flash_mib = 16 }")).unwrap();
-        let err = Board::load(&alone).err().unwrap().to_string();
-        assert!(err.contains("without a `companion`"), "{err}");
     }
 
     #[test]
-    fn bad_paths() {
-        for bad in ["", "/boot/x", "../x", "a/../../x", "./x"] {
-            assert!(
-                RelativePath::try_from(PathBuf::from(bad)).is_err(),
-                "{bad:?}"
-            );
+    fn a_profile_gives_its_device_tree_environment_and_companion() {
+        let boot = load("dtb-remove", &format!("{BOOT}dtb = \"a.dtb\"\ndtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap().boot.unwrap();
+        assert_eq!(boot.dtb_remove, ["/soc/mmc/uhs"]);
+        let firmware = "firmware = { file = \"u-boot.bin\", offset = 131072 }\n";
+        let env = load("uboot-env", &format!("{BOOT}{firmware}{UBOOT_ENV}")).unwrap().boot.unwrap().uboot_env.unwrap();
+        assert_eq!((env.size, env.set["bootdelay"].as_str(), env.remove), (0x10000, "0", vec!["preboot".to_string()]));
+        for good in ["hvc0", "303a:1001"] {
+            let board = load("companion", &format!("{X86}companion = \"{good}\"\n{FIRMWARE}")).unwrap();
+            assert_eq!(board.companion.unwrap().to_string(), good);
+            assert_eq!(board.companion_firmware.unwrap().flash_mib.bytes(), 16 << 20);
         }
-        assert!(RelativePath::try_from(PathBuf::from("dtbs/a/b.dtb")).is_ok());
     }
 
     #[test]
@@ -548,13 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn module_names() {
+    fn bad_paths_and_module_names_are_refused() {
+        for bad in ["", "/boot/x", "../x", "a/../../x", "./x"] {
+            assert!(RelativePath::try_from(PathBuf::from(bad)).is_err(), "{bad:?}");
+        }
+        assert!(RelativePath::try_from(PathBuf::from("dtbs/a/b.dtb")).is_ok());
         for bad in ["", "virtio gpu", "../btrfs", "kernel/btrfs", "btrfs.ko"] {
             assert!(Module::try_from(bad.to_string()).is_err(), "{bad:?}");
         }
-        assert_eq!(
-            &*Module::try_from("usb-storage".to_string()).unwrap(),
-            "usb_storage"
-        );
+        assert_eq!(&*Module::try_from("usb-storage".to_string()).unwrap(), "usb_storage");
     }
 }

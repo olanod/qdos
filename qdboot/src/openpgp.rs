@@ -492,87 +492,65 @@ mod tests {
     const INRELEASE: &[u8] = include_bytes!("../testdata/a733-trixie-InRelease");
     const RADXA_2024: &[u8] = include_bytes!("../../keys/radxa-archive-2024.gpg");
     const RADXA_2025: &[u8] = include_bytes!("../../keys/radxa-archive-2025.gpg");
+    const TEXT: &str = "Suite: test\n-dash\ntrailing  \n\nSHA256:\n abc 1 main/binary-arm64/Packages\n";
 
     fn error<T>(result: io::Result<T>) -> String {
         result.err().expect("verification should fail").to_string()
     }
 
+    /// Radxa's key reads as GnuPG shows it, and its `InRelease` verifies with either
+    /// key pinned: its first signature, by the 2025 key, on its own.
     #[test]
-    fn radxas_key() {
+    fn radxas_inrelease_verifies() {
         let key = Key::parse(RADXA_2024).unwrap();
         assert_eq!(key.fingerprint(), "EF181314AFE1834694A34CC65D93177D0752732A");
         // Created 2024-03-22, for five years.
         assert_eq!(key.expires, Some(0x65fd3caf + 0x09671891));
-    }
-
-    #[test]
-    fn radxas_inrelease_verifies() {
-        let text = verify_cleartext(INRELEASE, &[Key::parse(RADXA_2024).unwrap()]).unwrap();
+        let text = verify_cleartext(INRELEASE, &[key]).unwrap();
         assert!(text.starts_with("Origin: a733-trixie\n"), "{text}");
         assert!(text.contains(" d27bb2a6b6e27e4ac06680574d34d773e2648cb458e2b0d1356089c5cff24191   164663 main/binary-arm64/Packages\n"));
         assert!(!text.contains("PGP"));
+        assert_eq!(verify_cleartext(INRELEASE, &[Key::parse(RADXA_2025).unwrap()]).unwrap(), text);
     }
 
+    /// A flipped byte does not verify, and each signature by a key not pinned is
+    /// passed over, by its key's fingerprint.
     #[test]
-    fn its_first_signature_verifies_on_its_own() {
-        let text = verify_cleartext(INRELEASE, &[Key::parse(RADXA_2025).unwrap()]).unwrap();
-        assert_eq!(text, verify_cleartext(INRELEASE, &[Key::parse(RADXA_2024).unwrap()]).unwrap());
-    }
-
-    #[test]
-    fn a_flipped_byte_does_not_verify() {
-        let key = Key::parse(RADXA_2024).unwrap();
+    fn radxas_inrelease_flipped_or_not_pinned_is_refused() {
         let mut message = INRELEASE.to_vec();
         let at = message.windows(7).position(|w| w == b"164663 ").unwrap();
         message[at] = b'2';
-        let err = error(verify_cleartext(&message, &[key]));
+        let err = error(verify_cleartext(&message, &[Key::parse(RADXA_2024).unwrap()]));
         assert!(err.contains("EF181314AFE1834694A34CC65D93177D0752732A: does not verify"), "{err}");
-    }
-
-    #[test]
-    fn a_key_not_pinned_is_passed_over() {
         let (_, file, _) = key(1, 0);
         let err = error(verify_cleartext(INRELEASE, &[Key::parse(&file).unwrap()]));
         assert!(err.contains("4AEC337235A97EDD397E3DCD67A474DD40402951: not pinned"), "{err}");
         assert!(err.contains("EF181314AFE1834694A34CC65D93177D0752732A: not pinned"), "{err}");
     }
 
-    const TEXT: &str = "Suite: test\n-dash\ntrailing  \n\nSHA256:\n abc 1 main/binary-arm64/Packages\n";
-
+    /// Signed here: alone or after another signature, by a key not pinned, by another
+    /// key in the pinned one's name, or after the pinned key expired, at 2000.
     #[test]
     fn signed_here() {
-        let (pinned, file, fingerprint) = key(1000, 0);
+        let (pinned, file, fingerprint) = key(1000, 1000);
         let (other, _, other_fingerprint) = key(1000, 0);
         let key = Key::parse(&file).unwrap();
+        let verify = |message: String| verify_cleartext(message.as_bytes(), std::slice::from_ref(&key));
         for signers in [&[(&pinned, fingerprint)][..], &[(&other, other_fingerprint), (&pinned, fingerprint)]] {
-            let text = verify_cleartext(clearsign(TEXT, signers, 2000).as_bytes(), std::slice::from_ref(&key)).unwrap();
             // As signed: without the trailing white space.
-            assert_eq!(text, TEXT.replace("trailing  ", "trailing"));
+            assert_eq!(verify(clearsign(TEXT, signers, 2000)).unwrap(), TEXT.replace("trailing  ", "trailing"));
         }
         // A signature that cannot be read, such as a v5 one, is passed over.
         let created = issuer(&fingerprint, vec![(CREATED, 2000u32.to_be_bytes().to_vec())]);
         let signatures = [packet(SIGNATURE, &[5, 1, 1, 10]), packet(SIGNATURE, &sign(TEXT, &pinned, &created))].concat();
-        verify_cleartext(armor(TEXT, &signatures).as_bytes(), std::slice::from_ref(&key)).unwrap();
-        let err = error(verify_cleartext(armor(TEXT, &signatures[..10]).as_bytes(), std::slice::from_ref(&key)));
+        verify(armor(TEXT, &signatures)).unwrap();
+        let err = error(verify(armor(TEXT, &signatures[..10])));
         assert!(err.contains("a signature: a version 5 signature"), "{err}");
-        let err = error(verify_cleartext(clearsign(TEXT, &[(&other, other_fingerprint)], 2000).as_bytes(), &[key]));
+        let err = error(verify(clearsign(TEXT, &[(&other, other_fingerprint)], 2000)));
         assert!(err.contains("not pinned") && !err.contains("does not verify"), "{err}");
-    }
-
-    #[test]
-    fn signed_by_one_key_in_the_name_of_another() {
-        let (_, file, fingerprint) = key(1000, 0);
-        let (other, _, _) = key(1000, 0);
-        let err = error(verify_cleartext(clearsign(TEXT, &[(&other, fingerprint)], 2000).as_bytes(), &[Key::parse(&file).unwrap()]));
+        let err = error(verify(clearsign(TEXT, &[(&other, fingerprint)], 2000)));
         assert!(err.contains("does not verify"), "{err}");
-    }
-
-    #[test]
-    fn a_key_signs_until_it_expires() {
-        let (private, file, fingerprint) = key(1000, 500);
-        let key = Key::parse(&file).unwrap();
-        verify_cleartext(clearsign(TEXT, &[(&private, fingerprint)], 1500).as_bytes(), std::slice::from_ref(&key)).unwrap();
-        let err = error(verify_cleartext(clearsign(TEXT, &[(&private, fingerprint)], 1501).as_bytes(), &[key]));
+        let err = error(verify(clearsign(TEXT, &[(&pinned, fingerprint)], 2001)));
         assert!(err.contains("after the key expired"), "{err}");
     }
 
@@ -597,21 +575,24 @@ mod tests {
         verify_cleartext(crlf.as_bytes(), &[key]).unwrap();
     }
 
+    /// A signature with a critical subpacket not read here, of another type than
+    /// canonical text, or with another hash than SHA-512 is refused.
     #[test]
     fn other_kinds_of_signature_are_refused() {
         let (private, file, fingerprint) = key(1000, 0);
         let key = Key::parse(&file).unwrap();
-        let created = (CREATED, 2000u32.to_be_bytes().to_vec());
         let critical = (CRITICAL | 20, b"notation".to_vec());
-        let body = sign(TEXT, &private, &issuer(&fingerprint, vec![created, critical]));
-        let signature = Signature::parse(&body).unwrap();
-        let err = error(signature.verify(b"", &key));
-        assert!(err.contains("a critical subpacket of type 20"), "{err}");
-        for (at, value, expected) in [(1, 0x00, "a signature of type 0"), (3, 2, "hash algorithm 2")] {
-            let mut body = sign(TEXT, &private, &issuer(&fingerprint, vec![(CREATED, 2000u32.to_be_bytes().to_vec())]));
+        // More subpackets, and a byte of the signature's body set.
+        for (more, at, value, expected) in [
+            (Some(critical), 1, CANONICAL_TEXT, "a critical subpacket of type 20"),
+            (None, 1, 0x00, "a signature of type 0"),
+            (None, 3, 2, "hash algorithm 2"),
+        ] {
+            let subpackets = [(CREATED, 2000u32.to_be_bytes().to_vec())].into_iter().chain(more).collect();
+            let mut body = sign(TEXT, &private, &issuer(&fingerprint, subpackets));
             body[at] = value;
             let err = error(Signature::parse(&body).unwrap().verify(b"", &key));
-            assert!(err.contains(expected), "{err}");
+            assert!(err.contains(expected), "{expected}: {err}");
         }
     }
 

@@ -463,126 +463,104 @@ mod tests {
     use crate::apk::{Entry, member_len, testing::*};
     use std::collections::HashMap;
 
+    /// A mirror's files by URL.
+    type Files = HashMap<String, Vec<u8>>;
+
     // The lock.
 
     const MAIN: &str = "http://ftp.halifax.rwth-aachen.de/alpine/v3.24/main/x86_64";
     const COMMUNITY: &str = "http://ftp.halifax.rwth-aachen.de/alpine/v3.24/community/x86_64";
     const PROFILE: &str = "arch = \"x86_64\"\nalpine = \"v3.24\"\npackages = [\"linux-virt\"]\n";
+    const SIGNER: &str = ".SIGN.RSA.test.rsa.pub";
+    const RELOCK: &str = "run `qdboot lock --board";
 
     fn board(profile: &str) -> Board {
         toml::from_str(profile).unwrap()
     }
 
+    fn name(name: &str) -> Name {
+        Name::try_from(name.to_owned()).unwrap()
+    }
+
     /// An empty directory under the test binary's own, not in `/tmp`.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::current_exe()
-            .unwrap()
-            .with_file_name("qdboot-tests")
-            .join(name);
+        let dir = std::env::current_exe().unwrap().with_file_name("qdboot-tests").join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
     }
 
-    /// Serves `files` by URL; anything else is a 404.
-    fn server(files: HashMap<String, Vec<u8>>) -> impl Fn(&str, u64) -> io::Result<Vec<u8>> {
-        move |url, _| {
-            files
-                .get(url)
-                .cloned()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{url}: 404")))
-        }
+    /// `test` on a mirror that serves `files`, anything else a 404, and caches in
+    /// `cache`. With no files, a build must work from the cache alone.
+    fn mirror<T>(files: Files, cache: &Path, test: impl FnOnce(&Mirror) -> T) -> T {
+        let keys = keys();
+        let get = move |url: &str, _: u64| {
+            files.get(url).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{url}: 404")))
+        };
+        test(&Mirror { cache: cache.into(), keys: &keys, get: &get })
+    }
+
+    fn lock_from(files: Files, profile: &str, cache: &Path) -> io::Result<Lock> {
+        mirror(files, cache, |m| m.lock(&board(profile)))
     }
 
     /// A mirror whose main repository holds `package()` under an index signed by
     /// `signer`, and whose community repository is empty.
-    fn mirror_files(signer: &str) -> HashMap<String, Vec<u8>> {
+    fn mirror_files(signer: &str) -> Files {
         let (bytes, entry) = package();
-        let (main, _) = signed_index(signer, &[], &format!("{entry}\n"));
-        let (community, _) = signed_index(signer, &[], "");
         HashMap::from([
-            (format!("{MAIN}/APKINDEX.tar.gz"), main),
-            (format!("{COMMUNITY}/APKINDEX.tar.gz"), community),
+            (format!("{MAIN}/APKINDEX.tar.gz"), signed_index(signer, &[], &format!("{entry}\n")).0),
+            (format!("{COMMUNITY}/APKINDEX.tar.gz"), signed_index(signer, &[], "").0),
             (format!("{MAIN}/linux-virt-1.0-r0.apk"), bytes),
         ])
     }
 
-    fn lock_with(signer: &str, cache: &Path) -> io::Result<Lock> {
-        lock_from(mirror_files(signer), PROFILE, cache)
-    }
-
-    fn lock_from(files: HashMap<String, Vec<u8>>, profile: &str, cache: &Path) -> io::Result<Lock> {
-        let (keys, get) = (keys(), server(files));
-        let mirror = Mirror {
-            cache: cache.into(),
-            keys: &keys,
-            get: &get,
-        };
-        mirror.lock(&board(profile))
-    }
-
-    /// The signed mirror's files served where `profile` looks: `from` in each URL
-    /// and in `PROFILE` becomes `to`.
-    fn replayed(from: &str, to: &str, test: &str) -> String {
-        let files = mirror_files(".SIGN.RSA.test.rsa.pub");
-        let files = files.into_iter().map(|(url, bytes)| (url.replace(from, to), bytes));
-        error(lock_from(files.collect(), &PROFILE.replace(from, to), &scratch(test)))
-    }
-
-    #[test]
-    fn lock_refuses_the_index_of_another_release() {
-        for branch in ["v3.2", "v3.25"] {
-            let err = replayed("v3.24", branch, "lock_other_release");
-            assert!(err.contains("the index is of \"v3.24.4-1-gtest\""), "{err}");
-        }
-    }
-
-    #[test]
-    fn lock_refuses_the_index_of_another_arch() {
-        let err = replayed("x86_64", "aarch64", "lock_other_arch");
-        assert!(err.contains("index is for x86_64, not aarch64"), "{err}");
-    }
-
-    /// A lock made from the signed fake mirror, and the path its package is cached at.
+    /// A lock made from the signed mirror, its cache, and the path its package is
+    /// cached at.
     fn locked(test: &str) -> (Lock, PathBuf, PathBuf) {
         let cache = scratch(test);
-        let lock = lock_with(".SIGN.RSA.test.rsa.pub", &cache).unwrap();
-        let path = cache
-            .join("x86_64/ftp.halifax.rwth-aachen.de_alpine_v3.24_main_x86_64")
-            .join("linux-virt-1.0-r0.apk");
-        assert!(path.exists());
+        let lock = lock_from(mirror_files(SIGNER), PROFILE, &cache).unwrap();
+        let path = cache.join("x86_64/ftp.halifax.rwth-aachen.de_alpine_v3.24_main_x86_64/linux-virt-1.0-r0.apk");
         (lock, cache, path)
     }
 
-    /// A mirror that serves nothing: a build must work from the cache alone.
-    fn offline<T>(cache: &Path, test: impl FnOnce(&Mirror) -> T) -> T {
-        let (keys, get) = (keys(), server(HashMap::new()));
-        test(&Mirror {
-            cache: cache.into(),
-            keys: &keys,
-            get: &get,
-        })
+    /// Flips a byte of the file at `path`.
+    fn flip(path: &Path) {
+        let mut bytes = fs::read(path).unwrap();
+        bytes[100] ^= 1;
+        fs::write(path, bytes).unwrap();
     }
 
-    fn linux_virt() -> Name {
-        Name::try_from("linux-virt".to_owned()).unwrap()
+    /// An index signed by a key not pinned, unsigned, or that does not verify is
+    /// refused, and so is the signed index of another release or arch: each row edits
+    /// the main index, and puts `to` for `from` in the URLs and the profile.
+    #[test]
+    fn lock_refuses_an_index_it_cannot_trust() {
+        let index = format!("{MAIN}/APKINDEX.tar.gz");
+        let cases: [(&str, Edit, &str, &str, &str); 6] = [
+            (".SIGN.RSA.other.rsa.pub", |_| {}, "", "", "main/x86_64/APKINDEX.tar.gz: index signed by unknown signer"),
+            (SIGNER, |i| drop(i.drain(..member_len(i).unwrap())), "", "", "unsupported index signature DESCRIPTION"),
+            (SIGNER, |i| *i.last_mut().unwrap() ^= 1, "", "", "does not verify"),
+            (SIGNER, |_| {}, "v3.24", "v3.2", "the index is of \"v3.24.4-1-gtest\""),
+            (SIGNER, |_| {}, "v3.24", "v3.25", "the index is of \"v3.24.4-1-gtest\""),
+            (SIGNER, |_| {}, "x86_64", "aarch64", "index is for x86_64, not aarch64"),
+        ];
+        for (signer, edit, from, to, expected) in cases {
+            let mut files = mirror_files(signer);
+            edit(files.get_mut(&index).unwrap());
+            let files = files.into_iter().map(|(url, bytes)| (url.replace(from, to), bytes)).collect();
+            let err = error(lock_from(files, &PROFILE.replace(from, to), &scratch("lock_refuses")));
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
     }
 
     #[test]
     fn lock_records_the_signed_index() {
         let (lock, _, path) = locked("lock_records");
         let (bytes, _) = package();
-        let [p] = &lock.packages[..] else {
-            panic!("one package")
-        };
-        assert_eq!(
-            (&*p.name, &*p.version, p.repo),
-            ("linux-virt", "1.0-r0", Repo::Main)
-        );
-        assert_eq!(
-            (p.size, &*p.sha256),
-            (bytes.len() as u64, &*sha256_hex(&bytes))
-        );
+        let [p] = &lock.packages[..] else { panic!("one package") };
+        assert_eq!((&*p.name, &*p.version, p.repo), ("linux-virt", "1.0-r0", Repo::Main));
+        assert_eq!((p.size, &*p.sha256), (bytes.len() as u64, &*sha256_hex(&bytes)));
         assert_eq!(fs::read(path).unwrap(), bytes);
 
         let text = lock.to_toml();
@@ -590,102 +568,31 @@ mod tests {
         assert_eq!(parsed.to_toml(), text);
         assert!(parsed.stale(&board(PROFILE)).is_none());
         assert!(lock.changes(Some(&parsed)).is_empty());
-    }
 
-    #[test]
-    fn lock_refuses_unknown_signer() {
-        let err = error(lock_with(
-            ".SIGN.RSA.other.rsa.pub",
-            &scratch("lock_unknown_signer"),
-        ));
-        assert!(
-            err.contains(MAIN) && err.contains("unknown signer"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn lock_refuses_unsigned_index() {
-        let mut files = mirror_files(".SIGN.RSA.test.rsa.pub");
-        let index = files.get_mut(&format!("{MAIN}/APKINDEX.tar.gz")).unwrap();
-        index.drain(..member_len(index).unwrap());
-        let (keys, get) = (keys(), server(files));
-        let mirror = Mirror {
-            cache: scratch("lock_unsigned"),
-            keys: &keys,
-            get: &get,
-        };
-        let err = error(mirror.lock(&board(PROFILE)));
-        assert!(
-            err.contains("unsupported index signature DESCRIPTION"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn lock_refuses_wrongly_signed_index() {
-        let mut files = mirror_files(".SIGN.RSA.test.rsa.pub");
-        let index = files.get_mut(&format!("{MAIN}/APKINDEX.tar.gz")).unwrap();
-        let last = index.len() - 1;
-        index[last] ^= 1;
-        let (keys, get) = (keys(), server(files));
-        let mirror = Mirror {
-            cache: scratch("lock_wrongly_signed"),
-            keys: &keys,
-            get: &get,
-        };
-        let err = error(mirror.lock(&board(PROFILE)));
-        assert!(err.contains("does not verify"), "{err}");
-    }
-
-    #[test]
-    fn locked_build_from_cache() {
-        let (lock, cache, _) = locked("locked_cache");
-        offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)).unwrap();
-    }
-
-    #[test]
-    fn locked_build_downloads_exactly_the_lock() {
-        let (lock, _, _) = locked("locked_download_src");
+        // A build downloads what the lock pins, and the next one reads it from the cache.
         let cache = scratch("locked_download");
-        let (keys, get) = (keys(), server(mirror_files("unused")));
-        let mirror = Mirror {
-            cache: cache.clone(),
-            keys: &keys,
-            get: &get,
-        };
-        mirror.package(&lock, &linux_virt(), ALPINE).unwrap();
-        // The second time it is cached.
-        offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)).unwrap();
+        mirror(mirror_files("unused"), &cache, |m| m.package(&lock, &name("linux-virt"), ALPINE)).unwrap();
+        mirror(Files::new(), &cache, |m| m.package(&lock, &name("linux-virt"), ALPINE)).unwrap();
     }
 
+    /// A cached file the lock does not pin is deleted. A locked version neither cached
+    /// nor on the mirror says to lock again.
     #[test]
-    fn locked_build_rejects_flipped_byte() {
-        let (lock, cache, path) = locked("locked_flipped");
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[100] ^= 1;
-        fs::write(&path, bytes).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)));
-        assert!(err.contains("linux-virt-1.0-r0.apk: SHA-256"), "{err}");
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn locked_build_rejects_wrong_size() {
-        let (mut lock, cache, path) = locked("locked_size");
-        lock.packages[0].size += 1;
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)));
-        assert!(err.contains("size is"), "{err}");
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn locked_version_gone_from_mirror() {
-        let (mut lock, cache, _) = locked("locked_gone");
-        lock.packages[0].version = Name::try_from("0.9-r0".to_owned()).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)));
-        assert!(err.contains("neither cached nor on the mirror"), "{err}");
-        assert!(err.contains("qdboot lock"), "{err}");
+    fn locked_build_refuses_what_the_lock_does_not_pin() {
+        /// A change to the lock or to the cached package.
+        type Change = fn(&mut Lock, &Path);
+        let cases: [(Change, &str, bool); 3] = [
+            (|_, path| flip(path), "linux-virt-1.0-r0.apk: SHA-256", true),
+            (|lock, _| lock.packages[0].size += 1, "size is", true),
+            (|lock, _| lock.packages[0].version = name("0.9-r0"), "neither cached nor on the mirror", false),
+        ];
+        for (edit, expected, deleted) in cases {
+            let (mut lock, cache, path) = locked("locked_refuses");
+            edit(&mut lock, &path);
+            let err = error(mirror(Files::new(), &cache, |m| m.package(&lock, &name("linux-virt"), ALPINE)));
+            assert!(err.contains(expected) && (deleted || err.contains("`qdboot lock`")), "{expected}: {err}");
+            assert_eq!(path.exists(), !deleted, "{expected}");
+        }
     }
 
     /// A name in two repositories is two packages: each is found, and compared with
@@ -695,10 +602,10 @@ mod tests {
         let (mut lock, cache, _) = locked("locked_two_repos");
         lock.postmarketos = Some(Branch::try_from("v25.06".to_owned()).unwrap());
         let mut pmos = toml::from_str::<Locked>(&toml::to_string(&lock.packages[0]).unwrap()).unwrap();
-        (pmos.repo, pmos.version) = (Repo::Postmarketos, Name::try_from("2.0-r0".to_owned()).unwrap());
+        (pmos.repo, pmos.version) = (Repo::Postmarketos, name("2.0-r0"));
         lock.packages.insert(0, pmos);
-        offline(&cache, |m| m.package(&lock, &linux_virt(), ALPINE)).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_virt(), PMOS)));
+        mirror(Files::new(), &cache, |m| m.package(&lock, &name("linux-virt"), ALPINE)).unwrap();
+        let err = error(mirror(Files::new(), &cache, |m| m.package(&lock, &name("linux-virt"), PMOS)));
         assert!(err.contains("postmarketos/v25.06/x86_64/linux-virt-2.0-r0.apk"), "{err}");
 
         let old: Lock = toml::from_str(&lock.to_toml()).unwrap();
@@ -707,83 +614,50 @@ mod tests {
         assert_eq!(lock.changes(Some(&old)), ["linux-virt 2.0-r0 (removed)"]);
     }
 
-    /// `Lock::load` on `lock` for `profile`.
-    fn load(test: &str, lock: &str, profile: &str) -> String {
-        let dir = scratch(test);
-        fs::write(dir.join("board.lock"), lock).unwrap();
-        error(Lock::load(&dir.join("board.toml"), &board(profile)))
-    }
-
+    /// A lock that is missing, lacks an entry, or was made for another release or
+    /// arch says to lock again; one with a bad name is refused.
     #[test]
-    fn lock_missing() {
-        let err = error(Lock::load(
-            &scratch("lock_missing").join("board.toml"),
-            &board(PROFILE),
-        ));
-        assert!(err.contains("run `qdboot lock --board"), "{err}");
-    }
-
-    #[test]
-    fn lock_missing_entry() {
-        let (mut lock, _, _) = locked("lock_missing_entry_src");
+    fn a_lock_that_does_not_fit_the_profile_is_refused() {
+        let (mut lock, _, _) = locked("lock_load_src");
+        let full = lock.to_toml();
         lock.packages.clear();
-        let err = load("lock_missing_entry", &lock.to_toml(), PROFILE);
-        assert!(err.contains("no entry for linux-virt"), "{err}");
-        assert!(err.contains("run `qdboot lock --board"), "{err}");
+        let bad_name = "arch = \"x86_64\"\nalpine = \"v3.24\"\n\n[[package]]\nname = \"linux-virt\"\n\
+                        version = \"../../x\"\nrepo = \"main\"\nsize = 1\nsha256 = \"\"\n";
+        let cases = [
+            (None, PROFILE.to_owned(), &[RELOCK][..]),
+            (Some(lock.to_toml()), PROFILE.to_owned(), &["no entry for linux-virt", RELOCK]),
+            (Some(full.clone()), PROFILE.replace("v3.24", "v3.23"), &["made for x86_64 Alpine v3.24", RELOCK]),
+            (Some(full), PROFILE.replace("x86_64", "aarch64"), &["wants aarch64", RELOCK]),
+            (Some(bad_name.to_owned()), PROFILE.to_owned(), &["not a valid name"]),
+        ];
+        for (text, profile, expected) in cases {
+            let dir = scratch("lock_load");
+            if let Some(text) = text {
+                fs::write(dir.join("board.lock"), text).unwrap();
+            }
+            let err = error(Lock::load(&dir.join("board.toml"), &board(&profile)));
+            assert!(expected.iter().all(|e| err.contains(e)), "{expected:?}: {err}");
+        }
     }
 
+    /// What a profile or a repository names ends up in paths and URLs.
     #[test]
-    fn lock_branch_mismatch() {
-        let (lock, _, _) = locked("lock_branch_src");
-        let err = load(
-            "lock_branch",
-            &lock.to_toml(),
-            &PROFILE.replace("v3.24", "v3.23"),
+    fn bad_names_branches_urls_and_pool_paths_are_refused() {
+        fn check<T: TryFrom<String>>(bad: &[&str], good: &[&str]) {
+            for text in bad {
+                assert!(T::try_from(text.to_string()).is_err(), "{text:?}");
+            }
+            for text in good {
+                assert!(T::try_from(text.to_string()).is_ok(), "{text:?}");
+            }
+        }
+        check::<Name>(
+            &["", "../x", "a/b", "a..b", ".hidden", "-flag", "a b", "a\nb", "a%2f"],
+            &["linux-virt", "6.18.66-r0", "libstdc++", "x86_64", "1.2_git20250101-r1"],
         );
-        assert!(err.contains("made for x86_64 Alpine v3.24"), "{err}");
-        assert!(err.contains("run `qdboot lock --board"), "{err}");
-    }
-
-    #[test]
-    fn lock_arch_mismatch() {
-        let (lock, _, _) = locked("lock_arch_src");
-        let err = load(
-            "lock_arch",
-            &lock.to_toml(),
-            &PROFILE.replace("x86_64", "aarch64"),
-        );
-        assert!(err.contains("wants aarch64"), "{err}");
-    }
-
-    #[test]
-    fn bad_names() {
-        for bad in [
-            "", "../x", "a/b", "a..b", ".hidden", "-flag", "a b", "a\nb", "a%2f",
-        ] {
-            assert!(Name::try_from(bad.to_owned()).is_err(), "{bad:?}");
-        }
-        for good in [
-            "linux-virt",
-            "6.18.66-r0",
-            "libstdc++",
-            "x86_64",
-            "1.2_git20250101-r1",
-        ] {
-            assert!(Name::try_from(good.to_owned()).is_ok(), "{good:?}");
-        }
-        for bad in [
-            "latest-stable",
-            "edge",
-            "v3",
-            "v3.24/main",
-            "v3.24.1",
-            "3.24",
-        ] {
-            assert!(Branch::try_from(bad.to_owned()).is_err(), "{bad:?}");
-        }
-        let lock = "arch = \"x86_64\"\nalpine = \"v3.24\"\n\n[[package]]\nname = \"linux-virt\"\n\
-                    version = \"../../x\"\nrepo = \"main\"\nsize = 1\nsha256 = \"\"\n";
-        assert!(load("bad_names", lock, PROFILE).contains("not a valid name"));
+        check::<Branch>(&["latest-stable", "edge", "v3", "v3.24/main", "v3.24.1", "3.24"], &["v3.24"]);
+        check::<Url>(&["ftp://x", "https://", "https://x/", "https://x/../y", "https://x?y", "https://user@x", "x"], &[REPO]);
+        check::<PoolPath>(&["", "/pool/x.deb", "pool//x.deb", "pool/../x.deb", "pool/x y.deb"], &[DEB_PATH]);
     }
 
     // A Debian repository.
@@ -800,30 +674,27 @@ mod tests {
         xz.finish().unwrap()
     }
 
-    /// A tar whose paths start with `./`, as dpkg-deb writes them; the tar crate's
-    /// own path setter would drop it.
-    fn dot_tar(files: &[(&str, &[u8])]) -> Vec<u8> {
+    /// A kernel package with one module, xz-compressed in an xz data tar whose paths
+    /// start with `./`, as dpkg-deb writes them; the tar crate's own path setter would
+    /// drop it.
+    fn deb() -> Vec<u8> {
         let mut tar = tar::Builder::new(Vec::new());
+        let module = xz(ELF);
+        let files: [(&str, &[u8]); 3] = [
+            ("boot/vmlinuz-1", b"kernel"),
+            ("lib/modules/1/kernel/fs/btrfs/btrfs.ko.xz", &module),
+            ("lib/modules/1/modules.dep", b"kernel/fs/btrfs/btrfs.ko.xz:\n"),
+        ];
         for (path, data) in files {
             let mut header = tar::Header::new_ustar();
             header.as_ustar_mut().unwrap().name[..path.len() + 2].copy_from_slice(format!("./{path}").as_bytes());
             header.set_size(data.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
-            tar.append(&header, *data).unwrap();
+            tar.append(&header, data).unwrap();
         }
-        tar.into_inner().unwrap()
-    }
-
-    /// A kernel package with one module, xz-compressed in an xz data tar.
-    fn deb() -> Vec<u8> {
-        let module = xz(ELF);
-        let data = dot_tar(&[
-            ("boot/vmlinuz-1", b"kernel"),
-            ("lib/modules/1/kernel/fs/btrfs/btrfs.ko.xz", &module),
-            ("lib/modules/1/modules.dep", b"kernel/fs/btrfs/btrfs.ko.xz:\n"),
-        ]);
-        deb::testing::ar(&[("debian-binary", b"2.0\n"), ("control.tar.xz", b"unread"), ("data.tar.xz", &xz(&data))])
+        let data = xz(&tar.into_inner().unwrap());
+        deb::testing::ar(&[("debian-binary", b"2.0\n"), ("control.tar.xz", b"unread"), ("data.tar.xz", &data)])
     }
 
     /// A key, its file in the test's directory and a profile that pins it.
@@ -849,7 +720,7 @@ mod tests {
 
     /// The repository's files, its `Release` of `suite`, signed by `signer`, and the
     /// package for `arch`.
-    fn debian_files(signer: &Signer, suite: &str, arch: &str) -> HashMap<String, Vec<u8>> {
+    fn debian_files(signer: &Signer, suite: &str, arch: &str) -> Files {
         let deb = deb();
         let packages = format!(
             "Package: linux-image\nVersion: 1.0-1\nArchitecture: {arch}\nFilename: {DEB_PATH}\nSize: {}\nSHA256: {}\n\n\
@@ -870,130 +741,75 @@ mod tests {
         ])
     }
 
-    fn debian_lock(test: &str, edit: impl FnOnce(&mut HashMap<String, Vec<u8>>)) -> io::Result<(Lock, PathBuf)> {
-        let signer = signer(&format!("{test}-key"));
-        let mut files = debian_files(&signer, "test", "arm64");
-        edit(&mut files);
-        let cache = scratch(test);
-        Ok((lock_from(files, &signer.profile, &cache)?, cache))
-    }
-
-    fn linux_image() -> Name {
-        Name::try_from("linux-image".to_owned()).unwrap()
-    }
-
+    /// The lock pins the package as the signed index gives it. A build reads it from
+    /// the cache with its paths relative, so that its module is found through its
+    /// `modules.dep` and unpacked from xz, and a cached file it does not pin is deleted.
     #[test]
     fn debian_lock_records_the_signed_index() {
-        let (lock, cache) = debian_lock("debian_lock", |_| {}).unwrap();
+        use crate::modules::{Pack, Selection, unpack};
+        let (signer, cache) = (signer("debian_lock-key"), scratch("debian_lock"));
+        let lock = lock_from(debian_files(&signer, "test", "arm64"), &signer.profile, &cache).unwrap();
         let [p] = &lock.packages[..] else { panic!("one package") };
         assert_eq!((&*p.name, &*p.version, p.repo, p.file.as_deref()), ("linux-image", "1.0-1", Repo::Debian, Some(DEB_PATH)));
         assert_eq!((p.size, &*p.sha256), (deb().len() as u64, &*sha256_hex(&deb())));
         let cached = cache.join("aarch64/repo.example_debian_pool_main_l_linux/linux-image_1.0-1_arm64.deb");
-        assert_eq!(fs::read(cached).unwrap(), deb());
+        assert_eq!(fs::read(&cached).unwrap(), deb());
 
         let text = lock.to_toml();
         let parsed: Lock = toml::from_str(&text).unwrap();
         assert_eq!(parsed.to_toml(), text);
-        assert!(parsed.stale(&board(&signer("debian_lock-profile").profile)).is_none());
+        assert!(parsed.stale(&board(&signer.profile)).is_none());
 
-        // Built offline from the cache, with the paths relative.
-        let package = offline(&cache, |m| m.package(&lock, &linux_image(), DEBIAN)).unwrap();
-        let mut paths = Vec::new();
-        package
-            .process_entries(|path, _| {
-                paths.push(path);
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(paths[0], Path::new("boot/vmlinuz-1"));
-    }
-
-    /// The module of a `.deb` is found through its `modules.dep` and unpacked from xz.
-    #[test]
-    fn debian_modules_are_selected_and_unpacked() {
-        use crate::modules::{Pack, Selection, unpack};
-        let package = Package::deb(deb()).unwrap();
-        let wanted = ["btrfs".to_owned().try_into().unwrap()];
-        let selection = Selection::of(&package, &wanted).unwrap().expect("a modules.dep");
+        let build = || mirror(Files::new(), &cache, |m| m.package(&lock, &name("linux-image"), DEBIAN));
+        let package = build().unwrap();
+        let selection = Selection::of(&package, &["btrfs".to_owned().try_into().unwrap()]).unwrap().expect("a modules.dep");
         assert_eq!(selection.names().collect::<Vec<_>>(), ["btrfs"]);
-        let mut unpacked = Vec::new();
+        let (mut paths, mut unpacked) = (Vec::new(), Vec::new());
         package
             .process_entries(|path, entry| {
                 if let (Entry::File(file), Pack::Module(name)) = (entry, selection.pack(&path)) {
                     unpacked.push((name.to_owned(), unpack(&path, file)?));
                 }
+                paths.push(path);
                 Ok(())
             })
             .unwrap();
+        assert_eq!(paths[0], Path::new("boot/vmlinuz-1"));
         assert_eq!(unpacked, [("btrfs".to_owned(), ELF.to_vec())]);
-    }
-
-    #[test]
-    fn debian_lock_refuses_a_bad_signature() {
-        let err = error(debian_lock("debian_bad_signature", |files| {
-            let inrelease = files.get_mut(&format!("{DISTS}/InRelease")).unwrap();
-            let at = inrelease.windows(5).position(|w| w == b"Suite").unwrap();
-            inrelease[at + 7] ^= 1;
-        }));
-        assert!(err.contains("InRelease: no signature by a pinned key verifies") && err.contains("does not verify"), "{err}");
-    }
-
-    #[test]
-    fn debian_lock_refuses_a_key_not_pinned() {
-        let other = signer("debian_not_pinned-other");
-        let err = error(debian_lock("debian_not_pinned", |files| *files = debian_files(&other, "test", "arm64")));
-        assert!(err.contains("not pinned"), "{err}");
-    }
-
-    #[test]
-    fn debian_lock_refuses_another_suite_or_arch() {
-        let signer = signer("debian_other-key");
-        for (suite, arch, expected) in [("other", "arm64", "of suite \"other\""), ("test", "amd64", "has it for amd64, not arm64")] {
-            let err = error(lock_from(debian_files(&signer, suite, arch), &signer.profile, &scratch("debian_other")));
-            assert!(err.contains(expected), "{err}");
-        }
-    }
-
-    #[test]
-    fn debian_lock_refuses_a_tampered_index() {
-        let packages = format!("{DISTS}/main/binary-arm64/Packages");
-        let flip = |files: &mut HashMap<String, Vec<u8>>| files.get_mut(&packages).unwrap()[3] ^= 1;
-        let err = error(debian_lock("debian_tampered_index", flip));
-        assert!(err.contains("Packages: SHA-256 is") && err.contains("InRelease says"), "{err}");
-        let err = error(debian_lock("debian_longer_index", |files| files.get_mut(&packages).unwrap().push(b'\n')));
-        assert!(err.contains("Packages: size is") && err.contains("InRelease says"), "{err}");
-    }
-
-    #[test]
-    fn debian_lock_refuses_a_tampered_package() {
-        let deb = format!("{REPO}/{DEB_PATH}");
-        let err = error(debian_lock("debian_tampered_deb", |files| *files.get_mut(&deb).unwrap().last_mut().unwrap() ^= 1));
-        assert!(err.contains("arm64.deb: SHA-256 is") && err.contains("the index says"), "{err}");
-        let err = error(debian_lock("debian_longer_deb", |files| files.get_mut(&deb).unwrap().push(0)));
-        assert!(err.contains("arm64.deb: size is") && err.contains("the index says"), "{err}");
-    }
-
-    #[test]
-    fn locked_debian_build_rejects_a_tampered_cache() {
-        let (lock, cache) = debian_lock("debian_locked_flipped", |_| {}).unwrap();
-        let path = cache.join("aarch64/repo.example_debian_pool_main_l_linux/linux-image_1.0-1_arm64.deb");
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[100] ^= 1;
-        fs::write(&path, bytes).unwrap();
-        let err = error(offline(&cache, |m| m.package(&lock, &linux_image(), DEBIAN)));
+        flip(&cached);
+        let err = error(build());
         assert!(err.contains("arm64.deb: SHA-256") && err.contains("the lock says"), "{err}");
-        assert!(!path.exists());
+        assert!(!cached.exists());
     }
 
+    /// A Release no pinned key signed, or not of the profile's suite or arch, is
+    /// refused, and so is an index or a package that does not match what vouches for it.
     #[test]
-    fn bad_urls_and_pool_paths() {
-        for bad in ["ftp://x", "https://", "https://x/", "https://x/../y", "https://x?y", "https://user@x", "x"] {
-            assert!(Url::try_from(bad.to_owned()).is_err(), "{bad:?}");
+    fn debian_lock_refuses_what_is_not_vouched_for() {
+        let (pinned, other) = (signer("debian_refuses-key"), signer("debian_refuses-other"));
+        let file = |url: String, edit: Edit| {
+            let mut files = debian_files(&pinned, "test", "arm64");
+            edit(files.get_mut(&url).unwrap());
+            files
+        };
+        let (packages, deb) = (format!("{DISTS}/main/binary-arm64/Packages"), format!("{REPO}/{DEB_PATH}"));
+        let suite = |f: &mut Vec<u8>| {
+            let at = f.windows(5).position(|w| w == b"Suite").unwrap();
+            f[at + 7] ^= 1;
+        };
+        let cases: [(Files, &[&str]); 8] = [
+            (file(format!("{DISTS}/InRelease"), suite), &["InRelease: no signature by a pinned key verifies", "does not verify"]),
+            (debian_files(&other, "test", "arm64"), &["not pinned"]),
+            (debian_files(&pinned, "other", "arm64"), &["of suite \"other\""]),
+            (debian_files(&pinned, "test", "amd64"), &["has it for amd64, not arm64"]),
+            (file(packages.clone(), |f| f[3] ^= 1), &["Packages: SHA-256 is", "InRelease says"]),
+            (file(packages, |f| f.push(b'\n')), &["Packages: size is", "InRelease says"]),
+            (file(deb.clone(), |f| *f.last_mut().unwrap() ^= 1), &["arm64.deb: SHA-256 is", "the index says"]),
+            (file(deb, |f| f.push(0)), &["arm64.deb: size is", "the index says"]),
+        ];
+        for (files, expected) in cases {
+            let err = error(lock_from(files, &pinned.profile, &scratch("debian_refuses")));
+            assert!(expected.iter().all(|e| err.contains(e)), "{expected:?}: {err}");
         }
-        assert!(Url::try_from(REPO.to_owned()).is_ok());
-        for bad in ["", "/pool/x.deb", "pool//x.deb", "pool/../x.deb", "pool/x y.deb"] {
-            assert!(PoolPath::try_from(bad.to_owned()).is_err(), "{bad:?}");
-        }
-        assert!(PoolPath::try_from(DEB_PATH.to_owned()).is_ok());
     }
 }

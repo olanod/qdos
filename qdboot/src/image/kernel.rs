@@ -55,10 +55,14 @@ mod tests {
         image
     }
 
-    fn zboot(payload: &[u8]) -> Vec<u8> {
+    fn gzip(payload: &[u8]) -> Vec<u8> {
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(payload).unwrap();
-        let gz = gz.finish().unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn zboot(payload: &[u8]) -> Vec<u8> {
+        let gz = gzip(payload);
         let mut kernel = vec![0; 512];
         kernel[..2].copy_from_slice(b"MZ");
         kernel[4..8].copy_from_slice(b"zimg");
@@ -69,25 +73,12 @@ mod tests {
         kernel
     }
 
+    /// A raw image is kept, and one in zboot or gzip unpacked.
     #[test]
-    fn a_raw_image_is_kept() {
-        assert_eq!(arm64_image(&raw_image()).unwrap(), raw_image());
-    }
-
-    fn gzip(payload: &[u8]) -> Vec<u8> {
-        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
-        gz.write_all(payload).unwrap();
-        gz.finish().unwrap()
-    }
-
-    #[test]
-    fn zboot_is_unpacked() {
-        assert_eq!(arm64_image(&zboot(&raw_image())).unwrap(), raw_image());
-    }
-
-    #[test]
-    fn gzip_is_unpacked() {
-        assert_eq!(arm64_image(&gzip(&raw_image())).unwrap(), raw_image());
+    fn an_image_is_kept_or_unpacked() {
+        for kernel in [raw_image(), zboot(&raw_image()), gzip(&raw_image())] {
+            assert_eq!(arm64_image(&kernel).unwrap(), raw_image());
+        }
     }
 
     #[test]

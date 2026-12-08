@@ -148,30 +148,11 @@ pub fn guid_text(guid: &[u8; 16]) -> String {
 mod tests {
     use super::*;
 
+    /// Both tables are written, with each partition's type and name, and the daemon's
+    /// reader finds each GUID written, from either table, as `guid_text` writes it for
+    /// `qd.root`.
     #[test]
-    fn writes_both_tables() {
-        let size = 64 << 20;
-        let mut buf = vec![0u8; size as usize];
-        let parts = [
-            Partition { name: "boot", kind: BASIC_DATA, first: 2048, last: 4095 },
-            Partition { name: "data", kind: LINUX, first: 4096, last: last_usable(size) },
-        ];
-        write(&mut io::Cursor::new(&mut buf), size, &parts).unwrap();
-
-        assert_eq!(&buf[510..512], &[0x55, 0xAA]);
-        let last = size as usize - 512;
-        for (header, entries) in [(512, 1024), (last, last - ENTRIES_BYTES)] {
-            assert_eq!(&buf[header..header + 8], GPT_SIGNATURE);
-            let entry = &buf[entries + ENTRY_SIZE..entries + 2 * ENTRY_SIZE];
-            assert_eq!(&entry[..16], &LINUX);
-            assert_eq!(&entry[56..66], b"d\0a\0t\0a\0\0\0");
-        }
-    }
-
-    /// The daemon's reader finds each GUID written, from either table, as `guid_text`
-    /// writes it for `qd.root`.
-    #[test]
-    fn the_daemon_reads_the_guids() {
+    fn writes_both_tables_and_the_daemon_reads_the_guids() {
         let size = 64 << 20;
         let mut buf = vec![0u8; size as usize];
         let parts = [
@@ -180,6 +161,13 @@ mod tests {
             Partition { name: "data", kind: LINUX, first: 6144, last: last_usable(size) },
         ];
         let guids = write(&mut io::Cursor::new(&mut buf), size, &parts).unwrap();
+        assert_eq!(&buf[510..512], &[0x55, 0xAA]);
+        let last = size as usize - 512;
+        for (header, entries) in [(512, 1024), (last, last - ENTRIES_BYTES)] {
+            assert_eq!(&buf[header..header + 8], GPT_SIGNATURE);
+            let entry = &buf[entries + 2 * ENTRY_SIZE..entries + 3 * ENTRY_SIZE];
+            assert_eq!((&entry[..16], &entry[56..66]), (&LINUX[..], &b"d\0a\0t\0a\0\0\0"[..]));
+        }
         let read = |buf: &[u8], number| ::gpt::partition_guid(io::Cursor::new(buf), 512, number).map(|g| g.to_string());
         for (number, guid) in (1..).zip(&guids) {
             assert_eq!(read(&buf, number), Some(guid_text(guid)));

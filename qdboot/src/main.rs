@@ -206,27 +206,18 @@ mod tests {
         path
     }
 
-    #[test]
-    fn no_bundle_options_no_bundle() {
-        assert!(parse(&["--board", "b.toml"]).unwrap().is_none());
-    }
-
     /// A secret key, as `keygen` writes one.
     fn secret() -> Vec<u8> {
         bundle::key_pair(&[7; bundle::SEEDS]).to_bytes().to_vec()
     }
 
+    /// A bundle is signed with a key and a version, given together or not at all.
     #[test]
-    fn a_key_and_a_version() {
+    fn a_key_and_a_version_go_together() {
+        assert!(parse(&["--board", "b.toml"]).unwrap().is_none());
         let key = key_file("qdboot-test-key", &secret());
         let signing = parse(&["--bundle-key", key.to_str().unwrap(), "--bundle-version", "42"]).unwrap().unwrap();
-        assert_eq!(signing.version, 42);
-        assert_eq!(signing.key.to_bytes()[..], secret());
-    }
-
-    #[test]
-    fn one_without_the_other_is_an_error() {
-        let key = key_file("qdboot-test-key-alone", &secret());
+        assert_eq!((signing.version, &signing.key.to_bytes()[..]), (42, &secret()[..]));
         for args in [&["--bundle-key", key.to_str().unwrap()][..], &["--bundle-version", "1"]] {
             let error = parse(args).err().unwrap().to_string();
             assert_eq!(error, "--bundle-key and --bundle-version go together");
@@ -272,19 +263,19 @@ mod tests {
 
     #[test]
     fn a_bad_key_file_is_a_clear_error() {
-        let refused = |name, bytes: &[u8]| {
-            let path = key_file(name, bytes);
-            let error = parse(&["--bundle-key", path.to_str().unwrap(), "--bundle-version", "1"]).err().unwrap();
-            error.to_string().strip_prefix(&format!("{}: ", path.display())).unwrap().to_owned()
-        };
         let in_hex = secret().iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert_eq!(refused("qdboot-test-key-hex", in_hex.as_bytes()), "a bundle key is 128 raw bytes, this file has 256");
-        // An Ed25519 seed, as qdboot took before.
-        assert_eq!(refused("qdboot-test-key-ed25519", &[7; 32]), "a bundle key is 128 raw bytes, this file has 32");
         let mut other_public = secret();
         other_public[bundle::SECRET_KEY - 1] ^= 1;
-        let error = refused("qdboot-test-key-other-public", &other_public);
-        assert_eq!(error, "not a bundle key, its public half is not its seeds'");
+        for (bytes, expected) in [
+            (in_hex.as_bytes(), "a bundle key is 128 raw bytes, this file has 256"),
+            // An Ed25519 seed, as qdboot took before.
+            (&[7; 32], "a bundle key is 128 raw bytes, this file has 32"),
+            (&other_public, "not a bundle key, its public half is not its seeds'"),
+        ] {
+            let path = key_file("qdboot-test-key-refused", bytes);
+            let error = parse(&["--bundle-key", path.to_str().unwrap(), "--bundle-version", "1"]).err().unwrap();
+            assert_eq!(error.to_string(), format!("{}: {expected}", path.display()));
+        }
         let error = parse(&["--bundle-key", "/nonexistent/key", "--bundle-version", "1"]).err().unwrap();
         assert!(error.to_string().starts_with("/nonexistent/key: "), "{error}");
         let key = key_file("qdboot-test-key-version", &secret());

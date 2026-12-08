@@ -199,30 +199,24 @@ pub fn boot_scr(before_booti: Option<&str>) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn boot_scr_header() {
-        let scr = boot_scr(None);
-        let be32 = |at: usize| u32::from_be_bytes(scr[at..at + 4].try_into().unwrap());
-        let mut header = scr[..64].to_vec();
-        header[4..8].fill(0);
-        assert_eq!(be32(4), crc32fast::hash(&header));
-        assert_eq!(be32(12) as usize, scr.len() - 64);
-        assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
-        let line = b"setenv qd_before_booti\n";
-        assert_eq!(be32(64) as usize, line.len() + include_bytes!("boot.cmd").len());
-        assert_eq!(&scr[72..72 + line.len() + 6], [&line[..], b"# qdOS"].concat());
-    }
-
-    /// A board's command is set in one line before the script, which is otherwise the same.
+    /// `boot.scr` is the script in a legacy image with valid CRCs: a line that sets the
+    /// board's command, if any, then `boot.cmd` unchanged.
     #[test]
     fn boot_scr_sets_the_board_command() {
-        let scr = boot_scr(Some("sunxi_boot_arisc"));
-        let len = u32::from_be_bytes(scr[64..68].try_into().unwrap()) as usize;
-        let script = &scr[72..72 + len];
-        let line = b"setenv qd_before_booti \"sunxi_boot_arisc\"\n";
-        assert_eq!(&script[..line.len()], line);
-        assert_eq!(&script[line.len()..], include_bytes!("boot.cmd"));
-        assert_eq!(u32::from_be_bytes(scr[24..28].try_into().unwrap()), crc32fast::hash(&scr[64..]));
+        for (command, line) in [
+            (None, &b"setenv qd_before_booti\n"[..]),
+            (Some("sunxi_boot_arisc"), b"setenv qd_before_booti \"sunxi_boot_arisc\"\n"),
+        ] {
+            let scr = boot_scr(command);
+            let be32 = |at: usize| u32::from_be_bytes(scr[at..at + 4].try_into().unwrap());
+            let mut header = scr[..64].to_vec();
+            header[4..8].fill(0);
+            assert_eq!(be32(4), crc32fast::hash(&header));
+            assert_eq!(be32(12) as usize, scr.len() - 64);
+            assert_eq!(be32(24), crc32fast::hash(&scr[64..]));
+            let script = &scr[72..72 + be32(64) as usize];
+            assert_eq!(script, [line, include_bytes!("boot.cmd")].concat(), "{command:?}");
+        }
     }
 
     /// An update carries a slot cut after its last used block, so the slot's filesystem
@@ -250,9 +244,10 @@ mod tests {
     }
 
     /// A firmware blob that would overwrite the partition table or the first
-    /// partition is refused before anything is written.
+    /// partition is refused before anything is written. One that fits is written at
+    /// its offset, and each file given for the boot partition is in it whole.
     #[test]
-    fn firmware_overlapping_the_table_or_a_partition() {
+    fn firmware_and_boot_files_are_written_only_where_they_fit() {
         let dir = std::env::current_exe().unwrap().with_file_name("qdboot-tests");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("firmware-overlap.img");
@@ -265,29 +260,22 @@ mod tests {
             assert!(err.to_string().contains("does not fit between the partition table"), "{err}");
             assert!(!path.exists(), "written before the refusal");
         }
-        create(&path, 32768, &slot, Some((u_boot.clone(), 131072)), &[]).unwrap();
-        let mut image = Vec::new();
-        io::Read::read_to_end(&mut io::Read::take(File::open(&path).unwrap(), 2 * MIB), &mut image).unwrap();
+        let env: Vec<u8> = (0..0x10000u32).map(|i| (i % 253) as u8 | 0x80).collect();
+        let files = [("boot.scr", boot_scr(None)), ("uboot.env", env)];
+        create(&path, 32768, &slot, Some((u_boot.clone(), 131072)), &files).unwrap();
+        let mut f = File::open(&path).unwrap();
+        let mut read = |at: u64, len: u64| {
+            let mut bytes = vec![0; len as usize];
+            f.seek(SeekFrom::Start(at)).unwrap();
+            io::Read::read_exact(&mut f, &mut bytes).unwrap();
+            bytes
+        };
+        let image = read(0, 2 * MIB);
         assert!(image[131072..131072 + u_boot.len()] == u_boot[..]);
         assert!(image[TABLE_END as usize..131072].iter().all(|&b| b == 0));
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    /// Each file given for the boot partition is in it whole.
-    #[test]
-    fn boot_files_are_in_the_boot_partition() {
-        let dir = std::env::current_exe().unwrap().with_file_name("qdboot-tests");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("boot-files.img");
-        let slot = SlotImage::new(&[("Image", b"x")]).unwrap();
-        let env: Vec<u8> = (0..0x10000u32).map(|i| (i % 253) as u8 | 0x80).collect();
-        create(&path, 2048, &slot, None, &[("boot.scr", boot_scr(None)), ("uboot.env", env.clone())]).unwrap();
-        let at = offsets(2048);
-        let mut boot = vec![0; (at[STATE1] - at[BOOT]) as usize];
-        let mut f = File::open(&path).unwrap();
-        f.seek(SeekFrom::Start(at[BOOT])).unwrap();
-        io::Read::read_exact(&mut f, &mut boot).unwrap();
-        for (name, data) in [("boot.scr", boot_scr(None)), ("uboot.env", env)] {
+        let at = offsets(32768);
+        let boot = read(at[BOOT], at[STATE1] - at[BOOT]);
+        for (name, data) in files {
             assert!(boot.windows(data.len()).any(|w| w == data), "{name}");
         }
         std::fs::remove_file(&path).unwrap();

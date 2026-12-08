@@ -387,13 +387,11 @@ pub mod testing {
     use rsa::{PrivateKey, pkcs8::EncodePublicKey};
     use std::sync::LazyLock;
 
-    static KEY: LazyLock<PrivateKey> =
-        LazyLock::new(|| PrivateKey::new(&mut getrandom_04::SysRng, 1024).unwrap());
-    static PEM: LazyLock<String> = LazyLock::new(|| {
-        KEY.to_public_key()
-            .to_public_key_pem(Default::default())
-            .unwrap()
-    });
+    static KEY: LazyLock<PrivateKey> = LazyLock::new(|| PrivateKey::new(&mut getrandom_04::SysRng, 1024).unwrap());
+    static PEM: LazyLock<String> = LazyLock::new(|| KEY.to_public_key().to_public_key_pem(Default::default()).unwrap());
+
+    /// A change to a file's bytes, for a table of cases.
+    pub type Edit = fn(&mut Vec<u8>);
 
     pub fn keys() -> [(&'static str, &'static str); 1] {
         [("test.rsa.pub", PEM.as_str())]
@@ -414,13 +412,8 @@ pub mod testing {
     /// A signed index whose signature member holds a signature named `signer`, then
     /// `extra`. Returns it and where the signed part starts.
     pub fn signed_index(signer: &str, extra: &[(&str, &[u8])], apkindex: &str) -> (Vec<u8>, usize) {
-        let signed = member(&[
-            ("DESCRIPTION", b"v3.24.4-1-gtest\n"),
-            ("APKINDEX", apkindex.as_bytes()),
-        ]);
-        let sig = KEY
-            .sign(Pkcs1v15Sign::new::<Sha1>(), &Sha1::digest(&signed))
-            .unwrap();
+        let signed = member(&[("DESCRIPTION", b"v3.24.4-1-gtest\n"), ("APKINDEX", apkindex.as_bytes())]);
+        let sig = KEY.sign(Pkcs1v15Sign::new::<Sha1>(), &Sha1::digest(&signed)).unwrap();
         let signature = member(&[&[(signer, &sig[..])], extra].concat());
         ([&signature[..], &signed].concat(), signature.len())
     }
@@ -433,11 +426,7 @@ pub mod testing {
         // A file smuggled into the unchecked signature member must never be unpacked.
         let signature = member(&[(".SIGN.RSA.x", b"sig"), ("boot/evil", b"evil")]);
         let bytes = [signature, control.clone(), data].concat();
-        let entry = format!(
-            "C:{}\nP:linux-virt\nV:1.0-r0\nA:x86_64\nS:{}\n",
-            checksum(&control),
-            bytes.len()
-        );
+        let entry = format!("C:{}\nP:linux-virt\nV:1.0-r0\nA:x86_64\nS:{}\n", checksum(&control), bytes.len());
         (bytes, entry)
     }
 
@@ -451,35 +440,22 @@ mod tests {
     use super::{testing::*, *};
     use flate2::write::GzEncoder;
 
-    /// Start of the `n`th gzip member.
-    fn member_start(bytes: &[u8], n: usize) -> usize {
-        (0..n).fold(0, |start, _| start + member_len(&bytes[start..]).unwrap())
-    }
-
     #[test]
     fn gzip_decoder_stops_at_member_end() {
-        let (a, b) = (member(&[("a", b"first")]), member(&[("b", b"second")]));
-        let both = [a.clone(), b.clone()].concat();
-        let mut first = GzDecoder::new(&both[..]);
-        io::copy(&mut first, &mut io::sink()).unwrap();
-        assert_eq!(first.into_inner(), &b[..]);
-        assert_eq!(member_len(&both).unwrap(), a.len());
+        let a = member(&[("a", b"first")]);
+        assert_eq!(member_len(&[a.clone(), member(&[("b", b"second")])].concat()).unwrap(), a.len());
     }
 
+    /// A package checked against its index entry is unpacked, without what was
+    /// smuggled into its signature member.
     #[test]
     fn valid_index_and_package() {
         let (bytes, entry) = package();
         let (archive, _) = signed_index(".SIGN.RSA.test.rsa.pub", &[], &format!("{entry}\n"));
         let index = verify_index(&archive, &keys()).unwrap();
-        let info = index.find("linux-virt").unwrap();
-        let package = Package::verify(bytes, &info).unwrap();
+        let package = Package::verify(bytes, &index.find("linux-virt").unwrap()).unwrap();
         let mut paths = Vec::new();
-        package
-            .process_entries(|path, _| {
-                paths.push(path);
-                Ok(())
-            })
-            .unwrap();
+        package.process_entries(|path, _| { paths.push(path); Ok(()) }).unwrap();
         assert_eq!(paths, [PathBuf::from("boot/vmlinuz-virt")]);
     }
 
@@ -502,85 +478,49 @@ mod tests {
         }
     }
 
+    /// An index is read only if a known key signed all of it, in the one signature
+    /// its first member holds.
     #[test]
-    fn index_flipped_byte() {
-        let (mut archive, signed_start) = signed_index(".SIGN.RSA.test.rsa.pub", &[], "P:x\n");
-        let middle = (signed_start + archive.len()) / 2;
-        archive[middle] ^= 1;
-        assert!(error(verify_index(&archive, &keys())).contains("does not verify"));
+    fn an_index_that_does_not_verify_is_refused() {
+        let (mut flipped, signed_start) = signed_index(".SIGN.RSA.test.rsa.pub", &[], "P:x\n");
+        let middle = (signed_start + flipped.len()) / 2;
+        flipped[middle] ^= 1;
+        let signed = |signer, extra: &[(&str, &[u8])]| signed_index(signer, extra, "P:x\n").0;
+        for (archive, expected) in [
+            (flipped, "does not verify"),
+            (signed(".SIGN.RSA.other.rsa.pub", &[]), "unknown signer other.rsa.pub"),
+            (signed(".SIGN.RSA256.test.rsa.pub", &[]), "unsupported index signature"),
+            (signed(".SIGN.RSA.test.rsa.pub", &[("APKINDEX", b"P:evil\n")]), "more than one signature"),
+        ] {
+            let err = error(verify_index(&archive, &keys()));
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
     }
 
+    /// A package is refused unless it has its entry's size, its control member the
+    /// entry's checksum and the rest the control's data hash. A flipped byte in a
+    /// member's gzip MTIME, which the decompressor ignores, shows only in a hash.
     #[test]
-    fn index_unknown_signer() {
-        let (archive, _) = signed_index(".SIGN.RSA.other.rsa.pub", &[], "P:x\n");
-        let err = error(verify_index(&archive, &keys()));
-        assert!(err.contains("unknown signer other.rsa.pub"), "{err}");
-    }
-
-    #[test]
-    fn index_other_signature_type() {
-        let (archive, _) = signed_index(".SIGN.RSA256.test.rsa.pub", &[], "P:x\n");
-        let err = error(verify_index(&archive, &keys()));
-        assert!(err.contains("unsupported index signature"), "{err}");
-    }
-
-    #[test]
-    fn index_extra_entry_in_signature_member() {
-        let (archive, _) = signed_index(
-            ".SIGN.RSA.test.rsa.pub",
-            &[("APKINDEX", b"P:evil\n")],
-            "P:x\n",
-        );
-        let err = error(verify_index(&archive, &keys()));
-        assert!(err.contains("more than one signature"), "{err}");
-    }
-
-    /// Flips a byte in the gzip header's MTIME of member `n`: the decompressor ignores
-    /// it, so only the hash can catch it.
-    fn flip_member_mtime(bytes: &mut [u8], n: usize) {
-        bytes[member_start(bytes, n) + 4] ^= 1;
-    }
-
-    fn verify_package(bytes: Vec<u8>, entry: &str) -> io::Result<Package> {
-        Package::verify(bytes, &PackageInfo::parse(entry).unwrap())
-    }
-
-    #[test]
-    fn package_flipped_control() {
-        let (mut bytes, entry) = package();
-        flip_member_mtime(&mut bytes, 1);
-        assert!(error(verify_package(bytes, &entry)).contains("control checksum"));
-    }
-
-    #[test]
-    fn package_flipped_data() {
-        let (mut bytes, entry) = package();
-        flip_member_mtime(&mut bytes, 2);
-        assert!(error(verify_package(bytes, &entry)).contains("data hash"));
-    }
-
-    #[test]
-    fn package_wrong_size() {
-        let (mut bytes, entry) = package();
-        bytes.push(0);
-        assert!(error(verify_package(bytes, &entry)).contains("size"));
-    }
-
-    #[test]
-    fn package_truncated() {
-        let (mut bytes, entry) = package();
-        let len = bytes.len();
-        bytes.truncate(len - 1);
-        let entry = entry.replace(&format!("S:{len}"), &format!("S:{}", len - 1));
-        error(verify_package(bytes, &entry));
-    }
-
-    #[test]
-    fn package_trailing_garbage() {
-        let (mut bytes, entry) = package();
-        let len = bytes.len();
-        bytes.push(0);
-        let entry = entry.replace(&format!("S:{len}"), &format!("S:{}", len + 1));
-        assert!(error(verify_package(bytes, &entry)).contains("data hash"));
+    fn a_package_unlike_its_index_entry_is_refused() {
+        fn mtime(bytes: &mut [u8], n: usize) {
+            let start = (0..n).fold(0, |start, _| start + member_len(&bytes[start..]).unwrap());
+            bytes[start + 4] ^= 1;
+        }
+        // Each edit, and whether the entry gives the new size.
+        let cases: [(Edit, bool, &str); 5] = [
+            (|b| mtime(b, 1), false, "control checksum"),
+            (|b| mtime(b, 2), false, "data hash"),
+            (|b| b.push(0), false, "size is"),
+            (|b| { b.pop(); }, true, "data hash"),
+            (|b| b.push(0), true, "data hash"),
+        ];
+        for (edit, resized, expected) in cases {
+            let (mut bytes, entry) = package();
+            let len = bytes.len();
+            edit(&mut bytes);
+            let entry = if resized { entry.replace(&format!("S:{len}"), &format!("S:{}", bytes.len())) } else { entry };
+            let err = error(Package::verify(bytes, &PackageInfo::parse(&entry).unwrap()));
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
     }
 }

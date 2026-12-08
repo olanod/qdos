@@ -425,18 +425,14 @@ mod tests {
     use super::*;
     use std::{fs::File, io::Read, path::Path, process::Command};
 
+    /// A long name gets a short one, and one that collides gets a numbered tail.
     #[test]
-    fn short_name_generation() {
-        assert_eq!(make_short_name("VMLINUZ"), *b"VMLINUZ    ");
-        assert_eq!(make_short_name("vmlinuz-virt"), *b"VMLINUZ_   ");
-        assert_eq!(make_short_name("naïve.d+b"), *b"NA_VE   D_B");
+    fn short_names_and_their_collisions() {
+        for (name, short) in [("VMLINUZ", b"VMLINUZ    "), ("vmlinuz-virt", b"VMLINUZ_   "), ("naïve.d+b", b"NA_VE   D_B")] {
+            assert_eq!(&make_short_name(name), short, "{name}");
+        }
         // extlinux.conf → EXTLINU~.CON or similar
-        let sfn = make_short_name("extlinux.conf");
-        assert_eq!(&sfn[8..11], b"CON");
-    }
-
-    #[test]
-    fn short_name_collisions_get_a_tail() {
+        assert_eq!(&make_short_name("extlinux.conf")[8..11], b"CON");
         let first = unique_short_name("imx8mq-librem5-r3.dtb", &[]);
         assert_eq!(&first, b"IMX8MQ_LDTB");
         let mut taken = vec![first];
@@ -450,99 +446,61 @@ mod tests {
         assert_eq!(&taken[10], b"IMX8M~10DTB");
     }
 
+    /// Under 33 MiB a partition has too few clusters for FAT32, and files that do not
+    /// fit are an error.
     #[test]
-    fn fat32_roundtrip() {
-        // Create a 64MB partition image
-        let size: u64 = 64 * 1024 * 1024;
-        let mut buf = vec![0u8; size as usize];
-        let mut fat = Fat32Writer::new(size).unwrap();
-
-        fat.add_file("vmlinuz", &[0x42; 1024]).unwrap();
-        fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
-        fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\nLABEL qdos\n  KERNEL /vmlinuz\n  INITRD /initrd.cpio\n").unwrap();
-
-        let mut cursor = io::Cursor::new(&mut buf);
-        fat.write(&mut cursor, 0).unwrap();
-
-        // Verify BPB
-        assert_eq!(buf[510], 0x55);
-        assert_eq!(buf[511], 0xAA);
-        assert_eq!(&buf[82..90], b"FAT32   ");
-    }
-
-    #[test]
-    fn too_small_for_fat32() {
+    fn a_small_or_full_partition_is_an_error() {
         assert!(Fat32Writer::new(0).is_err());
         assert!(Fat32Writer::new(32 << 20).is_err());
-        assert!(Fat32Writer::new(33 << 20).is_ok());
-    }
-
-    #[test]
-    fn a_full_partition_is_an_error() {
         let mut fat = Fat32Writer::new(33 << 20).unwrap();
         fat.add_file("fits", &vec![0; 16 << 20]).unwrap();
         let full = fat.add_file("dir/too-much", &vec![0; 17 << 20]).unwrap_err();
         assert_eq!(full.to_string(), "the files do not fit the 33 MiB FAT32 partition");
     }
 
-    /// Writes a boot partition of `mib` MiB and checks it with `fsck.fat`.
-    fn check_volume(mib: u64) {
-        let size = mib << 20;
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/fat32-{mib}mib.img"));
-        let file = File::create(&path).unwrap();
-        file.set_len(size).unwrap();
+    /// A boot partition of each size has the clusters FAT32 needs, and `fsck.fat`
+    /// finds nothing wrong with it.
+    #[test]
+    fn fsck_passes_each_size() {
+        for mib in [64, 256, 512, 2048] {
+            let size = mib << 20;
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/fat32-{mib}mib.img"));
+            let file = File::create(&path).unwrap();
+            file.set_len(size).unwrap();
 
-        let mut fat = Fat32Writer::new(size).unwrap();
-        let kernel: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-        fat.add_file("vmlinuz-virt", &kernel).unwrap();
-        fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
-        fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\n").unwrap();
-        // More entries than a 512-byte directory cluster holds, with colliding short names.
-        for n in 0..40 {
-            fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), &[n; 100]).unwrap();
-        }
-        let mut out = io::BufWriter::new(file);
-        fat.write(&mut out, 0).unwrap();
-        out.flush().unwrap();
-
-        let mut bpb = [0u8; 512];
-        File::open(&path).unwrap().read_exact(&mut bpb).unwrap();
-        let u16_at = |o: usize| u16::from_le_bytes([bpb[o], bpb[o + 1]]) as u32;
-        let u32_at = |o: usize| u32::from_le_bytes(bpb[o..o + 4].try_into().unwrap());
-        let spc = bpb[13] as u32;
-        let clusters = (u32_at(32) - u16_at(14) - bpb[16] as u32 * u32_at(36)) / spc;
-        println!("{mib} MiB: {clusters} clusters of {} bytes", spc * SECTOR);
-        assert!(clusters >= MIN_CLUSTERS, "{mib} MiB: only {clusters} clusters");
-
-        match Command::new("/usr/bin/fsck.fat").arg("-n").arg(&path).output() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => println!("SKIP: no /usr/bin/fsck.fat"),
-            result => {
-                let fsck = result.unwrap();
-                let report = String::from_utf8_lossy(&fsck.stdout);
-                println!("{report}");
-                assert!(fsck.status.success(), "fsck.fat on {mib} MiB: {report}");
+            let mut fat = Fat32Writer::new(size).unwrap();
+            let kernel: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+            fat.add_file("vmlinuz-virt", &kernel).unwrap();
+            fat.add_file("initrd.cpio", &[0x43; 8192]).unwrap();
+            fat.add_file("extlinux/extlinux.conf", b"DEFAULT qdos\n").unwrap();
+            // More entries than a 512-byte directory cluster holds, with colliding short names.
+            for n in 0..40 {
+                fat.add_file(&format!("dtbs-lts/freescale/imx8mq-librem5-r{n}.dtb"), &[n; 100]).unwrap();
             }
+            let mut out = io::BufWriter::new(file);
+            fat.write(&mut out, 0).unwrap();
+            out.flush().unwrap();
+
+            let mut bpb = [0u8; 512];
+            File::open(&path).unwrap().read_exact(&mut bpb).unwrap();
+            assert_eq!((&bpb[82..90], &bpb[510..]), (&b"FAT32   "[..], &[0x55, 0xaa][..]));
+            let u16_at = |o: usize| u16::from_le_bytes([bpb[o], bpb[o + 1]]) as u32;
+            let u32_at = |o: usize| u32::from_le_bytes(bpb[o..o + 4].try_into().unwrap());
+            let spc = bpb[13] as u32;
+            let clusters = (u32_at(32) - u16_at(14) - bpb[16] as u32 * u32_at(36)) / spc;
+            println!("{mib} MiB: {clusters} clusters of {} bytes", spc * SECTOR);
+            assert!(clusters >= MIN_CLUSTERS, "{mib} MiB: only {clusters} clusters");
+
+            match Command::new("/usr/bin/fsck.fat").arg("-n").arg(&path).output() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => println!("SKIP: no /usr/bin/fsck.fat"),
+                result => {
+                    let fsck = result.unwrap();
+                    let report = String::from_utf8_lossy(&fsck.stdout);
+                    println!("{report}");
+                    assert!(fsck.status.success(), "fsck.fat on {mib} MiB: {report}");
+                }
+            }
+            std::fs::remove_file(&path).unwrap();
         }
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn fsck_64_mib() {
-        check_volume(64);
-    }
-
-    #[test]
-    fn fsck_256_mib() {
-        check_volume(256);
-    }
-
-    #[test]
-    fn fsck_512_mib() {
-        check_volume(512);
-    }
-
-    #[test]
-    fn fsck_2_gib() {
-        check_volume(2048);
     }
 }

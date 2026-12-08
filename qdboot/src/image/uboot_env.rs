@@ -110,27 +110,19 @@ mod tests {
         [&b"\x7fELF\x01\x02cyclic list - list cyclic functions\n\0\x09\x04\x01\0\0\x0a\0\0\0"[..], env, b"\0Removing MTD %s\0"].concat()
     }
 
-    fn a7z() -> UbootEnv {
-        toml::from_str("size = 0x10000\nset = { bootdelay = \"0\" }\nremove = [\"preboot\"]\n").unwrap()
-    }
-
+    /// The file is its CRC-32, then the default environment with the profile's changes,
+    /// if any, padded with zeros to its size.
     #[test]
     fn the_default_with_changes() {
-        let file = build(&blob(ENV), &a7z()).unwrap();
-        assert_eq!(file.len(), 0x10000);
-        assert_eq!(file[..4], crc32fast::hash(&file[4..]).to_le_bytes());
-        let data = b"bootcmd=run distro_bootcmd\0bootdelay=0\0mtdids=\0boot=if test -e ${x}; then run \"a\"; fi\0\0";
-        assert_eq!(&file[4..4 + data.len()], data);
-        assert!(file[4 + data.len()..].iter().all(|&b| b == 0));
-    }
-
-    #[test]
-    fn the_default_unchanged() {
-        let env: UbootEnv = toml::from_str("size = 0x2000\n").unwrap();
-        let file = build(&blob(ENV), &env).unwrap();
-        assert_eq!(file.len(), 0x2000);
-        assert_eq!(&file[4..4 + ENV.len()], ENV);
-        assert_eq!(file[..4], crc32fast::hash(&file[4..]).to_le_bytes());
+        let a7z = "size = 0x10000\nset = { bootdelay = \"0\" }\nremove = [\"preboot\"]\n";
+        let changed = b"bootcmd=run distro_bootcmd\0bootdelay=0\0mtdids=\0boot=if test -e ${x}; then run \"a\"; fi\0\0";
+        for (env, size, data) in [(a7z, 0x10000, &changed[..]), ("size = 0x2000\n", 0x2000, ENV)] {
+            let file = build(&blob(ENV), &toml::from_str(env).unwrap()).unwrap();
+            assert_eq!(file.len(), size);
+            assert_eq!(file[..4], crc32fast::hash(&file[4..]).to_le_bytes());
+            assert_eq!(&file[4..4 + data.len()], data);
+            assert!(file[4 + data.len()..].iter().all(|&b| b == 0));
+        }
     }
 
     #[test]

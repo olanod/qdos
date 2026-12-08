@@ -156,16 +156,13 @@ kernel/b.ko.gz: kernel/a.ko.gz
         select(wanted).unwrap().names().map(str::to_string).collect()
     }
 
+    /// Dependencies come first, the profile's order otherwise, and a cycle ends.
     #[test]
     fn dependencies_first_profile_order_otherwise() {
         assert_eq!(
             order(&["uas", "crc32c_cryptoapi", "btrfs", "usb-storage"]),
             ["usb_common", "usbcore", "usb_storage", "uas", "crc32c_cryptoapi", "xor", "raid6_pq", "btrfs"]
         );
-    }
-
-    #[test]
-    fn a_cycle_ends() {
         assert_eq!(order(&["a"]), ["b", "a"]);
     }
 
@@ -185,40 +182,29 @@ kernel/b.ko.gz: kernel/a.ko.gz
         };
         assert_eq!(pack("lib/modules/6.18/kernel/fs/btrfs/btrfs.ko.gz"), "btrfs");
         assert_eq!(pack("lib/modules/6.18/kernel/crypto/xor.ko.gz"), "xor");
-        for skipped in [
-            "lib/modules/6.18/modules.dep",
-            "lib/modules/6.18/modules.alias",
-            "lib/modules/6.18/kernel/drivers/usb/storage/uas.ko.gz",
-            "lib/modules/6.18/kernel-suffix",
-            "lib/modules/6.18/vmlinuz",
-        ] {
-            assert_eq!(pack(skipped), "skip", "{skipped}");
+        for skipped in ["modules.dep", "modules.alias", "kernel/drivers/usb/storage/uas.ko.gz", "kernel-suffix", "vmlinuz"] {
+            assert_eq!(pack(&format!("lib/modules/6.18/{skipped}")), "skip", "{skipped}");
         }
-        assert_eq!(pack("usr/share/kernel/virt/kernel.release"), "file");
-        assert_eq!(pack("boot/vmlinuz-virt"), "file");
+        assert_eq!((pack("usr/share/kernel/virt/kernel.release"), pack("boot/vmlinuz-virt")), ("file".into(), "file".into()));
     }
 
     const ELF: &[u8] = b"\x7fELF\x02\x01\x01 a module";
 
+    /// A module is unpacked from each compression a kernel package uses, and must be
+    /// ELF.
     #[test]
     fn unpacks_each_compression() {
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         gz.write_all(ELF).unwrap();
-        let gz = gz.finish().unwrap();
         let mut xz = XzWriter::new(Vec::new(), XzOptions::default()).unwrap();
         xz.write_all(ELF).unwrap();
-        let xz = xz.finish().unwrap();
-        for (name, bytes) in [("a.ko", ELF), ("a.ko.gz", &gz), ("a.ko.xz", &xz)] {
+        for (name, bytes) in [("a.ko", ELF), ("a.ko.gz", &gz.finish().unwrap()), ("a.ko.xz", &xz.finish().unwrap())] {
             assert_eq!(unpack(Path::new(name), bytes).unwrap(), ELF, "{name}");
         }
-        let err = unpack(Path::new("a.ko.zst"), ELF).unwrap_err().to_string();
-        assert!(err.contains("not a module file"), "{err}");
-    }
-
-    #[test]
-    fn refuses_what_is_not_elf() {
-        let err = unpack(Path::new("a.ko"), &b"\x7fELG"[..]).unwrap_err().to_string();
-        assert!(err.contains("not an ELF file"), "{err}");
+        for (name, bytes, expected) in [("a.ko.zst", ELF, "not a module file"), ("a.ko", b"\x7fELG", "not an ELF file")] {
+            let err = unpack(Path::new(name), bytes).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     /// Every module of the locked Pi kernel, which ships them xz-compressed, unpacks
@@ -227,10 +213,7 @@ kernel/b.ko.gz: kernel/a.ko.gz
     #[test]
     #[ignore = "reads the cached linux-rpi package"]
     fn unpacks_the_pi_kernel() {
-        use crate::{
-            lock::{ALPINE, Lock, Mirror},
-            board::Board,
-        };
+        use crate::{board::Board, lock::{ALPINE, Lock, Mirror}};
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards/rpi-zero2w.toml");
         let board = Board::load(&profile).unwrap();
         let lock = Lock::load(&profile, &board).unwrap();

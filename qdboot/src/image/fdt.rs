@@ -145,26 +145,12 @@ mod tests {
         let (mut structure, mut strings) = (Vec::new(), Vec::new());
         put(root, &mut structure, &mut strings);
         structure.extend(END.to_be_bytes());
-        // The header, then an empty reserved-memory map.
-        let reserved = 40;
-        let at = reserved + 16;
-        let header = [
-            MAGIC,
-            (at + structure.len() + strings.len()) as u32,
-            at as u32,
-            (at + structure.len()) as u32,
-            reserved as u32,
-            VERSION,
-            16,
-            0,
-            strings.len() as u32,
-            structure.len() as u32,
-        ];
-        let mut blob: Vec<u8> = header.iter().flat_map(|field| field.to_be_bytes()).collect();
-        blob.extend([0; 16]);
-        blob.extend(structure);
-        blob.extend(strings);
-        blob
+        // The header, then an empty reserved-memory map at 40.
+        let (at, structure_len, strings_len) = (56, structure.len() as u32, strings.len() as u32);
+        let header =
+            [MAGIC, at + structure_len + strings_len, at, at + structure_len, 40, VERSION, 16, 0, strings_len, structure_len];
+        let header = header.iter().flat_map(|field| field.to_be_bytes());
+        header.chain([0; 16]).chain(structure).chain(strings).collect()
     }
 
     fn tree() -> Node {
@@ -186,41 +172,29 @@ mod tests {
         properties(blob).unwrap().into_iter().map(|(path, _)| path).collect()
     }
 
-    #[test]
-    fn lists_every_property_by_its_path() {
-        let all = [
-            "/compatible",
-            "/soc@1000/ranges",
-            "/soc@1000/mmc@2000/cap",
-            "/soc@1000/mmc@2000/odd",
-            "/soc@1000/mmc@2000/uhs",
-            "/soc@1000/mmc@2000/bus-width",
-            "/soc@1000/mmc@3000/odd",
-            "/soc@1000/mmc@3000/uhs",
-            "/mmc@2000/uhs",
-        ];
-        assert_eq!(names(&build(&tree())), all);
-    }
-
-    /// The properties named are NOP tokens, from their token to the end of their
-    /// padded value, and nothing else changes: not the size, nor any other byte.
+    /// Every property is listed by its path. The properties named are NOP tokens, from
+    /// their token to the end of their padded value, and nothing else changes: not the
+    /// size, nor any other byte.
     #[test]
     fn removes_the_properties_named_and_nothing_else() {
         let original = build(&tree());
+        let all = [
+            "/compatible", "/soc@1000/ranges", "/soc@1000/mmc@2000/cap", "/soc@1000/mmc@2000/odd",
+            "/soc@1000/mmc@2000/uhs", "/soc@1000/mmc@2000/bus-width", "/soc@1000/mmc@3000/odd", "/soc@1000/mmc@3000/uhs",
+            "/mmc@2000/uhs",
+        ];
+        assert_eq!(names(&original), all);
         let mut blob = original.clone();
         let remove = paths(&["/soc@1000/mmc@2000/odd", "/soc@1000/mmc@2000/uhs"]);
         remove_properties(&mut blob, &remove).unwrap();
 
-        assert_eq!(blob.len(), original.len());
-        let kept = names(&blob);
-        assert_eq!(names(&original).into_iter().filter(|path| !remove.contains(path)).collect::<Vec<_>>(), kept);
+        assert_eq!(names(&blob), all.iter().copied().filter(|path| !remove.contains(&path.to_string())).collect::<Vec<_>>());
         let removed: Vec<_> = properties(&original).unwrap().into_iter().filter(|(path, _)| remove.contains(path)).collect();
         // A token, the length and the name's offset, and 5 bytes padded to 8; then 12.
         assert_eq!(removed.iter().map(|(_, at)| at.len()).collect::<Vec<_>>(), [20, 12]);
         let mut expected = original.clone();
         for (_, at) in removed {
-            let nops = NOP.to_be_bytes().repeat(at.len() / 4);
-            expected[at].copy_from_slice(&nops);
+            expected[at.clone()].copy_from_slice(&NOP.to_be_bytes().repeat(at.len() / 4));
         }
         assert!(blob == expected, "bytes other than the removed properties' changed");
         // What follows a removed property still reads: the next property's value.
@@ -287,11 +261,7 @@ mod tests {
     #[test]
     #[ignore = "reads the cached A7Z kernel package"]
     fn the_a7z_tree_loses_its_uhs_modes() {
-        use crate::{
-            apk::Entry,
-            lock::{DEBIAN, Lock, Mirror},
-            board::Board,
-        };
+        use crate::{apk::Entry, board::Board, lock::{DEBIAN, Lock, Mirror}};
         use std::{io::Read, path::Path};
         let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards/a7z.toml");
         let board = Board::load(&profile).unwrap();
@@ -311,19 +281,16 @@ mod tests {
         let mut blob = original.clone();
         remove_properties(&mut blob, &boot.dtb_remove).unwrap();
 
-        assert_eq!(boot.dtb_remove.len(), 3);
-        assert_eq!(blob.len(), original.len());
         let before = properties(&original).unwrap();
         let removed: Vec<_> = before.iter().filter(|(path, _)| boot.dtb_remove.contains(path)).collect();
-        assert_eq!(removed.len(), 3);
-        let kept: Vec<_> = before.iter().map(|(path, _)| path.clone()).filter(|path| !boot.dtb_remove.contains(path)).collect();
-        assert_eq!(names(&blob), kept);
-        assert!(kept.contains(&"/soc@3000000/sdmmc@4020000/cap-sd-highspeed".to_string()));
-        let changed: Vec<_> = (0..blob.len()).filter(|&at| blob[at] != original[at]).collect();
-        let nops = |(_, at): &&(String, Range<usize>)| blob[at.clone()].chunks(4).all(|word| word == NOP.to_be_bytes());
-        assert!(removed.iter().all(nops), "a removed property is not all NOP tokens");
-        assert!(changed.iter().all(|at| removed.iter().any(|(_, range)| range.contains(at))), "a byte outside them changed");
-        println!("{} properties, {} removed, {} bytes changed", before.len(), removed.len(), changed.len());
+        assert_eq!((boot.dtb_remove.len(), removed.len()), (3, 3));
+        assert!(names(&blob).contains(&"/soc@3000000/sdmmc@4020000/cap-sd-highspeed".to_string()));
+        let mut expected = original.clone();
+        for (_, at) in &removed {
+            expected[at.clone()].copy_from_slice(&NOP.to_be_bytes().repeat(at.len() / 4));
+        }
+        assert!(blob == expected, "bytes other than the removed properties' changed");
+        println!("{} properties, {} removed", before.len(), removed.len());
     }
 
     /// No byte of a tree, whatever its value, makes the walk panic or loop.

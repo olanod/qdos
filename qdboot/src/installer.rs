@@ -549,13 +549,19 @@ mod tests {
         assert!(Programs::of(&bare, "release").is_err());
     }
 
-    /// A package's symlink in the container's directory is never written through: not
-    /// by a file beneath it, nor by one at its own path.
+    /// Whatever its caller passes, a path that leaves the directory is refused, and a
+    /// package's symlink in it is never written through: not by a file beneath it, nor
+    /// by one at its own path.
     #[test]
-    fn a_directory_is_never_written_through_a_symlink() {
+    fn a_directory_is_never_written_outside_or_through_a_symlink() {
         let dir = scratch("symlinks");
         let outside = scratch("symlinks-outside");
         let mut output = Output::Dir(dir.join("root"));
+        for path in ["../evil", "/evil", "a/../../evil", "./evil"] {
+            let err = output.bytes(Path::new(path), b"evil").unwrap_err().to_string();
+            assert!(err.ends_with(" is not a plain relative path"), "{path}: {err}");
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         output.symlink(Path::new("usr/lib"), &outside).unwrap();
         output.symlink(Path::new("etc/passwd"), &outside.join("passwd")).unwrap();
         for path in ["usr/lib/evil", "etc/passwd", "usr/lib/a/b"] {
@@ -567,18 +573,6 @@ mod tests {
         assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
         output.bytes(Path::new("usr/bin/ok"), b"ok").unwrap();
         assert_eq!(fs::read(dir.join("root/usr/bin/ok")).unwrap(), b"ok");
-    }
-
-    /// Whatever its caller passes, a path that leaves the directory is refused.
-    #[test]
-    fn a_path_out_of_the_directory_is_refused() {
-        let dir = scratch("out-of-dir");
-        let mut output = Output::Dir(dir.join("root"));
-        for path in ["../evil", "/evil", "a/../../evil", "./evil"] {
-            let err = output.bytes(Path::new(path), b"evil").unwrap_err().to_string();
-            assert!(err.ends_with(" is not a plain relative path"), "{path}: {err}");
-        }
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 
     /// The archive has each directory once, before what is in it, then the files and
@@ -614,7 +608,6 @@ mod tests {
             ("etc/qdos/board", 3, 0o100644, b"a7z"),
             ("etc/qdos/link", 4, 0o120777, b"board"),
         ];
-        let expected: Vec<_> = expected.iter().map(|&(n, i, m, d)| (n.to_owned(), i, m, d.to_vec())).collect();
-        assert_eq!(entries, expected);
+        assert!(entries.iter().map(|(n, i, m, d)| (n.as_str(), *i, *m, &d[..])).eq(expected), "{entries:?}");
     }
 }
