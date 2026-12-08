@@ -48,46 +48,38 @@ impl app::Clock for World {
     }
 }
 
-struct Rx<'w>(&'w World);
-struct Tx<'w>(&'w World);
-
-impl ErrorType for Rx<'_> {
+/// The stream, both ways.
+impl ErrorType for &World {
     type Error = Infallible;
 }
 
-impl ErrorType for Tx<'_> {
-    type Error = Infallible;
-}
-
-impl Read for Rx<'_> {
+impl Read for &World {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Infallible> {
-        let reads = self.0.reads.get() + 1;
-        self.0.reads.set(reads);
+        let reads = self.reads.get() + 1;
+        self.reads.set(reads);
         // Fails where a link that never yields would hang the test.
         assert!(reads < 1000, "the link reads on and lets nothing else run");
         poll_fn(|_| {
-            if self.0.flooded.get() {
+            if self.flooded.get() {
                 buf.fill(0x55);
                 return Poll::Ready(Ok(buf.len()));
             }
-            let mut inbound = self.0.inbound.borrow_mut();
-            if inbound.is_empty() && !self.0.closed.get() {
+            let mut inbound = self.inbound.borrow_mut();
+            if inbound.is_empty() && !self.closed.get() {
                 return Poll::Pending;
             }
             let n = buf.len().min(inbound.len());
-            for (b, byte) in buf.iter_mut().zip(inbound.drain(..n)) {
-                *b = byte;
-            }
+            buf.iter_mut().zip(inbound.drain(..n)).for_each(|(b, byte)| *b = byte);
             Poll::Ready(Ok(n))
         })
         .await
     }
 }
 
-impl Write for Tx<'_> {
+impl Write for &World {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Infallible> {
-        poll_fn(|_| if self.0.stalled.get() { Poll::Pending } else { Poll::Ready(()) }).await;
-        self.0.written.borrow_mut().push((self.0.now.get(), buf.to_vec()));
+        poll_fn(|_| if self.stalled.get() { Poll::Pending } else { Poll::Ready(()) }).await;
+        self.written.borrow_mut().push((self.now.get(), buf.to_vec()));
         Ok(buf.len())
     }
 
@@ -98,7 +90,7 @@ impl Write for Tx<'_> {
 
 /// Runs `link` until `end` or until it returns, calling `each` at every step first.
 fn drive(link: &Link, world: &World, end: Duration, mut each: impl FnMut(Duration)) -> Option<Result<(), Infallible>> {
-    let mut run = pin!(link.run(Rx(world), Tx(world), world));
+    let mut run = pin!(link.run(world, world, world));
     let mut cx = Context::from_waker(Waker::noop());
     while world.now.get() <= end {
         world.reads.set(0);
