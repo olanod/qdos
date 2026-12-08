@@ -205,13 +205,13 @@ fn signed(manifest: &[u8], payload: &[u8]) -> Vec<u8> {
 /// reader stops at the image's end, leaving the rest of a drive unread.
 #[test]
 fn the_format_is_as_documented() {
-    let image = image(1, 17);
+    let image = image(2, 17);
     let bundle = bundle_of(&image, 4);
     let manifest = manifest_of(&bundle);
     assert_eq!(bundle[..8], *b"QDSLOT02");
     assert_eq!(bundle.len(), 10 + manifest.len() + 29_792 + image.len());
     assert_eq!(signed(manifest, &image), bundle);
-    assert_eq!(postcard::from_bytes::<Manifest>(manifest).unwrap().image_len, B as u64);
+    assert_eq!(postcard::from_bytes::<Manifest>(manifest).unwrap().image_len, 2 * B as u64);
 
     let padded = [&bundle[..], &[0x55; 700]].concat();
     let mut rest = &padded[..];

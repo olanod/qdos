@@ -253,7 +253,7 @@ mod tests {
             (&[hdmi.clone(), conn("DP-1", true, Some("800x600"))], &[("DP-1", true, Some("800x600"))]),
             (&[conn("HDMI-A-1", true, Some("1280x720")), dp.clone()], &[("HDMI-A-1", true, Some("1280x720"))]),
             (&[hdmi, dp.clone(), conn("DP-2", false, None)], &[("DP-2", false, None)]),
-            (&[dp], &[("HDMI-A-1", false, None)]),
+            (&[], &[("HDMI-A-1", false, None)]),
         ];
         for (new, expected) in rows {
             assert_eq!(keys(&changes(&old, new)), expected, "{:?}", keys(new));

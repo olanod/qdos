@@ -143,6 +143,14 @@ fn silence_counts_from_the_start_and_our_own_echoed_hello_is_not_heard() {
     assert_eq!(rig.reports(), [peer(VERSION), Report::Up]);
 }
 
+/// A peer never heard is reported silent once, however long it stays so.
+#[test]
+fn a_peer_never_heard_is_silent_once() {
+    let mut rig = Rig::new();
+    rig.run(ms(60_000));
+    assert_eq!(rig.reports(), [Report::Silent]);
+}
+
 #[test]
 fn another_version_is_reported_and_never_up() {
     let mut rig = Rig::new();

@@ -462,6 +462,7 @@ fn nothing_is_flashed_before_the_commit_and_the_mcu_is_flashed_at_it() {
         rig.commit();
         assert_eq!(rig.commands, 1, "{name}: not flashed at the commit");
         rig.run(secs(10));
+        assert_eq!(rig.commands, 1, "{name}: flashed again after the commit");
         assert_eq!(rig.board.identity(), Some(b().1), "{name}");
     }
 }

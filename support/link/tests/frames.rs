@@ -37,6 +37,7 @@ fn every_length_round_trips_and_a_longer_body_is_refused() {
             assert!(wire.len() <= WIRE_MAX, "{len}: {} bytes", wire.len());
             assert_eq!(wire, reference_wire(MESSAGE, &body), "{len}: not the reference encoding");
             assert_eq!(decode(&wire), [Got::Message(body)], "{len}");
+            assert_eq!(decode(&wire[..wire.len() - 1]), [], "{len}: out before its closing zero");
         }
     }
     for len in [BODY_MAX + 1, BODY_MAX + 5, 4096] {

@@ -886,6 +886,7 @@ mod tests {
         let cmdline = "qd.root=old qd.slot=B quiet qd.slot=A qd.trial qd.root=AbC-1 qd.state=lost\n";
         let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), trial: true, state_lost: true };
         assert_eq!(BootArgs::parse(cmdline), args);
+        assert_eq!(BootArgs::parse("qd.state=lost"), BootArgs { state_lost: true, ..BootArgs::default() });
         assert_eq!(BootArgs::parse("qd.root==").root, Some("="));
         let alike = "xqd.root=a qd.rootfs=b qd.root QD.ROOT=c qd.state=lostx qd.state=found qd.trials xqd.trial";
         let empty = "qd.root=x qd.slot=A qd.root= qd.slot=";
