@@ -13,8 +13,7 @@ const SIZES: [u32; 5] = [MIB, 2 * MIB, 4 * MIB, 8 * MIB, 16 * MIB];
 /// a single byte, whole blocks, and a last block shorter than 1 KiB.
 fn images(rng: &mut Rng, size: u32) -> Vec<Image> {
     let sectors = (size / 4096) as usize;
-    let mut out: Vec<Image> = vec![];
-    let mut taken = vec![];
+    let (mut out, mut taken): (Vec<Image>, Vec<std::ops::Range<usize>>) = (vec![], vec![]);
     for _ in 0..1 + rng.below(4) {
         let len = match rng.below(5) {
             0 => 1,
@@ -25,12 +24,10 @@ fn images(rng: &mut Rng, size: u32) -> Vec<Image> {
         };
         let first = rng.below(sectors);
         let span = first..first + len.div_ceil(4096);
-        if span.end > sectors || taken.iter().any(|t: &std::ops::Range<usize>| t.start < span.end && span.start < t.end)
-        {
-            continue;
+        if span.end <= sectors && taken.iter().all(|t| span.end <= t.start || t.end <= span.start) {
+            taken.push(span);
+            out.push(Image { offset: first as u32 * 4096, data: rng.bytes(len) });
         }
-        taken.push(span);
-        out.push(Image { offset: first as u32 * 4096, data: rng.bytes(len) });
     }
     if out.is_empty() {
         out.push(Image { offset: 0, data: vec![0x5A] });
@@ -49,11 +46,8 @@ fn random_regions_are_written_exactly() {
         let mut fake = FakeRom::noisy(case);
         let result = session(&mut fake, size, &images);
         assert!(result.is_ok(), "case {case}: {result:?}");
-        assert!(
-            fake.holds(&images),
-            "case {case}: {size:#x} {:?}",
-            images.iter().map(|i| (i.offset, i.data.len())).collect::<Vec<_>>()
-        );
+        let spans: Vec<_> = images.iter().map(|i| (i.offset, i.data.len())).collect();
+        assert!(fake.holds(&images), "case {case}: {size:#x} {spans:?}");
         // The same again, with a fault at some request: `Ok` only if the flash holds them.
         let fault = (rng.below(fake.requests.len()), FAULTS[rng.below(FAULTS.len())]);
         let mut fake = FakeRom::noisy(case);
@@ -88,7 +82,10 @@ impl Port for Deaf {
 }
 
 /// With our firmware's RTC watchdog armed, the writes come before it fires, and the
-/// session lives.
+/// session lives. One request sooner and the chip resets itself: the tty hangs up, and
+/// the client ends in an error, not a hang. As the chip's write protection does, the
+/// fake ignores a write to the watchdog without its key first: it cannot be turned off
+/// by accident.
 #[test]
 fn an_armed_watchdog_is_turned_off_in_time() {
     let images = [Image { offset: 0x1_0000, data: Rng(5).bytes(3000) }];
@@ -98,22 +95,12 @@ fn an_armed_watchdog_is_turned_off_in_time() {
     session(&mut fake, 4 * MIB, &images).unwrap();
     assert!(fake.holds(&images));
     assert_eq!(fake.regs[&WDTCONFIG0], 0);
-}
 
-/// One request sooner and the chip resets itself: the tty hangs up, and the client
-/// ends in an error, not a hang.
-#[test]
-fn a_chip_that_resets_mid_session_ends_in_an_error() {
     let mut fake = FakeRom::armed(1, 2);
     let result = Rom::connect(&mut fake).map(drop);
     assert!(matches!(&result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof), "{result:?}");
     assert_eq!(fake.requests.last().unwrap().word(0), WDTCONFIG0);
-}
 
-/// A write to the watchdog without its key first is ignored, as the chip's write
-/// protection does: the fake cannot be turned off by accident.
-#[test]
-fn the_fake_watchdog_needs_its_key() {
     let mut fake = FakeRom::armed(1, 100);
     fake.write_all(&request(WRITE_REG, &words(&[WDTCONFIG0, 0, !0, 0]), 0), std::time::Instant::now()).unwrap();
     assert_ne!(fake.regs[&WDTCONFIG0], 0);
@@ -212,17 +199,15 @@ fn a_chip_that_is_not_a_plain_esp32s3_gets_nothing_more() {
     }
 }
 
+/// The banner before the first frame is skipped; endless text while connecting is
+/// refused.
 #[test]
-fn the_banner_before_the_first_frame_is_skipped() {
+fn text_before_the_first_frame() {
     let images = [Image { offset: 0, data: vec![1; 100] }];
     let mut fake = FakeRom::new(1);
     fake.print(BANNER);
     session(&mut fake, 2 * MIB, &images).unwrap();
     assert!(fake.holds(&images));
-}
-
-#[test]
-fn endless_text_while_connecting_is_refused() {
     let mut fake = FakeRom::new(1);
     fake.print(&BANNER.repeat(40));
     assert!(matches!(Rom::connect(&mut fake).map(drop), Err(Error::Noise)));

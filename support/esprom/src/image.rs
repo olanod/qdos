@@ -116,25 +116,16 @@ mod tests {
         (out, digest)
     }
 
+    /// The app's appended hash, and none for an app changed or an image cut.
     #[test]
     fn the_identity_is_the_apps_appended_hash() {
         let (image, digest) = image();
         assert_eq!(identity(&image), Ok(digest));
-    }
-
-    #[test]
-    fn a_changed_app_has_none() {
-        let (image, _) = image();
         for at in [0x10000 + HEADER_LEN + 20, image.len() - 1] {
             let mut image = image.clone();
             image[at] ^= 1;
             assert_eq!(identity(&image), Err(BadImage("the app's appended hash does not match it")), "{at:#x}");
         }
-    }
-
-    #[test]
-    fn a_cut_image_has_none() {
-        let (image, _) = image();
         for len in [0, TABLE + 16, 0x10000 + 8, 0x10000 + HEADER_LEN + 30, image.len() - 1] {
             assert!(identity(&image[..len]).is_err(), "{len:#x}");
         }

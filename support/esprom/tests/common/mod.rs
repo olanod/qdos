@@ -70,18 +70,10 @@ pub enum Fault {
     Die,
 }
 
-pub const FAULTS: [Fault; 10] = [
-    Fault::Silence,
-    Fault::Cut,
-    Fault::Garbage,
-    Fault::WrongOp,
-    Fault::ErrorStatus,
-    Fault::Reset,
-    Fault::ResetAfter,
-    Fault::CorruptWrite,
-    Fault::BadChecksum,
-    Fault::Die,
-];
+pub const FAULTS: [Fault; 10] = {
+    use Fault::*;
+    [Silence, Cut, Garbage, WrongOp, ErrorStatus, Reset, ResetAfter, CorruptWrite, BadChecksum, Die]
+};
 
 /// A request as the fake received it.
 #[derive(Clone, Debug)]
@@ -477,19 +469,24 @@ impl Reply {
     }
 
     fn slip(&self) -> Vec<(u8, bool)> {
-        let edge = (0xC0, self.all_ignorable);
-        let mut out = vec![edge];
-        for (&b, &ignorable) in self.content.iter().zip(&self.ignorable) {
-            let ignorable = ignorable || self.all_ignorable;
-            match b {
-                0xC0 => out.extend([(0xDB, ignorable), (0xDC, ignorable)]),
-                0xDB => out.extend([(0xDB, ignorable), (0xDD, ignorable)]),
-                b => out.push((b, ignorable)),
-            }
-        }
-        out.push(edge);
-        out
+        let content = self.content.iter().zip(&self.ignorable).map(|(&b, &i)| (b, i || self.all_ignorable));
+        slip(content, self.all_ignorable)
     }
+}
+
+/// SLIP-framed: `c0`, the content with `c0` and `db` escaped, and `c0`. Each byte
+/// carries a mark, an escape that of the byte it stands for, the `c0`s `edge`.
+fn slip<T: Copy>(content: impl IntoIterator<Item = (u8, T)>, edge: T) -> Vec<(u8, T)> {
+    let mut out = vec![(0xC0, edge)];
+    for (b, mark) in content {
+        match b {
+            0xC0 => out.extend([(0xDB, mark), (0xDC, mark)]),
+            0xDB => out.extend([(0xDB, mark), (0xDD, mark)]),
+            b => out.push((b, mark)),
+        }
+    }
+    out.push((0xC0, edge));
+    out
 }
 
 pub const SYNC_BODY: [u8; 36] = {
@@ -524,16 +521,7 @@ pub fn request(op: u8, body: &[u8], checksum: u32) -> Vec<u8> {
     content.extend((body.len() as u16).to_le_bytes());
     content.extend(checksum.to_le_bytes());
     content.extend(body);
-    let mut out = vec![0xC0];
-    for b in content {
-        match b {
-            0xC0 => out.extend([0xDB, 0xDC]),
-            0xDB => out.extend([0xDB, 0xDD]),
-            b => out.push(b),
-        }
-    }
-    out.push(0xC0);
-    out
+    slip(content.into_iter().map(|b| (b, ())), ()).into_iter().map(|(b, _)| b).collect()
 }
 
 pub fn words(words: &[u32]) -> Vec<u8> {
