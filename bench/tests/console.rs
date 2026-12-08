@@ -232,17 +232,12 @@ fn the_console_is_reopened_when_it_goes() {
     assert_eq!(lines[5..], ["dy", "ready"], "{text}");
 }
 
-#[test]
-fn a_port_is_a_path_or_usb_ids() {
-    assert_eq!("1a86:55d3".parse(), Ok(Port::Usb { vendor: 0x1a86, product: 0x55d3 }));
-    assert_eq!("/dev/ttyACM0".parse(), Ok(Port::Path("/dev/ttyACM0".into())));
-    assert!("1a86:zz".parse::<Port>().is_err());
-}
-
-/// A fake `/sys`: an ESP32-S3 and a CH343 on `cdc_acm`, a serial port without USB,
-/// and an FTDI on usb-serial, whose ids are one level further up.
+/// A port is a path or USB ids. A fake `/sys`: an ESP32-S3 and a CH343 on `cdc_acm`, a
+/// serial port without USB, and an FTDI on usb-serial, whose ids are one level further
+/// up.
 #[test]
 fn a_usb_adapter_is_found_by_its_ids() {
+    assert!("1a86:zz".parse::<Port>().is_err());
     let sys = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sys");
     let _ = fs::remove_dir_all(&sys);
     let device = |tty: &str, dev: &str, ids: &str, ids_at: &str| {
