@@ -112,8 +112,7 @@ impl Rng {
 
     /// Fewer than `max` bytes.
     pub fn some(&mut self, max: usize) -> Vec<u8> {
-        let n = self.below(max);
-        self.bytes(n)
+        (0..self.below(max)).map(|_| self.byte()).collect()
     }
 }
 

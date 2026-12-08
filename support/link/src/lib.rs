@@ -313,14 +313,11 @@ mod tests {
         }
     }
 
-    /// The encoding that ends a full block with an empty one decodes the same.
+    /// The encoding that ends a full block with an empty one decodes the same; a cut
+    /// block decodes to nothing.
     #[test]
-    fn a_trailing_empty_block_is_read() {
+    fn a_trailing_empty_block_is_read_and_a_cut_one_is_not() {
         assert_eq!(unstuff(&[&[0xFF][..], &run(1, 254), &[0x01]].concat()), Some(run(1, 254)));
-    }
-
-    #[test]
-    fn a_cut_block_is_not_read() {
         assert_eq!(unstuff(&[0x05, 0x11, 0x22, 0x33]), None);
         assert_eq!(unstuff(&[0x02]), None);
     }
