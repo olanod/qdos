@@ -93,8 +93,10 @@ fn a_hello_at_the_start_and_every_period() {
     }
 }
 
+/// A peer is reported, then up once it has heard us, and silent 3 s after its last
+/// hello, once; its next hello ends the silence.
 #[test]
-fn a_peer_is_reported_then_up_and_heard() {
+fn a_peer_is_reported_then_up_then_silent() {
     let mut rig = Rig::new();
     rig.feed(ms(100), &wire(hello(9, None)));
     assert_eq!(rig.reports(), [peer(VERSION)]);
@@ -102,27 +104,10 @@ fn a_peer_is_reported_then_up_and_heard() {
     assert_eq!(rig.reports(), [Report::Up]);
     // A heartbeat says nothing new.
     rig.feed(ms(2100), &wire(hello(9, Some(SBC))));
-    rig.run(ms(2500));
+    rig.run(ms(5099));
     assert_eq!(rig.reports(), []);
     assert_eq!(rig.sent.last().unwrap().1.heard, Some(id(9)));
-}
-
-/// It heard our first hello before we heard its own.
-#[test]
-fn a_peer_that_heard_us_first_is_up_at_once() {
-    let mut rig = Rig::new();
-    rig.feed(ms(100), &wire(hello(9, Some(SBC))));
-    assert_eq!(rig.reports(), [peer(VERSION), Report::Up]);
-}
-
-#[test]
-fn silence_is_reported_once_and_ends_with_the_next_hello() {
-    let mut rig = Rig::new();
-    rig.feed(ms(500), &wire(hello(9, Some(SBC))));
-    assert_eq!(rig.reports(), [peer(VERSION), Report::Up]);
-    rig.run(ms(3499));
-    assert_eq!(rig.reports(), []);
-    rig.run(ms(3500));
+    rig.run(ms(5100));
     assert_eq!(rig.reports(), [Report::Silent]);
     rig.run(ms(10_000));
     assert_eq!(rig.reports(), []);
@@ -138,13 +123,17 @@ fn silence_is_reported_once_and_ends_with_the_next_hello() {
     assert_eq!(rig.reports(), [Report::Up]);
 }
 
-/// Our own hello, echoed by a tty not yet raw, is no peer's: it neither ends
-/// silence nor puts it off, and is never reported.
+/// The system learns that the MCU says nothing, 3 s after the start. Our own hello,
+/// echoed by a tty not yet raw, is no peer's: it neither ends silence nor puts it off,
+/// and is never reported. A peer that heard our first hello before we heard its own is
+/// up at once.
 #[test]
 fn our_own_echoed_hello_is_not_heard() {
     let mut rig = Rig::new();
     let ours = wire(Hello { version: VERSION, session: id(SBC), heard: None, identity: IDENTITY });
     rig.feed(ms(2500), &ours);
+    rig.run(ms(2999));
+    assert_eq!(rig.reports(), []);
     rig.run(ms(3000));
     assert_eq!(rig.reports(), [Report::Silent], "the echo put silence off");
     rig.feed(ms(4000), &ours);
@@ -152,18 +141,6 @@ fn our_own_echoed_hello_is_not_heard() {
     assert_eq!(rig.reports(), [], "the echo ended silence");
     rig.feed(ms(5100), &wire(hello(9, Some(SBC))));
     assert_eq!(rig.reports(), [peer(VERSION), Report::Up]);
-}
-
-/// The system learns that the MCU says nothing, and when it speaks.
-#[test]
-fn a_peer_never_heard_is_silent() {
-    let mut rig = Rig::new();
-    rig.run(ms(2999));
-    assert_eq!(rig.reports(), []);
-    rig.run(ms(60_000));
-    assert_eq!(rig.reports(), [Report::Silent]);
-    rig.feed(ms(60_100), &wire(hello(9, None)));
-    assert_eq!(rig.reports(), [peer(VERSION)]);
 }
 
 #[test]
