@@ -138,40 +138,36 @@ fn encoded(hello: Hello) -> Vec<u8> {
 
 /// The hellos the link wrote, and when, each whole in one write.
 fn hellos(world: &World) -> Vec<(Duration, Hello)> {
-    let mut decoder = Decoder::new();
-    let written = world.written.borrow();
-    written
-        .iter()
-        .map(|(at, bytes)| {
-            let frames: Vec<_> = bytes
-                .iter()
-                .filter_map(|&b| match decoder.push(b)? {
-                    Frame::Hello(hello) => Some(Some(hello)),
-                    Frame::Message(_) => Some(None),
-                })
-                .collect();
-            match frames[..] {
-                [Some(hello)] => (*at, hello),
-                _ => panic!("a write that is not one hello: {frames:?}"),
-            }
-        })
-        .collect()
+    let hello = |bytes: &Vec<u8>| {
+        let mut decoder = Decoder::new();
+        let hello = bytes.iter().find_map(|&b| match decoder.push(b)? {
+            Frame::Hello(hello) => Some(hello),
+            Frame::Message(_) => None,
+        });
+        let hello = hello.filter(|&hello| *bytes == encoded(hello));
+        hello.unwrap_or_else(|| panic!("a write that is not one hello: {bytes:02x?}"))
+    };
+    world.written.borrow().iter().map(|(at, bytes)| (*at, hello(bytes))).collect()
 }
 
 fn times(hellos: &[(Duration, Hello)]) -> Vec<Duration> {
     hellos.iter().map(|(at, _)| *at).collect()
 }
 
+/// Whether or not the reader is always ready, as with a writer faster than the link.
 #[test]
 fn a_hello_at_start_and_every_period() {
-    let (link, world) = (link(), World::default());
-    assert_eq!(drive(&link, &world, ms(5500), |_| {}), None);
-    let hellos = hellos(&world);
-    assert_eq!(times(&hellos), (0..6).map(|n| PERIOD * n).collect::<Vec<_>>());
-    for (_, hello) in hellos {
-        assert_eq!(hello, Hello { version: VERSION, session: id(ID), heard: None, identity: IDENTITY });
+    for flooded in [false, true] {
+        let (link, world) = (link(), World::default());
+        world.flooded.set(flooded);
+        assert_eq!(drive(&link, &world, ms(5500), |_| {}), None);
+        let hellos = hellos(&world);
+        assert_eq!(times(&hellos), (0..6).map(|n| PERIOD * n).collect::<Vec<_>>(), "flooded: {flooded}");
+        for (_, hello) in hellos {
+            assert_eq!(hello, Hello { version: VERSION, session: id(ID), heard: None, identity: IDENTITY });
+        }
+        assert!(!link.is_up(world.now.get()));
     }
-    assert!(!link.is_up(world.now.get()));
 }
 
 #[test]
@@ -237,14 +233,6 @@ fn down_after_three_periods_without_a_peer_hello_and_up_again_when_they_resume()
     });
     // Up from the step after a hello, and down 3 s after the last one, at 5.5 s.
     assert_eq!(up, [(ms(0), false), (ms(501), true), (ms(5500), false), (ms(7001), true)]);
-}
-
-#[test]
-fn a_reader_that_is_always_ready_stalls_no_hello() {
-    let (link, world) = (link(), World::default());
-    world.flooded.set(true);
-    assert_eq!(drive(&link, &world, ms(5500), |_| {}), None);
-    assert_eq!(times(&hellos(&world)), (0..6).map(|n| PERIOD * n).collect::<Vec<_>>());
 }
 
 #[test]
