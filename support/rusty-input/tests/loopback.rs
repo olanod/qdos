@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use rusty_input::{
     Device, DeviceId, DeviceKind, InputEvent, KeyState, codes,
-    enumerate_input_devices,
     uinput::VirtualKeyboard,
 };
 
@@ -128,28 +127,4 @@ fn virtual_keyboard_roundtrip() {
         KeyState::from_value(release.unwrap().value),
         Some(KeyState::Released)
     );
-}
-
-#[test]
-fn hotplug_appears_in_enumeration() {
-    if !uinput_available() {
-        eprintln!("SKIP: /dev/uinput not writable");
-        return;
-    }
-
-    let before = enumerate_input_devices().unwrap_or_default();
-    let kbd = VirtualKeyboard::create("rusty-input-hotplug").expect("create uinput device");
-    let idx = kbd.event_index().expect("resolve eventN");
-
-    // Give the kernel a moment for devtmpfs / udev to create the node, then
-    // re-enumerate.
-    thread::sleep(Duration::from_millis(100));
-    let after = enumerate_input_devices().expect("enumerate after create");
-
-    assert!(
-        after.iter().any(|d| d.0 == idx),
-        "virtual eventN ({idx}) not found after creation; before={before:?} after={after:?}",
-    );
-
-    drop(kbd);
 }

@@ -1,8 +1,8 @@
 target/
 out/
-out-peer*/
 .wt_*
 *.db
 *.db-wal
 *.db-shm
 out-container/
+keys/*.key

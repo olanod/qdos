@@ -3,9 +3,8 @@
 //! silently dropped.
 //!
 //! Use this when *any* message on the channel may carry a file
-//! descriptor (e.g. a conduit ring memfd handed to the OS in a Surface
-//! declaration). For pure data-only channels, plain
-//! [`super::UnixChannel`] is fine.
+//! descriptor (e.g. a conduit ring memfd or a device fd). For pure
+//! data-only channels, plain [`super::UnixChannel`] is fine.
 //!
 //! # Threading model
 //!
@@ -24,11 +23,10 @@ use rkyv::{Archive, Deserialize, api::high::HighValidator, de::Pool, util::Align
 use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
+use super::frame::MAX_FRAME;
 use super::scm;
 use super::Channel;
 
-/// Maximum frame size — matches `super::frame::MAX_FRAME`.
-const MAX_FRAME: u32 = 1024 * 1024;
 
 /// SCM_RIGHTS-safe channel over a Unix domain socket.
 pub struct ScmChannel<S, R> {

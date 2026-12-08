@@ -1,198 +1,53 @@
-use std::{process::exit, thread, time::Duration};
+use std::{
+    io,
+    process::exit,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
-use kameo::actor::Spawn;
 use rustix::{
-    process::{Signal, WaitOptions, kill_process, wait},
-    system::{RebootCommand, reboot},
+    fs::sync,
+    process::{Signal, WaitOptions, getpid, kill_process, wait},
+    system::{RebootCommand, reboot, uname},
     thread::Pid,
 };
 use signal_hook::{
     consts::{SIGCHLD, SIGINT, SIGTERM},
     iterator::Signals,
 };
-use tokio::{runtime::Builder, signal::unix};
-use tracing::{trace, warn};
+use tokio::runtime::Builder;
+use tracing::{error, info, trace, warn};
 
-use crate::system::{Cmd, System};
+use crate::{line_ring::LineRing, system::Outcome};
 
-// Audio capture gated behind a dedicated feature — requires working
-// ALSA hardware (not available in qemu dev builds).
-// #[cfg(feature = "audio-capture")]
-// mod audio_capture;
-#[cfg(feature = "distro")]
-pub mod installer;
-pub mod aipe;
-pub mod container;
-pub mod surface;
-#[cfg(not(feature = "distro"))]
+#[cfg(not(feature = "distro-linux"))]
 #[path = "hw/container.rs"]
 pub mod hw;
-#[cfg(feature = "distro")]
+#[cfg(feature = "distro-linux")]
 pub mod hw;
+pub mod bus;
+mod child;
 pub mod logs;
-#[cfg(feature = "eyra")]
-mod libc_shim;
-mod ipc;
-mod machine_adapter;
+mod line_ring;
 mod network;
-#[cfg(feature = "p2p")]
-mod p2p;
-#[cfg(not(feature = "p2p"))]
-mod p2p {
-    use qdos_system_api::msg::H3Cell;
-    /// Stub for space module compatibility when p2p is disabled.
-    pub enum SwarmCmd {
-        Subscribe(H3Cell),
-        Unsubscribe(H3Cell),
-        Publish { cell: H3Cell, data: Vec<u8> },
-    }
-}
-mod sandbox;
-mod space;
 mod system;
-#[cfg(feature = "vos")]
-pub mod vos;
+mod user_process;
 
-/// Broker actor ref used throughout the system.
-pub type BrokerRef = kameo::prelude::ActorRef<qdos_broker::Broker<qdos_system_api::Envelope>>;
+/// The sysfs attribute at `path`, trimmed; empty if it cannot be read.
+pub(crate) async fn read_sysfs(path: impl AsRef<std::path::Path>) -> String {
+    tokio::fs::read_to_string(path).await.map(|s| s.trim().to_owned()).unwrap_or_default()
+}
 
 unsafe extern "C" {
     fn fork() -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 /// Entry point: fork a supervisor (PID1) and run the system in the child.
-pub fn boot() {
+pub fn boot() -> ! {
     trace!("Booting qdos");
-    std::panic::set_hook(Box::new(|info| {
-        let location = info.location().map(|l| l.to_string()).unwrap_or_default();
-        let payload = info
-            .payload()
-            .downcast_ref::<&'static str>()
-            .unwrap_or(&"🙈");
-        tracing::error!("PANIC!!\n{payload}\n└─ at {location}");
-    }));
-
-    let signals = Signals::new([SIGINT, SIGTERM, SIGCHLD]).expect("install signal handle");
-    // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
-    let pid = unsafe { fork() };
-    if pid == -1 {
-        warn!("fork() failed, running without supervisor");
-        return run_system();
-    }
-    let Some(sys_pid) = Pid::from_raw(pid) else {
-        return run_system(); // child (pid == 0)
-    };
-
-    supervise(sys_pid, signals);
-}
-
-/// PID1 supervisor: reap the system child, relay signals with escalation.
-fn supervise(sys_pid: Pid, mut signals: Signals) {
-    let mut shutdown_started = false;
-    for signal in signals.forever() {
-        match Signal::from_named_raw(signal) {
-            Some(Signal::CHILD) => {
-                let Ok(Some((pid, status))) = wait(WaitOptions::UNTRACED) else {
-                    warn!("Failed to wait child process");
-                    break;
-                };
-                tracing::info!("supervisor: reaped child {pid} (sys_pid={sys_pid}) status={status:?}");
-                if pid == sys_pid {
-                    let exit_code = status
-                        .exit_status()
-                        .inspect(|c| tracing::warn!("supervisor: system stopped with exit code {c}"))
-                        .or_else(|| {
-                            status
-                                .terminating_signal()
-                                .inspect(|s| tracing::warn!("supervisor: system stopped by signal {s}"))
-                                .map(|s| 128 + s)
-                        })
-                        .unwrap_or(0);
-                    let cmd = if status.exit_status() == Some(42) {
-                        tracing::warn!("supervisor: restart requested by system");
-                        RebootCommand::Restart
-                    } else {
-                        tracing::warn!("supervisor: powering off (code={exit_code})");
-                        RebootCommand::PowerOff
-                    };
-                    let _ = reboot(cmd);
-                    exit(exit_code);
-                }
-            }
-            Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
-                trace!("got {sig:?}");
-                if shutdown_started {
-                    trace!("Repeated signal, forcing kill");
-                    let _ = kill_process(sys_pid, Signal::KILL);
-                    continue;
-                }
-                shutdown_started = true;
-                thread::spawn(move || {
-                    const GRACE: Duration = Duration::from_secs(1);
-                    if sig == Signal::INT {
-                        let _ = kill_process(sys_pid, Signal::INT);
-                        thread::sleep(GRACE);
-                    }
-                    let _ = kill_process(sys_pid, Signal::TERM);
-                    thread::sleep(GRACE);
-                    trace!("Timed out, DIE {sys_pid}!");
-                    let _ = kill_process(sys_pid, Signal::KILL);
-                });
-            }
-            _ => {}
-        }
-    }
-    trace!("bye!");
-    let _ = reboot(RebootCommand::Halt);
-}
-
-#[cfg(feature = "distro")]
-async fn wait_for_drm() {
-    use tokio::fs;
-    for _ in 0..100 {
-        if let Ok(mut entries) = fs::read_dir("/dev/dri").await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.starts_with("card") {
-                        return;
-                    }
-                }
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    tracing::warn!("No DRM device found after 5s, launching UI anyway");
-}
-
-#[cfg(feature = "distro")]
-fn launch_ui() {
-    use tracing::info;
-    match std::process::Command::new("/bin/qdos-ui-system")
-        .env_clear()
-        .env("HOME", "/run/qdos")
-        .env("XDG_RUNTIME_DIR", "/run/qdos")
-        .env("XDG_CACHE_HOME", "/run/qdos/cache")
-        .env("MESA_SHADER_CACHE_DIR", "/run/qdos/cache")
-        .env("PATH", "/bin:/sbin")
-        .spawn()
-    {
-        Ok(mut child) => {
-            info!("Launched qdos-ui-system (pid {})", child.id());
-            std::thread::spawn(move || {
-                if let Ok(status) = child.wait() {
-                    if !status.success() {
-                        tracing::warn!("qdos-ui-system exited: {status}");
-                    }
-                }
-            });
-        }
-        Err(e) => tracing::warn!("Failed to launch qdos-ui-system: {e}"),
-    }
-}
-
-fn run_system() {
-    // Install a panic hook so tokio task panics are visible in the serial
-    // console instead of being swallowed silently.
+    // Inherited by the system process, where tokio task panics would otherwise
+    // go unseen on the serial console.
     std::panic::set_hook(Box::new(|info| {
         let location = info
             .location()
@@ -204,163 +59,265 @@ fn run_system() {
             .copied()
             .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
             .unwrap_or("<non-string panic>");
-        tracing::error!("PANIC at {location}: {payload}");
+        error!("PANIC at {location}: {payload}");
     }));
 
-    let rt = Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    rt.block_on(async {
-        let broker = qdos_broker::Broker::spawn(qdos_broker::Broker::new());
-        let broker_table = space::BrokerTable::new();
-
-        // hw must start first — it mounts /dev, /proc, /sys, /run, /data
-        // and loads kernel modules (including GPU drivers).
-        let hw = hw::device_manager(broker.clone()).await;
-        if tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            hw.wait_for_startup(),
-        )
-        .await
-        .is_err()
-        {
-            tracing::warn!("Hardware init timed out after 30s — continuing with partial boot");
+    let signals = match Signals::new([SIGINT, SIGTERM, SIGCHLD]) {
+        Ok(signals) => signals,
+        Err(e) => {
+            error!("supervisor: installing the signal handlers failed: {e}");
+            end(1, RebootCommand::PowerOff);
         }
-
-        // /data is now mounted — attach the persistent log store and drain
-        // the early-boot ring buffer into it.
-
-
-
-        // P2P needs /proc and network interfaces, so it must start after HW.
-        #[cfg(feature = "p2p")]
-        let swarm_tx = {
-            let (tx, rx) = p2p::spawn_swarm().await;
-            p2p::drain_swarm_events(rx, broker.clone(), broker_table.clone());
-            Some(tx)
-        };
-        #[cfg(not(feature = "p2p"))]
-        let swarm_tx: Option<tokio::sync::mpsc::UnboundedSender<p2p::SwarmCmd>> = None;
-
-        // Wait for a DRM device to appear (GPU module loaded), then launch UI.
-        // Only on real hardware — containers have no GPU or system UI.
-        #[cfg(feature = "distro")]
-        tokio::spawn(async {
-            wait_for_drm().await;
-            launch_ui();
-        });
-
-        // These actors need /run and /data to be mounted
-        #[cfg(feature = "distro")]
-        let _audio = hw::audio::audio_manager(broker.clone());
-        // Audio capture: mic → ring buffer, activated on card detection.
-        // Disabled until ALSA trait bounds are resolved for the container build.
-        // #[cfg(feature = "audio-capture")]
-        // let _audio_capture = audio_capture::AudioCapture::spawn(
-        //     audio_capture::AudioCapture::new(broker.clone()),
-        // );
-        // Input devices: read /dev/input/event* directly, publish to input/*.
-        // Only meaningful on real hardware where /dev/input exists.
-        #[cfg(feature = "distro")]
-        let _input = hw::input::input_manager(broker.clone());
-
-        let net = network::network_manager(broker.clone());
-
-        let containers = container::container_manager(broker.clone());
-        // Spawn the surface manager before IpcBridge so each ClientProxy
-        // can hold its ActorRef and route surface/request directly to it
-        // (bypassing the broker for fd-bearing responses).
-        let surfaces = surface::SurfaceManager::spawn(surface::SurfaceManager::new(broker.clone()));
-        let ipc = ipc::IpcBridge::spawn((broker.clone(), broker_table.clone(), surfaces.clone()));
-
-        let spaces = space::space_manager(broker.clone(), containers.clone(), swarm_tx.clone(), broker_table.clone());
-        let _machine_adapter = machine_adapter::MachineAdapter::spawn(
-            machine_adapter::MachineAdapter::new(broker.clone(), broker_table.clone()),
-        );
-        #[cfg(feature = "p2p")]
-        let _p2p_handler = p2p::handler::P2pHandler::spawn(p2p::handler::P2pHandler::new(
-            broker.clone(),
-            swarm_tx.unwrap(),
-            broker_table,
-        ));
-        #[cfg(feature = "distro")]
-        let _installer = installer::Installer::spawn(installer::Installer::new(broker.clone()));
-        let _surfaces = surfaces;
-        let sys = System::spawn(System::new(broker, hw, net, containers, ipc, spaces));
-        let _ = sys.tell(Cmd::Init).await;
-
-        // Wait for SIGINT or SIGTERM, then initiate orderly shutdown.
-        let sys_ref = sys.clone();
-        tokio::spawn(async move {
-            let mut sigterm =
-                unix::signal(unix::SignalKind::terminate()).expect("register SIGTERM");
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {},
-                _ = sigterm.recv() => {},
-            }
-            let _ = sys_ref.tell(Cmd::Stop).await;
-        });
-
-        sys.wait_for_shutdown().await;
-    });
-
-    // If the System actor asked for a reboot, exit with a sentinel code
-    // so the supervisor maps it to RebootCommand::Restart.
-    if system::REBOOT_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
-        exit(42);
+    };
+    // The system process's lines, shared so that they outlive its failure.
+    let lines = LineRing::new(256 << 10, 4 << 10)
+        .inspect_err(|e| warn!("supervisor: no failure log: {e}"))
+        .ok();
+    let started = Instant::now();
+    // SAFETY: see https://github.com/bytecodealliance/rustix/blob/v1.1.3/src/runtime.rs#L335
+    let pid = unsafe { fork() };
+    if pid == -1 {
+        error!("supervisor: fork failed: {}", io::Error::last_os_error());
+        end(1, RebootCommand::PowerOff);
     }
+    let Some(sys_pid) = Pid::from_raw(pid) else {
+        // child (pid == 0)
+        if let Some(lines) = lines {
+            logs::write_lines_to(lines);
+        }
+        run_system();
+    };
+    supervise(sys_pid, started, signals, lines)
+}
+
+/// PID1 supervisor: reap the children, relay signals with escalation, and end
+/// the machine when the system process, started at `started`, ends. If it
+/// failed, keeps the `lines` it logged.
+fn supervise(sys_pid: Pid, started: Instant, mut signals: Signals, lines: Option<LineRing>) -> ! {
+    // Have the kernel send ctrl-alt-del to us as SIGINT instead of rebooting.
+    // Not permitted in a container or as an unprivileged user.
+    let _ = reboot(RebootCommand::CadOff);
+    let mut shutdown_started = false;
+    loop {
+        for signal in signals.wait() {
+            match Signal::from_named_raw(signal) {
+                // Every child that ended; one that merely stopped is not reported.
+                Some(Signal::CHILD) => {
+                    while let Ok(Some((pid, status))) = wait(WaitOptions::NOHANG) {
+                        info!("supervisor: reaped child {pid} (sys_pid={sys_pid}) status={status:?}");
+                        if pid != sys_pid {
+                            continue;
+                        }
+                        let (exit_status, signal) = (status.exit_status(), status.terminating_signal());
+                        if let Some(c) = exit_status {
+                            warn!("supervisor: system stopped with exit code {c}");
+                        }
+                        if let Some(s) = signal {
+                            warn!("supervisor: system stopped by signal {s}");
+                        }
+                        let ran = started.elapsed();
+                        let ended = ending(exit_status, signal, ran, shutdown_started, consumed_trial());
+                        if let Some((code, cmd)) = ended {
+                            if !matches!(code, 0 | 42) {
+                                let log = lines.as_ref().map(LineRing::tail).unwrap_or_default();
+                                hw::keep_failure_log(&failure_header(exit_status, signal, ran), &log);
+                            }
+                            end(code, cmd);
+                        }
+                    }
+                }
+                Some(sig @ Signal::INT) | Some(sig @ Signal::TERM) => {
+                    trace!("got {sig:?}");
+                    if shutdown_started {
+                        trace!("Repeated signal, forcing kill");
+                        let _ = kill_process(sys_pid, Signal::KILL);
+                        continue;
+                    }
+                    shutdown_started = true;
+                    thread::spawn(move || {
+                        const GRACE: Duration = Duration::from_secs(1);
+                        if sig == Signal::INT {
+                            let _ = kill_process(sys_pid, Signal::INT);
+                            thread::sleep(GRACE);
+                        }
+                        let _ = kill_process(sys_pid, Signal::TERM);
+                        thread::sleep(GRACE);
+                        trace!("Timed out, DIE {sys_pid}!");
+                        let _ = kill_process(sys_pid, Signal::KILL);
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// How long the system process must have run for its failure to reboot the
+/// machine. An earlier failure powers off, so a system that cannot run does not loop.
+const SETTLED: Duration = Duration::from_secs(30);
+
+/// The supervisor's exit code and what becomes of the machine, for a system
+/// process that ran for `ran` and exited with `exit_status` or was killed by
+/// `signal`: 0 powers off, 42 restarts, and any other code is a failure, which
+/// restarts once the system has settled, or at once in a `trial` the boot script
+/// consumed, since the next boot is the committed slot. A system that fails while
+/// it is `stopping` was asked to stop, so the machine powers off. Nothing if it
+/// has not ended.
+fn ending(
+    exit_status: Option<i32>,
+    signal: Option<i32>,
+    ran: Duration,
+    stopping: bool,
+    trial: bool,
+) -> Option<(i32, RebootCommand)> {
+    let code = exit_status.or(signal.map(|s| 128 + s))?;
+    let cmd = match code {
+        0 => RebootCommand::PowerOff,
+        42 => RebootCommand::Restart,
+        _ if (ran >= SETTLED || trial) && !stopping => RebootCommand::Restart,
+        _ => RebootCommand::PowerOff,
+    };
+    Some((code, cmd))
+}
+
+/// Whether the boot script consumed a trial for this boot (`qd.trial`), so that
+/// rebooting boots another slot. Without `/proc/cmdline` it is not: the system
+/// process mounts `/proc`, and one that dies before powers off, the side that
+/// cannot loop.
+fn consumed_trial() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|c| c.split_ascii_whitespace().any(|w| w == "qd.trial"))
+}
+
+/// The failure log's header: when the system process, which ran for `ran`,
+/// ended, on which kernel, and how.
+fn failure_header(exit_status: Option<i32>, signal: Option<i32>, ran: Duration) -> String {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let uname = uname();
+    let kernel = String::from_utf8_lossy(uname.release().to_bytes());
+    let ended = match (exit_status, signal) {
+        (Some(code), _) => format!("exit code {code}"),
+        (None, Some(signal)) => format!("signal {signal}"),
+        (None, None) => "unknown".into(),
+    };
+    let ran = ran.as_secs_f64();
+    format!("time: {time}\nkernel: {kernel}\nended: {ended}\nran: {ran:.3} s\n\n")
+}
+
+/// Kills what is left, syncs, unmounts the root and runs `cmd`: a restart is the
+/// emergency restart with the watchdog armed, else `reboot(2)`. Exits with `code`
+/// where neither is permitted.
+fn end(code: i32, cmd: RebootCommand) -> ! {
+    // First, so that what they wrote last is synced too.
+    kill_the_rest();
+    sync();
+    hw::unmount_root();
+    match (cmd, code) {
+        (RebootCommand::Restart, 42) => warn!("supervisor: restart requested by system"),
+        (RebootCommand::Restart, _) => warn!("supervisor: rebooting after a failure (code={code})"),
+        _ => warn!("supervisor: powering off (code={code})"),
+    }
+    // Linux's restart can hang: on the A7Z it did until `boot.scr` started the ARISC,
+    // through which it now resets the board. `reboot(2)` stops the watchdog first, in
+    // the core's reboot notifier and in the driver's shutdown hook; the emergency
+    // restart runs neither, so the timer resets the board if the restart hangs all the
+    // same (docs/how-it-works.md, "Health and the watchdog"). Skipping the shutdown hooks
+    // loses nothing relied on: the filesystems are synced and the root unmounted. The
+    // timer is armed only now, since the sync has no bound.
+    if cmd == RebootCommand::Restart {
+        hw::watchdog::arm_for_restart();
+        hw::emergency_restart();
+    }
+    let _ = reboot(cmd);
+    exit(code)
+}
+
+/// Kills and reaps every process left, such as the user process when the system
+/// process died first: it could keep the root busy. The count logged is of those
+/// reaped, which includes any already dead. Only as PID 1, where `kill(-1)`
+/// spares the caller; off it, that kills every process of the user, which is why no
+/// host test may reach this function, nor `end`. In a container, the supervisor is
+/// PID 1 of its own pid namespace, and kills what is in it.
+fn kill_the_rest() {
+    if !getpid().is_init() {
+        return;
+    }
+    // SAFETY: a system call with no pointers.
+    unsafe { kill(-1, Signal::KILL.as_raw()) };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut reaped = 0;
+    while Instant::now() < deadline {
+        match wait(WaitOptions::NOHANG) {
+            Ok(Some(_)) => reaped += 1,
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            // No child left.
+            Err(_) => break,
+        }
+    }
+    if reaped > 0 {
+        warn!("supervisor: reaped what was left: {reaped} process(es)");
+    }
+}
+
+fn run_system() -> ! {
+    let rt = match Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            error!("Building the runtime failed: {e}");
+            exit(1);
+        }
+    };
+    let code = match rt.block_on(system::run()) {
+        Outcome::Stop => 0,
+        // The supervisor restarts the machine on this code.
+        Outcome::Reboot => 42,
+        Outcome::Failure(_) => 1,
+    };
+    // Without waiting for the runtime: a blocking call still running, such as a
+    // driver being loaded, must not hold up the power-off.
+    exit(code);
 }
 
 #[cfg(test)]
-pub(crate) mod test_util {
-    use std::sync::Arc;
-    use kameo::prelude::*;
-    use qdos_system_api::Envelope;
+mod tests {
+    use super::*;
 
-    /// Test actor that forwards received envelopes to an unbounded channel.
-    #[derive(Actor)]
-    pub struct Sink(pub tokio::sync::mpsc::UnboundedSender<Envelope>);
-
-    impl Message<Arc<Envelope>> for Sink {
-        type Reply = ();
-        async fn handle(&mut self, msg: Arc<Envelope>, _ctx: &mut Context<Self, Self::Reply>) {
-            let _ = self.0.send(Arc::unwrap_or_clone(msg));
+    #[test]
+    fn stop_and_restart_requests_hold_whenever_they_come() {
+        for (ran, trial) in [(Duration::ZERO, false), (SETTLED, false), (Duration::ZERO, true)] {
+            assert_eq!(ending(Some(0), None, ran, false, trial), Some((0, RebootCommand::PowerOff)));
+            assert_eq!(ending(Some(42), None, ran, false, trial), Some((42, RebootCommand::Restart)));
         }
     }
-}
 
-#[cfg(feature = "distro-linux")]
-mod kernel {
-    use tokio::{fs, sync::OnceCell};
-
-    static RELEASE: OnceCell<String> = OnceCell::const_new();
-    pub async fn release() -> &'static str {
-        RELEASE
-            .get_or_init(async || match read_release().await {
-                Ok(rel) => rel,
-                Err(e) => {
-                    tracing::warn!("Failed to read kernel release: {e}");
-                    // Fall back to uname — always available after /proc is mounted.
-                    rustix::system::uname()
-                        .release()
-                        .to_str()
-                        .unwrap_or("unknown")
-                        .to_owned()
-                }
-            })
-            .await
-            .as_str()
+    #[test]
+    fn a_failure_powers_off_before_the_system_settles_and_reboots_after() {
+        let early = SETTLED - Duration::from_millis(1);
+        assert_eq!(ending(Some(1), None, early, false, false), Some((1, RebootCommand::PowerOff)));
+        assert_eq!(ending(None, Some(9), early, false, false), Some((137, RebootCommand::PowerOff)));
+        assert_eq!(ending(Some(1), None, SETTLED, false, false), Some((1, RebootCommand::Restart)));
+        assert_eq!(ending(None, Some(9), SETTLED, false, false), Some((137, RebootCommand::Restart)));
     }
 
-    async fn read_release() -> std::io::Result<String> {
-        let entry = fs::read_dir("/usr/share/kernel")
-            .await?
-            .next_entry()
-            .await?
-            .ok_or_else(|| std::io::Error::other("/usr/share/kernel is empty"))?;
-        fs::read_to_string(entry.path().join("kernel.release"))
-            .await
-            .map(|s| s.trim().into())
+    /// The next boot is the committed slot, without `qd.trial`: this cannot loop.
+    #[test]
+    fn a_failure_in_a_consumed_trial_reboots_at_once() {
+        assert_eq!(ending(Some(1), None, Duration::ZERO, false, true), Some((1, RebootCommand::Restart)));
+        assert_eq!(ending(None, Some(9), Duration::ZERO, false, true), Some((137, RebootCommand::Restart)));
+    }
+
+    /// The supervisor kills a system that does not stop when asked: that is the
+    /// stop the user wanted, not a reason to start again.
+    #[test]
+    fn a_failure_while_stopping_powers_off() {
+        for trial in [false, true] {
+            assert_eq!(ending(None, Some(9), SETTLED, true, trial), Some((137, RebootCommand::PowerOff)));
+            assert_eq!(ending(Some(1), None, SETTLED, true, trial), Some((1, RebootCommand::PowerOff)));
+        }
+    }
+
+    #[test]
+    fn nothing_while_the_system_runs() {
+        assert_eq!(ending(None, None, SETTLED, false, false), None);
+        assert_eq!(ending(None, None, Duration::ZERO, false, true), None);
     }
 }

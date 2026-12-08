@@ -1,234 +1,201 @@
 set shell := ["nu", "-c"]
 
 alias b := build
+alias t := test
 alias i := install
-alias ri := reinstall
-alias r := run_qemu_x86
+alias r := run
 alias rc := run_container
-alias d := dev
-alias ds := dev_stop
 
 x86 := "x86_64-unknown-linux-gnu"
-aarch64 := "aarch64-unknown-linux-gnu"
-aarch64_musl := "aarch64-unknown-linux-musl"
-sysroot_dir := "/tmp/alpine-sysroot"
-
-# Optional bind-mount made available inside the build container. Set
-# QDOS_GREY_DIR to point at a local checkout of the grey-pvm fork; if
-# empty or non-existent, it's skipped.
-grey_dir := env_var_or_default("QDOS_GREY_DIR", "")
 
 # ── Build ────────────────────────────────────────────────────────
 
-# Build the system daemon (eyra, static-linked).
-build target=x86 features="distro-linux":
-    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p qdos-system \
-        --features {{ features }} \
-        --release --target {{ target }}
+# Build the system daemon, or `package` (eyra, static-linked). `profile`: release | quick.
+build target=x86 features="distro-linux" profile="release" package="qdos-system":
+    $env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static"; cargo build -p {{ package }} \
+        --features "{{ features }}" \
+        --profile {{ profile }} --target {{ target }}
 
-# Build the system daemon for container deployment (no distro, no hw drivers).
-_build_container:
-    just build {{ x86 }} "south-linux"
+# Two invocations: a workspace run would unify features and link eyra into
+# crates built for the regular libc.
+# Clippy on the crates that read a less-trusted device: their bans on indexing,
+# unwrap and panic are clippy lints. Then on the firmware's host crates.
+# Run every test that needs no VM.
+test:
+    cargo test -p qdos-system --features distro-linux
+    cargo check -p qdos-system
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
+    cargo clippy -p link -- -D warnings
+    cargo clippy -p esprom -- -D warnings
+    cargo clippy -p gpt -- -D warnings
+    cargo clippy -p bundle -- -D warnings
+    cargo clippy -p bootstate -- -D warnings
+    cargo clippy -p companion -- -D warnings
+    cargo clippy -p bench -- -D warnings
+    cargo clippy -p app --all-targets -- -D warnings
 
-# Build the qdos-build podman image (Alpine + Rust nightly).
-_build_image:
-    podman build -t qdos-build .
+# ── Companion firmware ───────────────────────────────────────────
 
-# Build ui-system + planet-aipe natively in Alpine container (x86).
-@_build_ui_x86:
-    let extra_mounts = if "{{ grey_dir }}" != "" and ("{{ grey_dir }}" | path exists) { \
-        ["-v" $"{{ grey_dir }}:{{ grey_dir }}:ro"] \
-    } else { [] }; \
-    podman run --rm \
-        -v {{ source_directory() }}:/build:Z \
-        -v ~/.cargo/registry:/root/.cargo/registry:Z \
-        -v ~/.cargo/git:/root/.cargo/git:Z \
-        ...$extra_mounts \
-        qdos-build sh -c \
-        'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" cargo build -p ui-system -p planet-aipe --no-default-features --features ui-system/linuxkms --release'
+fw := "firmware/target/xtensa-esp32s3-none-elf/release"
 
-# Cross-compile ui-system + planet-aipe for aarch64.
-@_build_ui_aarch64:
-    let sysroot = $"{{ sysroot_dir }}-aarch64"; \
-    if not ($sysroot | path exists) { sh scripts/alpine-sysroot.sh aarch64 $sysroot }; \
-    $env.PKG_CONFIG_SYSROOT_DIR = $sysroot; \
-    $env.PKG_CONFIG_PATH = $"($sysroot)/usr/lib/pkgconfig"; \
-    $env.PKG_CONFIG_ALLOW_CROSS = "1"; \
-    load-env { \
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: $"-C link-arg=--target=aarch64-unknown-linux-musl -C link-arg=--sysroot=($sysroot) -C link-arg=-L($sysroot)/usr/lib -C link-arg=-fuse-ld=lld -C target-feature=-crt-static -C link-self-contained=yes", \
-        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: "clang", \
-        CC_aarch64_unknown_linux_musl: "clang", \
-        CFLAGS_aarch64_unknown_linux_musl: $"--target=aarch64-unknown-linux-musl --sysroot=($sysroot)", \
-    }; \
-    cargo build -p ui-system -p planet-aipe --no-default-features --features ui-system/linuxkms --target {{ aarch64_musl }} --release
+# Espressif's gcc and libclang are the ones espup installs beside its toolchain, set
+# as its ~/export-esp.sh would. The image is for offset 0 of the flash: Espressif's
+# bootloader, a partition table and the app.
+# Build the T4-S3 firmware's binary `bin` and pack it into an image beside it.
+firmware bin="t4-s3":
+    let esp = ($env.HOME | path join .rustup/toolchains/esp); \
+    $env.PATH = ($env.PATH | prepend (glob $"($esp)/xtensa-esp-elf/*/xtensa-esp-elf/bin" | sort | last)); \
+    $env.LIBCLANG_PATH = (glob $"($esp)/xtensa-esp32-elf-clang/*/esp-clang/lib" | sort | last); \
+    cd firmware; cargo build --release --bin {{ bin }}
+    espflash save-image -S --chip esp32s3 --merge --skip-padding --flash-size 16mb {{ fw }}/{{ bin }} {{ fw }}/{{ bin }}.merged.bin
 
-# Create Alpine sysroot for cross-compilation.
-sysroot arch="x86_64":
-    sh scripts/alpine-sysroot.sh {{ arch }} {{ sysroot_dir }}-{{ arch }}
+# Build that image and write it into the T4-S3 on `tty`, through its ROM.
+flash bin="t4-s3" tty="/dev/ttyACM0": (firmware bin)
+    cargo run -p esprom -- {{ tty }} flash 16M 0x0={{ fw }}/{{ bin }}.merged.bin
+
+# ── The A7Z on the bench ─────────────────────────────────────────
+
+# `bench`: one process holds the board's console (the CH343 adapter, found by its USB
+# ids) for a whole step, reopening it when it goes, its lines stamped with the seconds
+# since the start and its raw bytes appended to target/bench/console.log.
+bench := "cargo run -q -p bench --profile quick --"
+
+# Flags are `bench console --help`'s, such as `--for 60` or `--until login:`.
+# Watch the A7Z's console until stopped.
+console *flags:
+    {{ bench }} console {{ flags }}
+
+# Stop the A7Z at U-Boot's prompt: power it on within `seconds`.
+uboot seconds="600":
+    {{ bench }} console --uboot --for {{ seconds }}
+
+# Send the A7Z's Linux the magic SysRq `key` (`h` lists them) and watch for `seconds`.
+sysrq key seconds="10":
+    {{ bench }} console --sysrq {{ key }} --for {{ seconds }}
+
+# U-Boot reads the card back into RAM at 0x80000000 and prints its CRC-32, which must
+# be the image's. Power the board on within ten minutes.
+# Write `image`, exactly 1 GiB, to the A7Z's card through U-Boot's fastboot and check it.
+card image="out/qdos-a7z.img":
+    if (ls {{ image }} | get 0.size) != 1GiB { error make { msg: "{{ image }} is not 1 GiB" } }
+    {{ bench }} console --uboot --send "fastboot usb 0" --for 600
+    fastboot flash 0:0 {{ image }}
+    {{ bench }} console --ctrl-c --until "=>" --for 10
+    let card = ({{ bench }} console --send "mmc dev 0; mmc read 0x80000000 0 0x200000; crc32 0x80000000 0x40000000" \
+        --until "==> [0-9a-f]{8}" --for 300 | tee { print } | parse -r "==> (?<crc>[0-9a-f]{8})" | last | get crc); \
+    let image = ({{ bench }} crc32 {{ image }} | str trim); \
+    if $card != $image { error make { msg: $"the card's CRC-32 is ($card), the image's ($image)" } }; \
+    print $"the card holds the image, CRC-32 ($card)"
+
+# Through UDisks2, without root; any disk not of exactly `size` bytes is refused.
+# Write `bundle` to the start of the USB stick `device` (such as sdb) and read it back.
+stick bundle device size:
+    {{ bench }} stick {{ bundle }} --device {{ device }} --size {{ size }}
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
-# Build everything for `target` and pack into an initrd at out/.
-# Targets: qemu-x86 | qemu-aarch64 | rpi-zero2w | librem5
-install target="qemu-x86":
-    let cfg = (just _install_config "{{ target }}" | from nuon); \
-    just build $cfg.rust $cfg.features; \
-    just $"_build_ui_($cfg.arch)"; \
-    cargo run -p qdboot --release -- --target $cfg.qd \
-        --bin $"target/($cfg.ui_dir)/qdos-ui-system" \
-        --bin $"target/($cfg.ui_dir)/planet-aipe" \
-        --dir ui/planet-aipe/assets:bin/assets \
-        $"target/($cfg.rust)/release/qdos-system"
+# Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
+# The image takes bundles signed with the development key, keys/dev.key (not in git).
+# Build what the image of `board` carries and pack it into an image at out/.
+install board="qemu-x86" profile="release": (binaries board profile)
+    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
-# Patch already-built binaries into out/initrd.cpio (skip the rebuild).
-reinstall target="qemu-x86":
-    let cfg = (just _install_config "{{ target }}" | from nuon); \
-    cargo run -p qdboot --release -- --patch out/initrd.cpio \
-        --bin $"target/($cfg.ui_dir)/qdos-ui-system" \
-        --bin $"target/($cfg.ui_dir)/planet-aipe" \
-        --dir ui/planet-aipe/assets:bin/assets
+# `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
+# Build the daemon for `board` and what else its image carries: its user process, companion process and MCU firmware, each if it names one.
+binaries board="qemu-x86" profile="release":
+    let cfg = (open boards/{{ board }}.toml); \
+    just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
+    if $cfg.user? != null { just build $cfg.rust_target "" {{ profile }} $cfg.user }; \
+    if $cfg.companion? != null { just build $cfg.rust_target "" {{ profile }} qdos-companion }; \
+    if $cfg.companion_firmware? != null { just firmware $cfg.companion_firmware.bin }
 
-# Print the install config matrix for `target` as a nu record (nuon).
-# Errors with the standard "column not found" message if `target` is unknown.
-@_install_config target:
-    let table = { \
-        "qemu-x86":     { rust: "{{ x86 }}",     features: "distro-linux,hw-qemu-x86",     qd: "QemuX86",   arch: "x86",     ui_dir: "release" }, \
-        "qemu-aarch64": { rust: "{{ aarch64 }}", features: "distro-linux,hw-qemu-aarch64", qd: "Qemu",      arch: "aarch64", ui_dir: $"{{ aarch64_musl }}/release" }, \
-        "rpi-zero2w":   { rust: "{{ aarch64 }}", features: "distro-linux,hw-rpi-zero2w",   qd: "RpiZero2W", arch: "aarch64", ui_dir: $"{{ aarch64_musl }}/release" }, \
-        "librem5":      { rust: "{{ aarch64 }}", features: "distro-linux,hw-librem5",      qd: "Librem5",   arch: "aarch64", ui_dir: $"{{ aarch64_musl }}/release" }, \
-    }; \
-    $table | get "{{ target }}" | to nuon
+# Pin the packages of `board` to what the signed index offers now.
+lock board:
+    cargo run -p qdboot --release -- lock --board boards/{{ board }}.toml
 
 # ── Run ──────────────────────────────────────────────────────────
 
-# Run the aarch64 initrd in qemu (no kvm, software emulated).
-run_qemu:
-    qemu-system-aarch64 -M virt \
-        -cpu cortex-a57 \
-        -m 4096 \
-        -kernel out/vmlinuz-virt \
-        -initrd out/initrd.cpio \
-        -device virtio-gpu-pci \
-        -vga none \
-        -device virtio-keyboard-pci \
-        -device virtio-mouse-pci \
-        -drive file=out/qdos-qemu.img,if=virtio,format=raw \
-        -netdev user,id=net0 \
-        -device virtio-net-pci,netdev=net0 \
-        -display gtk \
-        -append "quiet console=ttyAMA0 vt.global_cursor_default=0"
-
-# Run the x86_64 initrd in qemu with kvm acceleration.
-run_qemu_x86:
-    qemu-system-x86_64 -M q35 \
-        -cpu host -enable-kvm \
-        -m 4096 \
-        -kernel out/vmlinuz-virt \
-        -initrd out/initrd.cpio \
-        -device virtio-gpu-pci,xres=1280,yres=720 \
-        -vga none \
-        -device virtio-keyboard-pci \
-        -device virtio-mouse-pci \
+# Serial on stdio (ctrl-a x quits), gdb stub on localhost:1234. Arguments go on
+# the kernel command line, e.g. `just run QDOS_LOG=debug`.
+# Build, pack and boot the x86 image headless with KVM.
+run *cmdline: (install "qemu-x86" "quick")
+    let direct = (open --raw out/direct.cmdline | str trim); \
+    qemu-system-x86_64 -M q35 -cpu host -enable-kvm -m 1024 -smp 2 \
+        -kernel out/vmlinuz-virt -initrd out/initrd.cpio \
+        -device virtio-gpu-pci -vga none -device i6300esb \
         -drive file=out/qdos-qemux86.img,if=virtio,format=raw \
-        -netdev user,id=net0 \
-        -device virtio-net-pci,netdev=net0 \
-        -display gtk \
-        -serial mon:stdio \
-        -append "console=ttyS0 vt.global_cursor_default=0"
+        -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+        -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
+        -append ("console=ttyS0 panic=-1 " + $direct + " {{ cmdline }}")
 
-# Build daemon for container, pack into out-container/.
-_pack_container:
-    just _build_container
-    cargo run -p qdboot --release -- --target Container --out out-container \
-        target/{{ x86 }}/release/qdos-system
+# Same as `run` with the T4-S3 handed over from the host's USB (303a:1001), on a
+# fresh copy of the disk unless `disk` names one: the daemon finds the MCU, runs the
+# companion and flashes the firmware the image carries. The host needs write access
+# to the device's USB node (a udev rule), and loses its /dev/ttyACM0 meanwhile.
+run_mcu disk="" *cmdline: (install "qemu-x86-mcu" "quick")
+    let disk = if "{{ disk }}" == "" { cp out/qdos-qemux86-mcu.img out/mcu-disk.img; "out/mcu-disk.img" } else { "{{ disk }}" }; \
+    let direct = (open --raw out/direct.cmdline | str trim); \
+    qemu-system-x86_64 -M q35 -cpu host -enable-kvm -m 1024 -smp 2 \
+        -kernel out/vmlinuz-lts -initrd out/initrd.cpio \
+        -device virtio-gpu-pci -vga none -device i6300esb \
+        -drive $"file=($disk),if=virtio,format=raw" \
+        -device qemu-xhci -device usb-host,vendorid=0x303a,productid=0x1001 \
+        -display none -serial mon:stdio -no-reboot \
+        -append ("console=ttyS0 panic=-1 " + $direct + " {{ cmdline }}")
 
-# Run the system daemon foregrounded in a podman container — useful
-# when you want the daemon's stdout in your terminal. For everyday
-# dev use `just dev` instead, which runs it detached.
+# Same as `run` for the aarch64 image (software emulated, slow).
+run_aarch64 *cmdline: (install "qemu-aarch64" "quick")
+    let direct = (open --raw out/direct.cmdline | str trim); \
+    qemu-system-aarch64 -M virt -cpu max -m 1024 -smp 2 \
+        -kernel out/vmlinuz-virt -initrd out/initrd.cpio \
+        -device virtio-gpu-pci -device virtio-keyboard-pci \
+        -drive file=out/qdos-qemu.img,if=virtio,format=raw \
+        -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+        -display none -serial mon:stdio -gdb tcp:127.0.0.1:1234 -no-reboot \
+        -append ("console=ttyAMA0 panic=-1 " + $direct + " {{ cmdline }}")
+
+# Hardware gets `release`: run `just smoke release` when boot behaviour changes.
+# Boards: qemu-x86 | qemu-aarch64 (emulated, a few times slower).
+# Boot the image of `board` once for each way a run can end, some with an MCU on a virtio console, and check the serial logs.
+smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_failure_reboots --skip a_dead_kernel_is_reset")
+
+# Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
+smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")
+
+_vm_tests profile board filter: (install board profile)
+    let boot = (open boards/{{ board }}.toml).boot; \
+    $env.QDOS_BOARD = "{{ board }}"; \
+    $env.QDOS_IMAGE = $boot.image; \
+    $env.QDOS_KERNEL = $boot.kernel; \
+    $env.QDOS_CMDLINE = (open --raw out/direct.cmdline | str trim); \
+    cargo test -p qdos-system-tests --test boot -- --ignored {{ filter }}
+
+# aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.
+# Boot the aarch64 image through U-Boot, as a board does: a normal boot, trials and a rollback.
+bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again --skip a_bundle_on_a_drive_is_installed_once --skip a_trial_that_cannot_commit_rolls_back")
+
+# The boot-chain cases that wait for a commit, 30 s into a boot, an update that does, and a trial that never can; too slow for `bootchain`.
+bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again a_bundle_on_a_drive_is_installed_once a_trial_that_cannot_commit_rolls_back")
+
+_bootchain profile filter: (install "qemu-aarch64" profile)
+    let boot = (open boards/qemu-aarch64.toml).boot; \
+    $env.QDOS_IMAGE = $boot.image; \
+    $env.QDOS_BIOS = ($boot.bootloader.file | path basename); \
+    cargo test -p qdos-system-tests --test bootchain -- --ignored {{ filter }}
+
+# Build the daemon without hw drivers and pack it into out-container/.
+_pack_container: (binaries "container")
+    cargo run -p qdboot --release -- build --board boards/container.toml --out out-container
+
+# Run the system daemon foregrounded in a podman container.
 run_container: _pack_container
-    rm -rf /tmp/qdos; mkdir /tmp/qdos
     podman run \
         --rm -it \
-        -v /tmp/qdos:/run/qdos:Z \
         --rootfs {{ source_directory() / "out-container" }} \
         /init
 
-# Dev: rebuilds + ensures daemon container is running detached, then
-# runs the full UI stack (system-ui Slint shell + embedded smithay
-# compositor + planet-aipe as its Wayland client) in the foreground.
-# Re-run anytime; idempotent.
-#
-# Note: input from the Slint window doesn't yet route into the
-# embedded compositor's seat — planet-aipe renders but doesn't
-# receive kbd/mouse from inside the Slint window.
-dev: _pack_container
-    cargo build -p planet-aipe --release
-    if (try { podman inspect qdos-dev | from json | length } catch { 0 }) == 0 { \
-        rm -rf /tmp/qdos; mkdir /tmp/qdos; \
-        podman run -d --rm --name qdos-dev \
-            -v /tmp/qdos:/run/qdos:Z \
-            --rootfs {{ source_directory() / "out-container" }} \
-            /init | ignore \
-    }
-    let uid = (^id -u | str trim); \
-    let comp_dir = $"/tmp/qdos-dev-($uid)"; \
-    rm -rf $comp_dir; mkdir $comp_dir; \
-    let bin = $"(pwd)/target/release/planet-aipe"; \
-    let aipe_cwd = $"(pwd)/ui/planet-aipe"; \
-    load-env { \
-        QDOS_SOCKET: "/tmp/qdos/system.sock", \
-        QDOS_COMPOSITOR_SOCKET_DIR: $comp_dir, \
-        QDOS_PLANET_AIPE_BIN: $bin, \
-        QDOS_PLANET_AIPE_CWD: $aipe_cwd, \
-        BEVY_ASSET_ROOT: $aipe_cwd, \
-    }; \
-    cargo run -p ui-system --release --no-default-features --features winit-compositor
-
-# Stop the detached dev daemon and clean its socket dir.
-dev_stop:
-    try { podman stop -t 2 qdos-dev } catch { }
-    rm -rf /tmp/qdos /tmp/qdos-dev-*
-
-# ── P2P testing ──────────────────────────────────────────────────
-
-_p2p_rootfs: _pack_container
-    rm -rf out-peer1 out-peer2
-    cp -r out-container out-peer1
-    cp -r out-container out-peer2
-    mkdir out-peer1/qdos out-peer2/qdos
-
-@p2p_test: _p2p_rootfs
-    try { podman network create qdos-p2p }; \
-    print "Starting two qdos peers on shared network..."; \
-    podman run -d --rm --name qdos-peer1 --network qdos-p2p -e QDOS_SHARED_SPACE=8a2a1072b59ffff --rootfs {{ source_directory() / "out-peer1" }} /init | ignore; \
-    podman run -d --rm --name qdos-peer2 --network qdos-p2p -e QDOS_SHARED_SPACE=8a2a1072b59ffff --rootfs {{ source_directory() / "out-peer2" }} /init | ignore; \
-    print "Waiting 10s for mDNS + gossipsub..."; \
-    sleep 10sec; \
-    print "--- peer1 logs ---"; \
-    try { podman logs qdos-peer1 | lines | where { |l| $l =~ "P2P|mDNS|peer|gossipsub|announce" } | each { |l| print $l } }; \
-    print "--- peer2 logs ---"; \
-    try { podman logs qdos-peer2 | lines | where { |l| $l =~ "P2P|mDNS|peer|gossipsub|announce" } | each { |l| print $l } }; \
-    let mdns1 = (try { podman logs qdos-peer1 | str contains "mDNS discovered peer" } catch { false }); \
-    let mdns2 = (try { podman logs qdos-peer2 | str contains "mDNS discovered peer" } catch { false }); \
-    let gs1 = (try { podman logs qdos-peer1 | str contains "gossipsub: received" } catch { false }); \
-    let gs2 = (try { podman logs qdos-peer2 | str contains "gossipsub: received" } catch { false }); \
-    podman stop -t 2 qdos-peer1 qdos-peer2 | ignore; \
-    if $mdns1 and $mdns2 { print "PASS: mDNS discovery" } else { print "FAIL: mDNS discovery"; exit 1 }; \
-    if $gs1 and $gs2 { print "PASS: gossipsub message exchange" } else { print "FAIL: gossipsub message exchange"; exit 1 }
-
-p2p_stop:
-    try { podman stop -t 2 qdos-peer1 qdos-peer2 }
-    try { podman rm -f qdos-peer1 qdos-peer2 }
-
-p2p_clean: p2p_stop
-    try { podman network rm qdos-p2p }
-    rm -rf out-peer1 out-peer2
-
 # ── Cleanup ──────────────────────────────────────────────────────
 
-# Remove build outputs and stop running dev containers.
+# Remove build outputs.
 clean:
-    just dev_stop
-    try { podman stop -t 2 qdos-perf } catch { }
-    try { podman rm -f qdos-perf } catch { }
-    rm -rf out out-container out-peer1 out-peer2
+    rm -rf out out-container

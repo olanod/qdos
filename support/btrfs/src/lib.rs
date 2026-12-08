@@ -1,16 +1,18 @@
 //! Minimal btrfs filesystem support: formatter, probe, mount.
 //!
-//! - `format_btrfs` — writes on-disk structures for a fresh empty filesystem
+//! - `format` — writes a fresh empty filesystem into a region of a file
 //! - `probe` — reads an existing device's btrfs superblock (UUID, label)
 //! - `mount` — wraps the mount syscall with `fstype=btrfs`
 //!
 //! All operations are synchronous; async callers should wrap in `spawn_blocking`.
 
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::FromRawFd;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use rustix::fs::{self as rfs, FileType, Mode, OFlags};
+use rustix::fs::{self as rfs, Mode, OFlags};
 
 // ── Constants ───────────────────────────────────────────────────────
 
@@ -77,40 +79,7 @@ const INCOMPAT_FLAGS: u64 = (1 << 0) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 9)
 const HEADER_SIZE: usize = 101;
 const ITEM_DESC_SIZE: usize = 25; // key(17) + offset(4) + size(4)
 
-// ── Safe-open helpers ───────────────────────────────────────────────
-
-/// Open a block device for read+write with safety checks:
-/// - `O_NOFOLLOW`: refuse symlinks (prevents symlink-swap attacks)
-/// - `O_CLOEXEC`: don't leak fd to child processes
-/// - `S_ISBLK` check: refuse regular files, FIFOs, sockets, etc.
-/// - `LOCK_EX | LOCK_NB`: exclusive advisory lock (fails if another process
-///   is already writing the device)
-fn open_block_device_rw(dev_path: &str) -> io::Result<std::fs::File> {
-    let fd = rfs::open(
-        dev_path,
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-
-    let stat = rfs::fstat(&fd).map_err(io::Error::from)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::BlockDevice {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{dev_path} is not a block device"),
-        ));
-    }
-
-    rfs::flock(&fd, rfs::FlockOperation::NonBlockingLockExclusive)
-        .map_err(|_| io::Error::new(
-            io::ErrorKind::WouldBlock,
-            format!("{dev_path} is already locked by another process"),
-        ))?;
-
-    // Convert rustix OwnedFd → std File without a second syscall.
-    use std::os::fd::IntoRawFd;
-    Ok(unsafe { std::fs::File::from_raw_fd(fd.into_raw_fd()) })
-}
+// ── Probe helper ────────────────────────────────────────────────────
 
 /// Open a device read-only for probing. Rejects symlinks; tolerates regular
 /// files (caller may want to probe a disk image file).
@@ -273,12 +242,12 @@ fn make_dev_extent(chunk_tree: u64, chunk_objectid: u64, chunk_offset: u64, leng
     d
 }
 
-fn make_root_item(bytenr: u64, objectid: u64) -> Vec<u8> {
+fn make_root_item(bytenr: u64, root_dirid: u64) -> Vec<u8> {
     // Root item is 439 bytes. Mostly zeros for an empty tree.
     let mut r = vec![0u8; 439];
     // Embedded inode item (160 bytes) at offset 0 — all zeros is fine.
     put_u64(&mut r, 160, GENERATION); // generation
-    put_u64(&mut r, 168, objectid); // root_dirid (6 for FS_TREE, 0 for others)
+    put_u64(&mut r, 168, root_dirid); // 256 for trees with a root directory, else 0
     put_u64(&mut r, 176, bytenr); // bytenr
     put_u64(&mut r, 184, 0); // byte_limit
     put_u64(&mut r, 192, NODE_SIZE as u64); // bytes_used (one node per tree)
@@ -317,45 +286,30 @@ fn validate_label(label: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Format a block device as an empty btrfs filesystem.
-///
-/// `dev_path` — path to the block device (e.g. "/dev/vda"). Must be a real
-/// block device; symlinks and regular files are rejected. The device is
-/// locked exclusively during formatting.
+/// Write an empty btrfs filesystem into the `size` bytes of `file` that start at
+/// `offset`, e.g. a partition inside a disk image. Never writes outside that
+/// region, so the file is neither extended nor truncated. All on-disk
+/// addresses are relative to the region, which is the device the kernel sees.
 ///
 /// `label` — filesystem label (max 255 bytes). Rejected if it contains NULs,
 /// path separators (`/`, `\`), or is a reserved name (`.`, `..`).
-///
-/// `dev_size` — total device size in bytes. Should match the device's real
-/// capacity; an over-estimate may cause the kernel to reject the filesystem.
-pub fn format_btrfs(dev_path: &str, label: &str, dev_size: u64) -> io::Result<()> {
+pub fn format(file: &File, offset: u64, size: u64, label: &str) -> io::Result<()> {
     validate_label(label)?;
-    // SECURITY: open_block_device_rw refuses symlinks, non-block-devices,
-    // and devices already held open by another process. Prevents writing
-    // btrfs structures over /etc/passwd or racing another formatter.
-    let mut f = open_block_device_rw(dev_path)?;
-    write_btrfs_structures(&mut f, label, dev_size)
-}
-
-/// Format a **regular file** as a btrfs disk image. Unlike [`format_btrfs`],
-/// this does NOT verify the target is a block device and does NOT acquire an
-/// exclusive lock — use it for disk-image generation, not for real disks.
-/// Still rejects symlinks and requires a writable file.
-pub fn format_btrfs_image(path: &Path, label: &str, dev_size: u64) -> io::Result<()> {
-    validate_label(label)?;
-    let fd = rfs::open(
-        path,
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
-    use std::os::fd::IntoRawFd;
-    let mut f = unsafe { std::fs::File::from_raw_fd(fd.into_raw_fd()) };
-    write_btrfs_structures(&mut f, label, dev_size)
+    // The kernel wants the device size in whole sectors.
+    let size = size - size % SECTOR_SIZE as u64;
+    let len = file.metadata()?.len();
+    let fits = offset.checked_add(size).is_some_and(|end| end <= len);
+    if size < META_CHUNK_OFF + META_CHUNK_SIZE || !fits {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "btrfs region is too small or does not fit in the file",
+        ));
+    }
+    write_btrfs_structures(file, offset, label, size)
 }
 
 /// Build and write the on-disk structures for an empty btrfs filesystem.
-fn write_btrfs_structures(f: &mut std::fs::File, label: &str, dev_size: u64) -> io::Result<()> {
+fn write_btrfs_structures(f: &File, offset: u64, label: &str, dev_size: u64) -> io::Result<()> {
     let fs_uuid = gen_uuid();
     let dev_uuid = gen_uuid();
     let chunk_tree_uuid = gen_uuid();
@@ -388,12 +342,6 @@ fn write_btrfs_structures(f: &mut std::fs::File, label: &str, dev_size: u64) -> 
     // ── Build tree leaves ───────────────────────────────────────
 
     // Root tree: references to all trees + root directory entries.
-    let empty_root_item = |bytenr| -> Vec<u8> {
-        let mut ri = make_root_item(bytenr, 0);
-        ri[192..200].copy_from_slice(&0u64.to_le_bytes()); // bytes_used = 0
-        ri
-    };
-
     let mut root = Leaf::new(&fs_uuid, &chunk_tree_uuid, BLK_ROOT, ROOT_TREE_OBJECTID);
     root.push(EXTENT_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_EXTENT, 0))?;
     root.push(DEV_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_DEV, 0))?;
@@ -408,11 +356,7 @@ fn write_btrfs_structures(f: &mut std::fs::File, label: &str, dev_size: u64) -> 
         iref[10..10 + name.len()].copy_from_slice(name);
         root.push(FS_TREE_OBJECTID, INODE_REF_KEY, ROOT_TREE_DIR_OBJECTID, &iref)?;
     }
-    root.push(FS_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &{
-        let mut ri = make_root_item(BLK_FS, 256);
-        ri[192..200].copy_from_slice(&(NODE_SIZE as u64).to_le_bytes()); // bytes_used = nodesize
-        ri
-    })?;
+    root.push(FS_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_FS, 256))?;
 
     // ROOT_TREE_DIR (objectid=6) — inode for the root tree's directory.
     {
@@ -453,9 +397,9 @@ fn write_btrfs_structures(f: &mut std::fs::File, label: &str, dev_size: u64) -> 
         root.push(ROOT_TREE_DIR_OBJECTID, DIR_ITEM_KEY, name_hash, &di)?;
     }
 
-    root.push(CSUM_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &empty_root_item(BLK_CSUM))?;
-    root.push(UUID_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &empty_root_item(BLK_UUID))?;
-    root.push(DATA_RELOC_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &empty_root_item(BLK_DATA_RELOC))?;
+    root.push(CSUM_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_CSUM, 0))?;
+    root.push(UUID_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_UUID, 0))?;
+    root.push(DATA_RELOC_TREE_OBJECTID, ROOT_ITEM_KEY, 0, &make_root_item(BLK_DATA_RELOC, 256))?;
     let root_leaf = root.finish();
 
     // Extent tree: block groups + metadata extents with inline backrefs.
@@ -615,20 +559,19 @@ fn write_btrfs_structures(f: &mut std::fs::File, label: &str, dev_size: u64) -> 
 
     // ── Write to disk ───────────────────────────────────────────
 
-    let write = |f: &mut std::fs::File, off, data: &[u8]| -> io::Result<()> {
-        f.seek(SeekFrom::Start(off))?;
-        f.write_all(data)
-    };
-    write(f, SUPERBLOCK_OFFSET, &sb)?;
-    write(f, BLK_CHUNK, &chunk_leaf)?;
-    write(f, BLK_ROOT, &root_leaf)?;
-    write(f, BLK_EXTENT, &extent_leaf)?;
-    write(f, BLK_DEV, &dev_leaf)?;
-    write(f, BLK_FS, &fs_leaf)?;
-    write(f, BLK_CSUM, &csum_leaf)?;
-    write(f, BLK_UUID, &uuid_leaf)?;
-    write(f, BLK_DATA_RELOC, &data_reloc_leaf)?;
-    f.sync_all()?;
+    for (at, data) in [
+        (SUPERBLOCK_OFFSET, &sb),
+        (BLK_CHUNK, &chunk_leaf),
+        (BLK_ROOT, &root_leaf),
+        (BLK_EXTENT, &extent_leaf),
+        (BLK_DEV, &dev_leaf),
+        (BLK_FS, &fs_leaf),
+        (BLK_CSUM, &csum_leaf),
+        (BLK_UUID, &uuid_leaf),
+        (BLK_DATA_RELOC, &data_reloc_leaf),
+    ] {
+        f.write_all_at(data, offset + at)?;
+    }
     Ok(())
 }
 
@@ -682,14 +625,16 @@ pub fn probe(dev_path: impl AsRef<Path>) -> io::Result<Option<Info>> {
 // ── Mount ───────────────────────────────────────────────────────────
 
 /// Mount a btrfs filesystem. Thin wrapper over the kernel mount syscall with
-/// `fstype="btrfs"` and empty data. Caller picks flags (e.g., `NOSUID`,
-/// `NODEV`, `RDONLY`).
+/// `fstype="btrfs"`. Caller picks flags (e.g., `NOSUID`, `NODEV`, `RDONLY`).
+///
+/// `format` writes no free-space tree; `space_cache=v2` makes the kernel build
+/// one on the first read-write mount instead of using the deprecated v1 cache.
 pub fn mount(
     dev: &str,
     mount_point: &str,
     flags: rustix::mount::MountFlags,
 ) -> io::Result<()> {
-    rustix::mount::mount(dev, mount_point, "btrfs", flags, c"")
+    rustix::mount::mount(dev, mount_point, "btrfs", flags, c"space_cache=v2")
         .map_err(io::Error::from)
 }
 
@@ -698,14 +643,17 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    fn create_image(path: &str, size: u64) {
-        std::fs::write(path, []).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_len(size)
-            .unwrap();
+    /// A path for a test image under the workspace's `target/`.
+    fn scratch(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/btrfs-tests");
+        std::fs::create_dir_all(dir).unwrap();
+        format!("{dir}/{name}")
+    }
+
+    fn create_image(path: &str, size: u64) -> File {
+        let f = File::options().read(true).write(true).create(true).truncate(true).open(path).unwrap();
+        f.set_len(size).unwrap();
+        f
     }
 
     fn read_at(path: &str, off: u64, len: usize) -> Vec<u8> {
@@ -725,21 +673,41 @@ mod tests {
     }
 
     #[test]
+    fn formats_only_its_region() {
+        let path = &scratch("region.img");
+        let (offset, size, tail) = (16 << 20, 64 << 20, 1 << 20);
+        let f = create_image(path, offset + size + tail);
+        let pattern = vec![0xa5; offset as usize];
+        f.write_all_at(&pattern, 0).unwrap();
+        f.write_all_at(&pattern[..tail as usize], offset + size).unwrap();
+
+        format(&f, offset, size, "region").expect("format");
+        assert!(format(&f, offset + 4096, size + tail, "region").is_err(), "region past the end");
+
+        assert_eq!(f.metadata().unwrap().len(), offset + size + tail);
+        assert!(read_at(path, 0, offset as usize) == pattern, "bytes before the region changed");
+        assert!(read_at(path, offset + size, tail as usize) == pattern[..tail as usize]);
+        let sb = read_at(path, offset + SUPERBLOCK_OFFSET, 4096);
+        assert_eq!(&sb[64..72], MAGIC_BYTES);
+        assert_eq!(get_u64(&sb, 48), SUPERBLOCK_OFFSET, "addresses are relative to the region");
+        assert_eq!(get_u64(&sb, 112), size);
+        assert_eq!(&sb[299..305], b"region");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
     fn btrfs_check_passes() {
-        let path = "/tmp/test-btrfs-mkfs.img";
+        let path = &scratch("check.img");
         let size = 512 * 1024 * 1024u64;
-        create_image(path, size);
-        format_btrfs_image(std::path::Path::new(path), "qdos-test", size).expect("format");
+        format(&create_image(path, size), 0, size, "qdos-test").expect("format");
 
         match Command::new("btrfs").args(["check", path]).output() {
-            Ok(o) => {
-                let out = String::from_utf8_lossy(&o.stdout);
-                let err = String::from_utf8_lossy(&o.stderr);
-                // data_reloc tree's ".." inode_ref triggers "link count wrong"
-                // in btrfs-check but the kernel mounts fine. Accept this.
-                let fatal = err.contains("corrupt") || out.contains("corrupt");
-                assert!(!fatal, "btrfs check found corruption:\n{out}\n{err}");
-            }
+            Ok(o) => assert!(
+                o.status.success(),
+                "btrfs check failed:\n{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr),
+            ),
             Err(e) => println!("btrfs not available ({e}), skipping"),
         }
         std::fs::remove_file(path).ok();
@@ -749,13 +717,12 @@ mod tests {
     /// This test requires `mkfs.btrfs` to be installed.
     #[test]
     fn compare_with_reference() {
-        let ours_path = "/tmp/test-btrfs-ours.img";
-        let ref_path = "/tmp/test-btrfs-ref.img";
+        let ours_path = &scratch("ours.img");
+        let ref_path = &scratch("ref.img");
         let size = 512 * 1024 * 1024u64;
 
         // Create our image.
-        create_image(ours_path, size);
-        format_btrfs_image(std::path::Path::new(ours_path), "test", size).expect("format");
+        format(&create_image(ours_path, size), 0, size, "test").expect("format");
 
         // Create reference with matching features.
         create_image(ref_path, size);

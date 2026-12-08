@@ -1,0 +1,26 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux"]
+alpine = "v3.24"
+packages = ["linux-rpi", "linux-firmware-brcm"]
+
+# Loaded at boot in this order, each after what it needs. INCOMPLETE: this is what
+# the daemon preloaded for the board, while alias matching loaded whatever else the
+# devices asked for; the rest cannot be found without the hardware. Built into
+# linux-rpi, so not listed: bcm2835_dma, sdhci_iproc (the SD card) and evdev.
+modules = [
+    "vc4",
+    # The root filesystem. btrfs asks for "crc32c" at mount time, and modules.dep
+    # does not reach the module behind that alias.
+    "btrfs", "crc32c_cryptoapi",
+    "brcmfmac",
+    # The packet socket DHCP uses.
+    "af_packet",
+]
+
+[boot]
+image = "qdos-rpizero2w.img"
+kernel = "vmlinuz-rpi"
+dtb = "boot/bcm2710-rpi-zero-2-w.dtb"
+cmdline = "quiet console=ttyS1,115200 vt.global_cursor_default=0"
+first_partition = 2048

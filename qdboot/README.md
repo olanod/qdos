@@ -1,44 +1,80 @@
 # qdboot
 
-`qdboot` creates bootable qdOS disk images. It downloads Alpine Linux
-packages, bundles the system binary and UI, and produces a single `.img`
-file that can be flashed to an SD card or booted in QEMU.
+`qdboot` creates bootable qdOS disk images. It fetches the Alpine Linux
+packages a board needs, packs the system binary into an initrd, and produces a
+single `.img` file that can be flashed to an SD card or booted in QEMU.
 
 ## Usage
 
+From the repository's root:
+
 ```sh
-# Build for x86 QEMU
-cargo run -p qdboot -- --target QemuX86 \
-    --bin target/release/qdos-ui-system \
-    --bin target/release/planet-aipe \
-    target/x86_64-unknown-linux-gnu/release/qdos-system
+# Pick a board and pack its image into out/, guided
+cargo run -p qdboot
 
-# Build for Librem 5
-cargo run -p qdboot -- --target Librem5 \
-    --bin target/aarch64-unknown-linux-musl/release/qdos-ui-system \
-    target/aarch64-unknown-linux-gnu/release/qdos-system
+# The same for a script: pack what `just binaries qemu-x86` built
+# (`just install qemu-x86` does both)
+cargo run -p qdboot -- build --board boards/qemu-x86.toml --bundle-pub keys/dev.pub
 
-# Patch binaries into an existing image (fast iteration)
-cargo run -p qdboot -- --patch out/initrd.cpio \
-    --bin target/release/qdos-ui-system
+# Pin the board's packages to what the signed index offers now
+cargo run -p qdboot -- lock --board boards/qemu-x86.toml
 ```
+
+An image carries the daemon at `/init` and, if its profile names them, the user
+process at `/user`, the companion process at `/companion` and the MCU's firmware,
+all as `just binaries <board> [<cargo profile>]` builds them (`build` takes
+`--cargo-profile`, `release` by default). The guided build shows which are built.
+`--bundle-pub <file>` is the key the image takes updates signed with; without it the
+image takes none. `--bundle-key <file> --bundle-version <n>` also writes the update
+bundle of the image's slot next to it (`out/<image name>.bundle`), for board
+`<profile name>` at version `n`, signed with the SLH-DSA-SHA2-256s secret key whose
+128 raw bytes are in the file, as `qdboot keygen <path>` writes it. No recipe passes
+them. The output directory is emptied first, unless it holds files qdboot did not
+write.
+
+## Boards
+
+A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
+target and features, the package of its user process, the companion MCU's USB id
+(`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
+packages, the kernel modules the daemon loads, packages from postmarketOS
+(`[postmarketos]`) or Debian (`[debian]`, Radxa's kernel for the A7Z), and the boot
+section (image name, kernel, device tree, command line, first partition, firmware
+blob, bootloader file, U-Boot environment). The container profile has no boot section
+and is packed as a directory.
+
+`modules` is required with a boot section. Its order is the load order, each
+module after what it depends on. The initrd holds exactly those, unpacked, as
+`lib/modules/<name>.ko`, and `lib/modules/order` names them in load order.
+
+Next to it, `boards/<name>.lock` pins every package to a version, size and
+SHA-256. A build uses exactly what the lock names, from the cache or the
+mirror, and never reads the index. `qdboot lock` is the only command that reads
+the index: it verifies its signature, checks each package against it and
+rewrites the lock. Commit the lock.
+
+The Librem 5's U-Boot comes from postmarketOS, whose signing key is not pinned,
+so that board cannot be locked.
 
 ## Output
 
-- **Hardware targets**: `out/qdos-<target>.img` — raw GPT disk image
-  - Partition 1: FAT32 boot (kernel + initrd + DTBs + extlinux.conf)
-  - Partition 2: empty (qdos installer formats as btrfs on first boot)
-- **Container target**: `out/` directory with OCI-compatible rootfs
-
-## Supported targets
-
-| Target | Arch | Description |
-|--------|------|-------------|
-| `QemuX86` | x86_64 | QEMU development VM |
-| `Qemu` | aarch64 | QEMU aarch64 VM |
-| `Librem5` | aarch64 | Purism Librem 5 phone |
-| `RpiZero2W` | aarch64 | Raspberry Pi Zero 2 W |
-| `Container` | x86_64 | Podman/Docker rootfs |
+- **Hardware targets**: `out/<image>` — raw GPT disk image, laid out as in
+  [docs/how-it-works.md](../docs/how-it-works.md), "The image"
+  - `boot`: FAT32 holding `boot.scr`, the U-Boot script that picks a slot, and on a
+    board with `[boot.uboot_env]` (the A7Z) `uboot.env`, U-Boot's environment
+  - `state1`, `state2`: the two raw copies of the boot state
+  - `slot-a`, `slot-b`: FAT32 holding `Image`, `initrd`, `cmdline` and the board's `dtb`;
+    both get the same bytes
+  - `data`: btrfs labelled `qdos`, empty: the root filesystem, which the daemon finds by
+    the partition's UUID and mounts at `/qdos`
+- `out/direct.cmdline`: `qd.root=<the data partition's UUID>`, the argument the boot
+  script adds and a direct kernel boot (`just run`, the smoke tests) has to pass itself
+- `out/<image stem>.bundle`, only with `--bundle-key` and `--bundle-version`: the signed
+  update bundle of the slot, the same bytes as `slot-a` up to its last used block
+- A board's `bootloader` file, if it names one, is copied next to the image
+  (`out/u-boot.bin` for the aarch64 QEMU board)
+- **Container**: a directory with an OCI-compatible rootfs (`out-container/` from
+  `just rc`)
 
 ## No external tools
 

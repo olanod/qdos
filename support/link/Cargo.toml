@@ -1,0 +1,9 @@
+[package]
+name = "link"
+version = "0.1.0"
+# Not inherited from the workspace: the firmware's own workspace, on Espressif's
+# toolchain, builds this crate too.
+edition = "2021"
+
+# None: the decoder reads a less-trusted device, and all of what it runs is here.
+[dependencies]

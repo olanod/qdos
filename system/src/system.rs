@@ -1,264 +1,356 @@
-use std::sync::Arc;
+use std::future::{Future, pending};
+use std::io;
+use std::time::Duration;
 
-use kameo::prelude::*;
-use qdos_system_api::msg::log as log_msg;
-use qdos_system_api::{Envelope, Msg as WireMsg, display, system as sys_msg};
+use qdos_system_api::{Request, system as sys_msg};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::{self, Instant, Interval, timeout};
+use tracing::{error, info, warn};
 
-use crate::BrokerRef;
-use tokio::io;
-use tracing::info;
+use crate::bus::Bus;
+use crate::{
+    hw::{self, companion::Companion},
+    network,
+    user_process::{self, User},
+};
 
-use crate::container::ContainerManager;
-use crate::hw::Devices;
-use crate::ipc::IpcBridge;
-use crate::network::NetworkManager;
-use crate::space::SpaceRegistry;
-
-#[derive(Actor)]
-pub struct System {
-    hw: ActorRef<Devices>,
-    net: ActorRef<NetworkManager>,
-    containers: ActorRef<ContainerManager>,
-    spaces: ActorRef<SpaceRegistry>,
-    broker: BrokerRef,
-    ipc: ActorRef<IpcBridge>,
-}
-
-pub enum Cmd {
-    Init,
+/// How the system ended.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
     Stop,
-    /// Graceful shutdown then request a reboot from the supervisor.
     Reboot,
+    /// Startup failed, or the named service ended before a stop was asked for.
+    Failure(&'static str),
 }
 
-/// Set by the System actor when a reboot was requested. Read by
-/// `run_system` after the tokio runtime exits to pick the right
-/// exit code so the supervisor reboots instead of powering off.
-pub(crate) static REBOOT_REQUESTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// The services that run until the system stops.
+struct Services {
+    devices: JoinHandle<io::Result<()>>,
+    network: JoinHandle<()>,
+    /// Not services: their ends are not the system's.
+    user: Option<User>,
+    companion: Option<Companion>,
+}
 
-impl Message<Cmd> for System {
-    type Reply = io::Result<()>;
-    async fn handle(&mut self, msg: Cmd, cx: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        match msg {
-            Cmd::Init => self.boot(cx.actor_ref().clone()).await?,
-            Cmd::Reboot => {
-                REBOOT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
-                // Fall through to the same shutdown sequence as Stop; the
-                // supervisor will see the REBOOT_REQUESTED flag via exit(42).
-                let _ = cx.actor_ref().tell(Cmd::Stop).await;
-            }
-            Cmd::Stop => {
-                info!("System shutting down");
-                let _ = self
-                    .broker
-                    .tell(qdos_broker::Publish { topic: "system/stopping".into(), message: Envelope::new("system/stopping", sys_msg::Event::Stopping) })
-                    .try_send();
+/// Starts the services, announces the system ready and runs until a signal, a
+/// request of the user process or a service ending on its own, then stops them
+/// in order.
+pub async fn run() -> Outcome {
+    let mut sigterm = match signal(SignalKind::terminate()) {
+        Ok(sigterm) => sigterm,
+        Err(e) => {
+            error!("Registering SIGTERM failed: {e}");
+            return Outcome::Failure("SIGTERM registration");
+        }
+    };
+    let bus = Bus::new(256);
+    // The device task reports network interfaces to the network task, which
+    // stops once the devices are dropped.
+    let (net_tx, net_rx) = mpsc::channel(16);
+    let network = tokio::spawn(network::run(net_rx, bus.clone()));
+    // Mounts /dev, /proc, /sys and /run, and loads the drivers needed first.
+    let (devices, companion) = match hw::start(bus.clone(), net_tx).await {
+        Ok(devices) => devices,
+        Err(e) => {
+            error!("Hardware init failed: {e}");
+            return Outcome::Failure("hardware init");
+        }
+    };
+    // Once its driver is loaded, before the services start.
+    let watchdog = hw::watchdog::open();
+    let devices = tokio::spawn(devices.run());
+    // Requests of the user process: one is enough, so the queue holds one.
+    let (requests_tx, mut requests) = mpsc::channel(1);
+    let user = user_process::start(bus.clone(), requests_tx, hw::user_cgroup);
+    ready(&bus);
 
-                let _ = self.ipc.stop_gracefully().await;
-                self.ipc.wait_for_shutdown().await;
-                let _ = self.spaces.stop_gracefully().await;
-                self.spaces.wait_for_shutdown().await;
-                // Containers after spaces: spaces release machines during their shutdown.
-                let _ = self.containers.stop_gracefully().await;
-                self.containers.wait_for_shutdown().await;
-                let _ = self.net.stop_gracefully().await;
-                self.net.wait_for_shutdown().await;
-                let _ = self.hw.stop_gracefully().await;
-                self.hw.wait_for_shutdown().await;
-                cx.stop();
-            }
+    let stop_signal = async {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    };
+    let services = Services { devices, network, user, companion };
+    wait_and_stop(services, watchdog, &bus, &mut requests, stop_signal).await
+}
+
+/// The hardware watchdog, as the main loop sees it.
+pub(crate) trait Watchdog {
+    /// How long it waits for a feed before it resets the machine; not zero.
+    fn timeout(&self) -> Duration;
+    fn feed(&self);
+    /// Stops the timer, for an orderly end.
+    fn stop(self);
+}
+
+fn ready(bus: &Bus) {
+    bus.lock().retain("system/ready", sys_msg::Event::Ready);
+    info!("System ready");
+
+    // Container builds: /qdos is already a writable bind mount or tmpfs from
+    // the host.
+    #[cfg(not(feature = "distro-linux"))]
+    {
+        use qdos_system_api::storage;
+        let root = storage::MountInfo {
+            part: storage::PartInfo { name: "host".into(), dev_path: "/qdos".into(), size_bytes: 0 },
+            label: "qdos".into(),
+            fs_uuid: String::new(),
+            mount_point: "/qdos".into(),
         };
-        Ok(())
+        bus.lock().retain("storage/root", storage::Event::Root(root));
+        info!("system: container mode, /qdos is the persistent root");
     }
 }
 
-/// Handle display events delivered by the broker.
-impl Message<Arc<Envelope>> for System {
-    type Reply = ();
-
-    async fn handle(&mut self, msg: Arc<Envelope>, ctx: &mut Context<Self, Self::Reply>) {
-        let envelope = Arc::unwrap_or_clone(msg);
-        match envelope.topic.as_str() {
-            "system/shutdown" => {
-                let _ = ctx.actor_ref().tell(Cmd::Stop).await;
-                return;
-            }
-            "system/reboot" => {
-                let _ = ctx.actor_ref().tell(Cmd::Reboot).await;
-                return;
-            }
-            "log/request" => {
-                if let WireMsg::Log(log_msg::Msg::Request(log_msg::Request::Query(filter))) =
-                    &envelope.msg
-                {
-                    let entries = crate::logs::query(filter);
-                    let _ = self
-                        .broker
-                        .tell(qdos_broker::Publish {
-                            topic: "log/response".into(),
-                            message: Envelope::new("log/response", log_msg::Msg::Response(log_msg::Response::Entries(entries))),
-                        })
-                        .try_send();
-
-                }
-                return;
-            }
-            _ => {}
-        }
-        let WireMsg::Display(event) = envelope.msg else {
-            return;
-        };
-        match event {
-            display::Event::Ready(_)
-            | display::Event::ConnectorChanged(_)
-            | display::Event::CompositorReady { .. }
-            | display::Event::Modesetting { .. }
-            | display::Event::Lost { .. } => {}
-        }
-    }
-}
-
-impl System {
-    pub fn new(
-        broker: BrokerRef,
-        hw: ActorRef<Devices>,
-        net: ActorRef<NetworkManager>,
-        containers: ActorRef<ContainerManager>,
-        ipc: ActorRef<IpcBridge>,
-        spaces: ActorRef<SpaceRegistry>,
-    ) -> Self {
-        System {
-            hw,
-            net,
-            containers,
-            spaces,
-            broker,
-            ipc,
-        }
-    }
-
-    async fn boot(&mut self, actor_ref: ActorRef<Self>) -> io::Result<()> {
-        // Subscribe to display events, power control, and log queries.
-        // display/* is high-frequency (hotplug events) and safe to drop under load.
-        // Power/log are user-initiated requests — must not drop.
-        let recipient = actor_ref.clone().recipient();
-        let subs: &[(&str, qdos_broker::Policy)] = &[
-            ("display/*", qdos_broker::Policy::BestEffort),
-            ("system/shutdown", qdos_broker::Policy::Reliable),
-            ("system/reboot", qdos_broker::Policy::Reliable),
-            ("log/request", qdos_broker::Policy::Reliable),
-        ];
-        for &(pattern, policy) in subs {
-            let _ = self.broker.ask(qdos_broker::Subscribe {
-                pattern: pattern.into(),
-                recipient: recipient.clone(),
-                policy,
-            }).await.map_err(|e| io::Error::other(e.to_string()))?;
-        }
-
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish {
-                topic: "system/ready".into(),
-                message: Envelope::new("system/ready", sys_msg::Event::Ready),
-            })
-            .try_send();
-
-        info!("System ready");
-
-        // Container / non-distro builds: /qdos is already a writable
-        // bind-mount or tmpfs from the host; there's no disk to format.
-        // Publish storage/root after a short delay so any IPC client
-        // (ui-system) that connects on startup has time to subscribe to
-        // storage/* before the event is broadcast — broker subscriptions
-        // only receive future events, not retained state.
-        #[cfg(not(feature = "distro-linux"))]
-        {
-            let broker_storage = self.broker.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                use qdos_system_api::msg::storage;
-                let _ = broker_storage
-                    .tell(qdos_broker::Publish {
-                        topic: "storage/root".into(),
-                        message: Envelope::new("storage/root",
-                            storage::Event::Root(storage::MountInfo {
-                                part: storage::PartInfo {
-                                    name: "host".into(),
-                                    dev_path: "/qdos".into(),
-                                    size_bytes: 0,
-                                },
-                                label: "qdos".into(),
-                                fs_uuid: String::new(),
-                                mount_point: "/qdos".into(),
-                            })),
-                    })
-                    .try_send();
-                info!("system: container mode, /qdos is the persistent root");
-            });
-        }
-
-        // Wait for storage/root (persistent partition found) or timeout.
-        // Subscribe to storage/* to detect when the root partition mounts.
-        let (root_tx, mut root_rx) = tokio::sync::oneshot::channel::<()>();
-        let root_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(root_tx)));
-        let broker_sub = self.broker.clone();
-        let root_tx_clone = root_tx.clone();
-        // Subscribe to storage events via a small drain task.
-        let mut storage_sub = broker_sub.ask(qdos_broker::Subscribe {
-            pattern: "storage/*".into(),
-            policy: qdos_broker::Policy::BestEffort,
-            recipient: {
-                // Inline actor that watches for Root event.
-                #[derive(kameo::Actor)]
-                struct RootWatcher(std::sync::Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>);
-                impl kameo::message::Message<std::sync::Arc<Envelope>> for RootWatcher {
-                    type Reply = ();
-                    async fn handle(&mut self, env: std::sync::Arc<Envelope>, _ctx: &mut kameo::message::Context<Self, Self::Reply>) {
-                        if env.topic == "storage/root" {
-                            if let Some(tx) = self.0.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        }
-                    }
-                }
-                let watcher = RootWatcher::spawn(RootWatcher(root_tx_clone));
-                watcher.recipient()
+/// Feeds the `watchdog` every third of its timeout until the system is to stop,
+/// then stops the services and, last, the watchdog.
+async fn wait_and_stop(
+    mut services: Services,
+    watchdog: Option<impl Watchdog>,
+    bus: &Bus,
+    requests: &mut mpsc::Receiver<Request>,
+    stop_signal: impl Future<Output = ()>,
+) -> Outcome {
+    // Only this loop feeds: a task on another worker would keep feeding while the
+    // loop is stuck, which is the hang the watchdog is for.
+    let mut feeding = watchdog.as_ref().map(|watchdog| {
+        let period = watchdog.timeout() / 3;
+        time::interval_at(Instant::now() + period, period)
+    });
+    tokio::pin!(stop_signal);
+    let outcome = loop {
+        tokio::select! {
+            // In this order: the device task takes the network task's inbox with
+            // it, and the one to report is the cause.
+            biased;
+            () = &mut stop_signal => break Outcome::Stop,
+            Some(request) = requests.recv() => break match request {
+                Request::Shutdown => Outcome::Stop,
+                Request::Reboot => Outcome::Reboot,
             },
-        }).await.map_err(|e| io::Error::other(e.to_string()))?;
-
-        let broker_install = self.broker.clone();
-        tokio::spawn(async move {
-            // Wait up to 15s for the root partition or timeout. On
-            // distro-linux builds, the timeout triggers the installer;
-            // on container builds we already published storage/root above
-            // so this resolves immediately and the installer path is
-            // never reached.
-            let found = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                root_rx,
-            ).await;
-            #[cfg(feature = "distro-linux")]
-            if found.is_err() || found.unwrap().is_err() {
-                info!("system: no persistent root found, triggering installer");
-                let _ = broker_install
-                    .tell(qdos_broker::Publish {
-                        topic: "install/needed".into(),
-                        message: Envelope::new(
-                            "install/needed",
-                            qdos_system_api::msg::install::Msg::Event(
-                                qdos_system_api::msg::install::Event::Needed,
-                            ),
-                        ),
-                    })
-                    .try_send();
+            ended = &mut services.devices => break failed("device task", ended),
+            ended = &mut services.network => break failed("network task", ended.map(Ok)),
+            () = tick(&mut feeding) => {
+                if let Some(watchdog) = &watchdog {
+                    watchdog.feed();
+                }
             }
-            #[cfg(not(feature = "distro-linux"))]
-            let _ = (found, broker_install);
-        });
+        }
+    };
 
-        Ok(())
+    info!("System shutting down");
+    stopping(bus);
+    // Every wait is bounded, and together they end before the supervisor kills
+    // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The user
+    // process gets GRACE twice and KILLED (200 + 200 + 100 ms), and the companion
+    // its KILLED (100 ms) meanwhile, the device task 300 ms and the network task
+    // 100 ms: 900 ms at most.
+    let user = async {
+        if let Some(user) = services.user {
+            user.stop().await;
+        }
+    };
+    let companion = async {
+        if let Some(companion) = services.companion {
+            companion.stop().await;
+        }
+    };
+    tokio::join!(user, companion);
+    services.devices.abort();
+    stopped("device task", &mut services.devices, Duration::from_millis(300)).await;
+    // Dropping the devices closed the network task's inbox.
+    stopped("network task", &mut services.network, Duration::from_millis(100)).await;
+    // Last, so that a stop that hangs is reset too. The supervisor's ending then
+    // runs unguarded: its sync has no bound.
+    if let Some(watchdog) = watchdog {
+        watchdog.stop();
+    }
+    outcome
+}
+
+/// The next tick of `interval`; without one, never.
+async fn tick(interval: &mut Option<Interval>) {
+    match interval {
+        Some(interval) => {
+            interval.tick().await;
+        }
+        None => pending().await,
     }
 }
 
+/// The system is not ready any more but stopping: an event, and the state, so
+/// that the user process learns it even after it lagged.
+pub(crate) fn stopping(bus: &Bus) {
+    let mut bus = bus.lock();
+    bus.forget("system/ready", sys_msg::Event::Stopping);
+    bus.update("system/stopping", sys_msg::Event::Stopping);
+}
+
+fn failed(service: &'static str, ended: Result<io::Result<()>, tokio::task::JoinError>) -> Outcome {
+    match ended {
+        Ok(Ok(())) => error!("{service} ended"),
+        Ok(Err(e)) => error!("{service} failed: {e}"),
+        Err(e) => error!("{service} failed: {e}"),
+    }
+    Outcome::Failure(service)
+}
+
+/// Waits up to `limit` for `task` to end, and warns when it does not. A task that
+/// has ended is not polled again: its result may already be taken, and a second
+/// poll panics.
+async fn stopped<T>(name: &str, task: &mut JoinHandle<T>, limit: Duration) {
+    if !task.is_finished() && timeout(limit, task).await.is_err() {
+        warn!("{name} did not stop");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qdos_system_api::Event;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{broadcast, oneshot};
+
+    /// Services that run until aborted, except those replaced by the caller. The
+    /// clock is paused in these tests, so waiting for them takes no time.
+    fn running() -> Services {
+        Services {
+            devices: tokio::spawn(pending()),
+            network: tokio::spawn(pending()),
+            user: None,
+            companion: None,
+        }
+    }
+
+    async fn outcome(services: Services, request: Option<Request>, watchdog: Option<Fake>) -> Outcome {
+        let (tx, mut rx) = mpsc::channel(1);
+        if let Some(request) = request {
+            tx.try_send(request).unwrap();
+        }
+        wait_and_stop(services, watchdog, &Bus::new(16), &mut rx, pending()).await
+    }
+
+    /// Far shorter than the stop's waits: a feed during the stop would show.
+    const TIMEOUT: Duration = Duration::from_millis(30);
+
+    /// Records when it was fed and stopped; its clones share the record.
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<Record>>);
+
+    #[derive(Default)]
+    struct Record {
+        fed: Vec<Instant>,
+        stopped: Vec<Instant>,
+    }
+
+    impl Watchdog for Fake {
+        fn timeout(&self) -> Duration {
+            TIMEOUT
+        }
+
+        fn feed(&self) {
+            self.0.lock().unwrap().fed.push(Instant::now());
+        }
+
+        fn stop(self) {
+            self.0.lock().unwrap().stopped.push(Instant::now());
+        }
+    }
+
+    /// Fed every third of the timeout while it waits, not while the services stop
+    /// (the network task takes its 100 ms), and stopped after them.
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_feeds_until_the_stop_begins() {
+        let watchdog = Fake::default();
+        let started = Instant::now();
+        let period = TIMEOUT / 3;
+        let signal_at = started + period * 30 + period / 2;
+        let (_tx, mut rx) = mpsc::channel(1);
+        let signal = time::sleep_until(signal_at);
+        let outcome = wait_and_stop(running(), Some(watchdog.clone()), &Bus::new(16), &mut rx, signal).await;
+
+        assert_eq!(outcome, Outcome::Stop);
+        let record = watchdog.0.lock().unwrap();
+        let every_period: Vec<_> = (1..=30).map(|n| started + period * n).collect();
+        assert_eq!(record.fed, every_period);
+        assert_eq!(record.stopped, [signal_at + Duration::from_millis(100)]);
+    }
+
+    /// A request, a service that ended on its own, a signal: each has its
+    /// outcome, and stops the watchdog once.
+    #[tokio::test(start_paused = true)]
+    async fn every_orderly_end_has_its_outcome_and_stops_the_watchdog_once() {
+        let ends = [
+            (running(), Some(Request::Shutdown), Outcome::Stop),
+            (running(), Some(Request::Reboot), Outcome::Reboot),
+            (Services { devices: tokio::spawn(async { Ok(()) }), ..running() }, None, Outcome::Failure("device task")),
+            (Services { network: tokio::spawn(async {}), ..running() }, None, Outcome::Failure("network task")),
+        ];
+        for (services, request, expected) in ends {
+            let watchdog = Fake::default();
+            assert_eq!(outcome(services, request, Some(watchdog.clone())).await, expected);
+            assert_eq!(watchdog.0.lock().unwrap().stopped.len(), 1, "{expected:?}");
+        }
+        let watchdog = Fake::default();
+        let (_tx, mut rx) = mpsc::channel(1);
+        let signal = async {};
+        let outcome = wait_and_stop(running(), Some(watchdog.clone()), &Bus::new(16), &mut rx, signal).await;
+        assert_eq!(outcome, Outcome::Stop);
+        assert_eq!(watchdog.0.lock().unwrap().stopped.len(), 1);
+    }
+
+    /// The device task takes the network task with it: both have ended by the
+    /// time anyone looks, and the cause is the one named.
+    #[tokio::test(start_paused = true)]
+    async fn a_service_error_is_a_failure_naming_it() {
+        let devices = tokio::spawn(async { Err(io::Error::other("uevent socket closed")) });
+        let network = tokio::spawn(async {});
+        while !(devices.is_finished() && network.is_finished()) {
+            tokio::task::yield_now().await;
+        }
+        let services = Services { devices, network, ..running() };
+        assert_eq!(outcome(services, None, None).await, Outcome::Failure("device task"));
+    }
+
+    /// Tells, when the device task is aborted, whether `Stopping` was published
+    /// before.
+    struct Devices(broadcast::Receiver<crate::bus::Sent>, Option<oneshot::Sender<bool>>);
+
+    impl Drop for Devices {
+        fn drop(&mut self) {
+            let stopping = std::iter::from_fn(|| self.0.try_recv().ok())
+                .any(|(_, event)| matches!(event, Event::System(sys_msg::Event::Stopping)));
+            let _ = self.1.take().unwrap().send(stopping);
+        }
+    }
+
+    /// Asked for, or after a service ended on its own: either way the stop is
+    /// announced before the devices go.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_announces_stopping_before_aborting_the_devices() {
+        for network_ends in [false, true] {
+            let bus = Bus::new(16);
+            let (tx, stopping_first) = oneshot::channel();
+            let devices = Devices(bus.subscribe(), Some(tx));
+            let devices = tokio::spawn(async move {
+                let _devices = devices;
+                pending().await
+            });
+            let (requests, mut rx) = mpsc::channel(1);
+            let (network, expected) = if network_ends {
+                (tokio::spawn(async {}), Outcome::Failure("network task"))
+            } else {
+                requests.try_send(Request::Shutdown).unwrap();
+                (tokio::spawn(pending()), Outcome::Stop)
+            };
+            let services = Services { devices, network, user: None, companion: None };
+
+            assert_eq!(wait_and_stop(services, None::<Fake>, &bus, &mut rx, pending()).await, expected);
+            assert!(stopping_first.await.unwrap(), "devices aborted before stopping was published");
+            assert!(matches!(bus.lock().snapshot().1[..], [Event::System(sys_msg::Event::Stopping)]));
+        }
+    }
+}

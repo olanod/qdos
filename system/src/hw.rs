@@ -1,660 +1,900 @@
-use flate2::bufread::GzDecoder;
-use kameo::{message::StreamMessage, prelude::*};
-use modules_db::ModulesDb;
-use qdos_system_api::{Envelope, device};
+use qdos_system_api::network::LinkState;
 
-use crate::BrokerRef;
+use crate::{
+    bus::Bus,
+    network::{Iface, read_iface},
+};
+use bootstate::Slot;
 use rustix::{
+    fs::{Mode, OFlags, mkdirat, open, openat},
+    io::Errno,
     mount::{MountFlags, mount},
     net::{
-        self, AddressFamily, SocketFlags, SocketType,
+        self, AddressFamily, RecvFlags, SocketFlags, SocketType,
         netlink::{KOBJECT_UEVENT, SocketAddrNetlink},
     },
     system,
 };
 use std::{
     collections::{HashMap, HashSet},
-    io::Read,
-    os::unix::net::UnixStream as StdUnixStream,
-    path::{Path, PathBuf},
+    fmt,
+    fs::File,
+    os::fd::OwnedFd,
+    path::Path,
     str,
-    sync::Arc,
+    sync::OnceLock,
 };
 use tokio::{
     fs,
-    io::{self, AsyncReadExt},
-    net::UnixStream,
-    sync::{Semaphore, mpsc},
-    task::{AbortHandle, JoinSet},
+    io::{self, Interest, unix::AsyncFd},
+    sync::{mpsc, watch},
+    task,
+    time::{self, Duration, Instant},
 };
-use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tracing::{debug, info, trace, warn};
 
-pub(crate) mod audio;
+pub(crate) mod companion;
 pub(crate) mod display;
 pub mod input;
-mod modules_db;
-pub(crate) mod network;
 pub(crate) mod storage;
+mod update;
+pub(crate) mod watchdog;
 
-/// Read a sysfs file and trim whitespace. Returns empty string on failure.
-pub(crate) async fn read_sysfs_trimmed(path: &str) -> String {
-    fs::read_to_string(path)
-        .await
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+pub(crate) use storage::{keep_failure_log, unmount_root};
+
+/// A uevent: what happened to which device.
+struct Uevent {
+    action: Action,
+    path: String,
+    subsystem: Option<String>,
+    devname: Option<String>,
+    /// A whole disk's media changed (`DISK_MEDIA_CHANGE=1`) or its size did (`RESIZE=1`).
+    media: bool,
 }
 
-type DeviceDetected = StreamMessage<device::Event, Vec<device::Info>, ()>;
+#[derive(Clone, Copy)]
+enum Action {
+    Add,
+    Remove,
+    Change,
+}
 
-/// Modules required by the OS that aren't discoverable via hardware modalias.
-///
-/// `evdev` is the userspace input interface that exposes `/dev/input/eventN`
-/// character devices. Without it, input class devices exist in sysfs but
-/// never materialize under /dev — the input manager would see nothing.
-const ESSENTIAL_MODULES: &[&str] = &["af_packet", "crc32c", "btrfs", "evdev"];
+/// How long the root stays mounted before the running slot counts as healthy and a
+/// trial commits (docs/how-it-works.md, "Health and the watchdog").
+const HEALTHY: Duration = Duration::from_secs(30);
+/// How long a trial has to commit, from the system's start: about twice what the
+/// root's tries take at most, then `HEALTHY`.
+const TRIAL: Duration = Duration::from_secs(120);
 
-/// Modules we never want loaded even if a modalias resolves to them.
-///
-/// `tiny_power_button` is a kernel debug helper that calls
-/// `kernel_power_off()` immediately on the very first ACPI power-button
-/// press, with no chance for userspace to react. We use the regular
-/// `button` driver instead, which exposes the power button as a normal
-/// evdev device that our InputManager can route to whoever wants it.
-const BLACKLISTED_MODULES: &[&str] = &["tiny_power_button"];
+/// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
+/// the board's modules, the last that may be loaded. Starts the companion's task if
+/// the image has one: the devices tell it when its tty is there.
+pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, Option<companion::Companion>)> {
+    mount_essential().await?;
+    let cmdline = fs::read_to_string("/proc/cmdline").await.unwrap_or_default();
+    let args = BootArgs::parse(&cmdline);
+    match args.slot {
+        Some(slot) if args.state_lost => info!("Booted slot {slot}, the boot state was lost"),
+        Some(slot) => info!("Booted slot {slot}"),
+        None => {}
+    }
+    if args.root.is_none() {
+        warn!("No qd.root on the kernel command line: no root is mounted");
+    }
+    // Without a slot from the boot script, the boot state is left alone.
+    let slot = args.slot.and_then(|name| {
+        Slot::parse(name).or_else(|| {
+            warn!("qd.slot={name} is neither A nor B: the boot state is left alone");
+            None
+        })
+    });
+    let trust = slot.and_then(|_| update::Trust::read());
+    // Bound before the first module load, so no uevent is missed.
+    let socket = net::socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        Some(KOBJECT_UEVENT),
+    )?;
+    net::bind(&socket, &SocketAddrNetlink::new(0, 1))?;
+    let uevents = AsyncFd::with_interest(socket, Interest::READABLE)?;
+    load_modules().await;
+    // The image holds no other module, and none may come from anywhere else: no
+    // driver to bind to what is plugged in, and no code in the kernel. Until the
+    // next boot.
+    if let Err(e) = fs::write("/proc/sys/kernel/modules_disabled", "1").await {
+        warn!("Disabling module loading failed: {e}");
+    }
+    let (mcu, companion) = companion::device()
+        .map(|device| {
+            let (tty, present) = watch::channel(None);
+            let (committed, committed_rx) = watch::channel(false);
+            (Mcu { device, tty, committed }, companion::Companion::start(present, committed_rx, companion_cgroup()))
+        })
+        .unzip();
+    let devices = Devices {
+        mcu,
+        displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
+        bus,
+        disks: HashSet::new(),
+        root_uuid: args.root.map(str::to_owned),
+        retries: Retries::default(),
+        root: None,
+        slot,
+        uncommitted: args.trial || args.state_lost,
+        trust,
+        updater: None,
+        healthy_at: None,
+        commit_by: trial_deadline(&args, slot, Instant::now()),
+        ifaces: HashMap::new(),
+        net,
+        uevents,
+    };
+    Ok((devices, companion))
+}
 
-/// Board-specific modules loaded before hardware scanning for fast boot.
-/// These are the critical drivers (GPU, storage, input) for each board.
-const BOARD_MODULES: &[&str] = {
-    #[cfg(feature = "hw-qemu-x86")]
-    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
-    #[cfg(feature = "hw-qemu-aarch64")]
-    { &["virtio_gpu", "virtio_blk", "virtio_net", "virtio_input"] }
-    #[cfg(feature = "hw-rpi4")]
-    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2", "snd_bcm2835"] }
-    #[cfg(feature = "hw-rpi5")]
-    { &["vc4", "v3d", "bcm2835_dma", "sdhci_iproc", "dwc2", "snd_bcm2835"] }
-    #[cfg(feature = "hw-rpi-zero2w")]
-    { &["vc4", "bcm2835_dma", "sdhci_iproc", "brcmfmac", "snd_bcm2835"] }
-    #[cfg(feature = "hw-librem5")]
-    { &["etnaviv", "imx_dcss", "dwc3_imx8mp", "brcmfmac"] }
-    #[cfg(not(any(
-        feature = "hw-qemu-x86", feature = "hw-qemu-aarch64",
-        feature = "hw-rpi4", feature = "hw-rpi5",
-        feature = "hw-rpi-zero2w", feature = "hw-librem5",
-    )))]
-    { &[] }
-};
+/// Restarts at once through the kernel's emergency restart, a panic's: the reboot
+/// notifiers and the drivers' shutdown hooks do not run, so a watchdog armed before
+/// keeps running through it. Writing to `/proc/sysrq-trigger` needs root only, not
+/// `kernel.sysrq`. Returns only if the restart could not be asked for.
+pub fn emergency_restart() {
+    // It does not wait for the serial console either, and would cut short what was
+    // logged last (seen in the VM). On anything but a tty this does nothing.
+    let _ = rustix::termios::tcdrain(std::io::stderr());
+    if let Err(e) = std::fs::write("/proc/sysrq-trigger", "b") {
+        warn!("supervisor: no emergency restart: {e}");
+    }
+}
 
-pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
-    let kernel_ver = crate::kernel::release().await;
-    let mod_db = ModulesDb::new(Path::new("/lib/modules").join(kernel_ver)).await;
-    Devices::spawn(Devices::new(mod_db, broker))
+/// The cgroup the user process is to run in, made in a cgroup v2 mounted at
+/// `/sys/fs/cgroup`: its directory, through which the process joins it and is
+/// killed with whatever it started. At most 1024 processes run in it, and they may
+/// use all memory but `RESERVE`; an OOM kill takes them all. Nothing if there can
+/// be no cgroup.
+pub fn user_cgroup() -> Option<OwnedFd> {
+    let (user, root) = cgroup("user")
+        .inspect_err(|e| warn!("No cgroup for the user process: what it starts can outlive it: {e}"))
+        .ok()?;
+    // Without the controller the process is still contained, only not limited.
+    let limited = write_at(root, "cgroup.subtree_control", "+pids").and_then(|()| write_at(&user, "pids.max", "1024"));
+    if let Err(e) = limited {
+        warn!("No limit on the user process's processes: {e}");
+    }
+    // The group kill holds without a limit too, for the kernel's own OOM kill.
+    let info = system::sysinfo();
+    let total = info.totalram * u64::from(info.mem_unit);
+    let limit = memory_limit(total, RESERVE);
+    let limited = write_at(root, "cgroup.subtree_control", "+memory")
+        .and_then(|()| write_at(&user, "memory.oom.group", "1"))
+        .and_then(|()| limit.map_or(Ok(()), |limit| write_at(&user, "memory.max", &limit.to_string())));
+    match (limited, limit) {
+        (Err(e), _) => warn!("No limit on the user process's memory: {e}"),
+        (Ok(()), Some(limit)) => info!("The user process may use {} of {} MiB of memory", limit >> 20, total >> 20),
+        (Ok(()), None) => warn!(
+            "No limit on the user process's memory: {} MiB leave less than {} MiB past the reserve of {} MiB",
+            total >> 20,
+            MIN_USER_MEMORY >> 20,
+            RESERVE >> 20
+        ),
+    }
+    Some(user)
+}
+
+/// The companion's cgroup: one process, which can start no other, and at most
+/// `COMPANION_MEMORY`, which the reserve holds; an OOM kill takes it. Without a
+/// cgroup it runs all the same, and only it is killed.
+fn companion_cgroup() -> Option<OwnedFd> {
+    let (companion, root) = cgroup("companion").inspect_err(|e| warn!("No cgroup for the companion: {e}")).ok()?;
+    let limited = write_at(root, "cgroup.subtree_control", "+pids +memory")
+        .and_then(|()| write_at(&companion, "pids.max", "1"))
+        .and_then(|()| write_at(&companion, "memory.max", &COMPANION_MEMORY.to_string()))
+        .and_then(|()| write_at(&companion, "memory.oom.group", "1"));
+    if let Err(e) = limited {
+        warn!("No limits on the companion: {e}");
+    }
+    Some(companion)
+}
+
+/// cgroup v2, mounted at `/sys/fs/cgroup` by the first call.
+fn cgroups() -> rustix::io::Result<&'static OwnedFd> {
+    const PATH: &str = "/sys/fs/cgroup";
+    static ROOT: OnceLock<rustix::io::Result<OwnedFd>> = OnceLock::new();
+    let root = ROOT.get_or_init(|| mount("cgroup2", PATH, "cgroup2", NSDX, c"").and_then(|()| open(PATH, DIR, Mode::empty())));
+    root.as_ref().map_err(|e| *e)
+}
+
+/// The directory of the cgroup `name`, made if need be, and the root's.
+fn cgroup(name: &str) -> rustix::io::Result<(OwnedFd, &'static OwnedFd)> {
+    let root = cgroups()?;
+    match mkdirat(root, name, Mode::from_raw_mode(0o755)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(e),
+    }
+    Ok((openat(root, name, DIR, Mode::empty())?, root))
+}
+
+const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+/// The most memory the companion may use: a guess, far above the few buffers of
+/// kilobytes it holds.
+const COMPANION_MEMORY: u64 = 16 << 20;
+
+/// The memory kept from the user process, for PID 1, the system process, the
+/// companion and the kernel. A choice, to revisit once the A7Z's RAM is measured.
+const RESERVE: u64 = 256 << 20;
+/// The least memory limit worth setting: below it the user process is left
+/// unlimited, as a smaller limit would leave it nothing to run in.
+const MIN_USER_MEMORY: u64 = 64 << 20;
+
+/// The user process's memory limit out of `total`: all of it but `reserve`, if
+/// that leaves at least `MIN_USER_MEMORY`.
+fn memory_limit(total: u64, reserve: u64) -> Option<u64> {
+    total.checked_sub(reserve).filter(|&limit| limit >= MIN_USER_MEMORY)
+}
+
+/// Writes `value` to the file `name` in the directory `dir`.
+fn write_at(dir: &OwnedFd, name: &str, value: &str) -> rustix::io::Result<()> {
+    let file = openat(dir, name, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())?;
+    rustix::io::write(file, value.as_bytes()).map(drop)
+}
+
+/// What the boot script adds to the kernel command line. It appends its words after
+/// the slot's own text, so the last of each wins.
+#[derive(Debug, Default, PartialEq)]
+struct BootArgs<'a> {
+    /// The partition UUID of the root filesystem.
+    root: Option<&'a str>,
+    slot: Option<&'a str>,
+    /// The boot script consumed a trial of this slot.
+    trial: bool,
+    /// Neither copy of the boot state could be read.
+    state_lost: bool,
+}
+
+impl<'a> BootArgs<'a> {
+    fn parse(cmdline: &'a str) -> Self {
+        let words = || cmdline.split_ascii_whitespace();
+        // An empty last value is none: it must not match, nor fall back to an earlier one.
+        let last = |key| words().filter_map(|word| word.strip_prefix(key)).last().filter(|v| !v.is_empty());
+        BootArgs {
+            root: last("qd.root="),
+            slot: last("qd.slot="),
+            trial: words().any(|word| word == "qd.trial"),
+            state_lost: words().any(|word| word == "qd.state=lost"),
+        }
+    }
+}
+
+/// When a boot that started at `now` must have committed: a trial the boot script
+/// consumed, whose restart boots the committed slot. Not a boot with lost state,
+/// which has no committed slot to go back to, nor one without a slot, which commits
+/// nothing.
+fn trial_deadline(args: &BootArgs, slot: Option<Slot>, now: Instant) -> Option<Instant> {
+    slot.filter(|_| args.trial).map(|_| now + TRIAL)
+}
+
+/// Loads the modules `/lib/modules/order` names, in its order. They are the only
+/// ones in the image, and nothing a device sends picks one.
+async fn load_modules() {
+    let loaded = task::spawn_blocking(|| {
+        let order = match std::fs::read_to_string("/lib/modules/order") {
+            Ok(order) => order,
+            Err(e) => return warn!("No modules: /lib/modules/order: {e}"),
+        };
+        for name in order.lines() {
+            let module = File::open(format!("/lib/modules/{name}.ko"));
+            match module.and_then(|ko| Ok(system::finit_module(ko, c"", 0)?)) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                    warn!("Failed loading {name}: {e}")
+                }
+                _ => {}
+            }
+        }
+    });
+    if let Err(e) = loaded.await {
+        warn!("Loading modules failed: {e}");
+    }
+}
+
+/// What the companion's task is told of the board's MCU.
+struct Mcu {
+    device: ::companion::Device,
+    /// The tty of it that is there.
+    tty: watch::Sender<Option<String>>,
+    /// The slot has committed, and the root is mounted: its firmware may be flashed.
+    committed: watch::Sender<bool>,
 }
 
 pub struct Devices {
-    broker: BrokerRef,
-    devices: HashMap<String, device::Info>,
-    cards: HashMap<String, ActorRef<audio::Audio>>,
-    disks: HashMap<String, ActorRef<storage::Storage>>,
-    displays: HashMap<String, ActorRef<display::Display>>,
-    ifaces: HashMap<String, ActorRef<network::NetIface>>,
-    modules: HashSet<PathBuf>,
-    mod_db: ModulesDb,
-    mon_socket: StdUnixStream,
-    mon_abort: Option<AbortHandle>,
+    bus: Bus,
+    mcu: Option<Mcu>,
+    /// Block devices already looked at: the scan and a uevent can both report one.
+    disks: HashSet<String>,
+    /// The partition UUID `qd.root` names: the only device read.
+    root_uuid: Option<String>,
+    /// Root candidates that failed, to try again until a root is mounted.
+    retries: Retries,
+    /// The device the root filesystem was mounted from. Kept after its removal:
+    /// the mount outlives the device node.
+    root: Option<String>,
+    /// The slot the boot script booted, if it named one: the update machinery is on.
+    slot: Option<Slot>,
+    /// Booted as a trial or with lost state: not committed, until this boot commits.
+    uncommitted: bool,
+    /// What bundles must match; without it no slot is written.
+    trust: Option<update::Trust>,
+    /// Started once the root is mounted.
+    updater: Option<update::Updater>,
+    /// When the slot counts as healthy and may commit; set when the root is mounted.
+    healthy_at: Option<Instant>,
+    /// A trial not committed by then ends the system process: the root never
+    /// mounted, the commit failed or the system was not ready.
+    commit_by: Option<Instant>,
+    displays: display::Displays,
+    /// Network interfaces and their last link state.
+    ifaces: HashMap<String, LinkState>,
+    net: mpsc::Sender<Iface>,
+    uevents: AsyncFd<OwnedFd>,
 }
 
-#[messages]
 impl Devices {
-    #[message]
-    pub fn enumerate(&self) -> Vec<device::Info> {
-        self.devices.values().cloned().collect()
-    }
-
-    #[message]
-    pub fn list_modules(&self) -> Vec<PathBuf> {
-        self.modules.iter().cloned().collect()
-    }
-
-    /// Query mount point for a disk by name (e.g. "vda").
-    #[message]
-    pub async fn disk_mount(&self, name: String) -> Option<PathBuf> {
-        let disk = self.disks.get(&name)?;
-        disk.ask(storage::MountPoint).await.ok().flatten()
-    }
-
-    #[message]
-    pub async fn load_modules(&mut self, modules: HashSet<String>) -> io::Result<()> {
-        for module in modules.into_iter() {
-            let Some(mod_paths) = self.mod_db.resolve(&module) else {
-                warn!("Module not found: {module}");
-                continue;
-            };
-            debug!("Loading module: {module}");
-            let mut set = JoinSet::<io::Result<_>>::new();
-            let semaphore = Arc::new(Semaphore::new(1));
-            for path in mod_paths {
-                if self.modules.contains(&path) {
-                    continue;
-                }
-                let permit = semaphore.clone().acquire_owned().await.expect("opened");
-                set.spawn_blocking(move || {
-                    use std::{fs::File, io::BufReader};
-                    let _p = permit;
-                    let mut file = GzDecoder::new(BufReader::new(File::open(&path)?));
-                    let mut buf = Vec::new();
-                    file.read_to_end(&mut buf)?;
-                    trace!("Loading module {:?}", path.file_stem());
-                    system::init_module(&buf, c"")
-                        .map_err(|e| io::Error::from_raw_os_error(e.raw_os_error()))?;
-                    Ok(path)
-                });
-            }
-            while let Some(Ok(res)) = set.join_next().await {
-                match res {
-                    Ok(mod_path) => {
-                        trace!("Loaded {:?}", mod_path.file_stem());
-                        self.modules.insert(mod_path);
+    /// Looks at what exists, then handles uevents. Returns only if receiving fails, or
+    /// a trial did not commit in time.
+    pub async fn run(mut self) -> io::Result<()> {
+        self.scan().await;
+        let mut buf = vec![0u8; 8192];
+        let mut poll = time::interval(Duration::from_secs(2));
+        loop {
+            tokio::select! {
+                received = recv_uevents(&self.uevents, &mut buf) => {
+                    let (events, lost) = received?;
+                    for event in events {
+                        self.handle(event).await;
                     }
-                    Err(e) => warn!("Failed loading {e}"),
-                }
+                    if lost {
+                        // A device may have gone, or come back under another name,
+                        // unseen: disks but the mounted root, the MCU's tty and input
+                        // devices are looked at afresh, and root candidates tried at
+                        // once. Interfaces and displays are not (#11).
+                        input::forget_all(&self.bus);
+                        let root = &self.root;
+                        self.disks.retain(|name| root.as_ref() == Some(name));
+                        self.retries = Retries::default();
+                        if let Some(mcu) = &self.mcu {
+                            mcu.tty.send_replace(None);
+                        }
+                        self.scan().await;
+                    }
+                },
+                _ = poll.tick(), if self.displays.polled() => self.displays.refresh().await,
+                () = sleep_until(self.retries.next()) => {
+                    for name in self.retries.take_due(Instant::now()) {
+                        self.add_block(&name).await;
+                    }
+                },
+                () = sleep_until(self.healthy_at) => {
+                    self.healthy_at = None;
+                    // A system that is stopping, for a failure perhaps, is not healthy:
+                    // committing now would reboot into the slot that just failed.
+                    let ready = self.bus.lock().retains("system/ready");
+                    if let (true, Some(root), Some(slot)) = (ready, &self.root, self.slot)
+                        && storage::commit(root, slot).await
+                    {
+                        self.commit_by = None;
+                        if let Some(updater) = &self.updater {
+                            updater.committed();
+                        }
+                        if let Some(mcu) = &self.mcu {
+                            mcu.committed.send_replace(true);
+                        }
+                    }
+                },
+                // The supervisor restarts at once in a trial, and the committed slot boots.
+                // Logged here: the network task, whose inbox this takes along, may be
+                // reported as the one that ended.
+                () = sleep_until(self.commit_by) => {
+                    let root = if self.root.is_some() { "" } else { ", no root was mounted" };
+                    warn!(
+                        "The trial did not commit within {} s{root}: it ends, and the committed slot boots next",
+                        TRIAL.as_secs()
+                    );
+                    return Err(io::Error::other("the trial did not commit in time"));
+                },
             }
-        }
-        debug!("Module loading complete ({} loaded)", self.modules.len());
-
-        // Rescan for devices that appeared during module loading
-        // (uevents may have been missed if they arrived while loading)
-        self.scan_drm_devices().await;
-        self.scan_sound_cards().await;
-        // Block devices scanned AFTER StreamMessage::Started loads
-        // ESSENTIAL_MODULES (btrfs) — otherwise mount fails with ENODEV.
-
-        Ok(())
-    }
-
-    async fn scan_sound_cards(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/class/sound").await else {
-            return;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            // Only card devices (card0, card1, …)
-            let Some(idx_str) = name_str.strip_prefix("card") else {
-                continue;
-            };
-            let Ok(idx) = idx_str.parse::<u32>() else {
-                continue;
-            };
-            if self.cards.contains_key(name_str) {
-                continue;
-            }
-            debug!("Sound card rescan: found {name_str}");
-            let actor =
-                audio::Audio::spawn(audio::Audio::new(self.broker.clone(), idx));
-            actor.wait_for_startup().await;
-            self.cards.insert(name_str.to_owned(), actor);
-        }
-    }
-
-    async fn scan_block_devices(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/block").await else {
-            return;
-        };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else { continue };
-            // Skip non-storage devices.
-            if name_str.starts_with("loop")
-                || name_str.starts_with("ram")
-                || name_str.starts_with("zram")
-                || name_str.starts_with("dm-")
-            {
-                continue;
-            }
-            if self.disks.contains_key(name_str) {
-                continue;
-            }
-            let size_bytes = storage::read_dev_size(name_str).await;
-            if size_bytes < 1024 * 1024 {
-                continue;
-            }
-            info!("Block device found during scan: {name_str} ({} MB)", size_bytes / (1024 * 1024));
-            let actor = storage::Storage::spawn(storage::Storage::new(
-                self.broker.clone(),
-                name_str.to_owned(),
-                size_bytes,
-            ));
-            actor.wait_for_startup().await;
-            self.disks.insert(name_str.to_owned(), actor);
         }
     }
 
-    async fn scan_drm_devices(&mut self) {
-        let Ok(mut entries) = fs::read_dir("/sys/class/drm").await else {
+    /// Looks at the devices that exist. Those of built-in drivers sent their
+    /// uevent before the socket was bound.
+    async fn scan(&mut self) {
+        for name in class_entries("block").await {
+            self.add_block(&name).await;
+        }
+        for name in class_entries("net").await {
+            self.add_iface(&name).await;
+        }
+        for name in class_entries("drm").await {
+            if let Some(card) = display::extract_card_name(None, &name) {
+                self.displays.add(card).await;
+            }
+        }
+        for id in class_entries("input").await.iter().filter_map(|name| input::device_id(name)) {
+            input::add(&self.bus, id);
+        }
+        for name in class_entries("tty").await {
+            self.add_tty(&name);
+        }
+    }
+
+    async fn handle(&mut self, event: Uevent) {
+        match event.subsystem.as_deref() {
+            Some("block") => self.handle_block_event(&event).await,
+            Some("net") => self.handle_net_event(&event).await,
+            Some("drm") => self.handle_drm_event(&event).await,
+            Some("input") => self.handle_input_event(&event),
+            Some("tty") => match (event.action, event.devname.as_deref()) {
+                (Action::Add, Some(name)) => self.add_tty(name),
+                (Action::Remove, Some(name)) => self.remove_tty(name),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// The companion's tty, if it is the board's MCU device and none is held. A
+    /// tty whose device left may still be listed, as a virtio console's is: the
+    /// companion's start fails then.
+    fn add_tty(&self, name: &str) {
+        let Some(Mcu { device, tty, .. }) = &self.mcu else { return };
+        if tty.borrow().is_none() && device.matches(Path::new("/sys/class/tty"), name) {
+            tty.send_replace(Some(name.to_owned()));
+        }
+    }
+
+    fn remove_tty(&self, name: &str) {
+        if let Some(Mcu { tty, .. }) = &self.mcu {
+            tty.send_if_modified(|tty| tty.take_if(|tty| tty == name).is_some());
+        }
+    }
+
+    /// Whether the slot this boot runs from the root `root` is committed. A boot
+    /// without slots, the kernel started directly, has no other system to fall
+    /// back to: it counts as committed.
+    async fn committed(&self, root: &str) -> bool {
+        let Some(slot) = self.slot else { return true };
+        let root = root.to_owned();
+        let read = task::spawn_blocking(move || storage::is_committed(&root, slot)).await;
+        match read.map_err(io::Error::other).and_then(|read| read) {
+            Ok(committed) => !self.uncommitted && committed,
+            Err(e) => {
+                warn!("No boot state, so the slot counts as uncommitted: {e}");
+                false
+            }
+        }
+    }
+
+    /// Acts on `input/eventN` devices only: the subsystem also reports `inputN`,
+    /// `mouseN` and `mice`.
+    fn handle_input_event(&self, event: &Uevent) {
+        let devname = event.devname.as_deref().and_then(|name| name.strip_prefix("input/"));
+        let Some(id) = devname.and_then(input::device_id) else {
             return;
         };
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            // Only look at card devices (card0, card1, ...) not connectors (card0-HDMI-A-1)
-            if !name_str.starts_with("card") || name_str.contains('-') {
-                continue;
-            }
-            if self.displays.contains_key(name_str) {
-                continue;
-            }
-            debug!("DRM rescan: found {name_str}");
-            let actor = display::Display::spawn(display::Display::new(
-                self.broker.clone(),
-                name_str.to_owned(),
-            ));
-            actor.wait_for_startup().await;
-            self.displays.insert(name_str.to_owned(), actor);
+        match event.action {
+            Action::Add => input::add(&self.bus, id),
+            Action::Remove => input::remove(&self.bus, id),
+            Action::Change => {}
         }
     }
 }
 
-impl Message<DeviceDetected> for Devices {
-    type Reply = io::Result<()>;
+/// How often a root candidate is tried in all, and the wait after its first failure,
+/// which grows by as much after each: a card that is slow to answer at first, or a
+/// mount that fails once, does not leave the boot without its root.
+const ROOT_TRIES: u32 = 4;
+const ROOT_RETRY: Duration = Duration::from_secs(2);
 
-    async fn handle(
-        &mut self,
-        msg: DeviceDetected,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        match msg {
-            StreamMessage::Started(initial) => {
-                debug!("Initial scan: {} devices", initial.len());
-                let modalias_list = initial.iter().filter_map(|d| d.modalias.as_deref());
-                let mut modules = self.mod_db.find_all_modules(modalias_list);
-                modules.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
-                for blocked in BLACKLISTED_MODULES {
-                    modules.remove(*blocked);
-                }
-                debug!("Loading {} modules", modules.len());
-                // Load directly (not via tell) so we block until ALL modules
-                // are registered before scanning block devices.
-                self.load_modules(modules).await?;
-                self.scan_block_devices().await;
-            }
-            StreamMessage::Next(event) => {
-                let (topic, subsystem) = match &event {
-                    device::Event::Added(i) => ("device/added", &i.subsystem),
-                    device::Event::Removed(i) => ("device/removed", &i.subsystem),
-                    device::Event::Changed(i) => ("device/changed", &i.subsystem),
-                };
-                match subsystem.as_deref() {
-                    Some("block") => self.handle_block_event(&event).await,
-                    Some("net") => self.handle_net_event(&event).await,
-                    Some("drm") => self.handle_drm_event(&event).await,
-                    Some("sound") => self.handle_sound_event(&event).await,
-                    _ => {}
-                }
-                let _ = self
-                    .broker
-                    .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
-                    .try_send();
+/// Root candidates that failed, by name: how often, and when each is tried next.
+#[derive(Default)]
+struct Retries(HashMap<String, (u32, Option<Instant>)>);
 
-            }
-            StreamMessage::Finished(_) => debug!("Device stream finished"),
-        }
-        Ok(())
+impl Retries {
+    /// `name` failed at `now`: the wait before it is tried again, none once it has had
+    /// all its tries.
+    fn failed(&mut self, name: &str, now: Instant) -> Option<Duration> {
+        let (failures, due) = self.0.entry(name.to_owned()).or_default();
+        *failures += 1;
+        let wait = (*failures < ROOT_TRIES).then(|| ROOT_RETRY * *failures);
+        *due = wait.map(|wait| now + wait);
+        wait
     }
+
+    /// When the next try is due.
+    fn next(&self) -> Option<Instant> {
+        self.0.values().filter_map(|&(_, due)| due).min()
+    }
+
+    /// Those due at `now`, in the order of their names: each is due again only once it
+    /// failed again.
+    fn take_due(&mut self, now: Instant) -> Vec<String> {
+        let mut due: Vec<_> = self
+            .0
+            .iter_mut()
+            .filter_map(|(name, (_, due))| due.take_if(|due| *due <= now).map(|_| name.clone()))
+            .collect();
+        due.sort();
+        due
+    }
+
+    /// `name` is gone: one that comes back has all its tries.
+    fn forget(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+}
+
+/// Sleeps until `deadline`; without one, for ever.
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The names under `/sys/class/<class>`.
+async fn class_entries(class: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(mut entries) = fs::read_dir(Path::new("/sys/class").join(class)).await else {
+        return names;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        names.extend(entry.file_name().into_string());
+    }
+    names
+}
+
+/// Waits for the socket to be readable and receives the uevents queued, dropping
+/// those not sent by the kernel, and whether some were lost to a full receive
+/// buffer. Cancel safe: nothing is awaited once the socket is readable.
+async fn recv_uevents(
+    socket: &AsyncFd<OwnedFd>,
+    buf: &mut [u8],
+) -> io::Result<(Vec<Uevent>, bool)> {
+    let mut ready = socket.readable().await?;
+    let (mut events, mut lost) = (Vec::new(), false);
+    // Each receive returns one datagram: drain the queue before waiting again.
+    while let Ok(received) = ready.try_io(|fd| {
+        net::recvfrom(fd, &mut *buf, RecvFlags::empty()).map_err(io::Error::from)
+    }) {
+        let (n, from) = match received {
+            Ok((n, _, from)) => (n, from),
+            Err(e) if e.raw_os_error() == Some(Errno::NOBUFS.raw_os_error()) => {
+                warn!("uevents lost, receive buffer overflowed");
+                lost = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let from_kernel = from
+            .and_then(|addr| SocketAddrNetlink::try_from(addr).ok())
+            .is_some_and(|addr| addr.pid() == 0);
+        if !from_kernel {
+            debug!("dropped a uevent not sent by the kernel");
+            continue;
+        }
+        match parse_uevent(&buf[..n]) {
+            Some(uevent) => events.push(uevent),
+            None => warn!("failed to parse uevent"),
+        }
+    }
+    Ok((events, lost))
+}
+
+const NSDX: MountFlags = MountFlags::from_bits_truncate(
+    MountFlags::NOSUID.bits() | MountFlags::NODEV.bits() | MountFlags::NOEXEC.bits(),
+);
+
+async fn mount_essential() -> io::Result<()> {
+    trace!("mounting essential");
+    // /qdos is only a mount point here: the root filesystem goes there.
+    for dir in ["/proc", "/sys", "/run", "/qdos"] {
+        fs::create_dir(dir).await.or_else(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })?;
+    }
+
+    let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
+        ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),
+        ("proc",     "/proc", "proc",     NSDX,                c"hidepid=2"),
+        ("sysfs",    "/sys",  "sysfs",    MountFlags::empty(), c""),
+        ("tmpfs",    "/run",  "tmpfs",    NSDX,                c"size=8m,mode=755"),
+    ];
+    for &(src, target, fstype, flags, data) in mounts {
+        mount(src, target, fstype, flags, data)?;
+    }
+    debug!("mounted /dev /proc /sys /run");
+
+    // Any keyboard, or anything posing as one, could otherwise kill every
+    // process or reboot the machine. The kernel's `sysrq_always_enabled` wins.
+    if let Err(e) = fs::write("/proc/sys/kernel/sysrq", "0").await {
+        warn!("Disabling sysrq failed: {e}");
+    }
+    // Nothing needs user namespaces, and in one of its own any process is root.
+    if let Err(e) = fs::write("/proc/sys/user/max_user_namespaces", "0").await {
+        warn!("Disabling user namespaces failed: {e}");
+    }
+
+    // Rootfs is the initramfs — remount read-only now that the
+    // directories for mount points have been created.
+    // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain
+    const MS_REMOUNT: u32 = 0x20;
+    mount("", "/", "", MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY, c"")?;
+    debug!("rootfs remounted read-only");
+
+    Ok(())
 }
 
 impl Devices {
-    pub fn new(mod_db: ModulesDb, broker: BrokerRef) -> Self {
-        let socket = net::socket_with(
-            AddressFamily::NETLINK,
-            SocketType::RAW,
-            SocketFlags::NONBLOCK,
-            Some(KOBJECT_UEVENT),
-        )
-        .expect("create uevent socket");
-        Devices {
-            broker,
-            devices: HashMap::new(),
-            cards: HashMap::new(),
-            disks: HashMap::new(),
-            displays: HashMap::new(),
-            ifaces: HashMap::new(),
-            mod_db,
-            modules: HashSet::new(),
-            mon_socket: StdUnixStream::from(socket),
-            mon_abort: None,
-        }
-    }
-
-    async fn scan_devices(&self) -> io::Result<Vec<device::Info>> {
-        let mut devices = Vec::new();
-        let mut bus_entries = fs::read_dir(&Path::new("/sys/bus")).await?;
-
-        while let Ok(Some(bus_entry)) = bus_entries.next_entry().await {
-            let devices_path = bus_entry.path().join("devices");
-            let mut device_entries = fs::read_dir(&devices_path).await?;
-            while let Ok(Some(device_entry)) = device_entries.next_entry().await {
-                let path = device_entry.path().to_string_lossy().into_owned();
-                let modalias = fs::read_to_string(device_entry.path().join("modalias"))
-                    .await
-                    .ok()
-                    .map(|s| s.trim().to_string());
-                devices.push(device::Info {
-                    path,
-                    modalias,
-                    subsystem: None,
-                    devname: None,
-                });
-            }
-        }
-        Ok(devices)
-    }
-
-    fn device_monitor(
-        socket: StdUnixStream,
-    ) -> io::Result<(impl Stream<Item = device::Event>, AbortHandle)> {
-        let mut sock_stream = UnixStream::from_std(socket)?;
-        let (tx, rx) = mpsc::channel(10);
-        let handle = tokio::spawn(async move {
-            {
-                let mut buf = vec![0u8; 8192];
-                loop {
-                    let Ok(n) = sock_stream
-                        .read(&mut buf)
-                        .await
-                        .inspect_err(|e| warn!("{e}"))
-                    else {
-                        break;
-                    };
-                    let Some(uevent) = parse_uevent(&buf[..n]) else {
-                        warn!("failed to parse uevent");
-                        continue;
-                    };
-                    tx.send(uevent).await.map_err(io::Error::other)?;
+    async fn handle_block_event(&mut self, event: &Uevent) {
+        let Some(devname) = &event.devname else { return };
+        match event.action {
+            Action::Add => self.add_block(devname).await,
+            Action::Remove => {
+                self.retries.forget(devname);
+                if !self.disks.remove(devname) {
+                    return;
                 }
-                Ok::<_, io::Error>(())
-            }
-            .inspect_err(|e| debug!("uevent monitor err: {e}"))
-        });
-        Ok((ReceiverStream::new(rx), handle.abort_handle()))
-    }
-
-    async fn mount_essential() -> io::Result<()> {
-        trace!("mounting essential");
-        for dir in ["/proc", "/sys", "/run", "/qdos", "/data"] {
-            fs::create_dir(dir).await.or_else(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    Ok(())
+                if self.root.as_ref() == Some(devname) {
+                    warn!("Root device {devname} removed, /qdos stays mounted");
                 } else {
-                    Err(e)
-                }
-            })?;
-        }
-
-        const NSD: MountFlags = MountFlags::from_bits_truncate(
-            MountFlags::NOSUID.bits() | MountFlags::NODEV.bits(),
-        );
-        const NSDX: MountFlags =
-            MountFlags::from_bits_truncate(NSD.bits() | MountFlags::NOEXEC.bits());
-
-        let mounts: &[(&str, &str, &str, MountFlags, &std::ffi::CStr)] = &[
-            ("devtmpfs", "/dev",  "devtmpfs", MountFlags::empty(), c""),
-            ("proc",     "/proc", "proc",     NSDX,                c"hidepid=2"),
-            ("sysfs",    "/sys",  "sysfs",    MountFlags::empty(), c""),
-            ("tmpfs",    "/run",  "tmpfs",    NSDX,                c"size=8m,mode=755"),
-            ("tmpfs",    "/data", "tmpfs",    NSDX,                c"size=1m,mode=755"),
-            ("tmpfs",    "/qdos", "tmpfs",    NSD,                 c"size=32m,mode=755"),
-        ];
-        for &(src, target, fstype, flags, data) in mounts {
-            mount(src, target, fstype, flags, data)?;
-        }
-        debug!("mounted /dev /proc /sys /run /data /qdos");
-
-        // Rootfs is the initramfs — remount read-only now that the
-        // directories for mount points have been created.
-        // MS_REMOUNT (0x20) isn't exposed by rustix's MountFlags, smuggle it via from_bits_retain
-        const MS_REMOUNT: u32 = 0x20;
-        mount("", "/", "", MountFlags::from_bits_retain(MS_REMOUNT) | MountFlags::RDONLY, c"")?;
-        debug!("rootfs remounted read-only");
-
-        fs::create_dir_all("/run/qdos").await.ok();
-        Ok(())
-    }
-}
-
-impl Actor for Devices {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(mut hw: Self::Args, actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
-        Self::mount_essential().await?;
-
-        // Load board-specific + essential modules before returning from
-        // on_start. This guarantees they're available when wait_for_startup()
-        // resolves — critical because input_manager needs `evdev` (which
-        // creates /dev/input/eventN nodes) to be loaded before its coldplug
-        // loop starts.
-        {
-            let mut boot_mods: HashSet<String> = BOARD_MODULES.iter().map(|s| s.to_string()).collect();
-            boot_mods.extend(ESSENTIAL_MODULES.iter().map(|s| s.to_string()));
-            let _ = hw.load_modules(boot_mods).await;
-        }
-
-        net::bind(&hw.mon_socket, &SocketAddrNetlink::new(0, 1))?;
-        let initial = hw.scan_devices().await?;
-        let (stream, mon_handle) = Self::device_monitor(hw.mon_socket.try_clone()?)?;
-        actor_ref.attach_stream(stream, initial, ());
-        hw.mon_abort = Some(mon_handle);
-        Ok(hw)
-    }
-
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        _reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        stop_all(&mut self.cards).await;
-        stop_all(&mut self.ifaces).await;
-        stop_all(&mut self.displays).await;
-        stop_all(&mut self.disks).await;
-        if let Some(task) = self.mon_abort.as_ref() {
-            trace!("Stopping monitor stream");
-            task.abort()
-        };
-        Ok(())
-    }
-}
-
-impl Devices {
-    async fn handle_block_event(&mut self, event: &device::Event) {
-        match &event {
-            device::Event::Added(device::Info {
-                devname: Some(devname),
-                ..
-            }) => {
-                if self.disks.contains_key(devname) {
-                    return;
-                }
-                let size_bytes = storage::read_dev_size(devname).await;
-                if size_bytes < 1024 * 1024 {
-                    return;
-                }
-                debug!("Block device added: {devname}");
-                let actor = storage::Storage::spawn(storage::Storage::new(
-                    self.broker.clone(),
-                    devname.to_owned(),
-                    size_bytes,
-                ));
-                actor.wait_for_startup().await;
-                self.disks.insert(devname.to_owned(), actor);
-            }
-            device::Event::Removed(device::Info {
-                devname: Some(devname),
-                ..
-            }) => {
-                if let Some(actor) = self.disks.remove(devname) {
                     debug!("Block device removed: {devname}");
-                    let _ = actor.stop_gracefully().await;
                 }
             }
-            _ => {}
+            // A card put into a reader that was there, or taken out: offered afresh.
+            Action::Change if event.media => {
+                self.disks.remove(devname);
+                self.add_block(devname).await;
+            }
+            Action::Change => {}
         }
     }
 
-    async fn handle_drm_event(&mut self, event: &device::Event) {
-        let info = match &event {
-            device::Event::Added(i) => i,
-            device::Event::Removed(i) => i,
-            device::Event::Changed(i) => i,
-        };
-
-        let Some(card_name) = display::extract_card_name(info.devname.as_deref(), &info.path)
-        else {
+    async fn handle_drm_event(&mut self, event: &Uevent) {
+        let Some(card_name) = display::extract_card_name(event.devname.as_deref(), &event.path) else {
             return;
         };
-
-        match &event {
-            device::Event::Added(_) => {
-                if self.displays.contains_key(card_name) {
-                    return;
-                }
-                debug!("DRM device added: {card_name}");
-                let actor = display::Display::spawn(display::Display::new(
-                    self.broker.clone(),
-                    card_name.to_owned(),
-                ));
-                actor.wait_for_startup().await;
-                self.displays.insert(card_name.to_owned(), actor);
-            }
-            device::Event::Removed(_) => {
-                if let Some(actor) = self.displays.remove(card_name) {
-                    debug!("DRM device removed: {card_name}");
-                    let _ = actor.stop_gracefully().await;
-                }
-            }
-            device::Event::Changed(_) => {
-                if let Some(actor) = self.displays.get(card_name) {
-                    let _ = actor.tell(display::ConnectorChanged).await;
-                }
-            }
+        match event.action {
+            Action::Add => self.displays.add(card_name).await,
+            Action::Remove => self.displays.remove(card_name),
+            Action::Change => self.displays.refresh().await,
         }
     }
 
-    async fn handle_sound_event(&mut self, event: &device::Event) {
-        let info = match &event {
-            device::Event::Added(i) => i,
-            device::Event::Removed(i) => i,
-            device::Event::Changed(_) => return,
-        };
-        // Sound uevents arrive for many sub-nodes (pcmC0D0p, controlC0, timer, …).
-        // We only care about the card-level device whose sysfs name is "card{N}".
-        let card_name = std::path::Path::new(&info.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        let Some(idx_str) = card_name.strip_prefix("card") else {
-            return;
-        };
-        let Ok(idx) = idx_str.parse::<u32>() else {
-            return;
-        };
-
-        match &event {
-            device::Event::Added(_) => {
-                if self.cards.contains_key(card_name) {
-                    return;
-                }
-                debug!("Sound card added: {card_name}");
-                let actor =
-                    audio::Audio::spawn(audio::Audio::new(self.broker.clone(), idx));
-                actor.wait_for_startup().await;
-                self.cards.insert(card_name.to_owned(), actor);
-            }
-            device::Event::Removed(_) => {
-                if let Some(actor) = self.cards.remove(card_name) {
-                    debug!("Sound card removed: {card_name}");
-                    let _ = actor.stop_gracefully().await;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    async fn handle_net_event(&mut self, event: &device::Event) {
-        let info = match &event {
-            device::Event::Added(i) => i,
-            device::Event::Removed(i) => i,
-            device::Event::Changed(i) => i,
-        };
+    async fn handle_net_event(&mut self, event: &Uevent) {
         // Net uevents don't always carry DEVNAME; extract interface name from
         // the sysfs path (e.g. "/sys/devices/.../net/eth0").
-        let iface_name = info
+        let iface_name = event
             .devname
             .as_deref()
-            .or_else(|| Path::new(&info.path).file_name()?.to_str())
+            .or_else(|| Path::new(&event.path).file_name()?.to_str())
             .unwrap_or("");
         if iface_name.is_empty() {
             return;
         }
 
-        match &event {
-            device::Event::Added(_) => {
-                if self.ifaces.contains_key(iface_name) {
+        match event.action {
+            Action::Add => self.add_iface(iface_name).await,
+            Action::Remove => {
+                if self.ifaces.remove(iface_name).is_some() {
+                    debug!("Network interface removed: {iface_name}");
+                    let _ = self.net.send(Iface::Removed(iface_name.into())).await;
+                }
+            }
+            Action::Change => {
+                let Some(link) = self.ifaces.get_mut(iface_name) else {
+                    return;
+                };
+                let info = read_iface(iface_name).await;
+                if *link == info.link_state {
                     return;
                 }
-                debug!("Network interface added: {iface_name}");
-                let actor = network::NetIface::spawn(network::NetIface::new(
-                    self.broker.clone(),
-                    iface_name.to_owned(),
-                ));
-                actor.wait_for_startup().await;
-                self.ifaces.insert(iface_name.to_owned(), actor);
-            }
-            device::Event::Removed(_) => {
-                if let Some(actor) = self.ifaces.remove(iface_name) {
-                    debug!("Network interface removed: {iface_name}");
-                    let _ = actor.stop_gracefully().await;
-                }
-            }
-            device::Event::Changed(_) => {
-                if let Some(actor) = self.ifaces.get(iface_name) {
-                    let _ = actor.tell(network::LinkChanged).await;
-                }
+                *link = info.link_state.clone();
+                let _ = self.net.send(Iface::Changed(info)).await;
             }
         }
     }
-}
 
-async fn stop_all<A: Actor>(map: &mut HashMap<String, ActorRef<A>>) {
-    for (_, actor) in map.drain() {
-        let _ = actor.stop_gracefully().await;
+    /// Mounts the partition `name` as the root if `qd.root` names it and no root is
+    /// mounted yet: the UUID of a partition named `data` is read from its disk's GPT,
+    /// within a time limit, and no other partition's disk is opened for it. Otherwise
+    /// only the updater reads it, for a bundle; once a root is mounted, no GPT is read,
+    /// so a copy of the same card is not looked at.
+    async fn add_block(&mut self, name: &str) {
+        if !self.disks.insert(name.to_owned()) {
+            return;
+        }
+        debug!("Block device added: {name}");
+        storage::poll_media(name).await;
+        if let Some(updater) = &self.updater {
+            updater.disk(name);
+        }
+        let Some(root_uuid) = self.root_uuid.as_ref().filter(|_| self.root.is_none()) else {
+            return;
+        };
+        match storage::part_uuid(name).await {
+            Ok(Some(uuid)) if uuid.eq_ignore_ascii_case(root_uuid) => {}
+            Ok(_) => return,
+            Err(e) => return self.root_failed(name, format_args!("{name}: no partition UUID: {e}")),
+        }
+        match storage::mount_root(name).await {
+            Ok(info) => {
+                self.root = Some(name.to_owned());
+                self.retries = Retries::default();
+                if let Some(mcu) = &self.mcu
+                    && self.committed(name).await
+                {
+                    mcu.committed.send_replace(true);
+                }
+                if let Some(slot) = self.slot {
+                    self.healthy_at = Some(Instant::now() + HEALTHY);
+                    if let Some(trust) = self.trust.take() {
+                        let updater = update::Updater::start(trust, name.to_owned(), slot, self.uncommitted, self.bus.clone());
+                        // Those seen before the root, in the order of their names: with two
+                        // bundles in, which one ends up armed must not be chance.
+                        let mut seen: Vec<_> = self.disks.iter().collect();
+                        seen.sort();
+                        seen.into_iter().for_each(|disk| updater.disk(disk));
+                        self.updater = Some(updater);
+                    }
+                }
+                self.bus.lock().retain("storage/root", qdos_system_api::storage::Event::Root(info));
+            }
+            Err(e) => self.root_failed(name, format_args!("Failed to mount {name}: {e}")),
+        }
+    }
+
+    /// The root candidate `name` failed, as `why` says: until a root is mounted, it is
+    /// tried again a few times, after a wait that grows.
+    fn root_failed(&mut self, name: &str, why: fmt::Arguments) {
+        match self.retries.failed(name, Instant::now()) {
+            Some(wait) => {
+                self.disks.remove(name);
+                warn!("{why}; tried again in {} s", wait.as_secs());
+            }
+            None => warn!("{why}"),
+        }
+    }
+
+    async fn add_iface(&mut self, name: &str) {
+        if self.ifaces.contains_key(name) {
+            return;
+        }
+        debug!("Network interface added: {name}");
+        let info = read_iface(name).await;
+        self.ifaces.insert(name.to_owned(), info.link_state.clone());
+        let _ = self.net.send(Iface::Added(info)).await;
     }
 }
 
-fn parse_uevent(data: &[u8]) -> Option<device::Event> {
+fn parse_uevent(data: &[u8]) -> Option<Uevent> {
     let fields: HashMap<&str, &str> = str::from_utf8(data)
         .ok()?
         .split('\0')
         .filter_map(|line| line.split_once('='))
         .collect();
-
-    let info = device::Info {
+    let action = match *fields.get("ACTION")? {
+        "add" => Action::Add,
+        "remove" => Action::Remove,
+        _ => Action::Change,
+    };
+    let set = |key| fields.get(key) == Some(&"1");
+    Some(Uevent {
+        action,
         path: format!("/sys/{}", fields.get("DEVPATH")?.trim_start_matches('/')),
-        modalias: fields.get("MODALIAS").map(|s| s.to_string()),
         subsystem: fields.get("SUBSYSTEM").map(|s| s.to_string()),
         devname: fields.get("DEVNAME").map(|s| s.to_string()),
+        media: fields.get("DEVTYPE") == Some(&"disk") && (set("DISK_MEDIA_CHANGE") || set("RESIZE")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BootArgs, Duration, HEALTHY, Instant, MIN_USER_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL, memory_limit,
+        storage::GPT_READ_LIMIT, trial_deadline,
     };
 
-    let event = match *fields.get("ACTION")? {
-        "add" => device::Event::Added(info),
-        "remove" => device::Event::Removed(info),
-        _ => device::Event::Changed(info),
-    };
+    #[test]
+    fn only_a_consumed_trial_must_commit_in_time() {
+        let now = Instant::now();
+        let deadline = |cmdline| trial_deadline(&BootArgs::parse(cmdline), Some(Slot::B), now);
+        assert_eq!(deadline("qd.slot=B qd.trial"), Some(now + TRIAL));
+        assert_eq!(deadline("qd.slot=B qd.state=lost"), None, "lost state has no slot to go back to");
+        assert_eq!(deadline("qd.slot=B"), None);
+        assert_eq!(trial_deadline(&BootArgs::parse("qd.trial"), None, now), None, "no slot");
+    }
 
-    Some(event)
+    /// A root found at the start that fails all but its last try, each after the
+    /// GPT's time limit, still leaves the trial time to commit.
+    #[test]
+    fn a_trial_has_time_for_the_roots_tries_and_health() {
+        let waits = (1..ROOT_TRIES).map(|failure| ROOT_RETRY * failure).sum::<Duration>();
+        let root = GPT_READ_LIMIT * ROOT_TRIES + waits;
+        assert!(root + HEALTHY < TRIAL / 3 * 2, "{root:?} and {HEALTHY:?} leave too little of {TRIAL:?}");
+    }
+
+    #[test]
+    fn a_failed_root_is_tried_again_a_few_times_after_a_growing_wait() {
+        let (mut retries, start) = (Retries::default(), Instant::now());
+        assert_eq!(retries.next(), None);
+        let mut now = start;
+        for failure in 1..ROOT_TRIES {
+            let wait = retries.failed("vda4", now).unwrap();
+            assert_eq!(wait, ROOT_RETRY * failure);
+            assert_eq!(retries.next(), Some(now + wait));
+            assert!(retries.take_due(now + wait - Duration::from_millis(1)).is_empty(), "early");
+            now += wait;
+            assert_eq!(retries.take_due(now), ["vda4"]);
+            assert_eq!((retries.next(), retries.take_due(now + ROOT_RETRY * 10)), (None, vec![]), "due only once");
+        }
+        assert_eq!(retries.failed("vda4", now), None, "its tries are used");
+        assert_eq!(retries.next(), None);
+        // Another, removed in its wait and plugged in again, has all its tries.
+        retries.failed("sda1", start).unwrap();
+        retries.failed("sda1", start).unwrap();
+        retries.forget("sda1");
+        assert_eq!(retries.failed("sda1", start), Some(ROOT_RETRY));
+        // Those due together are tried in the order of their names.
+        for name in ["vdb4", "sda4"] {
+            retries.failed(name, start);
+        }
+        assert_eq!(retries.take_due(start + ROOT_RETRY), ["sda1", "sda4", "vdb4"]);
+    }
+
+    #[test]
+    fn a_whole_disks_new_media_or_size_is_told_apart() {
+        let media = |fields: &str| {
+            let uevent = format!("ACTION=change\0DEVPATH=/devices/x/block/sda\0SUBSYSTEM=block\0DEVNAME=sda\0{fields}");
+            super::parse_uevent(uevent.replace(' ', "\0").as_bytes()).unwrap().media
+        };
+        assert!(media("DEVTYPE=disk DISK_MEDIA_CHANGE=1"));
+        assert!(media("DEVTYPE=disk RESIZE=1"));
+        assert!(!media("DEVTYPE=disk"), "another change");
+        assert!(!media("DEVTYPE=partition DISK_MEDIA_CHANGE=1"));
+        assert!(!media("DISK_MEDIA_CHANGE=1"), "no type");
+        assert!(!media("DEVTYPE=disk DISK_MEDIA_CHANGE=0"));
+    }
+
+    /// All memory but the reserve, unless that leaves less than its minimum.
+    #[test]
+    fn the_user_process_gets_all_memory_but_the_reserve() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(memory_limit(1024 * MIB, 256 * MIB), Some(768 * MIB));
+        assert_eq!(memory_limit(256 * MIB + MIN_USER_MEMORY, 256 * MIB), Some(MIN_USER_MEMORY));
+        for total in [0, 255 * MIB, 256 * MIB, 256 * MIB + MIN_USER_MEMORY - 1] {
+            assert_eq!(memory_limit(total, 256 * MIB), None, "{total}");
+        }
+    }
+
+    /// The last of each, and nothing from what is absent, empty, merely alike or
+    /// any other text.
+    #[test]
+    fn boot_args_take_the_last_of_each() {
+        let cmdline = "qd.root=old qd.slot=B quiet qd.slot=A qd.trial qd.root=AbC-1 qd.state=lost\n";
+        let args = BootArgs { root: Some("AbC-1"), slot: Some("A"), trial: true, state_lost: true };
+        assert_eq!(BootArgs::parse(cmdline), args);
+        assert_eq!(BootArgs::parse("qd.state=lost"), BootArgs { state_lost: true, ..BootArgs::default() });
+        assert_eq!(BootArgs::parse("qd.root==").root, Some("="));
+        let alike = "xqd.root=a qd.rootfs=b qd.root QD.ROOT=c qd.state=lostx qd.state=found qd.trials xqd.trial";
+        let empty = "qd.root=x qd.slot=A qd.root= qd.slot=";
+        for cmdline in ["", "quiet console=ttyS0", empty, alike] {
+            assert_eq!(BootArgs::parse(cmdline), BootArgs::default(), "{cmdline:?}");
+        }
+        for cmdline in ["=", " = ", "qd.root=\0", "\u{a0}qd.root=é\u{a0}", "qd.", "\n\t\r"] {
+            BootArgs::parse(cmdline);
+        }
+    }
 }

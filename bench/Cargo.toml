@@ -1,0 +1,19 @@
+[package]
+name = "bench"
+version = "0.1.0"
+edition = "2024"
+
+# The bench tool that drives a development board: its serial console, the CRC of an
+# image, a USB stick written without root. Few dependencies, most of them already in
+# the workspace.
+[dependencies]
+clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "derive"] }
+crc32fast = "1"
+regex = "1"
+# UDisks2 over the system bus, synchronous: five crates, where zbus brings 25 or more.
+rustbus = "0.19"
+sha2 = { version = "0.11", default-features = false }
+tty = { path = "../support/tty" }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }

@@ -1,190 +1,148 @@
-use kameo::prelude::*;
-use qdos_system_api::{Envelope, display};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
-use crate::BrokerRef;
-use tokio::{fs, io};
-use tracing::{debug, trace};
+use qdos_system_api::display::{self, ConnectorInfo};
 
-/// Manages a single DRM GPU card. Probes connectors via sysfs on startup
-/// and publishes display events to the broker. Does not own the UI process —
-/// that is the responsibility of the System actor.
-pub struct Display {
-    broker: BrokerRef,
-    card: String,
-    connectors: Vec<display::ConnectorInfo>,
+use crate::bus::Bus;
+use tokio::fs;
+use tracing::{debug, info};
+
+use crate::read_sysfs;
+
+/// The DRM cards and their last known connectors, each retained on the bus as
+/// its `Ready`.
+pub struct Displays {
+    bus: Bus,
+    /// Where the cards' connectors are listed: `/sys/class/drm` outside tests.
+    class: PathBuf,
+    cards: HashMap<String, Vec<ConnectorInfo>>,
+    /// Whether a card was added whose connectors must be polled.
+    poll: bool,
 }
 
-impl Display {
-    pub fn new(broker: BrokerRef, card: String) -> Self {
-        Display {
-            broker,
-            card,
-            connectors: Vec::new(),
+impl Displays {
+    pub fn new(bus: Bus, class: impl Into<PathBuf>) -> Self {
+        Displays { bus, class: class.into(), cards: HashMap::new(), poll: false }
+    }
+
+    /// Whether the cards need [`Displays::refresh`] called now and then.
+    pub fn polled(&self) -> bool {
+        self.poll
+    }
+
+    /// Probes a new card and publishes its `Ready`.
+    pub async fn add(&mut self, card: &str) {
+        if self.cards.contains_key(card) {
+            return;
         }
-    }
-
-    fn publish(&self, topic: &str, event: display::Event) {
-        let _ = self
-            .broker
-            .tell(qdos_broker::Publish { topic: topic.into(), message: Envelope::new(topic, event) })
-            .try_send();
-    }
-
-    /// Probe all connectors for a card under /sys/class/drm/{card}-*
-    async fn probe_connectors(card: &str) -> Vec<display::ConnectorInfo> {
-        let mut connectors = Vec::new();
-        let drm_class = "/sys/class/drm";
-
-        let Ok(mut entries) = fs::read_dir(drm_class).await else {
-            return connectors;
-        };
-
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            let Some(connector_name) = parse_connector_name(name_str, card) else {
-                continue;
-            };
-
-            let base = entry.path();
-            let status = read_sysfs_trimmed(&base.join("status").to_string_lossy()).await;
-            let connected = parse_connector_status(&status);
-
-            let preferred_mode = if connected {
-                read_preferred_mode_from_file(&base.join("modes").to_string_lossy()).await
-            } else {
-                None
-            };
-
-            connectors.push(display::ConnectorInfo {
-                name: connector_name.to_owned(),
-                connected,
-                preferred_mode,
-            });
-        }
-
-        connectors
-    }
-
-    fn make_display_info(&self) -> display::DisplayInfo {
-        display::DisplayInfo {
-            card: self.card.clone(),
-            dev_path: format!("/dev/dri/{}", self.card),
-            connectors: self.connectors.clone(),
-        }
-    }
-}
-
-#[messages]
-impl Display {
-    #[message]
-    pub fn display_info(&self) -> Option<display::DisplayInfo> {
-        Some(self.make_display_info())
-    }
-
-    /// Called on uevent "change" for any connector on this card.
-    #[message]
-    pub async fn connector_changed(&mut self) {
-        self.connectors = Self::probe_connectors(&self.card).await;
-
-        for conn in &self.connectors {
-            self.publish(
-                "display/connector_changed",
-                display::Event::ConnectorChanged(conn.clone()),
-            );
-
-        }
-    }
-}
-
-impl Actor for Display {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(
-        mut this: Self::Args,
-        _actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
-        debug!("Display actor started for {}", this.card);
-        trace!("Probing DRM card {}", this.card);
-        this.connectors = Self::probe_connectors(&this.card).await;
-
-        let info = this.make_display_info();
-        debug!(
-            "DRM {}: {} connector(s), {} connected",
-            this.card,
-            info.connectors.len(),
-            info.connectors.iter().filter(|c| c.connected).count(),
+        self.poll |= needs_poll(&self.class, card).await;
+        let connectors = probe(&self.class, card).await;
+        info!(
+            "Display {card} ready: {} connector(s), {} connected",
+            connectors.len(),
+            connectors.iter().filter(|c| c.connected).count(),
         );
-
-        this.publish("display/ready", display::Event::Ready(info));
-
-        // virtio-gpu in qemu doesn't generate connector hotplug uevents
-        // while DRM master is held, so we fall back to polling sysfs there.
-        // Real hardware delivers uevents via the netlink monitor in `hw.rs`,
-        // which calls `connector_changed` on this actor — no polling needed.
-        #[cfg(any(feature = "hw-qemu-x86", feature = "hw-qemu-aarch64"))]
-        {
-            let card = this.card.clone();
-            let broker = this.broker.clone();
-            let last_modes: std::sync::Arc<std::sync::Mutex<Vec<(String, bool, Option<String>)>>> = {
-                let snapshot: Vec<_> = this.connectors.iter()
-                    .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
-                    .collect();
-                std::sync::Arc::new(std::sync::Mutex::new(snapshot))
-            };
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
-                loop {
-                    interval.tick().await;
-                    let new = Self::probe_connectors(&card).await;
-                    let mut last = last_modes.lock().unwrap();
-                    for conn in &new {
-                        let key = (conn.name.clone(), conn.connected, conn.preferred_mode.clone());
-                        let is_new = !last.iter().any(|old| *old == key);
-                        if is_new {
-                            tracing::info!("display: {} → {:?} (connected={})",
-                                conn.name, conn.preferred_mode, conn.connected);
-                            let _ = broker
-                                .tell(qdos_broker::Publish {
-                                    topic: "display/connector_changed".into(),
-                                    message: Envelope::new(
-                                        "display/connector_changed",
-                                        display::Event::ConnectorChanged(conn.clone()),
-                                    ),
-                                })
-                                .try_send();
-                        }
-                    }
-                    *last = new.iter()
-                        .map(|c| (c.name.clone(), c.connected, c.preferred_mode.clone()))
-                        .collect();
-                }
-            });
-        }
-
-        Ok(this)
+        self.bus.lock().retain(retained_key(card), ready(card, &connectors));
+        self.cards.insert(card.into(), connectors);
     }
 
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        _reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        debug!("Display actor stopped");
-        {
-            self.publish(
-                "display/lost",
-                display::Event::Lost {
-                    card: self.card.clone(),
-                },
-            );
-
+    pub fn remove(&mut self, card: &str) {
+        if self.cards.remove(card).is_some() {
+            debug!("DRM device removed: {card}");
+            let lost = display::Event::Lost { card: card.into() };
+            self.bus.lock().forget(&retained_key(card), lost);
         }
-        Ok(())
     }
+
+    /// Probes every card again and publishes `ConnectorChanged` for each connector
+    /// that changed, along with the card's new retained state.
+    pub async fn refresh(&mut self) {
+        for (card, known) in &mut self.cards {
+            let connectors = probe(&self.class, card).await;
+            let changed = changes(known, &connectors);
+            debug!("Display {card} probed, {} change(s)", changed.len());
+            if changed.is_empty() {
+                continue;
+            }
+            let mut bus = self.bus.lock();
+            for conn in changed {
+                info!(
+                    "Display {card} {}: connected={}, mode={:?}",
+                    conn.name, conn.connected, conn.preferred_mode,
+                );
+                bus.publish(display::Event::ConnectorChanged(conn));
+            }
+            bus.update(retained_key(card), ready(card, &connectors));
+            *known = connectors;
+        }
+    }
+}
+
+fn retained_key(card: &str) -> String {
+    format!("display/{card}")
+}
+
+fn ready(card: &str, connectors: &[ConnectorInfo]) -> display::Event {
+    display::Event::Ready(display::DisplayInfo { card: card.into(), connectors: connectors.to_vec() })
+}
+
+/// The connectors of `new` that are not in `old` as they are. A connector that
+/// vanished counts as disconnected: the protocol has no event for its removal.
+fn changes(old: &[ConnectorInfo], new: &[ConnectorInfo]) -> Vec<ConnectorInfo> {
+    let vanished = old
+        .iter()
+        .filter(|o| new.iter().all(|n| n.name != o.name))
+        .map(|o| ConnectorInfo { name: o.name.clone(), connected: false, preferred_mode: None });
+    new.iter()
+        .cloned()
+        .chain(vanished)
+        .filter(|c| !old.iter().any(|o| key(o) == key(c)))
+        .collect()
+}
+
+fn key(c: &ConnectorInfo) -> (&str, bool, Option<&str>) {
+    (&c.name, c.connected, c.preferred_mode.as_deref())
+}
+
+/// Whether `card` is QEMU's virtio-gpu, which sends no connector uevent while DRM
+/// master is held. Its card hangs off the transport's device (`virtio-pci`), and
+/// the virtio device below that is the one bound to `virtio_gpu`.
+async fn needs_poll(class: &Path, card: &str) -> bool {
+    let Ok(mut children) = fs::read_dir(class.join(card).join("device")).await else {
+        return false;
+    };
+    while let Ok(Some(child)) = children.next_entry().await {
+        if fs::read_link(child.path().join("driver")).await.is_ok_and(|d| d.ends_with("virtio_gpu")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The connectors of `card` listed in `class`.
+async fn probe(class: &Path, card: &str) -> Vec<ConnectorInfo> {
+    let mut connectors = Vec::new();
+    let Ok(mut entries) = fs::read_dir(class).await else {
+        return connectors;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().and_then(|n| parse_connector_name(n, card)) else {
+            continue;
+        };
+        let base = entry.path();
+        let status = read_sysfs(base.join("status")).await;
+        let connected = parse_connector_status(&status);
+        let preferred_mode = if connected {
+            read_preferred_mode_from_file(&base.join("modes").to_string_lossy()).await
+        } else {
+            None
+        };
+        connectors.push(ConnectorInfo { name: name.to_owned(), connected, preferred_mode });
+    }
+    connectors
 }
 
 /// Extract the connector name from a sysfs directory name given the card prefix.
@@ -210,16 +168,16 @@ fn parse_preferred_mode(content: &str) -> Option<&str> {
 }
 
 /// Extract a DRM card name from a uevent's devname or sysfs path.
-/// Returns None for render nodes (renderD*) or unparseable inputs.
+/// Returns None for render nodes (renderD*), connectors (card0-HDMI-A-1) or
+/// unparseable inputs.
 pub(crate) fn extract_card_name<'a>(devname: Option<&'a str>, path: &'a str) -> Option<&'a str> {
     let name = devname
         .and_then(|d| d.strip_prefix("dri/"))
         .or_else(|| std::path::Path::new(path).file_name()?.to_str())?;
-    if name.starts_with("card") {
-        Some(name)
-    } else {
-        None
-    }
+    // `card` and its number, nothing else: the name becomes part of the path
+    // the card is opened by.
+    let number = name.strip_prefix("card")?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(name)
 }
 
 /// Read the first mode from a sysfs modes file as the "preferred" mode.
@@ -228,235 +186,152 @@ async fn read_preferred_mode_from_file(path: &str) -> Option<String> {
     parse_preferred_mode(&content).map(|s| s.to_owned())
 }
 
-use super::read_sysfs_trimmed;
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // -- connector name parsing --
-
     #[test]
-    fn connector_name_from_hdmi() {
-        assert_eq!(
-            parse_connector_name("card0-HDMI-A-1", "card0"),
-            Some("HDMI-A-1")
-        );
-    }
-
-    #[test]
-    fn connector_name_from_virtual() {
-        assert_eq!(
-            parse_connector_name("card0-Virtual-1", "card0"),
-            Some("Virtual-1")
-        );
-    }
-
-    #[test]
-    fn connector_name_from_dp() {
-        assert_eq!(parse_connector_name("card1-DP-2", "card1"), Some("DP-2"));
-    }
-
-    #[test]
-    fn connector_name_skips_card_dir_itself() {
-        assert_eq!(parse_connector_name("card0", "card0"), None);
-    }
-
-    #[test]
-    fn connector_name_skips_wrong_card() {
-        assert_eq!(parse_connector_name("card1-HDMI-A-1", "card0"), None);
-    }
-
-    // -- connector status parsing --
-
-    #[test]
-    fn status_connected() {
-        assert!(parse_connector_status("connected"));
-        assert!(parse_connector_status("connected\n"));
-    }
-
-    #[test]
-    fn status_disconnected() {
-        assert!(!parse_connector_status("disconnected"));
-        assert!(!parse_connector_status("disconnected\n"));
-    }
-
-    #[test]
-    fn status_unknown() {
-        assert!(!parse_connector_status("unknown"));
-        assert!(!parse_connector_status(""));
-    }
-
-    // -- preferred mode parsing --
-
-    #[test]
-    fn preferred_mode_single() {
-        assert_eq!(parse_preferred_mode("1920x1080\n"), Some("1920x1080"));
-    }
-
-    #[test]
-    fn preferred_mode_multiple_picks_first() {
-        let modes = "2560x1440\n1920x1080\n1280x720\n";
-        assert_eq!(parse_preferred_mode(modes), Some("2560x1440"));
-    }
-
-    #[test]
-    fn preferred_mode_empty() {
-        assert_eq!(parse_preferred_mode(""), None);
-        assert_eq!(parse_preferred_mode("\n"), None);
-    }
-
-    // -- card name extraction --
-
-    #[test]
-    fn card_name_from_devname() {
-        assert_eq!(extract_card_name(Some("dri/card0"), ""), Some("card0"));
-    }
-
-    #[test]
-    fn card_name_from_path() {
-        assert_eq!(
-            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/card0"),
-            Some("card0"),
-        );
-    }
-
-    #[test]
-    fn card_name_filters_render_node() {
-        assert_eq!(extract_card_name(Some("dri/renderD128"), ""), None);
-    }
-
-    #[test]
-    fn card_name_from_path_render_node() {
-        assert_eq!(
-            extract_card_name(None, "/sys/devices/pci0000:00/0000:00:02.0/drm/renderD128"),
-            None,
-        );
-    }
-
-    #[test]
-    fn card_name_prefers_devname_over_path() {
-        assert_eq!(
-            extract_card_name(Some("dri/card1"), "/sys/devices/.../drm/card0"),
-            Some("card1"),
-        );
-    }
-
-    #[test]
-    fn card_name_empty_devname_falls_through() {
-        // devname present but no "dri/" prefix — falls through to path
-        assert_eq!(
-            extract_card_name(Some("card0"), "/sys/devices/.../drm/card1"),
-            Some("card1"),
-        );
-    }
-
-    // -- integration: Display actor → broker → subscriber --
-
-    use std::sync::Arc;
-
-    #[derive(kameo::Actor)]
-    struct DisplaySink {
-        events: Vec<Arc<Envelope>>,
-    }
-
-    impl kameo::message::Message<Arc<Envelope>> for DisplaySink {
-        type Reply = ();
-        async fn handle(
-            &mut self,
-            msg: Arc<Envelope>,
-            _ctx: &mut kameo::message::Context<Self, Self::Reply>,
-        ) {
-            self.events.push(msg);
+    fn sysfs_names_status_and_modes_are_parsed() {
+        for (dir, card, name) in [
+            ("card0-HDMI-A-1", "card0", Some("HDMI-A-1")),
+            ("card1-DP-2", "card1", Some("DP-2")),
+            ("card0", "card0", None),
+            ("card0-", "card0", None),
+            ("card1-HDMI-A-1", "card0", None),
+        ] {
+            assert_eq!(parse_connector_name(dir, card), name, "{dir}");
+        }
+        let statuses = [("connected\n", true), ("connected", true), ("disconnected", false), ("unknown", false), ("", false)];
+        for (status, connected) in statuses {
+            assert_eq!(parse_connector_status(status), connected, "{status:?}");
+        }
+        let modes = [("2560x1440\n1920x1080\n", Some("2560x1440")), ("1920x1080", Some("1920x1080")), ("", None), ("\n", None)];
+        for (modes, preferred) in modes {
+            assert_eq!(parse_preferred_mode(modes), preferred, "{modes:?}");
         }
     }
 
-    struct GetEvents;
-    impl kameo::message::Message<GetEvents> for DisplaySink {
-        type Reply = Vec<Arc<Envelope>>;
-        async fn handle(
-            &mut self,
-            _: GetEvents,
-            _ctx: &mut kameo::message::Context<Self, Self::Reply>,
-        ) -> Vec<Arc<Envelope>> {
-            self.events.clone()
+    /// The name is opened as `/dev/dri/{name}`: `card` and a number, from the
+    /// devname if it has `dri/`, or else the path.
+    #[test]
+    fn a_card_name_is_card_and_a_number() {
+        let pci = |name| format!("/sys/devices/pci0000:00/0000:00:02.0/drm/{name}");
+        for (devname, path, name) in [
+            (Some("dri/card12"), String::new(), Some("card12")),
+            (None, pci("card0"), Some("card0")),
+            (Some("dri/card1"), pci("card0"), Some("card1")),
+            (Some("card0"), pci("card1"), Some("card1")),
+            (Some("dri/renderD128"), String::new(), None),
+            (None, pci("renderD128"), None),
+            (None, pci("card0/card0-Virtual-1"), None),
+            (Some("dri/card0/../../sda"), String::new(), None),
+            (Some("dri/card"), String::new(), None),
+            (Some("dri/card0x"), String::new(), None),
+            (Some("dri/cardinal"), String::new(), None),
+        ] {
+            assert_eq!(extract_card_name(devname, &path), name, "{devname:?} {path}");
         }
     }
 
-    /// Proves the full hotplug chain: Display actor → broker → subscriber.
-    /// Creates a fake sysfs tree, spawns a Display actor, triggers
-    /// connector_changed, and verifies the subscriber receives the event.
+    fn conn(name: &str, connected: bool, mode: Option<&str>) -> ConnectorInfo {
+        ConnectorInfo { name: name.into(), connected, preferred_mode: mode.map(Into::into) }
+    }
+
+    fn keys(connectors: &[ConnectorInfo]) -> Vec<(&str, bool, Option<&str>)> {
+        let mut keys: Vec<_> = connectors.iter().map(key).collect();
+        keys.sort();
+        keys
+    }
+
+    /// A connector that vanished counts as disconnected.
+    #[test]
+    fn the_changes_are_the_connectors_new_or_changed() {
+        let (hdmi, dp) = (conn("HDMI-A-1", true, Some("1920x1080")), conn("DP-1", false, None));
+        let old = [hdmi.clone(), dp.clone()];
+        let rows: [(&[ConnectorInfo], &[_]); 5] = [
+            (&old, &[]),
+            (&[hdmi.clone(), conn("DP-1", true, Some("800x600"))], &[("DP-1", true, Some("800x600"))]),
+            (&[conn("HDMI-A-1", true, Some("1280x720")), dp.clone()], &[("HDMI-A-1", true, Some("1280x720"))]),
+            (&[hdmi, dp.clone(), conn("DP-2", false, None)], &[("DP-2", false, None)]),
+            (&[], &[("HDMI-A-1", false, None)]),
+        ];
+        for (new, expected) in rows {
+            assert_eq!(keys(&changes(&old, new)), expected, "{:?}", keys(new));
+        }
+    }
+
+    /// A fake `/sys/class/drm` under `target/`: card0 with a connected and a
+    /// disconnected connector, and card1 with one connector.
+    fn fake_class(name: &str) -> PathBuf {
+        let class = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-drm").join(name);
+        let _ = std::fs::remove_dir_all(&class);
+        std::fs::create_dir_all(class.join("card0")).unwrap();
+        for (dir, status, modes) in [
+            ("card0-HDMI-A-1", "connected\n", "1920x1080\n1280x720\n"),
+            ("card0-Virtual-1", "disconnected\n", ""),
+            ("card1-DP-1", "connected\n", "800x600\n"),
+        ] {
+            let dir = class.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("status"), status).unwrap();
+            std::fs::write(dir.join("modes"), modes).unwrap();
+        }
+        class
+    }
+
     #[tokio::test]
-    async fn hotplug_chain_display_to_subscriber() {
-        use kameo::actor::Spawn;
+    async fn virtio_gpu_cards_are_polled() {
+        let class = fake_class("poll");
+        // As sysfs has it, with the PCI device a directory here.
+        let device = class.join("card0/device");
+        std::fs::create_dir_all(device.join("virtio0")).unwrap();
+        std::os::unix::fs::symlink("../../../bus/pci/drivers/virtio-pci", device.join("driver")).unwrap();
+        let driver = "../../../../bus/virtio/drivers/virtio_gpu";
+        std::os::unix::fs::symlink(driver, device.join("virtio0/driver")).unwrap();
+        let mut displays = Displays::new(Bus::new(16), &class);
+        displays.add("card1").await;
+        assert!(!displays.polled());
+        displays.add("card0").await;
+        assert!(displays.polled());
+    }
 
-        let broker = qdos_broker::Broker::<Envelope>::spawn(qdos_broker::Broker::new());
+    /// Fake class → add → `Ready` with the card's connectors alone; a status
+    /// change → refresh → one `ConnectorChanged`, and the retained `Ready` has the
+    /// change; remove → `Lost`, and nothing is retained.
+    #[tokio::test]
+    async fn events_reach_a_subscriber() {
+        use qdos_system_api::Event;
 
-        // Subscribe to display events.
-        let sink = DisplaySink::spawn(DisplaySink { events: Vec::new() });
-        let _id = broker
-            .ask(qdos_broker::Subscribe {
-                pattern: "display/*".into(),
-                recipient: sink.clone().recipient(),
-                policy: qdos_broker::Policy::BestEffort,
-            })
-            .await
-            .unwrap();
-
-        // Create a Display actor for a nonexistent card — probe returns
-        // empty connectors, which is fine.
-        let display = Display::spawn(Display::new(broker.clone(), "card99".into()));
-
-        // Trigger connector_changed — probes sysfs (returns empty since
-        // card99 doesn't exist), publishes events for any connectors found.
-        // On a real system this would find real connectors.
-        display.tell(ConnectorChanged).await.unwrap();
-
-        // Give the broker time to deliver.
-        tokio::task::yield_now().await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // The Display actor publishes Ready on startup. Wait for it.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let initial = sink.ask(GetEvents).await.unwrap();
-        assert!(
-            initial.iter().any(|e| e.topic == "display/ready"),
-            "should receive display/ready on startup"
-        );
-        let before_count = initial.len();
-
-        // Publish a ConnectorChanged event (simulates a hotplug).
-        let info = display::ConnectorInfo {
-            name: "HDMI-A-1".into(),
-            connected: true,
-            preferred_mode: Some("1920x1080".into()),
+        let class = fake_class("events");
+        assert_eq!(keys(&probe(&class, "card1").await), [("DP-1", true, Some("800x600"))]);
+        let bus = Bus::new(16);
+        let mut rx = bus.subscribe();
+        let mut next = || {
+            let (_, Event::Display(event)) = rx.try_recv().expect("an event") else { panic!("not a display event") };
+            event
         };
-        let _ = broker
-            .tell(qdos_broker::Publish {
-                topic: "display/connector_changed".into(),
-                message: Envelope::new(
-                    "display/connector_changed",
-                    display::Event::ConnectorChanged(info),
-                ),
-            })
-            .try_send();
+        let retained = |bus: &Bus| bus.lock().snapshot().1;
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let all = sink.ask(GetEvents).await.unwrap();
-        assert!(
-            all.len() > before_count,
-            "subscriber should receive ConnectorChanged after Ready"
-        );
+        let mut displays = Displays::new(bus.clone(), &class);
+        displays.add("card0").await;
+        let display::Event::Ready(info) = next() else { panic!("not ready") };
+        assert_eq!(info.card, "card0");
+        assert_eq!(keys(&info.connectors), [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", false, None)]);
 
-        // Find the ConnectorChanged event.
-        let hotplug = all.iter().find(|e| e.topic == "display/connector_changed")
-            .expect("ConnectorChanged event not found");
-        if let qdos_system_api::Msg::Display(display::Event::ConnectorChanged(ref conn)) = hotplug.msg {
-            assert_eq!(conn.name, "HDMI-A-1");
-            assert!(conn.connected);
-            assert_eq!(conn.preferred_mode, Some("1920x1080".into()));
-        } else {
-            panic!("wrong event type: {:?}", hotplug.msg);
-        }
+        std::fs::write(class.join("card0-Virtual-1/status"), "connected\n").unwrap();
+        displays.refresh().await;
+        let display::Event::ConnectorChanged(conn) = next() else { panic!("not a connector change") };
+        assert_eq!(key(&conn), ("Virtual-1", true, None));
+        // A late subscriber sees the current connectors.
+        let [Event::Display(display::Event::Ready(info))] = &retained(&bus)[..] else {
+            panic!("not one display retained")
+        };
+        assert_eq!(keys(&info.connectors), [("HDMI-A-1", true, Some("1920x1080")), ("Virtual-1", true, None)]);
+
+        // Published after the change, so nothing else came in between.
+        displays.remove("card0");
+        let display::Event::Lost { card } = next() else { panic!("not lost") };
+        assert_eq!(card, "card0");
+        assert!(retained(&bus).is_empty());
     }
 }

@@ -1,0 +1,39 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux"]
+# Development images only: the stand-in for the user process, packed at /user.
+user = "qdos-user-test"
+# The companion MCU's serial device: a tty's name, or a USB device's vendor:product
+# (the ESP32-S3's is 303a:1001). Here a virtio console, which the VM tests play the
+# MCU on; the image gets the companion process.
+companion = "hvc0"
+alpine = "v3.24"
+packages = ["linux-virt"]
+
+# The only modules packed, and loaded at boot in this order, each after what it
+# needs (its modules.dep). The virtio PCI transport is built into the kernel; the
+# keyboard is a virtio input device.
+modules = [
+    # The display first: it is the first thing seen.
+    "virtio_gpu",
+    # The root disk and its filesystem. btrfs asks for "crc32c" at mount time, and
+    # modules.dep does not reach the module behind that alias.
+    "virtio_blk", "btrfs", "crc32c_cryptoapi",
+    # The network, and the packet socket DHCP uses.
+    "virtio_net", "af_packet",
+    "virtio_input", "evdev",
+    # The USB stick the smoke test plugs in.
+    "xhci_pci", "usb_storage", "sd_mod",
+]
+
+[boot]
+image = "qdos-qemu.img"
+kernel = "vmlinuz-virt"
+# sysrq_always_enabled: both slots hold the same bytes, so `just bootchain` makes a trial
+# fail by killing its system process with sysrq. The smoke tests boot the kernel
+# directly with their own command line and stay the guard of the daemon's sysrq
+# restriction.
+cmdline = "quiet console=ttyAMA0 vt.global_cursor_default=0 sysrq_always_enabled"
+first_partition = 2048
+# Not in the image: QEMU starts it as the firmware in `just bootchain`.
+bootloader = { package = "u-boot-qemu", file = "usr/share/u-boot/qemu_arm64/u-boot.bin" }

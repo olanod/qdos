@@ -1,0 +1,35 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux"]
+alpine = "v3.24"
+packages = ["linux-lts", "linux-firmware-imx", "linux-firmware-brcm", "linux-firmware-nxp"]
+
+# Loaded at boot in this order, each after what it needs. INCOMPLETE: this is what
+# the daemon preloaded for the board, while alias matching loaded whatever else the
+# devices asked for; the rest cannot be found without the hardware. UNCHECKED: the
+# board cannot be locked, so no build has compared these names with linux-lts.
+modules = [
+    # The display controller, then the GPU.
+    "imx_dcss", "etnaviv",
+    # The root filesystem. btrfs asks for "crc32c" at mount time, and modules.dep
+    # does not reach the module behind that alias.
+    "btrfs", "crc32c_cryptoapi",
+    "dwc3_imx8mp", "brcmfmac",
+    # The packet socket DHCP uses, and the input devices' nodes.
+    "af_packet", "evdev",
+]
+
+# From postmarketOS deviceinfo: boot_part_start (2 MiB) and sd_embed_firmware (sector 33,
+# 1 KiB steps).
+[boot]
+image = "qdos-librem5.img"
+kernel = "vmlinuz-lts"
+dtb = "boot/dtbs-lts/freescale/imx8mq-librem5-r4.dtb"
+cmdline = "quiet console=ttymxc0,115200 vt.global_cursor_default=0"
+first_partition = 4096
+firmware = { file = "usr/share/u-boot/librem5/phone-boot.img", offset = 33792 }
+
+# Its signing key is not pinned, so this board cannot be locked.
+[postmarketos]
+branch = "v25.06"
+packages = ["u-boot-librem5"]

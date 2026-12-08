@@ -1,0 +1,81 @@
+arch = "aarch64"
+rust_target = "aarch64-unknown-linux-gnu"
+features = ["distro-linux"]
+# Development images only: the stand-in for the user process, packed at /user.
+user = "qdos-user-test"
+# The T4-S3, plugged into the A7Z's USB.
+companion = "303a:1001"
+companion_firmware = { bin = "t4-s3", flash_mib = 16 }
+
+# Loaded at boot in this order, each after what it needs. Radxa's kernel builds in
+# almost everything else: the watchdog, its display driver, evdev, the USB host
+# controllers, MMC, SCSI disks, CRC32C (which btrfs asks for at mount time), the
+# packet socket. Wi-Fi is not here: the AIC8800's driver is a DKMS module outside the
+# kernel package.
+modules = [
+    # The root filesystem.
+    "btrfs",
+    # The companion MCU.
+    "cdc_acm",
+    # USB sticks with an update bundle. With UAS in the kernel, usb-storage leaves a
+    # stick that speaks UAS alone, so uas is needed too.
+    "usb_storage", "uas",
+]
+
+# Radxa's own boot chain stays: Allwinner's first stage, U-Boot and TF-A, written raw
+# at 128 KiB as Radxa's setup.sh writes them; the partitions start at 16 MiB, as on
+# Radxa's image, after the 1.5 MB blob.
+[boot]
+image = "qdos-a7z.img"
+kernel = "vmlinuz-6.6.98-8-aw2511"
+dtb = "usr/lib/linux-image-6.6.98-8-aw2511/allwinner/sun60i-a733-cubie-a7z.dtb"
+# The SD card's UHS modes: with them the kernel switches the card to 1.8 V, a reset
+# does not power it off, and the ROM, which cannot read it then, falls into FEL.
+# Without them the card stays at 3.3 V at the same 25 MHz, and resets boot again.
+dtb_remove = [
+    "/soc@3000000/sdmmc@4020000/sd-uhs-sdr50",
+    "/soc@3000000/sdmmc@4020000/sd-uhs-sdr104",
+    "/soc@3000000/sdmmc@4020000/sd-uhs-ddr50",
+]
+# Radxa's hardware arguments: its console, early console, clocks, DMA pool and GIC.
+# Then, for this development profile only, `sysrq_always_enabled`: SysRq over the
+# serial console (a BREAK, then the key), despite the daemon turning SysRq off, so a
+# restart or a crash can be asked for from the bench without a power cycle. A product
+# profile leaves it out. Move the console adapter only while the board is off: noise on
+# the line can read as a BREAK and a key.
+cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 vt.global_cursor_default=0 sysrq_always_enabled"
+first_partition = 32768
+# The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
+firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
+# Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
+# the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
+# does. Without it Linux's power-off and restart hang until the watchdog resets the
+# board.
+before_booti = "sunxi_boot_arisc"
+
+# Radxa's U-Boot loads its environment from `uboot.env` on the boot partition, else
+# its built-in default; one that loads replaces the default whole. So the file is that
+# default, taken from `firmware` at build time, with these changes, each to a variable
+# the default must have. 64 KiB, as its "Environment size: …/65532 bytes" shows.
+[boot.uboot_env]
+size = 0x10000
+# No 3 s countdown: U-Boot looks once for a key on the console and boots.
+set = { bootdelay = "0" }
+# No `usb start` before the boot, 4.5 s: boot.scr does not read USB, Linux does.
+remove = ["preboot"]
+
+# Radxa's repository for the A733.
+[debian]
+url = "https://radxa-repo.github.io/a733-trixie"
+suite = "a733-trixie"
+component = "main"
+arch = "arm64"
+# "Radxa APT Key 2024" and "2025", from radxa-archive-keyring 0.2.2; InRelease
+# carries a signature by each today. A rotation adds the new key here; the
+# repository's InRelease is accepted when any one of these signed it.
+keys = [
+    { file = "../keys/radxa-archive-2024.gpg", sha256 = "da8105278c323c26cd40fcf5958331ab056f09a16194d874e23e70672ef07f05", fingerprint = "EF181314AFE1834694A34CC65D93177D0752732A" },
+    { file = "../keys/radxa-archive-2025.gpg", sha256 = "1127d15f997afee05a32ac13e558273be97440fcf809a0f43eea9a1f9440f818", fingerprint = "4AEC337235A97EDD397E3DCD67A474DD40402951" },
+]
+# u-boot-radxa-a733 holds only documents and depends on u-boot-dlan17.
+packages = ["linux-image-6.6.98-8-aw2511", "u-boot-dlan17"]

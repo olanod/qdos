@@ -1,7 +1,6 @@
 //! evdev device: opens `/dev/input/eventN`, queries capabilities, classifies.
 
-use alloc::string::String;
-use core::fmt;
+use std::fmt;
 
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -51,30 +50,14 @@ pub struct Device {
 }
 
 impl Device {
-    /// Open `/dev/input/eventN` non-blocking.
-    ///
-    /// Uses `O_NOFOLLOW` to refuse symlinks and validates via `fstat` that
-    /// the opened fd points at a character device — this protects against
-    /// an attacker replacing a device node with a symlink or regular file
-    /// to get us to read arbitrary content.
+    /// Open `/dev/input/eventN`, as [`open`] does, and read its name and kind.
     pub fn open(id: DeviceId) -> Result<Self> {
-        let mut path_buf = [0u8; EVENT_PATH_BUF];
-        let path = format_event_path(&mut path_buf, id.0);
-        let fd = rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(Error::from)?;
+        Self::from_fd(id, open(id)?)
+    }
 
-        // Confirm we actually opened a character device. Guards against
-        // someone having replaced /dev/input/eventN with a regular file
-        // or fifo between enumeration and open.
-        let stat = rustix::fs::fstat(&fd).map_err(Error::from)?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
-            return Err(Error::NotACharacterDevice);
-        }
-
+    /// The device `fd` is open on, which the caller knows as `id`: its name
+    /// and kind are read through `fd`.
+    pub fn from_fd(id: DeviceId, fd: OwnedFd) -> Result<Self> {
         let name = read_name(fd.as_fd())?;
         let kind = classify(fd.as_fd())?;
 
@@ -121,42 +104,36 @@ impl AsRawFd for Device {
     }
 }
 
-/// Prefix of every `/dev/input/eventN` path.
-const EVENT_PATH_PREFIX: &[u8] = b"/dev/input/event";
+/// Open `/dev/input/eventN` read-only, non-blocking and close-on-exec, and
+/// nothing more: no ioctl, no read.
+///
+/// Uses `O_NOFOLLOW` to refuse symlinks and validates via `fstat` that
+/// the opened fd points at a character device — this protects against
+/// an attacker replacing a device node with a symlink or regular file
+/// to get us to read arbitrary content.
+pub fn open(id: DeviceId) -> Result<OwnedFd> {
+    let fd = rustix::fs::open(
+        format!("/dev/input/{id}"),
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(Error::from)?;
 
-/// Maximum decimal digits required for a `u32` (u32::MAX = 4294967295 → 10).
-const U32_MAX_DIGITS: usize = 10;
-
-/// Fixed buffer size sufficient for `EVENT_PATH_PREFIX` + the longest
-/// decimal representation of a `u32`.
-const EVENT_PATH_BUF: usize = EVENT_PATH_PREFIX.len() + U32_MAX_DIGITS;
-
-/// Format `"/dev/input/eventN"` into a fixed-size buffer. The buffer is
-/// sized exactly to the worst case, so the assert never fires in practice
-/// but guards against future widening of [`DeviceId`]'s inner type.
-fn format_event_path(buf: &mut [u8; EVENT_PATH_BUF], idx: u32) -> &str {
-    buf[..EVENT_PATH_PREFIX.len()].copy_from_slice(EVENT_PATH_PREFIX);
-
-    let mut tmp = [0u8; U32_MAX_DIGITS];
-    let mut n = idx;
-    let mut len = 0;
-    if n == 0 {
-        tmp[0] = b'0';
-        len = 1;
-    } else {
-        while n > 0 {
-            tmp[len] = b'0' + (n % 10) as u8;
-            n /= 10;
-            len += 1;
-        }
+    // Confirm we actually opened a character device. Guards against
+    // someone having replaced /dev/input/eventN with a regular file
+    // or fifo before we open it.
+    let stat = rustix::fs::fstat(&fd).map_err(Error::from)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
+        return Err(Error::NotACharacterDevice);
     }
-    for i in 0..len {
-        buf[EVENT_PATH_PREFIX.len() + i] = tmp[len - 1 - i];
-    }
-    let total = EVENT_PATH_PREFIX.len() + len;
-    // Safety: bytes written are ASCII (the prefix is ASCII, `tmp` contains
-    // only `'0'..='9'`), so the slice is valid UTF-8.
-    unsafe { core::str::from_utf8_unchecked(&buf[..total]) }
+    Ok(fd)
+}
+
+/// `EVIOCREVOKE`: from now on every descriptor of the open file `fd` is on,
+/// in any process, fails with `ENODEV`, and a grab through it is released.
+/// Fails with [`Error::Disconnected`] if it was already revoked.
+pub fn revoke(fd: impl AsFd) -> Result<()> {
+    sys::revoke(fd.as_fd())
 }
 
 fn read_name(fd: BorrowedFd<'_>) -> Result<String> {
@@ -169,7 +146,7 @@ fn read_name(fd: BorrowedFd<'_>) -> Result<String> {
 
 fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
     // Supported event types
-    let mut ev_bits = [0u8; 4]; // EV_MAX = 0x1f, fits in 4 bytes
+    let mut ev_bits = [0u8; 4]; // event types end at 0x1f: 4 bytes
     read_bytes(fd, ReadBytes::supported_event_types(&mut ev_bits))?;
 
     let has_key = sys::bit_set(&ev_bits, codes::EV_KEY as usize);
@@ -210,3 +187,4 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
 
     Ok(DeviceKind::Other)
 }
+

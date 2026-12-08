@@ -1,0 +1,16 @@
+[package]
+name = "bundle"
+version = "0.1.0"
+edition = "2024"
+
+# Linked into the daemon, which builds against eyra: nothing here may build C or assembly.
+[dependencies]
+slh-dsa = { version = "0.2", default-features = false }
+# The version slh-dsa uses, so the daemon gets one copy.
+sha2 = { version = "0.11", default-features = false }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+serde = { version = "1", default-features = false, features = ["derive"] }
+
+[dev-dependencies]
+slh-dsa = { version = "0.2", default-features = false }
+postcard = { version = "1", default-features = false, features = ["alloc"] }

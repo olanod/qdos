@@ -1,0 +1,216 @@
+# How qdos works
+
+qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
+(ESP32-S3) as its companion MCU, and in QEMU for development. Open work is in issues.
+
+## The pieces
+
+- **PID 1** is the `system` binary at `/init`. It forks at once. The parent stays as
+  the **supervisor**: it reaps, relays signals and ends the machine. The child is the
+  **system process**: devices, the root, network, updates and the processes below.
+- **The companion process** (`/companion`, uid 1001) holds the MCU's serial device,
+  speaks the link and flashes the MCU when asked to.
+- **The user process** (`/user`, uid 1000), where the UI and the VOS node will run,
+  gets input devices and displays as descriptors over a socket pair (`system-api`).
+  For now a stand-in, `user-test`, reports what it was given.
+
+## The image
+
+`qdboot` builds a GPT disk image from a board profile (`boards/<name>.toml`).
+Everything the system runs is in one initrd: no package manager, no shell, no
+external binary.
+
+| # | Name | Content |
+|---|---|---|
+| | (gap) | the board's bootloader blob; on the A7Z Radxa's, raw at 128 KiB |
+| 1 | `boot` | FAT32: `boot.scr`, and on the A7Z `uboot.env` |
+| 2, 3 | `state1`, `state2` | raw: one 4 KiB copy of the boot state each |
+| 4, 5 | `slot-a`, `slot-b` | FAT32: `Image`, `initrd`, `dtb`, `cmdline` |
+| 6 | `data` | btrfs labelled `qdos`, mounted at `/qdos` |
+
+`boot` is 64 MiB, the slots 256 MiB each, and `data` the rest of a 1 GiB image; on the
+A7Z the partitions start at 16 MiB. Both slots get the same bytes. No partition
+is an EFI System Partition, and the state copies have a type GUID of their own, so
+U-Boot writes to neither of its own accord. qdboot writes the partition table once,
+and nothing on the device rewrites it.
+
+A build takes exactly the packages the board's lock file pins by size and SHA-256.
+Only `qdboot lock` reads a repository's index, after checking its signature against
+pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
+kernel and U-Boot) in the profile. The initrd holds the profile's modules alone.
+
+## Boot
+
+1. **Radxa's boot chain:** Allwinner's first stage, which trains DRAM, then U-Boot's
+   SPL, TF-A and U-Boot. U-Boot loads `uboot.env`, which is its built-in environment
+   with `bootdelay=0` and no `preboot` (so no countdown and no USB scan), and runs
+   `boot.scr` from partition 1.
+2. **`boot.scr`** (`qdboot/src/image/boot.cmd`) reads both state copies and picks a
+   slot (next section). It loads the slot's `cmdline`, `dtb`, `Image` and `initrd`.
+   Then it appends what rollback and the daemon need, after the slot's text, so that
+   where both give a parameter the script's wins: `panic=5 watchdog.open_timeout=60
+   gpt qd.slot=A|B qd.root=<the data partition's UUID>`, plus `qd.trial` or
+   `qd.state=lost` when they apply. It removes a `--` that stands as a word, between
+   spaces, in the slot's text, which would hand those parameters to `/init`. That
+   guards against a slot's mistake only: a slot can still hide them, with an open
+   quote say; its text comes from a signed bundle, or from whoever holds the card
+   ("Trust"). Before `booti` it runs the board's `before_booti`
+   command: on the A7Z `sunxi_boot_arisc`, which starts the ARISC, the
+   power-management core, without which power-off and restart hang. If a slot does
+   not load, the script tries the other; if neither loads, it resets.
+3. **The kernel** starts `/init` from the initrd.
+4. **The system process** mounts `/dev`, `/proc`, `/sys` and `/run`, loads the
+   board's modules in order and then turns module loading off. It turns SysRq off,
+   disables user namespaces and opens the watchdog. It starts its services and logs
+   "System ready". The root is mounted at `/qdos` (`nosuid,nodev,noexec`) when it
+   appears: the partition named `data` whose GUID, read from its disk's GPT within
+   5 s, is the last `qd.root`. A candidate that fails gets four tries, 2, 4 and 6 s
+   apart. Once a root is mounted, no disk's GPT is read for one.
+
+The development loop (`just run`, `just smoke`) boots the kernel directly with only
+`qd.root` (`out/direct.cmdline`), so there is no slot to commit.
+
+## The boot state
+
+The state is three variables: `slot` (the committed slot), `next` (the slot to boot
+next; it differs from `slot` only while a trial is pending) and `seq`, a hex counter.
+Each copy is a U-Boot environment blob: a CRC-32, then `key=value` entries, padded to
+4 KiB, which the script reads with one `env import -c`. Readers take the valid copy
+with the higher `seq`; writers overwrite the other copy with `seq + 1`, so a torn
+write loses that one change. `support/bootstate` owns the format.
+
+An update makes three writes:
+
+| Step | Who | Write |
+|---|---|---|
+| arm | the updater, once the inactive slot is written and checked | `next` = the other slot |
+| consume | `boot.scr`, when `next` ≠ `slot` | `next` = `slot`, then it boots the trial slot with `qd.trial` |
+| commit | the system process, in the trial slot, once healthy | `slot` = `next` = the running slot |
+
+A normal boot finds `next` = `slot`, boots it and writes nothing. A boot is a trial
+whenever the running slot is not the committed one: a consumed trial, a fallback
+because the committed slot did not load, or lost state (no valid copy: the script
+tries A, then B, with `qd.state=lost`, and the commit writes a fresh state).
+
+## Updates
+
+An update bundle is one file, read from the start of a disk:
+
+| Bytes | Content |
+|---|---|
+| 8 | the tag `QDSLOT02` |
+| 2 | the manifest's length, at most 1024 |
+| n | the manifest in `postcard`: board, version, the image's length and SHA-256 |
+| 29792 | an SLH-DSA-SHA2-256s (FIPS 205) signature over the tag and the manifest |
+| the rest | the slot image: the slot partition up to its last used block |
+
+- Before the signature holds, the reader (`support/bundle`) looks at nothing but the
+  10-byte header. Then the manifest must decode with no byte left over, name the
+  image's board, and give a length of whole blocks that fits the slot. The key and
+  the board are `/etc/qdos/bundle.pub` and `/etc/qdos/board` in the initrd; an image
+  built without a key takes no updates. Any validly signed version is taken.
+- **Where bundles come from:** any whole disk other than the root's that starts with
+  the tag, such as a USB stick or an SD card in a reader. Disks are looked at when
+  they appear and once the root is mounted. The kernel is asked to check removable
+  disks for media every 2 s, so a card put into an attached reader is seen too.
+- **Writing a slot:** only the slot that is not running, and only while the running
+  slot is the committed one; during a trial bundles are ignored. The updater first
+  reads the image on the drive and compares its hash, writing nothing, so a bad copy,
+  such as a stick pulled out in the middle of its write, is skipped. Then it wipes
+  the slot's first block and syncs, writes the rest while hashing it, compares the
+  hash, reads the slot back and compares again, and writes the first block last. The
+  read-back goes through the page cache, which still holds what was written, so it
+  catches little more than a write that went elsewhere, not a bad medium. With its
+  first block last, a slot cut short has no filesystem and U-Boot does not load it.
+  Then it arms the slot, and the next boot, whenever it comes, tries it.
+- **The record**, `/qdos/update/record`, is replaced whole on every change: what each
+  slot holds, the pending install with the `seq` of its arm, and the last 8 failed
+  bundles: those whose image does not fit the slot, and those whose trials gave up.
+  Every copy of a bundle has its id, so a bad copy or a write that went wrong does
+  not mark it failed. At each boot it is compared with the state. A lost arm is armed again. A
+  trial that ran and did not commit (switched off, a panic, a failure) has its slot's
+  hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
+  A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
+  A boot that fell back from the other slot forgets what that slot held, so the
+  bundle on a stick left in is offered again.
+- **Keys:** `qdboot keygen` writes a pair; the development one is `keys/dev.pub`
+  (committed) and `keys/dev.key` (kept out of git).
+
+## Health and the watchdog
+
+- **Healthy** means: 30 s after the root was mounted, the system is still ready and
+  the root still writable. A trial then commits. Nothing else counts: not the
+  network, the MCU or the user process.
+- **A trial that does not commit** within 2 minutes of the system process's start
+  (its root never mounted, the commit failed, or it was not ready) ends the system
+  process with a failure, so the committed slot boots next. A boot with lost state
+  has no such limit: it has no committed slot to go back to.
+- **The supervisor's policy:** when the system process exits with 0 the machine
+  powers off, and with 42 it restarts. Anything else is a failure: the supervisor
+  keeps the last 256 KiB of its log in `/qdos/log/failure`, then restarts if the
+  system ran for 30 s or more, or at once in a trial (`qd.trial`), whose next boot is
+  the committed slot. An earlier failure powers off, so a system that cannot run does
+  not loop. Before either it kills what is left, syncs and unmounts the root.
+- **The watchdog** belongs to the system process: it asks for 10 s, and only its main
+  loop feeds it, every third of that. An orderly end stops the timer with the magic
+  character. A crashed system process leaves it running, which gives the supervisor
+  one timeout to end the machine. A kernel panic reboots after 5 s (`panic=5`).
+- **A restart** is the kernel's emergency restart, with the watchdog armed again at
+  1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
+  board through the ARISC; if one hangs anyway, the timer resets it a second later.
+- **Not covered:** Radxa's watchdog driver stops the timer when it probes, so nothing
+  guards a hang before the system process opens it. A committed slot that hangs early
+  is reset again and again. The A7Z does not tell the next boot of a watchdog reset.
+
+## The companion
+
+- **The link** (`support/link`) runs over the MCU's USB serial port (CDC-ACM,
+  `303a:1001`). A frame is a zero byte, the COBS encoding of `kind | body | CRC-32`
+  (at most 254 bytes) and a zero byte; bad frames, such as the ROM's boot text, are
+  skipped. The frozen part is the hello: `QDLK`, the version, the sender's random
+  session id, the one it last heard, and a 32-byte identity, for the MCU the SHA-256
+  espflash appends to the app image. Each side sends one every second, is up while
+  it holds a hello of its version that heard its session, and calls the peer silent
+  after 3 s without one.
+- **The companion process** starts when the board's tty appears, with the tty (raw)
+  and a socket to the system process and nothing else: uid 1001, no capabilities,
+  `no_new_privs`, a cgroup with `pids.max` 1 and 16 MiB of memory. It reports small
+  typed messages (hello, up, down, silent, a flash's progress) and is killed for
+  anything else. It is started again after it ends, after 1 s and up to 32 s.
+- **Firmware updates:** the image carries the MCU's firmware
+  (`/lib/firmware/qdos/companion.bin`). Once the SBC's slot has committed, an MCU
+  that says another identity, or nothing for 10 s, is flashed. The system process
+  counts the flash on `/qdos/companion/record`, then hands the image over as a
+  read-only descriptor, never a path. With `support/esprom` the companion puts the
+  chip into the ROM's download mode through the DTR and RTS lines, turns the RTC
+  watchdog off, writes, checks the ROM's MD5 and resets the chip into its firmware.
+  `esprom` can send eight of the ROM's commands and no other: no eFuse write.
+- **Rollback:** each image gets two flashes. The carried image is kept as the last
+  good one (`/qdos/companion/good`) once the MCU says its identity. A carried
+  firmware that never comes up is followed by the last good one, with two flashes of
+  its own; then the MCU is left alone, with a warning. A failed MCU update does not
+  roll the SBC back. `/qdos/companion/manual` turns flashing off.
+- **The firmware** (`firmware/`, Rust on esp-hal and embassy) holds no update code:
+  the ROM, which cannot be erased, is the recovery path. Its RTC watchdog resets the
+  chip after 4 s and is fed every second, which leaves the flasher over a second.
+
+## Trust
+
+- **Invariants of the A/B scheme:** writing one slot cannot damage what the other
+  slot needs to boot, and the running slot is never written. A new slot gets one
+  attempt. Every state change is one small write to one of two copies. A normal boot
+  writes nothing. Nothing irreversible happens before the new slot commits: the MCU
+  is flashed, and a new version may migrate data on `/qdos`, only after it.
+- **Signing protects the channel, not the card.** `boot.scr` and the slots are not
+  verified at boot, so whoever holds the card decides what runs. The bootloader and
+  `boot.scr` are not updated in the field. A validly signed older bundle can roll a
+  device back.
+- **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
+  has no eFuse burned. Anyone who can reach its USB port can reflash it.
+- **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
+  state) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
+  `expect` and `panic`. `just test` runs clippy on them.
+- **Privileges:** the user and companion processes each have their own uid, no
+  capabilities and their own cgroup, which every kill takes whole. The user process
+  may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
+  the A7Z's development profile turns SysRq back on for the bench.

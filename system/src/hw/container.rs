@@ -1,99 +1,83 @@
-use std::path::{Path, PathBuf};
+use crate::{
+    bus::Bus,
+    network::{Iface, read_iface},
+};
+use std::os::fd::OwnedFd;
+use tokio::{fs, io, sync::mpsc};
 
-use kameo::prelude::*;
-use qdos_system_api::{Envelope, device, network};
-
-use crate::BrokerRef;
-use tokio::{fs, io};
-use tracing::debug;
-
-pub type Devices = ContainerHw;
-
-/// Lightweight hardware layer for container deployments.
-/// Scans sysfs for pre-configured network interfaces on startup.
-pub struct ContainerHw {
-    broker: BrokerRef,
+/// Lightweight hardware layer for container deployments: reports the
+/// pre-configured network interfaces.
+pub struct Devices {
+    net: mpsc::Sender<Iface>,
 }
 
-#[messages]
-impl ContainerHw {
-    #[message]
-    pub fn enumerate(&self) -> Vec<device::Info> {
-        Vec::new()
-    }
+pub async fn start(_bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, Option<companion::Companion>)> {
+    Ok((Devices { net }, None))
+}
 
-    #[message]
-    pub fn list_modules(&self) -> Vec<PathBuf> {
-        Vec::new()
+/// A container has no companion MCU.
+pub mod companion {
+    pub enum Companion {}
+
+    impl Companion {
+        pub async fn stop(self) {
+            match self {}
+        }
     }
 }
 
-impl Actor for ContainerHw {
-    type Args = Self;
-    type Error = io::Error;
-
-    async fn on_start(this: Self::Args, _actor_ref: ActorRef<Self>) -> Result<Self, Self::Error> {
+impl Devices {
+    /// Reports the interfaces, then holds the network task's inbox open until aborted.
+    pub async fn run(self) -> io::Result<()> {
         let mut entries = fs::read_dir("/sys/class/net").await?;
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name == "lo" {
                 continue;
             }
-            let sys = format!("/sys/class/net/{name}");
-            let info = network::InterfaceInfo {
-                name,
-                mac: sysfs(&sys, "address").await,
-                kind: iface_kind(&sys).await,
-                link_state: operstate(&sys).await,
-                index: sysfs(&sys, "ifindex").await.parse().unwrap_or(0),
-                mtu: sysfs(&sys, "mtu").await.parse().unwrap_or(1500),
-            };
-            debug!(
-                "{} ({:?}) link={:?} mac={}",
-                info.name, info.kind, info.link_state, info.mac
-            );
-            let topic = "network/interface_up";
-            let _ = this
-                .broker
-                .tell(qdos_broker::Publish {
-                    topic: topic.into(),
-                    message: Envelope::new(
-                        topic,
-                        network::Msg::Event(network::Event::InterfaceUp(info)),
-                    ),
-                })
-                .try_send();
-
+            let _ = self.net.send(Iface::Added(read_iface(&name).await)).await;
         }
-        Ok(this)
+        std::future::pending().await
     }
 }
 
-pub async fn device_manager(broker: BrokerRef) -> ActorRef<Devices> {
-    Devices::spawn(ContainerHw { broker })
+/// The host's cgroups are not the container's.
+pub fn user_cgroup() -> Option<OwnedFd> {
+    None
 }
 
-async fn sysfs(sys_path: &str, attr: &str) -> String {
-    fs::read_to_string(format!("{sys_path}/{attr}"))
-        .await
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
+/// The host owns /qdos: there is nothing to unmount.
+pub fn unmount_root() {}
 
-async fn iface_kind(sys: &str) -> network::InterfaceKind {
-    match sysfs(sys, "type").await.parse::<u32>().unwrap_or(0) {
-        772 => network::InterfaceKind::Loopback,
-        1 if Path::new(&format!("{sys}/wireless")).exists() => network::InterfaceKind::Wifi,
-        1 => network::InterfaceKind::Ethernet,
-        n => network::InterfaceKind::Other(format!("type_{n}")),
+/// `/proc/sysrq-trigger` is the host's: the container ends through `reboot(2)`.
+pub fn emergency_restart() {}
+
+/// The host keeps the container's logs.
+pub fn keep_failure_log(_header: &str, _log: &[u8]) {}
+
+/// The host's watchdog is not the container's.
+pub mod watchdog {
+    use std::time::Duration;
+
+    pub enum Device {}
+
+    pub fn open() -> Option<Device> {
+        None
     }
-}
 
-async fn operstate(sys: &str) -> network::LinkState {
-    match sysfs(sys, "operstate").await.as_str() {
-        "up" => network::LinkState::Up,
-        "down" => network::LinkState::Down,
-        "dormant" => network::LinkState::Dormant,
-        _ => network::LinkState::Unknown,
+    pub fn arm_for_restart() {}
+
+    impl crate::system::Watchdog for Device {
+        fn timeout(&self) -> Duration {
+            match *self {}
+        }
+
+        fn feed(&self) {
+            match *self {}
+        }
+
+        fn stop(self) {
+            match self {}
+        }
     }
 }

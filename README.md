@@ -1,45 +1,40 @@
 # qdos
 
-A personal, Rust-only operating-system experiment — a minimal Linux-kernel-based system
-that boots as its own PID1, manages hardware, and runs a 3D Wayland UI for interacting
-with agents ("aipes") organized into "spaces". Not a distro for distribution; a
-playground for rethinking human–computer interaction. The vision and build journal live
-in [DEVELOPMENT.md](DEVELOPMENT.md).
+A personal, Rust-only operating-system experiment: a minimal Linux userspace whose own
+PID1 boots the machine, manages hardware and hands it to a less-privileged
+VOS light node. Not a distro; a playground for rethinking
+human–computer interaction. How it works is in
+[docs/how-it-works.md](docs/how-it-works.md); the plan lives in GitHub issues.
 
-## Framework: VOS
-
-The agent / collaboration framework moved to a separate project, **VOS**
-(`../virto/vos`), which replaces the retired `bonzo`/`aipex` runtime. qdos is the OS
-layer that hosts **one in-process VOS node per space**. Design and status:
-[docs/vos-integration.md](docs/vos-integration.md).
+The first target is a handheld "remote": an aarch64 SBC (Radxa Cubie A7Z, Allwinner
+A733; Pi Zero class boards too) that cold-boots on demand, paired with an always-on
+companion MCU with a screen. A Vulkan 3D UI will be designed later.
 
 ## Workspace
 
 Cargo workspace, Rust nightly (see [`rust-toolchain`](rust-toolchain), edition 2024 /
 resolver 3).
 
-### System
-- **`system`** — the monolithic system daemon: PID1, hardware detection, IPC broker,
-  containers, surface/compositor plumbing, networking, installer. Runs an actor system
-  (kameo) on tokio, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
+- **`system`** — the system daemon: PID1, hardware detection, updates, the user
+  process, the companion, networking, storage.
+  Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
   libc.
-- **`system-api`** — client API + wire protocol to the daemon (aipe / space / surface /
-  device / network / …).
-- **`system-tests`** — integration tests.
-- **`qdboot`** — ratatui installer + single-image GPT/FAT32 boot tooling.
-
-### UI
-- **`ui/system`** — the always-on Slint system shell with an embedded Wayland
-  compositor.
-- **`ui/planet-aipe`** — Bevy hex-grid 3D UI (a Wayland client of `ui/system`) for
-  managing aipes.
-
-### support/
-- **`conduits`** — shared-memory ring buffers + `SCM_RIGHTS` fd passing for surfaces.
-- **`broker`** — in-process pub/sub message broker.
-- **`btrfs`** — pure-Rust btrfs (format / mount).
-- **`rusty-alsa`**, **`rusty-input`**, **`rusty-v4l2`** — pure-Rust audio / input /
-  video drivers.
+- **`system-api`** — the protocol between the daemon and the user process (`postcard`).
+- **`user-test`** — the stand-in for the less-privileged user process the daemon
+  starts; packed into the QEMU images, where the smoke tests read its report.
+- **`companion`** — the process that holds the MCU's serial port: the link, and
+  flashing the MCU through its ROM.
+- **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
+  `boards/t4-s3` (the LilyGO T4-S3, its own workspace on the esp toolchain).
+- **`system-tests`** — integration tests that run on the host and in QEMU.
+- **`qdboot`** — image builder: single GPT image, pure-Rust GPT/FAT32, and the guided
+  build ([qdboot/README.md](qdboot/README.md)).
+- **`bench`** — the A7Z on the bench: its serial console, and writing a card or stick.
+- **`support/`** — `btrfs` (pure-Rust format/mount), `gpt`, `bootstate` (the A/B boot
+  state), `bundle` (signed update bundles and the slot write), `link` (the serial
+  link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
+  `conduits` (rkyv framing + `SCM_RIGHTS` fd passing; unused for now), `rusty-input`,
+  `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
 ## Build & run
 
@@ -47,16 +42,31 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 
 | Recipe | Does |
 |---|---|
-| `just b` / `just build [target] [features]` | build the system daemon (default `x86_64-unknown-linux-gnu`, `distro-linux`) |
-| `just i` / `just ri` | install / reinstall to a QEMU x86 image |
-| `just r` | run under QEMU (x86) |
-| `just rc` | run the container build |
-| `just d` / `just ds` | dev run / stop |
+| `just t` / `just test` | every test that needs no VM |
+| `just b` / `just build [target] [features] [profile] [package]` | build the system daemon, or another package the same way (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`, `qdos-system`) |
+| `just i` / `just install [board] [profile]` | build + pack an image into `out/` for a profile in `boards/` (`qemu-x86`, `qemu-x86-mcu`, `qemu-aarch64`, `a7z`, `rpi-zero2w`, `librem5`) |
+| `just binaries [board] [profile]` | build only what the board's image carries; then `cargo run -p qdboot` picks a board and packs it, guided |
+| `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |
+| `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
+| `just run_mcu [disk] [cmdline…]` | the same with the T4-S3 handed over from the host's USB: the daemon runs the companion and flashes the firmware the image carries |
+| `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
+| `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, user processes that misbehave, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
+| `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
+| `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
+| `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
+| `just rc` / `just run_container` | run the daemon in a podman container |
+| `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |
+| `just flash [bin] [tty]` | build it and write it into the T4-S3 through its ROM |
+| `just console [flags…]` | watch the A7Z's serial console (the CH343 adapter), reopened when it goes, lines stamped with seconds, raw bytes appended to `target/bench/console.log`; flags as in `bench console --help`, e.g. `--until login: --for 120` |
+| `just uboot [seconds]` | stop the A7Z at U-Boot's prompt: power it on within `seconds` (600) |
+| `just sysrq <key> [seconds]` | send the A7Z's Linux a magic SysRq key over the console and watch for `seconds` (10) |
+| `just card [image]` | write the 1 GiB `out/qdos-a7z.img` to the A7Z's card through U-Boot's fastboot, then check U-Boot's CRC-32 of the card against the image's |
+| `just stick <bundle> <device> <size>` | write a file to the start of a USB stick or card (e.g. `sda`) through UDisks2, without root, refusing any disk not of exactly `size` bytes, and read it back |
+| `just clean` | remove `out/` and `out-container/` |
+
+The `quick` profile skips LTO and keeps line tables for fast rebuilds; images for
+hardware use `release`. qdboot builds with exactly the package versions in the board's
+lock file and caches them (in the user cache dir), so packing works offline after the
+first run.
 
 Primary hardware target is **aarch64**; x86 QEMU is for dev testing.
-
-## Status
-
-Boots on virtual hardware, detects devices, manages its own lifecycle, and runs the
-compositor + UI. The daemon↔VOS integration is designed but deferred until VOS
-runtime-v2 stabilizes — see [docs/vos-integration.md](docs/vos-integration.md).

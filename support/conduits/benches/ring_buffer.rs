@@ -57,7 +57,7 @@ fn bench_push_latest(c: &mut Criterion) {
 fn bench_fanout(c: &mut Criterion) {
     let mut group = c.benchmark_group("fanout");
 
-    // Simulate multiple aipes consuming the same audio stream
+    // Simulate multiple consumers of the same audio stream
     for n_consumers in [1, 2, 4, 8] {
         let producer = RingProducer::new(8, AUDIO_SPEECH).unwrap();
         let mut consumers: Vec<_> = (0..n_consumers)

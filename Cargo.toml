@@ -7,24 +7,44 @@ members = [
   "system-api",
   "system-tests",
   "qdboot",
-  "ui/planet-aipe",
-  "ui/system",
+  "bench",
   "support/conduits",
   "support/rusty-alsa",
+  "support/rusty-drm",
   "support/rusty-input",
   "support/rusty-v4l2",
-  "support/broker",
   "support/btrfs",
+  "support/bootstate",
+  "support/bundle",
+  "support/gpt",
+  "support/link",
+  "support/esprom",
+  "support/tty",
+  "companion",
+  "companion/bin",
+  "firmware/app",
+  "user-test",
 ]
 
 [workspace.dependencies]
 flate2 = "1.1.5"
 rustix = "1.1"
 
-# Disable system font discovery (fontconfig C dependency) — fonts are embedded.
-[patch.crates-io]
-fontique = { git = "https://github.com/olanod/fontique.git", rev = "59d4802" }
-parley = { git = "https://github.com/olanod/parley-lite.git" }
+# Unoptimised, an SLH-DSA signature takes seconds and its check 10 ms, and the bundle
+# tests make tens of thousands of checks. `bundle` holds the code generic over the
+# parameter set, which is compiled where it is instantiated.
+[profile.dev.package.bundle]
+opt-level = 3
+
+[profile.dev.package.slh-dsa]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+# The GPT reader's CRC is bitwise, and its tests read tables thousands of times.
+[profile.dev.package.gpt]
+opt-level = 3
 
 [profile.release]
 strip = "symbols"
@@ -33,3 +53,12 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 trim-paths = "object"
+
+# Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 256
+incremental = true
+debug = "line-tables-only"
+strip = "none"

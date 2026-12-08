@@ -1,0 +1,37 @@
+arch = "x86_64"
+rust_target = "x86_64-unknown-linux-gnu"
+features = ["distro-linux"]
+# Development images only: the stand-in for the user process, packed at /user.
+user = "qdos-user-test"
+# The companion MCU's serial device: a tty's name, or a USB device's vendor:product
+# (the ESP32-S3's is 303a:1001). Here a virtio console, which the VM tests play the
+# MCU on; the image gets the companion process.
+companion = "hvc0"
+alpine = "v3.24"
+packages = ["linux-virt"]
+
+# The only modules packed, and loaded at boot in this order, each after what it
+# needs (its modules.dep). The virtio PCI transport and the PS/2 keyboard (i8042,
+# atkbd) are built into the kernel.
+modules = [
+    # The display first: it is the first thing seen.
+    "virtio_gpu",
+    # The root disk and its filesystem. btrfs asks for "crc32c" at mount time, and
+    # modules.dep does not reach the module behind that alias.
+    "virtio_blk", "btrfs", "crc32c_cryptoapi",
+    # The network, and the packet socket DHCP uses.
+    "virtio_net", "af_packet",
+    "virtio_input", "evdev",
+    # The ACPI power button, as an input device.
+    "button",
+    # The USB stick the smoke test plugs in.
+    "xhci_pci", "usb_storage", "sd_mod",
+    # QEMU's watchdog, which the system process opens once the modules are loaded.
+    "i6300esb",
+]
+
+[boot]
+image = "qdos-qemux86.img"
+kernel = "vmlinuz-virt"
+cmdline = "quiet console=ttyS0 vt.global_cursor_default=0"
+first_partition = 2048

@@ -1,0 +1,12 @@
+[package]
+name = "tty"
+version = "0.1.0"
+edition = "2024"
+
+# A serial device as a raw Linux tty: the daemon opens the companion MCU's with it,
+# and the companion process and `esprom` read and write through it.
+[dependencies]
+rustix = { workspace = true, features = ["event", "fs", "termios"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }

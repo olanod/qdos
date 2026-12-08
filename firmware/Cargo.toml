@@ -1,0 +1,13 @@
+# The boards' own workspace: Xtensa needs Espressif's compiler fork, which the main
+# workspace does not use. `app` builds for the host, in the main workspace.
+[workspace]
+resolver = "3"
+members = ["boards/*"]
+exclude = ["app"]
+
+[profile.release]
+codegen-units = 1
+# Symbols stay in the ELF for backtraces; the flashed image carries none of them.
+debug = 2
+lto = "fat"
+opt-level = "s"

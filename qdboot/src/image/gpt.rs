@@ -1,6 +1,6 @@
 //! Pure-Rust GPT partition table writer.
 //!
-//! Writes a protective MBR, primary GPT header + entries, and backup copies
+//! Writes a protective MBR, the primary GPT header and entries, and the backup copies
 //! at the end of the disk. No external tools needed.
 
 use std::io::{self, Seek, SeekFrom, Write};
@@ -9,117 +9,82 @@ const SECTOR: u64 = 512;
 const GPT_SIGNATURE: &[u8; 8] = b"EFI PART";
 const GPT_REVISION: u32 = 0x0001_0000; // 1.0
 const GPT_HEADER_SIZE: u32 = 92;
-const ENTRY_SIZE: u32 = 128;
-const NUM_ENTRIES: u32 = 128;
-const ENTRIES_BYTES: u64 = NUM_ENTRIES as u64 * ENTRY_SIZE as u64; // 16384
+const ENTRY_SIZE: usize = 128;
+const NUM_ENTRIES: usize = 128;
+const ENTRIES_BYTES: usize = NUM_ENTRIES * ENTRY_SIZE;
+/// The sectors the entries take, at each end of the disk.
+const ENTRIES_SECTORS: u64 = ENTRIES_BYTES as u64 / SECTOR;
 
-/// EFI System Partition type GUID (for boot partition).
-const ESP_TYPE: [u8; 16] = guid(0xC12A7328, 0xF81F, 0x11D2, 0xBA4B, 0x00A0C93EC93B);
-/// Linux filesystem type GUID.
-const LINUX_TYPE: [u8; 16] = guid(0x0FC63DAF, 0x8483, 0x4772, 0x8E79, 0x3D69D8477DE4);
+/// "Microsoft basic data", for the FAT partitions. Not the EFI System Partition type:
+/// on one of those, U-Boot creates a file at first boot.
+pub const BASIC_DATA: [u8; 16] = guid(0xEBD0A0A2, 0xB9E5, 0x4433, 0x87C0, 0x68B6B72699C7);
+/// The boot state copies. Our own, so no U-Boot takes them for its environment: the
+/// random v4 UUID the boot experiment used.
+pub const BOOT_STATE: [u8; 16] = guid(0xA52E0907, 0xA206, 0x405B, 0x8066, 0xC3E3327CDB54);
+/// Linux filesystem data.
+pub const LINUX: [u8; 16] = guid(0x0FC63DAF, 0x8483, 0x4772, 0x8E79, 0x3D69D8477DE4);
 
-/// Partition layout for the disk.
-pub struct GptLayout {
-    pub disk_size: u64,
-    pub boot_start_lba: u64,
-    pub boot_size_bytes: u64,
-    pub data_start_lba: u64,
+/// A partition, in sectors; `last` is inclusive.
+pub struct Partition {
+    pub name: &'static str,
+    pub kind: [u8; 16],
+    pub first: u64,
+    pub last: u64,
 }
 
-impl GptLayout {
-    /// Create a layout from target parameters.
-    pub fn new(disk_size: u64, boot_part_start_lba: u64, boot_size_bytes: u64) -> Self {
-        let boot_end_lba = boot_part_start_lba + boot_size_bytes / SECTOR - 1;
-        let data_start_lba = boot_end_lba + 1;
-        Self { disk_size, boot_start_lba: boot_part_start_lba, boot_size_bytes, data_start_lba }
+/// The last sector a partition can use on a disk of `disk_size` bytes: the backup
+/// entries and header follow it.
+pub fn last_usable(disk_size: u64) -> u64 {
+    disk_size / SECTOR - 1 - ENTRIES_SECTORS - 1
+}
+
+/// Writes the protective MBR, the primary GPT and the backup GPT, which ends at the
+/// disk's last sector. Partition GUIDs are drawn at random; returns them in order.
+pub fn write(f: &mut (impl Write + Seek), disk_size: u64, partitions: &[Partition]) -> io::Result<Vec<[u8; 16]>> {
+    let guids: Vec<_> = partitions.iter().map(|_| gen_guid()).collect();
+    let mut entries = vec![0u8; ENTRIES_BYTES];
+    for ((p, guid), entry) in partitions.iter().zip(&guids).zip(entries.chunks_mut(ENTRY_SIZE)) {
+        entry[0..16].copy_from_slice(&p.kind);
+        entry[16..32].copy_from_slice(guid);
+        put_u64(entry, 32, p.first);
+        put_u64(entry, 40, p.last);
+        // UTF-16LE, at most 36 code units.
+        for (i, c) in p.name.encode_utf16().take(36).enumerate() {
+            entry[56 + 2 * i..58 + 2 * i].copy_from_slice(&c.to_le_bytes());
+        }
     }
+    let entries_crc = crc32fast::hash(&entries);
 
-    /// Last usable LBA (before backup GPT entries).
-    fn last_usable_lba(&self) -> u64 {
-        self.disk_size / SECTOR - 1 - 32 - 1
-    }
+    let last_lba = disk_size / SECTOR - 1;
+    let backup_entries_lba = last_lba - ENTRIES_SECTORS;
+    let disk_guid = gen_guid();
+    let header = |my_lba, alternate_lba, entry_lba| {
+        build_header(my_lba, alternate_lba, last_usable(disk_size), &disk_guid, entry_lba, entries_crc)
+    };
 
-    /// Write protective MBR + primary GPT + backup GPT.
-    pub fn write(&self, f: &mut (impl Write + Seek)) -> io::Result<()> {
-        let disk_guid = gen_guid();
-        let boot_guid = gen_guid();
-        let data_guid = gen_guid();
+    // A protective MBR: one partition of type 0xEE over the whole disk.
+    let mut mbr = [0u8; 512];
+    mbr[447..450].copy_from_slice(&[0x00, 0x02, 0x00]); // CHS start
+    mbr[450] = 0xEE;
+    mbr[451..454].copy_from_slice(&[0xFF; 3]); // CHS end
+    put_u32(&mut mbr, 454, 1);
+    put_u32(&mut mbr, 458, last_lba.min(0xFFFF_FFFF) as u32);
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
 
-        let last_usable = self.last_usable_lba();
-        let data_end_lba = last_usable;
-
-        // ── Partition entries ──────────────────────────
-        let mut entries = vec![0u8; ENTRIES_BYTES as usize];
-
-        // Entry 0: boot (EFI System Partition / FAT32)
-        write_entry(&mut entries, 0, &ESP_TYPE, &boot_guid,
-            self.boot_start_lba,
-            self.boot_start_lba + self.boot_size_bytes / SECTOR - 1,
-            b"boot");
-
-        // Entry 1: qdos data (Linux filesystem, empty initially)
-        write_entry(&mut entries, 1, &LINUX_TYPE, &data_guid,
-            self.data_start_lba,
-            data_end_lba,
-            b"qdos");
-
-        let entries_crc = crc32fast::hash(&entries);
-
-        // ── Primary GPT header (LBA 1) ───────────────
-        let primary = build_header(
-            1,                        // my_lba
-            self.disk_size / SECTOR - 1, // alternate_lba (backup at end)
-            34,                       // first_usable_lba
-            last_usable,
-            &disk_guid,
-            2,                        // partition_entry_lba
-            entries_crc,
-        );
-
-        // ── Backup GPT header (last LBA) ─────────────
-        let backup_entries_lba = self.disk_size / SECTOR - 1 - 32;
-        let backup = build_header(
-            self.disk_size / SECTOR - 1, // my_lba
-            1,                            // alternate_lba (primary)
-            34,
-            last_usable,
-            &disk_guid,
-            backup_entries_lba,
-            entries_crc,
-        );
-
-        // ── Protective MBR (LBA 0) ───────────────────
-        let mut mbr = [0u8; 512];
-        // Partition entry 1 (offset 446): type 0xEE (GPT protective)
-        mbr[446] = 0x00; // status
-        mbr[447] = 0x00; mbr[448] = 0x02; mbr[449] = 0x00; // CHS start
-        mbr[450] = 0xEE; // type = GPT protective
-        mbr[451] = 0xFF; mbr[452] = 0xFF; mbr[453] = 0xFF; // CHS end
-        put_u32(&mut mbr, 454, 1); // LBA start
-        let mbr_size = ((self.disk_size / SECTOR).min(0xFFFF_FFFF)) as u32;
-        put_u32(&mut mbr, 458, mbr_size - 1); // LBA count
-        mbr[510] = 0x55;
-        mbr[511] = 0xAA;
-
-        // ── Write everything ─────────────────────────
-        f.seek(SeekFrom::Start(0))?;
-        f.write_all(&mbr)?;                          // LBA 0
-        f.write_all(&primary)?;                      // LBA 1
-        f.write_all(&entries)?;                      // LBA 2..33
-
-        // Backup entries + header at end of disk
-        f.seek(SeekFrom::Start(backup_entries_lba * SECTOR))?;
-        f.write_all(&entries)?;
-        f.write_all(&backup)?;
-
-        Ok(())
-    }
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&mbr)?;
+    f.write_all(&header(1, last_lba, 2))?;
+    f.write_all(&entries)?;
+    f.seek(SeekFrom::Start(backup_entries_lba * SECTOR))?;
+    f.write_all(&entries)?;
+    f.write_all(&header(last_lba, 1, backup_entries_lba))?;
+    Ok(guids)
 }
 
 fn build_header(
     my_lba: u64,
     alternate_lba: u64,
-    first_usable: u64,
     last_usable: u64,
     disk_guid: &[u8; 16],
     entry_lba: u64,
@@ -129,40 +94,19 @@ fn build_header(
     h[0..8].copy_from_slice(GPT_SIGNATURE);
     put_u32(&mut h, 8, GPT_REVISION);
     put_u32(&mut h, 12, GPT_HEADER_SIZE);
-    // header_crc at 16 — filled last
-    // reserved at 20
     put_u64(&mut h, 24, my_lba);
     put_u64(&mut h, 32, alternate_lba);
-    put_u64(&mut h, 40, first_usable);
+    put_u64(&mut h, 40, 2 + ENTRIES_SECTORS); // first usable
     put_u64(&mut h, 48, last_usable);
     h[56..72].copy_from_slice(disk_guid);
     put_u64(&mut h, 72, entry_lba);
-    put_u32(&mut h, 80, NUM_ENTRIES);
-    put_u32(&mut h, 84, ENTRY_SIZE);
+    put_u32(&mut h, 80, NUM_ENTRIES as u32);
+    put_u32(&mut h, 84, ENTRY_SIZE as u32);
     put_u32(&mut h, 88, entries_crc);
-
-    // CRC32 of header bytes [0..92], with crc field zeroed
+    // Over the header with its own CRC field still zero.
     let crc = crc32fast::hash(&h[..GPT_HEADER_SIZE as usize]);
     put_u32(&mut h, 16, crc);
     h
-}
-
-fn write_entry(
-    buf: &mut [u8], index: usize,
-    type_guid: &[u8; 16], unique_guid: &[u8; 16],
-    start_lba: u64, end_lba: u64,
-    name: &[u8],
-) {
-    let off = index * ENTRY_SIZE as usize;
-    buf[off..off + 16].copy_from_slice(type_guid);
-    buf[off + 16..off + 32].copy_from_slice(unique_guid);
-    put_u64(&mut buf[off..], 32, start_lba);
-    put_u64(&mut buf[off..], 40, end_lba);
-    put_u64(&mut buf[off..], 48, 0); // attributes
-    // Name: UTF-16LE, max 36 chars (72 bytes at offset 56)
-    for (i, &b) in name.iter().enumerate().take(36) {
-        buf[off + 56 + i * 2] = b;
-    }
 }
 
 fn put_u32(buf: &mut [u8], off: usize, v: u32) {
@@ -173,55 +117,72 @@ fn put_u64(buf: &mut [u8], off: usize, v: u64) {
     buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Generate a random GUID in mixed-endian format (as GPT uses).
+/// A random version 4 GUID, in GPT's byte order.
 fn gen_guid() -> [u8; 16] {
     let mut g = [0u8; 16];
     getrandom::fill(&mut g).expect("rng");
-    // Set version 4 and variant bits.
-    g[6] = (g[6] & 0x0f) | 0x40;
+    g[7] = (g[7] & 0x0f) | 0x40;
     g[8] = (g[8] & 0x3f) | 0x80;
     g
 }
 
-/// Compile-time GUID from the standard `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` form
-/// into the GPT mixed-endian 16-byte format.
+/// A GUID written `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`, in GPT's byte order: the
+/// first three groups little-endian, the last two big-endian.
 const fn guid(a: u32, b: u16, c: u16, d: u16, e: u64) -> [u8; 16] {
-    let a = a.to_le_bytes();
-    let b = b.to_le_bytes();
-    let c = c.to_le_bytes();
-    let d = d.to_be_bytes(); // d and e are big-endian in GPT
-    let e = (e as u64).to_be_bytes();
-    [
-        a[0], a[1], a[2], a[3],
-        b[0], b[1],
-        c[0], c[1],
-        d[0], d[1],
-        e[2], e[3], e[4], e[5], e[6], e[7],
-    ]
+    let (a, b, c, d, e) = (a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes(), d.to_be_bytes(), e.to_be_bytes());
+    [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], e[2], e[3], e[4], e[5], e[6], e[7]]
+}
+
+/// `guid`, stored in GPT's byte order, as the kernel lists it: lowercase
+/// `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`.
+pub fn guid_text(guid: &[u8; 16]) -> String {
+    let a = u32::from_le_bytes([guid[0], guid[1], guid[2], guid[3]]);
+    let b = u16::from_le_bytes([guid[4], guid[5]]);
+    let c = u16::from_le_bytes([guid[6], guid[7]]);
+    let d = u16::from_be_bytes([guid[8], guid[9]]);
+    let e: String = guid[10..].iter().map(|x| format!("{x:02x}")).collect();
+    format!("{a:08x}-{b:04x}-{c:04x}-{d:04x}-{e}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Both tables are written, with each partition's type and name, and the daemon's
+    /// reader finds each GUID written, from either table, as `guid_text` writes it for
+    /// `qd.root`.
     #[test]
-    fn gpt_layout_writes_valid_header() {
-        let layout = GptLayout::new(
-            1024 * 1024 * 1024, // 1GB
-            2048,               // boot starts at 1MB
-            256 * 1024 * 1024,  // 256MB boot
-        );
-        let mut buf = vec![0u8; 1024 * 1024 * 1024];
-        let mut cursor = io::Cursor::new(&mut buf);
-        layout.write(&mut cursor).unwrap();
+    fn writes_both_tables_and_the_daemon_reads_the_guids() {
+        let size = 64 << 20;
+        let mut buf = vec![0u8; size as usize];
+        let parts = [
+            Partition { name: "boot", kind: BASIC_DATA, first: 2048, last: 4095 },
+            Partition { name: "state1", kind: BOOT_STATE, first: 4096, last: 6143 },
+            Partition { name: "data", kind: LINUX, first: 6144, last: last_usable(size) },
+        ];
+        let guids = write(&mut io::Cursor::new(&mut buf), size, &parts).unwrap();
+        assert_eq!(&buf[510..512], &[0x55, 0xAA]);
+        let last = size as usize - 512;
+        for (header, entries) in [(512, 1024), (last, last - ENTRIES_BYTES)] {
+            assert_eq!(&buf[header..header + 8], GPT_SIGNATURE);
+            let entry = &buf[entries + 2 * ENTRY_SIZE..entries + 3 * ENTRY_SIZE];
+            assert_eq!((&entry[..16], &entry[56..66]), (&LINUX[..], &b"d\0a\0t\0a\0\0\0"[..]));
+        }
+        let read = |buf: &[u8], number| ::gpt::partition_guid(io::Cursor::new(buf), 512, number).map(|g| g.to_string());
+        for (number, guid) in (1..).zip(&guids) {
+            assert_eq!(read(&buf, number), Some(guid_text(guid)));
+        }
+        assert_eq!(read(&buf, 4), None);
+        // The primary header lost: the backup at the disk's end.
+        buf[512..1024].fill(0);
+        assert_eq!(read(&buf, 3), Some(guid_text(&guids[2])));
+    }
 
-        // Check MBR signature
-        assert_eq!(buf[510], 0x55);
-        assert_eq!(buf[511], 0xAA);
-        // Check GPT signature at LBA 1
-        assert_eq!(&buf[512..520], b"EFI PART");
-        // Check backup GPT at last sector
-        let last = 1024 * 1024 * 1024 - 512;
-        assert_eq!(&buf[last..last + 8], b"EFI PART");
+    #[test]
+    fn guid_byte_order() {
+        // EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 as the UEFI specification stores it.
+        let bytes = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
+        assert_eq!(BASIC_DATA, bytes);
+        assert_eq!(guid_text(&BASIC_DATA), "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7");
     }
 }

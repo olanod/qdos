@@ -9,7 +9,8 @@ use rkyv::{Archive, Deserialize, api::high::HighValidator, de::Pool, util::Align
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-const MAX_FRAME: u32 = 1024 * 1024;
+/// The largest payload a frame may carry.
+pub const MAX_FRAME: u32 = 1024 * 1024;
 
 /// Write a message as a length-prefixed rkyv frame.
 pub async fn write<W, T>(w: &mut W, msg: &T) -> io::Result<()>
