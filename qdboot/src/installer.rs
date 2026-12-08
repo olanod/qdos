@@ -15,6 +15,7 @@ use std::{
 use crate::{
     apk,
     board::{Board, Boot, FlashMib, PackageFile, RelativePath},
+    distro::Distro,
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
     image::{self, SlotImage},
     modules::{self, Pack, Selection},
@@ -35,9 +36,9 @@ const COMPANION_FILE: &str = "etc/qdos/companion";
 const FIRMWARE_DIR: &str = "firmware/target/xtensa-esp32s3-none-elf/release";
 
 /// What an image carries that `just binaries` builds, where it leaves them, from the
-/// repository's root: the daemon at `/init`, then, each if the board names one, the
-/// user process at `/user`, the companion process at `/companion` and the merged
-/// image of the MCU's firmware.
+/// repository's root: the daemon at `/init`, then the user process at `/user` if the
+/// distro names one, and the companion process at `/companion` and the merged image
+/// of the MCU's firmware if the board does.
 pub struct Programs {
     pub init: PathBuf,
     pub user: Option<PathBuf>,
@@ -46,13 +47,13 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// Those of `board`, built with cargo's `profile`.
-    pub fn of(board: &Board, profile: &str) -> Result<Programs> {
+    /// Those of `board` and `distro`, built with cargo's `profile`.
+    pub fn of(board: &Board, distro: &Distro, profile: &str) -> Result<Programs> {
         let target = board.rust_target.as_ref().ok_or_else(|| eyre!("no `rust_target` to build for"))?;
         let built = |package: &str| Path::new("target").join(&**target).join(profile).join(package);
         Ok(Programs {
             init: built("qdos-system"),
-            user: board.user.as_deref().map(built),
+            user: distro.user.as_deref().map(built),
             companion: board.companion.as_ref().map(|_| built("qdos-companion")),
             firmware: board.companion_firmware.as_ref().map(|f| Path::new(FIRMWARE_DIR).join(format!("{}.merged.bin", f.bin))),
         })
@@ -70,11 +71,11 @@ impl Programs {
     }
 
     /// Fails unless all are built, saying how to build them.
-    pub fn check(&self, board: &str, profile: &str) -> Result<()> {
+    pub fn check(&self, board: &str, profile: &str, distro: &str) -> Result<()> {
         let missing: Vec<_> = self.all().filter(|(_, path)| !path.is_file()).map(|(_, path)| path.display().to_string()).collect();
         match missing.is_empty() {
             true => Ok(()),
-            false => Err(eyre!("not built yet: {}; `just binaries {board} {profile}` builds them", missing.join(", "))),
+            false => Err(eyre!("not built yet: {}; `just binaries {board} {profile} {distro}` builds them", missing.join(", "))),
         }
     }
 }
@@ -160,16 +161,16 @@ pub enum Update {
 pub type Report<'a> = &'a mut dyn FnMut(Update) -> io::Result<()>;
 
 impl Build {
-    /// Packs the board of `profile` into `out_dir`, which it empties first, telling
-    /// `report` each step.
-    pub fn install(&self, profile: &Path, out_dir: &Path, report: Report) -> Result<()> {
-        let board = Board::load(profile)?;
+    /// Packs the board and distro of these profiles into `out_dir`, which it empties
+    /// first, telling `report` each step.
+    pub fn install(&self, board: &Path, distro: &Path, out_dir: &Path, report: Report) -> Result<()> {
+        let (profile, board) = (board, Board::load(board)?);
         // The device names itself as its profile is named.
-        let name = profile.file_stem().and_then(|s| s.to_str());
-        let name = name.ok_or_else(|| eyre!("{}: no board name", profile.display()))?;
+        let name = profile_name(profile)?;
         let lock = Lock::load(profile, &board)?;
-        let built = Programs::of(&board, &self.cargo_profile).map_err(|e| eyre!("{}: {e}", profile.display()))?;
-        built.check(name, &self.cargo_profile)?;
+        let built = Programs::of(&board, &Distro::load(distro)?, &self.cargo_profile)
+            .map_err(|e| eyre!("{}: {e}", profile.display()))?;
+        built.check(name, &self.cargo_profile, profile_name(distro)?)?;
         let firmware = match (&board.companion_firmware, &built.firmware) {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
@@ -247,6 +248,12 @@ impl Build {
         }
         Ok(())
     }
+}
+
+/// The name of a board or distro: its profile's, less `.toml`.
+fn profile_name(profile: &Path) -> Result<&str> {
+    let name = profile.file_stem().and_then(|s| s.to_str());
+    name.ok_or_else(|| eyre!("{}: no name", profile.display()))
 }
 
 /// Fails unless `dir` is absent, empty or holds what qdboot wrote, which starts with
@@ -532,10 +539,11 @@ mod tests {
     /// the cargo profile, and the firmware where `just firmware` leaves it.
     #[test]
     fn programs_are_where_just_builds_them() {
-        let profile = "arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\nuser = \"qdos-user-test\"\n\
+        let profile = "arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\n\
                        companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\n";
         let board: Board = toml::from_str(profile).unwrap();
-        let programs = Programs::of(&board, "quick").unwrap();
+        let distro: Distro = toml::from_str("user = \"qdos-user-test\"\n").unwrap();
+        let programs = Programs::of(&board, &distro, "quick").unwrap();
         let all: Vec<_> = programs.all().map(|(what, path)| (what, path.to_str().unwrap())).collect();
         assert_eq!(all, [
             ("init", "target/aarch64-unknown-linux-gnu/quick/qdos-system"),
@@ -543,10 +551,10 @@ mod tests {
             ("companion", "target/aarch64-unknown-linux-gnu/quick/qdos-companion"),
             ("MCU firmware", "firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin"),
         ]);
-        let err = programs.check("a7z", "quick").unwrap_err().to_string();
-        assert!(err.ends_with("; `just binaries a7z quick` builds them"), "{err}");
+        let err = programs.check("a7z", "quick", "dev").unwrap_err().to_string();
+        assert!(err.ends_with("; `just binaries a7z quick dev` builds them"), "{err}");
         let bare: Board = toml::from_str("arch = \"aarch64\"\n").unwrap();
-        assert!(Programs::of(&bare, "release").is_err());
+        assert!(Programs::of(&bare, &distro, "release").is_err());
     }
 
     /// Whatever its caller passes, a path that leaves the directory is refused, and a

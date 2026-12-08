@@ -95,17 +95,19 @@ stick bundle device size:
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
+# Distros: the profiles in distros/ (dev | bare)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
-# Build what the image of `board` carries and pack it into an image at out/.
-install board="qemu-x86" profile="release": (binaries board profile)
-    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
+# Build what the image of `board` and `distro` carries and pack it into an image at out/.
+install board="qemu-x86" profile="release" distro="dev": (binaries board profile distro)
+    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro distros/{{ distro }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else its image carries: its user process, companion process and MCU firmware, each if it names one.
-binaries board="qemu-x86" profile="release":
+# Build the daemon for `board` and what else the image carries: the distro's user process, and the board's companion process and MCU firmware, each if named.
+binaries board="qemu-x86" profile="release" distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
+    let user = (open distros/{{ distro }}.toml).user?; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
-    if $cfg.user? != null { just build $cfg.rust_target "" {{ profile }} $cfg.user }; \
+    if $user != null { just build $cfg.rust_target "" {{ profile }} $user }; \
     if $cfg.companion? != null { just build $cfg.rust_target "" {{ profile }} qdos-companion }; \
     if $cfg.companion_firmware? != null { just firmware $cfg.companion_firmware.bin }
 
@@ -184,8 +186,8 @@ _bootchain profile filter: (install "qemu-aarch64" profile)
     cargo test -p qdos-system-tests --test bootchain -- --ignored {{ filter }}
 
 # Build the daemon without hw drivers and pack it into out-container/.
-_pack_container: (binaries "container")
-    cargo run -p qdboot --release -- build --board boards/container.toml --out out-container
+_pack_container: (binaries "container" "release" "bare")
+    cargo run -p qdboot --release -- build --board boards/container.toml --distro distros/bare.toml --out out-container
 
 # Run the system daemon foregrounded in a podman container.
 run_container: _pack_container

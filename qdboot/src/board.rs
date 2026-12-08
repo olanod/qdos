@@ -1,4 +1,4 @@
-//! Board profiles, `boards/<name>.toml`.
+//! Board profiles, `boards/<name>.toml`: what the hardware needs.
 
 use crate::{
     apk::{Branch, Name, Url, sha256_hex},
@@ -23,8 +23,6 @@ pub struct Board {
     /// The daemon's features, read by the justfile.
     #[serde(default, rename = "features")]
     _features: IgnoredAny,
-    /// The cargo package of the user process, packed at `/user`.
-    pub user: Option<Name>,
     /// The companion MCU's serial device: the image gets the companion process,
     /// which the daemon starts on it.
     pub companion: Option<Companion>,
@@ -456,6 +454,8 @@ mod tests {
     fn a_profile_that_does_not_hold_together_is_refused() {
         for (text, expected) in [
             (format!("{X86}postmarketOS = {{}}\n"), "unknown field `postmarketOS`"),
+            // A distro's.
+            (format!("{X86}user = \"qdos-user-test\"\n"), "unknown field `user`"),
             ("arch = \"aarch64\"\npackages = [\"linux-virt\"]\n".into(), "without an `alpine` release"),
             (format!("{BOOT}dtb_remove = [\"/soc/mmc/uhs\"]\n"), "`dtb_remove` without a `dtb` to remove from"),
             (format!("{BOOT}{UBOOT_ENV}"), "`uboot_env` without a `firmware` to take the default environment from"),

@@ -14,16 +14,17 @@ cargo run -p qdboot
 
 # The same for a script: pack what `just binaries qemu-x86` built
 # (`just install qemu-x86` does both)
-cargo run -p qdboot -- build --board boards/qemu-x86.toml --bundle-pub keys/dev.pub
+cargo run -p qdboot -- build --board boards/qemu-x86.toml --distro distros/dev.toml --bundle-pub keys/dev.pub
 
 # Pin the board's packages to what the signed index offers now
 cargo run -p qdboot -- lock --board boards/qemu-x86.toml
 ```
 
-An image carries the daemon at `/init` and, if its profile names them, the user
-process at `/user`, the companion process at `/companion` and the MCU's firmware,
-all as `just binaries <board> [<cargo profile>]` builds them (`build` takes
-`--cargo-profile`, `release` by default). The guided build shows which are built.
+An image is a board and a distro. It carries the daemon at `/init`, the user process
+at `/user` if the distro names one, and the companion process at `/companion` and the
+MCU's firmware if the board does, all as `just binaries <board> [<cargo profile>]
+[<distro>]` builds them (`build` takes `--cargo-profile`, `release` by default). The
+guided build shows which are built.
 `--bundle-pub <file>` is the key the image takes updates signed with; without it the
 image takes none. `--bundle-key <file> --bundle-version <n>` also writes the update
 bundle of the image's slot next to it (`out/<image name>.bundle`), for board
@@ -34,8 +35,8 @@ write.
 
 ## Boards
 
-A board is a profile in `boards/<name>.toml`: architecture, the daemon's Rust
-target and features, the package of its user process, the companion MCU's USB id
+A board is a profile in `boards/<name>.toml`, what the hardware needs: architecture,
+the daemon's Rust target and features, the companion MCU's USB id
 (`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
 packages, the kernel modules the daemon loads, packages from postmarketOS
 (`[postmarketos]`) or Debian (`[debian]`, Radxa's kernel for the A7Z), and the boot
@@ -55,6 +56,12 @@ rewrites the lock. Commit the lock.
 
 The Librem 5's U-Boot comes from postmarketOS, whose signing key is not pinned,
 so that board cannot be locked.
+
+## Distros
+
+A distro is a profile in `distros/<name>.toml`, which programs run on any board: the
+cargo package of the user process (`user`), or none. `dev` runs the development
+stand-in `qdos-user-test`; `bare` runs the base system alone.
 
 ## Output
 

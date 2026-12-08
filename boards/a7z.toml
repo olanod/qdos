@@ -1,8 +1,6 @@
 arch = "aarch64"
 rust_target = "aarch64-unknown-linux-gnu"
 features = ["distro-linux"]
-# Development images only: the stand-in for the user process, packed at /user.
-user = "qdos-user-test"
 # The T4-S3, plugged into the A7Z's USB.
 companion = "303a:1001"
 companion_firmware = { bin = "t4-s3", flash_mib = 16 }
