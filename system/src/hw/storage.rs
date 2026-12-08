@@ -25,7 +25,7 @@ const FAILURE_LOG: &str = "/qdos/log/failure";
 /// How long the device loop waits for a disk's GPT: two sectors and at most 1 MiB of
 /// entries, from a working card, take a fraction of it. A drive that hangs (USB
 /// storage's timeouts and resets can run for minutes) must not stall the loop.
-const GPT_READ_LIMIT: Duration = Duration::from_secs(5);
+pub(super) const GPT_READ_LIMIT: Duration = Duration::from_secs(5);
 
 pub(crate) fn dev_path(name: &str) -> String {
     // name comes from uevent DEVNAME — must be a simple filename

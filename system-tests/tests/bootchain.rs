@@ -186,6 +186,36 @@ fn a_failing_trial_rolls_back() {
     );
 }
 
+/// A trial of B whose root never mounts, as B's own command line keeps btrfs from
+/// loading: the system process ends, though nothing killed it, once the trial had its
+/// 2 minutes without a commit; the supervisor reboots at once, and the next boot is A.
+#[test]
+#[ignore = "boots a VM through U-Boot for over 2 minutes; run with `just bootchain_slow`"]
+fn a_trial_that_cannot_commit_rolls_back() {
+    let (mut chain, _) = Chain::boot("a_trial_that_cannot_commit_rolls_back", |disk, parts| {
+        no_btrfs_in_b(disk, parts);
+        arm_b(disk, parts)
+    });
+    let gave_up = [
+        TRIAL_B,
+        &[
+            "Failed to mount vda6",
+            "The trial did not commit within 120 s, no root was mounted: it ends, and the committed slot boots next",
+            "supervisor: failure log: no root to keep it",
+            "supervisor: rebooting after a failure (code=1)",
+        ],
+    ]
+    .concat();
+    if chain.reached(1, TRIAL_B) && chain.reached(1, &gave_up) && chain.reached(2, SLOT_A) {
+        chain.stop();
+    }
+    let state = chain.state();
+    chain.check(&[&gave_up, SLOT_A]);
+    assert_eq!(state, chain.factory_plus(2, Slot::A, Slot::A), "the trial is consumed and not committed");
+    assert_eq!(chain.trial(1, "B"), Some(true), "the consumed trial is flagged");
+    assert_eq!(chain.trial(2, "A"), Some(false), "the committed slot is flagged as a trial");
+}
+
 /// A trial of B that stays healthy for 30 s commits B, and the reset right after keeps
 /// it: the next boot is B, not a trial, and writes nothing, also past its 30 s.
 #[test]
@@ -696,6 +726,25 @@ fn break_kernel_b(disk: &File, parts: &Partitions) {
     };
     assert_eq!(header(at), header(a + at - b.start), "slot A's kernel is elsewhere");
     disk.write_all_at(b"QDOS", at + 56).unwrap();
+}
+
+/// Puts `module_blacklist=btrfs` into slot B's command line, over a word of the same
+/// length, so that B cannot mount the root, which A can.
+fn no_btrfs_in_b(disk: &File, parts: &Partitions) {
+    const WORD: &[u8] = b"vt.global_cursor_default=0";
+    let b = parts.get("slot-b");
+    let mut sector = [0; 512];
+    let lines: Vec<_> = b
+        .step_by(512)
+        .filter(|&at| {
+            disk.read_exact_at(&mut sector, at).unwrap();
+            sector.starts_with(b"bootargs=")
+        })
+        .collect();
+    assert_eq!(lines.len(), 1, "one command line in slot B, found {lines:?}");
+    disk.read_exact_at(&mut sector, lines[0]).unwrap();
+    let at = sector.windows(WORD.len()).position(|w| w == WORD).expect("the board's command line has changed");
+    disk.write_all_at(format!("{:1$}", "module_blacklist=btrfs", WORD.len()).as_bytes(), lines[0] + at as u64).unwrap();
 }
 
 /// The offset of the one arm64 `Image` header in `range`, without reading the

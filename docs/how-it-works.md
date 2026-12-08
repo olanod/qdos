@@ -131,6 +131,10 @@ An update bundle is one file, read from the start of a disk:
 - **Healthy** means: 30 s after the root was mounted, the system is still ready and
   the root still writable. A trial then commits. Nothing else counts: not the
   network, the MCU or the user process.
+- **A trial that does not commit** within 2 minutes of the system process's start
+  (its root never mounted, the commit failed, or it was not ready) ends the system
+  process with a failure, so the committed slot boots next. A boot with lost state
+  has no such limit: it has no committed slot to go back to.
 - **The supervisor's policy:** when the system process exits with 0 the machine
   powers off, and with 42 it restarts. Anything else is a failure: the supervisor
   keeps the last 256 KiB of its log in `/qdos/log/failure`, then restarts if the

@@ -62,6 +62,9 @@ enum Action {
 /// How long the root stays mounted before the running slot counts as healthy and a
 /// trial commits (docs/how-it-works.md, "Health and the watchdog").
 const HEALTHY: Duration = Duration::from_secs(30);
+/// How long a trial has to commit, from the system's start: about twice what the
+/// root's tries take at most, then `HEALTHY`.
+const TRIAL: Duration = Duration::from_secs(120);
 
 /// Mounts /dev, /proc, /sys and /run, reads the boot script's arguments, then loads
 /// the board's modules, the last that may be loaded. Starts the companion's task if
@@ -122,6 +125,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         trust,
         updater: None,
         healthy_at: None,
+        commit_by: trial_deadline(&args, slot, Instant::now()),
         ifaces: HashMap::new(),
         net,
         uevents,
@@ -261,6 +265,14 @@ impl<'a> BootArgs<'a> {
     }
 }
 
+/// When a boot that started at `now` must have committed: a trial the boot script
+/// consumed, whose restart boots the committed slot. Not a boot with lost state,
+/// which has no committed slot to go back to, nor one without a slot, which commits
+/// nothing.
+fn trial_deadline(args: &BootArgs, slot: Option<Slot>, now: Instant) -> Option<Instant> {
+    slot.filter(|_| args.trial).map(|_| now + TRIAL)
+}
+
 /// Loads the modules `/lib/modules/order` names, in its order. They are the only
 /// ones in the image, and nothing a device sends picks one.
 async fn load_modules() {
@@ -315,6 +327,9 @@ pub struct Devices {
     updater: Option<update::Updater>,
     /// When the slot counts as healthy and may commit; set when the root is mounted.
     healthy_at: Option<Instant>,
+    /// A trial not committed by then ends the system process: the root never
+    /// mounted, the commit failed or the system was not ready.
+    commit_by: Option<Instant>,
     displays: display::Displays,
     /// Network interfaces and their last link state.
     ifaces: HashMap<String, LinkState>,
@@ -323,7 +338,8 @@ pub struct Devices {
 }
 
 impl Devices {
-    /// Looks at what exists, then handles uevents. Returns only if receiving fails.
+    /// Looks at what exists, then handles uevents. Returns only if receiving fails, or
+    /// a trial did not commit in time.
     pub async fn run(mut self) -> io::Result<()> {
         self.scan().await;
         let mut buf = vec![0u8; 8192];
@@ -364,6 +380,7 @@ impl Devices {
                     if let (true, Some(root), Some(slot)) = (ready, &self.root, self.slot)
                         && storage::commit(root, slot).await
                     {
+                        self.commit_by = None;
                         if let Some(updater) = &self.updater {
                             updater.committed();
                         }
@@ -371,6 +388,17 @@ impl Devices {
                             mcu.committed.send_replace(true);
                         }
                     }
+                },
+                // The supervisor restarts at once in a trial, and the committed slot boots.
+                // Logged here: the network task, whose inbox this takes along, may be
+                // reported as the one that ended.
+                () = sleep_until(self.commit_by) => {
+                    let root = if self.root.is_some() { "" } else { ", no root was mounted" };
+                    warn!(
+                        "The trial did not commit within {} s{root}: it ends, and the committed slot boots next",
+                        TRIAL.as_secs()
+                    );
+                    return Err(io::Error::other("the trial did not commit in time"));
                 },
             }
         }
@@ -779,7 +807,29 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BootArgs, Duration, Instant, MIN_USER_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, memory_limit};
+    use super::{
+        BootArgs, Duration, HEALTHY, Instant, MIN_USER_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL, memory_limit,
+        storage::GPT_READ_LIMIT, trial_deadline,
+    };
+
+    #[test]
+    fn only_a_consumed_trial_must_commit_in_time() {
+        let now = Instant::now();
+        let deadline = |cmdline| trial_deadline(&BootArgs::parse(cmdline), Some(Slot::B), now);
+        assert_eq!(deadline("qd.slot=B qd.trial"), Some(now + TRIAL));
+        assert_eq!(deadline("qd.slot=B qd.state=lost"), None, "lost state has no slot to go back to");
+        assert_eq!(deadline("qd.slot=B"), None);
+        assert_eq!(trial_deadline(&BootArgs::parse("qd.trial"), None, now), None, "no slot");
+    }
+
+    /// A root found at the start that fails all but its last try, each after the
+    /// GPT's time limit, still leaves the trial time to commit.
+    #[test]
+    fn a_trial_has_time_for_the_roots_tries_and_health() {
+        let waits = (1..ROOT_TRIES).map(|failure| ROOT_RETRY * failure).sum::<Duration>();
+        let root = GPT_READ_LIMIT * ROOT_TRIES + waits;
+        assert!(root + HEALTHY < TRIAL / 3 * 2, "{root:?} and {HEALTHY:?} leave too little of {TRIAL:?}");
+    }
 
     #[test]
     fn a_failed_root_is_tried_again_a_few_times_after_a_growing_wait() {
