@@ -53,7 +53,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, user processes that misbehave, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
-| `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and a trial that never commits, rolled back after its 2 minutes (about 2.5 minutes) |
+| `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |
 | `just rc` / `just run_container` | run the daemon in a podman container |
 | `just firmware [bin]` | build the T4-S3 firmware and its flash image (needs `espup`'s toolchain) |
 | `just flash [bin] [tty]` | build it and write it into the T4-S3 through its ROM |

@@ -702,7 +702,7 @@ fn bundle_of(image: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Applies `bundle` to the slot at `range` of `disk`, as the updater does.
+/// Applies `bundle` to the slot at `range` of `disk`, as the updater does after its check of the image.
 fn apply_bundle(disk: &File, range: Range<u64>, mut bundle: &[u8]) -> Result<(), bundle::Error> {
     let key = bundle_key().verifying_key();
     let accept = Accept { key: &key, board: BOARD };

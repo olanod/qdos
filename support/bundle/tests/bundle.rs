@@ -100,7 +100,7 @@ impl Slot for MemSlot {
     }
 }
 
-/// The header read and checked, then the image written, as the updater does.
+/// The header read and checked, then the image written, as the updater does after its check of the image.
 fn apply(mut bundle: &[u8], accept: &Accept, slot: &mut impl Slot) -> Result<Manifest, Error> {
     let verified = read_header(&mut bundle, accept)?;
     write_image(&mut bundle, &verified.manifest, slot)?;
