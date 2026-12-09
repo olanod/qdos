@@ -141,7 +141,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
             let plugged = Instant::now();
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
             println!("waited {:?} for the hot-plugged disk to be seen", plugged.elapsed());
-            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log, "test").is_empty());
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && got_all(log, "test"));
             // Read through the keyboard's descriptor; ctrl-alt-del's own keys race the stop.
             vm.monitor("sendkey a");
             vm.wait_until(USER_TIMEOUT, |log| log.contains(&read_line(log, KEY_A)));
@@ -175,9 +175,7 @@ fn each_app_gets_only_what_it_was_granted() {
     let ready = "Essential app granted is ready";
     let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(&e.as_str()));
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| {
-            log.contains(ready) && missing_received(log, "granted").is_empty() && all_reached(log)
-        });
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(ready) && got_all(log, "granted") && all_reached(log));
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
@@ -193,20 +191,44 @@ fn each_app_gets_only_what_it_was_granted() {
     vm.check_board(&[BOOT_MARKERS, &seen].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
 }
 
-/// In the two-app image the optional `other` forks a child and exits after its
-/// Hello: the daemon says so, and serves `granted` on, which gets the events that
-/// follow, the stop among them, and is stopped as before.
+/// In the two-app image `granted` forks a child and exits once it has the state, at
+/// each of its runs. The daemon starts it again after a second, afresh: the new
+/// process gets its Hello, the state, and its lease and keyboard again. `other` is
+/// told that `granted` ended and runs again, is served on, and is stopped as before.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn an_app_that_exits_leaves_the_others_served() {
-    let mut vm = boot_two_apps("an_app_that_exits_leaves_the_others_served", "qd.user-test=other:exit");
-    let ended = "app: App other ended: exit code 0";
+fn an_app_that_exits_is_started_again() {
+    let mut vm = boot_two_apps("an_app_that_exits_is_started_again", "qd.user-test=granted:exit");
+    let (ended, again) = ("app: App granted ended: exit code 0", "app: App granted: starting again in 1 s");
+    let other = " INFO app: other: got: app granted";
+    let told = |log: &str| after(log, &format!("{other} ended"), &format!("{other} running"));
+    // A run after the first that the daemon started, as its pid shows, and that got
+    // all it should, its lease and keyboard among them.
+    let served = |log: &str| {
+        let served = |&(pid, run): &(u32, &str)| {
+            log.contains(&format!(" INFO app: Started app granted (pid {pid}, ")) && got_all(run, "granted")
+        };
+        runs(log, "granted").into_iter().skip(1).find(served).map(|(pid, _)| pid)
+    };
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(ended) && missing_received(log, "granted").is_empty());
+        vm.wait_until(USER_TIMEOUT * 3, |log| served(log).is_some() && told(log));
         vm.end("ctrl-alt-delete");
     }
-    let stopping = " INFO app: granted: got: system stopping";
-    vm.check_board(BOOT_MARKERS, &[ended, stopping, "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF]);
+    let log = vm.log();
+    let first = runs(&log, "granted").first().map(|&(pid, _)| pid);
+    assert!(served(&log).is_some(), "no run of app granted after the first ({first:?}) got all it should");
+    assert!(told(&log), "app other was not told that granted ended and runs again");
+    let stopped = ["System shutting down", "app: App other stopped", UNMOUNT_MARKER, POWER_OFF];
+    vm.check_board(BOOT_MARKERS, &[&[ended, again, " INFO app: Started app granted (pid "][..], &stopped].concat());
+}
+
+/// The runs of the stand-in that runs as the app `app`, in their order, each its pid
+/// and the lines it printed: all its runs write to one pipe, so each run's lines
+/// follow its report of its pid and come before the next run's.
+fn runs<'a>(log: &'a str, app: &str) -> Vec<(u32, &'a str)> {
+    let pid = format!(" INFO app: {app}: pid: ");
+    let runs = log.split(&pid).skip(1);
+    runs.filter_map(|run| Some((run.lines().next()?.trim().parse().ok()?, run))).collect()
 }
 
 /// Boots the image of the tests' two-app distro, which `just smoke` packs into
@@ -286,55 +308,66 @@ fn what_the_system_leaves_is_killed() {
     vm.check_board(&[BOOT_MARKERS, &[USER_READY]].concat(), &ending);
 }
 
-/// The stand-in forks a child, then sends a second Hello: the daemon kills both,
-/// and the system runs on and stops cleanly.
+/// The stand-in forks a child, then sends a second Hello: the daemon kills both and
+/// starts it again, and the system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_breaks_the_protocol_is_killed() {
-    let ended = ["app: App test sent a second Hello: killing it", "App test ended: signal 9"];
+    let ended = ["app: App test sent a second Hello", "App test ended: signal 9", AGAIN];
     app_ends("an_app_that_breaks_the_protocol_is_killed", "second-hello", &ended);
 }
 
-/// The stand-in forks a child, then exits: the daemon kills the child, and the
-/// system runs on and stops cleanly.
+/// The stand-in forks a child, then exits once it has the state: the daemon kills
+/// the child and starts it again, and the system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_leaves_the_system_running() {
-    let ended = ["app: App test ended: exit code 0"];
+    let ended = ["app: App test ended: exit code 0", AGAIN];
     app_ends("an_app_that_exits_leaves_the_system_running", "exit", &ended);
 }
 
 /// The stand-in forks a child, then fills memory: past its cgroup's limit the
-/// kernel kills it, the daemon says why, and the system runs on and stops cleanly.
+/// kernel kills it, the daemon says why and starts it again, and the system runs on
+/// and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_runs_out_of_memory_is_killed() {
-    let ended = ["App test ended: signal 9", "App test was killed for want of memory: it reached its memory limit"];
+    let oom = "App test was killed for want of memory: it reached its memory limit";
+    let ended = ["App test ended: signal 9", oom, AGAIN];
     app_ends("an_app_that_runs_out_of_memory_is_killed", "oom", &ended);
 }
 
+/// The daemon's line once the stand-in ended for the first time: it is started
+/// again, and does the same at each run.
+const AGAIN: &str = "app: App test: starting again in 1 s";
+
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
-/// order, and the supervisor's reap of the stand-in's child before the system
-/// stops on ctrl-alt-del, and nothing left at the stop. The reap is not ordered
-/// against the daemon's lines: an OOM kill takes the child with the stand-in. Of
-/// the stand-in only the child's pid, printed before its end: what it prints
-/// after races its kill.
+/// order, then its second start of the stand-in, which does the same and ends, and
+/// the supervisor's reap of the first run's child before the system stops on
+/// ctrl-alt-del, in the wait before a third start, and nothing left at the stop.
+/// Each start had a new cgroup. The reap is not ordered against the daemon's lines:
+/// an OOM kill takes the child with the stand-in. Of the stand-in only the child's
+/// pid, printed before its end: what it prints after races its kill.
 fn app_ends(test: &str, word: &str, ended: &[&str]) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
-    let last = ended[ended.len() - 1];
+    let (started_again, again_in_2) = (" INFO app: Started app test (pid ", "app: App test: starting again in 2 s");
     // Reaped by the supervisor, its parent once the stand-in is gone.
     let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
     let mut before_stop = String::new();
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(last) && reaped(log));
+        let again = |log: &str| ended.last().is_some_and(|last| after(log, last, again_in_2));
+        vm.wait_until(USER_TIMEOUT * 2, |log| again(log) && reaped(log));
         before_stop = vm.log();
         vm.end("ctrl-alt-delete");
     }
-    vm.check_board(BOOT_MARKERS, &[ended, &["System shutting down", UNMOUNT_MARKER, POWER_OFF]].concat());
-    let child = child_reaped(&vm.log());
+    let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
+    vm.check_board(BOOT_MARKERS, &[ended, &[started_again, again_in_2], &stopped].concat());
+    let log = vm.log();
+    let child = child_reaped(&log);
     assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");
-    // The child died seconds before the stop, so it cannot be counted here.
-    assert!(!vm.log().contains("reaped what was left"), "a process was left at the stop");
+    // Each run's child died with its run, before the stop, so none can be counted here.
+    assert!(!log.contains("reaped what was left"), "a process was left at the stop");
+    assert!(!log.contains("last cgroup cannot be removed"), "a start found its last cgroup in use");
 }
 
 /// The supervisor's line for the stand-in's child, from the pid it printed.
@@ -539,7 +572,7 @@ fn a_console_plugged_in_later_gets_the_companion_which_notices_a_silent_mcu() {
 fn a_companion_that_ends_is_started_again() {
     let (mut vm, mcu, _socket) = boot_with_mcu("a_companion_that_ends_is_started_again", "", true, &Media::packed());
     let ended = " WARN companion: Companion ended: exit code 1";
-    let failed = " WARN companion: Starting the companion on hvc0 failed";
+    let failed = " WARN companion: Companion did not start on hvc0";
     if vm.booted() {
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP));
         vm.monitor("device_del mcu");
@@ -678,9 +711,12 @@ fn received_by_all() -> [String; 4] {
 }
 
 /// Whether `line`, a message received, is one that reaches every app: those all
-/// must receive, the stop, and the interfaces, which come or not as the boot goes.
+/// must receive, the stop, how the apps run, and the interfaces, which come or not
+/// as the boot goes.
 fn reaches_all(line: &str) -> bool {
-    received_by_all().contains(&line.to_string()) || line == "system stopping" || line.starts_with("interface ")
+    received_by_all().contains(&line.to_string())
+        || line == "system stopping"
+        || ["interface ", "app "].iter().any(|kind| line.starts_with(kind))
 }
 
 /// What the stand-in that runs as the app `app`, granted the display and input,
@@ -691,7 +727,9 @@ fn reaches_all(line: &str) -> bool {
 /// differ between boards.
 fn missing_received(log: &str, app: &str) -> Vec<String> {
     let keyboard = board(&var("QDOS_BOARD")).keyboard;
-    let devices = [
+    let own = [
+        // Started before it said Hello.
+        format!("app {app} running"),
         // With its lease, which holds the card's CRTC and connector, and through
         // which it sets the connector's first mode, QEMU's default size, with a
         // buffer of its own. It cannot open the card again through /proc: no
@@ -707,7 +745,12 @@ fn missing_received(log: &str, app: &str) -> Vec<String> {
         ),
     ];
     let got = received(log, app);
-    received_by_all().into_iter().chain(devices).filter(|e| !got.iter().any(|line| matches(e, line))).collect()
+    received_by_all().into_iter().chain(own).filter(|e| !got.iter().any(|line| matches(e, line))).collect()
+}
+
+/// Whether the stand-in that runs as the app `app` received all it must.
+fn got_all(log: &str, app: &str) -> bool {
+    missing_received(log, app).is_empty()
 }
 
 /// What the stand-in reads from the keyboard's descriptor as `a` is pressed.

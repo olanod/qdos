@@ -47,8 +47,8 @@ impl Devices {
 }
 
 /// The host's cgroups are not the container's.
-pub fn app_cgroup(_name: &str, _apps: usize) -> Option<OwnedFd> {
-    None
+pub fn app_cgroup(_name: &str, _apps: u32) -> io::Result<Option<OwnedFd>> {
+    Ok(None)
 }
 
 /// The host owns /qdos: there is nothing to unmount.

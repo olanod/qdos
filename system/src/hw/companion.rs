@@ -32,7 +32,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::child::{Child, how};
+use crate::child::{Backoff, Child, Failure};
 use firmware::{Carried, Firmware, Hand, OutOfTurn};
 
 const PROGRAM: &str = "/companion";
@@ -41,12 +41,6 @@ const CONFIG: &str = "/etc/qdos/companion";
 /// Its uid and gid: not root's, and below the apps', from 1000, which can then
 /// neither signal nor trace it. They own nothing on the device.
 const ID: u32 = 999;
-/// The wait before it is started again: from `RESTART`, doubled after each run
-/// shorter than `STABLE`, up to `RESTART_MAX`. A crash loop then costs a start
-/// every half a minute, and a device that cannot be opened a line as often.
-const RESTART: Duration = Duration::from_secs(1);
-const RESTART_MAX: Duration = Duration::from_secs(32);
-const STABLE: Duration = Duration::from_secs(60);
 /// How long a stop waits for the kill to end it.
 const KILLED: Duration = Duration::from_millis(100);
 /// The daemon reads a report at most this often: what a companion sends faster
@@ -84,13 +78,16 @@ impl Companion {
         Self { stop, task: tokio::spawn(supervise(device, committed, firmware, cgroup, stopped)) }
     }
 
-    /// Kills it, and waits `KILLED` for its end.
+    /// Stops its task: the running companion is killed and given `KILLED` to end,
+    /// and none is started again.
     pub async fn stop(self) {
         drop(self.stop);
         let _ = self.task.await;
     }
 }
 
+/// Starts the companion on the tty `device` names, and once it did not start or
+/// its run failed, says why and starts it again after a wait, until `stop`.
 async fn supervise(
     mut device: watch::Receiver<Option<String>>,
     mut committed: watch::Receiver<bool>,
@@ -98,7 +95,7 @@ async fn supervise(
     cgroup: Option<OwnedFd>,
     mut stop: oneshot::Receiver<()>,
 ) {
-    let mut wait = Backoff::default();
+    let mut backoff = Backoff::default();
     loop {
         let name = tokio::select! {
             name = device.wait_for(Option::is_some) => match name {
@@ -110,42 +107,29 @@ async fn supervise(
         };
         let started = Instant::now();
         match spawn(&name, cgroup.as_ref()) {
+            Err(e) => warn!("Companion did not start on {name}: {e}"),
             Ok(running) => {
-                let stopped = running.run(&mut firmware, &mut committed, &mut stop).await;
+                let ran = running.run(&mut firmware, &mut committed, &mut stop).await;
                 firmware.ended();
-                if stopped {
-                    return;
+                let Err(why) = ran else { return };
+                warn!("Companion {why}");
+                if let Failure::Fault(_) = why {
+                    running.child.kill();
+                    let Some(ended) = running.child.killed(&mut stop).await else {
+                        running.stop().await;
+                        return;
+                    };
+                    warn!("Companion ended: {ended}");
                 }
             }
-            Err(e) => warn!("Starting the companion on {name} failed: {e}"),
         }
-        let wait = wait.after(started.elapsed());
+        let wait = backoff.next(started.elapsed());
         info!("Companion: starting again in {} s if its device is there", wait.as_secs());
         tokio::select! {
-            () = sleep(wait) => {}
+            biased;
             _ = &mut stop => return,
+            () = sleep(wait) => {}
         }
-    }
-}
-
-/// The wait before each start.
-struct Backoff(Duration);
-
-impl Default for Backoff {
-    fn default() -> Self {
-        Self(RESTART)
-    }
-}
-
-impl Backoff {
-    /// The wait after a run of `ran`.
-    fn after(&mut self, ran: Duration) -> Duration {
-        if ran >= STABLE {
-            self.0 = RESTART;
-        }
-        let wait = self.0;
-        self.0 = (wait * 2).min(RESTART_MAX);
-        wait
     }
 }
 
@@ -159,11 +143,11 @@ struct Running {
 fn spawn(name: &str, cgroup: Option<&OwnedFd>) -> io::Result<Running> {
     let tty = OwnedFd::from(tty::Tty::open(Path::new("/dev").join(name))?);
     let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let socket = AsyncFd::with_interest(ours, Interest::READABLE)?;
     let mut command = std::process::Command::new(PROGRAM);
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let fds = [(tty.as_fd(), TTY_FD), (theirs.as_fd(), SYSTEM_FD)];
     let child = Child::spawn(&mut command, ID, cgroup, &fds)?;
-    let socket = AsyncFd::with_interest(ours, Interest::READABLE).inspect_err(|_| child.kill())?;
     info!("Started the companion on {name} (pid {}, {})", child.pid, credentials(child.pid));
     Ok(Running { child, socket })
 }
@@ -179,43 +163,40 @@ fn credentials(pid: u32) -> String {
 }
 
 impl Running {
-    /// Serves it until it ends, breaks the protocol or `stop`, and then kills it.
-    /// True if stopped.
-    async fn run(self, firmware: &mut Firmware, committed: &mut watch::Receiver<bool>, stop: &mut oneshot::Receiver<()>) -> bool {
+    /// Serves it until it ends, breaks the protocol or `stop`. Ok once `stop` came
+    /// and it was stopped. Otherwise why its run failed; one that broke the
+    /// protocol is left running.
+    async fn run(
+        &self,
+        firmware: &mut Firmware,
+        committed: &mut watch::Receiver<bool>,
+        stop: &mut oneshot::Receiver<()>,
+    ) -> Result<(), Failure<Fault>> {
         let fault = tokio::select! {
             biased;
-            _ = &mut *stop => return self.stop().await,
-            ended = self.child.exited() => {
-                warn!("Companion ended: {}", how(ended));
-                return false;
+            _ = &mut *stop => {
+                self.stop().await;
+                return Ok(());
             }
+            ended = self.child.exited() => return Err(Failure::Exited(ended)),
             fault = serve(&self.socket, firmware, committed) => fault,
         };
         // It closes its descriptors as it ends: what ended it follows.
         if let Fault::Closed = fault
             && let Ok(ended) = timeout(KILLED, self.child.exited()).await
         {
-            warn!("Companion ended: {}", how(ended));
-            return false;
+            return Err(Failure::Exited(ended));
         }
-        warn!("Companion {fault}: killing it");
-        self.child.kill();
-        tokio::select! {
-            _ = stop => self.stop().await,
-            ended = self.child.exited() => {
-                warn!("Companion ended: {}", how(ended));
-                false
-            }
-        }
+        Err(Failure::Fault(fault))
     }
 
-    async fn stop(self) -> bool {
+    /// Kills it, and logs how it ended if it does within `KILLED`.
+    async fn stop(&self) {
         self.child.kill();
         match timeout(KILLED, self.child.exited()).await {
-            Ok(ended) => info!("Companion stopped: {}", how(ended)),
+            Ok(ended) => info!("Companion stopped: {ended}"),
             Err(_) => warn!("Companion did not stop"),
         }
-        true
     }
 }
 
@@ -323,16 +304,6 @@ async fn recv(socket: &AsyncFd<OwnedFd>) -> Result<Report, Fault> {
 mod tests {
     use super::*;
     use rustix::net::{SendFlags, send};
-
-    #[test]
-    fn the_wait_doubles_to_its_limit_and_starts_over_after_a_stable_run() {
-        let mut wait = Backoff::default();
-        let short = Duration::from_millis(10);
-        let waits: Vec<_> = (0..8).map(|_| wait.after(short).as_secs()).collect();
-        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 32, 32]);
-        assert_eq!(wait.after(STABLE), RESTART);
-        assert_eq!(wait.after(STABLE - short), RESTART * 2);
-    }
 
     /// Each report as the companion sends it is read; anything else is a fault.
     #[tokio::test]

@@ -4,7 +4,8 @@
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
 //! serial console. With `qd.user-test=second-hello`, `=exit` or `=oom` on the
 //! kernel command line it forks a child that only waits, then breaks the protocol,
-//! exits, or fills memory until it is killed; with `=ignore-term` it ignores
+//! exits once it has the state, or fills memory until it is killed; each run that
+//! the daemon starts again does the same. With `=ignore-term` it ignores
 //! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
 //! writes to its stderr without pause; with `=companion` it tries to kill the
 //! companion process; with `=unready` it never says it is ready.
@@ -17,6 +18,7 @@ use std::{
     io::IoSliceMut,
     iter,
     mem::MaybeUninit,
+    ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{fs::MetadataExt, net::UnixStream},
@@ -26,7 +28,7 @@ use std::{
 };
 
 use qdos_system_api::{
-    Event, FromUser, MAX_TO_USER, ToUser, VERSION, decode, display, encode, input, network, storage, system,
+    Event, FromUser, MAX_TO_USER, ToUser, VERSION, apps, decode, display, encode, input, network, storage, system,
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -136,22 +138,17 @@ fn talk(connection: &OwnedFd) {
     if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
         return eprintln!("got: error {e}");
     }
-    // What a VM test asks of it: leave a process of its own behind, then break
-    // the protocol, exit, or fill memory; or outlast the stop's SIGTERM, filling
-    // the log or not; or never say it is ready.
-    let word = test_word();
-    match word.as_deref() {
-        Some("second-hello") => {
+    let test = Test::asked();
+    match test {
+        Some(Test::SecondHello) => {
             fork_idle();
             if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
                 eprintln!("got: error {e}");
             }
         }
-        Some("exit") => {
-            fork_idle();
-            std::process::exit(0);
-        }
-        Some("oom") => {
+        // It exits at `system ready`.
+        Some(Test::Exit) => fork_idle(),
+        Some(Test::Oom) => {
             fork_idle();
             // Filled, not zeroed, so each page is touched.
             let mut held = Vec::new();
@@ -160,9 +157,9 @@ fn talk(connection: &OwnedFd) {
             }
         }
         // SAFETY: sets a disposition, and no handler.
-        Some("ignore-term") => drop(unsafe { signal(SIGTERM, SIG_IGN) }),
-        Some("companion") => kill_companion(),
-        Some("flood") => {
+        Some(Test::IgnoreTerm) => drop(unsafe { signal(SIGTERM, SIG_IGN) }),
+        Some(Test::Companion) => kill_companion(),
+        Some(Test::Flood) => {
             // SAFETY: as above.
             unsafe { signal(SIGTERM, SIG_IGN) };
             let line = [&[b'x'; 4095][..], b"\n"].concat();
@@ -170,9 +167,13 @@ fn talk(connection: &OwnedFd) {
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
             }
         }
-        _ => {}
+        Some(Test::Unready) | None => {}
     }
-    let says_ready = word.as_deref() != Some("unready");
+    let at_ready = match test {
+        Some(Test::Exit) => AtReady::Exit,
+        Some(Test::Unready) => AtReady::Silent,
+        _ => AtReady::Say,
+    };
     let mut buf = vec![0; MAX_TO_USER];
     // By id, each with whether it is still read: one that failed is only held.
     let mut devices: BTreeMap<u32, (Device, bool)> = BTreeMap::new();
@@ -186,7 +187,7 @@ fn talk(connection: &OwnedFd) {
         }
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
         // The connection first: at a stop, `Stopping` is sent before the revoke.
-        if ready[0] && !receive(connection, &mut buf, &mut devices, &mut leases, says_ready) {
+        if ready[0] && receive(connection, &mut buf, &mut devices, &mut leases, at_ready).is_break() {
             break;
         }
         for (id, _) in polled.iter().zip(&ready[1..]).filter(|(_, ready)| **ready) {
@@ -265,16 +266,16 @@ fn open_again(fd: &OwnedFd) -> String {
 }
 
 /// Receives and prints one message, and keeps the device or lease it gives. At
-/// `system ready`, the last of the state in the order of its keys, says it is ready
-/// itself if it `says_ready`; after a `Lagged` again, which changes nothing. False
-/// at the connection's end.
+/// `system ready`, the last of the state in the order of its keys, does what
+/// `at_ready` says; after a `Lagged` again, which changes nothing. Breaks at the
+/// connection's end.
 fn receive(
     connection: &OwnedFd,
     buf: &mut [u8],
     devices: &mut BTreeMap<u32, (Device, bool)>,
     leases: &mut BTreeMap<String, Lease>,
-    says_ready: bool,
-) -> bool {
+    at_ready: AtReady,
+) -> ControlFlow<()> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let flags = RecvFlags::TRUNC | RecvFlags::CMSG_CLOEXEC;
@@ -282,7 +283,7 @@ fn receive(
         Ok(received) => received,
         Err(e) => {
             eprintln!("got: error {e}");
-            return false;
+            return ControlFlow::Break(());
         }
     };
     let mut fds: Vec<OwnedFd> = control
@@ -296,7 +297,7 @@ fn receive(
         eprintln!("got: error: more than one descriptor");
     }
     let msg = match received.bytes {
-        0 => return false,
+        0 => return ControlFlow::Break(()),
         len if len > buf.len() => Err(format!("{len} bytes, over {MAX_TO_USER}")),
         len => decode(&buf[..len]).map_err(|e| format!("undecodable: {e}")),
     };
@@ -304,10 +305,11 @@ fn receive(
         Ok(msg) => msg,
         Err(e) => {
             eprintln!("got: {e}");
-            return true;
+            return ControlFlow::Continue(());
         }
     };
-    if says_ready && matches!(msg, ToUser::Event(Event::System(system::Event::Ready))) {
+    let ready = matches!(msg, ToUser::Event(Event::System(system::Event::Ready)));
+    if ready && at_ready == AtReady::Say {
         let sent = encode(&FromUser::Ready).map_err(|e| e.to_string());
         let sent = sent.and_then(|ready| net::send(connection, &ready, SendFlags::NOSIGNAL).map_err(|e| e.to_string()));
         if let Err(e) = sent {
@@ -356,7 +358,10 @@ fn receive(
             eprintln!("got: {}", line(&msg));
         }
     }
-    true
+    if ready && at_ready == AtReady::Exit {
+        std::process::exit(0);
+    }
+    ControlFlow::Continue(())
 }
 
 /// Prints each key pressed or released that `device` has; false once it fails.
@@ -407,6 +412,8 @@ fn line(msg: &ToUser) -> String {
             format!("input {} added: {} {:?}", d.id.0, format!("{:?}", d.kind).to_lowercase(), d.name)
         }
         Event::Input(input::Event::DeviceRemoved(id)) => format!("input {} removed", id.0),
+        Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
+        Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
 }
 
@@ -428,18 +435,56 @@ fn open_first(dir: &str, prefix: &str) {
     }
 }
 
-/// The last `qd.user-test=` word on the kernel command line for this app, which is
-/// named as its program.
-fn test_word() -> Option<String> {
-    let cmdline = fs::read_to_string("/proc/cmdline").ok()?;
-    let program = std::env::args().next()?;
-    let name = program.rsplit('/').next()?;
-    let words = cmdline.split_ascii_whitespace().filter_map(|word| word.strip_prefix("qd.user-test="));
-    let ours = words.filter_map(|word| match word.split_once(':') {
-        Some((app, word)) => (app == name).then_some(word),
-        None => Some(word),
-    });
-    ours.last().map(Into::into)
+/// What a VM test asks of it, besides its report: leave a process of its own
+/// behind, then break the protocol, exit, or fill memory; or outlast the stop's
+/// SIGTERM, filling the log or not; or try to kill the companion; or never say it
+/// is ready.
+enum Test {
+    SecondHello,
+    Exit,
+    Oom,
+    IgnoreTerm,
+    Flood,
+    Companion,
+    Unready,
+}
+
+impl Test {
+    /// The test the last `qd.user-test=` word on the kernel command line for this
+    /// app, which is named as its program, asks for. An unknown word is reported,
+    /// and asks for none.
+    fn asked() -> Option<Test> {
+        let cmdline = fs::read_to_string("/proc/cmdline").ok()?;
+        let program = std::env::args().next()?;
+        let name = program.rsplit('/').next()?;
+        let words = cmdline.split_ascii_whitespace().filter_map(|word| word.strip_prefix("qd.user-test="));
+        let mut ours = words.filter_map(|word| match word.split_once(':') {
+            Some((app, word)) => (app == name).then_some(word),
+            None => Some(word),
+        });
+        let test = match ours.next_back()? {
+            "second-hello" => Test::SecondHello,
+            "exit" => Test::Exit,
+            "oom" => Test::Oom,
+            "ignore-term" => Test::IgnoreTerm,
+            "flood" => Test::Flood,
+            "companion" => Test::Companion,
+            "unready" => Test::Unready,
+            word => {
+                eprintln!("qd.user-test: error: unknown word {word:?}");
+                return None;
+            }
+        };
+        Some(test)
+    }
+}
+
+/// What it does at `system ready`: says it is ready, says nothing, or exits.
+#[derive(Clone, Copy, PartialEq)]
+enum AtReady {
+    Say,
+    Silent,
+    Exit,
 }
 
 unsafe extern "C" {

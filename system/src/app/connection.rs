@@ -140,7 +140,7 @@ pub struct Connection {
     open: Open,
     /// The app, and what its distro grants it.
     app: App,
-    /// Told when the app is ready.
+    /// Where it says when the app is ready.
     essential: watch::Sender<Essential>,
 }
 
@@ -202,7 +202,7 @@ impl Connection {
                     }
                     // Only an essential app is waited for; a second changes nothing.
                     FromUser::Ready => {
-                        if self.essential.send_if_modified(|told| told.waiting.remove(&self.app.name)) {
+                        if self.essential.send_if_modified(|essential| essential.mark_ready(&self.app.name)) {
                             info!("Essential app {} is ready", self.app.name);
                         }
                     }
@@ -215,11 +215,6 @@ impl Connection {
                 },
             }
         }
-    }
-
-    /// The app failed: tells, if it is essential.
-    pub fn failed(&self) {
-        self.essential.send_if_modified(|told| told.fail(&self.app));
     }
 
     /// At a stop, what is queued and the events not sent yet, up to `Stopping`, go
@@ -348,7 +343,7 @@ fn event_needs(event: &Event) -> Option<Grant> {
     match event {
         Event::Display(_) => Some(Grant::Display),
         Event::Input(_) => Some(Grant::Input),
-        Event::System(_) | Event::Storage(_) | Event::Network(_) => None,
+        Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
 }
 
@@ -430,6 +425,7 @@ mod tests {
         time::Duration,
     };
 
+    use qdos_system_api::apps;
     use rustix::net::{
         AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, SocketFlags, SocketType, recvmsg, socketpair,
     };
@@ -447,11 +443,11 @@ mod tests {
     const ALL: [Grant; 3] = [Grant::Display, Grant::Input, Grant::Power];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
-        told(open, granted, watch::channel(Essential::of(Some(&[]))).0)
+        connected(open, granted, watch::channel(Essential::of(&[])).0)
     }
 
-    /// The app `test`, whose readiness `essential` is told.
-    fn told(open: Open, granted: &[Grant], essential: watch::Sender<Essential>) -> (Connection, Peer) {
+    /// The app `test`, which tells `essential` when it is ready.
+    fn connected(open: Open, granted: &[Grant], essential: watch::Sender<Essential>) -> (Connection, Peer) {
         let (ours, theirs) =
             socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
         let peer = Peer { socket: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
@@ -639,6 +635,8 @@ mod tests {
             ToUser::Event(Event::Display(display::Event::ConnectorChanged(c))) => format!("changed {}", c.name),
             ToUser::Event(Event::Input(input::Event::DeviceAdded(info))) => format!("added {}", info.id.0),
             ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => format!("removed {}", id.0),
+            ToUser::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
+            ToUser::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
             ToUser::Event(event) => format!("{event:?}"),
         }
     }
@@ -669,6 +667,14 @@ mod tests {
 
     fn system_ready(bus: &Bus) {
         bus.lock().retain("system/ready", system::Event::Ready);
+    }
+
+    fn running(bus: &Bus, app: &str) {
+        bus.lock().retain(format!("apps/{app}"), apps::Event::Running(name(app)));
+    }
+
+    fn ended(bus: &Bus, app: &str) {
+        bus.lock().retain(format!("apps/{app}"), apps::Event::Ended(name(app)));
     }
 
     /// Fills the socket of an app that reads nothing meanwhile.
@@ -790,27 +796,27 @@ mod tests {
     /// An app gets the events and devices of the kinds it was granted and no other:
     /// in the state at its Hello, live, and in the state after `Lagged`, which 20
     /// events bring to its receiver of 16. Nothing it was not granted is opened for
-    /// it. The events of the system reach every app.
+    /// it. The events of the system and of the apps reach every app.
     #[tokio::test]
     async fn an_app_gets_only_what_it_was_granted() {
         let cases: [(&[Grant], [&[&str]; 3], usize); 4] = [
-            (&[], [&["hello", "Ready"], &[], &["lagged", "Ready"]], 0),
-            (&[Grant::Power], [&["hello", "Ready"], &[], &["lagged", "Ready"]], 0),
+            (&[], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
+            (&[Grant::Power], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (
                 &[Grant::Input],
                 [
-                    &["hello", "added 3 +fd", "Ready"],
-                    &["added 4 +fd", "removed 3"],
-                    &["lagged", "added 4 +fd", "Ready"],
+                    &["hello", "running ui", "added 3 +fd", "Ready"],
+                    &["added 4 +fd", "removed 3", "ended ui"],
+                    &["lagged", "ended ui", "added 4 +fd", "Ready"],
                 ],
                 3,
             ),
             (
                 &[Grant::Display],
                 [
-                    &["hello", "ready card0 +fd", "Ready"],
-                    &["ready card1 +fd", "changed Virtual-1", "lost card0"],
-                    &["lagged", "ready card1 +fd", "Ready"],
+                    &["hello", "running ui", "ready card0 +fd", "Ready"],
+                    &["ready card1 +fd", "changed Virtual-1", "lost card0", "ended ui"],
+                    &["lagged", "ended ui", "ready card1 +fd", "Ready"],
                 ],
                 3,
             ),
@@ -820,6 +826,7 @@ mod tests {
             ready(&t.bus, "card0");
             added(&t.bus, 3);
             system_ready(&t.bus);
+            running(&t.bus, "ui");
             t.peer.hello();
             assert_eq!(t.peer.all().await, initial, "{granted:?}");
             ready(&t.bus, "card1");
@@ -827,6 +834,7 @@ mod tests {
             changed(&t.bus, 1);
             removed(&t.bus, 3);
             lost(&t.bus, "card0");
+            ended(&t.bus, "ui");
             assert_eq!(t.peer.all().await, live, "{granted:?}");
             changed(&t.bus, 20);
             assert_eq!(t.peer.all().await, lagged, "{granted:?}");
@@ -875,7 +883,7 @@ mod tests {
         let cases = [("test", [true, false], vec![]), ("other", [false, false], vec![name("other")])];
         for (waited, changes, left) in cases {
             let (essential, mut rx) = watch::channel(Essential { waiting: [name(waited)].into(), failed: None });
-            let (connection, peer) = told(pipes(&[]).0, &[], essential);
+            let (connection, peer) = connected(pipes(&[]).0, &[], essential);
             let served = serve(connection, &Bus::new(16), &mpsc::channel(1).0);
             peer.hello();
             assert_eq!(peer.all().await, ["hello"]);
