@@ -1,13 +1,13 @@
 use qdos_system_api::network::LinkState;
 
 use crate::{
-    app::{Essential, Failed},
+    app::{Essential, Readiness},
     bus::Bus,
     network::{Iface, read_iface},
 };
 use bootstate::Slot;
 use rustix::{
-    fs::{Mode, OFlags, mkdirat, open, openat},
+    fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, unlinkat},
     io::Errno,
     mount::{MountFlags, mount},
     net::{
@@ -147,19 +147,30 @@ pub fn emergency_restart() {
     }
 }
 
-/// The cgroup the app `name`, one of `apps`, is to run in, made in a cgroup v2
-/// mounted at `/sys/fs/cgroup`: its directory, through which the app joins it and
-/// is killed with whatever it started; an OOM kill takes it whole. It runs at most
-/// `APP_PIDS` processes and uses at most an equal share of the apps' memory limit.
-/// It is made in `apps`, which the first call makes, and which holds that limit.
-/// Nothing if there can be no cgroup.
-pub fn app_cgroup(name: &str, apps: usize) -> Option<OwnedFd> {
+/// The cgroup the app `name`, one of `apps`, is to run in, made afresh for each of
+/// its starts in a cgroup v2 mounted at `/sys/fs/cgroup`: its directory, through
+/// which the app joins it and is killed with whatever it started; an OOM kill takes
+/// it whole. It runs at most `APP_PIDS` processes and uses at most an equal share of
+/// the apps' memory limit. It is made in `apps`, which the first call makes, and
+/// which holds that limit. Nothing if there can be no cgroup. Fails while the last
+/// run's cgroup cannot be removed, such as while a process of it is still dying.
+pub fn app_cgroup(name: &str, apps: u32) -> io::Result<Option<OwnedFd>> {
     static APPS: OnceLock<Option<(OwnedFd, Option<u64>)>> = OnceLock::new();
-    let (all, limit) = APPS.get_or_init(apps_cgroup).as_ref()?;
-    let app = make_cgroup(all, name)
-        .inspect_err(|e| warn!("No cgroup for app {name}: what it starts can outlive it: {e}"))
-        .ok()?;
-    let memory = limit.map(|limit| (limit / apps.max(1) as u64).to_string());
+    let Some((all, limit)) = APPS.get_or_init(apps_cgroup) else { return Ok(None) };
+    // The last run's, which its kill emptied: its counts, of OOM kills among them,
+    // start over.
+    match unlinkat(all, name, AtFlags::REMOVEDIR) {
+        Ok(()) | Err(Errno::NOENT) => {}
+        Err(e) => return Err(io::Error::new(e.kind(), format!("its last cgroup cannot be removed: {e}"))),
+    }
+    let app = match make_cgroup(all, name) {
+        Ok(app) => app,
+        Err(e) => {
+            warn!("No cgroup for app {name}: what it starts can outlive it: {e}");
+            return Ok(None);
+        }
+    };
+    let memory = limit.map(|limit| (limit / u64::from(apps.max(1))).to_string());
     // Each holds without the others; the group kill without a limit too, for the
     // kernel's own OOM kill.
     let limits = [("pids.max", Some(APP_PIDS)), ("memory.max", memory.as_deref()), ("memory.oom.group", Some("1"))];
@@ -168,7 +179,7 @@ pub fn app_cgroup(name: &str, apps: usize) -> Option<OwnedFd> {
             warn!("No {file} for app {name}: {e}");
         }
     }
-    Some(app)
+    Ok(Some(app))
 }
 
 /// The cgroup of all apps, which holds their memory limit, all memory but
@@ -387,23 +398,24 @@ impl Devices {
         let mut buf = vec![0u8; 8192];
         let mut poll = time::interval(Duration::from_secs(2));
         loop {
-            // Seen whatever the boot, or `told` would wake the loop again at once.
-            let ready = essential.borrow_and_update().ready().map_err(Failed::clone);
+            // Seen whatever the boot, or `changed` would wake the loop again at once.
+            let ready = essential.borrow_and_update().ready();
             // Only a consumed trial waits for the essential apps: any other boot
             // commits once healthy, as one with lost state must, whose next update is
             // how a broken app gets mended.
             let open = self.commit_by.is_none()
                 || match ready {
-                    Ok(ready) => ready,
+                    Readiness::Ready => true,
+                    Readiness::Waiting => false,
                     // Once the root is mounted, which keeps the failure log; a root
                     // that never mounts leaves it to the deadline.
-                    Err(failed) if self.root.is_some() => {
+                    Readiness::Failed(failed) if self.root.is_some() => {
                         // The supervisor restarts at once in a trial, and the committed
                         // slot boots.
                         warn!("In the trial, {failed}: it ends, and the committed slot boots next");
                         return Err(io::Error::other(failed.to_string()));
                     }
-                    Err(_) => false,
+                    Readiness::Failed(_) => false,
                 };
             tokio::select! {
                 received = recv_uevents(&self.uevents, &mut buf) => {
@@ -451,13 +463,13 @@ impl Devices {
                     }
                 },
                 // Looked at again at the top.
-                () = told(&mut essential) => {},
+                () = changed(&mut essential) => {},
                 // The supervisor restarts at once in a trial, and the committed slot boots.
                 // Logged here: the network task, whose inbox this takes along, may be
                 // reported as the one that ended.
                 () = sleep_until(self.commit_by) => {
                     let root = if self.root.is_some() { "" } else { ", no root was mounted" };
-                    let waiting = Vec::from_iter(essential.borrow().waiting.iter().map(|name| name.to_string()));
+                    let waiting = Vec::from_iter(essential.borrow().waiting().map(ToString::to_string));
                     let waiting = match waiting.is_empty() {
                         true => String::new(),
                         false => format!("; it waited for essential apps {}", waiting.join(", ")),
@@ -600,8 +612,8 @@ impl Retries {
     }
 }
 
-/// Waits until the essential apps tell more; for ever once no app is left to.
-async fn told(essential: &mut watch::Receiver<Essential>) {
+/// Waits until more became of the essential apps; for ever once no app is left.
+async fn changed(essential: &mut watch::Receiver<Essential>) {
     if essential.changed().await.is_err() {
         std::future::pending().await
     }

@@ -1,6 +1,7 @@
 //! The apps an image runs, as its distro declares them, and what each may use. The
 //! image carries them in a manifest, a `Vec<App>` that `check` passes, encoded as
-//! the messages are, at `MANIFEST`, and each app's program at `/apps/<name>`.
+//! the messages are, at `MANIFEST`, and each app's program at `/apps/<name>`, and
+//! the events that tell every app how each app runs.
 
 use std::fmt;
 
@@ -19,6 +20,17 @@ pub struct App {
     /// A trial waits for the app unless it is optional: it commits only once the app
     /// is ready, and rolls back if the app fails before.
     pub optional: bool,
+}
+
+/// How an app runs. Every app gets these, its own included: they carry no
+/// authority. The state holds the last of each app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// It was started.
+    Running(Name),
+    /// It ended, broke the protocol or did not start: it is started again after a
+    /// wait, unless the system stops first.
+    Ended(Name),
 }
 
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
@@ -70,8 +82,8 @@ pub fn check(apps: &[App]) -> Result<(), Invalid> {
 }
 
 /// What an app may use. A fixed set the system implements: a distro cannot add one.
-/// An app gets the events that carry no authority, the system's, storage's and the
-/// network's, whatever it was granted.
+/// An app gets the events that carry no authority, the system's, storage's, the
+/// network's and the apps', whatever it was granted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Grant {

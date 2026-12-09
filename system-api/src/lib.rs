@@ -20,7 +20,7 @@ pub mod network;
 pub mod storage;
 pub mod system;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The largest message an app sends. None of them varies in length:
 /// the largest takes 7 bytes.
 pub const MAX_FROM_USER: usize = 16;
@@ -72,6 +72,7 @@ pub enum Event {
     Network(network::Event),
     Display(display::Event),
     Input(input::Event),
+    Apps(apps::Event),
 }
 
 macro_rules! from {
@@ -83,7 +84,7 @@ macro_rules! from {
         })*
     };
 }
-from!(System: system, Storage: storage, Network: network, Display: display, Input: input);
+from!(System: system, Storage: storage, Network: network, Display: display, Input: input, Apps: apps);
 
 /// `msg` as one datagram. Fails only for a type postcard cannot encode, such as a
 /// sequence of unknown length, which none of this crate's is.

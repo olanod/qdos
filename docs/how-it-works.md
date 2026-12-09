@@ -36,16 +36,28 @@ ends ("Health and the watchdog").
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card, which holds every CRTC and connector; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it. The events of the system, storage and the network
-  reach every app. Of `display` and of `input` there is one holder at most: qdboot
-  refuses a distro that gives either to two apps (#13).
+  which are `Refused` without it. The events of the system, storage, the network
+  and the apps reach every app. Of `display` and of `input` there is one holder at
+  most: qdboot refuses a distro that gives either to two apps (#13).
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
-commits only once every essential app has said it ("Health and the watchdog"). An
-app that ends, or breaks the protocol and is killed, is not started again, and its
-end is not the system's, unless it is essential and such a trial has not committed
-yet: then the trial ends. At a stop all apps get the stop at once.
+commits only once every essential app has said it ("Health and the watchdog").
+
+The system process is the apps' supervisor. An app that ends, breaks the protocol
+and is killed, or does not start is started again as the companion is: after 1 s,
+doubled after each run shorter than 60 s, up to 32 s. Each start is afresh: a new
+process in a new cgroup, with a new connection, over which it gets the state again
+after its Hello, and its devices; the last run's cgroup was killed whole and is
+removed first, or the start fails, and its devices were revoked. All its runs write
+to one pipe, read at its share of the log. Every app is told whether each app runs
+or ended (`apps::Event`), so that a UI can show one that keeps failing. An app's
+end never restarts or powers off the machine: the fix for an app that fails is the
+next update, and a distro that wants a harder policy, such as a reboot, gives an
+app `power`, which can watch these events and ask for it. In a consumed trial that
+has not committed, an essential app's failure is final: the trial ends ("Health and
+the watchdog"), and starting it again meanwhile changes nothing. At a stop all apps
+get the stop at once, and none is started again.
 
 ## The image
 
@@ -188,8 +200,8 @@ An update bundle is one file, read from the start of a disk:
   or, so that the failure log is kept, once the root is mounted; so does a manifest
   of apps that cannot be read, decoded or checked (an image without one has no
   apps). The warning of a trial that ran out of time names the essential apps it
-  still waited for. In any other boot, and after the commit, an app's end is
-  logged and nothing more.
+  still waited for. In any other boot, and after the commit, an app's failure only
+  has it started again ("Apps").
 - **The supervisor's policy:** when the system process exits with 0 the machine
   powers off, and with 42 it restarts. Anything else is a failure: the supervisor
   keeps the last 256 KiB of its log in `/qdos/log/failure`, then restarts if the

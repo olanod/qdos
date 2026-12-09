@@ -1,15 +1,17 @@
 //! The less-privileged processes the daemon starts, the apps and the
 //! companion: each as a user of its own with no capabilities, in a cgroup of its
-//! own, with only the descriptors it is given, watched through a pidfd.
+//! own, with only the descriptors it is given, watched through a pidfd. Their
+//! supervisors share [`Backoff`] and [`Failure`] to start them again.
 
 use std::{
-    io,
+    fmt, io,
     mem::ManuallyDrop,
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
         unix::process::CommandExt,
     },
-    process::{ChildStderr, Command},
+    process::Command,
+    time::Duration,
 };
 
 use rustix::{
@@ -23,12 +25,60 @@ use rustix::{
         set_thread_res_uid,
     },
 };
-use tokio::io::{Interest, unix::AsyncFd};
+use tokio::{
+    io::{Interest, unix::AsyncFd},
+    sync::oneshot,
+};
 use tracing::warn;
 
 /// Where the descriptors to pass are moved before the fork: above every number
 /// they are passed as, so that no `dup2` in the child replaces another's source.
 const ABOVE: RawFd = 10;
+
+/// The wait before a process that ended is started again: from `RESTART`, doubled
+/// after each run shorter than `STABLE`, up to `RESTART_MAX`. A crash loop then
+/// costs a start every half a minute, and a start that fails a line as often.
+const RESTART: Duration = Duration::from_secs(1);
+const RESTART_MAX: Duration = Duration::from_secs(32);
+const STABLE: Duration = Duration::from_secs(60);
+
+/// The wait before each start again, `RESTART` at first.
+pub struct Backoff(Duration);
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self(RESTART)
+    }
+}
+
+impl Backoff {
+    /// The wait after a run of `ran`, which doubles the next; a run of `STABLE` or
+    /// longer starts it over from `RESTART`.
+    pub fn next(&mut self, ran: Duration) -> Duration {
+        if ran >= STABLE {
+            self.0 = RESTART;
+        }
+        let wait = self.0;
+        self.0 = (wait * 2).min(RESTART_MAX);
+        wait
+    }
+}
+
+/// Why a run ended before a stop: the process ended, or it broke its protocol, `F`.
+#[derive(Debug)]
+pub enum Failure<F> {
+    Exited(Exit),
+    Fault(F),
+}
+
+impl<F: fmt::Display> fmt::Display for Failure<F> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Failure::Exited(ended) => write!(f, "ended: {ended}"),
+            Failure::Fault(fault) => write!(f, "{fault}"),
+        }
+    }
+}
 
 /// A started process, which nobody else reaps.
 pub struct Child {
@@ -36,7 +86,6 @@ pub struct Child {
     pidfd: AsyncFd<OwnedFd>,
     /// Its cgroup's `cgroup.kill`, which kills it and whatever it started.
     cgroup_kill: Option<OwnedFd>,
-    pub stderr: Option<ChildStderr>,
 }
 
 impl Child {
@@ -74,7 +123,7 @@ impl Child {
             .map_err(io::Error::from)
             .and_then(|pidfd| AsyncFd::with_interest(pidfd, Interest::READABLE));
         match pidfd {
-            Ok(pidfd) => Ok(Child { pid: child.id(), pidfd, cgroup_kill, stderr: child.stderr.take() }),
+            Ok(pidfd) => Ok(Child { pid: child.id(), pidfd, cgroup_kill }),
             // Not left running unwatched.
             Err(e) => {
                 let _ = child.kill();
@@ -85,15 +134,26 @@ impl Child {
     }
 
     /// Waits for it to end and reaps it.
-    pub async fn exited(&self) -> io::Result<WaitIdStatus> {
-        loop {
-            let mut ready = self.pidfd.readable().await?;
-            if let Some(status) =
-                waitid(WaitId::PidFd(self.pidfd.as_fd()), WaitIdOptions::EXITED | WaitIdOptions::NOHANG)?
-            {
-                return Ok(status);
+    pub async fn exited(&self) -> Exit {
+        let reaped = async {
+            loop {
+                let mut ready = self.pidfd.readable().await?;
+                let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
+                if let Some(status) = waitid(WaitId::PidFd(self.pidfd.as_fd()), options)? {
+                    return Ok(status);
+                }
+                ready.clear_ready();
             }
-            ready.clear_ready();
+        };
+        Exit(reaped.await)
+    }
+
+    /// Once it was killed: its end, or none if `stop` comes first.
+    pub async fn killed(&self, stop: &mut oneshot::Receiver<()>) -> Option<Exit> {
+        tokio::select! {
+            biased;
+            ended = self.exited() => Some(ended),
+            _ = stop => None,
         }
     }
 
@@ -142,18 +202,33 @@ fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd)], id: u32) -
 }
 
 /// How a process ended, as its reaper saw it.
-pub fn how(ended: io::Result<WaitIdStatus>) -> String {
-    match ended.map(|status| (status.exit_status(), status.terminating_signal())) {
-        Ok((Some(code), _)) => format!("exit code {code}"),
-        Ok((_, Some(signal))) => format!("signal {signal}"),
-        Ok(_) => "unknown".into(),
-        Err(e) => format!("waiting for it failed: {e}"),
+#[derive(Debug)]
+pub struct Exit(io::Result<WaitIdStatus>);
+
+impl fmt::Display for Exit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0.as_ref().map(|status| (status.exit_status(), status.terminating_signal())) {
+            Ok((Some(code), _)) => write!(f, "exit code {code}"),
+            Ok((_, Some(signal))) => write!(f, "signal {signal}"),
+            Ok(_) => write!(f, "unknown"),
+            Err(e) => write!(f, "waiting for it failed: {e}"),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_doubles_to_its_limit_and_starts_over_after_a_stable_run() {
+        let mut backoff = Backoff::default();
+        let short = Duration::from_millis(10);
+        let waits: Vec<_> = (0..8).map(|_| backoff.next(short).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 32, 32]);
+        assert_eq!(backoff.next(STABLE), RESTART);
+        assert_eq!(backoff.next(STABLE - short), RESTART * 2);
+    }
 
     /// Off root, the groups cannot be dropped: the spawn fails before the exec.
     #[test]

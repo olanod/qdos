@@ -2,11 +2,13 @@
 //! manifest declares (B5). Each gets one end of a socket pair as fd 3, its
 //! connection, and nothing else of the daemon's, and its stderr is logged. Each runs
 //! as a user of its own, in a cgroup of its own, and is killed with whatever it
-//! started.
+//! started. One that ends is started again afresh, after a wait ([`Backoff`]).
 
 use std::{
     collections::BTreeSet,
-    fmt, io, mem,
+    fmt,
+    fs::File,
+    io, mem,
     os::fd::{AsFd, OwnedFd, RawFd},
     process::{Command, Stdio},
     time::Duration,
@@ -20,7 +22,7 @@ use qdos_system_api::{
 use rustix::{
     fs::{Mode, OFlags, openat},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
-    process::{Signal, WaitIdStatus},
+    process::Signal,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
@@ -33,9 +35,9 @@ use tracing::{error, info, warn};
 
 use crate::{
     bus::Bus,
-    child::{Child, how},
+    child::{Backoff, Child, Exit, Failure},
 };
-use connection::{Connection, Device};
+use connection::{Connection, Device, Fault};
 
 mod connection;
 
@@ -65,14 +67,14 @@ const GRACE: Duration = Duration::from_millis(200);
 /// supervisor that reaps it.
 const KILLED: Duration = Duration::from_millis(100);
 
-/// The running apps, stopped when this is stopped or dropped.
+/// The apps' tasks, stopped when this is stopped or dropped.
 #[derive(Default)]
 pub struct Apps(Vec<(oneshot::Sender<()>, JoinHandle<()>)>);
 
 impl Apps {
-    /// Stops them all at once. Each gets what it was not sent yet and its
-    /// connection's end, `GRACE` to end, SIGTERM and `GRACE` again, then the kill;
-    /// each is reaped.
+    /// Stops them all at once, and starts none again. Each running one gets what it
+    /// was not sent yet and its connection's end, `GRACE` to end, SIGTERM and
+    /// `GRACE` again, then the kill; each is reaped.
     pub async fn stop(self) {
         // Each stop begins as its sender is dropped, all before any is waited for.
         let tasks: Vec<_> = self.0.into_iter().map(|(_, task)| task).collect();
@@ -82,14 +84,23 @@ impl Apps {
     }
 }
 
-/// What the essential apps of the manifest, those not optional, have told since the
-/// start: a trial commits once none is waiting, and rolls back if one failed before.
+/// What became of the essential apps of the manifest, those not optional, since
+/// the start: a trial commits once none is waiting, and rolls back if one failed
+/// before.
 #[derive(Debug, PartialEq)]
 pub struct Essential {
     /// Those not ready yet.
-    pub waiting: BTreeSet<Name>,
+    waiting: BTreeSet<Name>,
     /// What failed first.
-    pub failed: Option<Failed>,
+    failed: Option<Failed>,
+}
+
+/// Whether the essential apps are ready.
+#[derive(Debug, PartialEq)]
+pub enum Readiness {
+    Ready,
+    Waiting,
+    Failed(Failed),
 }
 
 /// What can fail a trial.
@@ -112,27 +123,39 @@ impl fmt::Display for Failed {
 }
 
 impl Essential {
-    /// At the start of the apps of `manifest`, none if it is broken: each essential
-    /// one waited for.
-    pub fn of(manifest: Option<&[App]>) -> Self {
-        let Some(apps) = manifest else {
-            return Essential { waiting: BTreeSet::new(), failed: Some(Failed::Manifest) };
-        };
+    /// At the start of `apps`: each essential one is waited for.
+    pub fn of(apps: &[App]) -> Self {
         let waiting = apps.iter().filter(|app| !app.optional).map(|app| app.name.clone()).collect();
         Essential { waiting, failed: None }
     }
 
-    /// Whether every essential app is ready, or what failed.
-    pub fn ready(&self) -> Result<bool, &Failed> {
+    /// At the start of the apps of a broken manifest: failed.
+    pub fn broken() -> Self {
+        Essential { waiting: BTreeSet::new(), failed: Some(Failed::Manifest) }
+    }
+
+    /// Ready once every essential app is, unless one failed first.
+    pub fn ready(&self) -> Readiness {
         match &self.failed {
-            Some(failed) => Err(failed),
-            None => Ok(self.waiting.is_empty()),
+            Some(failed) => Readiness::Failed(failed.clone()),
+            None if self.waiting.is_empty() => Readiness::Ready,
+            None => Readiness::Waiting,
         }
     }
 
-    /// `app` failed: kept if it is essential and nothing failed before. Tells
-    /// whether it was.
-    pub fn fail(&mut self, app: &App) -> bool {
+    /// The essential apps not ready yet.
+    pub fn waiting(&self) -> impl Iterator<Item = &Name> {
+        self.waiting.iter()
+    }
+
+    /// `app` said it is ready; true if it was waited for.
+    fn mark_ready(&mut self, app: &Name) -> bool {
+        self.waiting.remove(app)
+    }
+
+    /// `app` failed: kept if it is essential and nothing failed before, and then
+    /// true.
+    fn mark_failed(&mut self, app: &App) -> bool {
         let first = !app.optional && self.failed.is_none();
         if first {
             self.failed = Some(Failed::App(app.name.clone()));
@@ -141,34 +164,103 @@ impl Essential {
     }
 }
 
-/// Starts the apps of the image's manifest, each in the cgroup `cgroup` makes for
-/// it, if any, from its name and how many apps there are. Each gets the events of
-/// `bus` its grants allow, and sends its requests to `requests`. Warns when one
-/// ends: it is not restarted. Returns them, and what their essential ones tell.
-pub fn start(
+/// Starts the apps of the image's manifest, each in a cgroup that `cgroup` makes
+/// afresh at each of its starts. Each gets the events of `bus` its grants allow, and sends
+/// its requests to `requests`. One that ends is started again after a wait. Returns
+/// them, and a receiver of what became of their essential ones.
+pub fn start(bus: Bus, requests: mpsc::Sender<Request>, cgroup: Cgroup) -> (Apps, watch::Receiver<Essential>) {
+    let manifest = manifest(std::fs::read(apps::MANIFEST));
+    let (essential, receiver) = watch::channel(manifest.as_deref().map_or_else(Essential::broken, Essential::of));
+    let apps = manifest.unwrap_or_default();
+    let count = u32::try_from(apps.len()).unwrap_or(u32::MAX);
+    let shared = Shared { bus, requests, essential, cgroup, apps: count };
+    let tasks = apps.into_iter().zip(FIRST_ID..).map(|(app, id)| {
+        let (stop, stopped) = oneshot::channel();
+        (stop, tokio::spawn(supervise(app, id, shared.clone(), stopped)))
+    });
+    (Apps(tasks.collect()), receiver)
+}
+
+/// Makes an app's cgroup afresh, from its name and how many apps there are: its
+/// directory, or none if there can be no cgroup. Fails while the last run's cgroup
+/// cannot be removed.
+pub type Cgroup = fn(&str, u32) -> io::Result<Option<OwnedFd>>;
+
+/// What the tasks of the apps share.
+#[derive(Clone)]
+struct Shared {
     bus: Bus,
     requests: mpsc::Sender<Request>,
-    mut cgroup: impl FnMut(&str, usize) -> Option<OwnedFd>,
-) -> (Apps, watch::Receiver<Essential>) {
-    let manifest = manifest(std::fs::read(apps::MANIFEST));
-    let (essential, told) = watch::channel(Essential::of(manifest.as_deref()));
-    let apps = manifest.unwrap_or_default();
-    let shares = u32::try_from(apps.len()).unwrap_or(u32::MAX);
-    let mut running = Vec::new();
-    for (app, id) in apps.iter().zip(FIRST_ID..) {
-        match spawn(app, id, cgroup(&app.name, apps.len()), essential.clone()) {
-            Ok(process) => {
-                let (stop, stopped) = oneshot::channel();
-                let task = tokio::spawn(process.watch(bus.clone(), requests.clone(), shares, stopped));
-                running.push((stop, task));
-            }
+    essential: watch::Sender<Essential>,
+    cgroup: Cgroup,
+    /// How many apps there are.
+    apps: u32,
+}
+
+/// Runs `app` as uid and gid `id` until `stop`: starts it and serves it. Once it
+/// did not start or its run failed, says why, fails it if it is essential, tells
+/// every app, and starts it afresh after a wait.
+async fn supervise(app: App, id: u32, shared: Shared, mut stop: oneshot::Receiver<()>) {
+    let Shared { bus, requests, essential, cgroup, apps } = shared;
+    let (name, key) = (&app.name, format!("apps/{}", app.name));
+    let (mut log, mut backoff) = (None, Backoff::default());
+    loop {
+        let started = Instant::now();
+        let spawned = log_writer(&mut log, name, apps)
+            .and_then(|stderr| spawn(&app, id, cgroup(name, apps)?, stderr, essential.clone()));
+        match spawned {
             Err(e) => {
-                error!("Starting app {} failed: {e}", app.name);
-                essential.send_if_modified(|told| told.fail(app));
+                error!("App {name} did not start: {e}");
+                essential.send_if_modified(|essential| essential.mark_failed(&app));
+            }
+            Ok((process, connection)) => {
+                bus.lock().retain(key.clone(), apps::Event::Running(name.clone()));
+                // Its connection is dropped as it returns: the devices it holds are
+                // revoked before the kill.
+                let Err(why) = process.run(connection, &bus, &requests, &mut stop).await else { return };
+                warn!("App {name} {why}");
+                essential.send_if_modified(|essential| essential.mark_failed(&app));
+                if let Failure::Fault(_) = why {
+                    // A live process with no connection is worse than a dead one.
+                    process.child.kill();
+                    let Some(ended) = process.child.killed(&mut stop).await else {
+                        warn!("App {name} did not end");
+                        return;
+                    };
+                    warn!("App {name} ended: {ended}");
+                }
+                // Dropped here: nothing it started outlives the run, and an OOM kill
+                // of any of it is logged.
             }
         }
+        bus.lock().retain(key.clone(), apps::Event::Ended(name.clone()));
+        let wait = backoff.next(started.elapsed());
+        info!("App {name}: starting again in {} s", wait.as_secs());
+        tokio::select! {
+            biased;
+            _ = &mut stop => return,
+            () = sleep(wait) => {}
+        }
     }
-    (Apps(running), told)
+}
+
+/// A copy of the write end of the pipe that takes the stderr of every run of the
+/// app `name`, kept in `log`. The first call makes the pipe and starts its reader,
+/// which logs the lines at the app's share of the log, one of `shares`, and ends
+/// once the daemon and every run have closed the write end.
+fn log_writer(log: &mut Option<OwnedFd>, name: &Name, shares: u32) -> io::Result<OwnedFd> {
+    let writer = match log {
+        Some(writer) => writer,
+        None => {
+            let (reader, writer) = io::pipe()?;
+            let reader = pipe::Receiver::from_owned_fd(reader.into())?;
+            let prefix = format!("{name}: ");
+            let each = |line| info!(target: "app", "{line}");
+            tokio::spawn(async move { read_lines(reader, shares, &prefix, each).await });
+            log.insert(writer.into())
+        }
+    };
+    writer.try_clone()
 }
 
 /// The apps the image's manifest names, as `read`, if they pass `apps::check`;
@@ -188,43 +280,48 @@ fn manifest(read: io::Result<Vec<u8>>) -> Option<Vec<App>> {
     manifest.inspect_err(|e| error!("No app is started: {}: {e}", apps::MANIFEST)).ok()
 }
 
-/// What the daemon holds of an app's process.
+/// What the daemon holds of an app's process. Dropped, it kills whatever the
+/// process started, and says if the kernel's OOM killer took any of it.
 struct Process {
     name: Name,
     child: Child,
     /// The `memory.events` of its cgroup and of that of all apps, if they have the
     /// memory controller.
-    memory_events: Option<(OwnedFd, OwnedFd)>,
-    stderr: pipe::Receiver,
-    connection: Connection,
+    memory_events: Option<(File, File)>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let read = |events: &File| io::read_to_string(events).ok();
+        let events = self.memory_events.as_ref().and_then(|(own, all)| Some((read(own)?, read(all)?)));
+        if let Some(why) = events.and_then(|(own, all)| oom_kill(&own, &all)) {
+            warn!("App {} was killed for want of memory: {why}", self.name);
+        }
+        self.child.kill();
+    }
 }
 
 /// Starts `app` as uid and gid `id`, in the cgroup whose directory is `cgroup` if
-/// there is one; its connection tells `essential` whether it is ready or failed.
-/// Fails, and the program never runs, if it cannot join the cgroup or any privilege
-/// cannot be dropped.
-fn spawn(app: &App, id: u32, cgroup: Option<OwnedFd>, essential: watch::Sender<Essential>) -> io::Result<Process> {
+/// there is one, with `stderr` as its stderr, and returns it with its connection,
+/// which tells `essential` when it is ready. Fails, and the program never runs, if
+/// it cannot join the cgroup or any privilege cannot be dropped.
+fn spawn(
+    app: &App,
+    id: u32,
+    cgroup: Option<OwnedFd>,
+    stderr: OwnedFd,
+    essential: watch::Sender<Essential>,
+) -> io::Result<(Process, Connection)> {
     let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let connection = Connection::new(ours, Box::new(open), app.clone(), essential)?;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
-    let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok();
+    let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok().map(File::from);
     let memory_events = read("memory.events").zip(read("../memory.events"));
     let mut command = Command::new(format!("{}/{}", apps::DIR, app.name));
-    command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION)])?;
-    let stderr = child.stderr.take().expect("stderr is piped");
-    let opened = pipe::Receiver::from_owned_fd(stderr.into())
-        .and_then(|stderr| Ok((stderr, Connection::new(ours, Box::new(open), app.clone(), essential)?)));
-    match opened {
-        Ok((stderr, connection)) => {
-            info!("Started app {} (pid {}, uid {id})", app.name, child.pid);
-            Ok(Process { name: app.name.clone(), child, memory_events, stderr, connection })
-        }
-        // Not left running unwatched.
-        Err(e) => {
-            child.kill();
-            Err(e)
-        }
-    }
+    command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
+    let child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION)])?;
+    info!("Started app {} (pid {}, uid {id})", app.name, child.pid);
+    Ok((Process { name: app.name.clone(), child, memory_events }, connection))
 }
 
 /// Opens `device` for an app; returns the open file the daemon keeps and the
@@ -247,74 +344,46 @@ fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
 }
 
 impl Process {
-    /// Logs its stderr, at its share of the log, one of `shares`, and serves its
-    /// connection until it ends, breaks the protocol, or `stop`. However it ended,
-    /// nothing it started outlives it.
-    async fn watch(self, bus: Bus, requests: mpsc::Sender<Request>, shares: u32, stop: oneshot::Receiver<()>) {
-        let Process { name, child, memory_events, stderr, connection } = self;
-        let prefix = format!("{name}: ");
-        tokio::spawn(async move { read_lines(stderr, shares, &prefix, |line| info!(target: "app", "{line}")).await });
-        serve(&name, &child, connection, &bus, &requests, stop).await;
-        let read = |events| io::read_to_string(std::fs::File::from(events)).ok();
-        let events = memory_events.and_then(|(own, all)| Some((read(own)?, read(all)?)));
-        if let Some(why) = events.and_then(|(own, all)| oom_kill(&own, &all)) {
-            warn!("App {name} was killed for want of memory: {why}");
-        }
-        child.kill();
-    }
-}
-
-/// Serves the connection until the app ends, breaks the protocol, or `stop`, and
-/// stops it then. Its connection tells as soon as it ends or breaks the protocol
-/// before a stop: it failed.
-async fn serve(
-    name: &Name,
-    child: &Child,
-    mut connection: Connection,
-    bus: &Bus,
-    requests: &mpsc::Sender<Request>,
-    mut stop: oneshot::Receiver<()>,
-) {
-    let mut stopped = false;
-    tokio::select! {
-        ended = child.exited() => {
-            warn!("App {name} ended: {}", how(ended));
-            return connection.failed();
-        },
-        served = connection.serve(bus, requests) => if let Err(fault) = served {
-            // A live process with no connection is worse than a dead one.
-            warn!("App {name} {fault}: killing it");
-            connection.failed();
-            // Its devices are revoked now, not after the kill.
-            drop(connection);
-            child.kill();
-            // However long its end takes, but a stop does not wait for it.
-            return tokio::select! {
-                biased;
-                ended = child.exited() => warn!("App {name} ended: {}", how(ended)),
-                _ = &mut stop => warn!("App {name} did not end"),
-            };
-        },
-        _ = &mut stop => stopped = true,
-    }
-    if !stopped {
-        // `Stopping` is out: the stop follows.
+    /// Serves `connection` until the app ends, breaks the protocol, or `stop`. Ok
+    /// once the system stopped the app: `stop` came, or `Stopping` is out.
+    /// Otherwise why its run failed, as soon as that is known; one that broke the
+    /// protocol is left running.
+    async fn run(
+        &self,
+        mut connection: Connection,
+        bus: &Bus,
+        requests: &mpsc::Sender<Request>,
+        stop: &mut oneshot::Receiver<()>,
+    ) -> Result<(), Failure<Fault>> {
+        let Process { name, child, .. } = self;
         tokio::select! {
-            ended = child.exited() => return info!("App {name} stopped: {}", how(ended)),
-            _ = stop => {}
+            ended = child.exited() => return Err(Failure::Exited(ended)),
+            served = connection.serve(bus, requests) => {
+                served.map_err(Failure::Fault)?;
+                // `Stopping` is out: the stop follows.
+                tokio::select! {
+                    ended = child.exited() => {
+                        info!("App {name} stopped: {ended}");
+                        return Ok(());
+                    }
+                    _ = &mut *stop => {}
+                }
+            }
+            _ = &mut *stop => {}
         }
-    }
-    connection.finish();
-    drop(connection);
-    match end(child).await {
-        Some(ended) => info!("App {name} stopped: {}", how(ended)),
-        None => warn!("App {name} did not stop"),
+        connection.finish();
+        drop(connection);
+        match end(child).await {
+            Some(ended) => info!("App {name} stopped: {ended}"),
+            None => warn!("App {name} did not stop"),
+        }
+        Ok(())
     }
 }
 
 /// Gives the process `GRACE` to end, SIGTERM and `GRACE` again, then kills it
 /// and gives that `KILLED`. Reaps it; nothing if it is still running then.
-async fn end(child: &Child) -> Option<io::Result<WaitIdStatus>> {
+async fn end(child: &Child) -> Option<Exit> {
     if let Ok(ended) = timeout(GRACE, child.exited()).await {
         return Some(ended);
     }
@@ -399,6 +468,7 @@ fn escape(bytes: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qdos_system_api::Event;
     use tokio::{io::AsyncWriteExt, time::sleep_until};
 
     fn name(name: &str) -> Name {
@@ -413,19 +483,19 @@ mod tests {
     /// not, or a broken manifest, is told instead.
     #[test]
     fn the_essential_apps_are_ready_once_each_is_and_none_failed() {
-        let told = |waiting: &[&str], failed: Option<&str>| Essential {
+        let essential = |waiting: &[&str], failed: Option<&str>| Essential {
             waiting: waiting.iter().map(|app| name(app)).collect(),
             failed: failed.map(|app| Failed::App(name(app))),
         };
-        let vos = Failed::App(name("vos"));
+        let vos = || Readiness::Failed(Failed::App(name("vos")));
         let cases = [
-            ("no app", Essential::of(Some(&[])), Ok(true)),
-            ("no essential app", Essential::of(Some(&[app("ui", true)])), Ok(true)),
-            ("essential, not ready", Essential::of(Some(&[app("ui", true), app("vos", false)])), Ok(false)),
-            ("essential, ready", told(&[], None), Ok(true)),
-            ("essential, failed after it was ready", told(&[], Some("vos")), Err(&vos)),
-            ("essential, failed before it was ready", told(&["vos"], Some("vos")), Err(&vos)),
-            ("broken manifest", Essential::of(None), Err(&Failed::Manifest)),
+            ("no app", Essential::of(&[]), Readiness::Ready),
+            ("no essential app", Essential::of(&[app("ui", true)]), Readiness::Ready),
+            ("essential, not ready", Essential::of(&[app("ui", true), app("vos", false)]), Readiness::Waiting),
+            ("essential, ready", essential(&[], None), Readiness::Ready),
+            ("essential, failed after it was ready", essential(&[], Some("vos")), vos()),
+            ("essential, failed before it was ready", essential(&["vos"], Some("vos")), vos()),
+            ("broken manifest", Essential::broken(), Readiness::Failed(Failed::Manifest)),
         ];
         for (case, essential, expected) in cases {
             assert_eq!(essential.ready(), expected, "{case}");
@@ -435,11 +505,11 @@ mod tests {
     /// Only an essential app's failure is kept, and only the first.
     #[test]
     fn the_first_essential_app_to_fail_is_kept() {
-        let mut essential = Essential::of(Some(&[app("a", false), app("b", false), app("ui", true)]));
-        assert!(!essential.fail(&app("ui", true)));
+        let mut essential = Essential::of(&[app("a", false), app("b", false), app("ui", true)]);
+        assert!(!essential.mark_failed(&app("ui", true)));
         assert_eq!(essential.failed, None);
-        assert!(essential.fail(&app("b", false)));
-        assert!(!essential.fail(&app("a", false)));
+        assert!(essential.mark_failed(&app("b", false)));
+        assert!(!essential.mark_failed(&app("a", false)));
         assert_eq!(essential.failed, Some(Failed::App(name("b"))));
     }
 
@@ -454,7 +524,7 @@ mod tests {
         for broken in [Err(io::ErrorKind::PermissionDenied.into()), Ok(vec![0xff]), encoded(&[app("b"), app("a")])] {
             assert_eq!(manifest(broken), None);
         }
-        assert_eq!(Essential::of(None).failed, Some(Failed::Manifest));
+        assert_eq!(Essential::broken().failed, Some(Failed::Manifest));
     }
 
     #[test]
@@ -564,6 +634,35 @@ mod tests {
         tokio::join!(read_lines(flood, 2, "", |line| log(&mut flooded, &line)), calm);
         assert_eq!(late, Duration::ZERO);
         assert_eq!((flooded, calmed), (1000 * (999 + LOG_PREFIX), 10 * 33 + 50 * 34));
+    }
+
+    /// No start succeeds here: off root the privileges cannot be dropped, and as
+    /// root there is no `/apps/vos`. Each is told to every app as `Ended`, under
+    /// `apps/<name>`, fails the essential app, and is followed by a start after 1, 2
+    /// and 4 s. A stop in the wait returns at once, and nothing is started again.
+    #[tokio::test(start_paused = true)]
+    async fn an_app_is_started_again_after_a_growing_wait_until_the_stop() {
+        let bus = Bus::new(16);
+        let (essential, receiver) = watch::channel(Essential::of(&[app("vos", false)]));
+        let mut events = bus.subscribe();
+        let (requests, cgroup) = (mpsc::channel(1).0, |_: &str, _| Ok(None));
+        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, apps: 1 };
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(supervise(app("vos", false), FIRST_ID, shared, stopped));
+        let started = Instant::now();
+        let mut ended = Vec::new();
+        for _ in 0..4 {
+            let (_, event) = events.recv().await.unwrap();
+            assert!(matches!(event, Event::Apps(apps::Event::Ended(app)) if app == name("vos")));
+            ended.push(started.elapsed().as_secs());
+        }
+        assert_eq!(ended, [0, 1, 3, 7]);
+        assert!(bus.lock().retains("apps/vos"));
+        assert_eq!(receiver.borrow().failed, Some(Failed::App(name("vos"))));
+        drop(stop);
+        task.await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(7));
+        assert!(events.try_recv().is_err());
     }
 
     /// A line is cut at the limit, then each piece goes after the prefix.
