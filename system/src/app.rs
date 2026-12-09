@@ -5,7 +5,8 @@
 //! started.
 
 use std::{
-    io, mem,
+    collections::BTreeSet,
+    fmt, io, mem,
     os::fd::{AsFd, OwnedFd, RawFd},
     process::{Command, Stdio},
     time::Duration,
@@ -24,7 +25,7 @@ use rustix::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     net::unix::pipe,
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
     time::{Instant, sleep, timeout},
 };
@@ -81,38 +82,102 @@ impl Apps {
     }
 }
 
+/// What the essential apps of the manifest, those not optional, have told since the
+/// start: a trial commits once none is waiting, and rolls back if one failed before.
+#[derive(Debug, PartialEq)]
+pub struct Essential {
+    /// Those not ready yet.
+    pub waiting: BTreeSet<Name>,
+    /// What failed first.
+    pub failed: Option<Failed>,
+}
+
+/// What can fail a trial.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Failed {
+    /// An essential app, ready or not: it did not start, or it ended or broke the
+    /// protocol before a stop.
+    App(Name),
+    /// The image has a manifest that cannot be read, decoded or checked.
+    Manifest,
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Failed::App(name) => write!(f, "essential app {name} failed"),
+            Failed::Manifest => write!(f, "the apps' manifest is broken"),
+        }
+    }
+}
+
+impl Essential {
+    /// At the start of the apps of `manifest`, none if it is broken: each essential
+    /// one waited for.
+    pub fn of(manifest: Option<&[App]>) -> Self {
+        let Some(apps) = manifest else {
+            return Essential { waiting: BTreeSet::new(), failed: Some(Failed::Manifest) };
+        };
+        let waiting = apps.iter().filter(|app| !app.optional).map(|app| app.name.clone()).collect();
+        Essential { waiting, failed: None }
+    }
+
+    /// Whether every essential app is ready, or what failed.
+    pub fn ready(&self) -> Result<bool, &Failed> {
+        match &self.failed {
+            Some(failed) => Err(failed),
+            None => Ok(self.waiting.is_empty()),
+        }
+    }
+
+    /// `app` failed: kept if it is essential and nothing failed before. Tells
+    /// whether it was.
+    pub fn fail(&mut self, app: &App) -> bool {
+        let first = !app.optional && self.failed.is_none();
+        if first {
+            self.failed = Some(Failed::App(app.name.clone()));
+        }
+        first
+    }
+}
+
 /// Starts the apps of the image's manifest, each in the cgroup `cgroup` makes for
 /// it, if any, from its name and how many apps there are. Each gets the events of
 /// `bus` its grants allow, and sends its requests to `requests`. Warns when one
-/// ends: it is not restarted, and its end is not the system's.
+/// ends: it is not restarted. Returns them, and what their essential ones tell.
 pub fn start(
     bus: Bus,
     requests: mpsc::Sender<Request>,
     mut cgroup: impl FnMut(&str, usize) -> Option<OwnedFd>,
-) -> Apps {
-    let apps = manifest();
+) -> (Apps, watch::Receiver<Essential>) {
+    let manifest = manifest(std::fs::read(apps::MANIFEST));
+    let (essential, told) = watch::channel(Essential::of(manifest.as_deref()));
+    let apps = manifest.unwrap_or_default();
     let shares = u32::try_from(apps.len()).unwrap_or(u32::MAX);
     let mut running = Vec::new();
     for (app, id) in apps.iter().zip(FIRST_ID..) {
-        match spawn(app, id, cgroup(&app.name, apps.len())) {
+        match spawn(app, id, cgroup(&app.name, apps.len()), essential.clone()) {
             Ok(process) => {
                 let (stop, stopped) = oneshot::channel();
                 let task = tokio::spawn(process.watch(bus.clone(), requests.clone(), shares, stopped));
                 running.push((stop, task));
             }
-            Err(e) => error!("Starting app {} failed: {e}", app.name),
+            Err(e) => {
+                error!("Starting app {} failed: {e}", app.name);
+                essential.send_if_modified(|told| told.fail(app));
+            }
         }
     }
-    Apps(running)
+    (Apps(running), told)
 }
 
-/// The apps the image's manifest names, if they pass `apps::check`; none without
-/// one.
-fn manifest() -> Vec<App> {
-    let manifest = match std::fs::read(apps::MANIFEST) {
+/// The apps the image's manifest names, as `read`, if they pass `apps::check`;
+/// none without one. Nothing, logged, if it cannot be read, decoded or checked.
+fn manifest(read: io::Result<Vec<u8>>) -> Option<Vec<App>> {
+    let manifest = match read {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             info!("No apps in this image");
-            return Vec::new();
+            return Some(Vec::new());
         }
         read => read.map_err(|e| e.to_string()).and_then(|bytes| {
             let apps: Vec<App> = decode(&bytes).map_err(|e| e.to_string())?;
@@ -120,10 +185,7 @@ fn manifest() -> Vec<App> {
             Ok(apps)
         }),
     };
-    manifest.unwrap_or_else(|e| {
-        error!("No app is started: {}: {e}", apps::MANIFEST);
-        Vec::new()
-    })
+    manifest.inspect_err(|e| error!("No app is started: {}: {e}", apps::MANIFEST)).ok()
 }
 
 /// What the daemon holds of an app's process.
@@ -138,9 +200,10 @@ struct Process {
 }
 
 /// Starts `app` as uid and gid `id`, in the cgroup whose directory is `cgroup` if
-/// there is one. Fails, and the program never runs, if it cannot join it or any
-/// privilege cannot be dropped.
-fn spawn(app: &App, id: u32, cgroup: Option<OwnedFd>) -> io::Result<Process> {
+/// there is one; its connection tells `essential` whether it is ready or failed.
+/// Fails, and the program never runs, if it cannot join the cgroup or any privilege
+/// cannot be dropped.
+fn spawn(app: &App, id: u32, cgroup: Option<OwnedFd>, essential: watch::Sender<Essential>) -> io::Result<Process> {
     let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok();
@@ -150,7 +213,7 @@ fn spawn(app: &App, id: u32, cgroup: Option<OwnedFd>) -> io::Result<Process> {
     let mut child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION)])?;
     let stderr = child.stderr.take().expect("stderr is piped");
     let opened = pipe::Receiver::from_owned_fd(stderr.into())
-        .and_then(|stderr| Ok((stderr, Connection::new(ours, Box::new(open), app.clone())?)));
+        .and_then(|stderr| Ok((stderr, Connection::new(ours, Box::new(open), app.clone(), essential)?)));
     match opened {
         Ok((stderr, connection)) => {
             info!("Started app {} (pid {}, uid {id})", app.name, child.pid);
@@ -202,7 +265,8 @@ impl Process {
 }
 
 /// Serves the connection until the app ends, breaks the protocol, or `stop`, and
-/// stops it then.
+/// stops it then. Its connection tells as soon as it ends or breaks the protocol
+/// before a stop: it failed.
 async fn serve(
     name: &Name,
     child: &Child,
@@ -213,10 +277,14 @@ async fn serve(
 ) {
     let mut stopped = false;
     tokio::select! {
-        ended = child.exited() => return warn!("App {name} ended: {}", how(ended)),
+        ended = child.exited() => {
+            warn!("App {name} ended: {}", how(ended));
+            return connection.failed();
+        },
         served = connection.serve(bus, requests) => if let Err(fault) = served {
             // A live process with no connection is worse than a dead one.
             warn!("App {name} {fault}: killing it");
+            connection.failed();
             // Its devices are revoked now, not after the kill.
             drop(connection);
             child.kill();
@@ -332,6 +400,62 @@ fn escape(bytes: &[u8]) -> Vec<String> {
 mod tests {
     use super::*;
     use tokio::{io::AsyncWriteExt, time::sleep_until};
+
+    fn name(name: &str) -> Name {
+        Name::try_from(name.to_string()).unwrap()
+    }
+
+    fn app(app: &str, optional: bool) -> App {
+        App { name: name(app), grants: vec![], optional }
+    }
+
+    /// Ready once every essential app is, none failed; what failed first, ready or
+    /// not, or a broken manifest, is told instead.
+    #[test]
+    fn the_essential_apps_are_ready_once_each_is_and_none_failed() {
+        let told = |waiting: &[&str], failed: Option<&str>| Essential {
+            waiting: waiting.iter().map(|app| name(app)).collect(),
+            failed: failed.map(|app| Failed::App(name(app))),
+        };
+        let vos = Failed::App(name("vos"));
+        let cases = [
+            ("no app", Essential::of(Some(&[])), Ok(true)),
+            ("no essential app", Essential::of(Some(&[app("ui", true)])), Ok(true)),
+            ("essential, not ready", Essential::of(Some(&[app("ui", true), app("vos", false)])), Ok(false)),
+            ("essential, ready", told(&[], None), Ok(true)),
+            ("essential, failed after it was ready", told(&[], Some("vos")), Err(&vos)),
+            ("essential, failed before it was ready", told(&["vos"], Some("vos")), Err(&vos)),
+            ("broken manifest", Essential::of(None), Err(&Failed::Manifest)),
+        ];
+        for (case, essential, expected) in cases {
+            assert_eq!(essential.ready(), expected, "{case}");
+        }
+    }
+
+    /// Only an essential app's failure is kept, and only the first.
+    #[test]
+    fn the_first_essential_app_to_fail_is_kept() {
+        let mut essential = Essential::of(Some(&[app("a", false), app("b", false), app("ui", true)]));
+        assert!(!essential.fail(&app("ui", true)));
+        assert_eq!(essential.failed, None);
+        assert!(essential.fail(&app("b", false)));
+        assert!(!essential.fail(&app("a", false)));
+        assert_eq!(essential.failed, Some(Failed::App(name("b"))));
+    }
+
+    /// No manifest is no apps; one that cannot be read, decoded or checked is
+    /// broken, which fails a trial.
+    #[test]
+    fn no_manifest_is_no_apps_and_a_broken_one_fails() {
+        let app = |name: &str| app(name, false);
+        let encoded = |apps: &[App]| Ok(qdos_system_api::encode(&apps).unwrap());
+        assert_eq!(manifest(Err(io::ErrorKind::NotFound.into())), Some(vec![]));
+        assert_eq!(manifest(encoded(&[app("a"), app("b")])), Some(vec![app("a"), app("b")]));
+        for broken in [Err(io::ErrorKind::PermissionDenied.into()), Ok(vec![0xff]), encoded(&[app("b"), app("a")])] {
+            assert_eq!(manifest(broken), None);
+        }
+        assert_eq!(Essential::of(None).failed, Some(Failed::Manifest));
+    }
 
     #[test]
     fn an_oom_kill_is_told_from_its_cgroup_events() {

@@ -177,10 +177,10 @@ _vm_tests profile board filter: (install board profile)
 
 # aarch64 only: the one architecture Alpine packages a U-Boot for QEMU for.
 # Boot the aarch64 image through U-Boot, as a board does: a normal boot, trials and a rollback.
-bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again --skip a_bundle_on_a_drive_is_installed_once --skip a_trial_that_cannot_commit_rolls_back")
+bootchain profile="quick": (_bootchain profile "--skip an_armed_slot_is_committed --skip lost_state_is_written_again --skip a_bundle_on_a_drive_is_installed_once --skip a_trial_that_cannot_commit_rolls_back --skip a_trial_whose_essential_app_is_never_ready_rolls_back")
 
-# The boot-chain cases that wait for a commit, 30 s into a boot, an update that does, and a trial that never can; too slow for `bootchain`.
-bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again a_bundle_on_a_drive_is_installed_once a_trial_that_cannot_commit_rolls_back")
+# The boot-chain cases that wait for a commit, 30 s into a boot, an update that does, and trials that never can; too slow for `bootchain`.
+bootchain_slow profile="quick": (_bootchain profile "an_armed_slot_is_committed lost_state_is_written_again a_bundle_on_a_drive_is_installed_once a_trial_that_cannot_commit_rolls_back a_trial_whose_essential_app_is_never_ready_rolls_back")
 
 _bootchain profile filter: (install "qemu-aarch64" profile)
     let boot = (open boards/qemu-aarch64.toml).boot; \

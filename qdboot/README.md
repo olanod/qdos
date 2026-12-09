@@ -71,9 +71,12 @@ grants = ["display", "input", "power"]
 An app's name is up to 32 of `a-z`, `0-9` and `-`, from a letter. The grants are a
 fixed set (`system_api::apps::Grant`): `display`, the displays' events and a lease of
 each card; `input`, the input events and a descriptor of each device; `power`, Shutdown
-and Reboot. One app at most holds `display`, and one `input` (#13). `dev` runs the
-development stand-in `qdos-user-test` as the app `test`; `bare` runs the base system
-alone.
+and Reboot. One app at most holds `display`, and one `input` (#13). An app is essential
+unless it says `optional = true`: an update's trial (`qd.trial`) commits only once
+every essential app has said it is ready, and one that fails before rolls the update
+back.
+`dev` runs the development stand-in `qdos-user-test` as the essential app `test`;
+`bare` runs the base system alone.
 
 ## Output
 

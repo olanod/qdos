@@ -1,6 +1,7 @@
 use qdos_system_api::network::LinkState;
 
 use crate::{
+    app::{Essential, Failed},
     bus::Bus,
     network::{Iface, read_iface},
 };
@@ -367,7 +368,8 @@ pub struct Devices {
     /// When the slot counts as healthy and may commit; set when the root is mounted.
     healthy_at: Option<Instant>,
     /// A trial not committed by then ends the system process: the root never
-    /// mounted, the commit failed or the system was not ready.
+    /// mounted, the commit failed, the system was not ready or an essential app was
+    /// not. Only while it is set does the commit wait for the essential apps.
     commit_by: Option<Instant>,
     displays: display::Displays,
     /// Network interfaces and their last link state.
@@ -377,13 +379,32 @@ pub struct Devices {
 }
 
 impl Devices {
-    /// Looks at what exists, then handles uevents. Returns only if receiving fails, or
-    /// a trial did not commit in time.
-    pub async fn run(mut self) -> io::Result<()> {
+    /// Looks at what exists, then handles uevents. A trial commits once healthy and
+    /// once `essential` has every essential app ready. Returns only if receiving
+    /// fails, or a trial did not commit in time, or an essential app failed in it.
+    pub async fn run(mut self, mut essential: watch::Receiver<Essential>) -> io::Result<()> {
         self.scan().await;
         let mut buf = vec![0u8; 8192];
         let mut poll = time::interval(Duration::from_secs(2));
         loop {
+            // Seen whatever the boot, or `told` would wake the loop again at once.
+            let ready = essential.borrow_and_update().ready().map_err(Failed::clone);
+            // Only a consumed trial waits for the essential apps: any other boot
+            // commits once healthy, as one with lost state must, whose next update is
+            // how a broken app gets mended.
+            let open = self.commit_by.is_none()
+                || match ready {
+                    Ok(ready) => ready,
+                    // Once the root is mounted, which keeps the failure log; a root
+                    // that never mounts leaves it to the deadline.
+                    Err(failed) if self.root.is_some() => {
+                        // The supervisor restarts at once in a trial, and the committed
+                        // slot boots.
+                        warn!("In the trial, {failed}: it ends, and the committed slot boots next");
+                        return Err(io::Error::other(failed.to_string()));
+                    }
+                    Err(_) => false,
+                };
             tokio::select! {
                 received = recv_uevents(&self.uevents, &mut buf) => {
                     let (events, lost) = received?;
@@ -411,7 +432,8 @@ impl Devices {
                         self.add_block(&name).await;
                     }
                 },
-                () = sleep_until(self.healthy_at) => {
+                // Once healthy, and in a trial as soon as the essential apps are ready.
+                () = sleep_until(self.healthy_at), if open => {
                     self.healthy_at = None;
                     // A system that is stopping, for a failure perhaps, is not healthy:
                     // committing now would reboot into the slot that just failed.
@@ -428,13 +450,20 @@ impl Devices {
                         }
                     }
                 },
+                // Looked at again at the top.
+                () = told(&mut essential) => {},
                 // The supervisor restarts at once in a trial, and the committed slot boots.
                 // Logged here: the network task, whose inbox this takes along, may be
                 // reported as the one that ended.
                 () = sleep_until(self.commit_by) => {
                     let root = if self.root.is_some() { "" } else { ", no root was mounted" };
+                    let waiting = Vec::from_iter(essential.borrow().waiting.iter().map(|name| name.to_string()));
+                    let waiting = match waiting.is_empty() {
+                        true => String::new(),
+                        false => format!("; it waited for essential apps {}", waiting.join(", ")),
+                    };
                     warn!(
-                        "The trial did not commit within {} s{root}: it ends, and the committed slot boots next",
+                        "The trial did not commit within {} s{root}: it ends, and the committed slot boots next{waiting}",
                         TRIAL.as_secs()
                     );
                     return Err(io::Error::other("the trial did not commit in time"));
@@ -568,6 +597,13 @@ impl Retries {
     /// `name` is gone: one that comes back has all its tries.
     fn forget(&mut self, name: &str) {
         self.0.remove(name);
+    }
+}
+
+/// Waits until the essential apps tell more; for ever once no app is left to.
+async fn told(essential: &mut watch::Receiver<Essential>) {
+    if essential.changed().await.is_err() {
+        std::future::pending().await
     }
 }
 

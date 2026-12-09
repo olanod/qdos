@@ -16,6 +16,9 @@ pub const DIR: &str = "/apps";
 pub struct App {
     pub name: Name,
     pub grants: Vec<Grant>,
+    /// A trial waits for the app unless it is optional: it commits only once the app
+    /// is ready, and rolls back if the app fails before.
+    pub optional: bool,
 }
 
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
@@ -146,10 +149,11 @@ mod tests {
     /// The manifest is checked as it is decoded: a name that is not one fails it.
     #[test]
     fn a_manifest_decodes_only_with_valid_names() {
-        let app = |name: &str| App { name: Name(name.into()), grants: vec![Grant::Display, Grant::Power] };
-        let manifest = vec![app("test"), app("ui")];
+        let grants = vec![Grant::Display, Grant::Power];
+        let app = |name: &str, optional| App { name: Name(name.into()), grants: grants.clone(), optional };
+        let manifest = vec![app("test", false), app("ui", true)];
         assert_eq!(decode::<Vec<App>>(&encode(&manifest).unwrap()), Ok(manifest));
-        assert!(decode::<Vec<App>>(&encode(&vec![app("../init")]).unwrap()).is_err());
+        assert!(decode::<Vec<App>>(&encode(&vec![app("../init", false)]).unwrap()).is_err());
     }
 
     /// Apps in strict name order, none of `EXCLUSIVE` held twice, pass; the first
@@ -157,7 +161,8 @@ mod tests {
     #[test]
     fn apps_are_checked_for_order_and_exclusive_grants() {
         use Grant::*;
-        let app = |name: &str, grants: &[Grant]| App { name: Name(name.into()), grants: grants.to_vec() };
+        let app =
+            |name: &str, grants: &[Grant]| App { name: Name(name.into()), grants: grants.to_vec(), optional: false };
         let name = |name: &str| Name(name.into());
         let cases = [
             (vec![], Ok(())),
