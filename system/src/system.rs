@@ -29,7 +29,8 @@ pub enum Outcome {
 struct Services {
     devices: JoinHandle<io::Result<()>>,
     network: JoinHandle<()>,
-    /// Not services: their ends are not the system's.
+    /// Not services: their ends are not the system's, but for an essential app's
+    /// in a trial, which the device task ends.
     apps: Apps,
     companion: Option<Companion>,
 }
@@ -59,10 +60,11 @@ pub async fn run() -> Outcome {
     };
     // Once its driver is loaded, before the services start.
     let watchdog = hw::watchdog::open();
-    let devices = tokio::spawn(devices.run());
     // Requests of the apps: one is enough, so the queue holds one.
     let (requests_tx, mut requests) = mpsc::channel(1);
-    let apps = app::start(bus.clone(), requests_tx, hw::app_cgroup);
+    // Before the devices run, which commit a trial once the essential apps are ready.
+    let (apps, essential) = app::start(bus.clone(), requests_tx, hw::app_cgroup);
+    let devices = tokio::spawn(devices.run(essential));
     ready(&bus);
 
     let stop_signal = async {

@@ -16,12 +16,13 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## Apps
 
-A distro declares its apps, each with a cargo package and its grants
-(`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image carries
-each program at `/apps/<name>` and a manifest of the apps and their grants at
+A distro declares its apps, each with a cargo package, its grants and whether it is
+optional (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
+carries each program at `/apps/<name>` and a manifest of the apps at
 `/etc/qdos/apps` (`postcard`, `system_api::apps`). The system process starts every app
-of the manifest, unless the manifest fails the check qdboot makes too, `apps::check`:
-then it starts none, and logs why.
+of the manifest, unless the manifest cannot be read or decoded, or fails the check
+qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
+ends ("Health and the watchdog").
 
 - **As its own user:** uid and gid 1000 for the first in name order, 1001 for the
   next, and so on: adding or removing an app shifts the others', which own no file
@@ -39,8 +40,12 @@ then it starts none, and logs why.
   reach every app. Of `display` and of `input` there is one holder at most: qdboot
   refuses a distro that gives either to two apps (#13).
 
-An app that ends, or breaks the protocol and is killed, is not started again, and
-its end is not the system's. At a stop all apps get the stop at once.
+An app says it is ready with `Ready`, which is not answered; a second changes
+nothing. Every app is essential unless the distro marks it optional: a consumed trial
+commits only once every essential app has said it ("Health and the watchdog"). An
+app that ends, or breaks the protocol and is killed, is not started again, and its
+end is not the system's, unless it is essential and such a trial has not committed
+yet: then the trial ends. At a stop all apps get the stop at once.
 
 ## The image
 
@@ -114,7 +119,7 @@ An update makes three writes:
 |---|---|---|
 | arm | the updater, once the inactive slot is written and checked | `next` = the other slot |
 | consume | `boot.scr`, when `next` ≠ `slot` | `next` = `slot`, then it boots the trial slot with `qd.trial` |
-| commit | the system process, in the trial slot, once healthy | `slot` = `next` = the running slot |
+| commit | the system process, in the trial slot, once healthy and its essential apps ready | `slot` = `next` = the running slot |
 
 A normal boot finds `next` = `slot`, boots it and writes nothing. A boot is a trial
 whenever the running slot is not the committed one: a consumed trial, a fallback
@@ -157,7 +162,8 @@ An update bundle is one file, read from the start of a disk:
   bundles: those whose image does not fit the slot, and those whose trials gave up.
   Every copy of a bundle has its id, so a bad copy or a write that went wrong does
   not mark it failed. At each boot it is compared with the state. A lost arm is armed again. A
-  trial that ran and did not commit (switched off, a panic, a failure) has its slot's
+  trial that ran and did not commit (switched off, a panic, a failure, an essential
+  app that failed or was not ready) has its slot's
   hash checked and is armed again, up to 3 trials; then the bundle is marked failed.
   A failed bundle, or one in a slot already, is skipped: a stick left in installs once.
   A boot that fell back from the other slot forgets what that slot held, so the
@@ -168,12 +174,22 @@ An update bundle is one file, read from the start of a disk:
 ## Health and the watchdog
 
 - **Healthy** means: 30 s after the root was mounted, the system is still ready and
-  the root still writable. A trial then commits. Nothing else counts: not the
-  network, the MCU or the apps.
+  the root still writable. A consumed trial (`qd.trial`) commits once it is healthy
+  and every essential app is ready, whichever comes last. Nothing else counts: not
+  the network, the MCU or the optional apps. A boot with lost state commits once
+  healthy and waits for no app: the next update is how a broken app is mended.
 - **A trial that does not commit** within 2 minutes of the system process's start
-  (its root never mounted, the commit failed, or it was not ready) ends the system
-  process with a failure, so the committed slot boots next. A boot with lost state
-  has no such limit: it has no committed slot to go back to.
+  (its root never mounted, the commit failed, it was not ready, or an essential app
+  was not) ends the system process with a failure, so the committed slot boots
+  next. A boot with lost state has no such limit: it has no committed slot to go
+  back to.
+- **An essential app that fails in a consumed trial,** that does not start, or ends
+  or breaks the protocol before the commit, ends the trial in the same way, at once
+  or, so that the failure log is kept, once the root is mounted; so does a manifest
+  of apps that cannot be read, decoded or checked (an image without one has no
+  apps). The warning of a trial that ran out of time names the essential apps it
+  still waited for. In any other boot, and after the commit, an app's end is
+  logged and nothing more.
 - **The supervisor's policy:** when the system process exits with 0 the machine
   powers off, and with 42 it restarts. Anything else is a failure: the supervisor
   keeps the last 256 KiB of its log in `/qdos/log/failure`, then restarts if the

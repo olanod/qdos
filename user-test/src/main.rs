@@ -7,7 +7,8 @@
 //! exits, or fills memory until it is killed; with `=ignore-term` it ignores
 //! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
 //! writes to its stderr without pause; with `=companion` it tries to kill the
-//! companion process. `qd.user-test=<app>:<word>` is for the app `<app>` alone.
+//! companion process; with `=unready` it never says it is ready.
+//! `qd.user-test=<app>:<word>` is for the app `<app>` alone.
 
 use std::{
     collections::BTreeMap,
@@ -122,10 +123,11 @@ fn main() {
     }
 }
 
-/// Says Hello, now that the state holds the root, and prints each message it
-/// gets as `got: …` and each key pressed or released on a device it was given as
-/// `read: …`, until the connection closes. Then reads each device once more,
-/// and sets each lease's mode again: by then the daemon has taken them all back.
+/// Says Hello, now that the state holds the root, and Ready once it has the state.
+/// Prints each message it gets as `got: …` and each key pressed or released on a
+/// device it was given as `read: …`, until the connection closes. Then reads each
+/// device once more, and sets each lease's mode again: by then the daemon has
+/// taken them all back.
 fn talk(connection: &OwnedFd) {
     let hello = match encode(&FromUser::Hello { version: VERSION }) {
         Ok(hello) => hello,
@@ -136,8 +138,9 @@ fn talk(connection: &OwnedFd) {
     }
     // What a VM test asks of it: leave a process of its own behind, then break
     // the protocol, exit, or fill memory; or outlast the stop's SIGTERM, filling
-    // the log or not.
-    match test_word().as_deref() {
+    // the log or not; or never say it is ready.
+    let word = test_word();
+    match word.as_deref() {
         Some("second-hello") => {
             fork_idle();
             if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
@@ -169,6 +172,7 @@ fn talk(connection: &OwnedFd) {
         }
         _ => {}
     }
+    let says_ready = word.as_deref() != Some("unready");
     let mut buf = vec![0; MAX_TO_USER];
     // By id, each with whether it is still read: one that failed is only held.
     let mut devices: BTreeMap<u32, (Device, bool)> = BTreeMap::new();
@@ -182,7 +186,7 @@ fn talk(connection: &OwnedFd) {
         }
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
         // The connection first: at a stop, `Stopping` is sent before the revoke.
-        if ready[0] && !receive(connection, &mut buf, &mut devices, &mut leases) {
+        if ready[0] && !receive(connection, &mut buf, &mut devices, &mut leases, says_ready) {
             break;
         }
         for (id, _) in polled.iter().zip(&ready[1..]).filter(|(_, ready)| **ready) {
@@ -260,13 +264,16 @@ fn open_again(fd: &OwnedFd) -> String {
     }
 }
 
-/// Receives and prints one message, and keeps the device or lease it gives.
-/// False at the connection's end.
+/// Receives and prints one message, and keeps the device or lease it gives. At
+/// `system ready`, the last of the state in the order of its keys, says it is ready
+/// itself if it `says_ready`; after a `Lagged` again, which changes nothing. False
+/// at the connection's end.
 fn receive(
     connection: &OwnedFd,
     buf: &mut [u8],
     devices: &mut BTreeMap<u32, (Device, bool)>,
     leases: &mut BTreeMap<String, Lease>,
+    says_ready: bool,
 ) -> bool {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
@@ -300,6 +307,13 @@ fn receive(
             return true;
         }
     };
+    if says_ready && matches!(msg, ToUser::Event(Event::System(system::Event::Ready))) {
+        let sent = encode(&FromUser::Ready).map_err(|e| e.to_string());
+        let sent = sent.and_then(|ready| net::send(connection, &ready, SendFlags::NOSIGNAL).map_err(|e| e.to_string()));
+        if let Err(e) = sent {
+            eprintln!("got: error {e}");
+        }
+    }
     match (&msg, fds.pop()) {
         (ToUser::Event(Event::Input(input::Event::DeviceAdded(info))), Some(fd)) => {
             let access = match rustix::fs::fcntl_getfl(&fd).map(|flags| flags & OFlags::RWMODE) {

@@ -29,11 +29,12 @@ use tokio::{
             Receiver,
             error::{RecvError, TryRecvError},
         },
-        mpsc,
+        mpsc, watch,
     },
 };
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
+use super::Essential;
 use crate::bus::{Bus, Sent};
 
 /// A device an app can be given.
@@ -110,7 +111,7 @@ impl fmt::Display for Fault {
             Fault::Closed => write!(f, "closed its connection"),
             Fault::Oversized(len) => write!(f, "sent a message of {len} bytes, over {MAX_FROM_USER}"),
             Fault::Undecodable(e) => write!(f, "sent a message that does not decode: {e}"),
-            Fault::NoHello => write!(f, "sent a request before its Hello"),
+            Fault::NoHello => write!(f, "sent a message before its Hello"),
             Fault::Version(version) => write!(f, "speaks version {version}, not {VERSION}"),
             Fault::SecondHello => write!(f, "sent a second Hello"),
             Fault::Io(e) => write!(f, "broke its connection: {e}"),
@@ -139,6 +140,8 @@ pub struct Connection {
     open: Open,
     /// The app, and what its distro grants it.
     app: App,
+    /// Told when the app is ready.
+    essential: watch::Sender<Essential>,
 }
 
 impl Drop for Connection {
@@ -150,7 +153,7 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    pub fn new(socket: OwnedFd, open: Open, app: App) -> io::Result<Self> {
+    pub fn new(socket: OwnedFd, open: Open, app: App, essential: watch::Sender<Essential>) -> io::Result<Self> {
         Ok(Connection {
             socket: AsyncFd::new(socket)?,
             events: None,
@@ -160,17 +163,18 @@ impl Connection {
             held: HashMap::new(),
             open,
             app,
+            essential,
         })
     }
 
-    /// Serves the app: its Hello, then its requests and the events. Returns once
-    /// `Stopping` is out, or why the app cannot be served.
+    /// Serves the app: its Hello, then its requests, its `Ready` and the events.
+    /// Returns once `Stopping` is out, or why the app cannot be served.
     pub async fn serve(&mut self, bus: &Bus, requests: &mpsc::Sender<Request>) -> Result<(), Fault> {
         if self.events.is_none() {
             match recv(&self.socket).await? {
                 FromUser::Hello { version: VERSION } => {}
                 FromUser::Hello { version } => return Err(Fault::Version(version)),
-                FromUser::Request { .. } => return Err(Fault::NoHello),
+                FromUser::Request { .. } | FromUser::Ready => return Err(Fault::NoHello),
             }
             self.queue(&ToUser::Hello { version: VERSION });
             self.events = Some(bus.subscribe());
@@ -196,6 +200,12 @@ impl Connection {
                         let reply = if taken { Reply::Ok } else { Reply::Refused };
                         self.queue(&ToUser::Reply { id, reply });
                     }
+                    // Only an essential app is waited for; a second changes nothing.
+                    FromUser::Ready => {
+                        if self.essential.send_if_modified(|told| told.waiting.remove(&self.app.name)) {
+                            info!("Essential app {} is ready", self.app.name);
+                        }
+                    }
                 },
                 sent = events.recv(), if idle => match sent {
                     Ok((seq, _)) if seq <= self.since => {}
@@ -205,6 +215,11 @@ impl Connection {
                 },
             }
         }
+    }
+
+    /// The app failed: tells, if it is essential.
+    pub fn failed(&self) {
+        self.essential.send_if_modified(|told| told.fail(&self.app));
     }
 
     /// At a stop, what is queued and the events not sent yet, up to `Stopping`, go
@@ -432,11 +447,20 @@ mod tests {
     const ALL: [Grant; 3] = [Grant::Display, Grant::Input, Grant::Power];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
+        told(open, granted, watch::channel(Essential::of(Some(&[]))).0)
+    }
+
+    /// The app `test`, whose readiness `essential` is told.
+    fn told(open: Open, granted: &[Grant], essential: watch::Sender<Essential>) -> (Connection, Peer) {
         let (ours, theirs) =
             socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
         let peer = Peer { socket: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
-        let app = App { name: Name::try_from("test".to_string()).unwrap(), grants: granted.to_vec() };
-        (Connection::new(ours, open, app).unwrap(), peer)
+        let app = App { name: name("test"), grants: granted.to_vec(), optional: false };
+        (Connection::new(ours, open, app, essential).unwrap(), peer)
+    }
+
+    fn name(name: &str) -> Name {
+        Name::try_from(name.to_string()).unwrap()
     }
 
     /// The writing end of each pipe an opener of `pipes` handed out as a held
@@ -542,7 +566,7 @@ mod tests {
         added(&t.bus, 3);
         added(&t.bus, 4);
         t.peer.hello();
-        assert_eq!(t.peer.all().await, ["hello 1", "ready card0 +fd", "added 3 +fd", "added 4 +fd"]);
+        assert_eq!(t.peer.all().await, ["hello", "ready card0 +fd", "added 3 +fd", "added 4 +fd"]);
         t.peer.fds.borrow_mut().clear();
         t
     }
@@ -558,6 +582,10 @@ mod tests {
 
         fn request(&self, id: u32, request: Request) {
             self.send(&encode(&FromUser::Request { id, request }).unwrap());
+        }
+
+        fn ready(&self) {
+            self.send(&encode(&FromUser::Ready).unwrap());
         }
 
         /// The next message, in short, if one comes soon: `closed` at the end.
@@ -601,6 +629,7 @@ mod tests {
 
     fn short(msg: &ToUser) -> String {
         match msg {
+            ToUser::Hello { version: VERSION } => "hello".into(),
             ToUser::Hello { version } => format!("hello {version}"),
             ToUser::Reply { id, reply } => format!("reply {id} {reply:?}"),
             ToUser::Lagged => "lagged".into(),
@@ -701,7 +730,7 @@ mod tests {
         let all = t.peer.all().await;
         let full = all.iter().position(|msg| msg == "lagged").expect("lagged");
         assert!(full > 100, "only {full} sent before the socket was full");
-        assert_eq!(all[..2], ["hello 1", "Ready"]);
+        assert_eq!(all[..2], ["hello", "Ready"]);
         assert!(all[2..full].iter().all(|msg| msg == "changed Virtual-1"));
         // The state as of the first event dropped; the bus then dropped the events
         // the app did not read in time, and the state is sent again, now with
@@ -740,8 +769,8 @@ mod tests {
     #[tokio::test]
     async fn at_a_stop_what_was_not_sent_goes_out() {
         let cases: [(&[Grant], &[&str]); 2] = [
-            (&ALL, &["hello 1", "ready card1 +fd", "Stopping", "closed"]),
-            (&[Grant::Input], &["hello 1", "Stopping", "closed"]),
+            (&ALL, &["hello", "ready card1 +fd", "Stopping", "closed"]),
+            (&[Grant::Input], &["hello", "Stopping", "closed"]),
         ];
         for (granted, expected) in cases {
             let bus = Bus::new(16);
@@ -765,12 +794,12 @@ mod tests {
     #[tokio::test]
     async fn an_app_gets_only_what_it_was_granted() {
         let cases: [(&[Grant], [&[&str]; 3], usize); 4] = [
-            (&[], [&["hello 1", "Ready"], &[], &["lagged", "Ready"]], 0),
-            (&[Grant::Power], [&["hello 1", "Ready"], &[], &["lagged", "Ready"]], 0),
+            (&[], [&["hello", "Ready"], &[], &["lagged", "Ready"]], 0),
+            (&[Grant::Power], [&["hello", "Ready"], &[], &["lagged", "Ready"]], 0),
             (
                 &[Grant::Input],
                 [
-                    &["hello 1", "added 3 +fd", "Ready"],
+                    &["hello", "added 3 +fd", "Ready"],
                     &["added 4 +fd", "removed 3"],
                     &["lagged", "added 4 +fd", "Ready"],
                 ],
@@ -779,7 +808,7 @@ mod tests {
             (
                 &[Grant::Display],
                 [
-                    &["hello 1", "ready card0 +fd", "Ready"],
+                    &["hello", "ready card0 +fd", "Ready"],
                     &["ready card1 +fd", "changed Virtual-1", "lost card0"],
                     &["lagged", "ready card1 +fd", "Ready"],
                 ],
@@ -813,7 +842,7 @@ mod tests {
         t.peer.hello();
         t.peer.request(1, Request::Shutdown);
         t.peer.request(2, Request::Reboot);
-        assert_eq!(t.peer.all().await, ["hello 1", "reply 1 Refused", "reply 2 Refused"]);
+        assert_eq!(t.peer.all().await, ["hello", "reply 1 Refused", "reply 2 Refused"]);
         assert!(t.rx.try_recv().is_err());
         t.served.abort();
     }
@@ -823,7 +852,7 @@ mod tests {
         let mut t = setup(&[]);
         t.peer.hello();
         t.peer.request(7, Request::Shutdown);
-        assert_eq!(t.peer.all().await, ["hello 1", "reply 7 Ok"]);
+        assert_eq!(t.peer.all().await, ["hello", "reply 7 Ok"]);
         assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
         t.peer.request(8, Request::Reboot);
         assert_eq!(t.peer.all().await, ["reply 8 Ok"]);
@@ -838,17 +867,45 @@ mod tests {
         t.served.abort();
     }
 
+    /// `Ready` takes the app off those waited for, if it is one of them, and is not
+    /// answered; a second changes nothing. The reply to the request after each
+    /// shows it was read.
+    #[tokio::test]
+    async fn ready_is_told_once_and_not_answered() {
+        let cases = [("test", [true, false], vec![]), ("other", [false, false], vec![name("other")])];
+        for (waited, changes, left) in cases {
+            let (essential, mut rx) = watch::channel(Essential { waiting: [name(waited)].into(), failed: None });
+            let (connection, peer) = told(pipes(&[]).0, &[], essential);
+            let served = serve(connection, &Bus::new(16), &mpsc::channel(1).0);
+            peer.hello();
+            assert_eq!(peer.all().await, ["hello"]);
+            for (id, changed) in (1..).zip(changes) {
+                peer.ready();
+                peer.request(id, Request::Reboot);
+                assert_eq!(peer.all().await, [format!("reply {id} Refused")], "{waited}");
+                assert_eq!(rx.has_changed().unwrap(), changed, "{waited}: Ready {id}");
+                rx.mark_unchanged();
+            }
+            assert_eq!(*rx.borrow(), Essential { waiting: left.into_iter().collect(), failed: None });
+            served.abort();
+        }
+    }
+
     /// Each ends the connection, with the fault named, and reaches nothing.
     #[tokio::test]
     async fn a_forged_or_malformed_message_ends_the_connection() {
         let hello = encode(&FromUser::Hello { version: VERSION }).unwrap();
         let forged = encode(&ToUser::Event(Event::System(system::Event::Stopping))).unwrap();
         let early = encode(&FromUser::Request { id: 1, request: Request::Reboot }).unwrap();
-        let cases: [(&[&[u8]], fn(&Fault) -> bool); 8] = [
+        let ready = encode(&FromUser::Ready).unwrap();
+        let newer = encode(&FromUser::Hello { version: VERSION + 1 }).unwrap();
+        let cases: [(&[&[u8]], fn(&Fault) -> bool); 9] = [
             (&[&early], |f| matches!(f, Fault::NoHello)),
-            (&[&encode(&FromUser::Hello { version: VERSION + 1 }).unwrap()], |f| matches!(f, Fault::Version(2))),
+            (&[&ready], |f| matches!(f, Fault::NoHello)),
+            (&[&newer], |f| matches!(f, Fault::Version(v) if *v == VERSION + 1)),
             (&[&hello, &hello], |f| matches!(f, Fault::SecondHello)),
-            (&[&hello, &forged], |f| matches!(f, Fault::Undecodable(DecodeError::Invalid(_)))),
+            // Its tag is `Ready`'s, its body trailing bytes.
+            (&[&hello, &forged], |f| matches!(f, Fault::Undecodable(DecodeError::Trailing(2)))),
             (&[&[hello.as_slice(), &[0]].concat()], |f| matches!(f, Fault::Undecodable(DecodeError::Trailing(1)))),
             (&[&hello[..1]], |f| matches!(f, Fault::Undecodable(DecodeError::Invalid(_)))),
             (&[&[0; MAX_FROM_USER + 1]], |f| matches!(f, Fault::Oversized(17))),
@@ -879,7 +936,7 @@ mod tests {
         let (mut reader, writer) = io::pipe().unwrap();
         let hello = encode(&FromUser::Hello { version: VERSION }).unwrap();
         try_send(t.peer.socket.get_ref(), &(hello, Some(writer.into()))).unwrap();
-        assert_eq!(t.peer.all().await, ["hello 1"]);
+        assert_eq!(t.peer.all().await, ["hello"]);
         assert_eq!(io::Read::read(&mut reader, &mut [0; 1]).unwrap(), 0);
         stopping(&t.bus);
         assert!(t.served.await.unwrap().is_ok());
@@ -898,7 +955,7 @@ mod tests {
         added(&t.bus, 3);
         system_ready(&t.bus);
         t.peer.hello();
-        assert_eq!(t.peer.all().await, ["hello 1", "ready card0 +fd", "added 3 +fd", "Ready"]);
+        assert_eq!(t.peer.all().await, ["hello", "ready card0 +fd", "added 3 +fd", "Ready"]);
         changed(&t.bus, 1);
         added(&t.bus, 4);
         ready(&t.bus, "card1");
@@ -931,7 +988,7 @@ mod tests {
         added(&t.bus, 4);
         ready(&t.bus, "card1");
         t.peer.hello();
-        assert_eq!(t.peer.all().await, ["hello 1", "added 3 +fd"]);
+        assert_eq!(t.peer.all().await, ["hello", "added 3 +fd"]);
         added(&t.bus, 4);
         changed(&t.bus, 1);
         removed(&t.bus, 4);

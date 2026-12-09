@@ -25,6 +25,10 @@ pub struct App {
     /// The cargo package of its program, packed at `/apps/<name>`.
     pub package: Name,
     pub grants: BTreeSet<Grant>,
+    /// A trial waits for the app unless it is optional: it commits only once the app
+    /// is ready, and rolls back if the app fails before. Not optional unless said so.
+    #[serde(default)]
+    pub optional: bool,
 }
 
 impl Distro {
@@ -41,11 +45,12 @@ impl Distro {
         Ok(distro)
     }
 
-    /// The manifest the daemon reads: each app and its grants.
+    /// The manifest the daemon reads: each app, its grants and whether it is optional.
     pub fn manifest(&self) -> Vec<apps::App> {
         let app = |(name, app): (&apps::Name, &App)| apps::App {
             name: name.clone(),
             grants: Vec::from_iter(app.grants.clone()),
+            optional: app.optional,
         };
         self.app.iter().map(app).collect()
     }
@@ -67,8 +72,8 @@ mod tests {
         }
     }
 
-    /// The manifest has the apps in name order, each grant once; or the profile is
-    /// refused, saying why.
+    /// The manifest has the apps in name order, each grant once, optional only if
+    /// said so; or the profile is refused, saying why.
     #[test]
     fn a_distro_declares_apps_and_their_grants() {
         let app = |name: &str, grants: &str| format!("[app.{name}]\npackage = \"p\"\ngrants = [{grants}]\n");
@@ -80,11 +85,14 @@ mod tests {
                 "ui: display input; vos: power",
             ),
             (app("a", "\"power\"") + &app("b", "\"power\""), "a: power; b: power"),
+            (app("vos", "\"power\"") + "optional = true\n" + &app("ui", ""), "ui:; vos: power optional"),
         ];
         for (text, expected) in ok {
             let manifest = Distro::parse(&text).unwrap().manifest();
             let grants = |app: &apps::App| app.grants.iter().map(|g| format!(" {g}")).collect::<String>();
-            let got: Vec<_> = manifest.iter().map(|app| format!("{}:{}", app.name, grants(app))).collect();
+            let optional = |app: &apps::App| if app.optional { " optional" } else { "" };
+            let got: Vec<_> =
+                manifest.iter().map(|app| format!("{}:{}{}", app.name, grants(app), optional(app))).collect();
             assert_eq!(got.join("; "), expected, "{text}");
         }
         let refused = [
@@ -95,6 +103,7 @@ mod tests {
             (app("a", "\"network\""), "unknown variant `network`"),
             (app("A", ""), "\"A\" is not an app name"),
             (app("a.b", ""), "unknown field `b`"),
+            (app("a", "") + "optional = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "essential = true\n", "unknown field `essential`"),
             ("[app.a]\ngrants = []\n".into(), "missing field `package`"),
             ("user = \"qdos-user-test\"\n".into(), "unknown field `user`"),

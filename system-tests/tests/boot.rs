@@ -166,13 +166,18 @@ fn boots_and_stops_on_ctrl_alt_del() {
 /// In the two-app image both stand-ins run, each as a user of its own in a cgroup
 /// of its own, and only `granted` gets the display and input. The events of the
 /// system, its root and the network reach both, and nothing else reaches `other`.
+/// The daemon waits for the essential `granted` to be ready, not for the optional
+/// `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn each_app_gets_only_what_it_was_granted() {
     let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "");
+    let ready = "Essential app granted is ready";
     let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(&e.as_str()));
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| missing_received(log, "granted").is_empty() && all_reached(log));
+        vm.wait_until(USER_TIMEOUT, |log| {
+            log.contains(ready) && missing_received(log, "granted").is_empty() && all_reached(log)
+        });
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
@@ -183,13 +188,14 @@ fn each_app_gets_only_what_it_was_granted() {
     let other = received(&log, "other");
     let more = other.iter().filter(|line| !reaches_all(line));
     assert!(all_reached(&log) && more.count() == 0, "app other received {other:?}");
-    let stopped = ["app: App granted stopped", "app: App other stopped"];
-    vm.check_board(&[BOOT_MARKERS, &stopped].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
+    assert!(!log.contains("Essential app other is ready"), "the optional app other was waited for");
+    let seen = [ready, "app: App granted stopped", "app: App other stopped"];
+    vm.check_board(&[BOOT_MARKERS, &seen].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
 }
 
-/// In the two-app image `other` forks a child and exits after its Hello: the
-/// daemon says so, and serves `granted` on, which gets the events that follow,
-/// the stop among them, and is stopped as before.
+/// In the two-app image the optional `other` forks a child and exits after its
+/// Hello: the daemon says so, and serves `granted` on, which gets the events that
+/// follow, the stop among them, and is stopped as before.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_leaves_the_others_served() {

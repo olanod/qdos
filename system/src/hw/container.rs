@@ -1,9 +1,13 @@
 use crate::{
+    app::Essential,
     bus::Bus,
     network::{Iface, read_iface},
 };
 use std::os::fd::OwnedFd;
-use tokio::{fs, io, sync::mpsc};
+use tokio::{
+    fs, io,
+    sync::{mpsc, watch},
+};
 
 /// Lightweight hardware layer for container deployments: reports the
 /// pre-configured network interfaces.
@@ -28,7 +32,8 @@ pub mod companion {
 
 impl Devices {
     /// Reports the interfaces, then holds the network task's inbox open until aborted.
-    pub async fn run(self) -> io::Result<()> {
+    /// A container has no slot to commit, so what the essential apps tell is not read.
+    pub async fn run(self, _essential: watch::Receiver<Essential>) -> io::Result<()> {
         let mut entries = fs::read_dir("/sys/class/net").await?;
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().into_owned();

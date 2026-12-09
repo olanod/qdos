@@ -154,6 +154,45 @@ fn a_failing_trial_rolls_back() {
     );
 }
 
+/// The essential app of a trial of B exits before it is ready, as B's own command
+/// line tells it to: the trial ends at once, not after its 2 minutes, and the next
+/// boot is A, whose app runs.
+#[test]
+#[ignore = "boots a VM through U-Boot; run with `just bootchain`"]
+fn an_essential_app_that_fails_rolls_the_trial_back() {
+    let (mut chain, _) = Chain::boot("an_essential_app_that_fails_rolls_the_trial_back", |disk, parts| {
+        in_b_cmdline(disk, parts, "qd.user-test=test:exit");
+        arm_b(disk, parts)
+    });
+    let failed = [
+        TRIAL_B,
+        &[
+            ROOT,
+            "App test ended: exit code 0",
+            "In the trial, essential app test failed: it ends, and the committed slot boots next",
+            "supervisor: failure log: kept (",
+            "supervisor: rebooting after a failure (code=1)",
+        ],
+    ]
+    .concat();
+    let rolled_back = [SLOT_A, &["Essential app test is ready"]].concat();
+    let mut rebooted = None;
+    if chain.reached(1, &failed) {
+        rebooted = Some(chain.started.elapsed());
+        if chain.reached(2, &rolled_back) {
+            chain.stop();
+        }
+    }
+    println!("the reboot was seen {rebooted:?} after the VM started");
+    chain.check(&[&failed, &rolled_back], STATE_AND_B);
+    chain.assert_state(2, Slot::A, Slot::A, "the trial is consumed and not committed");
+    chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
+    assert!(
+        rebooted.is_some_and(|t| t < Duration::from_secs(60)),
+        "the reboot came {rebooted:?} after the start: the trial's 2 minutes could explain it",
+    );
+}
+
 /// A trial of B whose root never mounts, as B's own command line keeps btrfs from
 /// loading: the system process ends, though nothing killed it, once the trial had its
 /// 2 minutes without a commit; the supervisor reboots at once, and the next boot is A.
@@ -161,7 +200,8 @@ fn a_failing_trial_rolls_back() {
 #[ignore = "boots a VM through U-Boot for over 2 minutes; run with `just bootchain_slow`"]
 fn a_trial_that_cannot_commit_rolls_back() {
     let (mut chain, _) = Chain::boot("a_trial_that_cannot_commit_rolls_back", |disk, parts| {
-        no_btrfs_in_b(disk, parts);
+        // B cannot mount the root, which A can.
+        in_b_cmdline(disk, parts, "module_blacklist=btrfs");
         arm_b(disk, parts)
     });
     let gave_up = [
@@ -182,13 +222,45 @@ fn a_trial_that_cannot_commit_rolls_back() {
     chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
 }
 
-/// A trial of B that stays healthy for 30 s commits B, and the reset right after keeps
-/// it: the next boot is B, not a trial, and writes nothing, also past its 30 s.
+/// The essential app of a trial of B runs but never says it is ready, as B's own
+/// command line tells it: the healthy trial does not commit, ends once it had its 2
+/// minutes, naming the app, and the next boot is A.
+#[test]
+#[ignore = "boots a VM through U-Boot for over 2 minutes; run with `just bootchain_slow`"]
+fn a_trial_whose_essential_app_is_never_ready_rolls_back() {
+    let (mut chain, _) = Chain::boot("a_trial_whose_essential_app_is_never_ready_rolls_back", |disk, parts| {
+        in_b_cmdline(disk, parts, "qd.user-test=test:unready");
+        arm_b(disk, parts)
+    });
+    let gave_up = [
+        TRIAL_B,
+        &[
+            ROOT,
+            "The trial did not commit within 120 s: it ends, and the committed slot boots next; \
+             it waited for essential apps test",
+            "supervisor: failure log: kept (",
+            "supervisor: rebooting after a failure (code=1)",
+        ],
+    ]
+    .concat();
+    if chain.reached(1, &[TRIAL_B, &[ROOT]].concat()) && chain.reached(1, &gave_up) && chain.reached(2, SLOT_A) {
+        chain.stop();
+    }
+    chain.check(&[&gave_up, SLOT_A], STATE_AND_B);
+    chain.assert_state(2, Slot::A, Slot::A, "the trial is consumed and not committed");
+    chain.assert_trials(&[(1, "B", Some(true)), (2, "A", Some(false))]);
+    let log = chain.vm.log();
+    assert!(!runs(&log)[0].contains("Committed slot"), "the trial committed though its essential app was not ready");
+}
+
+/// A trial of B that stays healthy for 30 s, its essential app ready, commits B, and
+/// the reset right after keeps it: the next boot is B, not a trial, and writes
+/// nothing, also past its 30 s.
 #[test]
 #[ignore = "boots a VM through U-Boot for over 30 s; run with `just bootchain_slow`"]
 fn an_armed_slot_is_committed() {
     let (mut chain, _) = Chain::boot("an_armed_slot_is_committed", arm_b);
-    let committed = [TRIAL_B, &[ROOT, "Committed slot B"]].concat();
+    let committed = [TRIAL_B, &[ROOT, "Essential app test is ready", "Committed slot B"]].concat();
     if chain.reached(1, &committed) {
         // Not a clean stop, which would hide a commit that never left the guest.
         chain.vm.monitor("system_reset");
@@ -648,15 +720,16 @@ fn break_kernel_b(disk: &File, parts: &Partitions) {
     disk.write_all_at(b"QDOS", found[0] + 56).unwrap();
 }
 
-/// Puts `module_blacklist=btrfs` into slot B's command line, over a word of the same
-/// length, so that B cannot mount the root, which A can.
-fn no_btrfs_in_b(disk: &File, parts: &Partitions) {
-    const WORD: &[u8] = b"vt.global_cursor_default=0";
+/// Puts `word` into slot B's command line, over a word at least as long, padded with
+/// spaces: B boots with it, and A without.
+fn in_b_cmdline(disk: &File, parts: &Partitions, word: &str) {
+    const OVER: &[u8] = b"vt.global_cursor_default=0";
+    assert!(word.len() <= OVER.len(), "{word} is too long");
     let lines = sectors_of_b(disk, parts, |sector| sector.starts_with(b"bootargs="));
     assert_eq!(lines.len(), 1, "one command line in slot B, found {lines:?}");
     let sector = read(disk, lines[0]..lines[0] + 512);
-    let at = sector.windows(WORD.len()).position(|w| w == WORD).expect("the board's command line has changed");
-    disk.write_all_at(format!("{:1$}", "module_blacklist=btrfs", WORD.len()).as_bytes(), lines[0] + at as u64).unwrap();
+    let at = sector.windows(OVER.len()).position(|w| w == OVER).expect("the board's command line has changed");
+    disk.write_all_at(format!("{word:0$}", OVER.len()).as_bytes(), lines[0] + at as u64).unwrap();
 }
 
 /// The names and byte ranges of the partitions in the image's primary GPT.

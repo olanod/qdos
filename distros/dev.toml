@@ -1,4 +1,6 @@
-# Development images: the stand-in for an app, which reports what it was given.
+# Development images: the stand-in for an app, which reports what it was given. Like
+# any app not marked optional, it is essential: a trial commits once it is ready, and
+# rolls back if it fails.
 [app.test]
 package = "qdos-user-test"
 grants = ["display", "input", "power"]

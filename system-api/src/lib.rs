@@ -20,7 +20,7 @@ pub mod network;
 pub mod storage;
 pub mod system;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The largest message an app sends. None of them varies in length:
 /// the largest takes 7 bytes.
 pub const MAX_FROM_USER: usize = 16;
@@ -30,12 +30,15 @@ pub const MAX_FROM_USER: usize = 16;
 /// default send buffer three times.
 pub const MAX_TO_USER: usize = 64 << 10;
 
-/// What an app sends: `Hello` first, then requests.
+/// What an app sends: `Hello` first, then requests, and `Ready`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FromUser {
     Hello { version: u32 },
     /// Answered by one `Reply` with the same id.
     Request { id: u32, request: Request },
+    /// The app is ready: a trial commits once every essential app is. Not
+    /// answered, and a second one changes nothing.
+    Ready,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,7 +122,7 @@ mod tests {
     use super::*;
 
     fn valid() -> Vec<FromUser> {
-        let mut msgs = vec![FromUser::Hello { version: 0 }, FromUser::Hello { version: u32::MAX }];
+        let mut msgs = vec![FromUser::Hello { version: 0 }, FromUser::Hello { version: u32::MAX }, FromUser::Ready];
         for id in [0, 1, 127, 128, u32::MAX] {
             for request in [Request::Shutdown, Request::Reboot] {
                 msgs.push(FromUser::Request { id, request });
