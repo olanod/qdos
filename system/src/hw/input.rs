@@ -1,6 +1,6 @@
 //! Input devices: each `eventN` is announced on the bus with its name and kind.
-//! The daemon reads none of them: the user process's connection opens each one
-//! for it and sends it the descriptor.
+//! The daemon reads none of them: the connection of an app granted input opens
+//! each one for it and sends it the descriptor.
 
 use qdos_system_api::{Event, input as api};
 use rusty_input::{Device, DeviceId, DeviceKind};

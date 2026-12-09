@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 
-# Stands in for the user process in development images. Linked with eyra, so
+# Stands in for an app in development images. Linked with eyra, so
 # `just test` leaves it out of its workspace run.
 [[bin]]
 name = "qdos-user-test"

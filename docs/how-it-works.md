@@ -8,16 +8,44 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 - **PID 1** is the `system` binary at `/init`. It forks at once. The parent stays as
   the **supervisor**: it reaps, relays signals and ends the machine. The child is the
   **system process**: devices, the root, network, updates and the processes below.
-- **The companion process** (`/companion`, uid 1001) holds the MCU's serial device,
+- **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
   speaks the link and flashes the MCU when asked to.
-- **The user process** (`/user`, uid 1000), where the UI and the VOS node will run,
-  gets input devices and displays as descriptors over a socket pair (`system-api`).
-  For now a stand-in, `user-test`, reports what it was given.
+- **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
+  distro declares. Each gets a socket pair (`system-api`) and, over it, what its grants
+  allow (next section). For now a stand-in, `user-test`, reports what it was given.
+
+## Apps
+
+A distro declares its apps, each with a cargo package and its grants
+(`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image carries
+each program at `/apps/<name>` and a manifest of the apps and their grants at
+`/etc/qdos/apps` (`postcard`, `system_api::apps`). The system process starts every app
+of the manifest, unless the manifest fails the check qdboot makes too, `apps::check`:
+then it starts none, and logs why.
+
+- **As its own user:** uid and gid 1000 for the first in name order, 1001 for the
+  next, and so on: adding or removing an app shifts the others', which own no file
+  yet. No capabilities, `no_new_privs`, its stderr logged as `app: <name>: …` at an
+  equal share of the apps' log rate and burst, so that together their lines cannot
+  hold up a stop, and one app's flood holds back no other.
+- **In its own cgroup,** `apps/<name>`, which every kill and an OOM kill take whole,
+  with limits of its own: at most 1024 processes, and an equal share of the apps'
+  memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
+  them later.
+- **With what its grants allow,** and nothing else: `display`, the display events and
+  a lease of each card, which holds every CRTC and connector; `input`, the input
+  events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
+  which are `Refused` without it. The events of the system, storage and the network
+  reach every app. Of `display` and of `input` there is one holder at most: qdboot
+  refuses a distro that gives either to two apps (#13).
+
+An app that ends, or breaks the protocol and is killed, is not started again, and
+its end is not the system's. At a stop all apps get the stop at once.
 
 ## The image
 
 `qdboot` builds a GPT disk image from a board profile (`boards/<name>.toml`), what
-the hardware needs, and a distro profile (`distros/<name>.toml`), which programs run.
+the hardware needs, and a distro profile (`distros/<name>.toml`), which apps run.
 Everything the system runs is in one initrd: no package manager, no shell, no
 external binary.
 
@@ -141,7 +169,7 @@ An update bundle is one file, read from the start of a disk:
 
 - **Healthy** means: 30 s after the root was mounted, the system is still ready and
   the root still writable. A trial then commits. Nothing else counts: not the
-  network, the MCU or the user process.
+  network, the MCU or the apps.
 - **A trial that does not commit** within 2 minutes of the system process's start
   (its root never mounted, the commit failed, or it was not ready) ends the system
   process with a failure, so the committed slot boots next. A boot with lost state
@@ -174,7 +202,7 @@ An update bundle is one file, read from the start of a disk:
   it holds a hello of its version that heard its session, and calls the peer silent
   after 3 s without one.
 - **The companion process** starts when the board's tty appears, with the tty (raw)
-  and a socket to the system process and nothing else: uid 1001, no capabilities,
+  and a socket to the system process and nothing else: uid 999, no capabilities,
   `no_new_privs`, a cgroup with `pids.max` 1 and 16 MiB of memory. It reports small
   typed messages (hello, up, down, silent, a flash's progress) and is killed for
   anything else. It is started again after it ends, after 1 s and up to 32 s.
@@ -209,9 +237,9 @@ An update bundle is one file, read from the start of a disk:
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
-  state) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
-  `expect` and `panic`. `just test` runs clippy on them.
-- **Privileges:** the user and companion processes each have their own uid, no
-  capabilities and their own cgroup, which every kill takes whole. The user process
+  state, what apps send) is parsed by crates that forbid `unsafe` and deny indexing,
+  `unwrap`, `expect` and `panic`. `just test` runs clippy on them.
+- **Privileges:** each app and the companion has its own uid, no capabilities and
+  its own cgroup with its own limits, which every kill takes whole. The apps together
   may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
   the A7Z's development profile turns SysRq back on for the bench.

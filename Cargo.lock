@@ -1924,6 +1924,7 @@ dependencies = [
  "gpt",
  "lzma-rust2",
  "pico-args",
+ "qdos-system-api",
  "ratatui",
  "rsa",
  "serde",

@@ -1,0 +1,9 @@
+# The smoke tests' image of two apps, both the stand-in: only `granted` gets the
+# display and input.
+[app.granted]
+package = "qdos-user-test"
+grants = ["display", "input", "power"]
+
+[app.other]
+package = "qdos-user-test"
+grants = []

@@ -56,15 +56,16 @@ const KILLED: &str = "supervisor: system stopped by signal 9";
 const POWER_OFF: &str = "supervisor: powering off (code=0)";
 const FAILED_POWER_OFF: &str = "supervisor: powering off (code=137)";
 const FAILURE_RESTART: &str = "supervisor: rebooting after a failure (code=137)";
-/// The stand-in user process's last line: its working directory holds /qdos.
-const USER_READY: &str = " INFO user: inside /qdos";
-/// What the stand-in reports, in its order: `{pid}` is its own pid and `#` any
-/// number. It runs as uid and gid 1000 with nothing more, can reach none of the
-/// daemon's files, finds no socket to connect to, cannot make a user namespace nor
-/// load a module, and cannot leave its cgroup.
+/// The stand-in app's last line, in the development distro, where it is the app
+/// `test`: its working directory holds /qdos.
+const USER_READY: &str = " INFO app: test: inside /qdos";
+/// What the stand-in reports, in its order: `{app}` is its name, `{id}` its uid,
+/// `{pid}` its own pid and `#` any number. It runs as uid and gid `{id}` with
+/// nothing more, can reach none of the daemon's files, finds no socket to connect
+/// to, cannot make a user namespace nor load a module, and cannot leave its cgroup.
 const USER_REPORT: &[&str] = &[
-    "Uid: 1000 1000 1000 1000",
-    "Gid: 1000 1000 1000 1000",
+    "Uid: {id} {id} {id} {id}",
+    "Gid: {id} {id} {id} {id}",
     "Groups:",
     "CapInh: 0000000000000000",
     "CapPrm: 0000000000000000",
@@ -85,9 +86,10 @@ const USER_REPORT: &[&str] = &[
     "pids: {pid}",
     // The daemon forbids loading modules once it has loaded the board's.
     "modules_disabled: 1",
-    // Its cgroup, which the daemon kills whole, with a limit on its processes and
-    // one on its memory, which an OOM kill takes whole, and which it cannot leave.
-    "cgroup: 0::/user",
+    // Its cgroup, in that of all apps, which the daemon kills whole, with a limit
+    // on its processes and one on its memory, which an OOM kill takes whole, and
+    // which it cannot leave.
+    "cgroup: 0::/apps/{app}",
     "pids.max: 1024",
     "memory.max: #",
     "memory.oom.group: 1",
@@ -106,13 +108,13 @@ const USER_REPORT: &[&str] = &[
     "inside /qdos",
 ];
 /// The stand-in's prefix for each message it receives, after its report.
-const GOT: &str = " INFO user: got: ";
+const GOT: &str = " INFO app: test: got: ";
 /// Its prefix for what it reads from a device it was given.
-const READ: &str = " INFO user: read: ";
+const READ: &str = " INFO app: test: read: ";
 /// Its line for the card's lease, tried once more after its connection ended:
 /// the daemon closed the card, its master, before it closed the connection. A new
 /// buffer can still be made, but the mode is refused and the lease holds nothing.
-const LEASE_ENDED: &str = " INFO user: read: display card0: mode 1280x800: CRTC: Permission denied (os error 13); \
+const LEASE_ENDED: &str = " INFO app: test: read: display card0: mode 1280x800: CRTC: Permission denied (os error 13); \
                            lease: 0 CRTC(s), no connector";
 // Under KVM; an emulated board gets `slowdown` times as long.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -139,7 +141,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
             let plugged = Instant::now();
             vm.wait_until(HOTPLUG_TIMEOUT, |log| log.contains(HOTPLUG_MARKER));
             println!("waited {:?} for the hot-plugged disk to be seen", plugged.elapsed());
-            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log).is_empty());
+            vm.wait_until(USER_TIMEOUT, |log| log.contains(USER_READY) && missing_received(log, "test").is_empty());
             // Read through the keyboard's descriptor; ctrl-alt-del's own keys race the stop.
             vm.monitor("sendkey a");
             vm.wait_until(USER_TIMEOUT, |log| log.contains(&read_line(log, KEY_A)));
@@ -147,18 +149,67 @@ fn boots_and_stops_on_ctrl_alt_del() {
         }
     }
     let log = vm.log();
-    check_user_report(&log);
-    let missing = missing_received(&log);
-    assert!(missing.is_empty(), "the user process did not receive {missing:?}");
+    check_user_report(&log, "test", 1000);
+    let missing = missing_received(&log, "test");
+    assert!(missing.is_empty(), "the app did not receive {missing:?}");
     // The keyboard's descriptor, read once more after its connection ended: the
     // daemon revoked it before it closed the connection.
     let (key, revoked) = (read_line(&log, KEY_A), read_line(&log, "No such device (os error 19)"));
-    let stopped = "user_process: User process stopped";
+    let stopped = "app: App test stopped";
     let ending = [&*key, &format!("{GOT}system stopping"), &revoked, LEASE_ENDED, stopped, UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, &[HOTPLUG_MARKER]].concat(), &ending);
     // The system process stopped its watchdog: the ending ran unguarded.
     assert!(!log.contains(WATCHDOG_RUNS_ON), "the watchdog was left running");
     assert_eq!(log.matches("Mounted root").count(), 1, "a root was mounted from the hot-plugged copy");
+}
+
+/// In the two-app image both stand-ins run, each as a user of its own in a cgroup
+/// of its own, and only `granted` gets the display and input. The events of the
+/// system, its root and the network reach both, and nothing else reaches `other`.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn each_app_gets_only_what_it_was_granted() {
+    let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "");
+    let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(&e.as_str()));
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| missing_received(log, "granted").is_empty() && all_reached(log));
+        vm.end("ctrl-alt-delete");
+    }
+    let log = vm.log();
+    check_user_report(&log, "granted", 1000);
+    check_user_report(&log, "other", 1001);
+    let missing = missing_received(&log, "granted");
+    assert!(missing.is_empty(), "app granted did not receive {missing:?}");
+    let other = received(&log, "other");
+    let more = other.iter().filter(|line| !reaches_all(line));
+    assert!(all_reached(&log) && more.count() == 0, "app other received {other:?}");
+    let stopped = ["app: App granted stopped", "app: App other stopped"];
+    vm.check_board(&[BOOT_MARKERS, &stopped].concat(), &["System shutting down", UNMOUNT_MARKER, POWER_OFF]);
+}
+
+/// In the two-app image `other` forks a child and exits after its Hello: the
+/// daemon says so, and serves `granted` on, which gets the events that follow,
+/// the stop among them, and is stopped as before.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn an_app_that_exits_leaves_the_others_served() {
+    let mut vm = boot_two_apps("an_app_that_exits_leaves_the_others_served", "qd.user-test=other:exit");
+    let ended = "app: App other ended: exit code 0";
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT, |log| log.contains(ended) && missing_received(log, "granted").is_empty());
+        vm.end("ctrl-alt-delete");
+    }
+    let stopping = " INFO app: granted: got: system stopping";
+    vm.check_board(BOOT_MARKERS, &[ended, stopping, "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF]);
+}
+
+/// Boots the image of the tests' two-app distro, which `just smoke` packs into
+/// `out/two-apps`, with `words` on the kernel command line.
+fn boot_two_apps(test: &str, words: &str) -> Vm {
+    let out = common::root().join("out/two-apps");
+    let media = Media { initrd: out.join("initrd.cpio"), disk: out.join(var("QDOS_IMAGE")), snapshot: true };
+    let cmdline = fs::read_to_string(out.join("direct.cmdline")).unwrap();
+    Vm::boot_from(test, &format!("{} {words}", cmdline.trim()), &["-no-reboot"], &media)
 }
 
 /// Booted without `qd.root`: the image's label alone mounts nothing, and a
@@ -215,7 +266,7 @@ fn a_failed_trial_restarts_with_the_watchdog_armed() {
 }
 
 /// The OOM killer kills one process, the largest: the system process, as PID 1 is
-/// exempt. The user process is left, its working directory in /qdos, and would
+/// exempt. The app is left, its working directory in /qdos, and would
 /// keep the root busy: the supervisor kills it before it unmounts.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -233,27 +284,27 @@ fn what_the_system_leaves_is_killed() {
 /// and the system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_breaks_the_protocol_is_killed() {
-    let ended = ["user_process: User process sent a second Hello: killing it", "User process ended: signal 9"];
-    user_process_ends("a_user_process_that_breaks_the_protocol_is_killed", "second-hello", &ended);
+fn an_app_that_breaks_the_protocol_is_killed() {
+    let ended = ["app: App test sent a second Hello: killing it", "App test ended: signal 9"];
+    app_ends("an_app_that_breaks_the_protocol_is_killed", "second-hello", &ended);
 }
 
 /// The stand-in forks a child, then exits: the daemon kills the child, and the
 /// system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_exits_leaves_the_system_running() {
-    let ended = ["user_process: User process ended: exit code 0"];
-    user_process_ends("a_user_process_that_exits_leaves_the_system_running", "exit", &ended);
+fn an_app_that_exits_leaves_the_system_running() {
+    let ended = ["app: App test ended: exit code 0"];
+    app_ends("an_app_that_exits_leaves_the_system_running", "exit", &ended);
 }
 
 /// The stand-in forks a child, then fills memory: past its cgroup's limit the
 /// kernel kills it, the daemon says why, and the system runs on and stops cleanly.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_runs_out_of_memory_is_killed() {
-    let ended = ["User process ended: signal 9", "User process was killed for want of memory: it reached its memory limit"];
-    user_process_ends("a_user_process_that_runs_out_of_memory_is_killed", "oom", &ended);
+fn an_app_that_runs_out_of_memory_is_killed() {
+    let ended = ["App test ended: signal 9", "App test was killed for want of memory: it reached its memory limit"];
+    app_ends("an_app_that_runs_out_of_memory_is_killed", "oom", &ended);
 }
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
@@ -262,7 +313,7 @@ fn a_user_process_that_runs_out_of_memory_is_killed() {
 /// against the daemon's lines: an OOM kill takes the child with the stand-in. Of
 /// the stand-in only the child's pid, printed before its end: what it prints
 /// after races its kill.
-fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
+fn app_ends(test: &str, word: &str, ended: &[&str]) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
     let last = ended[ended.len() - 1];
     // Reaped by the supervisor, its parent once the stand-in is gone.
@@ -282,7 +333,7 @@ fn user_process_ends(test: &str, word: &str, ended: &[&str]) {
 
 /// The supervisor's line for the stand-in's child, from the pid it printed.
 fn child_reaped(log: &str) -> Option<String> {
-    let pid: u32 = log.lines().find_map(|line| line.split_once(" INFO user: child: ")?.1.parse().ok())?;
+    let pid: u32 = log.lines().find_map(|line| line.split_once(" INFO app: test: child: ")?.1.parse().ok())?;
     Some(format!("supervisor: reaped child {pid} ("))
 }
 
@@ -291,13 +342,13 @@ fn child_reaped(log: &str) -> Option<String> {
 /// limits, which the daemon warns of, and serves all the same.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_ignores_the_stop_is_killed() {
+fn an_app_that_ignores_the_stop_is_killed() {
     let unlimited = [
-        " WARN hw: No limit on the user process's processes",
-        " WARN hw: No limit on the user process's memory",
-        " INFO user: cgroup: 0::/user",
+        " WARN hw: No limit on the apps' processes",
+        " WARN hw: No limit on the apps' memory",
+        " INFO app: test: cgroup: 0::/apps/test",
     ];
-    let test = "a_user_process_that_ignores_the_stop_is_killed";
+    let test = "an_app_that_ignores_the_stop_is_killed";
     // It ignores the signal before it reads the daemon's Hello.
     let ready = format!("{GOT}hello");
     killed_at_the_stop(test, "cgroup_disable=pids,memory qd.user-test=ignore-term", &ready, &unlimited);
@@ -308,9 +359,9 @@ fn a_user_process_that_ignores_the_stop_is_killed() {
 /// VM stops hearing its keyboard, ctrl-alt-del included.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
-fn a_user_process_that_floods_the_log_is_stopped() {
-    let test = "a_user_process_that_floods_the_log_is_stopped";
-    killed_at_the_stop(test, "qd.user-test=flood", " INFO user: xxxxxxxx", &[]);
+fn an_app_that_floods_the_log_is_stopped() {
+    let test = "an_app_that_floods_the_log_is_stopped";
+    killed_at_the_stop(test, "qd.user-test=flood", " INFO app: test: xxxxxxxx", &[]);
 }
 
 /// Boots with `words` and stops the system a second after the log holds `ready`:
@@ -322,7 +373,7 @@ fn killed_at_the_stop(test: &str, words: &str, ready: &str, markers: &[&str]) {
         vm.wait_until(Duration::from_secs(1), |_| false);
         vm.end("ctrl-alt-delete");
     }
-    let ending = ["System shutting down", "user_process: User process stopped: signal 9", UNMOUNT_MARKER, POWER_OFF];
+    let ending = ["System shutting down", "app: App test stopped: signal 9", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(&[BOOT_MARKERS, markers].concat(), &ending);
 }
 
@@ -388,7 +439,7 @@ const COMPANION_ENDED: &str = "Companion ended";
 const COMPANION_STOP: &[&str] = &["System shutting down", " INFO companion: Companion stopped: signal 9"];
 
 /// The companion runs as a user of its own, with no capabilities, as the kernel
-/// says: not root, and not the user process, which can see its pid in its cgroup
+/// says: not root, and not an app, which can see its pid in its cgroup
 /// but cannot kill it. The MCU says hello, the companion answers, and the daemon
 /// logs the hello and the link up. Boot text and bytes at random on the line
 /// change nothing: the companion still hears the MCU, and the MCU it. At no time
@@ -398,7 +449,7 @@ const COMPANION_STOP: &[&str] = &["System shutting down", " INFO companion: Comp
 fn the_companion_runs_as_its_own_user_and_holds_the_link() {
     let test = "the_companion_runs_as_its_own_user_and_holds_the_link";
     let (mut vm, mcu, _socket) = boot_with_mcu(test, "qd.user-test=companion", true, &Media::packed());
-    let tried = " INFO user: kill companion ";
+    let tried = " INFO app: test: kill companion ";
     let (mut after_noise, mut heard, mut through) = (String::new(), false, false);
     if vm.booted() {
         vm.wait_until(COMPANION_TIMEOUT, |log| log.contains(COMPANION_UP) && log.contains(tried));
@@ -437,7 +488,7 @@ fn the_companion_runs_as_its_own_user_and_holds_the_link() {
     let log = vm.log();
     assert!(!log.contains(COMPANION_ENDED), "the companion ended");
     let pid = log.split_once(COMPANION_STARTED).and_then(|(_, rest)| rest.split_once(", ")).map_or("none", |p| p.0);
-    let started = format!("{COMPANION_STARTED}{pid}, uid 1001 1001 1001 1001, capabilities 0000000000000000)");
+    let started = format!("{COMPANION_STARTED}{pid}, uid 999 999 999 999, capabilities 0000000000000000)");
     // The stand-in tries as soon as the companion is there, which can be before the link is up.
     let denied = format!("{tried}{pid}: Operation not permitted (os error 1)");
     let ending = [&[&*started, COMPANION_HELLO, COMPANION_UP], COMPANION_STOP].concat();
@@ -590,31 +641,51 @@ fn boot_with_mcu(test: &str, words: &str, console: bool, media: &Media) -> (Vm, 
     (vm, Mcu::connect(&socket), dir)
 }
 
-/// Requires the stand-in's report, line by line, as `USER_REPORT` has it.
-fn check_user_report(log: &str) {
+/// Requires the report of the stand-in that runs as the app `app` with uid `id`,
+/// line by line, as `USER_REPORT` has it.
+fn check_user_report(log: &str, app: &str, id: u32) {
     // A kernel line that cuts into one makes it match nothing.
+    let prefix = format!(" INFO app: {app}: ");
     let report: Vec<_> = log
         .lines()
-        .filter_map(|line| Some(line.split_once(" INFO user: ")?.1))
+        .filter_map(|line| Some(line.split_once(&prefix)?.1))
         .filter(|line| !line.starts_with("got: ") && !line.starts_with("read: "))
         .collect();
     let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
-    let expected: Vec<_> = USER_REPORT.iter().map(|line| line.replace("{pid}", pid)).collect();
+    let fill = |line: &&str| line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{pid}", pid);
+    let expected: Vec<_> = USER_REPORT.iter().map(fill).collect();
     let same = report.len() == expected.len() && report.iter().zip(&expected).all(|(line, e)| matches(e, line));
-    assert!(same, "the user process reported\n{}\ninstead of\n{}", report.join("\n"), expected.join("\n"));
+    assert!(same, "app {app} reported\n{}\ninstead of\n{}", report.join("\n"), expected.join("\n"));
 }
 
-/// What the stand-in must have received by the time it is stopped, in any
-/// order: the state as of its Hello comes in the order of the daemon's keys, and
-/// the events after it as they happen. Left out: the interfaces, which come before
-/// the Hello or after it, depending on the boot, and the input devices other than
-/// the keyboard, which differ between boards.
-fn missing_received(log: &str) -> Vec<String> {
+/// The messages the stand-in that runs as the app `app` received, in short.
+fn received<'a>(log: &'a str, app: &str) -> Vec<&'a str> {
+    let got = format!(" INFO app: {app}: got: ");
+    log.lines().filter_map(|line| Some(line.split_once(&got)?.1)).collect()
+}
+
+/// The messages that reach every app, whatever it was granted.
+fn received_by_all() -> [String; 4] {
+    let version = qdos_system_api::VERSION;
+    // The tests wait for DHCP before they stop the system.
+    [format!("hello {version}"), "system ready".into(), "root vda6 at /qdos".into(), "connected eth0".into()]
+}
+
+/// Whether `line`, a message received, is one that reaches every app: those all
+/// must receive, the stop, and the interfaces, which come or not as the boot goes.
+fn reaches_all(line: &str) -> bool {
+    received_by_all().contains(&line.to_string()) || line == "system stopping" || line.starts_with("interface ")
+}
+
+/// What the stand-in that runs as the app `app`, granted the display and input,
+/// must have received by the time it is stopped, in any order: the state as of
+/// its Hello comes in the order of the daemon's keys, and the events after it as
+/// they happen. Left out: the interfaces, which come before the Hello or after it,
+/// depending on the boot, and the input devices other than the keyboard, which
+/// differ between boards.
+fn missing_received(log: &str, app: &str) -> Vec<String> {
     let keyboard = board(&var("QDOS_BOARD")).keyboard;
-    let expected = [
-        format!("hello {}", qdos_system_api::VERSION),
-        "system ready".into(),
-        "root vda6 at /qdos".into(),
+    let devices = [
         // With its lease, which holds the card's CRTC and connector, and through
         // which it sets the connector's first mode, QEMU's default size, with a
         // buffer of its own. It cannot open the card again through /proc: no
@@ -628,11 +699,9 @@ fn missing_received(log: &str) -> Vec<String> {
             "input # added: keyboard {keyboard:?}; descriptor: read-only, {keyboard:?}; \
              opened again: Permission denied (os error 13)"
         ),
-        // The tests wait for DHCP before they stop the system.
-        "connected eth0".into(),
     ];
-    let got: Vec<_> = log.lines().filter_map(|line| Some(line.split_once(GOT)?.1)).collect();
-    expected.into_iter().filter(|e| !got.iter().any(|line| matches(e, line))).collect()
+    let got = received(log, app);
+    received_by_all().into_iter().chain(devices).filter(|e| !got.iter().any(|line| matches(e, line))).collect()
 }
 
 /// What the stand-in reads from the keyboard's descriptor as `a` is pressed.

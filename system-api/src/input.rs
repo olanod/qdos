@@ -22,7 +22,7 @@ pub struct DeviceInfo {
     pub kind: DeviceKind,
 }
 
-/// The devices themselves, and so their keys, reach the user process only as
+/// The devices themselves, and so their keys, reach an app only as
 /// descriptors.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {

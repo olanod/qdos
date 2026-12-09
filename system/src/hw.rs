@@ -146,38 +146,68 @@ pub fn emergency_restart() {
     }
 }
 
-/// The cgroup the user process is to run in, made in a cgroup v2 mounted at
-/// `/sys/fs/cgroup`: its directory, through which the process joins it and is
-/// killed with whatever it started. At most 1024 processes run in it, and they may
-/// use all memory but `RESERVE`; an OOM kill takes them all. Nothing if there can
-/// be no cgroup.
-pub fn user_cgroup() -> Option<OwnedFd> {
-    let (user, root) = cgroup("user")
-        .inspect_err(|e| warn!("No cgroup for the user process: what it starts can outlive it: {e}"))
+/// The cgroup the app `name`, one of `apps`, is to run in, made in a cgroup v2
+/// mounted at `/sys/fs/cgroup`: its directory, through which the app joins it and
+/// is killed with whatever it started; an OOM kill takes it whole. It runs at most
+/// `APP_PIDS` processes and uses at most an equal share of the apps' memory limit.
+/// It is made in `apps`, which the first call makes, and which holds that limit.
+/// Nothing if there can be no cgroup.
+pub fn app_cgroup(name: &str, apps: usize) -> Option<OwnedFd> {
+    static APPS: OnceLock<Option<(OwnedFd, Option<u64>)>> = OnceLock::new();
+    let (all, limit) = APPS.get_or_init(apps_cgroup).as_ref()?;
+    let app = make_cgroup(all, name)
+        .inspect_err(|e| warn!("No cgroup for app {name}: what it starts can outlive it: {e}"))
         .ok()?;
-    // Without the controller the process is still contained, only not limited.
-    let limited = write_at(root, "cgroup.subtree_control", "+pids").and_then(|()| write_at(&user, "pids.max", "1024"));
-    if let Err(e) = limited {
-        warn!("No limit on the user process's processes: {e}");
+    let memory = limit.map(|limit| (limit / apps.max(1) as u64).to_string());
+    // Each holds without the others; the group kill without a limit too, for the
+    // kernel's own OOM kill.
+    let limits = [("pids.max", Some(APP_PIDS)), ("memory.max", memory.as_deref()), ("memory.oom.group", Some("1"))];
+    for (file, value) in limits.into_iter().filter_map(|(file, value)| Some((file, value?))) {
+        if let Err(e) = write_at(&app, file, value) {
+            warn!("No {file} for app {name}: {e}");
+        }
     }
-    // The group kill holds without a limit too, for the kernel's own OOM kill.
+    Some(app)
+}
+
+/// The cgroup of all apps, which holds their memory limit, all memory but
+/// `RESERVE`, and gives them the controllers for their own limits; and that limit,
+/// if there is one.
+fn apps_cgroup() -> Option<(OwnedFd, Option<u64>)> {
+    let (apps, root) = cgroup("apps").inspect_err(|e| warn!("No cgroups for the apps: {e}")).ok()?;
+    // Without a controller the apps are still contained, only not limited.
+    let enable = |controller| {
+        write_at(root, "cgroup.subtree_control", controller)
+            .and_then(|()| write_at(&apps, "cgroup.subtree_control", controller))
+    };
+    if let Err(e) = enable("+pids") {
+        warn!("No limit on the apps' processes: {e}");
+    }
     let info = system::sysinfo();
     let total = info.totalram * u64::from(info.mem_unit);
     let limit = memory_limit(total, RESERVE);
-    let limited = write_at(root, "cgroup.subtree_control", "+memory")
-        .and_then(|()| write_at(&user, "memory.oom.group", "1"))
-        .and_then(|()| limit.map_or(Ok(()), |limit| write_at(&user, "memory.max", &limit.to_string())));
-    match (limited, limit) {
-        (Err(e), _) => warn!("No limit on the user process's memory: {e}"),
-        (Ok(()), Some(limit)) => info!("The user process may use {} of {} MiB of memory", limit >> 20, total >> 20),
-        (Ok(()), None) => warn!(
-            "No limit on the user process's memory: {} MiB leave less than {} MiB past the reserve of {} MiB",
-            total >> 20,
-            MIN_USER_MEMORY >> 20,
-            RESERVE >> 20
-        ),
-    }
-    Some(user)
+    let limited = enable("+memory")
+        .and_then(|()| limit.map_or(Ok(()), |limit| write_at(&apps, "memory.max", &limit.to_string())));
+    let limit = match (limited, limit) {
+        (Err(e), _) => {
+            warn!("No limit on the apps' memory: {e}");
+            None
+        }
+        (Ok(()), Some(limit)) => {
+            info!("The apps may use {} of {} MiB of memory", limit >> 20, total >> 20);
+            Some(limit)
+        }
+        (Ok(()), None) => {
+            warn!(
+                "No limit on the apps' memory: {} MiB leave less than {} MiB past the reserve of {} MiB",
+                total >> 20,
+                MIN_APPS_MEMORY >> 20,
+                RESERVE >> 20
+            );
+            None
+        }
+    };
+    Some((apps, limit))
 }
 
 /// The companion's cgroup: one process, which can start no other, and at most
@@ -206,11 +236,16 @@ fn cgroups() -> rustix::io::Result<&'static OwnedFd> {
 /// The directory of the cgroup `name`, made if need be, and the root's.
 fn cgroup(name: &str) -> rustix::io::Result<(OwnedFd, &'static OwnedFd)> {
     let root = cgroups()?;
-    match mkdirat(root, name, Mode::from_raw_mode(0o755)) {
+    Ok((make_cgroup(root, name)?, root))
+}
+
+/// The directory of the cgroup `name` in `parent`, made if need be.
+fn make_cgroup(parent: &OwnedFd, name: &str) -> rustix::io::Result<OwnedFd> {
+    match mkdirat(parent, name, Mode::from_raw_mode(0o755)) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(e),
     }
-    Ok((openat(root, name, DIR, Mode::empty())?, root))
+    openat(parent, name, DIR, Mode::empty())
 }
 
 const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
@@ -219,17 +254,21 @@ const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::CLOEXE
 /// kilobytes it holds.
 const COMPANION_MEMORY: u64 = 16 << 20;
 
-/// The memory kept from the user process, for PID 1, the system process, the
-/// companion and the kernel. A choice, to revisit once the A7Z's RAM is measured.
-const RESERVE: u64 = 256 << 20;
-/// The least memory limit worth setting: below it the user process is left
-/// unlimited, as a smaller limit would leave it nothing to run in.
-const MIN_USER_MEMORY: u64 = 64 << 20;
+/// The most processes an app may run, its threads included: a choice until a
+/// distro sizes it, as it is to size each app's memory.
+const APP_PIDS: &str = "1024";
 
-/// The user process's memory limit out of `total`: all of it but `reserve`, if
-/// that leaves at least `MIN_USER_MEMORY`.
+/// The memory kept from the apps, for PID 1, the system process, the companion
+/// and the kernel. A choice, to revisit once the A7Z's RAM is measured.
+const RESERVE: u64 = 256 << 20;
+/// The least memory limit worth setting: below it the apps are left unlimited,
+/// as a smaller limit would leave them nothing to run in.
+const MIN_APPS_MEMORY: u64 = 64 << 20;
+
+/// The apps' memory limit out of `total`: all of it but `reserve`, if that
+/// leaves at least `MIN_APPS_MEMORY`.
 fn memory_limit(total: u64, reserve: u64) -> Option<u64> {
-    total.checked_sub(reserve).filter(|&limit| limit >= MIN_USER_MEMORY)
+    total.checked_sub(reserve).filter(|&limit| limit >= MIN_APPS_MEMORY)
 }
 
 /// Writes `value` to the file `name` in the directory `dir`.
@@ -803,8 +842,8 @@ fn parse_uevent(data: &[u8]) -> Option<Uevent> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BootArgs, Duration, HEALTHY, Instant, MIN_USER_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL, memory_limit,
-        storage::GPT_READ_LIMIT, trial_deadline,
+        BootArgs, Duration, HEALTHY, Instant, MIN_APPS_MEMORY, ROOT_RETRY, ROOT_TRIES, Retries, Slot, TRIAL,
+        memory_limit, storage::GPT_READ_LIMIT, trial_deadline,
     };
 
     #[test]
@@ -870,11 +909,11 @@ mod tests {
 
     /// All memory but the reserve, unless that leaves less than its minimum.
     #[test]
-    fn the_user_process_gets_all_memory_but_the_reserve() {
+    fn the_apps_get_all_memory_but_the_reserve() {
         const MIB: u64 = 1 << 20;
         assert_eq!(memory_limit(1024 * MIB, 256 * MIB), Some(768 * MIB));
-        assert_eq!(memory_limit(256 * MIB + MIN_USER_MEMORY, 256 * MIB), Some(MIN_USER_MEMORY));
-        for total in [0, 255 * MIB, 256 * MIB, 256 * MIB + MIN_USER_MEMORY - 1] {
+        assert_eq!(memory_limit(256 * MIB + MIN_APPS_MEMORY, 256 * MIB), Some(MIN_APPS_MEMORY));
+        for total in [0, 255 * MIB, 256 * MIB, 256 * MIB + MIN_APPS_MEMORY - 1] {
             assert_eq!(memory_limit(total, 256 * MIB), None, "{total}");
         }
     }

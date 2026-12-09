@@ -1,12 +1,19 @@
-//! The protocol between the daemon and the user process, over the socket pair the
-//! daemon starts it with: one message per datagram, encoded with `postcard`. Both
-//! sides are always the same build, so the version in the first message only has
-//! to fail loudly when they are not.
+//! The protocol between the daemon and each app, over the socket pair the daemon
+//! starts it with: one message per datagram, encoded with `postcard`. Both sides
+//! are always the same build, so the version in the first message only has to fail
+//! loudly when they are not. And the apps' manifest, encoded the same way.
+//!
+//! The daemon decodes what apps send, so this crate is held to the rules for
+//! untrusted input.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod apps;
 pub mod display;
 pub mod input;
 pub mod network;
@@ -14,7 +21,7 @@ pub mod storage;
 pub mod system;
 
 pub const VERSION: u32 = 1;
-/// The largest message the user process sends. None of them varies in length:
+/// The largest message an app sends. None of them varies in length:
 /// the largest takes 7 bytes.
 pub const MAX_FROM_USER: usize = 16;
 /// The largest message the daemon sends. Its events carry short names the
@@ -23,7 +30,7 @@ pub const MAX_FROM_USER: usize = 16;
 /// default send buffer three times.
 pub const MAX_TO_USER: usize = 64 << 10;
 
-/// What the user process sends: `Hello` first, then requests.
+/// What an app sends: `Hello` first, then requests.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FromUser {
     Hello { version: u32 },
@@ -75,10 +82,10 @@ macro_rules! from {
 }
 from!(System: system, Storage: storage, Network: network, Display: display, Input: input);
 
-/// `msg` as one datagram.
-pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
-    // Fails only for types postcard cannot encode, such as a sequence of unknown length.
-    postcard::to_allocvec(msg).expect("protocol messages encode")
+/// `msg` as one datagram. Fails only for a type postcard cannot encode, such as a
+/// sequence of unknown length, which none of this crate's is.
+pub fn encode<T: Serialize>(msg: &T) -> postcard::Result<Vec<u8>> {
+    postcard::to_allocvec(msg)
 }
 
 /// The message `datagram` holds, all of it: postcard's own `from_bytes` ignores
@@ -123,7 +130,7 @@ mod tests {
 
     #[test]
     fn messages_from_the_user_fit_the_limit() {
-        let longest = valid().iter().map(|msg| encode(msg).len()).max();
+        let longest = valid().iter().map(|msg| encode(msg).unwrap().len()).max();
         assert_eq!(longest, Some(7));
         assert!(7 <= MAX_FROM_USER);
     }
@@ -131,7 +138,7 @@ mod tests {
     /// Why `decode` exists.
     #[test]
     fn postcard_alone_accepts_trailing_bytes() {
-        let bytes = [encode(&FromUser::Hello { version: 1 }), vec![0]].concat();
+        let bytes = [encode(&FromUser::Hello { version: 1 }).unwrap(), vec![0]].concat();
         assert_eq!(postcard::from_bytes::<FromUser>(&bytes), Ok(FromUser::Hello { version: 1 }));
         assert_eq!(decode::<FromUser>(&bytes), Err(DecodeError::Trailing(1)));
     }
@@ -141,7 +148,7 @@ mod tests {
     #[test]
     fn only_whole_messages_decode() {
         for msg in valid() {
-            let bytes = encode(&msg);
+            let bytes = encode(&msg).unwrap();
             assert_eq!(decode(&bytes), Ok(msg));
             for len in 0..bytes.len() {
                 assert!(decode::<FromUser>(&bytes[..len]).is_err(), "{:?} decoded", &bytes[..len]);
@@ -179,7 +186,7 @@ mod tests {
                 Err(DecodeError::Trailing(n)) => assert!(n > 0 && n < bytes.len()),
                 Err(DecodeError::Invalid(_)) => {}
             }
-            // The other direction, which the user process decodes.
+            // The other direction, which an app decodes.
             if let Ok(_) | Err(DecodeError::Trailing(_)) = decode::<ToUser>(&bytes) {}
         }
         assert!(decoded > 1000, "only {decoded} inputs decoded: the generator misses the valid ones");
@@ -196,13 +203,13 @@ mod tests {
             card: "card99".into(),
             connectors: (0..1000).map(connector).collect(),
         };
-        let display = encode(&ToUser::Event(Event::Display(display::Event::Ready(info))));
+        let display = encode(&ToUser::Event(Event::Display(display::Event::Ready(info)))).unwrap();
         assert!(display.len() <= MAX_TO_USER, "{} bytes", display.len());
         // An input device's name is read into 256 bytes, each 3 at most once
         // decoded lossily.
         let name = "\u{fffd}".repeat(256);
         let info = input::DeviceInfo { id: input::DeviceId(u32::MAX), name, kind: input::DeviceKind::Other };
-        let input = encode(&ToUser::Event(Event::Input(input::Event::DeviceAdded(info))));
+        let input = encode(&ToUser::Event(Event::Input(input::Event::DeviceAdded(info)))).unwrap();
         assert!(input.len() <= MAX_TO_USER, "{} bytes", input.len());
     }
 }

@@ -11,9 +11,9 @@ use tracing::{error, info, warn};
 
 use crate::bus::Bus;
 use crate::{
+    app::{self, Apps},
     hw::{self, companion::Companion},
     network,
-    user_process::{self, User},
 };
 
 /// How the system ended.
@@ -30,13 +30,12 @@ struct Services {
     devices: JoinHandle<io::Result<()>>,
     network: JoinHandle<()>,
     /// Not services: their ends are not the system's.
-    user: Option<User>,
+    apps: Apps,
     companion: Option<Companion>,
 }
 
 /// Starts the services, announces the system ready and runs until a signal, a
-/// request of the user process or a service ending on its own, then stops them
-/// in order.
+/// request of an app or a service ending on its own, then stops them in order.
 pub async fn run() -> Outcome {
     let mut sigterm = match signal(SignalKind::terminate()) {
         Ok(sigterm) => sigterm,
@@ -61,9 +60,9 @@ pub async fn run() -> Outcome {
     // Once its driver is loaded, before the services start.
     let watchdog = hw::watchdog::open();
     let devices = tokio::spawn(devices.run());
-    // Requests of the user process: one is enough, so the queue holds one.
+    // Requests of the apps: one is enough, so the queue holds one.
     let (requests_tx, mut requests) = mpsc::channel(1);
-    let user = user_process::start(bus.clone(), requests_tx, hw::user_cgroup);
+    let apps = app::start(bus.clone(), requests_tx, hw::app_cgroup);
     ready(&bus);
 
     let stop_signal = async {
@@ -72,7 +71,7 @@ pub async fn run() -> Outcome {
             _ = sigterm.recv() => {}
         }
     };
-    let services = Services { devices, network, user, companion };
+    let services = Services { devices, network, apps, companion };
     wait_and_stop(services, watchdog, &bus, &mut requests, stop_signal).await
 }
 
@@ -144,21 +143,17 @@ async fn wait_and_stop(
     info!("System shutting down");
     stopping(bus);
     // Every wait is bounded, and together they end before the supervisor kills
-    // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The user
-    // process gets GRACE twice and KILLED (200 + 200 + 100 ms), and the companion
+    // this process: 2 s after ctrl-alt-del, 1 s after a SIGTERM to PID 1. The apps,
+    // all at once, get GRACE twice and KILLED (200 + 200 + 100 ms), and the companion
     // its KILLED (100 ms) meanwhile, the device task 300 ms and the network task
     // 100 ms: 900 ms at most.
-    let user = async {
-        if let Some(user) = services.user {
-            user.stop().await;
-        }
-    };
+    let apps = services.apps.stop();
     let companion = async {
         if let Some(companion) = services.companion {
             companion.stop().await;
         }
     };
-    tokio::join!(user, companion);
+    tokio::join!(apps, companion);
     services.devices.abort();
     stopped("device task", &mut services.devices, Duration::from_millis(300)).await;
     // Dropping the devices closed the network task's inbox.
@@ -182,7 +177,7 @@ async fn tick(interval: &mut Option<Interval>) {
 }
 
 /// The system is not ready any more but stopping: an event, and the state, so
-/// that the user process learns it even after it lagged.
+/// that an app learns it even after it lagged.
 pub(crate) fn stopping(bus: &Bus) {
     let mut bus = bus.lock();
     bus.forget("system/ready", sys_msg::Event::Stopping);
@@ -220,7 +215,7 @@ mod tests {
         Services {
             devices: tokio::spawn(pending()),
             network: tokio::spawn(pending()),
-            user: None,
+            apps: Apps::default(),
             companion: None,
         }
     }
@@ -346,7 +341,7 @@ mod tests {
                 requests.try_send(Request::Shutdown).unwrap();
                 (tokio::spawn(pending()), Outcome::Stop)
             };
-            let services = Services { devices, network, user: None, companion: None };
+            let services = Services { devices, network, apps: Apps::default(), companion: None };
 
             assert_eq!(wait_and_stop(services, None::<Fake>, &bus, &mut rx, pending()).await, expected);
             assert!(stopping_first.await.unwrap(), "devices aborted before stopping was published");

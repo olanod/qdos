@@ -1,7 +1,7 @@
 //! The daemon's announcements of input devices, driven with virtual keyboards
 //! from `/dev/uinput`: each test adds its keyboard and checks the input events a
-//! bus receiver gets. The daemon reads no device: the keys are the user
-//! process's, through the descriptor its connection sends.
+//! bus receiver gets. The daemon reads no device: the keys are those of an
+//! app granted input, through the descriptor its connection sends.
 //!
 //! Skips when `/dev/uinput` is not writable.
 

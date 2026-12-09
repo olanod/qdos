@@ -18,13 +18,14 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
 
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc.
-# Clippy on the crates that read a less-trusted device: their bans on indexing,
+# Clippy on the crates that read a less-trusted device or app: their bans on indexing,
 # unwrap and panic are clippy lints. Then on the firmware's host crates.
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
+    cargo clippy -p qdos-system-api -- -D warnings
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
@@ -102,12 +103,12 @@ install board="qemu-x86" profile="release" distro="dev": (binaries board profile
     cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro distros/{{ distro }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the distro's user process, and the board's companion process and MCU firmware, each if named.
+# Build the daemon for `board` and what else the image carries: the distro's apps, and the board's companion process and MCU firmware, each if named.
 binaries board="qemu-x86" profile="release" distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
-    let user = (open distros/{{ distro }}.toml).user?; \
+    let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | get package | uniq); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
-    if $user != null { just build $cfg.rust_target "" {{ profile }} $user }; \
+    for app in $apps { just build $cfg.rust_target "" {{ profile }} $app }; \
     if $cfg.companion? != null { just build $cfg.rust_target "" {{ profile }} qdos-companion }; \
     if $cfg.companion_firmware? != null { just firmware $cfg.companion_firmware.bin }
 
@@ -164,7 +165,9 @@ smoke profile="quick" board="qemu-x86": (_vm_tests profile board "--skip a_late_
 # Check that a failure after 30 s reboots and that the watchdog resets a dead kernel; too slow for `smoke`.
 smoke_slow profile="quick" board="qemu-x86": (_vm_tests profile board "a_late_failure_reboots a_dead_kernel_is_reset")
 
+# Also packs the image of the tests' two-app distro, whose programs `install` built, into out/two-apps.
 _vm_tests profile board filter: (install board profile)
+    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro system-tests/distros/two-apps.toml --cargo-profile {{ profile }} --out out/two-apps
     let boot = (open boards/{{ board }}.toml).boot; \
     $env.QDOS_BOARD = "{{ board }}"; \
     $env.QDOS_IMAGE = $boot.image; \

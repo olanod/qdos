@@ -3,11 +3,12 @@ use cpio::{
     NewcBuilder,
     newc::{ModeFileType, Writer, trailer},
 };
+use qdos_system_api::{apps, encode};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},
-    iter::successors,
+    iter::{once, successors},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -36,12 +37,13 @@ const COMPANION_FILE: &str = "etc/qdos/companion";
 const FIRMWARE_DIR: &str = "firmware/target/xtensa-esp32s3-none-elf/release";
 
 /// What an image carries that `just binaries` builds, where it leaves them, from the
-/// repository's root: the daemon at `/init`, then the user process at `/user` if the
-/// distro names one, and the companion process at `/companion` and the merged image
-/// of the MCU's firmware if the board does.
+/// repository's root: the daemon at `/init`, then each app the distro names at
+/// `/apps/<name>`, and the companion process at `/companion` and the merged image of
+/// the MCU's firmware if the board does.
 pub struct Programs {
     pub init: PathBuf,
-    pub user: Option<PathBuf>,
+    /// Each with its path in the image.
+    pub apps: Vec<(String, PathBuf)>,
     pub companion: Option<PathBuf>,
     pub firmware: Option<PathBuf>,
 }
@@ -51,22 +53,24 @@ impl Programs {
     pub fn of(board: &Board, distro: &Distro, profile: &str) -> Result<Programs> {
         let target = board.rust_target.as_ref().ok_or_else(|| eyre!("no `rust_target` to build for"))?;
         let built = |package: &str| Path::new("target").join(&**target).join(profile).join(package);
+        let dir = apps::DIR.trim_start_matches('/');
         Ok(Programs {
             init: built("qdos-system"),
-            user: distro.user.as_deref().map(built),
+            apps: distro.app.iter().map(|(name, app)| (format!("{dir}/{name}"), built(&app.package))).collect(),
             companion: board.companion.as_ref().map(|_| built("qdos-companion")),
             firmware: board.companion_firmware.as_ref().map(|f| Path::new(FIRMWARE_DIR).join(format!("{}.merged.bin", f.bin))),
         })
     }
 
     /// The programs, each with its path in the image.
-    pub fn programs(&self) -> impl Iterator<Item = (&'static str, &Path)> {
-        let all = [("init", Some(&self.init)), ("user", self.user.as_ref()), ("companion", self.companion.as_ref())];
-        all.into_iter().filter_map(|(name, path)| Some((name, path?.as_path())))
+    pub fn programs(&self) -> impl Iterator<Item = (&str, &Path)> {
+        let apps = self.apps.iter().map(|(at, path)| (at.as_str(), path.as_path()));
+        let companion = self.companion.as_deref().map(|path| ("companion", path));
+        once(("init", self.init.as_path())).chain(apps).chain(companion)
     }
 
     /// All of them, each with what it is.
-    pub fn all(&self) -> impl Iterator<Item = (&'static str, &Path)> {
+    pub fn all(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.programs().chain(self.firmware.as_deref().map(|path| ("MCU firmware", path)))
     }
 
@@ -168,9 +172,10 @@ impl Build {
         // The device names itself as its profile is named.
         let name = profile_name(profile)?;
         let lock = Lock::load(profile, &board)?;
-        let built = Programs::of(&board, &Distro::load(distro)?, &self.cargo_profile)
-            .map_err(|e| eyre!("{}: {e}", profile.display()))?;
-        built.check(name, &self.cargo_profile, profile_name(distro)?)?;
+        let (distro_name, distro) = (profile_name(distro)?, Distro::load(distro)?);
+        let built =
+            Programs::of(&board, &distro, &self.cargo_profile).map_err(|e| eyre!("{}: {e}", profile.display()))?;
+        built.check(name, &self.cargo_profile, distro_name)?;
         let firmware = match (&board.companion_firmware, &built.firmware) {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
@@ -190,12 +195,15 @@ impl Build {
         }
         // What the updater checks a bundle against: the board it names and the key
         // that signed it. Without the key, the image takes no update. And the
-        // device the companion is started on.
+        // device the companion is started on, and the apps' manifest.
         let mcu = board.companion.as_ref().map(|device| device.to_string());
+        let manifest = distro.manifest();
+        let manifest = (!manifest.is_empty()).then(|| encode(&manifest)).transpose()?;
         let identity = [
             (BOARD_FILE, Some(name.as_bytes())),
             (BUNDLE_PUB_FILE, self.bundle_pub.as_ref().map(|k| &k[..])),
             (COMPANION_FILE, mcu.as_ref().map(String::as_bytes)),
+            (apps::MANIFEST.trim_start_matches('/'), manifest.as_deref()),
         ];
         for (path, bytes) in identity {
             if let Some(bytes) = bytes {
@@ -542,12 +550,15 @@ mod tests {
         let profile = "arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\n\
                        companion = \"303a:1001\"\ncompanion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\n";
         let board: Board = toml::from_str(profile).unwrap();
-        let distro: Distro = toml::from_str("user = \"qdos-user-test\"\n").unwrap();
+        let apps =
+            "[app.ui]\npackage = \"qdos-ui\"\ngrants = []\n[app.test]\npackage = \"qdos-user-test\"\ngrants = []\n";
+        let distro: Distro = toml::from_str(apps).unwrap();
         let programs = Programs::of(&board, &distro, "quick").unwrap();
         let all: Vec<_> = programs.all().map(|(what, path)| (what, path.to_str().unwrap())).collect();
         assert_eq!(all, [
             ("init", "target/aarch64-unknown-linux-gnu/quick/qdos-system"),
-            ("user", "target/aarch64-unknown-linux-gnu/quick/qdos-user-test"),
+            ("apps/test", "target/aarch64-unknown-linux-gnu/quick/qdos-user-test"),
+            ("apps/ui", "target/aarch64-unknown-linux-gnu/quick/qdos-ui"),
             ("companion", "target/aarch64-unknown-linux-gnu/quick/qdos-companion"),
             ("MCU firmware", "firmware/target/xtensa-esp32s3-none-elf/release/t4-s3.merged.bin"),
         ]);

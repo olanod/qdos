@@ -20,11 +20,11 @@ cargo run -p qdboot -- build --board boards/qemu-x86.toml --distro distros/dev.t
 cargo run -p qdboot -- lock --board boards/qemu-x86.toml
 ```
 
-An image is a board and a distro. It carries the daemon at `/init`, the user process
-at `/user` if the distro names one, and the companion process at `/companion` and the
-MCU's firmware if the board does, all as `just binaries <board> [<cargo profile>]
-[<distro>]` builds them (`build` takes `--cargo-profile`, `release` by default). The
-guided build shows which are built.
+An image is a board and a distro. It carries the daemon at `/init`, each app the distro
+names at `/apps/<name>` with their manifest at `/etc/qdos/apps`, and the companion
+process at `/companion` and the MCU's firmware if the board does, all as `just binaries
+<board> [<cargo profile>] [<distro>]` builds them (`build` takes `--cargo-profile`,
+`release` by default). The guided build shows which are built.
 `--bundle-pub <file>` is the key the image takes updates signed with; without it the
 image takes none. `--bundle-key <file> --bundle-version <n>` also writes the update
 bundle of the image's slot next to it (`out/<image name>.bundle`), for board
@@ -59,9 +59,21 @@ so that board cannot be locked.
 
 ## Distros
 
-A distro is a profile in `distros/<name>.toml`, which programs run on any board: the
-cargo package of the user process (`user`), or none. `dev` runs the development
-stand-in `qdos-user-test`; `bare` runs the base system alone.
+A distro is a profile in `distros/<name>.toml`, which apps run on any board and what
+each may use:
+
+```toml
+[app.test]
+package = "qdos-user-test"            # the cargo package of its program
+grants = ["display", "input", "power"]
+```
+
+An app's name is up to 32 of `a-z`, `0-9` and `-`, from a letter. The grants are a
+fixed set (`system_api::apps::Grant`): `display`, the displays' events and a lease of
+each card; `input`, the input events and a descriptor of each device; `power`, Shutdown
+and Reboot. One app at most holds `display`, and one `input` (#13). `dev` runs the
+development stand-in `qdos-user-test` as the app `test`; `bare` runs the base system
+alone.
 
 ## Output
 

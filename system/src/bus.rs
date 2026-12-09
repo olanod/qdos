@@ -1,4 +1,4 @@
-//! The daemon's events for the user process, and the state it needs when it
+//! The daemon's events for the apps, and the state one needs when it
 //! connects or falls behind: the last event of each thing that has one, by key.
 
 use std::collections::BTreeMap;

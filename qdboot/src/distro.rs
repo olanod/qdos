@@ -1,23 +1,53 @@
-//! Distro profiles, `distros/<name>.toml`: which programs an image runs. An image is
-//! a board and a distro.
+//! Distro profiles, `distros/<name>.toml`: which apps an image runs and what each
+//! may use. An image is a board and a distro.
 
 use crate::apk::Name;
+use qdos_system_api::apps::{self, Grant};
 use serde::Deserialize;
-use std::{fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 /// A distro profile. A key it does not know is an error, as in a board profile.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Distro {
-    /// The cargo package of the user process, packed at `/user`.
-    pub user: Option<Name>,
+    /// Its apps, in name order: `[app.<name>]`.
+    #[serde(default)]
+    pub app: BTreeMap<apps::Name, App>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    /// The cargo package of its program, packed at `/apps/<name>`.
+    pub package: Name,
+    pub grants: BTreeSet<Grant>,
 }
 
 impl Distro {
     pub fn load(profile: &Path) -> io::Result<Distro> {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
-        toml::from_str(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))
+        Distro::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))
+    }
+
+    /// Refused if its manifest would be one the daemon does not run.
+    fn parse(text: &str) -> Result<Distro, String> {
+        let distro: Distro = toml::from_str(text).map_err(|e| e.to_string())?;
+        apps::check(&distro.manifest()).map_err(|e| e.to_string())?;
+        Ok(distro)
+    }
+
+    /// The manifest the daemon reads: each app and its grants.
+    pub fn manifest(&self) -> Vec<apps::App> {
+        let app = |(name, app): (&apps::Name, &App)| apps::App {
+            name: name.clone(),
+            grants: Vec::from_iter(app.grants.clone()),
+        };
+        self.app.iter().map(app).collect()
     }
 }
 
@@ -27,11 +57,51 @@ mod tests {
 
     #[test]
     fn committed_distros_load() {
-        let distros = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distros");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let distros = root.join("distros");
         let names = crate::board::names(&distros).unwrap();
         assert!(names.contains(&"dev".to_string()), "{names:?}");
-        for name in names {
-            Distro::load(&distros.join(format!("{name}.toml"))).unwrap();
+        let fixture = root.join("system-tests/distros/two-apps.toml");
+        for path in names.iter().map(|name| distros.join(format!("{name}.toml"))).chain([fixture]) {
+            Distro::load(&path).unwrap();
+        }
+    }
+
+    /// The manifest has the apps in name order, each grant once; or the profile is
+    /// refused, saying why.
+    #[test]
+    fn a_distro_declares_apps_and_their_grants() {
+        let app = |name: &str, grants: &str| format!("[app.{name}]\npackage = \"p\"\ngrants = [{grants}]\n");
+        let ok = [
+            (String::new(), ""),
+            (app("ui", "\"display\", \"input\""), "ui: display input"),
+            (
+                app("vos", "\"power\", \"power\"") + &app("ui", "\"input\", \"display\""),
+                "ui: display input; vos: power",
+            ),
+            (app("a", "\"power\"") + &app("b", "\"power\""), "a: power; b: power"),
+        ];
+        for (text, expected) in ok {
+            let manifest = Distro::parse(&text).unwrap().manifest();
+            let grants = |app: &apps::App| app.grants.iter().map(|g| format!(" {g}")).collect::<String>();
+            let got: Vec<_> = manifest.iter().map(|app| format!("{}:{}", app.name, grants(app))).collect();
+            assert_eq!(got.join("; "), expected, "{text}");
+        }
+        let refused = [
+            (
+                app("a", "\"display\"") + &app("b", "\"display\", \"power\""),
+                "apps a, b hold `display`: one app at most",
+            ),            (app("a", "\"input\"") + &app("b", "") + &app("c", "\"input\""), "apps a, c hold `input`"),
+            (app("a", "\"network\""), "unknown variant `network`"),
+            (app("A", ""), "\"A\" is not an app name"),
+            (app("a.b", ""), "unknown field `b`"),
+            (app("a", "") + "essential = true\n", "unknown field `essential`"),
+            ("[app.a]\ngrants = []\n".into(), "missing field `package`"),
+            ("user = \"qdos-user-test\"\n".into(), "unknown field `user`"),
+        ];
+        for (text, error) in refused {
+            let e = Distro::parse(&text).err().unwrap();
+            assert!(e.contains(error), "{text}: {e}");
         }
     }
 }

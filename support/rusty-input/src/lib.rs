@@ -3,7 +3,7 @@
 //! Direct evdev, no `libudev` / `libinput` / `udevd`.
 //!
 //! This crate intentionally exposes raw, untranslated events. Higher layers
-//! (the qdos user process, which gets each device as a descriptor) handle
+//! (a qdos app granted input, which gets each device as a descriptor) handle
 //! keymapping, modifier tracking, hotkey routing, and similar policy.
 //!
 //! [`Device`] opens `/dev/input/eventN`, queries its capabilities and reads

@@ -378,7 +378,7 @@ mod tests {
     }
 
     /// What the image of the board and distro picked carries.
-    fn carried(form: &Form) -> Vec<&'static str> {
+    fn carried(form: &Form) -> Vec<&str> {
         let (_, programs) = form.loaded.as_ref().unwrap();
         programs.all().map(|(what, _)| what).collect()
     }
@@ -392,7 +392,7 @@ mod tests {
         press(&mut form, KeyCode::Down);
         pick(&mut form, "dev");
         assert_eq!(form.rows(), [Row::Board, Row::Distro, Row::Out, Row::Key]);
-        assert_eq!(carried(&form), ["init", "user", "companion", "MCU firmware"]);
+        assert_eq!(carried(&form), ["init", "apps/test", "companion", "MCU firmware"]);
 
         for (key, row) in [(KeyCode::Down, Row::Out), (KeyCode::Down, Row::Key), (KeyCode::Down, Row::Key), (KeyCode::BackTab, Row::Out)] {
             press(&mut form, key);
@@ -402,7 +402,7 @@ mod tests {
         press(&mut form, KeyCode::Up);
         pick(&mut form, "container");
         assert_eq!(form.rows(), [Row::Board, Row::Distro, Row::Out]);
-        assert_eq!(carried(&form), ["init", "user"]);
+        assert_eq!(carried(&form), ["init", "apps/test"]);
     }
 
     /// A distro is picked as a board is, and the image carries its programs.
@@ -414,7 +414,7 @@ mod tests {
         pick(&mut form, "bare");
         assert_eq!(carried(&form), ["init", "companion"]);
         pick(&mut form, "dev");
-        assert_eq!(carried(&form), ["init", "user", "companion"]);
+        assert_eq!(carried(&form), ["init", "apps/test", "companion"]);
         assert_eq!(form.boards.name(), "qemu-x86");
 
         // The list of distros is drawn at its row, over the form.

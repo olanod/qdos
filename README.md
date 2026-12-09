@@ -15,13 +15,14 @@ companion MCU with a screen. A Vulkan 3D UI will be designed later.
 Cargo workspace, Rust nightly (see [`rust-toolchain`](rust-toolchain), edition 2024 /
 resolver 3).
 
-- **`system`** — the system daemon: PID1, hardware detection, updates, the user
-  process, the companion, networking, storage.
+- **`system`** — the system daemon: PID1, hardware detection, updates, the apps, the
+  companion, networking, storage.
   Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
   libc.
-- **`system-api`** — the protocol between the daemon and the user process (`postcard`).
-- **`user-test`** — the stand-in for the less-privileged user process the daemon
-  starts; the `dev` distro packs it, and the smoke tests read its report.
+- **`system-api`** — the protocol between the daemon and the apps (`postcard`), and the
+  grants a distro gives them.
+- **`user-test`** — the stand-in for a less-privileged app the daemon starts; the `dev`
+  distro packs it as the app `test`, and the smoke tests read its report.
 - **`companion`** — the process that holds the MCU's serial port: the link, and
   flashing the MCU through its ROM.
 - **`firmware/`** — the MCU's firmware: `app` (its logic, any board, tested on the host),
@@ -50,7 +51,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 | `just r` / `just run [cmdline…]` | build (`quick` profile), pack and boot headless under x86 QEMU with KVM: serial on stdio (`ctrl-a x` quits), gdb stub on `localhost:1234`; arguments go on the kernel command line, e.g. `QDOS_LOG=debug`, after the `qd.root` that names the image's root partition (`out/direct.cmdline`) |
 | `just run_mcu [disk] [cmdline…]` | the same with the T4-S3 handed over from the host's USB: the daemon runs the companion and flashes the firmware the image carries |
 | `just run_aarch64 [cmdline…]` | the same under aarch64 QEMU (emulated) |
-| `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, user processes that misbehave, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
+| `just smoke [profile] [board]` | boot the image once for each way a run can end (a clean stop, a failure without a root, a killed system process, apps that misbehave, two apps with different grants, an MCU that goes silent, a firmware that cannot be flashed …) and check the serial logs (`quick` and `qemu-x86` by default; `release` is what hardware gets, `qemu-aarch64` is emulated) |
 | `just smoke_slow [profile] [board]` | the same for a failure after 30 s, which reboots, and on `qemu-x86` for a dead kernel, which the watchdog resets (about 35 s) |
 | `just bootchain [profile]` | boot the aarch64 image through U-Boot, as a board does: normal boots, trials cut short or failing, rollbacks, a bad copy of a bundle refused, and update bundles from a drive or a card put into a reader (about a minute) |
 | `just bootchain_slow [profile]` | the cases that wait for a commit, 30 s into a boot: an armed slot committed, lost state written again, a bundle installed once, and a trial that never commits, rolled back after its 2 minutes (over 2 minutes) |

@@ -42,7 +42,7 @@ pub struct Device {
 /// Opens the watchdog with a timeout of 10 s if the driver grants it, else its own.
 /// None if there is none.
 pub fn open() -> Option<Device> {
-    // Close-on-exec: the user process must not inherit it.
+    // Close-on-exec: no app may inherit it.
     let fd = match open_file("/dev/watchdog", OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
         Err(e) => {
