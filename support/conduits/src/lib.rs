@@ -46,7 +46,8 @@
 //! holder of the socket can change. [`Conduit::send`] and [`Conduit::recv`] wait in
 //! `poll`. One end can send and receive at once, from two threads or one `select!`.
 //! A runtime drives a conduit through its descriptor ([`AsFd`]): under tokio it goes
-//! in an `AsyncFd`, and a `try_` call is made again each time the socket is ready.
+//! in an `AsyncFd`, and a `try_` call is made again each time the socket is ready. A
+//! message to be tried again can be encoded and checked once, as a [`Datagram`].
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -95,7 +96,7 @@ pub const FDS_CEILING: usize = 8;
 /// recursive, nor hold a sequence or map whose elements encode to nothing: a
 /// `Vec<()>` of five bytes claims billions of elements, and the reader decodes each.
 pub trait Message: Serialize + DeserializeOwned {
-    /// Its longest encoding, in bytes: from 1 to [`LEN_CEILING`].
+    /// The most bytes one may encode to: from 1 to [`LEN_CEILING`].
     const MAX_LEN: usize;
     /// The most descriptors one carries, up to [`FDS_CEILING`].
     const MAX_FDS: usize = 0;
@@ -114,7 +115,8 @@ pub struct Conduit<S, R> {
 }
 
 struct Incoming {
-    /// Room for the longest `R`.
+    /// Room for the longest `R`, made at the first receive: an end that never
+    /// receives, such as one handed to another process, never makes it.
     buf: Vec<u8>,
     /// Room for `R`'s descriptors, and maybe a few more.
     control: Vec<MaybeUninit<u8>>,
@@ -122,7 +124,7 @@ struct Incoming {
     closed: bool,
 }
 
-/// What [`Conduit::try_send`] did with a message.
+/// What [`Conduit::try_send`] or [`Conduit::try_send_datagram`] did with a message.
 #[must_use = "a full socket took nothing: the message is still to be sent"]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrySend {
@@ -155,6 +157,7 @@ impl fmt::Display for Error {
         match self {
             Error::Closed => write!(f, "the other end closed"),
             Error::TooLarge { len, max } => write!(f, "a message of {len} bytes, over {max}"),
+            Error::TooManyFds { max: 0 } => write!(f, "a message with a descriptor, which its type never carries"),
             Error::TooManyFds { max } => write!(f, "a message with more than {max} descriptor(s)"),
             Error::EmptyMessage => write!(f, "a message that encodes to nothing"),
             Error::Encode(e) => write!(f, "a message that does not encode: {e}"),
@@ -231,32 +234,33 @@ impl<S: Message, R: Message> Conduit<S, R> {
             fds => rustix::cmsg_space!(ScmRights(fds)),
         };
         let control = vec![MaybeUninit::uninit(); control];
-        let incoming = Mutex::new(Incoming { buf: vec![0; R::MAX_LEN], control, closed: false });
+        let incoming = Mutex::new(Incoming { buf: Vec::new(), control, closed: false });
         Conduit { socket, incoming, types: PhantomData }
     }
 
     /// Sends `msg` with `fds` if the socket has room for it now.
     pub fn try_send(&self, msg: &S, fds: &[BorrowedFd<'_>]) -> Result<TrySend, Error> {
-        self.send_datagram(&datagram(msg)?, fds)
+        self.try_send_datagram(&Datagram::new(msg)?, fds)
     }
 
     /// Sends `msg` with `fds`, waiting while the socket is full.
     pub fn send(&self, msg: &S, fds: &[BorrowedFd<'_>]) -> Result<(), Error> {
-        let datagram = datagram(msg)?;
-        while self.send_datagram(&datagram, fds)? == TrySend::Full {
+        let datagram = Datagram::new(msg)?;
+        while self.try_send_datagram(&datagram, fds)? == TrySend::Full {
             wait(&self.socket, PollFlags::OUT)?;
         }
         Ok(())
     }
 
-    fn send_datagram(&self, datagram: &[u8], fds: &[BorrowedFd<'_>]) -> Result<TrySend, Error> {
+    /// Sends `datagram` with `fds` if the socket has room for it now.
+    pub fn try_send_datagram(&self, datagram: &Datagram<S>, fds: &[BorrowedFd<'_>]) -> Result<TrySend, Error> {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(FDS_CEILING))];
         let mut control = SendAncillaryBuffer::new(&mut space);
         if fds.len() > S::MAX_FDS || !(fds.is_empty() || control.push(SendAncillaryMessage::ScmRights(fds))) {
             return Err(Error::TooManyFds { max: S::MAX_FDS });
         }
         let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
-        match sendmsg(&self.socket, &[IoSlice::new(datagram)], &mut control, flags) {
+        match sendmsg(&self.socket, &[IoSlice::new(&datagram.bytes)], &mut control, flags) {
             Ok(_) => Ok(TrySend::Sent),
             Err(Errno::AGAIN) => Ok(TrySend::Full),
             Err(Errno::PIPE | Errno::CONNRESET) => Err(Error::Closed),
@@ -271,6 +275,9 @@ impl<S: Message, R: Message> Conduit<S, R> {
         let Incoming { buf, control, closed } = &mut *incoming;
         if *closed {
             return Err(Error::Closed);
+        }
+        if buf.is_empty() {
+            buf.resize(R::MAX_LEN, 0);
         }
         let mut control = RecvAncillaryBuffer::new(control);
         let flags = RecvFlags::DONTWAIT | RecvFlags::TRUNC | RecvFlags::CMSG_CLOEXEC;
@@ -338,13 +345,30 @@ impl<S: Message, R: Message> TryFrom<OwnedFd> for Conduit<S, R> {
     }
 }
 
-/// `msg` as a datagram within `S`'s length.
-fn datagram<S: Message>(msg: &S) -> Result<Vec<u8>, Error> {
-    let datagram = encode(msg).map_err(Error::Encode)?;
-    match datagram.len() {
-        0 => Err(Error::EmptyMessage),
-        len if len > S::MAX_LEN => Err(Error::TooLarge { len, max: S::MAX_LEN }),
-        _ => Ok(datagram),
+/// A message of `S`, encoded and checked against `S::MAX_LEN` once: one that does
+/// not fit fails as it is made, before the sender does anything else for it.
+/// [`Conduit::try_send_datagram`] sends it as it is, as often as asked. Its
+/// descriptors are not part of it, and are counted at each send.
+pub struct Datagram<S> {
+    bytes: Vec<u8>,
+    types: PhantomData<fn(S)>,
+}
+
+impl<S> fmt::Debug for Datagram<S> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Datagram").field("len", &self.bytes.len()).finish()
+    }
+}
+
+impl<S: Message> Datagram<S> {
+    /// `msg` encoded; fails if it is over `S::MAX_LEN` or encodes to nothing.
+    pub fn new(msg: &S) -> Result<Self, Error> {
+        let bytes = encode(msg).map_err(Error::Encode)?;
+        match bytes.len() {
+            0 => Err(Error::EmptyMessage),
+            len if len > S::MAX_LEN => Err(Error::TooLarge { len, max: S::MAX_LEN }),
+            _ => Ok(Datagram { bytes, types: PhantomData }),
+        }
     }
 }
 

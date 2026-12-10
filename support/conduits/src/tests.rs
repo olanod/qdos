@@ -99,6 +99,14 @@ impl Tracer {
     }
 }
 
+/// Why `decode` exists.
+#[test]
+fn postcard_alone_accepts_trailing_bytes() {
+    let bytes = [encode(&Ask::Hello { version: 1 }).unwrap(), vec![0]].concat();
+    assert_eq!(postcard::from_bytes::<Ask>(&bytes), Ok(Ask::Hello { version: 1 }));
+    assert_eq!(decode::<Ask>(&bytes), Err(DecodeError::Trailing(1)));
+}
+
 #[test]
 fn a_message_comes_with_its_descriptor() {
     let (app, system) = pair();
@@ -246,6 +254,28 @@ fn a_send_over_the_limits_sends_nothing() {
     assert!(matches!(app.try_recv(), Ok(None)));
     assert!(matches!(system.try_recv(), Ok(None)));
     drop((app, system));
+    assert!(tracer.all_closed());
+}
+
+/// A datagram is sent as often as asked, after a full socket too, and with
+/// descriptors up to its type's limit, counted at each send.
+#[test]
+fn a_datagram_is_sent_as_often_as_asked() {
+    let (app, system) = pair();
+    let ready = Datagram::new(&Ask::Ready).unwrap();
+    while app.try_send_datagram(&ready, &[]).unwrap() == TrySend::Sent {}
+    assert_eq!(system.recv().unwrap().0, Ask::Ready);
+    assert_eq!(app.try_send_datagram(&ready, &[]).unwrap(), TrySend::Sent);
+
+    let tracer = Tracer::new();
+    let device = Datagram::new(&Answer::Device("event3".into())).unwrap();
+    let fds = [tracer.fd(), tracer.fd()];
+    assert!(matches!(system.try_send_datagram(&device, &fds), Err(Error::TooManyFds { max: 1 })));
+    for _ in 0..2 {
+        assert_eq!(system.try_send_datagram(&device, &fds[..1]).unwrap(), TrySend::Sent);
+        let (answer, fds) = app.recv().unwrap();
+        assert_eq!((answer, fds.len()), (Answer::Device("event3".into()), 1));
+    }
     assert!(tracer.all_closed());
 }
 

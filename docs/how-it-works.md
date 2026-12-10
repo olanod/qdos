@@ -11,8 +11,10 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 - **The companion process** (`/companion`, uid 999) holds the MCU's serial device,
   speaks the link and flashes the MCU when asked to.
 - **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
-  distro declares. Each gets a socket pair (`system-api`) and, over it, what its grants
-  allow (next section). For now a stand-in, `user-test`, reports what it was given.
+  distro declares. Each gets one end of a conduit to the system process (`conduits`):
+  a socket that carries `system-api`'s messages, one per datagram, with their
+  descriptors, and over it what its grants allow (next section). For now a stand-in,
+  `user-test`, reports what it was given.
 
 ## Apps
 

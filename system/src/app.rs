@@ -15,13 +15,12 @@ use std::{
 };
 
 use qdos_system_api::{
-    Request,
+    Request, SystemEnd,
     apps::{self, App, Name},
     decode,
 };
 use rustix::{
     fs::{Mode, OFlags, openat},
-    net::{AddressFamily, SocketFlags, SocketType, socketpair},
     process::Signal,
 };
 use tokio::{
@@ -312,7 +311,7 @@ fn spawn(
     stderr: OwnedFd,
     essential: watch::Sender<Essential>,
 ) -> io::Result<(Process, Connection)> {
-    let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let (ours, theirs) = SystemEnd::pair()?;
     let connection = Connection::new(ours, Box::new(open), app.clone(), essential)?;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok().map(File::from);

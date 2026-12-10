@@ -14,7 +14,8 @@ test = false
 
 [dependencies]
 std = { package = "eyra", version = "0.22.0", features = ["experimental-relocate"] }
+conduits = { path = "../support/conduits" }
 qdos-system-api = { path = "../system-api" }
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "thread"] }
+rustix = { workspace = true, features = ["event", "fs", "process", "thread"] }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
