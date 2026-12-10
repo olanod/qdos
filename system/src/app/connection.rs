@@ -1,7 +1,7 @@
-//! An app's connection: one message per datagram, as `system-api` has them. The
-//! app is less privileged than the daemon, so whatever it sends is checked, and
-//! nothing it does or fails to do can block the daemon or make it hold more than
-//! the bus's capacity of events.
+//! An app's connection: a conduit of `system-api`'s messages. The app is less
+//! privileged than the daemon, so whatever it sends is checked, and nothing it does
+//! or fails to do can block the daemon or make it hold more than the bus's capacity
+//! of events.
 //!
 //! An app gets no event of a kind it was not granted. Each input device goes to an
 //! app granted `input` as a descriptor, sent with its `DeviceAdded`, and each display
@@ -10,20 +10,18 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    fmt,
-    io::{self, IoSlice},
-    mem::MaybeUninit,
+    fmt, io,
     os::fd::{AsFd, OwnedFd},
 };
 
+use conduits::{Datagram, Error, TrySend};
 use qdos_system_api::{
-    DecodeError, Event, FromUser, MAX_FROM_USER, MAX_TO_USER, Reply, Request, ToUser, VERSION,
+    Event, FromUser, Reply, Request, SystemEnd, ToUser, VERSION,
     apps::{App, Grant, Name},
-    decode, display, encode, input, system,
+    display, input, system,
 };
-use rustix::net::{self, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use tokio::{
-    io::{Interest, unix::AsyncFd},
+    io::unix::AsyncFd,
     sync::{
         broadcast::{
             Receiver,
@@ -35,7 +33,10 @@ use tokio::{
 use tracing::{error, info, warn};
 
 use super::Essential;
-use crate::bus::{Bus, Sent};
+use crate::{
+    bus::{Bus, Sent},
+    conduit::{recv, send_datagram},
+};
 
 /// A device an app can be given.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -91,37 +92,37 @@ impl Drop for Held {
 }
 
 /// A message as one datagram, and the descriptor sent with it.
-type Datagram = (Vec<u8>, Option<OwnedFd>);
+type Outgoing = (Datagram<ToUser>, Option<OwnedFd>);
 
 /// Why the daemon gave up on the app.
 #[derive(Debug)]
 pub enum Fault {
-    Closed,
-    Oversized(usize),
-    Undecodable(DecodeError),
+    /// What the app sent, or the end of its connection, failed a receive.
+    Received(Error),
+    /// A message of the daemon's failed to go.
+    NotSent(Error),
     NoHello,
     Version(u32),
     SecondHello,
-    Io(io::Error),
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Fault::Closed => write!(f, "closed its connection"),
-            Fault::Oversized(len) => write!(f, "sent a message of {len} bytes, over {MAX_FROM_USER}"),
-            Fault::Undecodable(e) => write!(f, "sent a message that does not decode: {e}"),
+            Fault::Received(Error::Closed) | Fault::NotSent(Error::Closed) => write!(f, "closed its connection"),
+            Fault::Received(Error::Io(e)) | Fault::NotSent(Error::Io(e)) => write!(f, "broke its connection: {e}"),
+            Fault::Received(e) => write!(f, "sent {e}"),
+            Fault::NotSent(e) => write!(f, "was not sent a message: {e}"),
             Fault::NoHello => write!(f, "sent a message before its Hello"),
             Fault::Version(version) => write!(f, "speaks version {version}, not {VERSION}"),
             Fault::SecondHello => write!(f, "sent a second Hello"),
-            Fault::Io(e) => write!(f, "broke its connection: {e}"),
         }
     }
 }
 
 /// The daemon's end of an app's connection.
 pub struct Connection {
-    socket: AsyncFd<OwnedFd>,
+    conduit: AsyncFd<SystemEnd>,
     /// The events since the Hello; before it, the app gets none.
     events: Option<Receiver<Sent>>,
     /// The sequence number of the last state sent: the events up to it are in it.
@@ -129,7 +130,7 @@ pub struct Connection {
     /// Datagrams that must go out, in order, before any further event: `Hello`, a
     /// reply, `Lagged` and the state. While any is queued nothing more is read
     /// from the app or the bus, so this holds one reply or one state at most.
-    out: VecDeque<Datagram>,
+    out: VecDeque<Outgoing>,
     /// `Stopping` is queued: once it is out, there is nothing more to send.
     stopping: bool,
     /// The devices the app holds, or is about to. One is opened when its
@@ -153,9 +154,9 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    pub fn new(socket: OwnedFd, open: Open, app: App, essential: watch::Sender<Essential>) -> io::Result<Self> {
+    pub fn new(conduit: SystemEnd, open: Open, app: App, essential: watch::Sender<Essential>) -> io::Result<Self> {
         Ok(Connection {
-            socket: AsyncFd::new(socket)?,
+            conduit: AsyncFd::new(conduit)?,
             events: None,
             since: 0,
             out: VecDeque::new(),
@@ -171,7 +172,7 @@ impl Connection {
     /// Returns once `Stopping` is out, or why the app cannot be served.
     pub async fn serve(&mut self, bus: &Bus, requests: &mpsc::Sender<Request>) -> Result<(), Fault> {
         if self.events.is_none() {
-            match recv(&self.socket).await? {
+            match recv(&self.conduit).await.map_err(Fault::Received)?.0 {
                 FromUser::Hello { version: VERSION } => {}
                 FromUser::Hello { version } => return Err(Fault::Version(version)),
                 FromUser::Request { .. } | FromUser::Ready => return Err(Fault::NoHello),
@@ -187,11 +188,11 @@ impl Connection {
             let idle = self.out.is_empty();
             let events = self.events.as_mut().expect("subscribed at the Hello");
             tokio::select! {
-                sent = send_when_writable(&self.socket, self.out.front()) => {
-                    sent.map_err(broken)?;
+                sent = send_when_writable(&self.conduit, self.out.front()) => {
+                    sent.map_err(Fault::NotSent)?;
                     self.out.pop_front();
                 }
-                received = recv(&self.socket), if idle => match received? {
+                received = recv(&self.conduit), if idle => match received.map_err(Fault::Received)?.0 {
                     FromUser::Hello { .. } => return Err(Fault::SecondHello),
                     FromUser::Request { id, request } => {
                         // One is enough: the system stops either way.
@@ -230,10 +231,9 @@ impl Connection {
                 }
             }
         }
-        while let Some(datagram) = self.out.front() {
-            if try_send(self.socket.get_ref(), datagram).is_err() {
-                break;
-            }
+        while let Some(outgoing) = self.out.front()
+            && let Ok(TrySend::Sent) = try_send(self.conduit.get_ref(), outgoing)
+        {
             self.out.pop_front();
         }
     }
@@ -246,22 +246,18 @@ impl Connection {
             self.queue(&msg);
             return Ok(());
         }
-        let Some(datagram) = self.datagram(&msg) else { return Ok(()) };
-        match try_send(self.socket.get_ref(), &datagram) {
-            Ok(()) => Ok(()),
-            // `Lagged` drops all it holds, and so the device just opened for this.
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                self.queue_lagged(bus);
-                Ok(())
-            }
-            Err(e) => Err(broken(e)),
+        let Some(outgoing) = self.outgoing(&msg) else { return Ok(()) };
+        // `Lagged` drops all it holds, and so the device just opened for this.
+        if try_send(self.conduit.get_ref(), &outgoing).map_err(Fault::NotSent)? == TrySend::Full {
+            self.queue_lagged(bus);
         }
+        Ok(())
     }
 
     fn queue(&mut self, msg: &ToUser) {
         self.stopping |= stops(msg);
-        let datagram = self.datagram(msg);
-        self.out.extend(datagram);
+        let outgoing = self.outgoing(msg);
+        self.out.extend(outgoing);
     }
 
     fn queue_lagged(&mut self, bus: &Bus) {
@@ -283,10 +279,13 @@ impl Connection {
 
     /// `msg` as one datagram, with what goes with it: a device announced is opened
     /// and held, and its descriptor is sent; one taken back is dropped before the
-    /// event goes out. None if it is not to be sent: an event of a kind the app
-    /// was not granted, a device that cannot be opened, which is not announced,
-    /// and one the app was not given, which is not taken back.
-    fn datagram(&mut self, msg: &ToUser) -> Option<Datagram> {
+    /// event goes out. None if it is not to be sent:
+    ///
+    /// - an event of a kind the app was not granted;
+    /// - a message over the limit, which the app would refuse and is never cut;
+    /// - a device that cannot be opened, which is not announced;
+    /// - a device the app was not given, which is not taken back.
+    fn outgoing(&mut self, msg: &ToUser) -> Option<Outgoing> {
         // First: an app not granted a card must not open it, which would make it
         // the card's master.
         if let ToUser::Event(event) = msg
@@ -295,7 +294,9 @@ impl Connection {
         {
             return None;
         }
-        let datagram = datagram(msg).inspect_err(|e| error!("Not sent to app {}: {e}", self.app.name)).ok()?;
+        // Before the device is opened: one opened for a message that cannot go
+        // would be held unannounced.
+        let datagram = Datagram::new(msg).inspect_err(|e| error!("Not sent to app {}: {e}", self.app.name)).ok()?;
         let fd = match change(msg) {
             Some(Change::Given(device)) => Some(self.give(device)?),
             Some(Change::Taken(device)) => {
@@ -360,59 +361,16 @@ fn stops(msg: &ToUser) -> bool {
     matches!(msg, ToUser::Event(Event::System(system::Event::Stopping)))
 }
 
-/// A send that failed: the app closed its end, or something else.
-fn broken(e: io::Error) -> Fault {
-    match e.kind() {
-        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => Fault::Closed,
-        _ => Fault::Io(e),
-    }
+/// Sends `outgoing` if the socket has room for it now: if it is full, neither the
+/// message nor its descriptor goes.
+fn try_send(conduit: &SystemEnd, (datagram, fd): &Outgoing) -> Result<TrySend, Error> {
+    conduit.try_send_datagram(datagram, fd.as_ref().map(AsFd::as_fd).as_slice())
 }
 
-/// `msg` as one datagram, or why it cannot be sent: it does not encode, or it is
-/// over the limit, which the app would refuse, and is never cut.
-fn datagram(msg: &ToUser) -> Result<Vec<u8>, String> {
-    let datagram = encode(msg).map_err(|e| e.to_string())?;
-    if datagram.len() > MAX_TO_USER {
-        return Err(format!("a message of {} bytes, over {MAX_TO_USER}", datagram.len()));
-    }
-    Ok(datagram)
-}
-
-/// The next message, all of it: a datagram larger than the buffer is reported
-/// at its full length (`MSG_TRUNC`), not cut to fit. Descriptors sent with it are
-/// closed by the kernel, as nothing receives them.
-async fn recv(socket: &AsyncFd<OwnedFd>) -> Result<FromUser, Fault> {
-    let mut buf = [0; MAX_FROM_USER];
-    let flags = RecvFlags::DONTWAIT | RecvFlags::TRUNC;
-    let read = socket.async_io(Interest::READABLE, |fd| Ok(net::recv(fd, &mut buf, flags)?.1)).await;
-    match read.map_err(Fault::Io)? {
-        // End of file, or an empty datagram.
-        0 => Err(Fault::Closed),
-        len if len > buf.len() => Err(Fault::Oversized(len)),
-        len => decode(&buf[..len]).map_err(Fault::Undecodable),
-    }
-}
-
-/// Waits until the socket takes `datagram`; never, if there is none.
-async fn send_when_writable(socket: &AsyncFd<OwnedFd>, datagram: Option<&Datagram>) -> io::Result<()> {
-    match datagram {
-        Some(datagram) => socket.async_io(Interest::WRITABLE, |fd| try_send(fd, datagram)).await,
-        None => std::future::pending().await,
-    }
-}
-
-/// Never waits: a full socket is `WouldBlock`, and then nothing is sent, the
-/// descriptor neither.
-fn try_send(socket: &OwnedFd, (datagram, fd): &Datagram) -> io::Result<()> {
-    let fds = fd.as_ref().map(|fd| [fd.as_fd()]);
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    if let Some(fds) = &fds {
-        control.push(SendAncillaryMessage::ScmRights(fds));
-    }
-    let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
-    net::sendmsg(socket, &[IoSlice::new(datagram)], &mut control, flags)?;
-    Ok(())
+/// Waits until the socket takes `outgoing`; never, if there is none.
+async fn send_when_writable(conduit: &AsyncFd<SystemEnd>, outgoing: Option<&Outgoing>) -> Result<(), Error> {
+    let Some((datagram, fd)) = outgoing else { return std::future::pending().await };
+    send_datagram(conduit, datagram, fd.as_ref().map(AsFd::as_fd).as_slice()).await
 }
 
 #[cfg(test)]
@@ -420,22 +378,23 @@ mod tests {
     use super::*;
     use std::{
         cell::RefCell,
-        io::{IoSliceMut, Write},
+        io::{IoSlice, Write},
+        mem::MaybeUninit,
+        os::fd::BorrowedFd,
         sync::{Arc, Mutex},
         time::Duration,
     };
 
-    use qdos_system_api::apps;
-    use rustix::net::{
-        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, SocketFlags, SocketType, recvmsg, socketpair,
-    };
+    use conduits::{DecodeError, Message, encode};
+    use qdos_system_api::{AppEnd, apps};
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use tokio::{task::JoinHandle, time::timeout};
 
     use crate::system::stopping;
 
     /// The app's end, and the descriptors it received, in their order.
     struct Peer {
-        socket: AsyncFd<OwnedFd>,
+        conduit: AsyncFd<AppEnd>,
         fds: RefCell<Vec<OwnedFd>>,
     }
 
@@ -448,9 +407,8 @@ mod tests {
 
     /// The app `test`, which tells `essential` when it is ready.
     fn connected(open: Open, granted: &[Grant], essential: watch::Sender<Essential>) -> (Connection, Peer) {
-        let (ours, theirs) =
-            socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        let peer = Peer { socket: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
+        let (ours, theirs) = SystemEnd::pair().unwrap();
+        let peer = Peer { conduit: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
         let app = App { name: name("test"), grants: granted.to_vec(), optional: false };
         (Connection::new(ours, open, app, essential).unwrap(), peer)
     }
@@ -568,42 +526,42 @@ mod tests {
     }
 
     impl Peer {
-        fn send(&self, datagram: &[u8]) {
-            net::send(self.socket.get_ref(), datagram, SendFlags::NOSIGNAL).unwrap();
+        /// Sends `datagram` as it is, with `fds`, as a broken app might: no app's end
+        /// sends a descriptor.
+        fn send(&self, datagram: &[u8], fds: &[BorrowedFd<'_>]) {
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            assert!(fds.is_empty() || control.push(SendAncillaryMessage::ScmRights(fds)));
+            sendmsg(self.conduit.get_ref(), &[IoSlice::new(datagram)], &mut control, SendFlags::NOSIGNAL).unwrap();
+        }
+
+        fn say(&self, msg: &FromUser) {
+            self.conduit.get_ref().send(msg, &[]).unwrap();
         }
 
         fn hello(&self) {
-            self.send(&encode(&FromUser::Hello { version: VERSION }).unwrap());
+            self.say(&FromUser::Hello { version: VERSION });
         }
 
         fn request(&self, id: u32, request: Request) {
-            self.send(&encode(&FromUser::Request { id, request }).unwrap());
+            self.say(&FromUser::Request { id, request });
         }
 
         fn ready(&self) {
-            self.send(&encode(&FromUser::Ready).unwrap());
+            self.say(&FromUser::Ready);
         }
 
         /// The next message, in short, if one comes soon: `closed` at the end.
-        /// Each descriptor that came with it adds ` +fd`, and is kept.
+        /// Each descriptor that came with it adds ` +fd`, and is kept; more than
+        /// one fails the receive.
         async fn next(&self) -> Option<String> {
-            let mut buf = vec![0; MAX_TO_USER];
-            // Room for two, to see that one comes, not more.
-            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
-            let read = self.socket.async_io(Interest::READABLE, |fd| {
-                let mut control = RecvAncillaryBuffer::new(&mut space);
-                let flags = RecvFlags::DONTWAIT | RecvFlags::CMSG_CLOEXEC;
-                let len = recvmsg(fd, &mut [IoSliceMut::new(&mut buf)], &mut control, flags)?.bytes;
-                let mut fds = Vec::new();
-                for msg in control.drain() {
-                    if let RecvAncillaryMessage::ScmRights(rights) = msg {
-                        fds.extend(rights);
-                    }
-                }
-                Ok((len, fds))
-            });
-            let (len, fds) = timeout(Duration::from_millis(300), read).await.ok()?.unwrap();
-            let mut msg = if len == 0 { "closed".into() } else { short(&decode(&buf[..len]).unwrap()) };
+            let received = timeout(Duration::from_millis(300), recv(&self.conduit)).await.ok()?;
+            let (msg, fds) = match received {
+                Ok(received) => received,
+                Err(Error::Closed) => return Some("closed".into()),
+                Err(e) => panic!("{e}"),
+            };
+            let mut msg = short(&msg);
             for fd in fds {
                 msg += " +fd";
                 self.fds.borrow_mut().push(fd);
@@ -907,23 +865,26 @@ mod tests {
         let early = encode(&FromUser::Request { id: 1, request: Request::Reboot }).unwrap();
         let ready = encode(&FromUser::Ready).unwrap();
         let newer = encode(&FromUser::Hello { version: VERSION + 1 }).unwrap();
+        const OVER: usize = FromUser::MAX_LEN + 1;
         let cases: [(&[&[u8]], fn(&Fault) -> bool); 9] = [
             (&[&early], |f| matches!(f, Fault::NoHello)),
             (&[&ready], |f| matches!(f, Fault::NoHello)),
             (&[&newer], |f| matches!(f, Fault::Version(v) if *v == VERSION + 1)),
             (&[&hello, &hello], |f| matches!(f, Fault::SecondHello)),
             // Its tag is `Ready`'s, its body trailing bytes.
-            (&[&hello, &forged], |f| matches!(f, Fault::Undecodable(DecodeError::Trailing(2)))),
-            (&[&[hello.as_slice(), &[0]].concat()], |f| matches!(f, Fault::Undecodable(DecodeError::Trailing(1)))),
-            (&[&hello[..1]], |f| matches!(f, Fault::Undecodable(DecodeError::Invalid(_)))),
-            (&[&[0; MAX_FROM_USER + 1]], |f| matches!(f, Fault::Oversized(17))),
-            (&[&hello, &[]], |f| matches!(f, Fault::Closed)),
+            (&[&hello, &forged], |f| matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(2))))),
+            (&[&[hello.as_slice(), &[0]].concat()], |f| {
+                matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(1))))
+            }),
+            (&[&hello[..1]], |f| matches!(f, Fault::Received(Error::Decode(DecodeError::Invalid(_))))),
+            (&[&[0; OVER]], |f| matches!(f, Fault::Received(Error::TooLarge { len: OVER, max: FromUser::MAX_LEN }))),
+            (&[&hello, &[]], |f| matches!(f, Fault::Received(Error::Closed))),
         ];
         for (datagrams, expected) in cases {
             let mut t = setup(&[]);
             let mut events = t.bus.subscribe();
             for datagram in datagrams {
-                t.peer.send(datagram);
+                t.peer.send(datagram, &[]);
             }
             let fault = t.served.await.unwrap().unwrap_err();
             assert!(expected(&fault), "{datagrams:?}: {fault}");
@@ -933,21 +894,37 @@ mod tests {
         let t = setup(&[]);
         t.peer.hello();
         drop(t.peer);
-        assert!(matches!(t.served.await.unwrap(), Err(Fault::Closed)));
+        // The daemon's Hello finds it closed.
+        assert!(matches!(t.served.await.unwrap(), Err(Fault::NotSent(Error::Closed))));
     }
 
-    /// Descriptors sent along a message are closed, not received: the last copy
-    /// of a pipe's writing end goes, and its reading end ends.
+    /// An app that closes with the daemon's messages unread resets the connection:
+    /// what it sent before it closed is still read, and its request is taken.
     #[tokio::test]
-    async fn descriptors_sent_with_a_message_are_dropped() {
+    async fn a_request_sent_before_a_reset_is_taken() {
+        let mut t = setup(&[]);
+        t.peer.hello();
+        // The daemon's Hello has come, and is left unread.
+        t.peer.conduit.readable().await.unwrap().retain_ready();
+        t.peer.request(1, Request::Shutdown);
+        drop(t.peer);
+        let fault = t.served.await.unwrap().unwrap_err();
+        assert!(matches!(fault, Fault::NotSent(Error::Closed)), "{fault}");
+        assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
+    }
+
+    /// An app sends no descriptor: one sent with a message ends the connection, and
+    /// is closed, not received nor kept past the connection: the last copy of a
+    /// pipe's writing end goes, and its reading end ends.
+    #[tokio::test]
+    async fn a_descriptor_sent_with_a_message_ends_the_connection() {
         let t = setup(&[]);
         let (mut reader, writer) = io::pipe().unwrap();
-        let hello = encode(&FromUser::Hello { version: VERSION }).unwrap();
-        try_send(t.peer.socket.get_ref(), &(hello, Some(writer.into()))).unwrap();
-        assert_eq!(t.peer.all().await, ["hello"]);
+        t.peer.send(&encode(&FromUser::Hello { version: VERSION }).unwrap(), &[writer.as_fd()]);
+        drop(writer);
+        let fault = t.served.await.unwrap().unwrap_err();
+        assert!(matches!(fault, Fault::Received(Error::TooManyFds { max: 0 })), "{fault}");
         assert_eq!(io::Read::read(&mut reader, &mut [0; 1]).unwrap(), 0);
-        stopping(&t.bus);
-        assert!(t.served.await.unwrap().is_ok());
     }
 
     /// A device comes with its descriptor, in the state and after it, and nothing
@@ -1009,22 +986,33 @@ mod tests {
 
     /// The device opened for a `DeviceAdded` or a `Ready` the full socket refused
     /// is dropped with it, by the `Lagged` that follows; the state opens the
-    /// device again.
+    /// device again, and goes out once the app has read what filled its socket.
     #[tokio::test]
     async fn a_device_dropped_on_a_full_socket_is_not_held() {
-        let cases: [(fn(&Bus), &str); 2] = [(|bus| added(bus, 3), "added 3"), (|bus| ready(bus, "card0"), "ready card0")];
+        let cases: [(fn(&Bus), &str); 2] =
+            [(|bus| added(bus, 3), "added 3 +fd"), (|bus| ready(bus, "card0"), "ready card0 +fd")];
         for (announce, announced) in cases {
             let (open, opened) = pipes(&[]);
             let bus = Bus::new(16);
-            let (mut connection, _peer) = pair(open, &ALL);
-            while try_send(connection.socket.get_ref(), &(vec![0], None)).is_ok() {}
+            let (mut connection, peer) = pair(open, &ALL);
+            let filler = ToUser::Reply { id: 0, reply: Reply::Ok };
+            let mut filled = 0;
+            while connection.conduit.get_ref().try_send(&filler, &[]).unwrap() == TrySend::Sent {
+                filled += 1;
+            }
             let mut events = bus.subscribe();
             announce(&bus);
             connection.send_event(events.try_recv().unwrap().1, &bus).unwrap();
-
-            let queued = connection.out.iter().map(|(datagram, fd)| (short(&decode(datagram).unwrap()), fd.is_some()));
-            assert_eq!(queued.collect::<Vec<_>>(), [("lagged".into(), false), (announced.into(), true)]);
+            // `Lagged`, without a descriptor, then the device, with one.
+            let queued: Vec<_> = connection.out.iter().map(|(_, fd)| fd.is_some()).collect();
+            assert_eq!(queued, [false, true]);
             assert_read_ends(&opened, &[false, true]);
+
+            assert!(filled > 0);
+            assert_eq!(peer.all().await, vec!["reply 0 Ok"; filled]);
+            connection.finish();
+            assert_eq!(peer.all().await, ["lagged", announced]);
+            peer.fds.borrow_mut().clear();
             drop(connection);
             assert_read_ends(&opened, &[false, false]);
         }

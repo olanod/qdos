@@ -1729,7 +1729,7 @@ dependencies = [
 name = "qdos-system-api"
 version = "0.1.0"
 dependencies = [
- "postcard",
+ "conduits",
  "serde",
 ]
 
@@ -1755,6 +1755,7 @@ dependencies = [
 name = "qdos-user-test"
 version = "0.1.0"
 dependencies = [
+ "conduits",
  "eyra",
  "qdos-system-api",
  "rustix",

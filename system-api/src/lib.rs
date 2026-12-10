@@ -1,7 +1,8 @@
-//! The protocol between the daemon and each app, over the socket pair the daemon
-//! starts it with: one message per datagram, encoded with `postcard`. Both sides
-//! are always the same build, so the version in the first message only has to fail
-//! loudly when they are not. And the apps' manifest, encoded the same way.
+//! The protocol between the daemon and each app, over the conduit the daemon starts
+//! it with ([`AppEnd`], [`SystemEnd`]), which carries one message per datagram and a
+//! device's descriptor with its event. Both sides are always the same build, so the
+//! version in the first message only has to fail loudly when they are not. And the
+//! apps' manifest, encoded the same way ([`encode`]).
 //!
 //! The daemon decodes what apps send, so this crate is held to the rules for
 //! untrusted input.
@@ -9,9 +10,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use std::fmt;
-
+use conduits::{Conduit, Message};
 use serde::{Deserialize, Serialize};
+
+pub use conduits::{DecodeError, decode, encode};
 
 pub mod apps;
 pub mod display;
@@ -21,14 +23,11 @@ pub mod storage;
 pub mod system;
 
 pub const VERSION: u32 = 3;
-/// The largest message an app sends. None of them varies in length:
-/// the largest takes 7 bytes.
-pub const MAX_FROM_USER: usize = 16;
-/// The largest message the daemon sends. Its events carry short names the
-/// kernel gives, and the largest, a display with its connectors, takes about 50
-/// bytes a connector: this is room for a thousand, and still fits a socket's
-/// default send buffer three times.
-pub const MAX_TO_USER: usize = 64 << 10;
+
+/// An app's end of its connection.
+pub type AppEnd = Conduit<FromUser, ToUser>;
+/// The daemon's end of an app's connection.
+pub type SystemEnd = Conduit<ToUser, FromUser>;
 
 /// What an app sends: `Hello` first, then requests, and `Ready`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +38,11 @@ pub enum FromUser {
     /// The app is ready: a trial commits once every essential app is. Not
     /// answered, and a second one changes nothing.
     Ready,
+}
+
+impl Message for FromUser {
+    /// Room to spare: the longest, a `Request` whose id takes five bytes, takes 7.
+    const MAX_LEN: usize = 16;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +60,16 @@ pub enum ToUser {
     Event(Event),
     /// Events were lost: the state follows, as events, and replaces what was known.
     Lagged,
+}
+
+impl Message for ToUser {
+    /// Its events carry short names the kernel gives, and the largest, a display
+    /// with its connectors, takes about 50 bytes a connector: this is room for a
+    /// thousand.
+    const MAX_LEN: usize = conduits::LEN_CEILING;
+    /// One: an input device's with its `DeviceAdded`, or a card's lease with its
+    /// `Ready`.
+    const MAX_FDS: usize = 1;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,41 +100,10 @@ macro_rules! from {
 }
 from!(System: system, Storage: storage, Network: network, Display: display, Input: input, Apps: apps);
 
-/// `msg` as one datagram. Fails only for a type postcard cannot encode, such as a
-/// sequence of unknown length, which none of this crate's is.
-pub fn encode<T: Serialize>(msg: &T) -> postcard::Result<Vec<u8>> {
-    postcard::to_allocvec(msg)
-}
-
-/// The message `datagram` holds, all of it: postcard's own `from_bytes` ignores
-/// what follows a message.
-pub fn decode<'a, T: Deserialize<'a>>(datagram: &'a [u8]) -> Result<T, DecodeError> {
-    match postcard::take_from_bytes(datagram) {
-        Ok((msg, [])) => Ok(msg),
-        Ok((_, rest)) => Err(DecodeError::Trailing(rest.len())),
-        Err(e) => Err(DecodeError::Invalid(e)),
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum DecodeError {
-    Invalid(postcard::Error),
-    /// A message followed by this many bytes.
-    Trailing(usize),
-}
-
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            DecodeError::Invalid(e) => write!(f, "{e}"),
-            DecodeError::Trailing(n) => write!(f, "{n} byte(s) after the message"),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use conduits::Datagram;
 
     fn valid() -> Vec<FromUser> {
         let mut msgs = vec![FromUser::Hello { version: 0 }, FromUser::Hello { version: u32::MAX }, FromUser::Ready];
@@ -136,15 +119,7 @@ mod tests {
     fn messages_from_the_user_fit_the_limit() {
         let longest = valid().iter().map(|msg| encode(msg).unwrap().len()).max();
         assert_eq!(longest, Some(7));
-        assert!(7 <= MAX_FROM_USER);
-    }
-
-    /// Why `decode` exists.
-    #[test]
-    fn postcard_alone_accepts_trailing_bytes() {
-        let bytes = [encode(&FromUser::Hello { version: 1 }).unwrap(), vec![0]].concat();
-        assert_eq!(postcard::from_bytes::<FromUser>(&bytes), Ok(FromUser::Hello { version: 1 }));
-        assert_eq!(decode::<FromUser>(&bytes), Err(DecodeError::Trailing(1)));
+        assert!(valid().iter().all(|msg| Datagram::new(msg).is_ok()));
     }
 
     /// Every prefix of a valid message is refused, and so is a valid message with
@@ -164,10 +139,10 @@ mod tests {
         }
     }
 
-    /// Arbitrary datagrams, from a fixed seed: decoding never panics, and what
-    /// decodes used every byte.
+    /// Arbitrary datagrams up to twice an app's longest, from a fixed seed: decoding
+    /// them never panics, as either side's messages.
     #[test]
-    fn arbitrary_bytes_never_panic_nor_leave_bytes_unread() {
+    fn arbitrary_bytes_never_panic() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = || {
             // xorshift64
@@ -178,15 +153,12 @@ mod tests {
         };
         let mut decoded = 0;
         for _ in 0..200_000 {
-            let len = next() as usize % (2 * MAX_FROM_USER + 1);
+            let len = next() as usize % (2 * FromUser::MAX_LEN + 1);
             // Small values half of the time, so that tags and lengths are often valid.
             let mask = if next() % 2 == 0 { 0x03 } else { 0xff };
             let bytes: Vec<u8> = (0..len).map(|_| next() as u8 & mask).collect();
             match decode::<FromUser>(&bytes) {
-                Ok(_) => {
-                    decoded += 1;
-                    assert!(matches!(postcard::take_from_bytes::<FromUser>(&bytes), Ok((_, []))));
-                }
+                Ok(_) => decoded += 1,
                 Err(DecodeError::Trailing(n)) => assert!(n > 0 && n < bytes.len()),
                 Err(DecodeError::Invalid(_)) => {}
             }
@@ -207,13 +179,11 @@ mod tests {
             card: "card99".into(),
             connectors: (0..1000).map(connector).collect(),
         };
-        let display = encode(&ToUser::Event(Event::Display(display::Event::Ready(info)))).unwrap();
-        assert!(display.len() <= MAX_TO_USER, "{} bytes", display.len());
+        Datagram::new(&ToUser::Event(Event::Display(display::Event::Ready(info)))).unwrap();
         // An input device's name is read into 256 bytes, each 3 at most once
         // decoded lossily.
         let name = "\u{fffd}".repeat(256);
         let info = input::DeviceInfo { id: input::DeviceId(u32::MAX), name, kind: input::DeviceKind::Other };
-        let input = encode(&ToUser::Event(Event::Input(input::Event::DeviceAdded(info)))).unwrap();
-        assert!(input.len() <= MAX_TO_USER, "{} bytes", input.len());
+        Datagram::new(&ToUser::Event(Event::Input(input::Event::DeviceAdded(info)))).unwrap();
     }
 }

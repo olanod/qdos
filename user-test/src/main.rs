@@ -14,10 +14,7 @@
 use std::{
     collections::BTreeMap,
     fmt::Display,
-    fs,
-    io::IoSliceMut,
-    iter,
-    mem::MaybeUninit,
+    fs, iter,
     ops::ControlFlow,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
@@ -27,13 +24,11 @@ use std::{
     time::Duration,
 };
 
-use qdos_system_api::{
-    Event, FromUser, MAX_TO_USER, ToUser, VERSION, apps, decode, display, encode, input, network, storage, system,
-};
+use conduits::Error;
+use qdos_system_api::{AppEnd, Event, FromUser, ToUser, VERSION, apps, display, input, network, storage, system};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::OFlags,
-    net::{self, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendFlags},
 };
 use rusty_drm::ModeInfo;
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, InputEvent, KeyState, codes};
@@ -119,7 +114,10 @@ fn main() {
     }
     eprintln!("inside /qdos");
     // SAFETY: fd 3 is the connection the daemon started it with, owned by nothing else.
-    talk(&unsafe { OwnedFd::from_raw_fd(3) });
+    match AppEnd::try_from(unsafe { OwnedFd::from_raw_fd(3) }) {
+        Ok(connection) => talk(&connection),
+        Err(e) => eprintln!("got: error {e}"),
+    }
     loop {
         thread::park();
     }
@@ -130,19 +128,16 @@ fn main() {
 /// device it was given as `read: …`, until the connection closes. Then reads each
 /// device once more, and sets each lease's mode again: by then the daemon has
 /// taken them all back.
-fn talk(connection: &OwnedFd) {
-    let hello = match encode(&FromUser::Hello { version: VERSION }) {
-        Ok(hello) => hello,
-        Err(e) => return eprintln!("got: error {e}"),
-    };
-    if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
+fn talk(connection: &AppEnd) {
+    let hello = FromUser::Hello { version: VERSION };
+    if let Err(e) = connection.send(&hello, &[]) {
         return eprintln!("got: error {e}");
     }
     let test = Test::asked();
     match test {
         Some(Test::SecondHello) => {
             fork_idle();
-            if let Err(e) = net::send(connection, &hello, SendFlags::NOSIGNAL) {
+            if let Err(e) = connection.send(&hello, &[]) {
                 eprintln!("got: error {e}");
             }
         }
@@ -174,7 +169,6 @@ fn talk(connection: &OwnedFd) {
         Some(Test::Unready) => AtReady::Silent,
         _ => AtReady::Say,
     };
-    let mut buf = vec![0; MAX_TO_USER];
     // By id, each with whether it is still read: one that failed is only held.
     let mut devices: BTreeMap<u32, (Device, bool)> = BTreeMap::new();
     let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
@@ -187,7 +181,7 @@ fn talk(connection: &OwnedFd) {
         }
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
         // The connection first: at a stop, `Stopping` is sent before the revoke.
-        if ready[0] && receive(connection, &mut buf, &mut devices, &mut leases, at_ready).is_break() {
+        if ready[0] && receive(connection, &mut devices, &mut leases, at_ready).is_break() {
             break;
         }
         for (id, _) in polled.iter().zip(&ready[1..]).filter(|(_, ready)| **ready) {
@@ -270,51 +264,31 @@ fn open_again(fd: &OwnedFd) -> String {
 /// `at_ready` says; after a `Lagged` again, which changes nothing. Breaks at the
 /// connection's end.
 fn receive(
-    connection: &OwnedFd,
-    buf: &mut [u8],
+    connection: &AppEnd,
     devices: &mut BTreeMap<u32, (Device, bool)>,
     leases: &mut BTreeMap<String, Lease>,
     at_ready: AtReady,
 ) -> ControlFlow<()> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = RecvAncillaryBuffer::new(&mut space);
-    let flags = RecvFlags::TRUNC | RecvFlags::CMSG_CLOEXEC;
-    let received = match net::recvmsg(connection, &mut [IoSliceMut::new(buf)], &mut control, flags) {
-        Ok(received) => received,
-        Err(e) => {
+    let (msg, mut fds) = match connection.try_recv() {
+        Ok(Some(received)) => received,
+        Ok(None) => return ControlFlow::Continue(()),
+        Err(Error::Closed) => return ControlFlow::Break(()),
+        Err(e @ Error::Io(_)) => {
             eprintln!("got: error {e}");
             return ControlFlow::Break(());
         }
-    };
-    let mut fds: Vec<OwnedFd> = control
-        .drain()
-        .flat_map(|msg| match msg {
-            RecvAncillaryMessage::ScmRights(fds) => fds.collect(),
-            _ => Vec::new(),
-        })
-        .collect();
-    if fds.len() > 1 || received.flags.contains(ReturnFlags::CTRUNC) {
-        eprintln!("got: error: more than one descriptor");
-    }
-    let msg = match received.bytes {
-        0 => return ControlFlow::Break(()),
-        len if len > buf.len() => Err(format!("{len} bytes, over {MAX_TO_USER}")),
-        len => decode(&buf[..len]).map_err(|e| format!("undecodable: {e}")),
-    };
-    let msg = match msg {
-        Ok(msg) => msg,
+        // Any other is about one message, which is lost alone: the next still comes.
         Err(e) => {
-            eprintln!("got: {e}");
+            eprintln!("got: error: {e}");
             return ControlFlow::Continue(());
         }
     };
     let ready = matches!(msg, ToUser::Event(Event::System(system::Event::Ready)));
-    if ready && at_ready == AtReady::Say {
-        let sent = encode(&FromUser::Ready).map_err(|e| e.to_string());
-        let sent = sent.and_then(|ready| net::send(connection, &ready, SendFlags::NOSIGNAL).map_err(|e| e.to_string()));
-        if let Err(e) = sent {
-            eprintln!("got: error {e}");
-        }
+    if ready
+        && at_ready == AtReady::Say
+        && let Err(e) = connection.send(&FromUser::Ready, &[])
+    {
+        eprintln!("got: error {e}");
     }
     match (&msg, fds.pop()) {
         (ToUser::Event(Event::Input(input::Event::DeviceAdded(info))), Some(fd)) => {
