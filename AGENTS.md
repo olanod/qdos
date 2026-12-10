@@ -18,9 +18,10 @@ how the system works is in [docs/how-it-works.md](docs/how-it-works.md).
 - **Concise, idiomatic Rust.** No dead code, nothing kept behind `allow`. Mocks and
   test doubles live in tests only.
 - **No vendored or patched crate sources.** Look for another way first.
-- **Untrusted input** (devices, USB sticks, the companion's link, downloads) is parsed
-  by crates that forbid `unsafe` and deny indexing, `unwrap`, `expect` and `panic`
-  outside tests, and `just test` runs clippy on them.
+- **Untrusted input** (devices, USB sticks, the companion's link, downloads, what
+  another process sends or shares) is parsed by crates that forbid `unsafe` and deny
+  indexing, `unwrap`, `expect` and `panic` outside tests, and `just test` runs clippy
+  on them.
 - **Commits** start with an area (`system:`, `qdboot:`, `docs:` …) and say in plain
   sentences what is now true. No `Co-Authored-By` lines.
 - **Pull requests** are small enough to read: about one issue each. Each one gets an

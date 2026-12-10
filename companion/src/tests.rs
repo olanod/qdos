@@ -1,6 +1,7 @@
 //! The link with a fake clock: every instant is the start plus a duration.
 
 use super::*;
+use conduits::Message;
 use link::{VERSION, encode};
 
 const SBC: u32 = 0x5bc;
@@ -220,11 +221,11 @@ fn a_flood_of_peers_is_coalesced() {
 #[test]
 fn reports_fit_their_limit() {
     let largest = Report::Hello { version: u16::MAX, identity: [0xff; 32] };
-    assert_eq!(postcard::to_slice(&largest, &mut [0; 64]).unwrap().len(), REPORT_MAX);
+    assert_eq!(conduits::encode(&largest).unwrap().len(), Report::MAX_LEN);
     let reports = [largest, peer(VERSION), Report::Up, Report::Down, Report::Silent, Report::Flashing, Report::Flashed];
     for report in reports.into_iter().chain([Fault::Image, Fault::Tty].map(Report::FlashFailed)) {
-        let mut buf = [0; REPORT_MAX];
-        let bytes = postcard::to_slice(&report, &mut buf).unwrap();
-        assert_eq!(postcard::from_bytes::<Report>(bytes), Ok(report));
+        let bytes = conduits::encode(&report).unwrap();
+        assert!(bytes.len() <= Report::MAX_LEN);
+        assert_eq!(conduits::decode::<Report>(&bytes), Ok(report));
     }
 }

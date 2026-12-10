@@ -10,19 +10,17 @@
 
 use std::{
     fs::File,
-    io::{self, IoSliceMut},
-    mem::MaybeUninit,
+    io,
     num::NonZeroU32,
     os::fd::{FromRawFd, OwnedFd},
     process::ExitCode,
     time::{Duration, Instant},
 };
 
-use companion::{COMMAND_MAX, Command, Link, REPORT_MAX, Report, SYSTEM_FD, TTY_FD, flash, read_image};
+use companion::{Command, CompanionEnd, Link, Report, SYSTEM_FD, TTY_FD, flash, read_image};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
-    net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendFlags, recvmsg, send},
     rand::{GetRandomFlags, getrandom},
 };
 use tty::Tty;
@@ -39,7 +37,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> io::Result<()> {
-    let (mut tty, system) = inherited();
+    let (mut tty, system) = inherited()?;
     loop {
         let (Command::Flash { flash_size }, firmware) = hold(&mut tty, &system)?;
         tell(&system, Report::Flashing)?;
@@ -50,7 +48,7 @@ fn run() -> io::Result<()> {
 }
 
 /// Runs a session on the tty, new at each call, until the system sends a command.
-fn hold(tty: &mut Tty, system: &OwnedFd) -> io::Result<(Command, File)> {
+fn hold(tty: &mut Tty, system: &CompanionEnd) -> io::Result<(Command, File)> {
     let mut link = Link::new(session_id()?, Instant::now());
     let (mut buf, mut out) = ([0; 4096], [0; link::WIRE_MAX]);
     loop {
@@ -81,7 +79,7 @@ fn hold(tty: &mut Tty, system: &OwnedFd) -> io::Result<(Command, File)> {
 
 /// Waits until the tty or the socket has something, or a hang-up, or `deadline`
 /// passes: whether each has.
-fn wait(tty: &Tty, system: &OwnedFd, deadline: Instant) -> io::Result<(bool, bool)> {
+fn wait(tty: &Tty, system: &CompanionEnd, deadline: Instant) -> io::Result<(bool, bool)> {
     let mut fds = [PollFd::new(tty, PollFlags::IN), PollFd::new(system, PollFlags::IN)];
     let left = deadline.saturating_duration_since(Instant::now());
     let timeout = Timespec::try_from(left).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -96,34 +94,18 @@ fn wait(tty: &Tty, system: &OwnedFd, deadline: Instant) -> io::Result<(bool, boo
 
 /// The system's next command, and the one descriptor that comes with it. Anything
 /// else ends the process: the system sends nothing else.
-fn command(system: &OwnedFd) -> io::Result<(Command, File)> {
-    let mut buf = [0; COMMAND_MAX];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = RecvAncillaryBuffer::new(&mut space);
-    let got = recvmsg(system, &mut [IoSliceMut::new(&mut buf)], &mut control, RecvFlags::CMSG_CLOEXEC)?;
-    if got.bytes == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    let malformed = || io::Error::from(io::ErrorKind::InvalidData);
-    if got.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
-        return Err(malformed());
-    }
-    let mut fds = control.drain().flat_map(|message| match message {
-        RecvAncillaryMessage::ScmRights(fds) => fds.collect(),
-        _ => vec![],
-    });
-    let (Some(fd), None) = (fds.next(), fds.next()) else { return Err(malformed()) };
-    match postcard::take_from_bytes(buf.get(..got.bytes).unwrap_or_default()) {
-        Ok((command, [])) => Ok((command, File::from(fd))),
-        _ => Err(malformed()),
-    }
+fn command(system: &CompanionEnd) -> io::Result<(Command, File)> {
+    let (command, fds) = system.recv()?;
+    let [firmware] = <[OwnedFd; 1]>::try_from(fds).map_err(|_| io::Error::other("a command without its firmware"))?;
+    Ok((command, File::from(firmware)))
 }
 
 #[expect(unsafe_code, reason = "the descriptors the process is started with")]
-fn inherited() -> (Tty, OwnedFd) {
+fn inherited() -> io::Result<(Tty, CompanionEnd)> {
     // SAFETY: the system process starts it with both open, and nothing else here
     // takes them.
-    unsafe { (Tty::from(OwnedFd::from_raw_fd(TTY_FD)), OwnedFd::from_raw_fd(SYSTEM_FD)) }
+    let (tty, system) = unsafe { (OwnedFd::from_raw_fd(TTY_FD), OwnedFd::from_raw_fd(SYSTEM_FD)) };
+    Ok((Tty::from(tty), CompanionEnd::try_from(system)?))
 }
 
 /// A session id new at this start, from the kernel's random numbers: never 0.
@@ -139,10 +121,7 @@ fn session_id() -> io::Result<NonZeroU32> {
 }
 
 /// One report, one datagram. Never more than a few a second: the link holds back
-/// its own, and a flash makes three.
-fn tell(system: &OwnedFd, report: Report) -> io::Result<()> {
-    let mut buf = [0; REPORT_MAX];
-    let bytes = postcard::to_slice(&report, &mut buf).map_err(io::Error::other)?;
-    send(system, bytes, SendFlags::NOSIGNAL)?;
-    Ok(())
+/// its own, and a flash makes three. Waits while the socket is full.
+fn tell(system: &CompanionEnd, report: Report) -> io::Result<()> {
+    Ok(system.send(&report, &[])?)
 }
