@@ -1,8 +1,8 @@
 //! The protocol between the daemon and each app, over the conduit the daemon starts
 //! it with ([`AppEnd`], [`SystemEnd`]), which carries one message per datagram and a
-//! device's descriptor with its event. Both sides are always the same build, so the
-//! version in the first message only has to fail loudly when they are not. And the
-//! apps' manifest, encoded the same way ([`encode`]).
+//! device's descriptor with its event, or a conduit's socket. Both sides are always
+//! the same build, so the version in the first message only has to fail loudly when
+//! they are not. And the apps' manifest, encoded the same way ([`encode`]).
 //!
 //! The daemon decodes what apps send, so this crate is held to the rules for
 //! untrusted input.
@@ -22,7 +22,7 @@ pub mod network;
 pub mod storage;
 pub mod system;
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// An app's end of its connection.
 pub type AppEnd = Conduit<FromUser, ToUser>;
@@ -52,14 +52,18 @@ pub enum Request {
 }
 
 /// What the daemon sends: `Hello`, then the state as events, then the events as
-/// they happen, and the replies.
+/// they happen, and the replies; and new conduits to other apps.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ToUser {
     Hello { version: u32 },
     Reply { id: u32, reply: Reply },
     Event(Event),
     /// Events were lost: the state follows, as events, and replaces what was known.
+    /// The conduits are not events, and stay.
     Lagged,
+    /// A new conduit to the named app: the receiver's socket of it comes with this
+    /// message, and replaces any earlier conduit to that app ([`apps`], "Conduits").
+    ConduitOpened(apps::Name),
 }
 
 impl Message for ToUser {
@@ -67,8 +71,8 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// One: an input device's with its `DeviceAdded`, or a card's lease with its
-    /// `Ready`.
+    /// One: an input device's with its `DeviceAdded`, a card's lease with its
+    /// `Ready`, or a conduit's socket with its `ConduitOpened`.
     const MAX_FDS: usize = 1;
 }
 

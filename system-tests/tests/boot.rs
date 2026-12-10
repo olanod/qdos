@@ -165,17 +165,23 @@ fn boots_and_stops_on_ctrl_alt_del() {
 
 /// In the two-app image both stand-ins run, each as a user of its own in a cgroup
 /// of its own, and only `granted` gets the display and input. The events of the
-/// system, its root and the network reach both, and nothing else reaches `other`.
-/// The daemon waits for the essential `granted` to be ready, not for the optional
-/// `other`.
+/// system, its root and the network reach both. The two have a conduit between
+/// them: each gets its end, sends its name on it and reads the other's. Nothing
+/// else reaches `other`. The daemon waits for the essential `granted` to be ready,
+/// not for the optional `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
 fn each_app_gets_only_what_it_was_granted() {
     let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "");
     let ready = "Essential app granted is ready";
     let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(&e.as_str()));
+    let conduit = |log: &str| {
+        let line = |app: &str, other: &str| format!(" INFO app: {app}: read: conduit {other}: {other:?}");
+        log.contains(&line("granted", "other")) && log.contains(&line("other", "granted"))
+    };
     if vm.booted() {
-        vm.wait_until(USER_TIMEOUT, |log| log.contains(ready) && got_all(log, "granted") && all_reached(log));
+        let all = |log: &str| log.contains(ready) && got_all(log, "granted") && all_reached(log) && conduit(log);
+        vm.wait_until(USER_TIMEOUT, all);
         vm.end("ctrl-alt-delete");
     }
     let log = vm.log();
@@ -183,8 +189,10 @@ fn each_app_gets_only_what_it_was_granted() {
     check_user_report(&log, "other", 1001);
     let missing = missing_received(&log, "granted");
     assert!(missing.is_empty(), "app granted did not receive {missing:?}");
+    assert!(received(&log, "granted").contains(&r#"conduit other opened; sent "granted""#), "no conduit to other");
+    assert!(conduit(&log), "the two apps did not each read the other's name on their conduit");
     let other = received(&log, "other");
-    let more = other.iter().filter(|line| !reaches_all(line));
+    let more = other.iter().filter(|line| !reaches_all(line) && **line != r#"conduit granted opened; sent "other""#);
     assert!(all_reached(&log) && more.count() == 0, "app other received {other:?}");
     assert!(!log.contains("Essential app other is ready"), "the optional app other was waited for");
     let seen = [ready, "app: App granted stopped", "app: App other stopped"];
@@ -220,6 +228,28 @@ fn an_app_that_exits_is_started_again() {
     assert!(told(&log), "app other was not told that granted ended and runs again");
     let stopped = ["System shutting down", "app: App other stopped", UNMOUNT_MARKER, POWER_OFF];
     vm.check_board(BOOT_MARKERS, &[&[ended, again, " INFO app: Started app granted (pid "][..], &stopped].concat());
+}
+
+/// In the two-app image `other` exits once it has the state, at each of its runs.
+/// `granted`, at the other end of their conduit, reads `other`'s name on it, then
+/// the close, and once `other` runs again gets a new conduit, on which it reads its
+/// name again.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn an_app_that_ends_gets_a_new_conduit() {
+    let mut vm = boot_two_apps("an_app_that_ends_gets_a_new_conduit", "qd.user-test=other:exit");
+    let read = " INFO app: granted: read: conduit other: ";
+    let (name, closed) = (format!(r#"{read}"other""#), format!("{read}the other end closed"));
+    // Its own name it sends after `other` may have exited.
+    let opened = " INFO app: granted: got: conduit other opened; ";
+    let again = [name.as_str(), &closed, opened, &name];
+    if vm.booted() {
+        vm.wait_until(USER_TIMEOUT * 3, |log| in_order(log, &again));
+        vm.end("ctrl-alt-delete");
+    }
+    let ended = ["app: App other ended: exit code 0", "app: App other: starting again in 1 s"];
+    let stopped = ["System shutting down", "app: App granted stopped", UNMOUNT_MARKER, POWER_OFF];
+    vm.check_board(&[BOOT_MARKERS, &ended].concat(), &[&again[..], &stopped].concat());
 }
 
 /// The runs of the stand-in that runs as the app `app`, in their order, each its pid
@@ -767,6 +797,11 @@ fn read_line(log: &str, what: &str) -> String {
 /// Whether `log` holds `then` after its first `mark`.
 fn after(log: &str, mark: &str, then: &str) -> bool {
     log.split_once(mark).is_some_and(|(_, rest)| rest.contains(then))
+}
+
+/// Whether `log` holds `marks` in their order.
+fn in_order(log: &str, marks: &[&str]) -> bool {
+    marks.iter().try_fold(log, |rest, mark| rest.split_once(mark).map(|(_, after)| after)).is_some()
 }
 
 /// Whether `line` is `pattern`, where each `#` stands for a number.

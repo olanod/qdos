@@ -2,6 +2,36 @@
 //! image carries them in a manifest, a `Vec<App>` that `check` passes, encoded as
 //! the messages are, at `MANIFEST`, and each app's program at `/apps/<name>`, and
 //! the events that tell every app how each app runs.
+//!
+//! # Conduits
+//!
+//! Two apps get a conduit between them if either names the other in its
+//! [`App::conduits`], or both do. Say they are A and B:
+//!
+//! - A conduit is a pair of Unix `SOCK_SEQPACKET` sockets, which the system makes
+//!   once A and B have both said their Hello. A gets one socket, with
+//!   [`ConduitOpened`](crate::ToUser::ConduitOpened) naming B, and B the other, with
+//!   `ConduitOpened` naming A; no other app hears of it. After its Hello an app gets
+//!   these for the apps connected then, before the state; for an app that says its
+//!   Hello later, as it comes.
+//! - A and B speak [`conduits::Conduit`] over it, with messages of their own: each
+//!   takes its socket with `Conduit::try_from`. They may pass each other
+//!   descriptors, those of their grants included.
+//! - The system never reads a conduit, and keeps no copy of a socket it sent. A
+//!   conduit is not an event: `Lagged` leaves it as it is.
+//! - When B's run ends, A is sent nothing. A receive on A's socket says `Closed`
+//!   once no copy of B's socket is open (a process B passed it to may hold one), and
+//!   [`Event::Ended`] tells every app. When B runs again, both get a new conduit,
+//!   which replaces the old one. The system does not revoke a socket: B could relay
+//!   what it is sent anyway.
+//! - One socket may go out without the other: when the system stops, or when B
+//!   ends before A's socket goes out, which is then dropped. The one sent reads
+//!   `Closed`.
+//! - If the system cannot make the pair, it logs why, and makes none until A or B
+//!   runs again.
+//! - Once the system is stopping, it sends no `ConduitOpened`: `Stopping` is the
+//!   last message.
+//! - `SO_PEERCRED` on a conduit names the system, which made it, not the other app.
 
 use std::fmt;
 
@@ -20,6 +50,8 @@ pub struct App {
     /// A trial waits for the app unless it is optional: it commits only once the app
     /// is ready, and rolls back if the app fails before.
     pub optional: bool,
+    /// The apps it has a conduit to ("Conduits").
+    pub conduits: Vec<Name>,
 }
 
 /// How an app runs. Every app gets these, its own included: they carry no
@@ -45,6 +77,10 @@ pub enum Invalid {
     Unordered(Name),
     /// One of `EXCLUSIVE`, held by these apps.
     Shared(Grant, Vec<Name>),
+    /// The app names a conduit to one that is no app.
+    UnknownConduit(Name, Name),
+    /// The app names a conduit to itself.
+    OwnConduit(Name),
 }
 
 impl fmt::Display for Invalid {
@@ -55,6 +91,8 @@ impl fmt::Display for Invalid {
                 let holders: Vec<_> = holders.iter().map(|name| &**name).collect();
                 write!(f, "apps {} hold `{grant}`: one app at most may hold it, until #13", holders.join(", "))
             }
+            Invalid::UnknownConduit(app, other) => write!(f, "app {app} names a conduit to {other}, which is no app"),
+            Invalid::OwnConduit(app) => write!(f, "app {app} names a conduit to itself"),
         }
     }
 }
@@ -62,7 +100,7 @@ impl fmt::Display for Invalid {
 impl std::error::Error for Invalid {}
 
 /// Whether `apps` are ones a system runs: in strict name order, so each named
-/// once, and each of `EXCLUSIVE` held by one at most.
+/// once, each of `EXCLUSIVE` held by one at most, and each conduit to another app.
 pub fn check(apps: &[App]) -> Result<(), Invalid> {
     for pair in apps.windows(2) {
         if let [before, app] = pair
@@ -76,6 +114,16 @@ pub fn check(apps: &[App]) -> Result<(), Invalid> {
             apps.iter().filter(|app| app.grants.contains(&grant)).map(|app| app.name.clone()).collect();
         if holders.len() > 1 {
             return Err(Invalid::Shared(grant, holders));
+        }
+    }
+    for app in apps {
+        for other in &app.conduits {
+            if *other == app.name {
+                return Err(Invalid::OwnConduit(app.name.clone()));
+            }
+            if apps.binary_search_by(|known| known.name.cmp(other)).is_err() {
+                return Err(Invalid::UnknownConduit(app.name.clone(), other.clone()));
+            }
         }
     }
     Ok(())
@@ -162,10 +210,16 @@ mod tests {
     #[test]
     fn a_manifest_decodes_only_with_valid_names() {
         let grants = vec![Grant::Display, Grant::Power];
-        let app = |name: &str, optional| App { name: Name(name.into()), grants: grants.clone(), optional };
-        let manifest = vec![app("test", false), app("ui", true)];
+        let app = |name: &str, optional, conduits: &[&str]| App {
+            name: Name(name.into()),
+            grants: grants.clone(),
+            optional,
+            conduits: conduits.iter().map(|other| Name(other.to_string())).collect(),
+        };
+        let manifest = vec![app("test", false, &["ui"]), app("ui", true, &[])];
         assert_eq!(decode::<Vec<App>>(&encode(&manifest).unwrap()), Ok(manifest));
-        assert!(decode::<Vec<App>>(&encode(&vec![app("../init", false)]).unwrap()).is_err());
+        assert!(decode::<Vec<App>>(&encode(&vec![app("../init", false, &[])]).unwrap()).is_err());
+        assert!(decode::<Vec<App>>(&encode(&vec![app("test", false, &["../init"])]).unwrap()).is_err());
     }
 
     /// Apps in strict name order, none of `EXCLUSIVE` held twice, pass; the first
@@ -173,8 +227,12 @@ mod tests {
     #[test]
     fn apps_are_checked_for_order_and_exclusive_grants() {
         use Grant::*;
-        let app =
-            |name: &str, grants: &[Grant]| App { name: Name(name.into()), grants: grants.to_vec(), optional: false };
+        let app = |name: &str, grants: &[Grant]| App {
+            name: Name(name.into()),
+            grants: grants.to_vec(),
+            optional: false,
+            conduits: vec![],
+        };
         let name = |name: &str| Name(name.into());
         let cases = [
             (vec![], Ok(())),
@@ -190,6 +248,30 @@ mod tests {
         ];
         for (apps, expected) in cases {
             assert_eq!(check(&apps), expected, "{apps:?}");
+        }
+    }
+
+    /// Each conduit is to another app, named from either side or both; the first
+    /// failure is told.
+    #[test]
+    fn each_conduit_is_to_another_app() {
+        let name = |name: &str| Name(name.into());
+        let app = |app: &str, conduits: &[&str]| App {
+            name: name(app),
+            grants: vec![],
+            optional: false,
+            conduits: conduits.iter().map(|other| name(other)).collect(),
+        };
+        let cases = [
+            ("one side", vec![app("ui", &["vos"]), app("vos", &[])], Ok(())),
+            ("the other side", vec![app("ui", &[]), app("vos", &["ui"])], Ok(())),
+            ("both sides", vec![app("ui", &["vos"]), app("vos", &["ui"])], Ok(())),
+            ("two pairs", vec![app("a", &["b", "c"]), app("b", &["c"]), app("c", &[])], Ok(())),
+            ("no such app", vec![app("ui", &["vos"])], Err(Invalid::UnknownConduit(name("ui"), name("vos")))),
+            ("itself", vec![app("ui", &["ui"])], Err(Invalid::OwnConduit(name("ui")))),
+        ];
+        for (case, apps, expected) in cases {
+            assert_eq!(check(&apps), expected, "{case}");
         }
     }
 }
