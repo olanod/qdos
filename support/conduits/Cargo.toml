@@ -2,31 +2,15 @@
 name = "conduits"
 version = "0.1.0"
 edition = "2024"
-description = "Streaming and messaging primitives for inter-process communication"
-
-[features]
-default = ["channel"]
-channel = ["dep:rkyv", "dep:rancor", "dep:tokio"]
-audio = ["dep:rusty-alsa"]
-video = ["dep:rusty-v4l2"]
+license = "GPL-3.0-only"
+publish = false
+description = "Typed messages with descriptors between processes, over SOCK_SEQPACKET"
 
 [dependencies]
-rusty-alsa = { path = "../rusty-alsa", features = ["std"], optional = true }
-rusty-v4l2 = { path = "../rusty-v4l2", features = ["std"], optional = true }
-rustix = { workspace = true, features = ["fs", "event", "mm", "net"] }
-rkyv = { version = "0.8", default-features = true, optional = true }
-rancor = { version = "0.1", optional = true }
-tokio = { version = "1", features = ["net", "io-util", "sync"], optional = true }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+rustix = { workspace = true, features = ["event", "net"] }
+serde = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
-tokio = { version = "1", features = ["macros", "rt"] }
-pollster = "0.4"
-
-[[example]]
-name = "capture_to_ring"
-required-features = ["audio"]
-
-[[bench]]
-name = "ring_buffer"
-harness = false
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe"] }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

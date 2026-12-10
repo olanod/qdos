@@ -9,21 +9,15 @@ mod firmware;
 mod record;
 
 use std::{
-    fmt,
-    io::{self, IoSlice},
-    mem::MaybeUninit,
+    fmt, io,
     os::fd::{AsFd, OwnedFd},
     path::Path,
     process::Stdio,
     time::Duration,
 };
 
-use companion::{COMMAND_MAX, Command, Device, REPORT_MAX, Report, SYSTEM_FD, TTY_FD};
-use qdos_system_api::{DecodeError, decode};
-use rustix::net::{
-    self, AddressFamily, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
-    sendmsg, socketpair,
-};
+use companion::{Command, Device, Report, SYSTEM_FD, SystemEnd, TTY_FD};
+use conduits::{Error, TrySend};
 use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{oneshot, watch},
@@ -32,7 +26,10 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::child::{Backoff, Child, Failure};
+use crate::{
+    child::{Backoff, Child, Failure},
+    conduit::recv,
+};
 use firmware::{Carried, Firmware, Hand, OutOfTurn};
 
 const PROGRAM: &str = "/companion";
@@ -135,14 +132,14 @@ async fn supervise(
 
 struct Running {
     child: Child,
-    socket: AsyncFd<OwnedFd>,
+    socket: AsyncFd<SystemEnd>,
 }
 
 /// Opens the tty `name`, raw, and starts the companion with it and a socket of
 /// ours, and nothing else.
 fn spawn(name: &str, cgroup: Option<&OwnedFd>) -> io::Result<Running> {
     let tty = OwnedFd::from(tty::Tty::open(Path::new("/dev").join(name))?);
-    let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None)?;
+    let (ours, theirs) = SystemEnd::pair()?;
     let socket = AsyncFd::with_interest(ours, Interest::READABLE)?;
     let mut command = std::process::Command::new(PROGRAM);
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -182,7 +179,7 @@ impl Running {
             fault = serve(&self.socket, firmware, committed) => fault,
         };
         // It closes its descriptors as it ends: what ended it follows.
-        if let Fault::Closed = fault
+        if let Fault::Received(Error::Closed) | Fault::NotSent(Error::Closed) = fault
             && let Ok(ended) = timeout(KILLED, self.child.exited()).await
         {
             return Err(Failure::Exited(ended));
@@ -204,15 +201,15 @@ impl Running {
 /// flash when `firmware` decides so, on a report, on the MCU's silence or on the
 /// commit, until the first fault. Its decisions read and write `/qdos`, briefly,
 /// in the runtime's thread.
-async fn serve(socket: &AsyncFd<OwnedFd>, firmware: &mut Firmware, committed: &mut watch::Receiver<bool>) -> Fault {
+async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: &mut watch::Receiver<bool>) -> Fault {
     firmware.started(std::time::Instant::now());
     loop {
         let silence = firmware.deadline().map(Instant::from_std);
         let hand = tokio::select! {
-            report = recv(socket) => {
-                let report = match report {
-                    Ok(report) => report,
-                    Err(fault) => return fault,
+            received = recv(socket) => {
+                let report = match received {
+                    Ok((report, _)) => report,
+                    Err(e) => return Fault::Received(e),
                 };
                 log(report);
                 let hand = block_in_place(|| firmware.report(report, std::time::Instant::now()));
@@ -229,10 +226,14 @@ async fn serve(socket: &AsyncFd<OwnedFd>, firmware: &mut Firmware, committed: &m
                 block_in_place(|| firmware.commit())
             }
         };
-        if let Some(hand) = hand
-            && let Err(e) = send(socket, &hand)
-        {
-            return Fault::Io(e);
+        // Never waits: the companion reads its commands, and one fits a socket's
+        // buffer many times, so a full socket is its fault.
+        if let Some(Hand { flash_size, file }) = hand {
+            match socket.get_ref().try_send(&Command::Flash { flash_size }, &[file.as_fd()]) {
+                Ok(TrySend::Sent) => {}
+                Ok(TrySend::Full) => return Fault::Unread,
+                Err(e) => return Fault::NotSent(e),
+            }
         }
     }
 }
@@ -251,84 +252,49 @@ fn log(report: Report) {
     }
 }
 
-/// The flash command, with the firmware's descriptor. Never waits: the companion
-/// reads its commands, and one fits a socket's buffer many times.
-fn send(socket: &AsyncFd<OwnedFd>, hand: &Hand) -> io::Result<()> {
-    let mut buf = [0; COMMAND_MAX];
-    let command = postcard::to_slice(&Command::Flash { flash_size: hand.flash_size }, &mut buf).map_err(io::Error::other)?;
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    let fds = [hand.file.as_fd()];
-    control.push(SendAncillaryMessage::ScmRights(&fds));
-    sendmsg(socket.get_ref(), &[IoSlice::new(command)], &mut control, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
-    Ok(())
-}
-
 /// Why the daemon gave up on the companion.
 #[derive(Debug)]
 enum Fault {
-    Closed,
-    Oversized(usize),
-    Undecodable(DecodeError),
+    /// What it sent was refused, or its connection closed or broke as we received.
+    Received(Error),
+    /// Our flash command did not go.
+    NotSent(Error),
+    /// Its socket was full: it does not read its commands.
+    Unread,
     OutOfTurn(Report),
-    Io(io::Error),
 }
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Fault::Closed => write!(f, "closed its connection"),
-            Fault::Oversized(len) => write!(f, "sent a message of {len} bytes, over {REPORT_MAX}"),
-            Fault::Undecodable(e) => write!(f, "sent a message that does not decode: {e}"),
+            Fault::Received(Error::Closed) | Fault::NotSent(Error::Closed) => write!(f, "closed its connection"),
+            Fault::Received(Error::Io(e)) | Fault::NotSent(Error::Io(e)) => write!(f, "broke its connection: {e}"),
+            Fault::Received(e) => write!(f, "sent {e}"),
+            Fault::NotSent(e) => write!(f, "was not sent its command: {e}"),
+            Fault::Unread => write!(f, "does not read its commands"),
             Fault::OutOfTurn(report) => write!(f, "sent {report:?} out of turn"),
-            Fault::Io(e) => write!(f, "broke its connection: {e}"),
         }
-    }
-}
-
-/// The next report, all of it: a datagram larger than the buffer is reported at
-/// its full length (`MSG_TRUNC`).
-async fn recv(socket: &AsyncFd<OwnedFd>) -> Result<Report, Fault> {
-    let mut buf = [0; REPORT_MAX];
-    let flags = RecvFlags::DONTWAIT | RecvFlags::TRUNC;
-    let read = socket.async_io(Interest::READABLE, |fd| Ok(net::recv(fd, &mut buf, flags)?.1)).await;
-    match read.map_err(Fault::Io)? {
-        // End of file, or an empty datagram.
-        0 => Err(Fault::Closed),
-        len if len > buf.len() => Err(Fault::Oversized(len)),
-        len => decode(&buf[..len]).map_err(Fault::Undecodable),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustix::net::{SendFlags, send};
+    use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType, send, socketpair};
+    use std::path::PathBuf;
 
-    /// Each report as the companion sends it is read; anything else is a fault.
-    #[tokio::test]
-    async fn reports_are_read_and_anything_else_is_a_fault() {
-        let (theirs, ours) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
-        let ours = AsyncFd::with_interest(ours, Interest::READABLE).unwrap();
-        let mut buf = [0; REPORT_MAX];
-        let hello = Report::Hello { version: u16::MAX, identity: [0xff; 32] };
-        for report in [hello, Report::Up, Report::Down, Report::Silent] {
-            send(&theirs, postcard::to_slice(&report, &mut buf).unwrap(), SendFlags::empty()).unwrap();
-            assert_eq!(recv(&ours).await.unwrap(), report);
-        }
-        let largest = postcard::to_slice(&hello, &mut buf).unwrap().to_vec();
-        let bad: [(&[u8], fn(&Fault) -> bool); 4] = [
-            (&[&largest[..], &[0]].concat(), |f| matches!(f, Fault::Oversized(37))),
-            (&[0; 4096], |f| matches!(f, Fault::Oversized(4096))),
-            (&[9], |f| matches!(f, Fault::Undecodable(_))),
-            (&[1, 0], |f| matches!(f, Fault::Undecodable(DecodeError::Trailing(1)))),
-        ];
-        for (datagram, expected) in bad {
-            send(&theirs, datagram, SendFlags::empty()).unwrap();
-            let fault = recv(&ours).await.unwrap_err();
-            assert!(expected(&fault), "{datagram:02x?}: {fault}");
-        }
+    /// A report the daemon refuses is the companion's fault, and so is its close.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_report_or_the_close_ends_its_service() {
+        let (ours, theirs) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        let ours = AsyncFd::with_interest(SystemEnd::try_from(ours).unwrap(), Interest::READABLE).unwrap();
+        let mut firmware = Firmware::new(None, PathBuf::new());
+        let (_commit, mut committed) = watch::channel(false);
+        send(&theirs, &[9], SendFlags::empty()).unwrap();
+        let fault = serve(&ours, &mut firmware, &mut committed).await;
+        assert!(fault.to_string().starts_with("sent "), "{fault}");
         drop(theirs);
-        assert!(matches!(recv(&ours).await, Err(Fault::Closed)));
+        let fault = serve(&ours, &mut firmware, &mut committed).await;
+        assert_eq!(fault.to_string(), "closed its connection");
     }
 }

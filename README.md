@@ -34,8 +34,8 @@ resolver 3).
 - **`support/`** — `btrfs` (pure-Rust format/mount), `gpt`, `bootstate` (the A/B boot
   state), `bundle` (signed update bundles and the slot write), `link` (the serial
   link's frames and hello), `esprom` (the ESP32-S3 ROM's flashing protocol), `tty`,
-  `conduits` (rkyv framing + `SCM_RIGHTS` fd passing; unused for now), `rusty-input`,
-  `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
+  `conduits` (typed messages and descriptors between processes over `SOCK_SEQPACKET`),
+  `rusty-input`, `rusty-drm`, `rusty-alsa`, `rusty-v4l2` (pure-Rust drivers).
 
 ## Build & run
 

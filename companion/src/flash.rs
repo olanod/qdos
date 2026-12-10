@@ -20,8 +20,12 @@ pub enum Command {
     Flash { flash_size: u32 },
 }
 
-/// The longest [`Command`] in postcard: a variant and a `u32` of up to 5 bytes.
-pub const COMMAND_MAX: usize = 6;
+impl conduits::Message for Command {
+    /// A variant and a `u32` of up to 5 bytes.
+    const MAX_LEN: usize = 6;
+    /// The firmware a flash command brings.
+    const MAX_FDS: usize = 1;
+}
 
 /// Why a flash failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +122,7 @@ pub fn read_image(file: &File) -> Result<Vec<u8>, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use conduits::Message;
     use std::io::Write;
 
     #[test]
@@ -138,6 +143,6 @@ mod tests {
     #[test]
     fn commands_fit_their_limit() {
         let largest = Command::Flash { flash_size: u32::MAX };
-        assert_eq!(postcard::to_slice(&largest, &mut [0; 16]).unwrap().len(), COMMAND_MAX);
+        assert_eq!(conduits::encode(&largest).unwrap().len(), Command::MAX_LEN);
     }
 }

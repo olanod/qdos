@@ -25,6 +25,7 @@ postcard = { version = "1", default-features = false, features = ["alloc"], opti
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
 companion = { path = "../companion", optional = true }
+conduits = { path = "../support/conduits" }
 # The MCU firmware's identity, and the checks of what it is flashed with.
 esprom = { path = "../support/esprom", optional = true }
 tty = { path = "../support/tty", optional = true }
@@ -41,4 +42,4 @@ link = { path = "../support/link" }
 [features]
 default = ["eyra"]
 eyra = ["dep:std"]
-distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion", "dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:tty"]
+distro-linux = ["dep:bootstate", "dep:bundle", "dep:companion","dep:esprom", "dep:gpt", "dep:postcard", "dep:serde", "dep:tty"]

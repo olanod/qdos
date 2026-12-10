@@ -17,7 +17,7 @@ mod device;
 mod flash;
 
 pub use device::Device;
-pub use flash::{COMMAND_MAX, Command, Fault, IMAGE_MAX, flash, read_image};
+pub use flash::{Command, Fault, IMAGE_MAX, flash, read_image};
 
 use std::{
     num::NonZeroU32,
@@ -25,6 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use conduits::Conduit;
 use link::{Decoder, Event, Frame, Hello, Session, WIRE_MAX};
 use serde::{Deserialize, Serialize};
 
@@ -75,9 +76,15 @@ pub enum Report {
     FlashFailed(Fault),
 }
 
-/// The longest [`Report`] in postcard: a variant, a version of up to 3 bytes, and 32
-/// bytes of identity.
-pub const REPORT_MAX: usize = 36;
+impl conduits::Message for Report {
+    /// A variant, a version of up to 3 bytes, and 32 bytes of identity.
+    const MAX_LEN: usize = 36;
+}
+
+/// The companion's end of its socket to the system process.
+pub type CompanionEnd = Conduit<Report, Command>;
+/// The system's end of its socket to the companion.
+pub type SystemEnd = Conduit<Command, Report>;
 
 /// How the link stands, as the system is to know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
