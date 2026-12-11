@@ -19,3 +19,4 @@ qdos-system-api = { path = "../system-api" }
 rustix = { workspace = true, features = ["event", "fs", "process", "thread"] }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

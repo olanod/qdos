@@ -18,8 +18,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## Apps
 
-A distro declares its apps, each with a cargo package, its grants and whether it is
-optional (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
+A distro declares its apps, each with a cargo package, its grants, whether it is
+optional and its conduits (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
 carries each program at `/apps/<name>` and a manifest of the apps at
 `/etc/qdos/apps` (`postcard`, `system_api::apps`). The system process starts every app
 of the manifest, unless the manifest cannot be read or decoded, or fails the check
@@ -40,7 +40,16 @@ ends ("Health and the watchdog").
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
   which are `Refused` without it. The events of the system, storage, the network
   and the apps reach every app. Of `display` and of `input` there is one holder at
-  most: qdboot refuses a distro that gives either to two apps (#13).
+  most: qdboot refuses a distro that gives either to two apps (#13). An app can
+  pass what it holds to another over a conduit, and a device taken back is taken
+  from the copies passed on too: a revoke acts on the open file, and a lease ends
+  with its master.
+
+Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
+the system makes once both have said their Hello, and never reads. Each app gets
+one socket over its connection and speaks `conduits::Conduit` over it; a new run
+of either gets a new conduit. The rules are in `system_api::apps`, "Conduits"
+([system-api/src/apps.rs](../system-api/src/apps.rs)).
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial

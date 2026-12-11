@@ -9,7 +9,9 @@
 //! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
 //! writes to its stderr without pause; with `=companion` it tries to kill the
 //! companion process; with `=unready` it never says it is ready.
-//! `qd.user-test=<app>:<word>` is for the app `<app>` alone.
+//! `qd.user-test=<app>:<word>` is for the app `<app>` alone. On each conduit it is
+//! given it sends its app's name, and prints each name the app at the other end
+//! sends.
 
 use std::{
     collections::BTreeMap,
@@ -24,7 +26,7 @@ use std::{
     time::Duration,
 };
 
-use conduits::Error;
+use conduits::{Conduit, Error, Message, TrySend};
 use qdos_system_api::{AppEnd, Event, FromUser, ToUser, VERSION, apps, display, input, network, storage, system};
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -32,6 +34,19 @@ use rustix::{
 };
 use rusty_drm::ModeInfo;
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, InputEvent, KeyState, codes};
+use serde::{Deserialize, Serialize};
+
+/// What it says on a conduit to another app: its app's name.
+#[derive(Serialize, Deserialize)]
+struct Greeting(String);
+
+impl Message for Greeting {
+    /// A name's length in one byte, and the name.
+    const MAX_LEN: usize = 1 + apps::MAX_NAME;
+}
+
+/// A conduit to another app.
+type Greetings = Conduit<Greeting, Greeting>;
 
 fn main() {
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -124,16 +139,17 @@ fn main() {
 }
 
 /// Says Hello, now that the state holds the root, and Ready once it has the state.
-/// Prints each message it gets as `got: …` and each key pressed or released on a
-/// device it was given as `read: …`, until the connection closes. Then reads each
-/// device once more, and sets each lease's mode again: by then the daemon has
-/// taken them all back.
+/// Prints each message it gets as `got: …`, and as `read: …` each key pressed or
+/// released on a device it was given and each name another app sent on a conduit,
+/// until the connection closes. Then reads each device once more, and sets each
+/// lease's mode again: by then the daemon has taken them all back.
 fn talk(connection: &AppEnd) {
     let hello = FromUser::Hello { version: VERSION };
     if let Err(e) = connection.send(&hello, &[]) {
         return eprintln!("got: error {e}");
     }
-    let test = Test::asked();
+    let app = app_name();
+    let test = Test::asked(&app);
     match test {
         Some(Test::SecondHello) => {
             fork_idle();
@@ -169,27 +185,29 @@ fn talk(connection: &AppEnd) {
         Some(Test::Unready) => AtReady::Silent,
         _ => AtReady::Say,
     };
-    // By id, each with whether it is still read: one that failed is only held.
-    let mut devices: BTreeMap<u32, (Device, bool)> = BTreeMap::new();
-    let mut leases: BTreeMap<String, Lease> = BTreeMap::new();
+    let mut given = Given::default();
     loop {
-        let polled: Vec<u32> = devices.iter().filter(|(_, (_, read))| *read).map(|(id, _)| *id).collect();
-        let fds = iter::once(connection.as_fd()).chain(polled.iter().map(|id| devices[id].0.as_fd()));
+        let polled: Vec<u32> = given.devices.iter().filter(|(_, (_, read))| *read).map(|(id, _)| *id).collect();
+        let devices = polled.iter().map(|id| given.devices[id].0.as_fd());
+        // The conduits only wake the loop: each is read at every round.
+        let fds = iter::once(connection.as_fd()).chain(devices).chain(given.conduits.values().map(AsFd::as_fd));
         let mut fds: Vec<_> = fds.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)).collect();
         if let Err(e) = poll(&mut fds, None) {
             return eprintln!("got: error {e}");
         }
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
         // The connection first: at a stop, `Stopping` is sent before the revoke.
-        if ready[0] && receive(connection, &mut devices, &mut leases, at_ready).is_break() {
+        if ready[0] && receive(connection, &mut given, &app, at_ready).is_break() {
             break;
         }
         for (id, _) in polled.iter().zip(&ready[1..]).filter(|(_, ready)| **ready) {
-            if let Some((device, read)) = devices.get_mut(id) {
+            if let Some((device, read)) = given.devices.get_mut(id) {
                 *read = read_keys(*id, device);
             }
         }
+        given.conduits.retain(|other, conduit| read_greetings(other, conduit));
     }
+    let Given { devices, leases, .. } = given;
     for (id, (device, _)) in devices {
         match rustix::io::read(&device, &mut [0; INPUT_EVENT_SIZE]) {
             Ok(len) => eprintln!("read: input {id}: {len} bytes"),
@@ -200,6 +218,16 @@ fn talk(connection: &AppEnd) {
         let set = set_mode(&lease.fd, lease.target);
         eprintln!("read: display {card}: {set}; lease: {}", holds(&lease.fd).0);
     }
+}
+
+/// What it was given and holds.
+#[derive(Default)]
+struct Given {
+    /// By id, each with whether it is still read: one that failed is only held.
+    devices: BTreeMap<u32, (Device, bool)>,
+    leases: BTreeMap<String, Lease>,
+    /// By the app at the other end, until it closes.
+    conduits: BTreeMap<apps::Name, Greetings>,
 }
 
 /// A card's lease, and where its mode was set, to set it again at the end.
@@ -259,16 +287,11 @@ fn open_again(fd: &OwnedFd) -> String {
     }
 }
 
-/// Receives and prints one message, and keeps the device or lease it gives. At
-/// `system ready`, the last of the state in the order of its keys, does what
-/// `at_ready` says; after a `Lagged` again, which changes nothing. Breaks at the
-/// connection's end.
-fn receive(
-    connection: &AppEnd,
-    devices: &mut BTreeMap<u32, (Device, bool)>,
-    leases: &mut BTreeMap<String, Lease>,
-    at_ready: AtReady,
-) -> ControlFlow<()> {
+/// Receives and prints one message, and keeps the device, lease or conduit it
+/// gives; on a conduit it sends `app`, its app's name. At `system ready`, the last
+/// of the state in the order of its keys, does what `at_ready` says; after a
+/// `Lagged` again, which changes nothing. Breaks at the connection's end.
+fn receive(connection: &AppEnd, given: &mut Given, app: &str, at_ready: AtReady) -> ControlFlow<()> {
     let (msg, mut fds) = match connection.try_recv() {
         Ok(Some(received)) => received,
         Ok(None) => return ControlFlow::Continue(()),
@@ -303,7 +326,7 @@ fn receive(
                 Ok(device) => {
                     let name = &device.info().name;
                     eprintln!("got: {}; descriptor: {access}, {name:?}; opened again: {again}", line(&msg));
-                    devices.insert(info.id.0, (device, true));
+                    given.devices.insert(info.id.0, (device, true));
                 }
                 Err(e) => eprintln!("got: {}; descriptor: {access}, {e}", line(&msg)),
             }
@@ -312,20 +335,40 @@ fn receive(
             let (held, target) = holds(&fd);
             let set = set_mode(&fd, target);
             eprintln!("got: {}; lease: {held}; {set}; opened again: {}", line(&msg), open_again(&fd));
-            leases.insert(info.card.clone(), Lease { fd, target });
+            given.leases.insert(info.card.clone(), Lease { fd, target });
         }
-        (ToUser::Event(Event::Input(input::Event::DeviceAdded(_)) | Event::Display(display::Event::Ready(_))), None) => {
-            eprintln!("got: error: {} came without a descriptor", line(&msg))
+        (ToUser::ConduitOpened(other), Some(end)) => {
+            // The conduit it replaces is read first, as far as it goes.
+            if let Some(old) = given.conduits.remove(other) {
+                read_greetings(other, &old);
+            }
+            match Greetings::try_from(end) {
+                Ok(conduit) => {
+                    let sent = match conduit.try_send(&Greeting(app.into()), &[]) {
+                        Ok(TrySend::Sent) => format!("sent {app:?}"),
+                        Ok(TrySend::Full) => "send: full".into(),
+                        Err(e) => format!("send: {e}"),
+                    };
+                    eprintln!("got: {}; {sent}", line(&msg));
+                    given.conduits.insert(other.clone(), conduit);
+                }
+                Err(e) => eprintln!("got: {}; {e}", line(&msg)),
+            }
         }
+        (
+            ToUser::Event(Event::Input(input::Event::DeviceAdded(_)) | Event::Display(display::Event::Ready(_)))
+            | ToUser::ConduitOpened(_),
+            None,
+        ) => eprintln!("got: error: {} came without a descriptor", line(&msg)),
         (_, Some(_)) => eprintln!("got: error: {} came with a descriptor", line(&msg)),
         (_, None) => {
             match msg {
-                ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(devices.remove(&id.0)),
-                ToUser::Event(Event::Display(display::Event::Lost { ref card })) => drop(leases.remove(card)),
-                // The state that follows replaces what was known.
+                ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(given.devices.remove(&id.0)),
+                ToUser::Event(Event::Display(display::Event::Lost { ref card })) => drop(given.leases.remove(card)),
+                // The state that follows replaces what was known; the conduits stay.
                 ToUser::Lagged => {
-                    devices.clear();
-                    leases.clear();
+                    given.devices.clear();
+                    given.leases.clear();
                 }
                 _ => {}
             }
@@ -337,6 +380,28 @@ fn receive(
     }
     ControlFlow::Continue(())
 }
+
+/// Prints, as `read: …`, each name the app `other` sent on `conduit` that waits, up
+/// to `READS` of them, so that a chatty app cannot hold up the connection; false
+/// once the conduit is closed or broken.
+fn read_greetings(other: &apps::Name, conduit: &Greetings) -> bool {
+    for _ in 0..READS {
+        match conduit.try_recv() {
+            Ok(Some((Greeting(name), _))) => eprintln!("read: conduit {other}: {name:?}"),
+            Ok(None) => break,
+            Err(e @ (Error::Closed | Error::Io(_))) => {
+                eprintln!("read: conduit {other}: {e}");
+                return false;
+            }
+            // Any other is about one message: the next still comes.
+            Err(e) => eprintln!("read: conduit {other}: {e}"),
+        }
+    }
+    true
+}
+
+/// The most messages read from a conduit at a round of the loop.
+const READS: usize = 16;
 
 /// Prints each key pressed or released that `device` has; false once it fails.
 fn read_keys(id: u32, device: &Device) -> bool {
@@ -364,6 +429,7 @@ fn line(msg: &ToUser) -> String {
         ToUser::Hello { version } => return format!("hello {version}"),
         ToUser::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         ToUser::Lagged => return "lagged".into(),
+        ToUser::ConduitOpened(other) => return format!("conduit {other} opened"),
         ToUser::Event(event) => event,
     };
     let state = |connected| if connected { "connected" } else { "disconnected" };
@@ -424,13 +490,10 @@ enum Test {
 }
 
 impl Test {
-    /// The test the last `qd.user-test=` word on the kernel command line for this
-    /// app, which is named as its program, asks for. An unknown word is reported,
-    /// and asks for none.
-    fn asked() -> Option<Test> {
+    /// The test the last `qd.user-test=` word on the kernel command line for the
+    /// app `name` asks for. An unknown word is reported, and asks for none.
+    fn asked(name: &str) -> Option<Test> {
         let cmdline = fs::read_to_string("/proc/cmdline").ok()?;
-        let program = std::env::args().next()?;
-        let name = program.rsplit('/').next()?;
         let words = cmdline.split_ascii_whitespace().filter_map(|word| word.strip_prefix("qd.user-test="));
         let mut ours = words.filter_map(|word| match word.split_once(':') {
             Some((app, word)) => (app == name).then_some(word),
@@ -451,6 +514,12 @@ impl Test {
         };
         Some(test)
     }
+}
+
+/// The name of its app, which names its program.
+fn app_name() -> String {
+    let program = std::env::args().next().unwrap_or_default();
+    program.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
 /// What it does at `system ready`: says it is ready, says nothing, or exits.
