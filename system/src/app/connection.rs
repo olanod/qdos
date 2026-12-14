@@ -7,6 +7,10 @@
 //! app granted `input` as a descriptor, sent with its `DeviceAdded`, and each display
 //! card to one granted `display` as a lease, sent with its `Ready`. The connection
 //! holds an open file of each to take it back.
+//!
+//! The app's ends of new conduits to other apps come through its [`Mailbox`], under
+//! the rules in `qdos_system_api::apps` ("Conduits"). No other app hears of them,
+//! and the connection holds an end only until it is out.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -32,7 +36,10 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 
-use super::Essential;
+use super::{
+    Essential,
+    mailboxes::{Mailbox, Mailboxes},
+};
 use crate::{
     bus::{Bus, Sent},
     conduit::{recv, send_datagram},
@@ -128,8 +135,9 @@ pub struct Connection {
     /// The sequence number of the last state sent: the events up to it are in it.
     since: u64,
     /// Datagrams that must go out, in order, before any further event: `Hello`, a
-    /// reply, `Lagged` and the state. While any is queued nothing more is read
-    /// from the app or the bus, so this holds one reply or one state at most.
+    /// reply, `Lagged`, the state and new conduits. While any is queued nothing
+    /// more is read from the app, the bus or its mailbox, so this holds one reply,
+    /// or one state, and one conduit to each other app, at most.
     out: VecDeque<Outgoing>,
     /// `Stopping` is queued: once it is out, there is nothing more to send.
     stopping: bool,
@@ -143,6 +151,9 @@ pub struct Connection {
     app: App,
     /// Where it says when the app is ready.
     essential: watch::Sender<Essential>,
+    mailboxes: Mailboxes,
+    /// The app's mailbox among `mailboxes`, from its Hello.
+    mailbox: Option<Mailbox>,
 }
 
 impl Drop for Connection {
@@ -154,7 +165,13 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    pub fn new(conduit: SystemEnd, open: Open, app: App, essential: watch::Sender<Essential>) -> io::Result<Self> {
+    pub fn new(
+        conduit: SystemEnd,
+        open: Open,
+        app: App,
+        essential: watch::Sender<Essential>,
+        mailboxes: Mailboxes,
+    ) -> io::Result<Self> {
         Ok(Connection {
             conduit: AsyncFd::new(conduit)?,
             events: None,
@@ -165,6 +182,8 @@ impl Connection {
             open,
             app,
             essential,
+            mailboxes,
+            mailbox: None,
         })
     }
 
@@ -178,6 +197,8 @@ impl Connection {
                 FromUser::Request { .. } | FromUser::Ready => return Err(Fault::NoHello),
             }
             self.queue(&ToUser::Hello { version: VERSION });
+            self.mailbox = Some(self.mailboxes.connect(&self.app.name));
+            self.queue_opened(bus);
             self.events = Some(bus.subscribe());
             self.queue_state(bus);
         }
@@ -187,6 +208,7 @@ impl Connection {
             }
             let idle = self.out.is_empty();
             let events = self.events.as_mut().expect("subscribed at the Hello");
+            let mailbox = self.mailbox.as_ref().expect("connected at the Hello");
             tokio::select! {
                 sent = send_when_writable(&self.conduit, self.out.front()) => {
                     sent.map_err(Fault::NotSent)?;
@@ -214,6 +236,7 @@ impl Connection {
                     Err(RecvError::Lagged(_)) => self.queue_lagged(bus),
                     Err(RecvError::Closed) => return Ok(()),
                 },
+                () = mailbox.changed(), if idle => self.queue_opened(bus),
             }
         }
     }
@@ -277,6 +300,29 @@ impl Connection {
         }
     }
 
+    /// The new conduits that wait in its mailbox, each end with its
+    /// `ConduitOpened`. Once the system is stopping they are left: `Stopping` is the
+    /// last the app gets. The bus is held across the take, so that none is taken
+    /// once the stop is in it.
+    fn queue_opened(&mut self, bus: &Bus) {
+        let opened = {
+            let bus = bus.lock();
+            if bus.retains("system/stopping") {
+                return;
+            }
+            self.mailbox.as_ref().expect("connected at the Hello").take()
+        };
+        for (msg, end) in opened {
+            self.out.extend(self.datagram(&msg).map(|datagram| (datagram, Some(end))));
+        }
+    }
+
+    /// `msg` as one datagram, or none, logged, if it is over the limit: the app
+    /// would refuse it, and it is never cut.
+    fn datagram(&self, msg: &ToUser) -> Option<Datagram<ToUser>> {
+        Datagram::new(msg).inspect_err(|e| error!("Not sent to app {}: {e}", self.app.name)).ok()
+    }
+
     /// `msg` as one datagram, with what goes with it: a device announced is opened
     /// and held, and its descriptor is sent; one taken back is dropped before the
     /// event goes out. None if it is not to be sent:
@@ -296,7 +342,7 @@ impl Connection {
         }
         // Before the device is opened: one opened for a message that cannot go
         // would be held unannounced.
-        let datagram = Datagram::new(msg).inspect_err(|e| error!("Not sent to app {}: {e}", self.app.name)).ok()?;
+        let datagram = self.datagram(msg)?;
         let fd = match change(msg) {
             Some(Change::Given(device)) => Some(self.give(device)?),
             Some(Change::Taken(device)) => {
@@ -390,6 +436,7 @@ mod tests {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use tokio::{task::JoinHandle, time::timeout};
 
+    use super::super::mailboxes::tests::{AppToApp, app, closed, conduit, joined, name};
     use crate::system::stopping;
 
     /// The app's end, and the descriptors it received, in their order.
@@ -405,16 +452,22 @@ mod tests {
         connected(open, granted, watch::channel(Essential::of(&[])).0)
     }
 
-    /// The app `test`, which tells `essential` when it is ready.
+    /// The app `test`, which tells `essential` when it is ready, and has no conduits.
     fn connected(open: Open, granted: &[Grant], essential: watch::Sender<Essential>) -> (Connection, Peer) {
-        let (ours, theirs) = SystemEnd::pair().unwrap();
-        let peer = Peer { conduit: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
-        let app = App { name: name("test"), grants: granted.to_vec(), optional: false };
-        (Connection::new(ours, open, app, essential).unwrap(), peer)
+        let app = App { grants: granted.to_vec(), ..app("test", &[]) };
+        connection(open, app, essential, Mailboxes::new(&[]))
     }
 
-    fn name(name: &str) -> Name {
-        Name::try_from(name.to_string()).unwrap()
+    /// `app`'s connection, which takes its mailbox among `mailboxes`, and the app's end.
+    fn connection(
+        open: Open,
+        app: App,
+        essential: watch::Sender<Essential>,
+        mailboxes: Mailboxes,
+    ) -> (Connection, Peer) {
+        let (ours, theirs) = SystemEnd::pair().unwrap();
+        let peer = Peer { conduit: AsyncFd::new(theirs).unwrap(), fds: RefCell::default() };
+        (Connection::new(ours, open, app, essential, mailboxes).unwrap(), peer)
     }
 
     /// The writing end of each pipe an opener of `pipes` handed out as a held
@@ -500,9 +553,14 @@ mod tests {
     }
 
     fn granted(granted: &[Grant], broken: &[Device]) -> Test {
+        served(App { grants: granted.to_vec(), ..app("test", &[]) }, broken, &Mailboxes::new(&[]))
+    }
+
+    /// `app`, which takes its mailbox among `mailboxes`, served on a bus of its own.
+    fn served(app: App, broken: &[Device], mailboxes: &Mailboxes) -> Test {
         let (open, opened) = pipes(broken);
         let (bus, (requests, rx)) = (Bus::new(16), mpsc::channel(1));
-        let (connection, peer) = pair(open, granted);
+        let (connection, peer) = connection(open, app, watch::channel(Essential::of(&[])).0, mailboxes.clone());
         let served = serve(connection, &bus, &requests);
         Test { bus, rx, opened, peer, served }
     }
@@ -596,6 +654,7 @@ mod tests {
             ToUser::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
             ToUser::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
             ToUser::Event(event) => format!("{event:?}"),
+            ToUser::ConduitOpened(other) => format!("opened {other}"),
         }
     }
 
@@ -650,6 +709,7 @@ mod tests {
         let bus = Bus::new(16);
         let (mut connection, peer) = pair(pipes(&[]).0, &ALL);
         connection.events = Some(bus.subscribe());
+        connection.mailbox = Some(connection.mailboxes.connect(&name("test")));
         ready(&bus, "card0");
         lost(&bus, "card0");
         connection.queue_state(&bus);
@@ -1033,5 +1093,121 @@ mod tests {
             let _ = t.served.await.unwrap();
             assert_read_ends(&t.opened, &[false; 3]);
         }
+    }
+
+    /// The apps `a`, `b` and `c`, of which `a` names a conduit to `b`, each served as
+    /// by `up`, and their mailboxes.
+    fn paired() -> (Mailboxes, [Test; 3]) {
+        let apps = [app("a", &["b"]), app("b", &[]), app("c", &[])];
+        let mailboxes = Mailboxes::new(&apps);
+        let served = apps.map(|app| up(app, &mailboxes));
+        (mailboxes, served)
+    }
+
+    /// `app`, which takes its mailbox among `mailboxes`, served on a bus of its own
+    /// whose system is ready.
+    fn up(app: App, mailboxes: &Mailboxes) -> Test {
+        let t = served(app, &[], mailboxes);
+        system_ready(&t.bus);
+        t
+    }
+
+    /// `a` says Hello, then `b`: `a` gets the conduit as it comes, `b` before the
+    /// state. Their ends.
+    async fn opened(a: &Test, b: &Test) -> (AppToApp, AppToApp) {
+        a.peer.hello();
+        assert_eq!(a.peer.all().await, ["hello", "Ready"]);
+        b.peer.hello();
+        assert_eq!(b.peer.all().await, ["hello", "opened a +fd", "Ready"]);
+        assert_eq!(a.peer.all().await, ["opened b +fd"]);
+        (end(a), end(b))
+    }
+
+    /// The app's end of the conduit its last message came with.
+    fn end(t: &Test) -> AppToApp {
+        conduit(t.peer.fds.borrow_mut().pop().unwrap())
+    }
+
+    /// The two apps of a conduit get it, and no other app hears of it.
+    #[tokio::test]
+    async fn only_its_two_apps_get_a_conduit() {
+        let (_, [a, b, c]) = paired();
+        c.peer.hello();
+        let (a_end, b_end) = opened(&a, &b).await;
+        assert!(joined(&a_end, &b_end));
+        assert_eq!(c.peer.all().await, ["hello", "Ready"]);
+        assert!(c.peer.fds.borrow().is_empty());
+    }
+
+    /// When `b`'s run ends, `a` is sent nothing: its end reads the close, as the
+    /// connections keep no copy of `b`'s. A new run of `b` gets a new conduit, and so
+    /// does `a`.
+    #[tokio::test]
+    async fn an_app_that_runs_again_gets_a_new_conduit() {
+        let (mailboxes, [a, b, _]) = paired();
+        let (old, b_end) = opened(&a, &b).await;
+        drop((b_end, b.peer));
+        assert!(matches!(b.served.await.unwrap(), Err(Fault::Received(Error::Closed))));
+        assert!(closed(&old));
+        assert!(a.peer.all().await.is_empty());
+
+        let b = up(app("b", &[]), &mailboxes);
+        b.peer.hello();
+        assert_eq!(b.peer.all().await, ["hello", "opened a +fd", "Ready"]);
+        assert_eq!(a.peer.all().await, ["opened b +fd"]);
+        assert!(joined(&end(&a), &end(&b)));
+    }
+
+    /// A conduit is not an event: at `Lagged` it stays, and neither app hears of it.
+    #[tokio::test]
+    async fn at_lagged_a_conduit_stays() {
+        let (_, [a, b, _]) = paired();
+        let (a_end, b_end) = opened(&a, &b).await;
+        changed(&a.bus, 20);
+        assert_eq!(a.peer.all().await, ["lagged", "Ready"]);
+        assert!(b.peer.all().await.is_empty());
+        assert!(joined(&a_end, &b_end));
+    }
+
+    /// An app at the other end whose socket is full holds back nothing of the app's.
+    #[tokio::test]
+    async fn a_full_other_app_does_not_hold_the_app_back() {
+        let (_, [a, b, _]) = paired();
+        b.peer.hello();
+        flood(&b.bus).await;
+        a.peer.hello();
+        assert_eq!(a.peer.all().await, ["hello", "opened b +fd", "Ready"]);
+    }
+
+    /// An app that says its Hello once the system is stopping gets no conduit,
+    /// though the app at the other end is connected: `Stopping` is the last it gets.
+    #[tokio::test]
+    async fn once_the_system_is_stopping_no_conduit_goes_out() {
+        let mailboxes = Mailboxes::new(&[app("a", &["b"]), app("b", &[])]);
+        let _b = mailboxes.connect(&name("b"));
+        let a = served(app("a", &["b"]), &[], &mailboxes);
+        stopping(&a.bus);
+        a.peer.hello();
+        assert_eq!(a.peer.all().await, ["hello", "Stopping", "closed"]);
+    }
+
+    /// A new conduit is queued until the system is stopping, and is left from then
+    /// on: `Stopping` is the last the app gets.
+    #[tokio::test]
+    async fn once_the_system_is_stopping_no_conduit_is_queued() {
+        let mailboxes = Mailboxes::new(&[app("a", &["b"]), app("b", &[])]);
+        let essential = watch::channel(Essential::of(&[])).0;
+        let (mut connection, _peer) = connection(pipes(&[]).0, app("a", &["b"]), essential, mailboxes.clone());
+        connection.mailbox = Some(mailboxes.connect(&name("a")));
+        let bus = Bus::new(16);
+        let b = mailboxes.connect(&name("b"));
+        connection.queue_opened(&bus);
+        assert_eq!(connection.out.len(), 1);
+        connection.out.clear();
+        drop(b);
+        stopping(&bus);
+        let _b = mailboxes.connect(&name("b"));
+        connection.queue_opened(&bus);
+        assert!(connection.out.is_empty());
     }
 }

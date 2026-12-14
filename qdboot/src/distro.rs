@@ -29,6 +29,9 @@ pub struct App {
     /// is ready, and rolls back if the app fails before. Not optional unless said so.
     #[serde(default)]
     pub optional: bool,
+    /// The apps it has a conduit to (`apps::App::conduits`).
+    #[serde(default)]
+    pub conduits: BTreeSet<apps::Name>,
 }
 
 impl Distro {
@@ -45,12 +48,14 @@ impl Distro {
         Ok(distro)
     }
 
-    /// The manifest the daemon reads: each app, its grants and whether it is optional.
+    /// The manifest the daemon reads: each app, its grants, whether it is optional
+    /// and the apps it names a conduit to.
     pub fn manifest(&self) -> Vec<apps::App> {
         let app = |(name, app): (&apps::Name, &App)| apps::App {
             name: name.clone(),
             grants: Vec::from_iter(app.grants.clone()),
             optional: app.optional,
+            conduits: Vec::from_iter(app.conduits.clone()),
         };
         self.app.iter().map(app).collect()
     }
@@ -86,25 +91,37 @@ mod tests {
             ),
             (app("a", "\"power\"") + &app("b", "\"power\""), "a: power; b: power"),
             (app("vos", "\"power\"") + "optional = true\n" + &app("ui", ""), "ui:; vos: power optional"),
+            (app("ui", "") + "conduits = [\"vos\"]\n" + &app("vos", ""), "ui: conduit vos; vos:"),
+            (
+                app("ui", "") + "conduits = [\"vos\", \"vos\"]\n" + &app("vos", "") + "conduits = [\"ui\"]\n",
+                "ui: conduit vos; vos: conduit ui",
+            ),
         ];
         for (text, expected) in ok {
             let manifest = Distro::parse(&text).unwrap().manifest();
             let grants = |app: &apps::App| app.grants.iter().map(|g| format!(" {g}")).collect::<String>();
             let optional = |app: &apps::App| if app.optional { " optional" } else { "" };
-            let got: Vec<_> =
-                manifest.iter().map(|app| format!("{}:{}{}", app.name, grants(app), optional(app))).collect();
+            let conduits = |app: &apps::App| app.conduits.iter().map(|c| format!(" conduit {c}")).collect::<String>();
+            let got: Vec<_> = manifest
+                .iter()
+                .map(|app| format!("{}:{}{}{}", app.name, grants(app), optional(app), conduits(app)))
+                .collect();
             assert_eq!(got.join("; "), expected, "{text}");
         }
         let refused = [
             (
                 app("a", "\"display\"") + &app("b", "\"display\", \"power\""),
                 "apps a, b hold `display`: one app at most",
-            ),            (app("a", "\"input\"") + &app("b", "") + &app("c", "\"input\""), "apps a, c hold `input`"),
+            ),
+            (app("a", "\"input\"") + &app("b", "") + &app("c", "\"input\""), "apps a, c hold `input`"),
             (app("a", "\"network\""), "unknown variant `network`"),
             (app("A", ""), "\"A\" is not an app name"),
             (app("a.b", ""), "unknown field `b`"),
             (app("a", "") + "optional = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "essential = true\n", "unknown field `essential`"),
+            (app("a", "") + "conduits = [\"a\"]\n", "app a names a conduit to itself"),
+            (app("a", "") + "conduits = [\"b\"]\n", "app a names a conduit to b, which is no app"),
+            (app("a", "") + "conduits = [\"B\"]\n", "\"B\" is not an app name"),
             ("[app.a]\ngrants = []\n".into(), "missing field `package`"),
             ("user = \"qdos-user-test\"\n".into(), "unknown field `user`"),
         ];

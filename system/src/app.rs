@@ -3,6 +3,7 @@
 //! connection, and nothing else of the daemon's, and its stderr is logged. Each runs
 //! as a user of its own, in a cgroup of its own, and is killed with whatever it
 //! started. One that ends is started again afresh, after a wait ([`Backoff`]).
+//! The apps the distro names get a conduit between them ([`Mailboxes`]).
 
 use std::{
     collections::BTreeSet,
@@ -37,8 +38,10 @@ use crate::{
     child::{Backoff, Child, Exit, Failure},
 };
 use connection::{Connection, Device, Fault};
+use mailboxes::Mailboxes;
 
 mod connection;
+mod mailboxes;
 
 /// The first app's uid and gid, and the next app's the next, in name order. They own
 /// nothing on the device. An app's id follows from its place in the distro, so one
@@ -172,7 +175,7 @@ pub fn start(bus: Bus, requests: mpsc::Sender<Request>, cgroup: Cgroup) -> (Apps
     let (essential, receiver) = watch::channel(manifest.as_deref().map_or_else(Essential::broken, Essential::of));
     let apps = manifest.unwrap_or_default();
     let count = u32::try_from(apps.len()).unwrap_or(u32::MAX);
-    let shared = Shared { bus, requests, essential, cgroup, apps: count };
+    let shared = Shared { bus, requests, essential, cgroup, mailboxes: Mailboxes::new(&apps), apps: count };
     let tasks = apps.into_iter().zip(FIRST_ID..).map(|(app, id)| {
         let (stop, stopped) = oneshot::channel();
         (stop, tokio::spawn(supervise(app, id, shared.clone(), stopped)))
@@ -192,6 +195,7 @@ struct Shared {
     requests: mpsc::Sender<Request>,
     essential: watch::Sender<Essential>,
     cgroup: Cgroup,
+    mailboxes: Mailboxes,
     /// How many apps there are.
     apps: u32,
 }
@@ -200,13 +204,13 @@ struct Shared {
 /// did not start or its run failed, says why, fails it if it is essential, tells
 /// every app, and starts it afresh after a wait.
 async fn supervise(app: App, id: u32, shared: Shared, mut stop: oneshot::Receiver<()>) {
-    let Shared { bus, requests, essential, cgroup, apps } = shared;
+    let Shared { bus, requests, essential, cgroup, mailboxes, apps } = shared;
     let (name, key) = (&app.name, format!("apps/{}", app.name));
     let (mut log, mut backoff) = (None, Backoff::default());
     loop {
         let started = Instant::now();
         let spawned = log_writer(&mut log, name, apps)
-            .and_then(|stderr| spawn(&app, id, cgroup(name, apps)?, stderr, essential.clone()));
+            .and_then(|stderr| spawn(&app, id, cgroup(name, apps)?, stderr, essential.clone(), mailboxes.clone()));
         match spawned {
             Err(e) => {
                 error!("App {name} did not start: {e}");
@@ -302,17 +306,19 @@ impl Drop for Process {
 
 /// Starts `app` as uid and gid `id`, in the cgroup whose directory is `cgroup` if
 /// there is one, with `stderr` as its stderr, and returns it with its connection,
-/// which tells `essential` when it is ready. Fails, and the program never runs, if
-/// it cannot join the cgroup or any privilege cannot be dropped.
+/// which tells `essential` when it is ready and takes the app's mailbox among
+/// `mailboxes` at its Hello. Fails, and the program never runs, if it cannot join
+/// the cgroup or any privilege cannot be dropped.
 fn spawn(
     app: &App,
     id: u32,
     cgroup: Option<OwnedFd>,
     stderr: OwnedFd,
     essential: watch::Sender<Essential>,
+    mailboxes: Mailboxes,
 ) -> io::Result<(Process, Connection)> {
     let (ours, theirs) = SystemEnd::pair()?;
-    let connection = Connection::new(ours, Box::new(open), app.clone(), essential)?;
+    let connection = Connection::new(ours, Box::new(open), app.clone(), essential, mailboxes)?;
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok().map(File::from);
     let memory_events = read("memory.events").zip(read("../memory.events"));
@@ -475,7 +481,7 @@ mod tests {
     }
 
     fn app(app: &str, optional: bool) -> App {
-        App { name: name(app), grants: vec![], optional }
+        App { name: name(app), grants: vec![], optional, conduits: vec![] }
     }
 
     /// Ready once every essential app is, none failed; what failed first, ready or
@@ -645,7 +651,7 @@ mod tests {
         let (essential, receiver) = watch::channel(Essential::of(&[app("vos", false)]));
         let mut events = bus.subscribe();
         let (requests, cgroup) = (mpsc::channel(1).0, |_: &str, _| Ok(None));
-        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, apps: 1 };
+        let shared = Shared { bus: bus.clone(), requests, essential, cgroup, mailboxes: Mailboxes::new(&[]), apps: 1 };
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(supervise(app("vos", false), FIRST_ID, shared, stopped));
         let started = Instant::now();
