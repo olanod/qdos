@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use qdos_system_api::display::{self, ConnectorInfo};
+use qdos::display::{self, ConnectorInfo};
 
 use crate::bus::Bus;
 use tokio::fs;
@@ -300,7 +300,7 @@ mod tests {
     /// change; remove → `Lost`, and nothing is retained.
     #[tokio::test]
     async fn events_reach_a_subscriber() {
-        use qdos_system_api::Event;
+        use qdos::Event;
 
         let class = fake_class("events");
         assert_eq!(keys(&probe(&class, "card1").await), [("DP-1", true, Some("800x600"))]);

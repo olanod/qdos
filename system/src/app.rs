@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use qdos_system_api::{
+use qdos::{
     Request, SystemEnd,
     apps::{self, App, Name},
     decode,
@@ -473,7 +473,7 @@ fn escape(bytes: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qdos_system_api::Event;
+    use qdos::Event;
     use tokio::{io::AsyncWriteExt, time::sleep_until};
 
     fn name(name: &str) -> Name {
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn no_manifest_is_no_apps_and_a_broken_one_fails() {
         let app = |name: &str| app(name, false);
-        let encoded = |apps: &[App]| Ok(qdos_system_api::encode(&apps).unwrap());
+        let encoded = |apps: &[App]| Ok(qdos::encode(&apps).unwrap());
         assert_eq!(manifest(Err(io::ErrorKind::NotFound.into())), Some(vec![]));
         assert_eq!(manifest(encoded(&[app("a"), app("b")])), Some(vec![app("a"), app("b")]));
         for broken in [Err(io::ErrorKind::PermissionDenied.into()), Ok(vec![0xff]), encoded(&[app("b"), app("a")])] {

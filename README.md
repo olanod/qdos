@@ -19,7 +19,7 @@ resolver 3).
   companion, networking, storage.
   Statically linked, with [eyra](https://github.com/sunfishcode/eyra) as a Rust-native
   libc.
-- **`system-api`** — the protocol between the daemon and the apps (over `conduits`),
+- **`qdos`** — the protocol between the daemon and the apps (over `conduits`),
   and the grants a distro gives them.
 - **`user-test`** — the stand-in for a less-privileged app the daemon starts; the `dev`
   distro packs it as the app `test`, and the smoke tests read its report.

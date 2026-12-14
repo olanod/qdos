@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
+use qdos::{Event, input as api};
 use qdos_system::{bus::Bus, hw::input};
-use qdos_system_api::{Event, input as api};
 use rusty_input::DeviceId;
 use rusty_input::uinput::VirtualKeyboard;
 use tokio::sync::broadcast;

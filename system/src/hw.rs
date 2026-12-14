@@ -1,4 +1,4 @@
-use qdos_system_api::network::LinkState;
+use qdos::network::LinkState;
 
 use crate::{
     app::{Essential, Readiness},
@@ -837,7 +837,7 @@ impl Devices {
                         self.updater = Some(updater);
                     }
                 }
-                self.bus.lock().retain("storage/root", qdos_system_api::storage::Event::Root(info));
+                self.bus.lock().retain("storage/root", qdos::storage::Event::Root(info));
             }
             Err(e) => self.root_failed(name, format_args!("Failed to mount {name}: {e}")),
         }

@@ -12,7 +12,7 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
   speaks the link and flashes the MCU when asked to.
 - **The apps** (`/apps/<name>`), where the UI and the VOS node will run, are those the
   distro declares. Each gets one end of a conduit to the system process (`conduits`):
-  a socket that carries `system-api`'s messages, one per datagram, with their
+  a socket that carries `qdos`'s messages, one per datagram, with their
   descriptors, and over it what its grants allow (next section). For now a stand-in,
   `user-test`, reports what it was given.
 
@@ -21,7 +21,7 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 A distro declares its apps, each with a cargo package, its grants, whether it is
 optional and its conduits (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
 carries each program at `/apps/<name>` and a manifest of the apps at
-`/etc/qdos/apps` (`postcard`, `system_api::apps`). The system process starts every app
+`/etc/qdos/apps` (`postcard`, `qdos::apps`). The system process starts every app
 of the manifest, unless the manifest cannot be read or decoded, or fails the check
 qdboot makes too, `apps::check`: then it starts none, logs why, and a consumed trial
 ends ("Health and the watchdog").
@@ -48,8 +48,8 @@ ends ("Health and the watchdog").
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
 one socket over its connection and speaks `conduits::Conduit` over it; a new run
-of either gets a new conduit. The rules are in `system_api::apps`, "Conduits"
-([system-api/src/apps.rs](../system-api/src/apps.rs)).
+of either gets a new conduit. The rules are in `qdos::apps`, "Conduits"
+([qdos/src/apps.rs](../qdos/src/apps.rs)).
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial

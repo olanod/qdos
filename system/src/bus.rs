@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use qdos_system_api::Event;
+use qdos::Event;
 use tokio::sync::broadcast;
 
 /// An event and its sequence number, which orders it against a snapshot.
@@ -84,7 +84,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qdos_system_api::{display, system};
+    use qdos::{display, system};
 
     fn ready() -> display::Event {
         let info = display::DisplayInfo { card: "card0".into(), connectors: vec![] };

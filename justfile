@@ -25,7 +25,7 @@ test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
     cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
-    cargo clippy -p qdos-system-api -- -D warnings
+    cargo clippy -p qdos -- -D warnings
     cargo clippy -p conduits -- -D warnings
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings

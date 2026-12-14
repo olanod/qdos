@@ -1,5 +1,5 @@
 [package]
-name = "qdos-system-api"
+name = "qdos"
 version = "0.1.0"
 edition = "2024"
 

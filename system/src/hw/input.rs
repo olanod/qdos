@@ -2,7 +2,7 @@
 //! The daemon reads none of them: the connection of an app granted input opens
 //! each one for it and sends it the descriptor.
 
-use qdos_system_api::{Event, input as api};
+use qdos::{Event, input as api};
 use rusty_input::{Device, DeviceId, DeviceKind};
 use tracing::{info, warn};
 

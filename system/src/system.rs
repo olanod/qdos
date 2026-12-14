@@ -2,7 +2,7 @@ use std::future::{Future, pending};
 use std::io;
 use std::time::Duration;
 
-use qdos_system_api::{Request, system as sys_msg};
+use qdos::{Request, system as sys_msg};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -94,7 +94,7 @@ fn ready(bus: &Bus) {
     // the host.
     #[cfg(not(feature = "distro-linux"))]
     {
-        use qdos_system_api::storage;
+        use qdos::storage;
         let root = storage::MountInfo {
             part: storage::PartInfo { name: "host".into(), dev_path: "/qdos".into(), size_bytes: 0 },
             label: "qdos".into(),
@@ -207,7 +207,7 @@ async fn stopped<T>(name: &str, task: &mut JoinHandle<T>, limit: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qdos_system_api::Event;
+    use qdos::Event;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{broadcast, oneshot};
 

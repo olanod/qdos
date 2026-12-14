@@ -27,7 +27,7 @@ use std::{
 };
 
 use conduits::{Conduit, Error, Message, TrySend};
-use qdos_system_api::{AppEnd, Event, FromUser, ToUser, VERSION, apps, display, input, network, storage, system};
+use qdos::{AppEnd, Event, FromUser, ToUser, VERSION, apps, display, input, network, storage, system};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::OFlags,

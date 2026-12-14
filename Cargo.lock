@@ -1673,7 +1673,7 @@ dependencies = [
  "gpt",
  "lzma-rust2",
  "pico-args",
- "qdos-system-api",
+ "qdos",
  "ratatui",
  "rsa",
  "serde",
@@ -1683,6 +1683,14 @@ dependencies = [
  "toml",
  "tui-prompts",
  "ureq",
+]
+
+[[package]]
+name = "qdos"
+version = "0.1.0"
+dependencies = [
+ "conduits",
+ "serde",
 ]
 
 [[package]]
@@ -1712,7 +1720,7 @@ dependencies = [
  "link",
  "md-5",
  "postcard",
- "qdos-system-api",
+ "qdos",
  "rustix",
  "rusty-drm",
  "rusty-input",
@@ -1726,14 +1734,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qdos-system-api"
-version = "0.1.0"
-dependencies = [
- "conduits",
- "serde",
-]
-
-[[package]]
 name = "qdos-system-tests"
 version = "0.1.0"
 dependencies = [
@@ -1743,8 +1743,8 @@ dependencies = [
  "companion",
  "cpio",
  "link",
+ "qdos",
  "qdos-system",
- "qdos-system-api",
  "rusty-input",
  "sha2 0.11.3",
  "tempfile",
@@ -1757,7 +1757,7 @@ version = "0.1.0"
 dependencies = [
  "conduits",
  "eyra",
- "qdos-system-api",
+ "qdos",
  "rustix",
  "rusty-drm",
  "rusty-input",

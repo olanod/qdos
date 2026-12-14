@@ -735,7 +735,7 @@ fn received<'a>(log: &'a str, app: &str) -> Vec<&'a str> {
 
 /// The messages that reach every app, whatever it was granted.
 fn received_by_all() -> [String; 4] {
-    let version = qdos_system_api::VERSION;
+    let version = qdos::VERSION;
     // The tests wait for DHCP before they stop the system.
     [format!("hello {version}"), "system ready".into(), "root vda6 at /qdos".into(), "connected eth0".into()]
 }

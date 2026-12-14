@@ -37,7 +37,7 @@ pub(crate) async fn send_datagram<S: Message, R: Message>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qdos_system_api::{FromUser, SystemEnd, ToUser};
+    use qdos::{FromUser, SystemEnd, ToUser};
     use std::{future::poll_fn, task::Poll, time::Duration};
     use tokio::{
         io::Interest,

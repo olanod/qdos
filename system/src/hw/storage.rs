@@ -7,7 +7,7 @@ use std::{
 };
 
 use bootstate::{Copies, Position, SeqExhausted, Slot, env};
-use qdos_system_api::storage::{MountInfo, PartInfo};
+use qdos::storage::{MountInfo, PartInfo};
 use rustix::{
     fs::{Mode, OFlags, StatVfsMountFlags, fchmod, fstat, mkdir, open, openat, renameat, stat, statvfs},
     io::Errno,
