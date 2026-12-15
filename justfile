@@ -121,6 +121,18 @@ binaries board="qemu-x86" profile="release" distro="dev":
 lock board:
     cargo run -p qdboot --release -- lock --board boards/{{ board }}.toml
 
+# `tree` is the kernel source the tree is written against, with its patches
+# applied: for the A7Z, DockSeed's a7s-linux-mainline at the commit of the release
+# the board pins. As the kernel's build does it, then with 32 KiB of room for U-Boot's
+# edits.
+# Build the device tree `board` carries, boards/<board>.dtb, from boards/<board>.dts.
+dtb tree board="a7z":
+    let dts = ("{{ tree }}" | path expand | path join arch/arm64/boot/dts/allwinner); \
+    let prefixes = ("{{ tree }}" | path expand | path join scripts/dtc/include-prefixes); \
+    mkdir target; \
+    ^cpp -nostdinc -I $dts -I $prefixes -undef -D__DTS__ -x assembler-with-cpp -o target/{{ board }}.dts.pre boards/{{ board }}.dts; \
+    ^dtc -q -b 0 -p 32768 -i $dts -i $prefixes -o boards/{{ board }}.dtb target/{{ board }}.dts.pre
+
 # ── Run ──────────────────────────────────────────────────────────
 
 # Serial on stdio (ctrl-a x quits), gdb stub on localhost:1234. Arguments go on

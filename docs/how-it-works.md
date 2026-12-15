@@ -95,7 +95,10 @@ and nothing on the device rewrites it.
 A build takes exactly the packages the board's lock file pins by size and SHA-256.
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
-kernel and U-Boot) in the profile. The initrd holds the profile's modules alone.
+U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
+(DockSeed's mainline release) and GPU firmware, it pins by SHA-256. The initrd holds
+the profile's modules alone, and the files it names, which the kernel's firmware
+loader finds in `/lib/firmware`.
 
 ## Boot
 
@@ -227,9 +230,12 @@ An update bundle is one file, read from the start of a disk:
 - **A restart** is the kernel's emergency restart, with the watchdog armed again at
   1 s, because `reboot(2)` stops the timer first. On the A7Z the restart resets the
   board through the ARISC; if one hangs anyway, the timer resets it a second later.
-- **Not covered:** Radxa's watchdog driver stops the timer when it probes, so nothing
-  guards a hang before the system process opens it. A committed slot that hangs early
+- **Not covered:** Radxa's U-Boot does not start the watchdog, so nothing guards a
+  hang before the system process opens it. A committed slot that hangs early
   is reset again and again. The A7Z does not tell the next boot of a watchdog reset.
+  With a display powered from its USB-C port J4, both CPU clusters at their top
+  speed reset the A7Z on a weak supply (seen on a PC's port; 5 V / 3 A on J16 is the
+  untested remedy), so a trial under load can be lost.
 
 ## The companion
 

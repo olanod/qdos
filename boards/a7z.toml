@@ -5,50 +5,77 @@ features = ["distro-linux"]
 companion = "303a:1001"
 companion_firmware = { bin = "t4-s3", flash_mib = 16 }
 
-# Loaded at boot in this order, each after what it needs. Radxa's kernel builds in
-# almost everything else: the watchdog, its display driver, evdev, the USB host
-# controllers, MMC, SCSI disks, CRC32C (which btrfs asks for at mount time), the
-# packet socket. Wi-Fi is not here: the AIC8800's driver is a DKMS module outside the
-# kernel package.
+# Loaded at boot in this order, each after what it needs. The kernel builds in the
+# clocks, pins, PMIC, MMC, the USB host controller and usb-storage, SCSI disks,
+# evdev, USB HID and the packet socket. Left out of the tree's devices: the DMA
+# engine and the hardware spinlock, which no enabled device uses, the crypto engine,
+# the NPU (etnaviv), and the DSU's devfreq driver (sun60i_a733_dsu), which froze the
+# board at boot under Radxa's firmware.
 modules = [
+    # The watchdog, which the system process opens once all of these are loaded.
+    "sunxi_wdt",
     # The root filesystem.
     "btrfs",
     # The companion MCU.
     "cdc_acm",
-    # USB sticks with an update bundle. With UAS in the kernel, usb-storage leaves a
-    # stick that speaks UAS alone, so uas is needed too.
-    "usb_storage", "uas",
+    # USB sticks with an update bundle: usb-storage leaves a stick that speaks UAS to uas.
+    "uas",
+    # The USB-C port J4: its USB 2 and USB 3 / DisplayPort PHYs, its port controller
+    # (the ET7304, an RT1715) and DisplayPort alternate mode.
+    "phy_sun60i_a733_usb2", "phy_sun60i_a733_combophy", "tcpci_rt1711h", "typec_displayport",
+    # The display, out of J4: DisplayPort and its AUX PHY, the DE33 mixer, the TCON and
+    # the display engine's top, then the driver that binds them.
+    "phy_sun60i_a733_dp_aux", "sun60i_dp", "sun8i_mixer", "sun4i_tcon", "sun60i_de_top", "sun4i_drm",
+    # The GPU, which loads its firmware from /lib/firmware/powervr.
+    "powervr",
 ]
+
+# DockSeed's mainline kernel for the A733 (github.com/DockSeed/a7s-linux-mainline),
+# Linux 7.3.8 with their patches, built by their CI from commit c4c04908. The release
+# is not signed (its SHA256SUMS is not either): the pin is this hash.
+[[tarball]]
+url = "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1.tar.gz"
+sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
+
+# The GPU's firmware, 1.1.OS@6976702, in Imagination's linux-firmware fork only (the
+# `powervr` branch), and the licence it may be redistributed under.
+[[file]]
+url = "https://gitlab.freedesktop.org/imagination/linux-firmware/-/raw/8a58f81883f7be458daa34e418cc4079f995b279/powervr/rogue_36.56.104.183_v1.fw"
+sha256 = "1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2"
+path = "lib/firmware/powervr/rogue_36.56.104.183_v1.fw"
+[[file]]
+url = "https://gitlab.freedesktop.org/imagination/linux-firmware/-/raw/8a58f81883f7be458daa34e418cc4079f995b279/LICENSE.powervr"
+sha256 = "1c9aa6bd6703a7ce1cdb879542fa1d8aca115a327bd819b193c971de9c53f402"
+path = "lib/firmware/powervr/LICENSE.powervr"
 
 # Radxa's own boot chain stays: Allwinner's first stage, U-Boot and TF-A, written raw
 # at 128 KiB as Radxa's setup.sh writes them; the partitions start at 16 MiB, as on
 # Radxa's image, after the 1.5 MB blob.
 [boot]
 image = "qdos-a7z.img"
-kernel = "vmlinuz-6.6.98-8-aw2511"
-dtb = "usr/lib/linux-image-6.6.98-8-aw2511/allwinner/sun60i-a733-cubie-a7z.dtb"
-# The SD card's UHS modes: with them the kernel switches the card to 1.8 V, a reset
-# does not power it off, and the ROM, which cannot read it then, falls into FEL.
-# Without them the card stays at 3.3 V at the same 25 MHz, and resets boot again.
-dtb_remove = [
-    "/soc@3000000/sdmmc@4020000/sd-uhs-sdr50",
-    "/soc@3000000/sdmmc@4020000/sd-uhs-sdr104",
-    "/soc@3000000/sdmmc@4020000/sd-uhs-ddr50",
-]
-# Radxa's hardware arguments: its console, early console, clocks, DMA pool and GIC.
-# Then, for this development profile only, `sysrq_always_enabled`: SysRq over the
-# serial console (a BREAK, then the key), despite the daemon turning SysRq off, so a
-# restart or a crash can be asked for from the bench without a power cycle. A product
-# profile leaves it out. Move the console adapter only while the board is off: noise on
-# the line can read as a BREAK and a key.
-cmdline = "quiet console=ttyAS0,115200n8 earlycon clk_ignore_unused coherent_pool=2M irqchip.gicv3_pseudo_nmi=0 vt.global_cursor_default=0 sysrq_always_enabled"
+kernel = "Image"
+# a7z.dtb is built from a7z.dts by `just dtb <DockSeed's tree at c4c04908>`. Both go,
+# for the release's own tree, once DockSeed carries the A7Z's
+# (DockSeed/a7s-linux-mainline#1); theirs will need the empty /dram node added for
+# `sunxi_boot_arisc` below. It has no SD UHS modes, which left the card at 1.8 V
+# through a reset.
+dtb_file = "a7z.dtb"
+# The mainline console's name, then the early console the tree's stdout-path names.
+# Every boot that came up had clocks and power domains kept on, and CPU idle off:
+# DockSeed's idle states are written for their own TF-A, not Radxa's. Then, for this
+# development profile only, `sysrq_always_enabled`: SysRq over the serial console (a
+# BREAK, then the key), despite the daemon turning SysRq off, so a restart or a crash
+# can be asked for from the bench without a power cycle. A product profile leaves it
+# out. Move the console adapter only while the board is off: noise on the line can
+# read as a BREAK and a key.
+cmdline = "quiet console=ttyS0,115200n8 earlycon clk_ignore_unused pd_ignore_unused cpuidle.off=1 vt.global_cursor_default=0 sysrq_always_enabled"
 first_partition = 32768
 # The A7Z's U-Boot is the A7S's: `radxa-a733` links to this directory in the package.
 firmware = { file = "usr/lib/u-boot/radxa-cubie-a7s/u-boot-sunxi-with-spl.bin", offset = 131072 }
 # Radxa's U-Boot command that starts the ARISC, the power-management core, and writes
 # the trained DRAM parameters into the slot's device tree, as Radxa's extlinux boot
-# does. Without it Linux's power-off and restart hang until the watchdog resets the
-# board.
+# does: the tree needs a /dram node for it. Without it Linux's power-off and restart
+# hang until the watchdog resets the board.
 before_booti = "sunxi_boot_arisc"
 
 # Radxa's U-Boot loads its environment from `uboot.env` on the boot partition, else
@@ -62,7 +89,7 @@ set = { bootdelay = "0" }
 # No `usb start` before the boot, 4.5 s: boot.scr does not read USB, Linux does.
 remove = ["preboot"]
 
-# Radxa's repository for the A733.
+# Radxa's repository for the A733, for its U-Boot.
 [debian]
 url = "https://radxa-repo.github.io/a733-trixie"
 suite = "a733-trixie"
@@ -76,4 +103,4 @@ keys = [
     { file = "../keys/radxa-archive-2025.gpg", sha256 = "1127d15f997afee05a32ac13e558273be97440fcf809a0f43eea9a1f9440f818", fingerprint = "4AEC337235A97EDD397E3DCD67A474DD40402951" },
 ]
 # u-boot-radxa-a733 holds only documents and depends on u-boot-dlan17.
-packages = ["linux-image-6.6.98-8-aw2511", "u-boot-dlan17"]
+packages = ["u-boot-dlan17"]

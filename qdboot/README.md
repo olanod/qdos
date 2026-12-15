@@ -39,7 +39,7 @@ A board is a profile in `boards/<name>.toml`, what the hardware needs: architect
 the daemon's Rust target and features, the companion MCU's USB id
 (`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
 packages, the kernel modules the daemon loads, packages from postmarketOS
-(`[postmarketos]`) or Debian (`[debian]`, Radxa's kernel for the A7Z), files fetched
+(`[postmarketos]`) or Debian (`[debian]`, Radxa's U-Boot for the A7Z), files fetched
 by URL, and the boot section (image name, kernel, device tree, command line, first
 partition, firmware blob, bootloader file, U-Boot environment). The container profile
 has no boot section and is packed as a directory.

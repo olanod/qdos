@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Radxa Cubie A7Z, booted by Radxa's U-Boot and TF-A: qdos's A7Z board
+ * (boards/a7z.toml), until DockSeed's releases carry an A7Z tree.
+ *
+ * Adapted from DockSeed's sun60i-a733-cubie-a7s.dts. What differs from the
+ * A7S, and every pin, is checked against Radxa's vendor A7Z tree
+ * (sun60i-a733-cubie-a7z.dtb, linux-image-6.6.98-8-aw2511). Parts qdos does
+ * not use yet, and parts that the vendor tree does not confirm, are left
+ * out: Ethernet, EEPROM, eMMC, PCIe, USB 2 host and hub, Wi-Fi, audio, the
+ * GPADC and every pin bank supply.
+ */
+
+/dts-v1/;
+
+#include "sun60i-a733.dtsi"
+#include "sun60i-a733-cpu-opp.dtsi"
+#include "sun60i-a733-dsu-opp.dtsi"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/usb/pd.h>
+
+/ {
+	model = "Radxa Cubie A7Z";
+	compatible = "radxa,cubie-a7z", "allwinner,sun60i-a733";
+
+	aliases {
+		serial0 = &uart0;
+		mmc0 = &mmc0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/*
+	 * Radxa's `sunxi_boot_arisc` writes the trained DRAM parameters
+	 * (dram_paraNN) into this node, and refuses without it. No Linux
+	 * driver binds it.
+	 */
+	dram {
+		compatible = "allwinner,dram";
+	};
+
+	ext_osc32k: ext-osc32k-clk {
+		#clock-cells = <0>;
+		compatible = "fixed-clock";
+		clock-frequency = <32768>;
+		clock-output-names = "ext_osc32k";
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* The one LED of the A7Z, as in the vendor tree */
+		status-led {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&r_pio 1 2 GPIO_ACTIVE_HIGH>; /* PM2 */
+			linux,default-trigger = "heartbeat";
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * Radxa's BL31 and the ARISC firmware: the vendor tree reserves
+		 * these 16 MiB. no-map, so the kernel never maps secure memory.
+		 */
+		bl31@48000000 {
+			reg = <0x0 0x48000000 0x0 0x1000000>;
+			no-map;
+		};
+	};
+
+	/* VBUS of the USB-C port of the ET7304, switched by PL2 (vendor "usb2-vbus") */
+	reg_usbc_vbus: regulator-usbc-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usbc-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&r_pio 0 2 GPIO_ACTIVE_HIGH>; /* PL2 */
+		enable-active-high;
+	};
+};
+
+&combophy0 {
+	orientation-switch;
+	mode-switch;
+	/* As on the A7S: the vendor A7Z and A7S trees invert the same lanes */
+	tx-polarity = <PHY_POL_INVERT>, <PHY_POL_NORMAL>;
+	tx-polarity-names = "dp", "usb-ss";
+	status = "okay";
+
+	port {
+		combophy0_ss: endpoint {
+			remote-endpoint = <&usbc_ss>;
+		};
+	};
+};
+
+&cpu0 {
+	operating-points-v2 = <&cluster0_opp>;
+	cpu-supply = <&reg_dcdc5>;
+};
+
+&cpu1 {
+	operating-points-v2 = <&cluster0_opp>;
+};
+
+&cpu2 {
+	operating-points-v2 = <&cluster0_opp>;
+};
+
+&cpu3 {
+	operating-points-v2 = <&cluster0_opp>;
+};
+
+&cpu4 {
+	operating-points-v2 = <&cluster0_opp>;
+};
+
+&cpu5 {
+	operating-points-v2 = <&cluster0_opp>;
+};
+
+&cpu6 {
+	operating-points-v2 = <&cluster1_opp>;
+	cpu-supply = <&reg_dcdc3>;
+};
+
+&cpu7 {
+	operating-points-v2 = <&cluster1_opp>;
+};
+
+&de {
+	status = "okay";
+};
+
+&de_top {
+	status = "okay";
+};
+
+&dp {
+	status = "okay";
+};
+
+&dp_aux_phy {
+	status = "okay";
+};
+
+&dp_out {
+	dp_out_usbc: endpoint {
+		remote-endpoint = <&usbc_sbu>;
+	};
+};
+
+&dsu {
+	dsu-supply = <&reg_dcdc5>;
+};
+
+&gpu {
+	/*
+	 * As on the A7S: VDD-GPU (DCDC4) at 960 mV, then the core clock at
+	 * 1008 MHz. The vendor A7Z tree runs 1008 MHz at up to 960 mV.
+	 */
+	assigned-clocks = <&ccu CLK_GPU0>;
+	assigned-clock-parents = <&ccu CLK_PLL_GPU0>;
+	gpu-supply = <&reg_dcdc4>;
+	status = "okay";
+};
+
+&mixer0 {
+	status = "okay";
+};
+
+/* No UHS modes: a reset would leave the card at 1.8 V and the ROM in FEL */
+&mmc0 {
+	vmmc-supply = <&reg_swout2>;
+	/* Flags as in the vendor A7Z tree (pull-up; the A7S has a pull-down) */
+	cd-gpios = <&pio 5 6 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>; /* PF6 */
+	bus-width = <4>;
+	no-sdio;
+	status = "okay";
+};
+
+/* 26 MHz as on the A7S; the vendor A7Z log shows the NPU clock at 26 MHz */
+&osc {
+	clock-frequency = <26000000>;
+};
+
+&r_i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&r_i2c0_pl_pins>;
+	status = "okay";
+
+	axp318: pmic@36 {
+		compatible = "x-powers,axp318w";
+		reg = <0x36>;
+		interrupts-extended = <&nmi_intc 0 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		/*
+		 * Ramp delay 250 uV/us as in the vendor A7Z tree (DockSeed: 1280),
+		 * so the kernel waits longer for a rail to settle, never shorter.
+		 *
+		 * Only the rails with a consumer here. A rail left out keeps
+		 * what the boot firmware set: the kernel neither changes its
+		 * voltage nor turns it off.
+		 */
+		regulators {
+			/* SD card (vendor "dc1sw2", the card's vmmc), never cut */
+			reg_swout2: swout2 {
+				regulator-name = "vcc-io";
+				regulator-always-on;
+			};
+
+			/* Within the vendor CPU OPP voltages (up to 1.05 V) */
+			reg_dcdc3: dcdc3 {
+				regulator-name = "vdd-cpub";
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <1050000>;
+				regulator-ramp-delay = <250>;
+				regulator-always-on;
+			};
+
+			/* The vendor GPU OPP's voltage at 1008 MHz */
+			reg_dcdc4: dcdc4 {
+				regulator-name = "vdd-gpu";
+				regulator-min-microvolt = <960000>;
+				regulator-max-microvolt = <960000>;
+				regulator-ramp-delay = <250>;
+				regulator-always-on;
+			};
+
+			reg_dcdc5: dcdc5 {
+				regulator-name = "vdd-cpul";
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <1050000>;
+				regulator-ramp-delay = <250>;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&r_i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&r_i2c1_pl12_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	typec@4e {
+		compatible = "etekmicro,et7304", "richtek,rt1715";
+		reg = <0x4e>;
+		interrupt-parent = <&r_pio>;
+		interrupts = <0 3 IRQ_TYPE_LEVEL_LOW>; /* PL3 */
+		vbus-supply = <&reg_usbc_vbus>;
+
+		/*
+		 * Roles and PDOs as in the vendor A7Z tree: dual role, trying
+		 * sink first. A sink (DP dongle, display glasses) makes it
+		 * source and host. This port's VBUS is an output only (an
+		 * SGM2576 switch from VCC5V0_SYS, about 1.45 A limit, enabled
+		 * by PL2): the board is powered through the other USB-C port.
+		 * The source offers 5 V at 500 mA fixed and, as in the vendor
+		 * tree, 5 V at up to 1.2 A variable, for bus-powered sinks.
+		 */
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+			try-power-role = "sink";
+			typec-power-opmode = "default";
+			source-pdos = <PDO_FIXED(5000, 500,
+						 PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP)
+				       PDO_VAR(5000, 5000, 1200)>;
+			sink-pdos = <PDO_FIXED(5000, 500,
+					       PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP)
+				     PDO_VAR(5000, 5000, 2000)>;
+			op-sink-microwatt = <1000000>;
+
+			/* DisplayPort alternate mode, pin assignments C, D and E */
+			altmodes {
+				displayport {
+					svid = /bits/ 16 <0xff01>;
+					vdo = <0x00001c46>;
+				};
+			};
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					usbc_hs: endpoint {
+						remote-endpoint = <&usb3_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					usbc_ss: endpoint {
+						remote-endpoint = <&combophy0_ss>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+
+					usbc_sbu: endpoint {
+						remote-endpoint = <&dp_out_usbc>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&rtc {
+	clocks = <&r_ccu CLK_BUS_R_RTC>, <&osc>,
+		 <&r_ccu CLK_R_AHB>, <&ext_osc32k>;
+	clock-names = "bus", "hosc", "ahb", "ext-osc32k";
+	assigned-clocks = <&rtc CLK_OSC32K>;
+	assigned-clock-rates = <32768>;
+};
+
+&tcon_tv1 {
+	status = "okay";
+};
+
+/* PB9/PB10: Radxa's U-Boot, shared with the A7S, prints there */
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_pb_pins>;
+	status = "okay";
+};
+
+&usb3 {
+	dr_mode = "host";
+	/* USB 3 Gen 1: the A7S Gen 2 tuning is board specific */
+	maximum-speed = "super-speed";
+	status = "okay";
+
+	port {
+		usb3_hs: endpoint {
+			remote-endpoint = <&usbc_hs>;
+		};
+	};
+};
+
+&usb3_u2phy {
+	status = "okay";
+};
+
+&vo1_ccu {
+	status = "okay";
+};
