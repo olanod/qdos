@@ -392,6 +392,7 @@ dependencies = [
  "postcard",
  "rustix",
  "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -1690,7 +1691,9 @@ name = "qdos"
 version = "0.1.0"
 dependencies = [
  "conduits",
+ "rustix",
  "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -1755,7 +1758,6 @@ dependencies = [
 name = "qdos-user-test"
 version = "0.1.0"
 dependencies = [
- "conduits",
  "eyra",
  "qdos",
  "rustix",

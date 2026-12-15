@@ -10,15 +10,15 @@ use std::{
     fmt,
     fs::File,
     io, mem,
-    os::fd::{AsFd, OwnedFd, RawFd},
+    os::fd::{AsFd, OwnedFd},
     process::{Command, Stdio},
     time::Duration,
 };
 
+use conduits::decode;
 use qdos::{
-    Request, SystemEnd,
+    CONNECTION_FD, Request, SystemEnd,
     apps::{self, App, Name},
-    decode,
 };
 use rustix::{
     fs::{Mode, OFlags, openat},
@@ -48,8 +48,6 @@ mod mailboxes;
 /// added or removed shifts the others': nothing holds files by them until apps are
 /// granted storage.
 const FIRST_ID: u32 = 1000;
-/// The descriptor its end of the connection gets.
-const CONNECTION: RawFd = 3;
 /// Its stderr is cut into lines of at most this many bytes.
 const MAX_LINE: usize = 4096;
 /// What the apps may log together: `LOG_BURST` bytes at once, then `LOG_RATE` a
@@ -324,7 +322,7 @@ fn spawn(
     let memory_events = read("memory.events").zip(read("../memory.events"));
     let mut command = Command::new(format!("{}/{}", apps::DIR, app.name));
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
-    let child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION)])?;
+    let child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION_FD)])?;
     info!("Started app {} (pid {}, uid {id})", app.name, child.pid);
     Ok((Process { name: app.name.clone(), child, memory_events }, connection))
 }
@@ -523,7 +521,7 @@ mod tests {
     #[test]
     fn no_manifest_is_no_apps_and_a_broken_one_fails() {
         let app = |name: &str| app(name, false);
-        let encoded = |apps: &[App]| Ok(qdos::encode(&apps).unwrap());
+        let encoded = |apps: &[App]| Ok(conduits::encode(&apps).unwrap());
         assert_eq!(manifest(Err(io::ErrorKind::NotFound.into())), Some(vec![]));
         assert_eq!(manifest(encoded(&[app("a"), app("b")])), Some(vec![app("a"), app("b")]));
         for broken in [Err(io::ErrorKind::PermissionDenied.into()), Ok(vec![0xff]), encoded(&[app("b"), app("a")])] {

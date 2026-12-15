@@ -27,7 +27,6 @@ pub mod hw;
 pub mod hw;
 pub mod bus;
 mod child;
-mod conduit;
 pub mod logs;
 mod line_ring;
 mod network;

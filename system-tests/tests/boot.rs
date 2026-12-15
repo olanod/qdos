@@ -56,13 +56,14 @@ const KILLED: &str = "supervisor: system stopped by signal 9";
 const POWER_OFF: &str = "supervisor: powering off (code=0)";
 const FAILED_POWER_OFF: &str = "supervisor: powering off (code=137)";
 const FAILURE_RESTART: &str = "supervisor: rebooting after a failure (code=137)";
-/// The stand-in app's last line, in the development distro, where it is the app
-/// `test`: its working directory holds /qdos.
+/// The stand-in app's line before it connects, in the development distro, where it
+/// is the app `test`: its working directory holds /qdos.
 const USER_READY: &str = " INFO app: test: inside /qdos";
 /// What the stand-in reports, in its order: `{app}` is its name, `{id}` its uid,
-/// `{pid}` its own pid and `#` any number. It runs as uid and gid `{id}` with
-/// nothing more, can reach none of the daemon's files, finds no socket to connect
-/// to, cannot make a user namespace nor load a module, and cannot leave its cgroup.
+/// `{pid}` its own pid, `{version}` the protocol's and `#` any number. It runs as
+/// uid and gid `{id}` with nothing more, can reach none of the daemon's files, finds
+/// no socket to connect to, cannot make a user namespace nor load a module, and
+/// cannot leave its cgroup. Then it connects through the descriptor it was given.
 const USER_REPORT: &[&str] = &[
     "Uid: {id} {id} {id} {id}",
     "Gid: {id} {id} {id} {id}",
@@ -106,6 +107,7 @@ const USER_REPORT: &[&str] = &[
     // The daemon sets max_user_namespaces to 0.
     "unshare user namespace: No space left on device (os error 28)",
     "inside /qdos",
+    "connected: version {version}",
 ];
 /// The stand-in's prefix for each message it receives, after its report.
 const GOT: &str = " INFO app: test: got: ";
@@ -174,7 +176,7 @@ fn boots_and_stops_on_ctrl_alt_del() {
 fn each_app_gets_only_what_it_was_granted() {
     let mut vm = boot_two_apps("each_app_gets_only_what_it_was_granted", "");
     let ready = "Essential app granted is ready";
-    let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(&e.as_str()));
+    let all_reached = |log: &str| received_by_all().iter().all(|e| received(log, "other").contains(e));
     let conduit = |log: &str| {
         let line = |app: &str, other: &str| format!(" INFO app: {app}: read: conduit {other}: {other:?}");
         log.contains(&line("granted", "other")) && log.contains(&line("other", "granted"))
@@ -418,8 +420,8 @@ fn an_app_that_ignores_the_stop_is_killed() {
         " INFO app: test: cgroup: 0::/apps/test",
     ];
     let test = "an_app_that_ignores_the_stop_is_killed";
-    // It ignores the signal before it reads the daemon's Hello.
-    let ready = format!("{GOT}hello");
+    // It ignores the signal before it says it is connected.
+    let ready = format!(" INFO app: test: connected: version {}", qdos::VERSION);
     killed_at_the_stop(test, "cgroup_disable=pids,memory qd.user-test=ignore-term", &ready, &unlimited);
 }
 
@@ -721,7 +723,10 @@ fn check_user_report(log: &str, app: &str, id: u32) {
         .filter(|line| !line.starts_with("got: ") && !line.starts_with("read: "))
         .collect();
     let pid = report.iter().find_map(|line| line.strip_prefix("pid: ")).unwrap_or("none");
-    let fill = |line: &&str| line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{pid}", pid);
+    let fill = |line: &&str| {
+        let line = line.replace("{app}", app).replace("{id}", &id.to_string()).replace("{pid}", pid);
+        line.replace("{version}", &qdos::VERSION.to_string())
+    };
     let expected: Vec<_> = USER_REPORT.iter().map(fill).collect();
     let same = report.len() == expected.len() && report.iter().zip(&expected).all(|(line, e)| matches(e, line));
     assert!(same, "app {app} reported\n{}\ninstead of\n{}", report.join("\n"), expected.join("\n"));
@@ -734,17 +739,16 @@ fn received<'a>(log: &'a str, app: &str) -> Vec<&'a str> {
 }
 
 /// The messages that reach every app, whatever it was granted.
-fn received_by_all() -> [String; 4] {
-    let version = qdos::VERSION;
+fn received_by_all() -> [&'static str; 3] {
     // The tests wait for DHCP before they stop the system.
-    [format!("hello {version}"), "system ready".into(), "root vda6 at /qdos".into(), "connected eth0".into()]
+    ["system ready", "root vda6 at /qdos", "connected eth0"]
 }
 
 /// Whether `line`, a message received, is one that reaches every app: those all
 /// must receive, the stop, how the apps run, and the interfaces, which come or not
 /// as the boot goes.
 fn reaches_all(line: &str) -> bool {
-    received_by_all().contains(&line.to_string())
+    received_by_all().contains(&line)
         || line == "system stopping"
         || ["interface ", "app "].iter().any(|kind| line.starts_with(kind))
 }
@@ -775,7 +779,8 @@ fn missing_received(log: &str, app: &str) -> Vec<String> {
         ),
     ];
     let got = received(log, app);
-    received_by_all().into_iter().chain(own).filter(|e| !got.iter().any(|line| matches(e, line))).collect()
+    let all = received_by_all().map(String::from);
+    all.into_iter().chain(own).filter(|e| !got.iter().any(|line| matches(e, line))).collect()
 }
 
 /// Whether the stand-in that runs as the app `app` received all it must.

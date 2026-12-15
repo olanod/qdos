@@ -46,8 +46,9 @@
 //! holder of the socket can change. [`Conduit::send`] and [`Conduit::recv`] wait in
 //! `poll`. One end can send and receive at once, from two threads or one `select!`.
 //! A runtime drives a conduit through its descriptor ([`AsFd`]): under tokio it goes
-//! in an `AsyncFd`, and a `try_` call is made again each time the socket is ready. A
-//! message to be tried again can be encoded and checked once, as a [`Datagram`].
+//! in an `AsyncFd`, and a `try_` call is made again each time the socket is ready,
+//! as the feature `tokio` has `conduits::tokio` do. A message to be tried again can
+//! be encoded and checked once, as a [`Datagram`].
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -400,3 +401,5 @@ impl<S, R> AsRawFd for Conduit<S, R> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "tokio")]
+pub mod tokio;

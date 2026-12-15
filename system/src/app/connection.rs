@@ -18,7 +18,10 @@ use std::{
     os::fd::{AsFd, OwnedFd},
 };
 
-use conduits::{Datagram, Error, TrySend};
+use conduits::{
+    Datagram, Error, TrySend,
+    tokio::{recv, send_datagram},
+};
 use qdos::{
     Event, FromUser, Reply, Request, SystemEnd, ToUser, VERSION,
     apps::{App, Grant, Name},
@@ -40,10 +43,7 @@ use super::{
     Essential,
     mailboxes::{Mailbox, Mailboxes},
 };
-use crate::{
-    bus::{Bus, Sent},
-    conduit::{recv, send_datagram},
-};
+use crate::bus::{Bus, Sent};
 
 /// A device an app can be given.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -17,16 +17,20 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
         --profile {{ profile }} --target {{ target }}
 
 # Two invocations: a workspace run would unify features and link eyra into
-# crates built for the regular libc.
+# crates built for the regular libc. qdos and conduits are tested apart, with their
+# feature tokio.
 # Clippy on the crates that read a less-trusted device or app: their bans on indexing,
 # unwrap and panic are clippy lints. Then on the firmware's host crates.
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
-    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion --exclude qdos --exclude conduits
+    cargo test -p qdos -p conduits --all-features
     cargo clippy -p qdos -- -D warnings
+    cargo clippy -p qdos --all-features -- -D warnings
     cargo clippy -p conduits -- -D warnings
+    cargo clippy -p conduits --all-features -- -D warnings
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings

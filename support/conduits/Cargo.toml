@@ -10,7 +10,10 @@ description = "Typed messages with descriptors between processes, over SOCK_SEQP
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 rustix = { workspace = true, features = ["event", "net"] }
 serde = { version = "1", default-features = false, features = ["alloc"] }
+# The feature `tokio`: `conduits::tokio`.
+tokio = { version = "1.49.0", features = ["net"], optional = true }
 
 [dev-dependencies]
+tokio = { version = "1.49.0", features = ["macros", "rt", "time"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe"] }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

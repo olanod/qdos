@@ -3,7 +3,7 @@ use cpio::{
     NewcBuilder,
     newc::{ModeFileType, Writer, trailer},
 };
-use qdos::{apps, encode};
+use qdos::{apps, conduits::encode};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},

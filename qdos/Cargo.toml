@@ -2,7 +2,19 @@
 name = "qdos"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
+publish = false
 
 [dependencies]
 conduits = { path = "../support/conduits" }
+rustix = { workspace = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+tokio = { version = "1.49.0", features = ["net"], optional = true }
+
+[features]
+# `qdos::tokio`: the client under tokio.
+tokio = ["dep:tokio", "conduits/tokio"]
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["net", "pipe"] }
+tokio = { version = "1.49.0", features = ["macros", "rt", "time"] }

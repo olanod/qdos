@@ -193,7 +193,7 @@ impl fmt::Display for Name {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{decode, encode};
+    use conduits::{decode, encode};
 
     #[test]
     fn only_a_single_short_safe_component_is_a_name() {
