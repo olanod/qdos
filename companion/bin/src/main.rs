@@ -9,7 +9,6 @@
 #![deny(unsafe_code)]
 
 use std::{
-    fs::File,
     io,
     num::NonZeroU32,
     os::fd::{FromRawFd, OwnedFd},
@@ -39,7 +38,7 @@ fn main() -> ExitCode {
 fn run() -> io::Result<()> {
     let (mut tty, system) = inherited()?;
     loop {
-        let (Command::Flash { flash_size }, firmware) = hold(&mut tty, &system)?;
+        let Command::Flash { flash_size, firmware } = hold(&mut tty, &system)?;
         tell(&system, Report::Flashing)?;
         let flashed = read_image(&firmware).and_then(|image| flash(&mut tty, &image, flash_size));
         drop(firmware);
@@ -48,7 +47,7 @@ fn run() -> io::Result<()> {
 }
 
 /// Runs a session on the tty, new at each call, until the system sends a command.
-fn hold(tty: &mut Tty, system: &CompanionEnd) -> io::Result<(Command, File)> {
+fn hold(tty: &mut Tty, system: &CompanionEnd) -> io::Result<Command> {
     let mut link = Link::new(session_id()?, Instant::now());
     let (mut buf, mut out) = ([0; 4096], [0; link::WIRE_MAX]);
     loop {
@@ -66,8 +65,9 @@ fn hold(tty: &mut Tty, system: &CompanionEnd) -> io::Result<(Command, File)> {
         }
         // Until the next tick at most, so that a flood of bytes delays no hello.
         let (from_tty, from_system) = wait(tty, system, link.deadline())?;
+        // Anything but a command ends the process: the system sends nothing else.
         if from_system {
-            return command(system);
+            return Ok(system.recv()?);
         }
         if from_tty {
             let n = tty.read(&mut buf, Instant::now())?;
@@ -90,14 +90,6 @@ fn wait(tty: &Tty, system: &CompanionEnd, deadline: Instant) -> io::Result<(bool
     }
     let [tty, system] = fds.map(|fd| !fd.revents().is_empty());
     Ok((tty, system))
-}
-
-/// The system's next command, and the one descriptor that comes with it. Anything
-/// else ends the process: the system sends nothing else.
-fn command(system: &CompanionEnd) -> io::Result<(Command, File)> {
-    let (command, fds) = system.recv()?;
-    let [firmware] = <[OwnedFd; 1]>::try_from(fds).map_err(|_| io::Error::other("a command without its firmware"))?;
-    Ok((command, File::from(firmware)))
 }
 
 #[expect(unsafe_code, reason = "the descriptors the process is started with")]
@@ -123,5 +115,5 @@ fn session_id() -> io::Result<NonZeroU32> {
 /// One report, one datagram. Never more than a few a second: the link holds back
 /// its own, and a flash makes three. Waits while the socket is full.
 fn tell(system: &CompanionEnd, report: Report) -> io::Result<()> {
-    Ok(system.send(&report, &[])?)
+    Ok(system.send(&report)?)
 }

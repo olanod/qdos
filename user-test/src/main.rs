@@ -344,7 +344,7 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
             }
             match Greetings::try_from(socket) {
                 Ok(conduit) => {
-                    let sent = match conduit.try_send(&Greeting(app.into()), &[]) {
+                    let sent = match conduit.try_send(&Greeting(app.into())) {
                         Ok(TrySend::Sent) => format!("sent {app:?}"),
                         Ok(TrySend::Full) => "send: full".into(),
                         Err(e) => format!("send: {e}"),
@@ -381,7 +381,7 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
 fn read_greetings(other: &apps::Name, conduit: &Greetings) -> bool {
     for _ in 0..READS {
         match conduit.try_recv() {
-            Ok(Some((Greeting(name), _))) => eprintln!("read: conduit {other}: {name:?}"),
+            Ok(Some(Greeting(name))) => eprintln!("read: conduit {other}: {name:?}"),
             Ok(None) => break,
             Err(e @ (conduits::Error::Closed | conduits::Error::Io(_))) => {
                 eprintln!("read: conduit {other}: {e}");

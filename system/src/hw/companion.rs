@@ -205,7 +205,7 @@ async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: 
         let hand = tokio::select! {
             received = recv(socket) => {
                 let report = match received {
-                    Ok((report, _)) => report,
+                    Ok(report) => report,
                     Err(e) => return Fault::Received(e),
                 };
                 log(report);
@@ -225,8 +225,8 @@ async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: 
         };
         // Never waits: the companion reads its commands, and one fits a socket's
         // buffer many times, so a full socket is its fault.
-        if let Some(Hand { flash_size, file }) = hand {
-            match socket.get_ref().try_send(&Command::Flash { flash_size }, &[file.as_fd()]) {
+        if let Some(Hand { flash_size, file: firmware }) = hand {
+            match socket.get_ref().try_send(&Command::Flash { flash_size, firmware }) {
                 Ok(TrySend::Sent) => {}
                 Ok(TrySend::Full) => return Fault::Unread,
                 Err(e) => return Fault::NotSent(e),

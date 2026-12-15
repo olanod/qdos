@@ -1,15 +1,19 @@
 //! Typed channels between qdos processes. A [`Conduit`] is one end of a
-//! `SOCK_SEQPACKET` socket: each message is one datagram, encoded with postcard, and
-//! the descriptors it carries come with it (`SCM_RIGHTS`). A message type sets its
-//! limits ([`Message`]), and both ends take them from the one type.
+//! `SOCK_SEQPACKET` socket: each message is one datagram, encoded with postcard. The
+//! descriptors a message carries are fields of it ([`fd`]), and come with it
+//! (`SCM_RIGHTS`). A message type sets its limits ([`Message`]), and both ends take
+//! them from the one type.
 //!
 //! ```
+//! use std::{fs::File, io::Read};
+//!
 //! use conduits::{Conduit, Message};
 //! use serde::{Deserialize, Serialize};
 //!
 //! #[derive(Debug, PartialEq, Serialize, Deserialize)]
 //! enum Ask {
 //!     Time,
+//!     Log,
 //! }
 //!
 //! impl Message for Ask {
@@ -17,29 +21,34 @@
 //!     const MAX_LEN: usize = 1;
 //! }
 //!
-//! #[derive(Debug, PartialEq, Serialize, Deserialize)]
-//! struct Time {
-//!     seconds: u64,
+//! #[derive(Debug, Serialize, Deserialize)]
+//! enum Answer {
+//!     Time { seconds: u64 },
+//!     Log(#[serde(with = "conduits::fd")] File),
 //! }
 //!
-//! impl Message for Time {
-//!     /// A `u64` of up to 10 bytes.
-//!     const MAX_LEN: usize = 10;
+//! impl Message for Answer {
+//!     /// A variant, and a `u64` of up to 10 bytes.
+//!     const MAX_LEN: usize = 11;
+//!     /// The log.
+//!     const MAX_FDS: usize = 1;
 //! }
 //!
-//! let (app, system) = Conduit::<Ask, Time>::pair()?;
-//! app.send(&Ask::Time, &[])?;
-//! let (ask, _fds) = system.recv()?;
-//! assert_eq!(ask, Ask::Time);
-//! system.send(&Time { seconds: 7 }, &[])?;
-//! assert_eq!(app.recv()?.0, Time { seconds: 7 });
-//! # Ok::<(), conduits::Error>(())
+//! let (app, system) = Conduit::<Ask, Answer>::pair()?;
+//! app.send(&Ask::Time)?;
+//! assert_eq!(system.recv()?, Ask::Time);
+//! system.send(&Answer::Time { seconds: 7 })?;
+//! assert!(matches!(app.recv()?, Answer::Time { seconds: 7 }));
+//! system.send(&Answer::Log(File::open("/proc/self/stat")?))?;
+//! let Answer::Log(mut log) = app.recv()? else { panic!("no log") };
+//! log.read_to_string(&mut String::new())?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! What the other end sends is untrusted. A datagram over its type's limits, with
-//! more descriptors than it may carry, or that does not decode whole is an error for
-//! that message alone, never a partial value: its descriptors are closed, and the
-//! next message still comes.
+//! more descriptors than it may carry, or that does not decode whole, with each
+//! descriptor taken by a field of it, is an error for that message alone, never a
+//! partial value: its descriptors are closed, and the next message still comes.
 //!
 //! [`Conduit::try_send`] and [`Conduit::try_recv`] never wait: each passes
 //! `MSG_DONTWAIT`, and none relies on the socket's `O_NONBLOCK`, which another
@@ -70,7 +79,9 @@ use rustix::{
         SendAncillaryMessage, SendFlags, SocketFlags, SocketType, recvmsg, sendmsg, socketpair, sockopt,
     },
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
+
+use fd::{Fault, Table};
 
 /// The ceiling of [`Message::MAX_LEN`]: 64 KiB, which a socket's default buffer
 /// holds three times.
@@ -99,7 +110,7 @@ pub const FDS_CEILING: usize = 8;
 pub trait Message: Serialize + DeserializeOwned {
     /// The most bytes one may encode to: from 1 to [`LEN_CEILING`].
     const MAX_LEN: usize;
-    /// The most descriptors one carries, up to [`FDS_CEILING`].
+    /// The most descriptor fields one holds ([`fd`]), up to [`FDS_CEILING`].
     const MAX_FDS: usize = 0;
 }
 
@@ -186,12 +197,20 @@ impl From<Error> for io::Error {
     }
 }
 
-/// Why a datagram is not a message.
+/// Why a datagram and its descriptors are not a message.
 #[derive(Debug, PartialEq)]
 pub enum DecodeError {
     Invalid(postcard::Error),
     /// A message followed by this many bytes.
     Trailing(usize),
+    /// A field names the descriptor at this index, and none came there, or another
+    /// field took it.
+    MissingFd(u8),
+    /// The descriptor at this index is not what its field takes, such as a conduit
+    /// that is no Unix `SOCK_SEQPACKET` socket.
+    WrongFd(u8),
+    /// This many descriptors came that no field took.
+    UnusedFds(usize),
 }
 
 impl fmt::Display for DecodeError {
@@ -199,25 +218,47 @@ impl fmt::Display for DecodeError {
         match self {
             DecodeError::Invalid(e) => write!(f, "{e}"),
             DecodeError::Trailing(n) => write!(f, "{n} byte(s) after the message"),
+            DecodeError::MissingFd(i) => write!(f, "no descriptor {i}, or one taken twice"),
+            DecodeError::WrongFd(i) => write!(f, "descriptor {i} is not what its field takes"),
+            DecodeError::UnusedFds(n) => write!(f, "{n} descriptor(s) no field takes"),
         }
     }
 }
 
 impl std::error::Error for DecodeError {}
 
-/// `msg` as one datagram. Fails only for a type postcard cannot encode, such as a
-/// sequence of unknown length.
+/// `msg` as one datagram. Fails for a type postcard cannot encode, such as a
+/// sequence of unknown length, and for a descriptor field, which only a conduit
+/// sends.
 pub fn encode<T: Serialize>(msg: &T) -> postcard::Result<Vec<u8>> {
     postcard::to_allocvec(msg)
 }
 
 /// The message `datagram` holds, all of it: postcard's own `from_bytes` ignores
-/// what follows a message.
+/// what follows a message. Fails for a descriptor field, which only a conduit
+/// receives.
 pub fn decode<'a, T: Deserialize<'a>>(datagram: &'a [u8]) -> Result<T, DecodeError> {
     match postcard::take_from_bytes(datagram) {
         Ok((msg, [])) => Ok(msg),
         Ok((_, rest)) => Err(DecodeError::Trailing(rest.len())),
         Err(e) => Err(DecodeError::Invalid(e)),
+    }
+}
+
+/// The message `datagram` and `fds` hold, each descriptor taken by a field. Those
+/// of a message refused are closed.
+fn decode_with_fds<R: Message>(datagram: &[u8], fds: Vec<OwnedFd>) -> Result<R, DecodeError> {
+    let (msg, table) = Table::decoding(fds).scope(|| decode(datagram));
+    match table.fault {
+        Some(Fault::Missing(i)) => return Err(DecodeError::MissingFd(i)),
+        Some(Fault::Wrong(i)) => return Err(DecodeError::WrongFd(i)),
+        // A decode makes no copy.
+        Some(Fault::TooMany | Fault::Dup(_)) | None => {}
+    }
+    let msg = msg?;
+    match table.fds.iter().flatten().count() {
+        0 => Ok(msg),
+        unused => Err(DecodeError::UnusedFds(unused)),
     }
 }
 
@@ -239,25 +280,27 @@ impl<S: Message, R: Message> Conduit<S, R> {
         Conduit { socket, incoming, types: PhantomData }
     }
 
-    /// Sends `msg` with `fds` if the socket has room for it now.
-    pub fn try_send(&self, msg: &S, fds: &[BorrowedFd<'_>]) -> Result<TrySend, Error> {
-        self.try_send_datagram(&Datagram::new(msg)?, fds)
+    /// Sends `msg` if the socket has room for it now.
+    pub fn try_send(&self, msg: &S) -> Result<TrySend, Error> {
+        self.try_send_datagram(&Datagram::new(msg)?)
     }
 
-    /// Sends `msg` with `fds`, waiting while the socket is full.
-    pub fn send(&self, msg: &S, fds: &[BorrowedFd<'_>]) -> Result<(), Error> {
+    /// Sends `msg`, waiting while the socket is full.
+    pub fn send(&self, msg: &S) -> Result<(), Error> {
         let datagram = Datagram::new(msg)?;
-        while self.try_send_datagram(&datagram, fds)? == TrySend::Full {
+        while self.try_send_datagram(&datagram)? == TrySend::Full {
             wait(&self.socket, PollFlags::OUT)?;
         }
         Ok(())
     }
 
-    /// Sends `datagram` with `fds` if the socket has room for it now.
-    pub fn try_send_datagram(&self, datagram: &Datagram<S>, fds: &[BorrowedFd<'_>]) -> Result<TrySend, Error> {
+    /// Sends `datagram` if the socket has room for it now.
+    pub fn try_send_datagram(&self, datagram: &Datagram<S>) -> Result<TrySend, Error> {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(FDS_CEILING))];
         let mut control = SendAncillaryBuffer::new(&mut space);
-        if fds.len() > S::MAX_FDS || !(fds.is_empty() || control.push(SendAncillaryMessage::ScmRights(fds))) {
+        let fds: Vec<BorrowedFd<'_>> = datagram.fds.iter().map(AsFd::as_fd).collect();
+        // `Datagram::new` counted them.
+        if !(fds.is_empty() || control.push(SendAncillaryMessage::ScmRights(&fds))) {
             return Err(Error::TooManyFds { max: S::MAX_FDS });
         }
         let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
@@ -269,8 +312,8 @@ impl<S: Message, R: Message> Conduit<S, R> {
         }
     }
 
-    /// The next message and the descriptors that came with it, if one is there.
-    pub fn try_recv(&self) -> Result<Option<(R, Vec<OwnedFd>)>, Error> {
+    /// The next message, if one is there.
+    pub fn try_recv(&self) -> Result<Option<R>, Error> {
         // Nothing here panics, and what a panic could leave behind is still sound.
         let mut incoming = self.incoming.lock().unwrap_or_else(PoisonError::into_inner);
         let Incoming { buf, control, closed } = &mut *incoming;
@@ -314,12 +357,11 @@ impl<S: Message, R: Message> Conduit<S, R> {
         if got.flags.contains(ReturnFlags::CTRUNC) || fds.len() > R::MAX_FDS {
             return Err(Error::TooManyFds { max: R::MAX_FDS });
         }
-        let msg = decode(datagram).map_err(Error::Decode)?;
-        Ok(Some((msg, fds)))
+        decode_with_fds(datagram, fds).map(Some).map_err(Error::Decode)
     }
 
-    /// The next message and the descriptors that came with it, waiting for one.
-    pub fn recv(&self) -> Result<(R, Vec<OwnedFd>), Error> {
+    /// The next message, waiting for one.
+    pub fn recv(&self) -> Result<R, Error> {
         loop {
             if let Some(received) = self.try_recv()? {
                 return Ok(received);
@@ -346,29 +388,54 @@ impl<S: Message, R: Message> TryFrom<OwnedFd> for Conduit<S, R> {
     }
 }
 
-/// A message of `S`, encoded and checked against `S::MAX_LEN` once: one that does
-/// not fit fails as it is made, before the sender does anything else for it.
-/// [`Conduit::try_send_datagram`] sends it as it is, as often as asked. Its
-/// descriptors are not part of it, and are counted at each send.
+/// A conduit is a field of a message as its socket is ([`fd`]). Its receiver takes
+/// it as [`Conduit::try_from`] does, and it must come from a maker that holds no
+/// copy of it once it is sent.
+impl<S, R> Serialize for Conduit<S, R> {
+    fn serialize<Z: Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
+        fd::serialize(&self.socket, serializer)
+    }
+}
+
+impl<'de, S: Message, R: Message> Deserialize<'de> for Conduit<S, R> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fd::take(deserializer, Conduit::try_from)
+    }
+}
+
+/// A message of `S`, encoded and checked against `S::MAX_LEN` and `S::MAX_FDS`
+/// once, with copies of its descriptors: one that does not fit fails as it is made,
+/// before the sender does anything else for it. [`Conduit::try_send_datagram`]
+/// sends it as it is, as often as asked.
 pub struct Datagram<S> {
     bytes: Vec<u8>,
+    fds: Vec<OwnedFd>,
     types: PhantomData<fn(S)>,
 }
 
 impl<S> fmt::Debug for Datagram<S> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Datagram").field("len", &self.bytes.len()).finish()
+        f.debug_struct("Datagram").field("len", &self.bytes.len()).field("fds", &self.fds.len()).finish()
     }
 }
 
 impl<S: Message> Datagram<S> {
-    /// `msg` encoded; fails if it is over `S::MAX_LEN` or encodes to nothing.
+    /// `msg` encoded; fails if it is over `S::MAX_LEN` or `S::MAX_FDS`, or encodes to
+    /// nothing.
     pub fn new(msg: &S) -> Result<Self, Error> {
-        let bytes = encode(msg).map_err(Error::Encode)?;
+        let (bytes, table) = Table::encoding(S::MAX_FDS).scope(|| encode(msg));
+        match table.fault {
+            Some(Fault::TooMany) => return Err(Error::TooManyFds { max: S::MAX_FDS }),
+            Some(Fault::Dup(e)) => return Err(Error::Io(e)),
+            // An encode takes none.
+            Some(Fault::Missing(_) | Fault::Wrong(_)) | None => {}
+        }
+        let bytes = bytes.map_err(Error::Encode)?;
+        let fds = table.fds.into_iter().flatten().collect();
         match bytes.len() {
             0 => Err(Error::EmptyMessage),
             len if len > S::MAX_LEN => Err(Error::TooLarge { len, max: S::MAX_LEN }),
-            _ => Ok(Datagram { bytes, types: PhantomData }),
+            _ => Ok(Datagram { bytes, fds, types: PhantomData }),
         }
     }
 }
@@ -399,6 +466,7 @@ impl<S, R> AsRawFd for Conduit<S, R> {
     }
 }
 
+pub mod fd;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "tokio")]

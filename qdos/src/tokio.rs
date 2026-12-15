@@ -37,8 +37,8 @@ use crate::{
 ///         Update::Conduit { app, socket } => {
 ///             // The two apps' own messages.
 ///             let conduit = AsyncFd::new(Conduit::<Greeting, Greeting>::try_from(socket)?)?;
-///             conduits::tokio::send(&conduit, &Greeting("ui".into()), &[]).await?;
-///             let (Greeting(name), _) = conduits::tokio::recv(&conduit).await?;
+///             conduits::tokio::send(&conduit, &Greeting("ui".into())).await?;
+///             let Greeting(name) = conduits::tokio::recv(&conduit).await?;
 ///             println!("{app} says it is {name}");
 ///         }
 ///         update => println!("{update:?}"),
@@ -57,7 +57,7 @@ impl System {
     /// As [`crate::System::connect`]. Cancelled, it closes the connection.
     pub async fn connect(fd: OwnedFd) -> Result<Self, Error> {
         let sys = System { conduit: AsyncFd::new(connection(fd)?)?, ids: AtomicU32::new(0) };
-        send(&sys.conduit, &HELLO, &[]).await?;
+        send(&sys.conduit, &HELLO).await?;
         hello(recv(&sys.conduit).await?)?;
         Ok(sys)
     }
@@ -69,13 +69,13 @@ impl System {
 
     /// As [`crate::System::ready`].
     pub async fn ready(&self) -> Result<(), Error> {
-        Ok(send(&self.conduit, &FromUser::Ready, &[]).await?)
+        Ok(send(&self.conduit, &FromUser::Ready).await?)
     }
 
     /// As [`crate::System::request`].
     pub async fn request(&self, request: Request) -> Result<u32, Error> {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
-        send(&self.conduit, &FromUser::Request { id, request }, &[]).await?;
+        send(&self.conduit, &FromUser::Request { id, request }).await?;
         Ok(id)
     }
 }
@@ -108,8 +108,8 @@ mod tests {
         // The runtime sees the socket writable.
         sleep(Duration::from_millis(10)).await;
         assert!(poll_once(connect.as_mut()).await.is_pending());
-        assert!(matches!(sys.try_recv().unwrap(), Some((HELLO, _))));
-        sys.send(&ToUser::Hello { version: VERSION }, &[]).unwrap();
+        assert_eq!(sys.try_recv().unwrap(), Some(HELLO));
+        sys.send(&ToUser::Hello { version: VERSION }).unwrap();
         timeout(Duration::from_secs(1), connect).await.unwrap().unwrap();
     }
 
@@ -118,18 +118,18 @@ mod tests {
     #[::tokio::test]
     async fn a_dropped_next_takes_nothing() {
         let (app, sys) = pair();
-        sys.send(&ToUser::Hello { version: VERSION }, &[]).unwrap();
+        sys.send(&ToUser::Hello { version: VERSION }).unwrap();
         let app = System::connect(app).await.unwrap();
         let mut next = Box::pin(app.next());
         assert!(poll_once(next.as_mut()).await.is_pending());
-        sys.send(&ToUser::Lagged, &[]).unwrap();
+        sys.send(&ToUser::Update(Update::Lagged)).unwrap();
         // The runtime sees the socket readable.
         sleep(Duration::from_millis(10)).await;
         assert!(matches!(poll_once(next.as_mut()).await, Poll::Ready(Ok(Update::Lagged))));
         let mut next = Box::pin(app.next());
         assert!(poll_once(next.as_mut()).await.is_pending());
         drop(next);
-        sys.send(&ToUser::Reply { id: 0, reply: Reply::Ok }, &[]).unwrap();
+        sys.send(&ToUser::Update(Update::Reply { id: 0, reply: Reply::Ok })).unwrap();
         let next = timeout(Duration::from_secs(1), app.next()).await.unwrap();
         assert!(matches!(next, Ok(Update::Reply { id: 0, reply: Reply::Ok })));
     }

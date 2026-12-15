@@ -11,7 +11,7 @@ use std::{
 };
 
 use qdos::{
-    ToUser,
+    Update,
     apps::{App, Name},
 };
 use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
@@ -101,10 +101,10 @@ impl Mailbox {
         self.wake.notified().await;
     }
 
-    /// The ends that wait for the app, each with the message it goes with.
-    pub fn take(&self) -> impl Iterator<Item = (ToUser, OwnedFd)> {
+    /// The ends that wait for the app, each in the update it goes in.
+    pub fn take(&self) -> impl Iterator<Item = Update> + use<> {
         let ends = self.mailboxes.lock().get_mut(&self.app).map(|waiting| mem::take(&mut waiting.ends));
-        ends.into_iter().flatten().map(|(other, end)| (ToUser::ConduitOpened(other), end))
+        ends.into_iter().flatten().map(|(app, socket)| Update::Conduit { app, socket })
     }
 }
 
@@ -132,6 +132,7 @@ fn post(connected: &mut BTreeMap<Name, Waiting>, to: &Name, of: &Name, end: Owne
 pub mod tests {
     use super::*;
     use conduits::{Conduit, Error, TrySend};
+    use qdos::FromUser;
     use rustix::{
         io::{FdFlags, fcntl_getfd},
         net::sockopt,
@@ -139,8 +140,8 @@ pub mod tests {
     use std::{thread::sleep, time::Duration};
 
     /// A conduit as the tests speak it: any message type the two apps agree on, here
-    /// the system's own.
-    pub type AppToApp = Conduit<ToUser, ToUser>;
+    /// one of the system's own.
+    pub type AppToApp = Conduit<FromUser, FromUser>;
 
     pub fn name(name: &str) -> Name {
         Name::try_from(name.to_string()).unwrap()
@@ -166,8 +167,8 @@ pub mod tests {
     /// reaches `one`.
     pub fn joined(one: &AppToApp, other: &AppToApp) -> bool {
         let reaches = |from: &AppToApp, to: &AppToApp| {
-            matches!(from.try_send(&ToUser::Lagged, &[]), Ok(TrySend::Sent))
-                && matches!(to.try_recv(), Ok(Some((ToUser::Lagged, _))))
+            matches!(from.try_send(&FromUser::Ready), Ok(TrySend::Sent))
+                && matches!(to.try_recv(), Ok(Some(FromUser::Ready)))
         };
         reaches(one, other) && reaches(other, one)
     }
@@ -187,11 +188,11 @@ pub mod tests {
 
     /// The ends that wait for `mailbox`'s app, by the app at the other end.
     fn ends(mailbox: &Mailbox) -> Vec<(String, OwnedFd)> {
-        let other = |msg| match msg {
-            ToUser::ConduitOpened(other) => other.to_string(),
-            msg => panic!("{msg:?}"),
+        let end = |update| match update {
+            Update::Conduit { app, socket } => (app.to_string(), socket),
+            update => panic!("{update:?}"),
         };
-        mailbox.take().map(|(msg, end)| (other(msg), end)).collect()
+        mailbox.take().map(end).collect()
     }
 
     /// The end of a new conduit to `other`, the one end that waits for `mailbox`'s app.

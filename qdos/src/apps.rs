@@ -9,14 +9,14 @@
 //! [`App::conduits`], or both do. Say they are A and B:
 //!
 //! - A conduit is a pair of Unix `SOCK_SEQPACKET` sockets, which the system makes
-//!   once A and B have both said their Hello. A gets one socket, with
-//!   [`ConduitOpened`](crate::ToUser::ConduitOpened) naming B, and B the other, with
-//!   `ConduitOpened` naming A; no other app hears of it. After its Hello an app gets
-//!   these for the apps connected then, before the state; for an app that says its
-//!   Hello later, as it comes.
+//!   once A and B have both said their Hello. A gets one socket, in an
+//!   [`Update::Conduit`](crate::Update::Conduit) naming B, and B the other, in one
+//!   naming A; no other app hears of it. After its Hello an app gets these for the
+//!   apps connected then, before the state; for an app that says its Hello later,
+//!   as it comes.
 //! - A and B speak [`conduits::Conduit`] over it, with messages of their own: each
-//!   takes its socket with `Conduit::try_from`. They may pass each other
-//!   descriptors, those of their grants included.
+//!   takes its socket with `Conduit::try_from`. Their messages may carry
+//!   descriptors ([`conduits::fd`]), those of their grants included.
 //! - The system never reads a conduit, and keeps no copy of a socket it sent. A
 //!   conduit is not an event: `Lagged` leaves it as it is.
 //! - When B's run ends, A is sent nothing. A receive on A's socket says `Closed`
@@ -29,7 +29,7 @@
 //!   `Closed`.
 //! - If the system cannot make the pair, it logs why, and makes none until A or B
 //!   runs again.
-//! - Once the system is stopping, it sends no `ConduitOpened`: `Stopping` is the
+//! - Once the system is stopping, it sends no `Update::Conduit`: `Stopping` is the
 //!   last message.
 //! - `SO_PEERCRED` on a conduit names the system, which made it, not the other app.
 
@@ -135,9 +135,9 @@ pub fn check(apps: &[App]) -> Result<(), Invalid> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Grant {
-    /// The display events, and a lease of each card with its `Ready`.
+    /// The display events, and a lease of each card ([`Update::Display`](crate::Update::Display)).
     Display,
-    /// The input events, and a descriptor of each device with its `DeviceAdded`.
+    /// The input events, and a descriptor of each device ([`Update::Input`](crate::Update::Input)).
     Input,
     /// Shutdown and Reboot: without it they are `Refused`.
     Power,
