@@ -37,7 +37,8 @@ ends ("Health and the watchdog").
   memory, which is all memory but 256 MiB, the limit of `apps`. A distro is to size
   them later.
 - **With what its grants allow,** and nothing else: `display`, the display events and
-  a lease of each card, which holds every CRTC and connector; `input`, the input
+  a lease of each card that sets modes (not a GPU that only renders), which holds
+  every CRTC and connector; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
   which are `Refused` without it. The events of the system, storage, the network
   and the apps reach every app. Of `display` and of `input` there is one holder at

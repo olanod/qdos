@@ -6,6 +6,7 @@ use std::{
 use qdos::display::{self, ConnectorInfo};
 
 use crate::bus::Bus;
+use rustix::io::Errno;
 use tokio::fs;
 use tracing::{debug, info};
 
@@ -17,14 +18,16 @@ pub struct Displays {
     bus: Bus,
     /// Where the cards' connectors are listed: `/sys/class/drm` outside tests.
     class: PathBuf,
+    /// Whether a card sets modes: [`modesets`] outside tests.
+    modesets: fn(&str) -> bool,
     cards: HashMap<String, Vec<ConnectorInfo>>,
     /// Whether a card was added whose connectors must be polled.
     poll: bool,
 }
 
 impl Displays {
-    pub fn new(bus: Bus, class: impl Into<PathBuf>) -> Self {
-        Displays { bus, class: class.into(), cards: HashMap::new(), poll: false }
+    pub fn new(bus: Bus, class: impl Into<PathBuf>, modesets: fn(&str) -> bool) -> Self {
+        Displays { bus, class: class.into(), modesets, cards: HashMap::new(), poll: false }
     }
 
     /// Whether the cards need [`Displays::refresh`] called now and then.
@@ -32,10 +35,14 @@ impl Displays {
         self.poll
     }
 
-    /// Probes a new card and publishes its `Ready`.
+    /// Probes a new card and publishes its `Ready`, unless it sets no modes: a GPU
+    /// that only renders, such as the A7Z's, is a card too, and often the first.
     pub async fn add(&mut self, card: &str) {
         if self.cards.contains_key(card) {
             return;
+        }
+        if !(self.modesets)(card) {
+            return info!("Card {card} is not a display: it sets no modes");
         }
         self.poll |= needs_poll(&self.class, card).await;
         let connectors = probe(&self.class, card).await;
@@ -78,6 +85,15 @@ impl Displays {
             *known = connectors;
         }
     }
+}
+
+/// Whether `card` sets modes: a driver without mode setting refuses to list its
+/// CRTCs and connectors. Its node is there by the card's uevent, and the driver's
+/// features are known from the first open, unlike its connectors, which come after.
+/// A card that cannot be asked counts as one that does, so a display is never lost.
+pub fn modesets(card: &str) -> bool {
+    let resources = rusty_drm::open(format!("/dev/dri/{card}")).and_then(rusty_drm::resources);
+    !matches!(resources, Err(e) if e.raw_os_error() == Some(Errno::OPNOTSUPP.raw_os_error()))
 }
 
 fn retained_key(card: &str) -> String {
@@ -288,7 +304,7 @@ mod tests {
         std::os::unix::fs::symlink("../../../bus/pci/drivers/virtio-pci", device.join("driver")).unwrap();
         let driver = "../../../../bus/virtio/drivers/virtio_gpu";
         std::os::unix::fs::symlink(driver, device.join("virtio0/driver")).unwrap();
-        let mut displays = Displays::new(Bus::new(16), &class);
+        let mut displays = Displays::new(Bus::new(16), &class, |_| true);
         displays.add("card1").await;
         assert!(!displays.polled());
         displays.add("card0").await;
@@ -312,7 +328,7 @@ mod tests {
         };
         let retained = |bus: &Bus| bus.lock().snapshot().1;
 
-        let mut displays = Displays::new(bus.clone(), &class);
+        let mut displays = Displays::new(bus.clone(), &class, |_| true);
         displays.add("card0").await;
         let display::Event::Ready(info) = next() else { panic!("not ready") };
         assert_eq!(info.card, "card0");
@@ -333,5 +349,34 @@ mod tests {
         let display::Event::Lost { card } = next() else { panic!("not lost") };
         assert_eq!(card, "card0");
         assert!(retained(&bus).is_empty());
+    }
+
+    /// As on the A7Z: card0 is the GPU, which renders only, and card1 the display.
+    /// Only the display is announced, however often each is added; a display is
+    /// asked once.
+    #[tokio::test]
+    async fn a_card_that_sets_no_modes_is_no_display() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let class = fake_class("render-only");
+        let bus = Bus::new(16);
+        let mut rx = bus.subscribe();
+        let modesets = |card: &str| {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+            card != "card0"
+        };
+        let mut displays = Displays::new(bus.clone(), &class, modesets);
+        for card in ["card0", "card1", "card0", "card1"] {
+            displays.add(card).await;
+        }
+        assert_eq!(ASKED.load(Ordering::Relaxed), 3);
+        let cards: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|(_, event)| match event {
+                qdos::Event::Display(display::Event::Ready(info)) => info.card,
+                _ => panic!("not a display's Ready"),
+            })
+            .collect();
+        assert_eq!(cards, ["card1"]);
+        assert_eq!(bus.lock().snapshot().1.len(), 1);
     }
 }
