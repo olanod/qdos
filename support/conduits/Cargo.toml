@@ -15,5 +15,5 @@ tokio = { version = "1.49.0", features = ["net"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.49.0", features = ["macros", "rt", "time"] }
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"] }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }

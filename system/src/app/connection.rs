@@ -3,10 +3,11 @@
 //! or fails to do can block the daemon or make it hold more than the bus's capacity
 //! of events.
 //!
-//! An app gets no event of a kind it was not granted. Each input device goes to an
-//! app granted `input` as a descriptor, sent with its `DeviceAdded`, and each display
-//! card to one granted `display` as a lease, sent with its `Ready`. The connection
-//! holds an open file of each to take it back.
+//! An app gets no event of a kind it was not granted. Each input device's
+//! `DeviceAdded` goes to an app granted `input` as an `Update::Input`, with a
+//! descriptor of the device, and each display card's `Ready` to one granted
+//! `display` as an `Update::Display`, with a lease. The connection holds an open
+//! file of each to take it back.
 //!
 //! The app's ends of new conduits to other apps come through its [`Mailbox`], under
 //! the rules in `qdos::apps` ("Conduits"). No other app hears of them,
@@ -15,7 +16,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fmt, io,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::OwnedFd,
 };
 
 use conduits::{
@@ -23,7 +24,7 @@ use conduits::{
     tokio::{recv, send_datagram},
 };
 use qdos::{
-    Event, FromUser, Reply, Request, SystemEnd, ToUser, VERSION,
+    Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
     display, input, system,
 };
@@ -98,9 +99,6 @@ impl Drop for Held {
     }
 }
 
-/// A message as one datagram, and the descriptor sent with it.
-type Outgoing = (Datagram<ToUser>, Option<OwnedFd>);
-
 /// Why the daemon gave up on the app.
 #[derive(Debug)]
 pub enum Fault {
@@ -138,7 +136,7 @@ pub struct Connection {
     /// reply, `Lagged`, the state and new conduits. While any is queued nothing
     /// more is read from the app, the bus or its mailbox, so this holds one reply,
     /// or one state, and one conduit to each other app, at most.
-    out: VecDeque<Outgoing>,
+    out: VecDeque<Datagram<ToUser>>,
     /// `Stopping` is queued: once it is out, there is nothing more to send.
     stopping: bool,
     /// The devices the app holds, or is about to. One is opened when its
@@ -191,12 +189,12 @@ impl Connection {
     /// Returns once `Stopping` is out, or why the app cannot be served.
     pub async fn serve(&mut self, bus: &Bus, requests: &mpsc::Sender<Request>) -> Result<(), Fault> {
         if self.events.is_none() {
-            match recv(&self.conduit).await.map_err(Fault::Received)?.0 {
+            match recv(&self.conduit).await.map_err(Fault::Received)? {
                 FromUser::Hello { version: VERSION } => {}
                 FromUser::Hello { version } => return Err(Fault::Version(version)),
                 FromUser::Request { .. } | FromUser::Ready => return Err(Fault::NoHello),
             }
-            self.queue(&ToUser::Hello { version: VERSION });
+            self.out.extend(self.datagram(&ToUser::Hello { version: VERSION }));
             self.mailbox = Some(self.mailboxes.connect(&self.app.name));
             self.queue_opened(bus);
             self.events = Some(bus.subscribe());
@@ -214,14 +212,14 @@ impl Connection {
                     sent.map_err(Fault::NotSent)?;
                     self.out.pop_front();
                 }
-                received = recv(&self.conduit), if idle => match received.map_err(Fault::Received)?.0 {
+                received = recv(&self.conduit), if idle => match received.map_err(Fault::Received)? {
                     FromUser::Hello { .. } => return Err(Fault::SecondHello),
                     FromUser::Request { id, request } => {
                         // One is enough: the system stops either way.
                         let granted = self.app.grants.contains(&request_needs(request));
                         let taken = granted && requests.try_send(request).is_ok();
                         let reply = if taken { Reply::Ok } else { Reply::Refused };
-                        self.queue(&ToUser::Reply { id, reply });
+                        self.queue(Update::Reply { id, reply });
                     }
                     // Only an essential app is waited for; a second changes nothing.
                     FromUser::Ready => {
@@ -248,14 +246,14 @@ impl Connection {
         if let Some(mut events) = self.events.take() {
             while !self.stopping {
                 match events.try_recv() {
-                    Ok((seq, event)) if seq > self.since => self.queue(&ToUser::Event(event)),
+                    Ok((seq, event)) if seq > self.since => self.queue(Update::Event(event)),
                     Ok(_) | Err(TryRecvError::Lagged(_)) => {}
                     Err(_) => break,
                 }
             }
         }
-        while let Some(outgoing) = self.out.front()
-            && let Ok(TrySend::Sent) = try_send(self.conduit.get_ref(), outgoing)
+        while let Some(datagram) = self.out.front()
+            && let Ok(TrySend::Sent) = self.conduit.get_ref().try_send_datagram(datagram)
         {
             self.out.pop_front();
         }
@@ -264,30 +262,31 @@ impl Connection {
     /// Sends `event` now, or drops it if the socket is full: the app then gets
     /// `Lagged` and the state instead. `Stopping` is never dropped.
     fn send_event(&mut self, event: Event, bus: &Bus) -> Result<(), Fault> {
-        let msg = ToUser::Event(event);
-        if stops(&msg) {
-            self.queue(&msg);
+        let update = Update::Event(event);
+        if stops(&update) {
+            self.queue(update);
             return Ok(());
         }
-        let Some(outgoing) = self.outgoing(&msg) else { return Ok(()) };
-        // `Lagged` drops all it holds, and so the device just opened for this.
-        if try_send(self.conduit.get_ref(), &outgoing).map_err(Fault::NotSent)? == TrySend::Full {
+        let Some(datagram) = self.outgoing(update) else { return Ok(()) };
+        // If it is full, neither the message nor its descriptor goes, and `Lagged`
+        // drops all the connection holds, so the device just opened for it too.
+        if self.conduit.get_ref().try_send_datagram(&datagram).map_err(Fault::NotSent)? == TrySend::Full {
             self.queue_lagged(bus);
         }
         Ok(())
     }
 
-    fn queue(&mut self, msg: &ToUser) {
-        self.stopping |= stops(msg);
-        let outgoing = self.outgoing(msg);
-        self.out.extend(outgoing);
+    fn queue(&mut self, update: Update) {
+        self.stopping |= stops(&update);
+        let datagram = self.outgoing(update);
+        self.out.extend(datagram);
     }
 
     fn queue_lagged(&mut self, bus: &Bus) {
         // While events were dropped a device may have gone and another taken its
         // number: the state opens each afresh, once all it holds is dropped.
         self.held.clear();
-        self.queue(&ToUser::Lagged);
+        self.queue(Update::Lagged);
         self.queue_state(bus);
     }
 
@@ -296,14 +295,13 @@ impl Connection {
         let (seq, state) = bus.lock().snapshot();
         self.since = seq;
         for event in state {
-            self.queue(&ToUser::Event(event));
+            self.queue(Update::Event(event));
         }
     }
 
-    /// The new conduits that wait in its mailbox, each end with its
-    /// `ConduitOpened`. Once the system is stopping they are left: `Stopping` is the
-    /// last the app gets. The bus is held across the take, so that none is taken
-    /// once the stop is in it.
+    /// The new conduits that wait in its mailbox. Once the system is stopping they
+    /// are left: `Stopping` is the last the app gets. The bus is held across the
+    /// take, so that none is taken once the stop is in it.
     fn queue_opened(&mut self, bus: &Bus) {
         let opened = {
             let bus = bus.lock();
@@ -312,9 +310,7 @@ impl Connection {
             }
             self.mailbox.as_ref().expect("connected at the Hello").take()
         };
-        for (msg, end) in opened {
-            self.out.extend(self.datagram(&msg).map(|datagram| (datagram, Some(end))));
-        }
+        opened.for_each(|(app, socket)| self.queue(Update::Conduit { app, socket }));
     }
 
     /// `msg` as one datagram, or none, logged, if it is over the limit: the app
@@ -323,66 +319,70 @@ impl Connection {
         Datagram::new(msg).inspect_err(|e| error!("Not sent to app {}: {e}", self.app.name)).ok()
     }
 
-    /// `msg` as one datagram, with what goes with it: a device announced is opened
-    /// and held, and its descriptor is sent; one taken back is dropped before the
-    /// event goes out. None if it is not to be sent:
+    /// `update` as one datagram, with what goes with it: a device announced is
+    /// opened and held, and goes as `Input` or `Display` with its descriptor; one
+    /// taken back is dropped before the event goes out. None if it is not to be
+    /// sent:
     ///
     /// - an event of a kind the app was not granted;
     /// - a message over the limit, which the app would refuse and is never cut;
     /// - a device that cannot be opened, which is not announced;
     /// - a device the app was not given, which is not taken back.
-    fn outgoing(&mut self, msg: &ToUser) -> Option<Outgoing> {
+    ///
+    /// A device whose announcement does not encode (over `MAX_LEN`, a bug of this
+    /// build, or `EMFILE` as its descriptor is copied) is not held, and the one it
+    /// replaces is gone already. That is only logged, and not tried again: the
+    /// state after a `Lagged` would fail the same way.
+    fn outgoing(&mut self, update: Update) -> Option<Datagram<ToUser>> {
         // First: an app not granted a card must not open it, which would make it
         // the card's master.
-        if let ToUser::Event(event) = msg
+        if let Update::Event(event) = &update
             && let Some(grant) = event_needs(event)
             && !self.app.grants.contains(&grant)
         {
             return None;
         }
-        // Before the device is opened: one opened for a message that cannot go
-        // would be held unannounced.
-        let datagram = self.datagram(msg)?;
-        let fd = match change(msg) {
-            Some(Change::Given(device)) => Some(self.give(device)?),
-            Some(Change::Taken(device)) => {
-                drop(self.held.remove(&device)?);
-                None
+        if let Some(device) = taken(&update) {
+            drop(self.held.remove(&device)?);
+        }
+        let (update, held) = match update {
+            Update::Event(Event::Input(input::Event::DeviceAdded(info))) => {
+                let (held, fd) = self.give(Device::Input(info.id))?;
+                (Update::Input { info, fd }, Some(held))
             }
-            None => None,
+            Update::Event(Event::Display(display::Event::Ready(info))) => {
+                let (held, lease) = self.give(Device::Card(info.card.clone()))?;
+                (Update::Display { info, lease }, Some(held))
+            }
+            update => (update, None),
         };
-        Some((datagram, fd))
+        // One that cannot be announced is dropped, not held.
+        let datagram = self.datagram(&ToUser::Update(update))?;
+        if let Some(held) = held {
+            self.held.insert(held.device.clone(), held);
+        }
+        Some(datagram)
     }
 
-    /// Opens `device` for the app and holds it; returns the descriptor to send.
+    /// Opens `device` for the app: the file to hold, and the descriptor to send.
     /// What it replaces is dropped first: an input device's number may be
     /// another's by now, and a card's second open would not be its master.
-    fn give(&mut self, device: Device) -> Option<OwnedFd> {
+    fn give(&mut self, device: Device) -> Option<(Held, OwnedFd)> {
         self.held.remove(&device);
         let app = &self.app.name;
         let opened = (self.open)(&device).inspect_err(|e| warn!("App {app} is not given {device}: {e}"));
         let (file, sent) = opened.ok()?;
-        self.held.insert(device.clone(), Held { app: app.clone(), device, file });
-        Some(sent)
+        Some((Held { app: app.clone(), device, file }, sent))
     }
 }
 
-/// What a message does with a device the app holds.
-enum Change {
-    Given(Device),
-    Taken(Device),
-}
-
-/// The device `msg` gives the app or takes back, if any.
-fn change(msg: &ToUser) -> Option<Change> {
-    let ToUser::Event(event) = msg else { return None };
-    Some(match event {
-        Event::Input(input::Event::DeviceAdded(info)) => Change::Given(Device::Input(info.id)),
-        Event::Input(input::Event::DeviceRemoved(id)) => Change::Taken(Device::Input(*id)),
-        Event::Display(display::Event::Ready(info)) => Change::Given(Device::Card(info.card.clone())),
-        Event::Display(display::Event::Lost { card }) => Change::Taken(Device::Card(card.clone())),
-        _ => return None,
-    })
+/// The device `update` takes back from the app, if any.
+fn taken(update: &Update) -> Option<Device> {
+    match update {
+        Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => Some(Device::Input(*id)),
+        Update::Event(Event::Display(display::Event::Lost { card })) => Some(Device::Card(card.clone())),
+        _ => None,
+    }
 }
 
 /// The grant an app needs to get `event`, if any.
@@ -401,22 +401,16 @@ fn request_needs(request: Request) -> Grant {
     }
 }
 
-/// Whether `msg` is the last: the system is stopping. It is also the state then,
+/// Whether `update` is the last: the system is stopping. It is also the state then,
 /// so that an app that lagged gets it too.
-fn stops(msg: &ToUser) -> bool {
-    matches!(msg, ToUser::Event(Event::System(system::Event::Stopping)))
+fn stops(update: &Update) -> bool {
+    matches!(update, Update::Event(Event::System(system::Event::Stopping)))
 }
 
-/// Sends `outgoing` if the socket has room for it now: if it is full, neither the
-/// message nor its descriptor goes.
-fn try_send(conduit: &SystemEnd, (datagram, fd): &Outgoing) -> Result<TrySend, Error> {
-    conduit.try_send_datagram(datagram, fd.as_ref().map(AsFd::as_fd).as_slice())
-}
-
-/// Waits until the socket takes `outgoing`; never, if there is none.
-async fn send_when_writable(conduit: &AsyncFd<SystemEnd>, outgoing: Option<&Outgoing>) -> Result<(), Error> {
-    let Some((datagram, fd)) = outgoing else { return std::future::pending().await };
-    send_datagram(conduit, datagram, fd.as_ref().map(AsFd::as_fd).as_slice()).await
+/// Waits until the socket takes `datagram`; never, if there is none.
+async fn send_when_writable(conduit: &AsyncFd<SystemEnd>, datagram: Option<&Datagram<ToUser>>) -> Result<(), Error> {
+    let Some(datagram) = datagram else { return std::future::pending().await };
+    send_datagram(conduit, datagram).await
 }
 
 #[cfg(test)]
@@ -426,7 +420,7 @@ mod tests {
         cell::RefCell,
         io::{IoSlice, Write},
         mem::MaybeUninit,
-        os::fd::BorrowedFd,
+        os::fd::{AsFd, BorrowedFd},
         sync::{Arc, Mutex},
         time::Duration,
     };
@@ -594,7 +588,7 @@ mod tests {
         }
 
         fn say(&self, msg: &FromUser) {
-            self.conduit.get_ref().send(msg, &[]).unwrap();
+            self.conduit.get_ref().send(msg).unwrap();
         }
 
         fn hello(&self) {
@@ -610,21 +604,23 @@ mod tests {
         }
 
         /// The next message, in short, if one comes soon: `closed` at the end.
-        /// Each descriptor that came with it adds ` +fd`, and is kept; more than
-        /// one fails the receive.
+        /// The descriptor that came in it adds ` +fd`, and is kept.
         async fn next(&self) -> Option<String> {
             let received = timeout(Duration::from_millis(300), recv(&self.conduit)).await.ok()?;
-            let (msg, fds) = match received {
-                Ok(received) => received,
+            let msg = match received {
+                Ok(msg) => msg,
                 Err(Error::Closed) => return Some("closed".into()),
                 Err(e) => panic!("{e}"),
             };
-            let mut msg = short(&msg);
-            for fd in fds {
-                msg += " +fd";
-                self.fds.borrow_mut().push(fd);
-            }
-            Some(msg)
+            let short = short(&msg);
+            let ToUser::Update(
+                Update::Input { fd, .. } | Update::Display { lease: fd, .. } | Update::Conduit { socket: fd, .. },
+            ) = msg
+            else {
+                return Some(short);
+            };
+            self.fds.borrow_mut().push(fd);
+            Some(short + " +fd")
         }
 
         /// The messages until none comes.
@@ -640,21 +636,24 @@ mod tests {
     }
 
     fn short(msg: &ToUser) -> String {
-        match msg {
-            ToUser::Hello { version: VERSION } => "hello".into(),
-            ToUser::Hello { version } => format!("hello {version}"),
-            ToUser::Reply { id, reply } => format!("reply {id} {reply:?}"),
-            ToUser::Lagged => "lagged".into(),
-            ToUser::Event(Event::System(event)) => format!("{event:?}"),
-            ToUser::Event(Event::Display(display::Event::Ready(info))) => format!("ready {}", info.card),
-            ToUser::Event(Event::Display(display::Event::Lost { card })) => format!("lost {card}"),
-            ToUser::Event(Event::Display(display::Event::ConnectorChanged(c))) => format!("changed {}", c.name),
-            ToUser::Event(Event::Input(input::Event::DeviceAdded(info))) => format!("added {}", info.id.0),
-            ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => format!("removed {}", id.0),
-            ToUser::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
-            ToUser::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
-            ToUser::Event(event) => format!("{event:?}"),
-            ToUser::ConduitOpened(other) => format!("opened {other}"),
+        let update = match msg {
+            ToUser::Hello { version: VERSION } => return "hello".into(),
+            ToUser::Hello { version } => return format!("hello {version}"),
+            ToUser::Update(update) => update,
+        };
+        match update {
+            Update::Reply { id, reply } => format!("reply {id} {reply:?}"),
+            Update::Lagged => "lagged".into(),
+            Update::Input { info, .. } => format!("added {}", info.id.0),
+            Update::Display { info, .. } => format!("ready {}", info.card),
+            Update::Conduit { app, .. } => format!("opened {app}"),
+            Update::Event(Event::System(event)) => format!("{event:?}"),
+            Update::Event(Event::Display(display::Event::Lost { card })) => format!("lost {card}"),
+            Update::Event(Event::Display(display::Event::ConnectorChanged(c))) => format!("changed {}", c.name),
+            Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => format!("removed {}", id.0),
+            Update::Event(Event::Apps(apps::Event::Running(app))) => format!("running {app}"),
+            Update::Event(Event::Apps(apps::Event::Ended(app))) => format!("ended {app}"),
+            Update::Event(event) => format!("{event:?}"),
         }
     }
 
@@ -921,7 +920,7 @@ mod tests {
     #[tokio::test]
     async fn a_forged_or_malformed_message_ends_the_connection() {
         let hello = encode(&FromUser::Hello { version: VERSION }).unwrap();
-        let forged = encode(&ToUser::Event(Event::System(system::Event::Stopping))).unwrap();
+        let forged = encode(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
         let early = encode(&FromUser::Request { id: 1, request: Request::Reboot }).unwrap();
         let ready = encode(&FromUser::Ready).unwrap();
         let newer = encode(&FromUser::Hello { version: VERSION + 1 }).unwrap();
@@ -931,8 +930,8 @@ mod tests {
             (&[&ready], |f| matches!(f, Fault::NoHello)),
             (&[&newer], |f| matches!(f, Fault::Version(v) if *v == VERSION + 1)),
             (&[&hello, &hello], |f| matches!(f, Fault::SecondHello)),
-            // Its tag is `Ready`'s, its body trailing bytes.
-            (&[&hello, &forged], |f| matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(2))))),
+            // It reads as a `Request`, then a trailing byte.
+            (&[&hello, &forged], |f| matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(1))))),
             (&[&[hello.as_slice(), &[0]].concat()], |f| {
                 matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(1))))
             }),
@@ -1044,6 +1043,20 @@ mod tests {
         t.served.abort();
     }
 
+    /// A card whose `Ready` is over the limit is opened, and not held, as it is
+    /// not announced.
+    #[tokio::test]
+    async fn a_device_announced_over_the_limit_is_not_held() {
+        let t = setup(&[]);
+        let connector = |i| display::ConnectorInfo { name: format!("DP-{i}"), connected: true, preferred_mode: None };
+        let info = display::DisplayInfo { card: "card0".into(), connectors: (0..10_000).map(connector).collect() };
+        t.bus.lock().retain("display/card0", display::Event::Ready(info));
+        t.peer.hello();
+        assert_eq!(t.peer.all().await, ["hello"]);
+        assert_read_ends(&t.opened, &[false]);
+        t.served.abort();
+    }
+
     /// The device opened for a `DeviceAdded` or a `Ready` the full socket refused
     /// is dropped with it, by the `Lagged` that follows; the state opens the
     /// device again, and goes out once the app has read what filled its socket.
@@ -1055,17 +1068,16 @@ mod tests {
             let (open, opened) = pipes(&[]);
             let bus = Bus::new(16);
             let (mut connection, peer) = pair(open, &ALL);
-            let filler = ToUser::Reply { id: 0, reply: Reply::Ok };
+            let filler = ToUser::Update(Update::Reply { id: 0, reply: Reply::Ok });
             let mut filled = 0;
-            while connection.conduit.get_ref().try_send(&filler, &[]).unwrap() == TrySend::Sent {
+            while connection.conduit.get_ref().try_send(&filler).unwrap() == TrySend::Sent {
                 filled += 1;
             }
             let mut events = bus.subscribe();
             announce(&bus);
             connection.send_event(events.try_recv().unwrap().1, &bus).unwrap();
-            // `Lagged`, without a descriptor, then the device, with one.
-            let queued: Vec<_> = connection.out.iter().map(|(_, fd)| fd.is_some()).collect();
-            assert_eq!(queued, [false, true]);
+            // `Lagged`, then the device.
+            assert_eq!(connection.out.len(), 2);
             assert_read_ends(&opened, &[false, true]);
 
             assert!(filled > 0);

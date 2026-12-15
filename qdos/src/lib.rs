@@ -1,6 +1,6 @@
 //! What an app links to talk to the system. It connects with [`System::connect`],
-//! which says Hello and waits for the system's; then each [`Update`] comes with the
-//! descriptor it carries, if any:
+//! which says Hello and waits for the system's; then each [`Update`] comes, with
+//! the descriptor it carries, if any:
 //!
 //! ```no_run
 //! use std::os::fd::{FromRawFd, OwnedFd};
@@ -37,10 +37,9 @@
 //! adds `qdos::tokio::System`, whose calls `.await` instead.
 //!
 //! On the wire, the connection is a conduit ([`AppEnd`], [`SystemEnd`]) that
-//! carries one message per datagram and a device's descriptor with its event, or a
-//! conduit's socket. Both sides are always the same build, so the version in the
-//! first message only has to fail loudly when they are not. The apps' manifest is
-//! encoded the same way ([`conduits::encode`]).
+//! carries one message per datagram, its descriptors with it. Both sides are always
+//! the same build, so the version in the first message only has to fail loudly when
+//! they are not. The apps' manifest is encoded the same way ([`conduits::encode`]).
 //!
 //! The system decodes what apps send, and an app what the system and other apps
 //! send, so this crate is held to the rules for untrusted input.
@@ -48,10 +47,12 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+use std::os::fd::OwnedFd;
+
 use conduits::{Conduit, Message};
 use serde::{Deserialize, Serialize};
 
-pub use client::{CONNECTION_FD, Error, System, Update};
+pub use client::{CONNECTION_FD, Error, System};
 pub use conduits;
 
 pub mod apps;
@@ -64,7 +65,7 @@ pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// An app's end of its connection.
 pub type AppEnd = Conduit<FromUser, ToUser>;
@@ -93,19 +94,11 @@ pub enum Request {
     Reboot,
 }
 
-/// What the daemon sends: `Hello`, then the state as events, then the events as
-/// they happen, and the replies; and new conduits to other apps.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// What the daemon sends: `Hello`, then the updates.
+#[derive(Debug, Serialize, Deserialize)]
 pub enum ToUser {
     Hello { version: u32 },
-    Reply { id: u32, reply: Reply },
-    Event(Event),
-    /// Events were lost: the state follows, as events, and replaces what was known.
-    /// The conduits are not events, and stay.
-    Lagged,
-    /// A new conduit to the named app: the receiver's socket of it comes with this
-    /// message, and replaces any earlier conduit to that app ([`apps`], "Conduits").
-    ConduitOpened(apps::Name),
+    Update(Update),
 }
 
 impl Message for ToUser {
@@ -113,9 +106,47 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// One: an input device's with its `DeviceAdded`, a card's lease with its
-    /// `Ready`, or a conduit's socket with its `ConduitOpened`.
+    /// One: an input device, a card's lease, or a conduit's socket.
     const MAX_FDS: usize = 1;
+}
+
+/// What the system sends after its Hello: the state as events, then the events as
+/// they happen, and the replies; and new conduits to other apps.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Update {
+    /// An event. The system sends an input device's `DeviceAdded` and a card's
+    /// `Ready` as `Input` and `Display`, with their descriptors, never as events.
+    Event(Event),
+    /// An input device given to the app (`input::Event::DeviceAdded`), and its
+    /// descriptor, opened read-only and non-blocking. It is revoked before the
+    /// device's `DeviceRemoved` comes.
+    Input {
+        info: input::DeviceInfo,
+        #[serde(with = "conduits::fd")]
+        fd: OwnedFd,
+    },
+    /// A display card (`display::Event::Ready`), and a lease of it, which holds
+    /// every CRTC and connector the card had then. It ends before the card's `Lost`
+    /// comes.
+    Display {
+        info: display::DisplayInfo,
+        #[serde(with = "conduits::fd")]
+        lease: OwnedFd,
+    },
+    /// A new conduit to the app `app`, which replaces any earlier one to it: make it
+    /// a `Conduit` of the two apps' own messages with `Conduit::try_from(socket)`
+    /// ([`apps`], "Conduits").
+    Conduit {
+        app: apps::Name,
+        #[serde(with = "conduits::fd")]
+        socket: OwnedFd,
+    },
+    /// The answer to the request `id`.
+    Reply { id: u32, reply: Reply },
+    /// Events were lost, and the devices and leases given were taken back: the
+    /// state follows, as events, and replaces what was known. The conduits are not
+    /// events, and stay.
+    Lagged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,10 +237,10 @@ mod tests {
             match decode::<FromUser>(&bytes) {
                 Ok(_) => decoded += 1,
                 Err(DecodeError::Trailing(n)) => assert!(n > 0 && n < bytes.len()),
-                Err(DecodeError::Invalid(_)) => {}
+                Err(e) => assert!(matches!(e, DecodeError::Invalid(_)), "{e}"),
             }
             // The other direction, which an app decodes.
-            if let Ok(_) | Err(DecodeError::Trailing(_)) = decode::<ToUser>(&bytes) {}
+            let _ = decode::<ToUser>(&bytes);
         }
         assert!(decoded > 1000, "only {decoded} inputs decoded: the generator misses the valid ones");
     }
@@ -225,11 +256,12 @@ mod tests {
             card: "card99".into(),
             connectors: (0..1000).map(connector).collect(),
         };
-        Datagram::new(&ToUser::Event(Event::Display(display::Event::Ready(info)))).unwrap();
+        let fd = || OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+        Datagram::new(&ToUser::Update(Update::Display { info, lease: fd() })).unwrap();
         // An input device's name is read into 256 bytes, each 3 at most once
         // decoded lossily.
         let name = "\u{fffd}".repeat(256);
         let info = input::DeviceInfo { id: input::DeviceId(u32::MAX), name, kind: input::DeviceKind::Other };
-        Datagram::new(&ToUser::Event(Event::Input(input::Event::DeviceAdded(info)))).unwrap();
+        Datagram::new(&ToUser::Update(Update::Input { info, fd: fd() })).unwrap();
     }
 }

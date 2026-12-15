@@ -13,17 +13,21 @@ pub const IMAGE_MAX: usize = 4 << 20;
 
 /// What the system process asks of the companion, as one postcard message per
 /// datagram.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Command {
-    /// Write the image whose descriptor comes with this message at offset 0 of a
-    /// flash of `flash_size` bytes, check it, and reset into it.
-    Flash { flash_size: u32 },
+    /// Write the image in `firmware` at offset 0 of a flash of `flash_size` bytes,
+    /// check it, and reset into it.
+    Flash {
+        flash_size: u32,
+        #[serde(with = "conduits::fd")]
+        firmware: File,
+    },
 }
 
 impl conduits::Message for Command {
-    /// A variant and a `u32` of up to 5 bytes.
-    const MAX_LEN: usize = 6;
-    /// The firmware a flash command brings.
+    /// A variant, a `u32` of up to 5 bytes and a descriptor's index.
+    const MAX_LEN: usize = 7;
+    /// The firmware.
     const MAX_FDS: usize = 1;
 }
 
@@ -122,7 +126,7 @@ pub fn read_image(file: &File) -> Result<Vec<u8>, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conduits::Message;
+    use conduits::Datagram;
     use std::io::Write;
 
     #[test]
@@ -142,7 +146,7 @@ mod tests {
 
     #[test]
     fn commands_fit_their_limit() {
-        let largest = Command::Flash { flash_size: u32::MAX };
-        assert_eq!(conduits::encode(&largest).unwrap().len(), Command::MAX_LEN);
+        let largest = Command::Flash { flash_size: u32::MAX, firmware: tempfile::tempfile().unwrap() };
+        Datagram::new(&largest).unwrap();
     }
 }

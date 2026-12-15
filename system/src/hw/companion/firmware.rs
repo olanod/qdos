@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use companion::{FIRMWARE, FLASH_SIZE, IMAGE_MAX, Report, read_image};
+use companion::{Command, FIRMWARE, FLASH_SIZE, IMAGE_MAX, Report, read_image};
 use tracing::{info, warn};
 
 use super::record::{BUDGET, Action, Event, Identity, Image, Left, Now, Record, decide};
@@ -79,12 +79,6 @@ impl Carried {
     }
 }
 
-/// A firmware for the companion to flash.
-pub struct Hand {
-    pub file: File,
-    pub flash_size: u32,
-}
-
 /// A report that comes out of turn: a flash's outcome with no flash begun, or a
 /// flash begun with none handed over.
 #[derive(Debug)]
@@ -143,14 +137,14 @@ impl Firmware {
     }
 
     /// At [`Firmware::deadline`] or later: what to hand over about the silence, if anything.
-    pub fn expired(&mut self, now: Instant) -> Option<Hand> {
+    pub fn expired(&mut self, now: Instant) -> Option<Command> {
         let (_, event) = self.run.wait.take_if(|(at, _)| *at <= now)?;
         self.run.seen = Some(event);
         self.on(event)
     }
 
     /// The slot committed: the record is read, and what the MCU said is decided on.
-    pub fn commit(&mut self) -> Option<Hand> {
+    pub fn commit(&mut self) -> Option<Command> {
         self.committed = true;
         self.record = storage::load(&self.dir, RECORD, "The companion record");
         self.good = match storage::read_private(&self.dir, GOOD, IMAGE_MAX as u64) {
@@ -167,7 +161,7 @@ impl Firmware {
     /// What the companion reported at `now`, and what to hand over about it. What
     /// it says of the link can cross a firmware handed over; nothing comes while it
     /// flashes but the flash's outcome.
-    pub fn report(&mut self, report: Report, now: Instant) -> Result<Option<Hand>, OutOfTurn> {
+    pub fn report(&mut self, report: Report, now: Instant) -> Result<Option<Command>, OutOfTurn> {
         let event = match (report, self.run.handed) {
             (Report::Up | Report::Down | Report::Silent, None | Some((_, false))) => return Ok(None),
             (Report::Hello { identity, .. }, handed @ (None | Some((_, false)))) => {
@@ -196,7 +190,7 @@ impl Firmware {
     }
 
     /// Decides on `event` and acts: the firmware to hand over, if any.
-    fn on(&mut self, event: Event) -> Option<Hand> {
+    fn on(&mut self, event: Event) -> Option<Command> {
         let now = Now {
             carried: self.carried.as_ref().map(|c| c.identity),
             good: self.good,
@@ -248,7 +242,7 @@ impl Firmware {
 
     /// The firmware `image`, to hand over about `event`, once the record is known to
     /// be writable. Logged either way.
-    fn hand(&mut self, image: Image, event: Event) -> Option<Hand> {
+    fn hand(&mut self, image: Image, event: Event) -> Option<Command> {
         let says = Says(event, self).to_string();
         if self.broken || self.run.handed.is_some() {
             info!("The MCU {says}: {} not handed over", self.name(image));
@@ -264,7 +258,7 @@ impl Firmware {
             Ok(file) => {
                 info!("The MCU {says}: flashing {}", self.name(image));
                 self.run.handed = Some((image, false));
-                Some(Hand { file, flash_size })
+                Some(Command::Flash { flash_size, firmware: file })
             }
             Err(e) => {
                 self.broken = true;
