@@ -1,0 +1,5 @@
+# Measures what #27's pool needs: conduit messages by size, and a pool of slots in a
+# sealed memfd copied out with pread. It prints one table and stays.
+[app.ipc-bench]
+package = "qdos-ipc-bench"
+grants = []
