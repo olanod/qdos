@@ -195,7 +195,7 @@ mod tests {
         };
         slot("").unwrap();
         let err = slot("\"/soc/mmc/uhs\"").unwrap_err().to_string();
-        assert!(err.starts_with("a.dtb: not a flattened device tree: "), "{err}");
+        assert!(err.contains("a.dtb: not a flattened device tree: "), "{err}");
     }
 
     fn parse(args: &[&str]) -> Result<Option<installer::Signing>> {

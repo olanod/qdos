@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::{
-    apk,
+    apk::{self, Package},
     board::{Board, Boot, FlashMib, PackageFile, RelativePath},
     distro::Distro,
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
@@ -121,10 +121,10 @@ pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
     let initrd = read(Path::new("initrd.cpio"))?;
     // Read by the boot script with `env import -t`.
     let cmdline = format!("bootargs={}\n", boot.cmdline);
-    // The package's, less the properties the board removes, if any.
-    let dtb = match boot.dtb_output() {
+    // The board's own or the package's, less the properties the board removes, if any.
+    let dtb = match boot.dtb_file.clone().or_else(|| boot.dtb_output().map(|path| out_dir.join(path))) {
         Some(path) => {
-            let mut dtb = read(path)?;
+            let mut dtb = fs::read(&path).map_err(|e| eyre!("{}: {e}", path.display()))?;
             if !boot.dtb_remove.is_empty() {
                 image::fdt::remove_properties(&mut dtb, &boot.dtb_remove).map_err(|e| eyre!("{}: {e}", path.display()))?;
             }
@@ -286,8 +286,10 @@ fn empty(dir: &Path) -> Result<()> {
 }
 
 /// Packs the board's packages: an Alpine package whole, but for the kernel modules
-/// not selected and its `boot/` files, which go to `out_dir`; of a Debian one only
-/// what the image is made of. The postmarketOS packages go to `out_dir` whole.
+/// not selected and its `boot/` files, which go to `out_dir`; of a Debian one or a
+/// tarball only what the image is made of. Two that give the same file of `out_dir`
+/// are an error. The postmarketOS packages go to `out_dir` whole. Then the board's
+/// files.
 fn pack_packages(
     board: &Board,
     profile: &Path,
@@ -299,9 +301,19 @@ fn pack_packages(
 ) -> Result<()> {
     // The module names in load order, one per line.
     let mut order = None::<String>;
-    let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (p, DEBIAN));
-    for (pkg, repos) in board.packages.iter().map(|p| (p, ALPINE)).chain(debian) {
-        let package = mirror.package(lock, pkg, repos)?;
+    // The files given to `out_dir`.
+    let mut boot_files = HashSet::new();
+    let mut boot_file = |path: &Path| match boot_files.insert(path.to_path_buf()) {
+        true => Ok(()),
+        false => Err(io::Error::other(format!("{}: two packages give it", path.display()))),
+    };
+    // Each fetched as its turn comes, so that one is in memory at a time: its name,
+    // and whether it is packed whole.
+    let alpine = board.packages.iter().map(|p| (&**p, mirror.package(lock, p, ALPINE), true));
+    let debian = board.debian.iter().flat_map(|d| &d.packages).map(|p| (&**p, mirror.package(lock, p, DEBIAN), false));
+    let tarballs = board.tarballs.iter().map(|t| (&*t.url, mirror.download(&t.url, &t.sha256).map(Package::tarball), false));
+    for (pkg, package, whole) in alpine.chain(debian).chain(tarballs) {
+        let package = package?;
         let selection = match &board.modules {
             Some(wanted) => Selection::of(&package, wanted).map_err(|e| eyre!("{pkg}: {e}"))?,
             None => None,
@@ -323,14 +335,16 @@ fn pack_packages(
                     report(Update::File(path))
                 }
                 (apk::Entry::File(mut file), _) if let Some(boot_output) = boot_output => {
+                    boot_file(&boot_output)?;
                     copy_into(out_dir, &boot_output, 0o644, &mut file)?;
                     report(Update::BootFile(boot_output))
                 }
-                (_, _) if repos == DEBIAN => report(Update::Ignored(path)),
+                (_, _) if !whole => report(Update::Ignored(path)),
                 (apk::Entry::File(mut file), _) => match path.strip_prefix("boot/") {
-                    Ok(boot_file) if matches!(output, Output::Cpio { .. }) => {
-                        copy_into(out_dir, boot_file, 0o644, &mut file)?;
-                        report(Update::BootFile(boot_file.into()))
+                    Ok(boot) if matches!(output, Output::Cpio { .. }) => {
+                        boot_file(boot)?;
+                        copy_into(out_dir, boot, 0o644, &mut file)?;
+                        report(Update::BootFile(boot.into()))
                     }
                     _ => {
                         let (mode, size) = (file.header().mode()?, file.size());
@@ -371,6 +385,10 @@ fn pack_packages(
             apk::Entry::Symlink { .. } => Ok(()),
         })?;
     }
+    for file in &board.files {
+        output.bytes(&file.path.0, &mirror.download(&file.url, &file.sha256)?)?;
+        report(Update::File(file.path.0.clone()))?;
+    }
     Ok(())
 }
 
@@ -404,7 +422,7 @@ enum Output {
 
 impl Output {
     fn cpio(path: &Path) -> io::Result<Output> {
-        Ok(Output::Cpio(Archive { out: BufWriter::new(File::create(path)?), ino: 0, dirs: HashSet::new() }))
+        Ok(Output::Cpio(Archive { out: BufWriter::new(File::create(path)?), ino: 0, dirs: HashSet::new(), files: HashSet::new() }))
     }
 
     /// `size` bytes of `data` at `path`, with `mode`'s permissions.
@@ -454,18 +472,26 @@ impl Output {
     }
 }
 
-/// A newc archive, which gets the directories each entry needs before it.
+/// A newc archive, which gets the directories each entry needs before it, and no
+/// path twice.
 struct Archive {
     out: BufWriter<File>,
     /// The next entry's inode number.
     ino: u32,
     /// The directories it has.
     dirs: HashSet<PathBuf>,
+    /// The files and symlinks it has.
+    files: HashSet<PathBuf>,
 }
 
 impl Archive {
-    /// The entry for `path`, after the directories it needs.
+    /// The entry for `path`, after the directories it needs. Fails if it has `path`
+    /// already, or a file where a directory of it goes.
     fn entry(&mut self, path: &Path, mode: u32, kind: ModeFileType, size: u32) -> io::Result<Writer<&mut BufWriter<File>>> {
+        if self.dirs.contains(path) || successors(Some(path), |p| p.parent()).any(|p| self.files.contains(p)) {
+            return Err(io::Error::other(format!("{}: the initrd has it already", path.display())));
+        }
+        self.files.insert(path.to_path_buf());
         let parents: Vec<_> = successors(path.parent(), |p| p.parent())
             .take_while(|p| !p.as_os_str().is_empty())
             .take_while(|p| self.dirs.insert(p.to_path_buf()))
@@ -604,14 +630,32 @@ mod tests {
         output.file(Path::new("init"), 0o100755, &mut &b"daemon"[..], 6).unwrap();
         output.bytes(Path::new("etc/qdos/board"), b"a7z").unwrap();
         output.symlink(Path::new("etc/qdos/link"), Path::new("board")).unwrap();
+        // Nothing at a path it has, nor below a file.
+        for twice in ["init", "etc/qdos", "etc/qdos/link", "init/x"] {
+            let err = output.bytes(Path::new(twice), b"again").unwrap_err().to_string();
+            assert_eq!(err, format!("{twice}: the initrd has it already"));
+        }
         output.finish().unwrap();
-        let bytes = fs::read(&path).unwrap();
+        let expected = [
+            ("init", 0, 0o100755, &b"daemon"[..]),
+            ("etc", 1, 0o40755, b""),
+            ("etc/qdos", 2, 0o40755, b""),
+            ("etc/qdos/board", 3, 0o100644, b"a7z"),
+            ("etc/qdos/link", 4, 0o120777, b"board"),
+        ];
+        let entries = entries(&path);
+        assert!(entries.iter().map(|(n, i, m, d)| (n.as_str(), *i, *m, &d[..])).eq(expected), "{entries:?}");
+    }
+
+    /// Each entry of the archive at `path`: its name, inode, mode and data.
+    fn entries(path: &Path) -> Vec<(String, u32, u32, Vec<u8>)> {
+        let bytes = fs::read(path).unwrap();
         let mut entries = vec![];
         let mut rest = &bytes[..];
         loop {
             let mut reader = cpio::NewcReader::new(rest).unwrap();
             if reader.entry().is_trailer() {
-                break;
+                return entries;
             }
             let entry = reader.entry();
             let (name, ino, mode) = (entry.name().to_owned(), entry.ino(), entry.mode());
@@ -620,13 +664,54 @@ mod tests {
             entries.push((name, ino, mode, data));
             rest = reader.finish().unwrap();
         }
-        let expected = [
-            ("init", 0, 0o100755, &b"daemon"[..]),
-            ("etc", 1, 0o40755, b""),
-            ("etc/qdos", 2, 0o40755, b""),
-            ("etc/qdos/board", 3, 0o100644, b"a7z"),
-            ("etc/qdos/link", 4, 0o120777, b"board"),
+    }
+
+    /// Of a tarball, only the kernel, to the output directory, and the selected
+    /// modules, with their order, go into the image; a board's file goes into the
+    /// initrd. Two tarballs that give one kernel, and a file at a path the initrd has,
+    /// are refused.
+    #[test]
+    fn a_tarball_and_a_file_are_packed() {
+        use crate::{apk::testing::member, lock::testing::{Files, PINNED, empty_lock, mirror}};
+        const ELF: &[u8] = b"\x7fELF btrfs";
+        let dep = b"kernel/fs/btrfs/btrfs.ko:\nkernel/other.ko:\n";
+        let files: [(&str, &[u8]); 5] = [
+            ("k-1/Image", b"kernel"),
+            ("k-1/lib/modules/1/modules.dep", dep),
+            ("k-1/lib/modules/1/kernel/fs/btrfs/btrfs.ko", ELF),
+            ("k-1/lib/modules/1/kernel/other.ko", b"\x7fELF other"),
+            ("k-1/config", b"CONFIG_BTRFS_FS=m\n"),
         ];
-        assert!(entries.iter().map(|(n, i, m, d)| (n.as_str(), *i, *m, &d[..])).eq(expected), "{entries:?}");
+        let (tarball, firmware) = (member(&files), b"firmware".to_vec());
+        let pin = |url: &str, bytes: &[u8]| format!("url = \"{PINNED}{url}\"\nsha256 = \"{}\"\n", apk::sha256_hex(bytes));
+        let profile = |rest: &str| {
+            let profile = format!(
+                "arch = \"aarch64\"\nmodules = [\"btrfs\"]\n[[tarball]]\n{}[[file]]\n{}path = \"lib/firmware/fw.bin\"\n{rest}\
+                 [boot]\nimage = \"a.img\"\nkernel = \"Image\"\ncmdline = \"\"\nfirst_partition = 2048\n",
+                pin("k.tar.gz", &tarball),
+                pin("fw.bin", &firmware),
+            );
+            toml::from_str::<Board>(&profile).unwrap()
+        };
+        let served = Files::from([(format!("{PINNED}k.tar.gz"), tarball.clone()), (format!("{PINNED}fw.bin"), firmware.clone())]);
+        let pack = |board: &Board| {
+            let dir = scratch("pack");
+            let path = dir.join("initrd.cpio");
+            let mut output = Output::cpio(&path).unwrap();
+            let packed = mirror(served.clone(), &dir.join("cache"), |mirror| {
+                pack_packages(board, Path::new("b.toml"), &empty_lock(board), mirror, &mut output, &dir, &mut |_| Ok(()))
+            });
+            packed.and_then(|()| Ok(output.finish()?)).map(|()| (entries(&path), fs::read(dir.join("Image")).unwrap()))
+        };
+
+        let (entries, kernel) = pack(&profile("")).unwrap();
+        let files: Vec<_> = entries.iter().filter(|(_, _, mode, _)| mode & 0o170000 != 0o040000).map(|(n, _, _, d)| (n.as_str(), &d[..])).collect();
+        assert_eq!(files, [("lib/modules/btrfs.ko", ELF), ("lib/modules/order", b"btrfs\n"), ("lib/firmware/fw.bin", b"firmware")]);
+        assert_eq!(kernel, b"kernel");
+
+        let twice = profile(&format!("[[tarball]]\n{}", pin("k.tar.gz", &tarball)));
+        assert_eq!(pack(&twice).err().unwrap().to_string(), "Image: two packages give it");
+        let order = profile(&format!("[[file]]\n{}path = \"lib/modules/order\"\n", pin("fw.bin", &firmware)));
+        assert_eq!(pack(&order).err().unwrap().to_string(), "lib/modules/order: the initrd has it already");
     }
 }

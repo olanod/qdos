@@ -4,7 +4,7 @@
 
 use crate::{
     apk::{Branch, KEYS, Keys, Name, Package, PoolPath, Url, sha256_hex, verify_index},
-    board::Board,
+    board::{Board, Sha256},
     deb, openpgp,
 };
 use directories::ProjectDirs;
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 // Plain HTTP by design: authenticity comes from the index signature and the lock.
@@ -23,6 +24,12 @@ const PMOS_MIRROR: &str = "http://mirror.postmarketos.org/postmarketos";
 const INDEX_MAX: u64 = 16 << 20;
 /// Likewise a Debian repository's `InRelease` (Radxa's is 18 KiB).
 const INRELEASE_MAX: u64 = 1 << 20;
+/// And a file pinned by its SHA-256 alone (the A7Z's kernel tarball is 115 MiB).
+const DOWNLOAD_MAX: u64 = 512 << 20;
+/// The redirects followed to it.
+const PINNED_REDIRECTS: u32 = 5;
+/// The longest it may take, so that a stalled download fails the build.
+const PINNED_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -244,11 +251,14 @@ impl Lock {
     }
 }
 
+/// Downloads a URL: at most so many bytes, as the `Fetch` says.
+type Get = dyn Fn(&str, u64, Fetch) -> io::Result<Vec<u8>>;
+
 /// Where packages come from: the cache, else the mirror.
 pub struct Mirror<'a> {
     cache: PathBuf,
     keys: &'a Keys<'a>,
-    get: &'a dyn Fn(&str, u64) -> io::Result<Vec<u8>>,
+    get: &'a Get,
 }
 
 impl Default for Mirror<'static> {
@@ -293,7 +303,7 @@ impl Mirror<'_> {
         let mut indexes = Vec::new();
         for repo in repos {
             let url = format!("{}/APKINDEX.tar.gz", lock.repo_url(repo)?);
-            let archive = (self.get)(&url, INDEX_MAX)?;
+            let archive = (self.get)(&url, INDEX_MAX, Fetch::Mirror)?;
             let index = verify_index(&archive, self.keys).map_err(at(&url))?;
             // The index of another release carries the same signature: tell them apart.
             if let Some(branch) = lock.alpine.as_ref().filter(|b| ALPINE.contains(&repo) && !index.is_for(b)) {
@@ -367,13 +377,13 @@ impl Mirror<'_> {
         let keys = debian.keys()?;
         let dists = format!("{}/dists/{}", debian.url, debian.suite);
         let url = format!("{dists}/InRelease");
-        let text = openpgp::verify_cleartext(&(self.get)(&url, INRELEASE_MAX)?, &keys).map_err(at(&url))?;
+        let text = openpgp::verify_cleartext(&(self.get)(&url, INRELEASE_MAX, Fetch::Mirror)?, &keys).map_err(at(&url))?;
         let release = deb::Release::new(&text);
         release.check(&debian.suite, &debian.component, &debian.arch).map_err(at(&url))?;
         let path = format!("{}/binary-{}/Packages", debian.component, debian.arch);
         let (size, sha256) = release.sha256(&path).map_err(at(&url))?;
         let url = format!("{dists}/{path}");
-        let index = (self.get)(&url, size + 1)?;
+        let index = (self.get)(&url, size + 1, Fetch::Mirror)?;
         check(&index, size, sha256, "InRelease").map_err(at(&url))?;
         let index = String::from_utf8(index).map_err(|_| io::Error::other(format!("{url}: not UTF-8")))?;
         Ok((url, index))
@@ -400,17 +410,49 @@ impl Mirror<'_> {
         let url = format!("{repo_url}/{file}");
         // ureq fails a body of exactly `limit` bytes, so allow one more: the size check
         // reports the mismatch.
-        let bytes = (self.get)(&url, size + 1)?;
+        let bytes = (self.get)(&url, size + 1, Fetch::Mirror)?;
         let package = check(bytes).map_err(at(&url))?;
         store(&path, &package.bytes)?;
         Ok(package)
     }
+
+    /// The file at `url` whose SHA-256 is `sha256`, from the cache, else downloaded.
+    /// Nothing reads it before its hash is checked.
+    pub fn download(&self, url: &Url, sha256: &Sha256) -> io::Result<Vec<u8>> {
+        let check = |bytes: Vec<u8>| sha256.check(&bytes).map(|()| bytes);
+        // By its hash: a file pinned so is the same whichever URL names it.
+        let dir = self.cache.join("sha256");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(&**sha256);
+        if let Some(bytes) = from_cache(&path, check) {
+            return bytes;
+        }
+        let bytes = check((self.get)(url, DOWNLOAD_MAX, Fetch::Pinned)?).map_err(at(url))?;
+        store(&path, &bytes)?;
+        Ok(bytes)
+    }
 }
 
-/// Downloads at most `limit` bytes. A 404 is `NotFound`. A redirect is an error: a
-/// build talks to the mirrors named above and to no other host.
-fn get(url: &str, limit: u64) -> io::Result<Vec<u8>> {
-    let agent = ureq::Agent::config_builder().max_redirects(0).build().new_agent();
+/// How a URL is fetched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fetch {
+    /// From a mirror named above, never redirected to another host: what comes is
+    /// checked against a signed index or the lock.
+    Mirror,
+    /// A file a profile pins by its hash, over HTTPS alone, from wherever its URL
+    /// redirects to (GitHub serves a release's files from another host), within
+    /// `PINNED_TIMEOUT`.
+    Pinned,
+}
+
+/// Downloads at most `limit` bytes as `fetch` says. A 404 is `NotFound`.
+fn get(url: &str, limit: u64, fetch: Fetch) -> io::Result<Vec<u8>> {
+    let config = ureq::Agent::config_builder();
+    let config = match fetch {
+        Fetch::Mirror => config.max_redirects(0),
+        Fetch::Pinned => config.https_only(true).max_redirects(PINNED_REDIRECTS).timeout_global(Some(PINNED_TIMEOUT)),
+    };
+    let agent = config.build().new_agent();
     let response = agent.get(url).call().map_err(|e| {
         let kind = match e {
             ureq::Error::StatusCode(404) => io::ErrorKind::NotFound,
@@ -457,14 +499,40 @@ pub fn store(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&partial, path)
 }
 
+/// A mirror that serves files from memory, for the tests here and the installer's.
 #[cfg(test)]
-mod tests {
+pub mod testing {
     use super::*;
-    use crate::apk::{Entry, member_len, testing::*};
+    use crate::apk::testing::keys;
     use std::collections::HashMap;
 
     /// A mirror's files by URL.
-    type Files = HashMap<String, Vec<u8>>;
+    pub type Files = HashMap<String, Vec<u8>>;
+
+    /// Where the files pinned by their hash are; nothing else may be redirected.
+    pub const PINNED: &str = "https://files.example/";
+
+    /// `test` on a mirror that serves `files`, anything else a 404, and caches in
+    /// `cache`. With no files, a build must work from the cache alone.
+    pub fn mirror<T>(files: Files, cache: &Path, test: impl FnOnce(&Mirror) -> T) -> T {
+        let keys = keys();
+        let get = move |url: &str, _: u64, fetch: Fetch| {
+            assert_eq!(fetch == Fetch::Pinned, url.starts_with(PINNED), "{url}: {fetch:?}");
+            files.get(url).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{url}: 404")))
+        };
+        test(&Mirror { cache: cache.into(), keys: &keys, get: &get })
+    }
+
+    /// The lock of a board that names no package.
+    pub fn empty_lock(board: &Board) -> Lock {
+        Lock::for_board(board)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{testing::*, *};
+    use crate::apk::{Entry, member_len, testing::*};
 
     // The lock.
 
@@ -490,16 +558,6 @@ mod tests {
         dir
     }
 
-    /// `test` on a mirror that serves `files`, anything else a 404, and caches in
-    /// `cache`. With no files, a build must work from the cache alone.
-    fn mirror<T>(files: Files, cache: &Path, test: impl FnOnce(&Mirror) -> T) -> T {
-        let keys = keys();
-        let get = move |url: &str, _: u64| {
-            files.get(url).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{url}: 404")))
-        };
-        test(&Mirror { cache: cache.into(), keys: &keys, get: &get })
-    }
-
     fn lock_from(files: Files, profile: &str, cache: &Path) -> io::Result<Lock> {
         mirror(files, cache, |m| m.lock(&board(profile)))
     }
@@ -508,7 +566,7 @@ mod tests {
     /// `signer`, and whose community repository is empty.
     fn mirror_files(signer: &str) -> Files {
         let (bytes, entry) = package();
-        HashMap::from([
+        Files::from([
             (format!("{MAIN}/APKINDEX.tar.gz"), signed_index(signer, &[], &format!("{entry}\n")).0),
             (format!("{COMMUNITY}/APKINDEX.tar.gz"), signed_index(signer, &[], "").0),
             (format!("{MAIN}/linux-virt-1.0-r0.apk"), bytes),
@@ -734,7 +792,7 @@ mod tests {
             packages.len()
         );
         let inrelease = openpgp::testing::clearsign(&release, &[(&signer.key, signer.fingerprint)], 2000);
-        HashMap::from([
+        Files::from([
             (format!("{DISTS}/InRelease"), inrelease.into_bytes()),
             (format!("{DISTS}/main/binary-arm64/Packages"), packages.into_bytes()),
             (format!("{REPO}/{DEB_PATH}"), deb),
@@ -811,5 +869,29 @@ mod tests {
             let err = error(lock_from(files, &pinned.profile, &scratch("debian_refuses")));
             assert!(expected.iter().all(|e| err.contains(e)), "{expected:?}: {err}");
         }
+    }
+
+    // A file pinned by its hash.
+
+    /// A pinned file is downloaded once, then read from the cache; one whose hash is
+    /// not the pin's is refused, and deleted from the cache.
+    #[test]
+    fn a_pinned_file_is_checked_and_cached() {
+        let (url, bytes) = (Url::try_from(format!("{PINNED}fw.bin")).unwrap(), b"firmware".to_vec());
+        let pin = Sha256::try_from(sha256_hex(&bytes)).unwrap();
+        let cache = scratch("download");
+        let files = || Files::from([(url.to_string(), bytes.clone())]);
+        assert_eq!(mirror(files(), &cache, |m| m.download(&url, &pin)).unwrap(), bytes);
+        assert_eq!(mirror(Files::new(), &cache, |m| m.download(&url, &pin)).unwrap(), bytes);
+
+        let cached = cache.join("sha256").join(&*pin);
+        fs::write(&cached, b"firmwarf").unwrap();
+        let err = error(mirror(Files::new(), &cache, |m| m.download(&url, &pin)));
+        assert!(err.contains("SHA-256 is") && err.contains("deleted it"), "{err}");
+        assert!(!cached.exists());
+        let other = Files::from([(url.to_string(), b"other".to_vec())]);
+        let err = error(mirror(other, &cache, |m| m.download(&url, &pin)));
+        assert!(err.starts_with(&format!("{url}: SHA-256 is")) && err.ends_with(&format!("the profile pins {}", &*pin)), "{err}");
+        assert!(!cached.exists());
     }
 }
