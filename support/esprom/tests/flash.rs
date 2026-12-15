@@ -234,7 +234,8 @@ fn a_second_flash_starts_over() {
     assert!(fake.holds(&images));
 }
 
-/// Each wait as long as measured on the T4-S3, with a margin, and no longer.
+/// Each wait, counted from its request, as long as measured on the T4-S3, with a
+/// margin, and no longer.
 #[test]
 fn the_deadlines() {
     let images = [Image { offset: 0, data: vec![3; MIB as usize] }];
@@ -249,6 +250,6 @@ fn the_deadlines() {
     };
     assert!(near(longest(FLASH_BEGIN), 33), "{:?}", longest(FLASH_BEGIN));
     assert!(near(longest(SPI_FLASH_MD5), 11), "{:?}", longest(SPI_FLASH_MD5));
-    assert!(near(longest(FLASH_DATA), 3));
+    assert!(near(longest(FLASH_DATA), 3), "{:?}", longest(FLASH_DATA));
     assert!(fake.waits.iter().all(|(_, w)| *w <= Duration::from_secs(33)));
 }

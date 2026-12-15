@@ -114,8 +114,12 @@ pub struct FakeRom {
     /// sync replies, value words, the error byte of a success, the last two bytes, and
     /// the fields of GET_SECURITY_INFO the client does not check.
     pub sent: Vec<(u8, bool)>,
-    /// How long the client was willing to wait, at each read: (requests so far, wait).
+    /// How long after its last write the client would still wait, at each read:
+    /// (requests so far, wait). A command takes its deadline just before it writes,
+    /// so a slow machine doesn't shorten its wait here.
     pub waits: Vec<(usize, Duration)>,
+    /// When the client last wrote.
+    written_at: Instant,
     seed: u64,
     flash: BTreeMap<u32, Vec<u8>>,
     flash_size: u32,
@@ -152,6 +156,7 @@ impl FakeRom {
             out: VecDeque::new(),
             sent: vec![],
             waits: vec![],
+            written_at: Instant::now(),
             seed,
             flash: BTreeMap::new(),
             flash_size: DEFAULT_SIZE,
@@ -424,6 +429,7 @@ impl Port for FakeRom {
         if self.dead.is_some() {
             return Err(io::Error::from_raw_os_error(EIO));
         }
+        self.written_at = Instant::now();
         bytes.iter().for_each(|&b| self.receive(b));
         Ok(())
     }
@@ -435,7 +441,7 @@ impl Port for FakeRom {
             Some(false) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Some(true) => return Err(io::Error::from_raw_os_error(EIO)),
         }
-        self.waits.push((self.requests.len(), deadline.saturating_duration_since(Instant::now())));
+        self.waits.push((self.requests.len(), deadline.saturating_duration_since(self.written_at)));
         let n = buf.len().min(self.out.len());
         buf.iter_mut().zip(self.out.drain(..n)).for_each(|(b, x)| *b = x);
         Ok(n)
