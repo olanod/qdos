@@ -46,9 +46,10 @@
 //! ```
 //!
 //! What the other end sends is untrusted. A datagram over its type's limits, with
-//! more descriptors than it may carry, or that does not decode whole, with each
-//! descriptor taken by a field of it, is an error for that message alone, never a
-//! partial value: its descriptors are closed, and the next message still comes.
+//! more descriptors than it may carry, or that does not decode whole, or whose
+//! descriptors are not each taken by one field, is an error for that message alone,
+//! never a partial value: its descriptors are closed, and the next message still
+//! comes.
 //!
 //! [`Conduit::try_send`] and [`Conduit::try_recv`] never wait: each passes
 //! `MSG_DONTWAIT`, and none relies on the socket's `O_NONBLOCK`, which another
@@ -81,7 +82,7 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 
-use fd::{Fault, Table};
+use fd::{Table, scope};
 
 /// The ceiling of [`Message::MAX_LEN`]: 64 KiB, which a socket's default buffer
 /// holds three times.
@@ -161,6 +162,8 @@ pub enum Error {
     EmptyMessage,
     Encode(postcard::Error),
     Decode(DecodeError),
+    /// The socket failed; or a descriptor of this one message could not be copied
+    /// (such as at `EMFILE`), after which the conduit still works.
     Io(io::Error),
 }
 
@@ -231,13 +234,18 @@ impl std::error::Error for DecodeError {}
 /// sequence of unknown length, and for a descriptor field, which only a conduit
 /// sends.
 pub fn encode<T: Serialize>(msg: &T) -> postcard::Result<Vec<u8>> {
-    postcard::to_allocvec(msg)
+    scope(None, || postcard::to_allocvec(msg)).0
 }
 
 /// The message `datagram` holds, all of it: postcard's own `from_bytes` ignores
 /// what follows a message. Fails for a descriptor field, which only a conduit
 /// receives.
 pub fn decode<'a, T: Deserialize<'a>>(datagram: &'a [u8]) -> Result<T, DecodeError> {
+    scope(None, || whole(datagram)).0
+}
+
+/// The message `datagram` holds, all of it, with the thread's table.
+fn whole<'a, T: Deserialize<'a>>(datagram: &'a [u8]) -> Result<T, DecodeError> {
     match postcard::take_from_bytes(datagram) {
         Ok((msg, [])) => Ok(msg),
         Ok((_, rest)) => Err(DecodeError::Trailing(rest.len())),
@@ -247,18 +255,16 @@ pub fn decode<'a, T: Deserialize<'a>>(datagram: &'a [u8]) -> Result<T, DecodeErr
 
 /// The message `datagram` and `fds` hold, each descriptor taken by a field. Those
 /// of a message refused are closed.
-fn decode_with_fds<R: Message>(datagram: &[u8], fds: Vec<OwnedFd>) -> Result<R, DecodeError> {
-    let (msg, table) = Table::decoding(fds).scope(|| decode(datagram));
-    match table.fault {
-        Some(Fault::Missing(i)) => return Err(DecodeError::MissingFd(i)),
-        Some(Fault::Wrong(i)) => return Err(DecodeError::WrongFd(i)),
-        // A decode makes no copy.
-        Some(Fault::TooMany | Fault::Dup(_)) | None => {}
+fn decode_with_fds<R: Message>(datagram: &[u8], fds: Vec<OwnedFd>) -> Result<R, Error> {
+    let (msg, table) = scope(Some(Table::decoding(fds)), || whole(datagram));
+    let table = table.unwrap_or_default();
+    if let Some(fault) = table.fault {
+        return Err(fault);
     }
-    let msg = msg?;
+    let msg = msg.map_err(Error::Decode)?;
     match table.fds.iter().flatten().count() {
         0 => Ok(msg),
-        unused => Err(DecodeError::UnusedFds(unused)),
+        unused => Err(Error::Decode(DecodeError::UnusedFds(unused))),
     }
 }
 
@@ -357,7 +363,7 @@ impl<S: Message, R: Message> Conduit<S, R> {
         if got.flags.contains(ReturnFlags::CTRUNC) || fds.len() > R::MAX_FDS {
             return Err(Error::TooManyFds { max: R::MAX_FDS });
         }
-        decode_with_fds(datagram, fds).map(Some).map_err(Error::Decode)
+        decode_with_fds(datagram, fds).map(Some)
     }
 
     /// The next message, waiting for one.
@@ -388,18 +394,19 @@ impl<S: Message, R: Message> TryFrom<OwnedFd> for Conduit<S, R> {
     }
 }
 
-/// A conduit is a field of a message as its socket is ([`fd`]). Its receiver takes
-/// it as [`Conduit::try_from`] does, and it must come from a maker that holds no
-/// copy of it once it is sent.
+/// A conduit is a field of a message as its socket is ([`fd`]).
 impl<S, R> Serialize for Conduit<S, R> {
     fn serialize<Z: Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
         fd::serialize(&self.socket, serializer)
     }
 }
 
+/// A conduit received is checked as [`Conduit::try_from`] checks, with its caveat: a
+/// sender that may keep a copy of it can turn on `SO_PASSPIDFD`, and its datagrams
+/// then leak a descriptor each. Such a conduit is safe only with `R::MAX_FDS` 0.
 impl<'de, S: Message, R: Message> Deserialize<'de> for Conduit<S, R> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        fd::take(deserializer, Conduit::try_from)
+        fd::take(deserializer, |socket| Conduit::try_from(socket).ok())
     }
 }
 
@@ -415,7 +422,7 @@ pub struct Datagram<S> {
 
 impl<S> fmt::Debug for Datagram<S> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Datagram").field("len", &self.bytes.len()).field("fds", &self.fds.len()).finish()
+        f.debug_struct("Datagram").field("len", &self.bytes.len()).finish()
     }
 }
 
@@ -423,12 +430,11 @@ impl<S: Message> Datagram<S> {
     /// `msg` encoded; fails if it is over `S::MAX_LEN` or `S::MAX_FDS`, or encodes to
     /// nothing.
     pub fn new(msg: &S) -> Result<Self, Error> {
-        let (bytes, table) = Table::encoding(S::MAX_FDS).scope(|| encode(msg));
-        match table.fault {
-            Some(Fault::TooMany) => return Err(Error::TooManyFds { max: S::MAX_FDS }),
-            Some(Fault::Dup(e)) => return Err(Error::Io(e)),
-            // An encode takes none.
-            Some(Fault::Missing(_) | Fault::Wrong(_)) | None => {}
+        const { assert!(fits::<S>(), "a message type over LEN_CEILING or FDS_CEILING") };
+        let (bytes, table) = scope(Some(Table::encoding(S::MAX_FDS)), || postcard::to_allocvec(msg));
+        let table = table.unwrap_or_default();
+        if let Some(fault) = table.fault {
+            return Err(fault);
         }
         let bytes = bytes.map_err(Error::Encode)?;
         let fds = table.fds.into_iter().flatten().collect();

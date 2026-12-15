@@ -106,7 +106,7 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// An input device's, a card's lease, or a conduit's socket.
+    /// One: an input device, a card's lease, or a conduit's socket.
     const MAX_FDS: usize = 1;
 }
 

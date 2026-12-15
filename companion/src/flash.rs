@@ -147,6 +147,6 @@ mod tests {
     #[test]
     fn commands_fit_their_limit() {
         let largest = Command::Flash { flash_size: u32::MAX, firmware: tempfile::tempfile().unwrap() };
-        assert_eq!(format!("{:?}", Datagram::new(&largest).unwrap()), "Datagram { len: 7, fds: 1 }");
+        Datagram::new(&largest).unwrap();
     }
 }

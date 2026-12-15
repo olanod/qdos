@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use companion::{Command, Device, Report, SYSTEM_FD, SystemEnd, TTY_FD};
+use companion::{Device, Report, SYSTEM_FD, SystemEnd, TTY_FD};
 use conduits::{Error, TrySend, tokio::recv};
 use tokio::{
     io::{Interest, unix::AsyncFd},
@@ -27,7 +27,7 @@ use tokio::{
 use tracing::{info, warn};
 
 use crate::child::{Backoff, Child, Failure};
-use firmware::{Carried, Firmware, Hand, OutOfTurn};
+use firmware::{Carried, Firmware, OutOfTurn};
 
 const PROGRAM: &str = "/companion";
 /// The board's MCU device, which the image names if it has a companion.
@@ -202,17 +202,17 @@ async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: 
     firmware.started(std::time::Instant::now());
     loop {
         let silence = firmware.deadline().map(Instant::from_std);
-        let hand = tokio::select! {
+        let command = tokio::select! {
             received = recv(socket) => {
                 let report = match received {
                     Ok(report) => report,
                     Err(e) => return Fault::Received(e),
                 };
                 log(report);
-                let hand = block_in_place(|| firmware.report(report, std::time::Instant::now()));
+                let command = block_in_place(|| firmware.report(report, std::time::Instant::now()));
                 sleep(GAP).await;
-                match hand {
-                    Ok(hand) => hand,
+                match command {
+                    Ok(command) => command,
                     Err(OutOfTurn(report)) => return Fault::OutOfTurn(report),
                 }
             }
@@ -225,8 +225,8 @@ async fn serve(socket: &AsyncFd<SystemEnd>, firmware: &mut Firmware, committed: 
         };
         // Never waits: the companion reads its commands, and one fits a socket's
         // buffer many times, so a full socket is its fault.
-        if let Some(Hand { flash_size, file: firmware }) = hand {
-            match socket.get_ref().try_send(&Command::Flash { flash_size, firmware }) {
+        if let Some(command) = command {
+            match socket.get_ref().try_send(&command) {
                 Ok(TrySend::Sent) => {}
                 Ok(TrySend::Full) => return Fault::Unread,
                 Err(e) => return Fault::NotSent(e),

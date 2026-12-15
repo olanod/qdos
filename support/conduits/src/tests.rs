@@ -1,10 +1,17 @@
 use super::*;
 use rustix::{
     fs::{OFlags, fcntl_getfl},
-    io::{FdFlags, fcntl_getfd, read},
+    io::{FdFlags, fcntl_getfd, read, write},
     pipe::{PipeFlags, pipe_with},
 };
-use std::{thread, time::Duration};
+use serde::{de, ser::SerializeTuple};
+use std::{
+    cell::RefCell,
+    panic::{self, AssertUnwindSafe},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 /// What an app might send: short, with no descriptor.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -54,6 +61,11 @@ fn pair() -> (App, System) {
 
 fn device(fd: BorrowedFd<'_>) -> Answer {
     Answer::Device { name: "event3".into(), fd: fd.try_clone_to_owned().unwrap() }
+}
+
+/// A device's bytes, with the index of its descriptor.
+fn device_bytes(index: u8) -> Vec<u8> {
+    [&[0, 6][..], b"event3", &[index]].concat()
 }
 
 /// A conduit, and the bare socket of its other end, which is hostile.
@@ -202,11 +214,11 @@ fn each_fault_is_an_error_for_its_message_alone() {
 fn each_descriptor_is_taken_by_one_field() {
     let (app, theirs) = hostile::<Ask, Answer>();
     let tracer = Tracer::new();
-    let device = |index| [&[0, 6][..], b"event3", &[index]].concat();
     let cases: [(&[u8], usize, DecodeError); 6] = [
-        (&device(0), 0, DecodeError::MissingFd(0)),
-        (&device(1), 1, DecodeError::MissingFd(1)),
-        (&device(255), 1, DecodeError::MissingFd(255)),
+        (&device_bytes(0), 0, DecodeError::MissingFd(0)),
+        (&device_bytes(1), 1, DecodeError::MissingFd(1)),
+        (&device_bytes(255), 1, DecodeError::MissingFd(255)),
+        // A `Bulk`, which takes none.
         (&[1, 1, 7], 1, DecodeError::UnusedFds(1)),
         // The first field takes it, and the second finds it gone.
         (&[2, 0, 0], 1, DecodeError::MissingFd(0)),
@@ -220,9 +232,183 @@ fn each_descriptor_is_taken_by_one_field() {
             got => panic!("{bytes:?}: {got:?}"),
         }
     }
-    raw_send(&theirs, &device(0), &[tracer.fd()]);
+    raw_send(&theirs, &device_bytes(0), &[tracer.fd()]);
     assert!(matches!(app.try_recv(), Ok(Some(Answer::Device { .. }))));
     assert!(tracer.all_closed());
+}
+
+/// A descriptor field by reference.
+struct Field<'a>(&'a OwnedFd);
+
+impl Serialize for Field<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        fd::serialize(self.0, serializer)
+    }
+}
+
+/// A message whose encode panics once its descriptor is copied.
+struct Bomb(OwnedFd);
+
+impl Serialize for Bomb {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        tuple.serialize_element(&Field(&self.0))?;
+        panic!("bomb");
+    }
+}
+
+impl<'de> Deserialize<'de> for Bomb {
+    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+        Err(de::Error::custom("never received"))
+    }
+}
+
+impl Message for Bomb {
+    const MAX_LEN: usize = 8;
+    const MAX_FDS: usize = 1;
+}
+
+#[test]
+fn a_panic_mid_encode_leaves_no_table_nor_descriptor() {
+    let tracer = Tracer::new();
+    let bomb = Bomb(tracer.fd().try_clone_to_owned().unwrap());
+    assert!(panic::catch_unwind(AssertUnwindSafe(|| Datagram::new(&bomb))).is_err());
+    drop(bomb);
+    // No table is left: a bare encode still refuses a descriptor.
+    assert!(encode(&device(tracer.fd())).is_err());
+    assert!(tracer.all_closed());
+}
+
+/// A message whose encode and decode try a bare `encode` and `decode` of a
+/// descriptor field first.
+struct Sneaky(OwnedFd);
+
+impl Message for Sneaky {
+    const MAX_LEN: usize = 1;
+    const MAX_FDS: usize = 1;
+}
+
+impl Serialize for Sneaky {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        assert!(encode(&Field(&self.0)).is_err(), "a bare encode took a descriptor");
+        fd::serialize(&self.0, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Sneaky {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        assert!(decode::<Answer>(&device_bytes(0)).is_err(), "a bare decode took a descriptor");
+        fd::deserialize(deserializer).map(Sneaky)
+    }
+}
+
+/// Within a conduit's send or receive, `encode` and `decode` still refuse a
+/// descriptor field, and leave the message's own alone.
+#[test]
+fn a_bare_encode_or_decode_within_a_send_takes_no_descriptor() {
+    let (ours, theirs) = Conduit::<Sneaky, Sneaky>::pair().unwrap();
+    let tracer = Tracer::new();
+    ours.send(&Sneaky(tracer.fd().try_clone_to_owned().unwrap())).unwrap();
+    let Sneaky(fd) = theirs.recv().unwrap();
+    assert_eq!(write(&fd, b"x"), Ok(1));
+    assert_eq!(read(&tracer.read, &mut [0]), Ok(1));
+    drop(fd);
+    assert!(tracer.all_closed());
+}
+
+/// Sends from its drop, at a thread's end, once the thread's table is gone: a
+/// message without a descriptor, then one with.
+struct AtExit(System, App, mpsc::Sender<(bool, bool)>);
+
+impl Drop for AtExit {
+    fn drop(&mut self) {
+        let plain = self.0.send(&Answer::Bulk(vec![1])).is_ok() && self.1.recv().is_ok();
+        let with_fd = self.0.send(&device(self.0.as_fd())).is_ok();
+        self.2.send((plain, with_fd)).unwrap();
+    }
+}
+
+thread_local! {
+    static AT_EXIT: RefCell<Option<AtExit>> = const { RefCell::new(None) };
+}
+
+/// Where the thread's locals are gone, a message without a descriptor still goes,
+/// and one with a descriptor is an error.
+#[test]
+fn a_send_at_a_thread_end_has_no_table() {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (app, system) = pair();
+        // Set first, so that it is dropped after the table.
+        AT_EXIT.set(Some(AtExit(system, app, tx)));
+        let (app, system) = pair();
+        system.send(&device(app.as_fd())).unwrap();
+    })
+    .join()
+    .unwrap();
+    assert_eq!(rx.recv().unwrap(), (true, false));
+}
+
+thread_local! {
+    /// The conduit a [`Nested`] sends and receives another message on.
+    static INNER: RefCell<Option<(App, System)>> = const { RefCell::new(None) };
+}
+
+/// A message whose encode sends a message with a descriptor on another conduit,
+/// between its own two, and whose decode receives it.
+struct Nested {
+    first: OwnedFd,
+    last: OwnedFd,
+}
+
+impl Message for Nested {
+    const MAX_LEN: usize = 2;
+    const MAX_FDS: usize = 2;
+}
+
+impl Serialize for Nested {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        tuple.serialize_element(&Field(&self.first))?;
+        INNER.with_borrow(|inner| inner.as_ref().unwrap().1.send(&device(self.first.as_fd())).unwrap());
+        tuple.serialize_element(&Field(&self.last))?;
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Nested {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Inner;
+        impl<'de> Deserialize<'de> for Inner {
+            fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+                let received = INNER.with_borrow(|inner| inner.as_ref().unwrap().0.recv().unwrap());
+                assert!(matches!(received, Answer::Device { .. }));
+                Ok(Inner)
+            }
+        }
+        #[derive(Deserialize)]
+        struct Fields(#[serde(with = "fd")] OwnedFd, Inner, #[serde(with = "fd")] OwnedFd);
+        let Fields(first, Inner, last) = Fields::deserialize(deserializer)?;
+        Ok(Nested { first, last })
+    }
+}
+
+/// A send or a receive within another's encode or decode has a table of its own, and
+/// the outer one's is back after it.
+#[test]
+fn a_nested_send_and_receive_keep_their_own_tables() {
+    INNER.set(Some(pair()));
+    let (ours, theirs) = Conduit::<Nested, Nested>::pair().unwrap();
+    let (first, last) = (Tracer::new(), Tracer::new());
+    let owned = |tracer: &Tracer| tracer.fd().try_clone_to_owned().unwrap();
+    ours.send(&Nested { first: owned(&first), last: owned(&last) }).unwrap();
+    let Nested { first: one, last: two } = theirs.recv().unwrap();
+    for (fd, tracer) in [(one, &first), (two, &last)] {
+        assert_eq!(write(&fd, b"x"), Ok(1));
+        assert_eq!(read(&tracer.read, &mut [0]), Ok(1));
+    }
+    INNER.set(None);
+    assert!(first.all_closed() && last.all_closed());
 }
 
 #[test]
@@ -243,13 +429,12 @@ fn an_end_that_takes_no_descriptor_refuses_one() {
 fn no_more_descriptors_come_than_the_type_takes() {
     let (app, theirs) = hostile::<Ask, Answer>();
     let tracer = Tracer::new();
-    let two = [2, 0, 1];
     for count in 0..=FDS_CEILING + 4 {
-        raw_send(&theirs, &two, &vec![tracer.fd(); count]);
+        raw_send(&theirs, &device_bytes(0), &vec![tracer.fd(); count]);
         let got = app.try_recv();
         match count {
             0 => assert!(matches!(got, Err(Error::Decode(DecodeError::MissingFd(0))))),
-            1 => assert!(matches!(got, Err(Error::Decode(DecodeError::MissingFd(1))))),
+            1 => assert!(matches!(got, Ok(Some(Answer::Device { .. })))),
             _ => assert!(matches!(got, Err(Error::TooManyFds { max: 1 })), "{count} descriptors"),
         }
     }

@@ -310,7 +310,7 @@ impl Connection {
             }
             self.mailbox.as_ref().expect("connected at the Hello").take()
         };
-        opened.for_each(|update| self.queue(update));
+        opened.for_each(|(app, socket)| self.queue(Update::Conduit { app, socket }));
     }
 
     /// `msg` as one datagram, or none, logged, if it is over the limit: the app
@@ -328,6 +328,11 @@ impl Connection {
     /// - a message over the limit, which the app would refuse and is never cut;
     /// - a device that cannot be opened, which is not announced;
     /// - a device the app was not given, which is not taken back.
+    ///
+    /// A device whose announcement does not encode (over `MAX_LEN`, a bug of this
+    /// build, or `EMFILE` as its descriptor is copied) is not held, and the one it
+    /// replaces is gone already. That is only logged, and not tried again: the
+    /// state after a `Lagged` would fail the same way.
     fn outgoing(&mut self, update: Update) -> Option<Datagram<ToUser>> {
         // First: an app not granted a card must not open it, which would make it
         // the card's master.

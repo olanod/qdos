@@ -272,10 +272,10 @@ impl Rig {
     /// reads the image from the descriptor, flashes it, says how that went, and
     /// runs a new session. Killed in the middle, it says nothing more, and the
     /// system starts it again.
-    fn flash(&mut self, hand: Hand, now: Instant) {
+    fn flash(&mut self, Command::Flash { flash_size, firmware }: Command, now: Instant) {
         self.commands += 1;
         self.tell(Report::Flashing, now);
-        let flashed = read_image(&hand.file).and_then(|image| flash(&mut self.board, &image, hand.flash_size));
+        let flashed = read_image(&firmware).and_then(|image| flash(&mut self.board, &image, flash_size));
         if self.board.killed {
             (self.board.killed, self.board.kill_at) = (false, None);
             self.firmware.ended();

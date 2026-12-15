@@ -10,10 +10,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use qdos::{
-    Update,
-    apps::{App, Name},
-};
+use qdos::apps::{App, Name};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
 use tokio::sync::Notify;
 use tracing::warn;
@@ -101,10 +98,10 @@ impl Mailbox {
         self.wake.notified().await;
     }
 
-    /// The ends that wait for the app, each in the update it goes in.
-    pub fn take(&self) -> impl Iterator<Item = Update> + use<> {
+    /// The ends that wait for the app, each with the app at the other end.
+    pub fn take(&self) -> impl Iterator<Item = (Name, OwnedFd)> + use<> {
         let ends = self.mailboxes.lock().get_mut(&self.app).map(|waiting| mem::take(&mut waiting.ends));
-        ends.into_iter().flatten().map(|(app, socket)| Update::Conduit { app, socket })
+        ends.into_iter().flatten()
     }
 }
 
@@ -188,11 +185,7 @@ pub mod tests {
 
     /// The ends that wait for `mailbox`'s app, by the app at the other end.
     fn ends(mailbox: &Mailbox) -> Vec<(String, OwnedFd)> {
-        let end = |update| match update {
-            Update::Conduit { app, socket } => (app.to_string(), socket),
-            update => panic!("{update:?}"),
-        };
-        mailbox.take().map(end).collect()
+        mailbox.take().map(|(app, end)| (app.to_string(), end)).collect()
     }
 
     /// The end of a new conduit to `other`, the one end that waits for `mailbox`'s app.
