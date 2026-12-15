@@ -176,26 +176,42 @@ mod tests {
         }
     }
 
-    /// The slot's `dtb` goes through the board's `dtb_remove`, and is taken as it is
-    /// without one.
+    /// The slot's `dtb` is the package's, which `install` put in the output directory,
+    /// or the board's own file; either must be a whole flattened device tree.
     #[test]
-    fn the_slot_device_tree_goes_through_dtb_remove() {
+    fn the_slot_takes_the_device_tree_of_the_package_or_the_board() {
         let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/qdboot-test-slot");
         fs::create_dir_all(&out).unwrap();
-        for (name, bytes) in [("vmlinuz", &b"kernel"[..]), ("initrd.cpio", b"initrd"), ("a.dtb", b"not a tree")] {
+        let tree = b"\xd0\x0d\xfe\xed\0\0\0\x0ctree";
+        let files: [(&str, &[u8]); 6] = [
+            ("vmlinuz", b"kernel"),
+            ("initrd.cpio", b"initrd"),
+            ("a.dtb", tree),
+            ("long.dtb", &[&tree[..], b"!"].concat()),
+            ("not.dtb", b"\xd0\x0d\xfe\xee\0\0\0\x0ctree"),
+            ("short.dtb", b"\xd0\x0d\xfe\xed\0\0"),
+        ];
+        for (name, bytes) in files {
             fs::write(out.join(name), bytes).unwrap();
         }
-        let slot = |remove: &str| {
+        let slot = |dtb: &str| {
             let profile = format!(
-                "arch = \"x86_64\"\n[boot]\nimage = \"a.img\"\nkernel = \"vmlinuz\"\ncmdline = \"\"\nfirst_partition = 2048\n\
-                 dtb = \"usr/a.dtb\"\ndtb_remove = [{remove}]\n"
+                "arch = \"x86_64\"\n[boot]\nimage = \"a.img\"\nkernel = \"vmlinuz\"\ncmdline = \"\"\nfirst_partition = 2048\n{dtb}\n"
             );
             let board: board::Board = toml::from_str(&profile).unwrap();
             installer::slot(&out, &board, board.boot.as_ref().unwrap()).map(drop)
         };
-        slot("").unwrap();
-        let err = slot("\"/soc/mmc/uhs\"").unwrap_err().to_string();
-        assert!(err.contains("a.dtb: not a flattened device tree: "), "{err}");
+        slot("dtb = \"usr/a.dtb\"").unwrap();
+        slot(&format!("dtb_file = \"{}\"", out.join("a.dtb").display())).unwrap();
+        for (file, expected) in [
+            ("b.dtb", "b.dtb: No such file or directory (os error 2)"),
+            ("long.dtb", "long.dtb: the device tree says it is 12 bytes, the file has 13"),
+            ("not.dtb", "not.dtb: not a flattened device tree"),
+            ("short.dtb", "short.dtb: not a flattened device tree"),
+        ] {
+            let err = slot(&format!("dtb_file = \"{}\"", out.join(file).display())).unwrap_err().to_string();
+            assert!(err.ends_with(&format!("qdboot-test-slot/{expected}")), "{err}");
+        }
     }
 
     fn parse(args: &[&str]) -> Result<Option<installer::Signing>> {

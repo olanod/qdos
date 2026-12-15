@@ -121,20 +121,26 @@ pub fn slot(out_dir: &Path, board: &Board, boot: &Boot) -> Result<SlotImage> {
     let initrd = read(Path::new("initrd.cpio"))?;
     // Read by the boot script with `env import -t`.
     let cmdline = format!("bootargs={}\n", boot.cmdline);
-    // The board's own or the package's, less the properties the board removes, if any.
-    let dtb = match boot.dtb_file.clone().or_else(|| boot.dtb_output().map(|path| out_dir.join(path))) {
-        Some(path) => {
-            let mut dtb = fs::read(&path).map_err(|e| eyre!("{}: {e}", path.display()))?;
-            if !boot.dtb_remove.is_empty() {
-                image::fdt::remove_properties(&mut dtb, &boot.dtb_remove).map_err(|e| eyre!("{}: {e}", path.display()))?;
-            }
-            Some(dtb)
-        }
-        None => None,
-    };
+    // The board's own, or the package's.
+    let dtb = boot.dtb_file.clone().or_else(|| boot.dtb_output().map(|path| out_dir.join(path)));
+    let dtb = dtb.map(|path| fs::read(&path).and_then(|dtb| check_dtb(&dtb).map(|()| dtb)).map_err(|e| eyre!("{}: {e}", path.display())));
+    let dtb = dtb.transpose()?;
     let mut files = vec![("Image", &kernel[..]), ("initrd", &initrd[..]), ("cmdline", cmdline.as_bytes())];
     files.extend(dtb.as_deref().map(|dtb| ("dtb", dtb)));
     Ok(SlotImage::new(&files)?)
+}
+
+/// Fails unless `dtb` is a flattened device tree as long as its header says: it
+/// starts with the magic number, then the total size, both big-endian.
+fn check_dtb(dtb: &[u8]) -> io::Result<()> {
+    let be32 = |at: usize| dtb.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes);
+    match (be32(0), be32(4)) {
+        (Some(0xd00d_feed), Some(size)) if size as usize == dtb.len() => Ok(()),
+        (Some(0xd00d_feed), Some(size)) => {
+            Err(io::Error::other(format!("the device tree says it is {size} bytes, the file has {}", dtb.len())))
+        }
+        _ => Err(io::Error::other("not a flattened device tree")),
+    }
 }
 
 /// How to sign the update bundle written next to the image.

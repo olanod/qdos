@@ -111,14 +111,10 @@ pub struct Boot {
     pub image: Name,
     /// The kernel's file name in the package's `boot/`, or at a tarball's root.
     pub kernel: Name,
-    /// Its path in the kernel package; it becomes the slot's `dtb`.
+    /// Its path in the kernel package; it becomes the slot's `dtb` as it is.
     pub dtb: Option<RelativePath>,
     /// Or a device tree beside the profile, relative to its directory, taken as it is.
     pub dtb_file: Option<PathBuf>,
-    /// Properties taken out of the slot's `dtb`, each its node's full path then its
-    /// name. One the tree lacks fails the build.
-    #[serde(default)]
-    pub dtb_remove: Vec<String>,
     pub cmdline: String,
     /// In 512-byte sectors.
     pub first_partition: u64,
@@ -408,12 +404,6 @@ impl Board {
                 profile.display()
             )));
         }
-        if board.boot.as_ref().is_some_and(|b| b.dtb.is_none() && b.dtb_file.is_none() && !b.dtb_remove.is_empty()) {
-            return Err(io::Error::other(format!(
-                "{}: `dtb_remove` without a `dtb` to remove from",
-                profile.display()
-            )));
-        }
         if board.boot.as_ref().is_some_and(|b| b.firmware.is_none() && b.uboot_env.is_some()) {
             return Err(io::Error::other(format!(
                 "{}: `uboot_env` without a `firmware` to take the default environment from",
@@ -533,7 +523,6 @@ mod tests {
             // A distro's.
             (format!("{X86}user = \"qdos-user-test\"\n"), "unknown field `user`"),
             ("arch = \"aarch64\"\npackages = [\"linux-virt\"]\n".into(), "without an `alpine` release"),
-            (format!("{BOOT}dtb_remove = [\"/soc/mmc/uhs\"]\n"), "`dtb_remove` without a `dtb` to remove from"),
             (format!("{BOOT}dtb = \"a.dtb\"\ndtb_file = \"b.dtb\"\n"), "both a `dtb` and a `dtb_file`"),
             (format!("{X86}{}", tarball(&SHA256.to_uppercase(), "")), "is not a SHA-256 in lower-case hex"),
             (format!("{X86}{}", tarball(&SHA256[1..], "")), "is not a SHA-256 in lower-case hex"),
@@ -553,8 +542,6 @@ mod tests {
 
     #[test]
     fn a_profile_gives_its_device_tree_environment_and_companion() {
-        let boot = load("dtb-remove", &format!("{BOOT}dtb = \"a.dtb\"\ndtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap().boot.unwrap();
-        assert_eq!(boot.dtb_remove, ["/soc/mmc/uhs"]);
         // Beside the profile, as its keys are.
         let boot = load("dtb-file", &format!("{BOOT}dtb_file = \"a7z.dtb\"\n")).unwrap().boot.unwrap();
         assert!(boot.dtb_file.unwrap().ends_with("target/test-qdboot/a7z.dtb"));
