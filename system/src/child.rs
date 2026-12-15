@@ -80,12 +80,19 @@ impl<F: fmt::Display> fmt::Display for Failure<F> {
     }
 }
 
-/// A started process, which nobody else reaps.
+/// A started process, which nobody else reaps. Dropped, it kills the process and
+/// whatever it started.
 pub struct Child {
     pub pid: u32,
     pidfd: AsyncFd<OwnedFd>,
     /// Its cgroup's `cgroup.kill`, which kills it and whatever it started.
     cgroup_kill: Option<OwnedFd>,
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
 impl Child {

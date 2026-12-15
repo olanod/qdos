@@ -298,7 +298,6 @@ impl Drop for Process {
         if let Some(why) = events.and_then(|(own, all)| oom_kill(&own, &all)) {
             warn!("App {} was killed for want of memory: {why}", self.name);
         }
-        self.child.kill();
     }
 }
 
