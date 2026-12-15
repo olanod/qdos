@@ -17,7 +17,7 @@ use std::{
 };
 
 use companion::{Command, Device, Report, SYSTEM_FD, SystemEnd, TTY_FD};
-use conduits::{Error, TrySend};
+use conduits::{Error, TrySend, tokio::recv};
 use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::{oneshot, watch},
@@ -26,10 +26,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::{
-    child::{Backoff, Child, Failure},
-    conduit::recv,
-};
+use crate::child::{Backoff, Child, Failure};
 use firmware::{Carried, Firmware, Hand, OutOfTurn};
 
 const PROGRAM: &str = "/companion";

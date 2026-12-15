@@ -14,7 +14,7 @@ tokio = { version = "1.49.0", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.22"
 signal-hook = "0.4.3"
-qdos-system-api = { path = "../system-api" }
+qdos = { path = "../qdos" }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
 btrfs = { path = "../support/btrfs" }
@@ -25,7 +25,7 @@ postcard = { version = "1", default-features = false, features = ["alloc"], opti
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
 etherparse = "0.19"
 companion = { path = "../companion", optional = true }
-conduits = { path = "../support/conduits" }
+conduits = { path = "../support/conduits", features = ["tokio"] }
 # The MCU firmware's identity, and the checks of what it is flashed with.
 esprom = { path = "../support/esprom", optional = true }
 tty = { path = "../support/tty", optional = true }

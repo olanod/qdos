@@ -1,4 +1,4 @@
-//! An app's connection: a conduit of `system-api`'s messages. The app is less
+//! An app's connection: a conduit of `qdos`'s messages. The app is less
 //! privileged than the daemon, so whatever it sends is checked, and nothing it does
 //! or fails to do can block the daemon or make it hold more than the bus's capacity
 //! of events.
@@ -9,7 +9,7 @@
 //! holds an open file of each to take it back.
 //!
 //! The app's ends of new conduits to other apps come through its [`Mailbox`], under
-//! the rules in `qdos_system_api::apps` ("Conduits"). No other app hears of them,
+//! the rules in `qdos::apps` ("Conduits"). No other app hears of them,
 //! and the connection holds an end only until it is out.
 
 use std::{
@@ -18,8 +18,11 @@ use std::{
     os::fd::{AsFd, OwnedFd},
 };
 
-use conduits::{Datagram, Error, TrySend};
-use qdos_system_api::{
+use conduits::{
+    Datagram, Error, TrySend,
+    tokio::{recv, send_datagram},
+};
+use qdos::{
     Event, FromUser, Reply, Request, SystemEnd, ToUser, VERSION,
     apps::{App, Grant, Name},
     display, input, system,
@@ -40,10 +43,7 @@ use super::{
     Essential,
     mailboxes::{Mailbox, Mailboxes},
 };
-use crate::{
-    bus::{Bus, Sent},
-    conduit::{recv, send_datagram},
-};
+use crate::bus::{Bus, Sent};
 
 /// A device an app can be given.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -432,7 +432,7 @@ mod tests {
     };
 
     use conduits::{DecodeError, Message, encode};
-    use qdos_system_api::{AppEnd, apps};
+    use qdos::{AppEnd, apps};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use tokio::{task::JoinHandle, time::timeout};
 

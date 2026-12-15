@@ -1,5 +1,5 @@
 //! The conduits between the apps a distro names, under the rules in
-//! `qdos_system_api::apps` ("Conduits"): which apps are connected, and the ends of
+//! `qdos::apps` ("Conduits"): which apps are connected, and the ends of
 //! new conduits that wait to go out to each. The daemon only makes each socket pair
 //! and hands out its two ends; it never reads or writes one.
 
@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use qdos_system_api::{
+use qdos::{
     ToUser,
     apps::{App, Name},
 };

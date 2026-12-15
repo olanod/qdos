@@ -1,11 +1,49 @@
-//! The protocol between the daemon and each app, over the conduit the daemon starts
-//! it with ([`AppEnd`], [`SystemEnd`]), which carries one message per datagram and a
-//! device's descriptor with its event, or a conduit's socket. Both sides are always
-//! the same build, so the version in the first message only has to fail loudly when
-//! they are not. And the apps' manifest, encoded the same way ([`encode`]).
+//! What an app links to talk to the system. It connects with [`System::connect`],
+//! which says Hello and waits for the system's; then each [`Update`] comes with the
+//! descriptor it carries, if any:
 //!
-//! The daemon decodes what apps send, so this crate is held to the rules for
-//! untrusted input.
+//! ```no_run
+//! use std::os::fd::{FromRawFd, OwnedFd};
+//!
+//! use qdos::{Update, conduits::Conduit};
+//! # #[derive(serde::Serialize, serde::Deserialize)]
+//! # struct Greeting(String);
+//! # impl qdos::conduits::Message for Greeting {
+//! #     const MAX_LEN: usize = 64;
+//! # }
+//!
+//! // SAFETY: the system starts each app with its connection at CONNECTION_FD.
+//! let sys = qdos::System::connect(unsafe { OwnedFd::from_raw_fd(qdos::CONNECTION_FD) })?;
+//! sys.ready()?;
+//! loop {
+//!     match sys.next()? {
+//!         Update::Event(event) => println!("{event:?}"),
+//!         Update::Input { info, fd } => println!("{} to read from {fd:?}", info.name),
+//!         Update::Display { info, lease } => println!("{} to draw on through {lease:?}", info.card),
+//!         Update::Conduit { app, socket } => {
+//!             // The two apps' own messages.
+//!             let greetings: Conduit<Greeting, Greeting> = socket.try_into()?;
+//!             println!("a conduit to {app}: {greetings:?}");
+//!         }
+//!         Update::Reply { id, reply } => println!("request {id}: {reply:?}"),
+//!         Update::Lagged => println!("events were lost: the state follows"),
+//!     }
+//! }
+//! # Ok::<(), qdos::Error>(())
+//! ```
+//!
+//! Its descriptor ([`AsFd`](std::os::fd::AsFd)) lets a poll loop wait on it with
+//! others, and [`System::try_next`] never waits. Under tokio, the feature `tokio`
+//! adds `qdos::tokio::System`, whose calls `.await` instead.
+//!
+//! On the wire, the connection is a conduit ([`AppEnd`], [`SystemEnd`]) that
+//! carries one message per datagram and a device's descriptor with its event, or a
+//! conduit's socket. Both sides are always the same build, so the version in the
+//! first message only has to fail loudly when they are not. The apps' manifest is
+//! encoded the same way ([`conduits::encode`]).
+//!
+//! The system decodes what apps send, and an app what the system and other apps
+//! send, so this crate is held to the rules for untrusted input.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -13,14 +51,18 @@
 use conduits::{Conduit, Message};
 use serde::{Deserialize, Serialize};
 
-pub use conduits::{DecodeError, decode, encode};
+pub use client::{CONNECTION_FD, Error, System, Update};
+pub use conduits;
 
 pub mod apps;
+mod client;
 pub mod display;
 pub mod input;
 pub mod network;
 pub mod storage;
 pub mod system;
+#[cfg(feature = "tokio")]
+pub mod tokio;
 
 pub const VERSION: u32 = 4;
 
@@ -107,7 +149,7 @@ from!(System: system, Storage: storage, Network: network, Display: display, Inpu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conduits::Datagram;
+    use conduits::{Datagram, DecodeError, decode, encode};
 
     fn valid() -> Vec<FromUser> {
         let mut msgs = vec![FromUser::Hello { version: 0 }, FromUser::Hello { version: u32::MAX }, FromUser::Ready];

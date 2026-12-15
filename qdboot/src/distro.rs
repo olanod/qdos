@@ -2,7 +2,7 @@
 //! may use. An image is a board and a distro.
 
 use crate::apk::Name;
-use qdos_system_api::apps::{self, Grant};
+use qdos::apps::{self, Grant};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},

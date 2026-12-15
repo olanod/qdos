@@ -26,11 +26,15 @@ use std::{
     time::Duration,
 };
 
-use conduits::{Conduit, Error, Message, TrySend};
-use qdos_system_api::{AppEnd, Event, FromUser, ToUser, VERSION, apps, display, input, network, storage, system};
+use qdos::{
+    CONNECTION_FD, Event, FromUser, System, Update, VERSION, apps,
+    conduits::{self, Conduit, Message, TrySend},
+    display, input, network, storage, system,
+};
 use rustix::{
     event::{PollFd, PollFlags, poll},
     fs::OFlags,
+    net::SendFlags,
 };
 use rusty_drm::ModeInfo;
 use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, InputEvent, KeyState, codes};
@@ -128,33 +132,30 @@ fn main() {
         Err(e) => eprintln!("unshare user namespace: {}", std::io::Error::from(e)),
     }
     eprintln!("inside /qdos");
-    // SAFETY: fd 3 is the connection the daemon started it with, owned by nothing else.
-    match AppEnd::try_from(unsafe { OwnedFd::from_raw_fd(3) }) {
-        Ok(connection) => talk(&connection),
-        Err(e) => eprintln!("got: error {e}"),
+    // Now that the state holds the root.
+    // SAFETY: the system starts each app with its connection at CONNECTION_FD.
+    match System::connect(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) }) {
+        Ok(sys) => talk(&sys),
+        Err(e) => eprintln!("got: error: {e}"),
     }
     loop {
         thread::park();
     }
 }
 
-/// Says Hello, now that the state holds the root, and Ready once it has the state.
-/// Prints each message it gets as `got: …`, and as `read: …` each key pressed or
-/// released on a device it was given and each name another app sent on a conduit,
-/// until the connection closes. Then reads each device once more, and sets each
-/// lease's mode again: by then the daemon has taken them all back.
-fn talk(connection: &AppEnd) {
-    let hello = FromUser::Hello { version: VERSION };
-    if let Err(e) = connection.send(&hello, &[]) {
-        return eprintln!("got: error {e}");
-    }
+/// Says it is connected, then prints each update it gets as `got: …`, and says
+/// Ready once it has the state; prints as `read: …` each key pressed or released on a
+/// device it was given and each name another app sent on a conduit, until the
+/// connection closes. Then reads each device once more, and sets each lease's mode
+/// again: by then the daemon has taken them all back.
+fn talk(sys: &System) {
     let app = app_name();
     let test = Test::asked(&app);
     match test {
         Some(Test::SecondHello) => {
             fork_idle();
-            if let Err(e) = connection.send(&hello, &[]) {
-                eprintln!("got: error {e}");
+            if let Err(e) = second_hello(sys) {
+                eprintln!("got: error: {e}");
             }
         }
         // It exits at `system ready`.
@@ -185,19 +186,21 @@ fn talk(connection: &AppEnd) {
         Some(Test::Unready) => AtReady::Silent,
         _ => AtReady::Say,
     };
+    // Once the test started: by then it ignores SIGTERM if asked to.
+    eprintln!("connected: version {VERSION}");
     let mut given = Given::default();
     loop {
         let polled: Vec<u32> = given.devices.iter().filter(|(_, (_, read))| *read).map(|(id, _)| *id).collect();
         let devices = polled.iter().map(|id| given.devices[id].0.as_fd());
         // The conduits only wake the loop: each is read at every round.
-        let fds = iter::once(connection.as_fd()).chain(devices).chain(given.conduits.values().map(AsFd::as_fd));
+        let fds = iter::once(sys.as_fd()).chain(devices).chain(given.conduits.values().map(AsFd::as_fd));
         let mut fds: Vec<_> = fds.map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)).collect();
         if let Err(e) = poll(&mut fds, None) {
-            return eprintln!("got: error {e}");
+            return eprintln!("got: error: {e}");
         }
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
         // The connection first: at a stop, `Stopping` is sent before the revoke.
-        if ready[0] && receive(connection, &mut given, &app, at_ready).is_break() {
+        if ready[0] && receive(sys, &mut given, &app, at_ready).is_break() {
             break;
         }
         for (id, _) in polled.iter().zip(&ready[1..]).filter(|(_, ready)| **ready) {
@@ -287,34 +290,31 @@ fn open_again(fd: &OwnedFd) -> String {
     }
 }
 
-/// Receives and prints one message, and keeps the device, lease or conduit it
+/// Receives and prints one update, and keeps the device, lease or conduit it
 /// gives; on a conduit it sends `app`, its app's name. At `system ready`, the last
 /// of the state in the order of its keys, does what `at_ready` says; after a
 /// `Lagged` again, which changes nothing. Breaks at the connection's end.
-fn receive(connection: &AppEnd, given: &mut Given, app: &str, at_ready: AtReady) -> ControlFlow<()> {
-    let (msg, mut fds) = match connection.try_recv() {
-        Ok(Some(received)) => received,
+fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> ControlFlow<()> {
+    let update = match sys.try_next() {
+        Ok(Some(update)) => update,
         Ok(None) => return ControlFlow::Continue(()),
-        Err(Error::Closed) => return ControlFlow::Break(()),
-        Err(e @ Error::Io(_)) => {
-            eprintln!("got: error {e}");
-            return ControlFlow::Break(());
-        }
-        // Any other is about one message, which is lost alone: the next still comes.
+        Err(qdos::Error::Closed) => return ControlFlow::Break(()),
+        // Any other ends the connection too.
         Err(e) => {
             eprintln!("got: error: {e}");
-            return ControlFlow::Continue(());
+            return ControlFlow::Break(());
         }
     };
-    let ready = matches!(msg, ToUser::Event(Event::System(system::Event::Ready)));
+    let ready = matches!(update, Update::Event(Event::System(system::Event::Ready)));
     if ready
         && at_ready == AtReady::Say
-        && let Err(e) = connection.send(&FromUser::Ready, &[])
+        && let Err(e) = sys.ready()
     {
-        eprintln!("got: error {e}");
+        eprintln!("got: error: {e}");
     }
-    match (&msg, fds.pop()) {
-        (ToUser::Event(Event::Input(input::Event::DeviceAdded(info))), Some(fd)) => {
+    let got = line(&update);
+    match update {
+        Update::Input { info, fd } => {
             let access = match rustix::fs::fcntl_getfl(&fd).map(|flags| flags & OFlags::RWMODE) {
                 Ok(OFlags::RDONLY) => "read-only".to_string(),
                 Ok(OFlags::WRONLY) => "write-only".into(),
@@ -325,54 +325,48 @@ fn receive(connection: &AppEnd, given: &mut Given, app: &str, at_ready: AtReady)
             match Device::from_fd(DeviceId(info.id.0), fd) {
                 Ok(device) => {
                     let name = &device.info().name;
-                    eprintln!("got: {}; descriptor: {access}, {name:?}; opened again: {again}", line(&msg));
+                    eprintln!("got: {got}; descriptor: {access}, {name:?}; opened again: {again}");
                     given.devices.insert(info.id.0, (device, true));
                 }
-                Err(e) => eprintln!("got: {}; descriptor: {access}, {e}", line(&msg)),
+                Err(e) => eprintln!("got: {got}; descriptor: {access}, {e}"),
             }
         }
-        (ToUser::Event(Event::Display(display::Event::Ready(info))), Some(fd)) => {
+        Update::Display { info, lease: fd } => {
             let (held, target) = holds(&fd);
             let set = set_mode(&fd, target);
-            eprintln!("got: {}; lease: {held}; {set}; opened again: {}", line(&msg), open_again(&fd));
-            given.leases.insert(info.card.clone(), Lease { fd, target });
+            eprintln!("got: {got}; lease: {held}; {set}; opened again: {}", open_again(&fd));
+            given.leases.insert(info.card, Lease { fd, target });
         }
-        (ToUser::ConduitOpened(other), Some(end)) => {
+        Update::Conduit { app: other, socket } => {
             // The conduit it replaces is read first, as far as it goes.
-            if let Some(old) = given.conduits.remove(other) {
-                read_greetings(other, &old);
+            if let Some(old) = given.conduits.remove(&other) {
+                read_greetings(&other, &old);
             }
-            match Greetings::try_from(end) {
+            match Greetings::try_from(socket) {
                 Ok(conduit) => {
                     let sent = match conduit.try_send(&Greeting(app.into()), &[]) {
                         Ok(TrySend::Sent) => format!("sent {app:?}"),
                         Ok(TrySend::Full) => "send: full".into(),
                         Err(e) => format!("send: {e}"),
                     };
-                    eprintln!("got: {}; {sent}", line(&msg));
-                    given.conduits.insert(other.clone(), conduit);
+                    eprintln!("got: {got}; {sent}");
+                    given.conduits.insert(other, conduit);
                 }
-                Err(e) => eprintln!("got: {}; {e}", line(&msg)),
+                Err(e) => eprintln!("got: {got}; {e}"),
             }
         }
-        (
-            ToUser::Event(Event::Input(input::Event::DeviceAdded(_)) | Event::Display(display::Event::Ready(_)))
-            | ToUser::ConduitOpened(_),
-            None,
-        ) => eprintln!("got: error: {} came without a descriptor", line(&msg)),
-        (_, Some(_)) => eprintln!("got: error: {} came with a descriptor", line(&msg)),
-        (_, None) => {
-            match msg {
-                ToUser::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(given.devices.remove(&id.0)),
-                ToUser::Event(Event::Display(display::Event::Lost { ref card })) => drop(given.leases.remove(card)),
+        update => {
+            match update {
+                Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => drop(given.devices.remove(&id.0)),
+                Update::Event(Event::Display(display::Event::Lost { card })) => drop(given.leases.remove(&card)),
                 // The state that follows replaces what was known; the conduits stay.
-                ToUser::Lagged => {
+                Update::Lagged => {
                     given.devices.clear();
                     given.leases.clear();
                 }
                 _ => {}
             }
-            eprintln!("got: {}", line(&msg));
+            eprintln!("got: {got}");
         }
     }
     if ready && at_ready == AtReady::Exit {
@@ -389,7 +383,7 @@ fn read_greetings(other: &apps::Name, conduit: &Greetings) -> bool {
         match conduit.try_recv() {
             Ok(Some((Greeting(name), _))) => eprintln!("read: conduit {other}: {name:?}"),
             Ok(None) => break,
-            Err(e @ (Error::Closed | Error::Io(_))) => {
+            Err(e @ (conduits::Error::Closed | conduits::Error::Io(_))) => {
                 eprintln!("read: conduit {other}: {e}");
                 return false;
             }
@@ -423,16 +417,16 @@ fn read_keys(id: u32, device: &Device) -> bool {
     }
 }
 
-/// `msg` in short, the same on every boot of a board.
-fn line(msg: &ToUser) -> String {
-    let event = match msg {
-        ToUser::Hello { version } => return format!("hello {version}"),
-        ToUser::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
-        ToUser::Lagged => return "lagged".into(),
-        ToUser::ConduitOpened(other) => return format!("conduit {other} opened"),
-        ToUser::Event(event) => event,
+/// `update` in short, the same on every boot of a board.
+fn line(update: &Update) -> String {
+    let event = match update {
+        Update::Input { info, .. } => return added(info),
+        Update::Display { info, .. } => return ready(info),
+        Update::Conduit { app, .. } => return format!("conduit {app} opened"),
+        Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
+        Update::Lagged => return "lagged".into(),
+        Update::Event(event) => event,
     };
-    let state = |connected| if connected { "connected" } else { "disconnected" };
     match event {
         Event::System(system::Event::Ready) => "system ready".into(),
         Event::System(system::Event::Stopping) => "system stopping".into(),
@@ -441,20 +435,35 @@ fn line(msg: &ToUser) -> String {
         Event::Network(network::Event::LinkChanged(i)) => format!("interface {} link {:?}", i.name, i.link_state),
         Event::Network(network::Event::InterfaceDown(name)) => format!("interface {name} down"),
         Event::Network(network::Event::Connected { interface }) => format!("connected {interface}"),
-        Event::Display(display::Event::Ready(info)) => {
-            let connectors: Vec<_> =
-                info.connectors.iter().map(|c| format!("{} {}", c.name, state(c.connected))).collect();
-            format!("display {} ready: {}", info.card, connectors.join(", "))
-        }
+        Event::Display(display::Event::Ready(info)) => ready(info),
         Event::Display(display::Event::ConnectorChanged(c)) => format!("connector {} {}", c.name, state(c.connected)),
         Event::Display(display::Event::Lost { card }) => format!("display {card} lost"),
-        Event::Input(input::Event::DeviceAdded(d)) => {
-            format!("input {} added: {} {:?}", d.id.0, format!("{:?}", d.kind).to_lowercase(), d.name)
-        }
+        Event::Input(input::Event::DeviceAdded(device)) => added(device),
         Event::Input(input::Event::DeviceRemoved(id)) => format!("input {} removed", id.0),
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
+}
+
+fn added(device: &input::DeviceInfo) -> String {
+    let kind = format!("{:?}", device.kind).to_lowercase();
+    format!("input {} added: {kind} {:?}", device.id.0, device.name)
+}
+
+fn ready(display: &display::DisplayInfo) -> String {
+    let connectors: Vec<_> = display.connectors.iter().map(|c| format!("{} {}", c.name, state(c.connected))).collect();
+    format!("display {} ready: {}", display.card, connectors.join(", "))
+}
+
+fn state(connected: bool) -> &'static str {
+    if connected { "connected" } else { "disconnected" }
+}
+
+/// Sends a second Hello, which `System` never does, as a broken app would.
+fn second_hello(sys: &System) -> std::io::Result<()> {
+    let hello = conduits::encode(&FromUser::Hello { version: VERSION }).map_err(std::io::Error::other)?;
+    rustix::net::send(sys, &hello, SendFlags::NOSIGNAL)?;
+    Ok(())
 }
 
 /// `key:` and each of `values` after a space.

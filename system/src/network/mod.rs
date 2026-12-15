@@ -2,7 +2,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use qdos_system_api::network;
+use qdos::network;
 
 use crate::{bus::Bus, read_sysfs};
 use network::{Event, InterfaceInfo, InterfaceKind, LinkState};
@@ -198,9 +198,9 @@ mod tests {
         task.await.unwrap();
         let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .map(|(_, event)| match event {
-                qdos_system_api::Event::Network(Event::InterfaceUp(info)) => format!("up {:?}", info.link_state),
-                qdos_system_api::Event::Network(Event::LinkChanged(info)) => format!("link {:?}", info.link_state),
-                qdos_system_api::Event::Network(Event::InterfaceDown(name)) => format!("down {name}"),
+                qdos::Event::Network(Event::InterfaceUp(info)) => format!("up {:?}", info.link_state),
+                qdos::Event::Network(Event::LinkChanged(info)) => format!("link {:?}", info.link_state),
+                qdos::Event::Network(Event::InterfaceDown(name)) => format!("down {name}"),
                 other => format!("{other:?}"),
             })
             .collect();
