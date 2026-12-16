@@ -77,8 +77,8 @@ impl TryFrom<String> for Branch {
     }
 }
 
-/// A repository's address: `http://` or `https://`, then a host and path in plain
-/// characters, without a trailing `/`.
+/// A repository's or a file's address: `http://` or `https://`, then a host and path
+/// in plain characters, without a trailing `/`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Url(String);
@@ -93,7 +93,7 @@ impl TryFrom<String> for Url {
             Some(rest) if !rest.is_empty() && !rest.ends_with('/') && !rest.contains("..") && rest.bytes().all(allowed) => {
                 Ok(Url(s))
             }
-            _ => Err(format!("{s:?} is not a repository URL like \"https://host/path\"")),
+            _ => Err(format!("{s:?} is not a URL like \"https://host/path\"")),
         }
     }
 }
@@ -162,12 +162,14 @@ pub enum Compression {
     Xz,
 }
 
-/// A package file that matched its lock or index entry.
+/// A package file that matched its lock or index entry, or a tarball its pin.
 pub struct Package {
     pub bytes: Vec<u8>,
     /// The data tar.
     data: Range<usize>,
     compression: Compression,
+    /// A tarball, whose files are below one top directory, which stands for its root.
+    tarball: bool,
 }
 
 impl Package {
@@ -176,13 +178,18 @@ impl Package {
         // The package's own signature member is not checked: the index vouches for it.
         let control_start = member_len(&bytes)?;
         let data_start = control_start + member_len(&bytes[control_start..])?;
-        Ok(Package { data: data_start..bytes.len(), bytes, compression: Compression::Gzip })
+        Ok(Package { data: data_start..bytes.len(), bytes, compression: Compression::Gzip, tarball: false })
     }
 
     /// A `.deb`, whose index entry vouches for the whole file.
     pub fn deb(bytes: Vec<u8>) -> io::Result<Self> {
         let (data, compression) = deb::data(&bytes)?;
-        Ok(Package { bytes, data, compression })
+        Ok(Package { bytes, data, compression, tarball: false })
+    }
+
+    /// A gzip tar, whose pin vouches for it.
+    pub fn tarball(bytes: Vec<u8>) -> Self {
+        Package { data: 0..bytes.len(), bytes, compression: Compression::Gzip, tarball: true }
     }
 
     /// Checks a package against its signed index entry: the size, the control member
@@ -210,7 +217,8 @@ impl Package {
 
     /// Visits the files and symlinks of the verified data part. Paths are plain relative
     /// UTF-8 paths, without the `./` Debian's start with; any other path is an error,
-    /// so no entry is written outside the directory it is unpacked into.
+    /// so no entry is written outside the directory it is unpacked into. A tarball's
+    /// are relative to its one top directory, and one outside it is an error.
     pub fn process_entries<F>(&self, mut callback: F) -> Result<(), io::Error>
     where
         F: FnMut(PathBuf, Entry<'_>) -> Result<(), io::Error>,
@@ -224,23 +232,41 @@ impl Package {
             Ok(RelativePath(path)) if path.to_str().is_some() => Ok(path),
             _ => Err(io::Error::other(format!("{}: not a plain relative UTF-8 path", path.display()))),
         };
-
+        // A tarball's top directory: its first file's.
+        let mut top = None;
         for entry in tar.entries()? {
             let entry = entry?;
             let etype = entry.header().entry_type();
+            if !etype.is_file() && !etype.is_symlink() {
+                continue;
+            }
+            let mut path = relative(&entry.path()?)?;
+            if self.tarball {
+                path = below_top(&mut top, &path)?;
+            }
             if etype.is_file() {
-                let path = relative(&entry.path()?)?;
                 callback(path, Entry::File(entry))?;
-            } else if etype.is_symlink() {
-                let path = relative(&entry.path()?)?;
-                let target = entry
-                    .link_name()?
-                    .map(|l| l.to_path_buf())
-                    .unwrap_or_default();
+            } else {
+                let target = entry.link_name()?.map(|l| l.to_path_buf()).unwrap_or_default();
                 callback(path, Entry::Symlink { target })?;
             }
         }
         Ok(())
+    }
+}
+
+/// `path` relative to `top`, the tarball's top directory, which is first set to
+/// `path`'s own. Fails unless `path` is below it.
+fn below_top(top: &mut Option<PathBuf>, path: &Path) -> io::Result<PathBuf> {
+    let first: PathBuf = path.iter().take(1).collect();
+    let top = top.get_or_insert(first);
+    match path.strip_prefix(&*top) {
+        Ok(rest) if !rest.as_os_str().is_empty() => Ok(rest.to_path_buf()),
+        _ => Err(io::Error::other(format!(
+            "{}: not below the tarball's one top directory, {}",
+            path.display(),
+            top.display()
+        ))),
     }
 }
 
@@ -459,11 +485,28 @@ mod tests {
         assert_eq!(paths, [PathBuf::from("boot/vmlinuz-virt")]);
     }
 
+    /// A tarball's files are those below its one top directory, relative to it; a file
+    /// outside it, beside it or in a second one is an error.
+    #[test]
+    fn a_tarball_is_read_below_its_top_directory() {
+        let paths = |files: &[(&str, &[u8])]| {
+            let mut paths = Vec::new();
+            Package::tarball(member(files)).process_entries(|path, _| { paths.push(path); Ok(()) }).map(|()| paths)
+        };
+        let files: [(&str, &[u8]); 2] = [("k-1/Image", b"kernel"), ("k-1/lib/modules/1/modules.dep", b"")];
+        assert_eq!(paths(&files).unwrap(), [PathBuf::from("Image"), "lib/modules/1/modules.dep".into()]);
+        for (stray, expected) in [("k-2/Image", "k-2/Image: not below the tarball's one top directory, k-1"), ("k-1", "k-1: not below")] {
+            let err = error(paths(&[files[0], (stray, b"")]));
+            assert!(err.starts_with(expected), "{err}");
+        }
+    }
+
     /// An entry whose path leaves the directory it is unpacked into, or is not UTF-8,
-    /// is an error, before anything sees it.
+    /// is an error, before anything sees it: in a tarball too.
     #[test]
     fn an_entry_outside_the_package_is_refused() {
-        for (bad, symlink) in [(&b"../evil"[..], false), (b"/etc/evil", false), (b"./a/../../evil", true), (b"a/\xffb", false)] {
+        let bad = [(&b"../evil"[..], false), (b"/etc/evil", false), (b"./a/../../evil", true), (b"a/\xffb", false), (b"a/../../evil", false)];
+        for (bad, symlink) in bad {
             let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Default::default()));
             let mut header = tar::Header::new_ustar();
             header.as_ustar_mut().unwrap().name[..bad.len()].copy_from_slice(bad);
@@ -472,9 +515,11 @@ mod tests {
             header.set_cksum();
             tar.append(&header, &[][..]).unwrap();
             let bytes = tar.into_inner().unwrap().finish().unwrap();
-            let package = Package { data: 0..bytes.len(), bytes, compression: Compression::Gzip };
-            let err = error(package.process_entries(|path, _| panic!("{} was let through", path.display())));
-            assert!(err.ends_with(": not a plain relative UTF-8 path"), "{err}");
+            let package = Package { data: 0..bytes.len(), bytes: bytes.clone(), compression: Compression::Gzip, tarball: false };
+            for package in [package, Package::tarball(bytes)] {
+                let err = error(package.process_entries(|path, _| panic!("{} was let through", path.display())));
+                assert!(err.ends_with(": not a plain relative UTF-8 path"), "{err}");
+            }
         }
     }
 

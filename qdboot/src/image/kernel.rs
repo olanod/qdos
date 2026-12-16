@@ -8,25 +8,19 @@ const ARM64_MAGIC: (usize, &[u8]) = (56, b"ARMd");
 
 /// The raw `Image` in `kernel`, which `booti` wants: the kernel itself, the gzip
 /// payload of an EFI zboot image, which is how Alpine packages `linux-virt` and
-/// `linux-lts`, or a gzip file, which is how Radxa packages its A733 kernel.
+/// `linux-lts`.
 pub fn arm64_image(kernel: &[u8]) -> io::Result<Vec<u8>> {
     let is_image = |b: &[u8]| b.get(ARM64_MAGIC.0..ARM64_MAGIC.0 + 4) == Some(ARM64_MAGIC.1);
     if is_image(kernel) {
         return Ok(kernel.to_vec());
     }
-    let image = zboot_payload(kernel).or_else(|| gunzip(kernel)).ok_or_else(|| {
-        io::Error::other("the kernel is neither a raw arm64 Image, an EFI zboot image with a gzip payload nor gzip")
+    let image = zboot_payload(kernel).ok_or_else(|| {
+        io::Error::other("the kernel is neither a raw arm64 Image nor an EFI zboot image with a gzip payload")
     })??;
     if !is_image(&image) {
         return Err(io::Error::other("the kernel's compressed payload is not an arm64 Image"));
     }
     Ok(image)
-}
-
-/// The unpacked bytes of a gzip file, or `None` if `kernel` is not one.
-fn gunzip(kernel: &[u8]) -> Option<io::Result<Vec<u8>>> {
-    let mut image = Vec::new();
-    kernel.starts_with(&[0x1f, 0x8b]).then(|| GzDecoder::new(kernel).read_to_end(&mut image).map(|_| image))
 }
 
 /// The unpacked payload of a gzip zboot image, or `None` if `kernel` is not one. The
@@ -73,22 +67,21 @@ mod tests {
         kernel
     }
 
-    /// A raw image is kept, and one in zboot or gzip unpacked.
+    /// A raw image is kept, and one in zboot unpacked.
     #[test]
     fn an_image_is_kept_or_unpacked() {
-        for kernel in [raw_image(), zboot(&raw_image()), gzip(&raw_image())] {
+        for kernel in [raw_image(), zboot(&raw_image())] {
             assert_eq!(arm64_image(&kernel).unwrap(), raw_image());
         }
     }
 
     #[test]
     fn anything_else_is_refused() {
-        for kernel in [&b""[..], &[0; 4096], &zboot(&[0; 4096]), &gzip(&[0; 4096])] {
+        for kernel in [&b""[..], &[0; 4096], &zboot(&[0; 4096]), &gzip(&raw_image())] {
             assert!(arm64_image(kernel).is_err());
         }
-        for mut truncated in [zboot(&raw_image()), gzip(&raw_image())] {
-            truncated.truncate(truncated.len() - 1);
-            assert!(arm64_image(&truncated).is_err());
-        }
+        let mut truncated = zboot(&raw_image());
+        truncated.truncate(truncated.len() - 1);
+        assert!(arm64_image(&truncated).is_err());
     }
 }

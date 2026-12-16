@@ -42,6 +42,66 @@ pub struct Board {
     pub boot: Option<Boot>,
     pub postmarketos: Option<Postmarketos>,
     pub debian: Option<Debian>,
+    /// Tarballs, each taken as a Debian package is.
+    #[serde(default, rename = "tarball")]
+    pub tarballs: Vec<Tarball>,
+    /// Files the initrd carries as they are.
+    #[serde(default, rename = "file")]
+    pub files: Vec<File>,
+}
+
+/// A gzip tar at `url` whose files are below one top directory, such as a kernel
+/// release's `Image` and `lib/modules/`. It is taken as a Debian package is, as if
+/// its top directory were its root: only what the image is made of is packed, the
+/// kernel, the device tree and the selected modules.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tarball {
+    pub url: Url,
+    pub sha256: Sha256,
+}
+
+/// The file at `url`, at `path` in the initrd.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    pub url: Url,
+    pub sha256: Sha256,
+    pub path: RelativePath,
+}
+
+/// A SHA-256 in lower-case hex that a profile pins a file by.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Sha256(String);
+
+impl Sha256 {
+    /// Fails unless `bytes` hash to it.
+    pub fn check(&self, bytes: &[u8]) -> io::Result<()> {
+        match sha256_hex(bytes) {
+            actual if actual == self.0 => Ok(()),
+            actual => Err(io::Error::other(format!("SHA-256 is {actual}, the profile pins {}", self.0))),
+        }
+    }
+}
+
+impl TryFrom<String> for Sha256 {
+    type Error = String;
+
+    fn try_from(hex: String) -> Result<Self, String> {
+        match hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            true => Ok(Sha256(hex)),
+            false => Err(format!("{hex:?} is not a SHA-256 in lower-case hex")),
+        }
+    }
+}
+
+impl Deref for Sha256 {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Deserialize)]
@@ -49,14 +109,12 @@ pub struct Board {
 pub struct Boot {
     /// The image's file name in the output directory.
     pub image: Name,
-    /// The kernel's file name in the package's `boot/`.
+    /// The kernel's file name in the package's `boot/`, or at a tarball's root.
     pub kernel: Name,
-    /// Its path in the kernel package; it becomes the slot's `dtb`.
+    /// Its path in the kernel package; it becomes the slot's `dtb` as it is.
     pub dtb: Option<RelativePath>,
-    /// Properties taken out of the slot's `dtb`, each its node's full path then its
-    /// name. One the tree lacks fails the build.
-    #[serde(default)]
-    pub dtb_remove: Vec<String>,
+    /// Or a device tree beside the profile, relative to its directory, taken as it is.
+    pub dtb_file: Option<PathBuf>,
     pub cmdline: String,
     /// In 512-byte sectors.
     pub first_partition: u64,
@@ -76,7 +134,7 @@ impl Boot {
     /// made of it: the kernel and the device tree by file name, the firmware blob at
     /// its own path.
     pub fn output(&self, path: &Path) -> Option<PathBuf> {
-        let kernel = path.strip_prefix("boot").is_ok_and(|p| p == Path::new(&*self.kernel));
+        let kernel = path.strip_prefix("boot").unwrap_or(path) == Path::new(&*self.kernel);
         if kernel || self.dtb.as_ref().is_some_and(|dtb| dtb.0 == path) {
             path.file_name().map(PathBuf::from)
         } else if self.firmware.as_ref().is_some_and(|f| f.file.0 == path) {
@@ -156,8 +214,8 @@ pub struct Debian {
 pub struct PinnedKey {
     /// Relative to the profile's directory.
     pub file: PathBuf,
-    /// Of the file, in lower-case hex.
-    pub sha256: String,
+    /// Of the file.
+    pub sha256: Sha256,
     /// In upper-case hex without spaces.
     pub fingerprint: String,
 }
@@ -171,10 +229,7 @@ impl Debian {
         let keys = self.keys.iter().map(|pin| {
             let at = |e: &dyn fmt::Display| io::Error::other(format!("{}: {e}", pin.file.display()));
             let bytes = fs::read(&pin.file).map_err(|e| at(&e))?;
-            let sha256 = sha256_hex(&bytes);
-            if sha256 != pin.sha256 {
-                return Err(at(&format_args!("SHA-256 is {sha256}, the profile pins {}", pin.sha256)));
-            }
+            pin.sha256.check(&bytes).map_err(|e| at(&e))?;
             let key = openpgp::Key::parse(&bytes).map_err(|e| at(&e))?;
             if key.fingerprint() != pin.fingerprint {
                 return Err(at(&format_args!("the key is {}, the profile pins {}", key.fingerprint(), pin.fingerprint)));
@@ -330,6 +385,12 @@ impl Board {
         for key in board.debian.iter_mut().flat_map(|d| &mut d.keys) {
             key.file = dir.join(&key.file);
         }
+        for dtb in board.boot.iter_mut().flat_map(|b| &mut b.dtb_file) {
+            *dtb = dir.join(&*dtb);
+        }
+        if board.boot.as_ref().is_some_and(|b| b.dtb.is_some() && b.dtb_file.is_some()) {
+            return Err(io::Error::other(format!("{}: both a `dtb` and a `dtb_file`", profile.display())));
+        }
         let alpine = board.boot.iter().flat_map(|b| &b.bootloader).next().is_some() || !board.packages.is_empty();
         if alpine && board.alpine.is_none() {
             return Err(io::Error::other(format!(
@@ -340,12 +401,6 @@ impl Board {
         if board.companion_firmware.is_some() && board.companion.is_none() {
             return Err(io::Error::other(format!(
                 "{}: `companion_firmware` without a `companion` to flash it into",
-                profile.display()
-            )));
-        }
-        if board.boot.as_ref().is_some_and(|b| b.dtb.is_none() && !b.dtb_remove.is_empty()) {
-            return Err(io::Error::other(format!(
-                "{}: `dtb_remove` without a `dtb` to remove from",
                 profile.display()
             )));
         }
@@ -374,6 +429,12 @@ mod tests {
     const BOOT: &str = "arch = \"aarch64\"\nmodules = []\n[boot]\nimage = \"a.img\"\nkernel = \"k\"\ncmdline = \"\"\nfirst_partition = 32768\n";
     const UBOOT_ENV: &str = "[boot.uboot_env]\nsize = 0x10000\nset = { bootdelay = \"0\" }\nremove = [\"preboot\"]\n";
     const FIRMWARE: &str = "companion_firmware = { bin = \"t4-s3\", flash_mib = 16 }\n";
+    const SHA256: &str = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9";
+
+    /// A `[[tarball]]` pinned by `sha256`, with `rest`.
+    fn tarball(sha256: &str, rest: &str) -> String {
+        format!("[[tarball]]\nurl = \"https://files.example/k.tar.gz\"\nsha256 = \"{sha256}\"\n{rest}\n")
+    }
 
     /// `text` loaded as the profile `name` in `target/test-qdboot`.
     fn load(name: &str, text: &str) -> io::Result<Board> {
@@ -383,8 +444,8 @@ mod tests {
         Board::load(&profile)
     }
 
-    /// Each profile loads, its Debian keys match their pins, and its lock fits it and
-    /// is written back byte for byte.
+    /// Each profile loads, its Debian keys match their pins, its device tree is there,
+    /// and its lock fits it and is written back byte for byte.
     #[test]
     fn committed_profiles_and_locks() {
         let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("../boards");
@@ -396,6 +457,9 @@ mod tests {
             if let Some(debian) = &board.debian {
                 debian.keys().unwrap();
             }
+            if let Some(dtb) = board.boot.as_ref().and_then(|b| b.dtb_file.as_ref()) {
+                assert!(dtb.is_file(), "{}", dtb.display());
+            }
             let path = profile.with_extension("lock");
             if path.exists() {
                 let lock = Lock::load(&profile, &board).unwrap();
@@ -404,7 +468,8 @@ mod tests {
         }
     }
 
-    /// A Debian kernel package keeps its device trees under `usr/lib`, not `boot/`.
+    /// A Debian kernel package keeps its device trees under `usr/lib`, not `boot/`; a
+    /// tarball has its kernel at its root.
     #[test]
     fn files_the_image_is_made_of() {
         let boot: Boot = toml::from_str(
@@ -414,10 +479,11 @@ mod tests {
         .unwrap();
         let output = |path: &str| boot.output(Path::new(path));
         assert_eq!(output("boot/vmlinuz-6.6"), Some("vmlinuz-6.6".into()));
+        assert_eq!(output("vmlinuz-6.6"), Some("vmlinuz-6.6".into()));
         assert_eq!(output("usr/lib/linux-image-6.6/allwinner/a7z.dtb"), Some("a7z.dtb".into()));
         assert_eq!(boot.dtb_output(), Some(Path::new("a7z.dtb")));
         assert_eq!(output("usr/lib/u-boot/a7s/spl.bin"), Some("usr/lib/u-boot/a7s/spl.bin".into()));
-        for other in ["vmlinuz-6.6", "boot/config-6.6", "boot/a7z.dtb", "usr/lib/linux-image-6.6/allwinner/a7s.dtb", "usr/lib/u-boot/a7z/spl.bin"] {
+        for other in ["usr/vmlinuz-6.6", "boot/config-6.6", "boot/a7z.dtb", "usr/lib/linux-image-6.6/allwinner/a7s.dtb", "usr/lib/u-boot/a7z/spl.bin"] {
             assert_eq!(output(other), None, "{other}");
         }
     }
@@ -457,7 +523,10 @@ mod tests {
             // A distro's.
             (format!("{X86}user = \"qdos-user-test\"\n"), "unknown field `user`"),
             ("arch = \"aarch64\"\npackages = [\"linux-virt\"]\n".into(), "without an `alpine` release"),
-            (format!("{BOOT}dtb_remove = [\"/soc/mmc/uhs\"]\n"), "`dtb_remove` without a `dtb` to remove from"),
+            (format!("{BOOT}dtb = \"a.dtb\"\ndtb_file = \"b.dtb\"\n"), "both a `dtb` and a `dtb_file`"),
+            (format!("{X86}{}", tarball(&SHA256.to_uppercase(), "")), "is not a SHA-256 in lower-case hex"),
+            (format!("{X86}{}", tarball(&SHA256[1..], "")), "is not a SHA-256 in lower-case hex"),
+            (format!("{X86}{}", tarball(SHA256, "dir = \"k\"")), "unknown field `dir`"),
             (format!("{BOOT}{UBOOT_ENV}"), "`uboot_env` without a `firmware` to take the default environment from"),
             (format!("{X86}{FIRMWARE}"), "`companion_firmware` without a `companion`"),
             (format!("{X86}companion = \"../sda\"\n"), "is neither a tty's name nor a USB vendor:product"),
@@ -473,8 +542,9 @@ mod tests {
 
     #[test]
     fn a_profile_gives_its_device_tree_environment_and_companion() {
-        let boot = load("dtb-remove", &format!("{BOOT}dtb = \"a.dtb\"\ndtb_remove = [\"/soc/mmc/uhs\"]\n")).unwrap().boot.unwrap();
-        assert_eq!(boot.dtb_remove, ["/soc/mmc/uhs"]);
+        // Beside the profile, as its keys are.
+        let boot = load("dtb-file", &format!("{BOOT}dtb_file = \"a7z.dtb\"\n")).unwrap().boot.unwrap();
+        assert!(boot.dtb_file.unwrap().ends_with("target/test-qdboot/a7z.dtb"));
         let firmware = "firmware = { file = \"u-boot.bin\", offset = 131072 }\n";
         let env = load("uboot-env", &format!("{BOOT}{firmware}{UBOOT_ENV}")).unwrap().boot.unwrap().uboot_env.unwrap();
         assert_eq!((env.size, env.set["bootdelay"].as_str(), env.remove), (0x10000, "0", vec!["preboot".to_string()]));
@@ -483,6 +553,16 @@ mod tests {
             assert_eq!(board.companion.unwrap().to_string(), good);
             assert_eq!(board.companion_firmware.unwrap().flash_mib.bytes(), 16 << 20);
         }
+    }
+
+    /// A kernel tarball and a file the initrd carries, each pinned by URL and hash.
+    #[test]
+    fn a_profile_takes_files_by_url() {
+        let file = format!("[[file]]\nurl = \"https://files.example/fw.bin\"\nsha256 = \"{SHA256}\"\npath = \"lib/firmware/fw.bin\"\n");
+        let board = load("by-url", &format!("{X86}{}{file}", tarball(SHA256, ""))).unwrap();
+        let ([tarball], [file]) = (&board.tarballs[..], &board.files[..]) else { panic!("one of each") };
+        assert_eq!((&*tarball.url, &*tarball.sha256), ("https://files.example/k.tar.gz", SHA256));
+        assert_eq!((&*file.url, &*file.sha256, &file.path.0), ("https://files.example/fw.bin", SHA256, &PathBuf::from("lib/firmware/fw.bin")));
     }
 
     #[test]

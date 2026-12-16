@@ -39,10 +39,33 @@ A board is a profile in `boards/<name>.toml`, what the hardware needs: architect
 the daemon's Rust target and features, the companion MCU's USB id
 (`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
 packages, the kernel modules the daemon loads, packages from postmarketOS
-(`[postmarketos]`) or Debian (`[debian]`, Radxa's kernel for the A7Z), and the boot
-section (image name, kernel, device tree, command line, first partition, firmware
-blob, bootloader file, U-Boot environment). The container profile has no boot section
-and is packed as a directory.
+(`[postmarketos]`) or Debian (`[debian]`, Radxa's U-Boot for the A7Z), files fetched
+by URL, and the boot section (image name, kernel, device tree, command line, first
+partition, firmware blob, bootloader file, U-Boot environment). The container profile
+has no boot section and is packed as a directory.
+
+A file fetched by URL, over HTTPS, is pinned by its SHA-256 in the profile, which is
+all that vouches for it, and is cached by that hash:
+
+```toml
+# A gzip tar whose files are all below one top directory, such as a kernel
+# release's linux-1.0/. It is taken as a Debian package is, with that directory
+# as its root: only the kernel (`boot.kernel`, which may sit at that root, as
+# `Image` does), the device tree and the selected modules are packed.
+[[tarball]]
+url = "https://host/linux-1.0.tar.gz"
+sha256 = "…"
+
+# A file the initrd carries as it is, at a path it has nothing else at, such as a
+# GPU's firmware.
+[[file]]
+url = "https://host/gpu.fw"
+sha256 = "…"
+path = "lib/firmware/vendor/gpu.fw"
+```
+
+The device tree is a file of the kernel package (`dtb`), or one beside the profile
+(`dtb_file`), taken as it is.
 
 `modules` is required with a boot section. Its order is the load order, each
 module after what it depends on. The initrd holds exactly those, unpacked, as

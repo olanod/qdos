@@ -9,14 +9,6 @@ component = "main"
 arch = "arm64"
 
 [[package]]
-name = "linux-image-6.6.98-8-aw2511"
-version = "6.6.98-8"
-repo = "debian"
-file = "pool/main/l/linux-upstream/linux-image-6.6.98-8-aw2511_6.6.98-8_arm64.deb"
-size = 23940568
-sha256 = "9f9bb7f5aea662c88fcdff2c7e4c17fb39dddc066df266c20fec76b2f2c80541"
-
-[[package]]
 name = "u-boot-dlan17"
 version = "2026.04-6"
 repo = "debian"

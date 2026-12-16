@@ -11,7 +11,6 @@
 //! QEMU. No external tools needed.
 
 mod fat32;
-pub mod fdt;
 mod gpt;
 pub mod kernel;
 pub mod uboot_env;

@@ -115,7 +115,7 @@ pub async fn start(bus: Bus, net: mpsc::Sender<Iface>) -> io::Result<(Devices, O
         .unzip();
     let devices = Devices {
         mcu,
-        displays: display::Displays::new(bus.clone(), "/sys/class/drm"),
+        displays: display::Displays::new(bus.clone(), "/sys/class/drm", display::modesets),
         bus,
         disks: HashSet::new(),
         root_uuid: args.root.map(str::to_owned),
