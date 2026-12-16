@@ -5,9 +5,10 @@
 //!
 //! An app gets no event of a kind it was not granted. Each input device's
 //! `DeviceAdded` goes to an app granted `input` as an `Update::Input`, with a
-//! descriptor of the device, and each display card's `Ready` to one granted
-//! `display` as an `Update::Display`, with a lease. The connection holds an open
-//! file of each to take it back.
+//! descriptor of the device, each display card's `Ready` to one granted `display`
+//! as an `Update::Display`, with a lease, and each glasses' `Added` to one granted
+//! `glasses` as an `Update::Glasses`, with a file of their device. The connection
+//! holds an open file of each to take it back.
 //!
 //! The app's ends of new conduits to other apps come through its [`Mailbox`], under
 //! the rules in `qdos::apps` ("Conduits"). No other app hears of them,
@@ -26,7 +27,7 @@ use conduits::{
 use qdos::{
     Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
-    display, input, system,
+    display, glasses, input, system,
 };
 use tokio::{
     io::unix::AsyncFd,
@@ -51,6 +52,8 @@ use crate::bus::{Bus, Sent};
 pub enum Device {
     Input(input::DeviceId),
     Card(String),
+    /// Glasses, by their device's name.
+    Glasses(String),
 }
 
 impl fmt::Display for Device {
@@ -58,6 +61,7 @@ impl fmt::Display for Device {
         match self {
             Device::Input(id) => write!(f, "input event{}", id.0),
             Device::Card(card) => write!(f, "display {card}"),
+            Device::Glasses(name) => write!(f, "glasses {name}"),
         }
     }
 }
@@ -81,6 +85,8 @@ pub type Open = Box<dyn FnMut(&Device) -> io::Result<(OwnedFd, OwnedFd)> + Send>
 ///   is given.
 /// - A card's is a lease, which this open file, the card's master, made. Closed,
 ///   it ends the lease and leaves the card without a master.
+/// - Glasses' is a copy of this open file, which claimed their model's interfaces.
+///   Dropped, it releases them, and no copy may claim one again.
 struct Held {
     app: Name,
     device: Device,
@@ -90,11 +96,17 @@ struct Held {
 impl Drop for Held {
     fn drop(&mut self) {
         // A card's lease ends as its file closes, after this.
-        let Device::Input(id) = &self.device else { return };
-        match rusty_input::revoke(&self.file) {
-            // Already revoked, or the device is gone: no copy can read it.
-            Ok(()) | Err(rusty_input::Error::Disconnected) => {}
-            Err(e) => warn!("Revoking app {}'s input event{} failed: {e}", self.app, id.0),
+        let revoked = match &self.device {
+            Device::Input(_) => match rusty_input::revoke(&self.file) {
+                // Already revoked, or the device is gone: no copy can read it.
+                Ok(()) | Err(rusty_input::Error::Disconnected) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            },
+            Device::Card(_) => Ok(()),
+            Device::Glasses(_) => super::glasses::revoke(&self.file).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = revoked {
+            warn!("Taking back app {}'s {} failed: {e}", self.app, self.device);
         }
     }
 }
@@ -354,6 +366,10 @@ impl Connection {
                 let (held, lease) = self.give(Device::Card(info.card.clone()))?;
                 (Update::Display { info, lease }, Some(held))
             }
+            Update::Event(Event::Glasses(glasses::Event::Added(info))) => {
+                let (held, fd) = self.give(Device::Glasses(info.name.clone()))?;
+                (Update::Glasses { info, fd }, Some(held))
+            }
             update => (update, None),
         };
         // One that cannot be announced is dropped, not held.
@@ -381,6 +397,7 @@ fn taken(update: &Update) -> Option<Device> {
     match update {
         Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => Some(Device::Input(*id)),
         Update::Event(Event::Display(display::Event::Lost { card })) => Some(Device::Card(card.clone())),
+        Update::Event(Event::Glasses(glasses::Event::Removed { name })) => Some(Device::Glasses(name.clone())),
         _ => None,
     }
 }
@@ -390,6 +407,7 @@ fn event_needs(event: &Event) -> Option<Grant> {
     match event {
         Event::Display(_) => Some(Grant::Display),
         Event::Input(_) => Some(Grant::Input),
+        Event::Glasses(_) => Some(Grant::Glasses),
         Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
 }
@@ -440,7 +458,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 4] = [Grant::Display, Grant::Input, Grant::Power, Grant::Gpu];
+    const ALL: [Grant; 5] = [Grant::Display, Grant::Input, Grant::Power, Grant::Gpu, Grant::Glasses];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
         connected(open, granted, watch::channel(Essential::of(&[])).0)
@@ -489,7 +507,7 @@ mod tests {
             }
             let (file, writer) = io::pipe()?;
             let sent = match device {
-                Device::Input(_) => file.try_clone()?,
+                Device::Input(_) | Device::Glasses(_) => file.try_clone()?,
                 Device::Card(_) => io::pipe()?.0,
             };
             opened.push((device.clone(), writer));
@@ -614,7 +632,10 @@ mod tests {
             };
             let short = short(&msg);
             let ToUser::Update(
-                Update::Input { fd, .. } | Update::Display { lease: fd, .. } | Update::Conduit { socket: fd, .. },
+                Update::Input { fd, .. }
+                | Update::Display { lease: fd, .. }
+                | Update::Glasses { fd, .. }
+                | Update::Conduit { socket: fd, .. },
             ) = msg
             else {
                 return Some(short);
@@ -646,7 +667,9 @@ mod tests {
             Update::Lagged => "lagged".into(),
             Update::Input { info, .. } => format!("added {}", info.id.0),
             Update::Display { info, .. } => format!("ready {}", info.card),
+            Update::Glasses { info, .. } => format!("glasses {}", info.name),
             Update::Conduit { app, .. } => format!("opened {app}"),
+            Update::Event(Event::Glasses(glasses::Event::Removed { name })) => format!("unplugged {name}"),
             Update::Event(Event::System(event)) => format!("{event:?}"),
             Update::Event(Event::Display(display::Event::Lost { card })) => format!("lost {card}"),
             Update::Event(Event::Display(display::Event::ConnectorChanged(c))) => format!("changed {}", c.name),
@@ -673,6 +696,15 @@ mod tests {
 
     fn lost(bus: &Bus, card: &str) {
         bus.lock().forget(&format!("display/{card}"), display::Event::Lost { card: card.into() });
+    }
+
+    fn plugged(bus: &Bus, name: &str) {
+        let info = glasses::GlassesInfo { name: name.into(), vendor: 0x3318, product: 0x0432 };
+        bus.lock().retain(format!("glasses/{name}"), glasses::Event::Added(info));
+    }
+
+    fn unplugged(bus: &Bus, name: &str) {
+        bus.lock().forget(&format!("glasses/{name}"), glasses::Event::Removed { name: name.into() });
     }
 
     /// `times` events that give or take back nothing.
@@ -816,7 +848,7 @@ mod tests {
     /// it. The events of the system and of the apps reach every app.
     #[tokio::test]
     async fn an_app_gets_only_what_it_was_granted() {
-        let cases: [(&[Grant], [&[&str]; 3], usize); 4] = [
+        let cases: [(&[Grant], [&[&str]; 3], usize); 5] = [
             (&[], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (&[Grant::Power], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (
@@ -837,19 +869,31 @@ mod tests {
                 ],
                 3,
             ),
+            (
+                &[Grant::Glasses],
+                [
+                    &["hello", "running ui", "glasses 1-1 +fd", "Ready"],
+                    &["glasses 1-2 +fd", "unplugged 1-1", "ended ui"],
+                    &["lagged", "ended ui", "glasses 1-2 +fd", "Ready"],
+                ],
+                3,
+            ),
         ];
         for (granted, [initial, live, lagged], opened) in cases {
             let t = self::granted(granted, &[]);
             ready(&t.bus, "card0");
             added(&t.bus, 3);
+            plugged(&t.bus, "1-1");
             system_ready(&t.bus);
             running(&t.bus, "ui");
             t.peer.hello();
             assert_eq!(t.peer.all().await, initial, "{granted:?}");
             ready(&t.bus, "card1");
             added(&t.bus, 4);
+            plugged(&t.bus, "1-2");
             changed(&t.bus, 1);
             removed(&t.bus, 3);
+            unplugged(&t.bus, "1-1");
             lost(&t.bus, "card0");
             ended(&t.bus, "ui");
             assert_eq!(t.peer.all().await, live, "{granted:?}");

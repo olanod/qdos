@@ -44,12 +44,16 @@ ends ("Health and the watchdog").
   which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
-  at its next start. The events of the system, storage, the network and the apps
-  reach every app. Of `display`, `input` and `gpu` there is one holder at most:
+  at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
+  their USB device that holds their model's interfaces, claimed from their drivers
+  (what else the file may do: `system/src/app/glasses.rs`). The events of the
+  system, storage, the network and the apps reach every app. Of `display`, `input`,
+  `gpu` and `glasses` there is one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
-  from the copies passed on too: a revoke acts on the open file, and a lease ends
-  with its master.
+  from the copies passed on too: a revoke acts on the open file, a lease ends with
+  its master, and the glasses' file loses their interfaces and the right to claim
+  one.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -313,8 +317,9 @@ An update bundle is one file, read from the start of a disk:
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
-  state, what apps send) is parsed by crates that forbid `unsafe` and deny indexing,
-  `unwrap`, `expect` and `panic`. `just test` runs clippy on them.
+  state, what apps send, what glasses send) is parsed by crates that forbid
+  `unsafe` and deny indexing, `unwrap`, `expect` and `panic`. `just test` runs
+  clippy on them.
 - **Privileges:** each app and the companion has its own uid, no capabilities and
   its own cgroup with its own limits, which every kill takes whole. The apps together
   may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;

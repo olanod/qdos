@@ -20,6 +20,7 @@
 //!         Update::Event(event) => println!("{event:?}"),
 //!         Update::Input { info, fd } => println!("{} to read from {fd:?}", info.name),
 //!         Update::Display { info, lease } => println!("{} to draw on through {lease:?}", info.card),
+//!         Update::Glasses { info, fd } => println!("glasses {} to use through {fd:?}", info.name),
 //!         Update::Conduit { app, socket } => {
 //!             // The two apps' own messages.
 //!             let greetings: Conduit<Greeting, Greeting> = socket.try_into()?;
@@ -58,6 +59,7 @@ pub use conduits;
 pub mod apps;
 mod client;
 pub mod display;
+pub mod glasses;
 pub mod input;
 pub mod network;
 pub mod storage;
@@ -65,7 +67,7 @@ pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// An app's end of its connection.
 pub type AppEnd = Conduit<FromUser, ToUser>;
@@ -106,7 +108,7 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// One: an input device, a card's lease, or a conduit's socket.
+    /// One: an input device, a card's lease, glasses, or a conduit's socket.
     const MAX_FDS: usize = 1;
 }
 
@@ -114,8 +116,9 @@ impl Message for ToUser {
 /// they happen, and the replies; and new conduits to other apps.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Update {
-    /// An event. The system sends an input device's `DeviceAdded` and a card's
-    /// `Ready` as `Input` and `Display`, with their descriptors, never as events.
+    /// An event. The system sends an input device's `DeviceAdded`, a card's `Ready`
+    /// and glasses' `Added` as `Input`, `Display` and `Glasses`, with their
+    /// descriptors, never as events.
     Event(Event),
     /// An input device given to the app (`input::Event::DeviceAdded`), and its
     /// descriptor, opened read-only and non-blocking. It is revoked before the
@@ -132,6 +135,15 @@ pub enum Update {
         info: display::DisplayInfo,
         #[serde(with = "conduits::fd")]
         lease: OwnedFd,
+    },
+    /// Glasses (`glasses::Event::Added`), and a usbfs file of their USB device that
+    /// holds the model's interfaces; what it may do is in `qdos-system`'s
+    /// `app::glasses::open`. The interfaces are released, and the file may claim
+    /// none, before the glasses' `Removed` comes.
+    Glasses {
+        info: glasses::GlassesInfo,
+        #[serde(with = "conduits::fd")]
+        fd: OwnedFd,
     },
     /// A new conduit to the app `app`, which replaces any earlier one to it: make it
     /// a `Conduit` of the two apps' own messages with `Conduit::try_from(socket)`
@@ -162,6 +174,7 @@ pub enum Event {
     Storage(storage::Event),
     Network(network::Event),
     Display(display::Event),
+    Glasses(glasses::Event),
     Input(input::Event),
     Apps(apps::Event),
 }
@@ -175,7 +188,7 @@ macro_rules! from {
         })*
     };
 }
-from!(System: system, Storage: storage, Network: network, Display: display, Input: input, Apps: apps);
+from!(System: system, Storage: storage, Network: network, Display: display, Glasses: glasses, Input: input, Apps: apps);
 
 #[cfg(test)]
 mod tests {

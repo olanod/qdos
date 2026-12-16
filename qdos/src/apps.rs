@@ -67,9 +67,9 @@ pub enum Event {
 
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
 /// a second open of it is not its master; an input device one app grabs, the
-/// others do not hear; a render node is one user's. Until the system shares them
-/// (#13).
-pub const EXCLUSIVE: [Grant; 3] = [Grant::Display, Grant::Input, Grant::Gpu];
+/// others do not hear; a render node is one user's; an interface one file claims.
+/// Until the system shares them (#13).
+pub const EXCLUSIVE: [Grant; 4] = [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses];
 
 /// Why apps are not ones a system runs.
 #[derive(Debug, PartialEq)]
@@ -146,6 +146,9 @@ pub enum Grant {
     /// opens by path: at each of the app's starts they are its user's alone, mode
     /// 0600. No card's node: a display comes only as a lease.
     Gpu,
+    /// The glasses' events, and a usbfs file of each one's device, which holds the
+    /// model's interfaces ([`Update::Glasses`](crate::Update::Glasses)).
+    Glasses,
 }
 
 impl fmt::Display for Grant {
@@ -155,6 +158,7 @@ impl fmt::Display for Grant {
             Grant::Input => "input",
             Grant::Power => "power",
             Grant::Gpu => "gpu",
+            Grant::Glasses => "glasses",
         };
         f.write_str(name)
     }
@@ -252,6 +256,7 @@ mod tests {
             ),
             (vec![app("a", &[Input]), app("b", &[Input])], Err(Invalid::Shared(Input, vec![name("a"), name("b")]))),
             (vec![app("a", &[Gpu]), app("b", &[Gpu])], Err(Invalid::Shared(Gpu, vec![name("a"), name("b")]))),
+            (vec![app("a", &[Glasses]), app("b", &[Glasses])], Err(Invalid::Shared(Glasses, vec![name("a"), name("b")]))),
         ];
         for (apps, expected) in cases {
             assert_eq!(check(&apps), expected, "{apps:?}");
