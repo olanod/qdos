@@ -4,6 +4,8 @@
 //! The ioctls that fill arrays take two calls: the counts, then the arrays, and
 //! again if a count grew in between.
 
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
 use std::{
     io,
     os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
@@ -136,7 +138,7 @@ pub struct ModeInfo {
     vsync_end: u16,
     vtotal: u16,
     vscan: u16,
-    vrefresh: u32,
+    pub vrefresh: u32,
     flags: u32,
     kind: u32,
     name: [u8; 32],
@@ -181,6 +183,157 @@ pub fn set_crtc(card: impl AsFd, crtc: u32, fb: u32, connectors: &[u32], mode: &
     unsafe { update::<SETCRTC, _>(card.as_fd(), &mut set) }
 }
 
+/// Turns on the atomic API for this open file of `card`, which shows it every plane
+/// as well: needed before [`planes`] lists the primary ones and before [`commit`].
+pub fn enable_atomic(card: impl AsFd) -> io::Result<()> {
+    let mut cap = ClientCap { capability: CLIENT_CAP_ATOMIC, value: 1 };
+    // SAFETY: no pointer in it.
+    unsafe { update::<SET_CLIENT_CAP, _>(card.as_fd(), &mut cap) }
+}
+
+/// The planes `card` may use.
+pub fn planes(card: impl AsFd) -> io::Result<Vec<u32>> {
+    let mut planes = Vec::new();
+    loop {
+        let mut res = PlaneRes { plane_id_ptr: planes.as_mut_ptr() as u64, count_planes: planes.len() as u32 };
+        // SAFETY: the kernel writes at most `count_planes` ids.
+        unsafe { update::<GETPLANERESOURCES, _>(card.as_fd(), &mut res)? };
+        let n = res.count_planes as usize;
+        if n <= planes.len() {
+            planes.truncate(n);
+            return Ok(planes);
+        }
+        planes.resize(n, 0);
+    }
+}
+
+/// The CRTCs plane `id` can show on, a bit for each by its index in
+/// [`Resources::crtcs`].
+pub fn plane_crtcs(card: impl AsFd, id: u32) -> io::Result<u32> {
+    let mut plane = GetPlane { plane_id: id, ..Default::default() };
+    // SAFETY: no format array is asked for: its count is 0.
+    unsafe { update::<GETPLANE, _>(card.as_fd(), &mut plane)? };
+    Ok(plane.possible_crtcs)
+}
+
+/// A property of an object, and its value there.
+#[derive(Debug, PartialEq)]
+pub struct Property {
+    pub id: u32,
+    pub name: String,
+    pub value: u64,
+}
+
+/// The properties of object `id`, a CRTC, connector or plane: the kernel finds an
+/// object by its id alone.
+pub fn properties(card: impl AsFd, id: u32) -> io::Result<Vec<Property>> {
+    let (mut ids, mut values) = (Vec::<u32>::new(), Vec::<u64>::new());
+    loop {
+        let mut props = ObjProperties {
+            props_ptr: ids.as_mut_ptr() as u64,
+            prop_values_ptr: values.as_mut_ptr() as u64,
+            count_props: ids.len() as u32,
+            obj_id: id,
+            obj_type: OBJECT_ANY,
+        };
+        // SAFETY: the kernel writes at most `count_props` ids and values, and both
+        // arrays have that many.
+        unsafe { update::<OBJ_GETPROPERTIES, _>(card.as_fd(), &mut props)? };
+        let n = props.count_props as usize;
+        if n <= ids.len() {
+            let property = |(&id, &value)| Ok(Property { id, name: property_name(&card, id)?, value });
+            return ids.iter().zip(&values).take(n).map(property).collect();
+        }
+        ids.resize(n, 0);
+        values.resize(n, 0);
+    }
+}
+
+/// The name of property `id`.
+fn property_name(card: impl AsFd, id: u32) -> io::Result<String> {
+    let mut prop = GetProperty { prop_id: id, ..Default::default() };
+    // SAFETY: no value or enum array is asked for: their counts are 0.
+    unsafe { update::<GETPROPERTY, _>(card.as_fd(), &mut prop)? };
+    let name = prop.name.split(|&b| b == 0).next().unwrap_or_default();
+    Ok(String::from_utf8_lossy(name).into_owned())
+}
+
+/// `mode` as a blob, the value of a CRTC's `MODE_ID`.
+pub fn mode_blob(card: impl AsFd, mode: &ModeInfo) -> io::Result<u32> {
+    let (data, length) = ((mode as *const ModeInfo) as u64, size_of::<ModeInfo>() as u32);
+    let mut blob = CreateBlob { data, length, blob_id: 0 };
+    // SAFETY: the kernel reads `length` bytes, the mode.
+    unsafe { update::<CREATEPROPBLOB, _>(card.as_fd(), &mut blob)? };
+    Ok(blob.blob_id)
+}
+
+/// [`commit`] only checks the changes.
+pub const TEST_ONLY: u32 = 0x100;
+/// [`commit`] returns before the changes are shown.
+pub const NONBLOCK: u32 = 0x200;
+/// [`commit`] may set a mode.
+pub const ALLOW_MODESET: u32 = 0x400;
+/// [`commit`] has the card read an event once the changes are shown, which [`flips`]
+/// counts.
+pub const PAGE_FLIP_EVENT: u32 = 0x1;
+
+/// A change of an object's property.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Change {
+    pub object: u32,
+    pub property: u32,
+    pub value: u64,
+}
+
+/// Commits `changes` at once, as `flags` say. Each goes as an object of its own: the
+/// kernel looks each up and sets its property in the one new state.
+pub fn commit(card: impl AsFd, flags: u32, changes: &[Change]) -> io::Result<()> {
+    let objects: Vec<u32> = changes.iter().map(|change| change.object).collect();
+    let counts = vec![1u32; changes.len()];
+    let properties: Vec<u32> = changes.iter().map(|change| change.property).collect();
+    let values: Vec<u64> = changes.iter().map(|change| change.value).collect();
+    let mut atomic = Atomic {
+        flags,
+        count_objs: changes.len() as u32,
+        objs_ptr: objects.as_ptr() as u64,
+        count_props_ptr: counts.as_ptr() as u64,
+        props_ptr: properties.as_ptr() as u64,
+        prop_values_ptr: values.as_ptr() as u64,
+        ..Default::default()
+    };
+    // SAFETY: the kernel reads `count_objs` objects and counts, and as many
+    // properties and values as the counts add up to: `changes.len()` of each.
+    unsafe { update::<ATOMIC, _>(card.as_fd(), &mut atomic) }
+}
+
+/// The dma-buf of dumb buffer `handle`, close-on-exec and writable, which a GPU can
+/// import.
+pub fn export(card: impl AsFd, handle: u32) -> io::Result<OwnedFd> {
+    let mut prime = PrimeHandle { handle, flags: (OFlags::CLOEXEC | OFlags::RDWR).bits(), fd: -1 };
+    // SAFETY: no pointer in it.
+    unsafe { update::<PRIME_HANDLE_TO_FD, _>(card.as_fd(), &mut prime)? };
+    // SAFETY: the kernel installed it for us, and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(prime.fd) })
+}
+
+/// How many page flips the events read from a card in `events` say are done: each
+/// event is its type, its length and its payload. One cut short is not counted.
+pub fn flips(mut events: &[u8]) -> usize {
+    const FLIP_COMPLETE: u32 = 2;
+    let mut flips = 0;
+    while let (Some(kind), Some(length)) = (u32_at(events, 0), u32_at(events, 4)) {
+        let Some(rest) = events.get(length.max(8) as usize..) else { break };
+        flips += usize::from(kind == FLIP_COMPLETE);
+        events = rest;
+    }
+    flips
+}
+
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes.get(at..at + 4)?.try_into().ok().map(u32::from_ne_bytes)
+}
+
 /// Runs ioctl `OPCODE`, which reads and writes `value`. Not repeated when
 /// interrupted, as `libdrm` would: that is the caller's to decide.
 ///
@@ -198,6 +351,99 @@ const GETCONNECTOR: Opcode = opcode::read_write::<GetConnector>(D, 0xA7);
 const ADDFB: Opcode = opcode::read_write::<FbCmd>(D, 0xAE);
 const CREATE_DUMB: Opcode = opcode::read_write::<CreateDumb>(D, 0xB2);
 const CREATE_LEASE: Opcode = opcode::read_write::<CreateLease>(D, 0xC6);
+const SET_CLIENT_CAP: Opcode = opcode::write::<ClientCap>(D, 0x0D);
+const PRIME_HANDLE_TO_FD: Opcode = opcode::read_write::<PrimeHandle>(D, 0x2D);
+const GETPROPERTY: Opcode = opcode::read_write::<GetProperty>(D, 0xAA);
+const GETPLANERESOURCES: Opcode = opcode::read_write::<PlaneRes>(D, 0xB5);
+const GETPLANE: Opcode = opcode::read_write::<GetPlane>(D, 0xB6);
+const OBJ_GETPROPERTIES: Opcode = opcode::read_write::<ObjProperties>(D, 0xB9);
+const ATOMIC: Opcode = opcode::read_write::<Atomic>(D, 0xBC);
+const CREATEPROPBLOB: Opcode = opcode::read_write::<CreateBlob>(D, 0xBD);
+
+/// `DRM_CLIENT_CAP_ATOMIC`.
+const CLIENT_CAP_ATOMIC: u64 = 3;
+/// `DRM_MODE_OBJECT_ANY`: an object of any kind.
+const OBJECT_ANY: u32 = 0;
+
+/// `struct drm_set_client_cap`.
+#[repr(C)]
+struct ClientCap {
+    capability: u64,
+    value: u64,
+}
+
+/// `struct drm_prime_handle`.
+#[repr(C)]
+struct PrimeHandle {
+    handle: u32,
+    flags: u32,
+    fd: i32,
+}
+
+/// `struct drm_mode_get_property`.
+#[repr(C)]
+#[derive(Default)]
+struct GetProperty {
+    values_ptr: u64,
+    enum_blob_ptr: u64,
+    prop_id: u32,
+    flags: u32,
+    name: [u8; 32],
+    count_values: u32,
+    count_enum_blobs: u32,
+}
+
+/// `struct drm_mode_get_plane_res`.
+#[repr(C)]
+struct PlaneRes {
+    plane_id_ptr: u64,
+    count_planes: u32,
+}
+
+/// `struct drm_mode_get_plane`.
+#[repr(C)]
+#[derive(Default)]
+struct GetPlane {
+    plane_id: u32,
+    crtc_id: u32,
+    fb_id: u32,
+    possible_crtcs: u32,
+    gamma_size: u32,
+    count_format_types: u32,
+    format_type_ptr: u64,
+}
+
+/// `struct drm_mode_obj_get_properties`.
+#[repr(C)]
+struct ObjProperties {
+    props_ptr: u64,
+    prop_values_ptr: u64,
+    count_props: u32,
+    obj_id: u32,
+    obj_type: u32,
+}
+
+/// `struct drm_mode_atomic`.
+#[repr(C)]
+#[derive(Default)]
+struct Atomic {
+    flags: u32,
+    count_objs: u32,
+    objs_ptr: u64,
+    count_props_ptr: u64,
+    props_ptr: u64,
+    prop_values_ptr: u64,
+    reserved: u64,
+    user_data: u64,
+}
+
+/// `struct drm_mode_create_blob`.
+#[repr(C)]
+struct CreateBlob {
+    data: u64,
+    length: u32,
+    blob_id: u32,
+}
 
 /// `struct drm_mode_card_res`.
 #[repr(C)]
@@ -306,6 +552,14 @@ mod tests {
         assert_eq!(ADDFB, 0xc01c_64ae);
         assert_eq!(CREATE_DUMB, 0xc020_64b2);
         assert_eq!(CREATE_LEASE, 0xc018_64c6);
+        assert_eq!(SET_CLIENT_CAP, 0x4010_640d);
+        assert_eq!(PRIME_HANDLE_TO_FD, 0xc00c_642d);
+        assert_eq!(GETPROPERTY, 0xc040_64aa);
+        assert_eq!(GETPLANERESOURCES, 0xc010_64b5);
+        assert_eq!(GETPLANE, 0xc020_64b6);
+        assert_eq!(OBJ_GETPROPERTIES, 0xc020_64b9);
+        assert_eq!(ATOMIC, 0xc038_64bc);
+        assert_eq!(CREATEPROPBLOB, 0xc010_64bd);
     }
 
     #[test]
@@ -317,6 +571,32 @@ mod tests {
         assert_eq!(size_of::<FbCmd>(), 28);
         assert_eq!(size_of::<CreateDumb>(), 32);
         assert_eq!(size_of::<CreateLease>(), 24);
+        assert_eq!(size_of::<ClientCap>(), 16);
+        assert_eq!(size_of::<PrimeHandle>(), 12);
+        assert_eq!(size_of::<GetProperty>(), 64);
+        assert_eq!(size_of::<PlaneRes>(), 16);
+        assert_eq!(size_of::<GetPlane>(), 32);
+        assert_eq!(size_of::<ObjProperties>(), 32);
+        assert_eq!(size_of::<Atomic>(), 56);
+        assert_eq!(size_of::<CreateBlob>(), 16);
+    }
+
+    /// A vblank event is 32 bytes: its type, its length, then its payload. A short
+    /// or empty read counts what is whole.
+    #[test]
+    fn flips_are_counted_from_the_events() {
+        let event = |kind: u32| [&kind.to_ne_bytes()[..], &32u32.to_ne_bytes(), &[7; 24]].concat();
+        let (flip, vblank) = (event(2), event(1));
+        assert_eq!(flips(&flip), 1);
+        assert_eq!(flips(&[flip.clone(), vblank.clone(), flip.clone()].concat()), 2);
+        assert_eq!(flips(&vblank), 0);
+        assert_eq!(flips(&[]), 0);
+        assert_eq!(flips(&flip[..6]), 0);
+        // Its payload cut short.
+        assert_eq!(flips(&[&flip[..], &flip[..31]].concat()), 1);
+        // A length too short to move on is read as the header's.
+        let zero = [&2u32.to_ne_bytes()[..], &0u32.to_ne_bytes()].concat();
+        assert_eq!(flips(&[zero, flip].concat()), 2);
     }
 
     #[test]

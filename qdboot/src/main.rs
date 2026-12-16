@@ -22,6 +22,9 @@ const USAGE: &str = "usage, from the repository's root:
                [--bundle-pub <file>] [--bundle-key <file> --bundle-version <n>]
                           pack what `just binaries <board> <cargo profile> <distro>` built
   qdboot lock --board <profile>
+  qdboot sysroot --board <profile>
+                          unpack the board's Alpine packages into target/sysroot/<board>,
+                          to link an app against their musl, and print its path
   qdboot keygen <path>    write a bundle key pair: <path>.key and <path>.pub";
 
 fn main() -> Result<ExitCode> {
@@ -53,6 +56,11 @@ fn main() -> Result<ExitCode> {
             let profile: PathBuf = args.value_from_str("--board")?;
             finish(args)?;
             lock(&profile)?;
+        }
+        Some("sysroot") => {
+            let profile: PathBuf = args.value_from_str("--board")?;
+            finish(args)?;
+            println!("{}", installer::sysroot(&profile)?.display());
         }
         Some("keygen") => {
             let path: PathBuf = args.free_from_str()?;

@@ -440,7 +440,7 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 3] = [Grant::Display, Grant::Input, Grant::Power];
+    const ALL: [Grant; 4] = [Grant::Display, Grant::Input, Grant::Power, Grant::Gpu];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
         connected(open, granted, watch::channel(Essential::of(&[])).0)

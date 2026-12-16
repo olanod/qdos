@@ -16,7 +16,7 @@ use std::{
 use crate::{
     apk::{self, Package},
     board::{Board, Boot, FlashMib, PackageFile, RelativePath},
-    distro::Distro,
+    distro::{self, Distro},
     lock::{ALPINE, DEBIAN, Lock, Mirror, PMOS},
     image::{self, SlotImage},
     modules::{self, Pack, Selection},
@@ -49,14 +49,23 @@ pub struct Programs {
 }
 
 impl Programs {
-    /// Those of `board` and `distro`, built with cargo's `profile`.
+    /// Those of `board` and `distro`, built with cargo's `profile`; an app with
+    /// `musl` for the board's musl target.
     pub fn of(board: &Board, distro: &Distro, profile: &str) -> Result<Programs> {
         let target = board.rust_target.as_ref().ok_or_else(|| eyre!("no `rust_target` to build for"))?;
-        let built = |package: &str| Path::new("target").join(&**target).join(profile).join(package);
+        let in_target = |target: &str, package: &str| Path::new("target").join(target).join(profile).join(package);
+        let built = |package: &str| in_target(target, package);
         let dir = apps::DIR.trim_start_matches('/');
+        let app = |(name, app): (&apps::Name, &distro::App)| {
+            let path = match app.musl {
+                false => built(&app.package),
+                true => in_target(&musl_target(board).map_err(|e| eyre!("app {name}: {e}"))?, &app.package),
+            };
+            Ok((format!("{dir}/{name}"), path))
+        };
         Ok(Programs {
             init: built("qdos-system"),
-            apps: distro.app.iter().map(|(name, app)| (format!("{dir}/{name}"), built(&app.package))).collect(),
+            apps: distro.app.iter().map(app).collect::<Result<_>>()?,
             companion: board.companion.as_ref().map(|_| built("qdos-companion")),
             firmware: board.companion_firmware.as_ref().map(|f| Path::new(FIRMWARE_DIR).join(format!("{}.merged.bin", f.bin))),
         })
@@ -91,6 +100,61 @@ pub fn bundle_pub(path: &Path) -> Result<[u8; bundle::PUBLIC_KEY]> {
     bytes.try_into().map_err(|bytes: Vec<u8>| {
         eyre!("{}: a bundle public key is {} raw bytes, this file has {}", path.display(), bundle::PUBLIC_KEY, bytes.len())
     })
+}
+
+/// The musl target of `board`'s architecture, which an app linked against Alpine's
+/// musl is built for; refused unless musl is among the board's `libraries`.
+fn musl_target(board: &Board) -> Result<String> {
+    match board.libraries.iter().any(|library| &**library == "musl") {
+        true => Ok(format!("{}-unknown-linux-musl", board.arch)),
+        false => Err(eyre!("linked against Alpine's musl, which the board's libraries lack")),
+    }
+}
+
+/// Where `sysroot` unpacks the board `name`'s libraries, from the repository's root.
+const SYSROOT: &str = "target/sysroot";
+
+/// Unpacks the `libraries` of the board at `profile` into `target/sysroot/<board>`
+/// and returns that directory: what an app linked against Alpine's musl is linked
+/// with (`just build_musl`). Refused unless musl is among them.
+pub fn sysroot(profile: &Path) -> Result<PathBuf> {
+    let board = Board::load(profile)?;
+    musl_target(&board).map_err(|e| eyre!("{}: {e}", profile.display()))?;
+    let lock = Lock::load(profile, &board)?;
+    let dir = Path::new(SYSROOT).join(profile_name(profile)?);
+    unpack_libraries(&board, &lock, &Mirror::default(), &dir)?;
+    Ok(dir)
+}
+
+/// Unpacks the board's `libraries` into `dir`, emptied first.
+fn unpack_libraries(board: &Board, lock: &Lock, mirror: &Mirror, dir: &Path) -> Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(eyre!("{}: {e}", dir.display())),
+        _ => {}
+    }
+    pack_libraries(board, lock, mirror, &mut Output::Dir(dir.into()), &mut |_| Ok(()))
+}
+
+/// Packs the board's `libraries`, which its apps linked against Alpine's musl link
+/// and load: of each package what is below `lib/` and `usr/lib/`, but dot-files.
+fn pack_libraries(board: &Board, lock: &Lock, mirror: &Mirror, output: &mut Output, report: Report) -> Result<()> {
+    for name in &board.libraries {
+        mirror.package(lock, name, ALPINE)?.process_entries(|path, entry| {
+            let hidden = path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
+            if hidden || !(path.starts_with("lib") || path.starts_with("usr/lib")) {
+                return report(Update::Ignored(path));
+            }
+            match entry {
+                apk::Entry::File(mut file) => {
+                    let (mode, size) = (file.header().mode()?, file.size());
+                    output.file(&path, mode, &mut file, size)?;
+                }
+                apk::Entry::Symlink { target } => output.symlink(&path, &target)?,
+            }
+            report(Update::File(path))
+        })?;
+    }
+    Ok(())
 }
 
 /// The files of the MCU firmware the image carries: the merged image at `path`,
@@ -225,6 +289,9 @@ impl Build {
 
         let mirror = Mirror::default();
         pack_packages(&board, profile, &lock, &mirror, &mut output, out_dir, report)?;
+        if distro.app.values().any(|app| app.musl) {
+            pack_libraries(&board, &lock, &mirror, &mut output, report)?;
+        }
         copy_bootloader(&board, &lock, &mirror, out_dir, report)?;
         output.finish()?;
 
@@ -598,6 +665,56 @@ mod tests {
         assert!(err.ends_with("; `just binaries a7z quick dev` builds them"), "{err}");
         let bare: Board = toml::from_str("arch = \"aarch64\"\n").unwrap();
         assert!(Programs::of(&bare, &distro, "release").is_err());
+
+        // An app linked against Alpine's musl, on a board that takes musl or not.
+        let shell: Distro = toml::from_str("[app.shell]\npackage = \"qdos-shell\"\ngrants = []\nmusl = true\n").unwrap();
+        let with_musl = format!("{profile}alpine = \"v3.24\"\nlibraries = [\"musl\"]\n");
+        let with_musl: Board = toml::from_str(&with_musl).unwrap();
+        let apps = Programs::of(&with_musl, &shell, "release").unwrap().apps;
+        assert_eq!(apps, [("apps/shell".into(), "target/aarch64-unknown-linux-musl/release/qdos-shell".into())]);
+        let err = Programs::of(&board, &shell, "release").err().unwrap().to_string();
+        assert_eq!(err, "app shell: linked against Alpine's musl, which the board's libraries lack");
+    }
+
+    /// Of a library, only what is below `lib/` and `usr/lib/` is unpacked, but
+    /// dot-files, into a directory emptied first.
+    #[test]
+    fn a_sysroot_has_the_libraries_alone() {
+        use crate::{apk::testing::package_of, lock::testing::{Files, lock_of, mirror}};
+        let files: [(&str, &[u8]); 6] = [
+            ("lib/ld-musl-x86_64.so.1", b"musl"),
+            ("usr/lib/libgcc_s.so.1", b"gcc"),
+            ("usr/lib/.keep", b""),
+            ("usr/bin/tool", b"tool"),
+            ("usr/share/doc/README", b"doc"),
+            ("libexec/helper", b"helper"),
+        ];
+        let (bytes, _) = package_of("musl", &files);
+        let board: Board = toml::from_str("arch = \"x86_64\"\nalpine = \"v3.24\"\nlibraries = [\"musl\"]\n").unwrap();
+        let (lock, url) = lock_of(&board, "musl", &bytes);
+        let dir = scratch("sysroot");
+        let sysroot = dir.join("root");
+        fs::create_dir_all(sysroot.join("usr/lib")).unwrap();
+        fs::write(sysroot.join("usr/lib/stale.so"), b"stale").unwrap();
+        let unpack = |mirror: &Mirror| unpack_libraries(&board, &lock, mirror, &sysroot);
+        mirror(Files::from([(url, bytes)]), &dir.join("cache"), unpack).unwrap();
+        let relative = |path: PathBuf| path.strip_prefix(&sysroot).unwrap().to_owned();
+        let mut found: Vec<_> = walk(&sysroot).into_iter().map(relative).collect();
+        found.sort();
+        assert_eq!(found, [PathBuf::from("lib/ld-musl-x86_64.so.1"), "usr/lib/libgcc_s.so.1".into()]);
+        assert_eq!(fs::read(sysroot.join("usr/lib/libgcc_s.so.1")).unwrap(), b"gcc");
+    }
+
+    /// The files below `dir`.
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .flat_map(|entry| match entry.path() {
+                path if path.is_dir() => walk(&path),
+                path => vec![path],
+            })
+            .collect()
     }
 
     /// Whatever its caller passes, a path that leaves the directory is refused, and a

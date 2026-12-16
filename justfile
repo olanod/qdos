@@ -16,6 +16,23 @@ build target=x86 features="distro-linux" profile="release" package="qdos-system"
         --features "{{ features }}" \
         --profile {{ profile }} --target {{ target }}
 
+# The board's libraries are unpacked into target/sysroot/<board> first. The
+# program's start files are the Rust toolchain's, as a static musl program's are; it
+# is linked by the toolchain's lld against that musl and its libgcc_s, and nothing
+# else, whatever the crates ask for. A RUSTFLAGS would replace the target's flags.
+# Build `package` for `board`'s architecture, linked dynamically against the musl of the board's Alpine libraries.
+build_musl board profile package:
+    if $env.RUSTFLAGS? != null or $env.CARGO_ENCODED_RUSTFLAGS? != null { error make { msg: "unset RUSTFLAGS: it replaces the musl target's flags" } }
+    let arch = (open boards/{{ board }}.toml).arch; \
+    let target = $"($arch)-unknown-linux-musl"; \
+    let sysroot = (cargo run -q -p qdboot --release -- sysroot --board boards/{{ board }}.toml | str trim | path expand); \
+    let loader = $"ld-musl-($arch).so.1"; \
+    let flags = [-Zunstable-options -Ctarget-feature=-crt-static -Clinker-flavor=gnu-lld -Clink-self-contained=yes \
+        -Zlink-native-libraries=no $"-Clink-arg=--dynamic-linker=/lib/($loader)" \
+        $"-Clink-arg=($sysroot)/lib/($loader)" $"-Clink-arg=($sysroot)/usr/lib/libgcc_s.so.1"]; \
+    load-env {$"CARGO_TARGET_($target | str uppercase | str replace -a '-' '_')_RUSTFLAGS": ($flags | str join " ")}; \
+    cargo build -p {{ package }} --profile {{ profile }} --target $target
+
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc. qdos and conduits are tested apart, with their
 # feature tokio.
@@ -34,6 +51,7 @@ test:
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
+    cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
@@ -101,7 +119,7 @@ stick bundle device size:
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
-# Distros: the profiles in distros/ (dev | bare)
+# Distros: the profiles in distros/ (dev | shell | bare)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
 install board="qemu-x86" profile="release" distro="dev": (binaries board profile distro)
@@ -111,9 +129,12 @@ install board="qemu-x86" profile="release" distro="dev": (binaries board profile
 # Build the daemon for `board` and what else the image carries: the distro's apps, and the board's companion process and MCU firmware, each if named.
 binaries board="qemu-x86" profile="release" distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
-    let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | get package | uniq); \
+    let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | uniq-by package); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
-    for app in $apps { just build $cfg.rust_target "" {{ profile }} $app }; \
+    for app in $apps { \
+        if ($app.musl? | default false) { just build_musl {{ board }} {{ profile }} $app.package } \
+        else { just build $cfg.rust_target "" {{ profile }} $app.package } \
+    }; \
     if $cfg.companion? != null { just build $cfg.rust_target "" {{ profile }} qdos-companion }; \
     if $cfg.companion_firmware? != null { just firmware $cfg.companion_firmware.bin }
 

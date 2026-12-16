@@ -1,0 +1,15 @@
+# `dev` with the shell on the display, for a board whose GPU it draws with: the A7Z.
+# The stand-in keeps input and power.
+[app.shell]
+package = "qdos-shell"
+grants = ["display", "gpu"]
+# Linked against musl, not eyra, to load Mesa's Vulkan driver from the board's
+# Alpine libraries.
+musl = true
+# The A7Z's GPU runs under a driver that is not conformant yet: a shell that fails
+# does not roll an update back.
+optional = true
+
+[app.test]
+package = "qdos-user-test"
+grants = ["input", "power"]

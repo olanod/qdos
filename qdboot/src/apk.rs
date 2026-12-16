@@ -446,13 +446,18 @@ pub mod testing {
 
     /// A package (signature, control, data members) and its index entry.
     pub fn package() -> (Vec<u8>, String) {
-        let data = member(&[("boot/vmlinuz-virt", b"kernel")]);
-        let pkginfo = format!("pkgname = linux-virt\ndatahash = {}\n", sha256_hex(&data));
+        package_of("linux-virt", &[("boot/vmlinuz-virt", b"kernel")])
+    }
+
+    /// The package `name` of `files`, version 1.0-r0, and its index entry.
+    pub fn package_of(name: &str, files: &[(&str, &[u8])]) -> (Vec<u8>, String) {
+        let data = member(files);
+        let pkginfo = format!("pkgname = {name}\ndatahash = {}\n", sha256_hex(&data));
         let control = member(&[(".PKGINFO", pkginfo.as_bytes())]);
         // A file smuggled into the unchecked signature member must never be unpacked.
         let signature = member(&[(".SIGN.RSA.x", b"sig"), ("boot/evil", b"evil")]);
         let bytes = [signature, control.clone(), data].concat();
-        let entry = format!("C:{}\nP:linux-virt\nV:1.0-r0\nA:x86_64\nS:{}\n", checksum(&control), bytes.len());
+        let entry = format!("C:{}\nP:{name}\nV:1.0-r0\nA:x86_64\nS:{}\n", checksum(&control), bytes.len());
         (bytes, entry)
     }
 
