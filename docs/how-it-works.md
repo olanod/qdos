@@ -40,9 +40,12 @@ ends ("Health and the watchdog").
   a lease of each card that sets modes (not a GPU that only renders), which holds
   every CRTC and connector; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
-  which are `Refused` without it. The events of the system, storage, the network
-  and the apps reach every app. Of `display` and of `input` there is one holder at
-  most: qdboot refuses a distro that gives either to two apps (#13). An app can
+  which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
+  which a driver opens by path: at each start of the app the system makes them its
+  user's, mode 0600 as the kernel makes them, and a node that appears later is given
+  at its next start. The events of the system, storage, the network and the apps
+  reach every app. Of `display`, `input` and `gpu` there is one holder at most:
+  qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, and a lease ends
   with its master.

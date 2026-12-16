@@ -7,10 +7,15 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     fmt,
     fs::File,
     io, mem,
-    os::fd::{AsFd, OwnedFd},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::fs::lchown,
+    },
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -18,7 +23,7 @@ use std::{
 use conduits::decode;
 use qdos::{
     CONNECTION_FD, Request, SystemEnd,
-    apps::{self, App, Name},
+    apps::{self, App, Grant, Name},
 };
 use rustix::{
     fs::{Mode, OFlags, openat},
@@ -319,11 +324,44 @@ fn spawn(
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let read = |name| openat(cgroup.as_ref()?, name, flags, Mode::empty()).ok().map(File::from);
     let memory_events = read("memory.events").zip(read("../memory.events"));
+    give_gpu(app, Path::new(DRI), id)?;
     let mut command = Command::new(format!("{}/{}", apps::DIR, app.name));
     command.env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
     let child = Child::spawn(&mut command, id, cgroup.as_ref(), &[(theirs.as_fd(), CONNECTION_FD)])?;
     info!("Started app {} (pid {}, uid {id})", app.name, child.pid);
     Ok((Process { name: app.name.clone(), child, memory_events }, connection))
+}
+
+/// Where the DRM nodes are.
+const DRI: &str = "/dev/dri";
+
+/// If `app` is granted `gpu`, makes the render nodes in `dri` the user `id`'s: the
+/// kernel makes them root's, mode 0600, so they are that user's alone. A node that
+/// appears later is given at the app's next start: its driver finds no GPU and it
+/// ends. None is given back: no other process runs as `id`.
+fn give_gpu(app: &App, dri: &Path, id: u32) -> io::Result<()> {
+    if !app.grants.contains(&Grant::Gpu) {
+        return Ok(());
+    }
+    for node in render_nodes(dri)? {
+        // The link itself, were one there; a node removed meanwhile is no GPU.
+        match lchown(&node, Some(id), Some(id)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            given => given?,
+        }
+    }
+    Ok(())
+}
+
+/// The render nodes in `dri`, `renderD<n>`: none without it.
+fn render_nodes(dri: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dri) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let render_node = |name: &OsStr| name.to_str().is_some_and(|name| name.starts_with("renderD"));
+    let names = entries.map(|entry| entry.map(|entry| entry.file_name()));
+    names.filter(|name| name.as_ref().is_ok_and(|name| render_node(name))).map(|name| Ok(dri.join(name?))).collect()
 }
 
 /// Opens `device` for an app; returns the open file the daemon keeps and the
@@ -665,6 +703,52 @@ mod tests {
         task.await.unwrap();
         assert_eq!(started.elapsed(), Duration::from_secs(7));
         assert!(events.try_recv().is_err());
+    }
+
+    /// The render nodes are `renderD*` alone; no directory is no GPU.
+    #[test]
+    fn the_render_nodes_are_listed() {
+        let dri = scratch_dri("test-dri-list");
+        let mut nodes = render_nodes(&dri).unwrap();
+        nodes.sort();
+        assert_eq!(nodes, [dri.join("renderD128"), dri.join("renderD129")]);
+        assert_eq!(render_nodes(&dri.join("none")).unwrap(), Vec::<PathBuf>::new());
+    }
+
+    /// Only an app granted `gpu` is given the render nodes, as its user's. Off root
+    /// a chown to another user fails: then the app without the grant must not have
+    /// tried, and the one with it must have. As root, the owner is checked, and the
+    /// link `renderD129` is given itself, not what it points to.
+    #[test]
+    fn the_render_nodes_are_given_with_the_grant_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let dri = scratch_dri("test-dri-give");
+        let id = FIRST_ID + 3141;
+        let owner = |name: &str| std::fs::symlink_metadata(dri.join(name)).unwrap().uid();
+        let mine = owner("card0");
+        give_gpu(&app("ui", false), &dri, id).unwrap();
+        assert_eq!((owner("renderD128"), owner("renderD129")), (mine, mine));
+        let granted = App { grants: vec![Grant::Gpu], ..app("ui", false) };
+        let given = give_gpu(&granted, &dri, id);
+        if rustix::process::geteuid().is_root() {
+            given.unwrap();
+            assert_eq!([owner("renderD128"), owner("renderD129"), owner("card0")], [id, id, mine]);
+        } else {
+            assert_eq!(given.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    /// A fake `/dev/dri` under `target/`: two cards, a node and a link to a card,
+    /// both named as render nodes, and a directory.
+    fn scratch_dri(name: &str) -> PathBuf {
+        let dri = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target").join(name);
+        let _ = std::fs::remove_dir_all(&dri);
+        std::fs::create_dir_all(dri.join("by-path")).unwrap();
+        for name in ["card0", "card1", "renderD128"] {
+            std::fs::write(dri.join(name), b"").unwrap();
+        }
+        std::os::unix::fs::symlink("card1", dri.join("renderD129")).unwrap();
+        dri
     }
 
     /// A line is cut at the limit, then each piece goes after the prefix.
