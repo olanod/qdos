@@ -15,7 +15,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
   a socket at fd 3 that carries `qdos`'s messages, one per datagram, with their
   descriptors, and over it what its grants allow (next section). An app links the
   `qdos` crate and takes it with `qdos::System::connect`. For now a stand-in,
-  `user-test`, reports what it was given.
+  `user-test`, reports what it was given, and on the A7Z the shell draws ("The
+  shell").
 
 ## Apps
 
@@ -75,6 +76,29 @@ has not committed, an essential app's failure is final: the trial ends ("Health 
 the watchdog"), and starting it again meanwhile changes nothing. At a stop all apps
 get the stop at once, and none is started again.
 
+## The shell
+
+The shell (`shell/`, #41) is the app that draws with the GPU: for now one triangle,
+turning, on the first display with a connected connector. The `shell` distro runs it
+with `display` and `gpu`, as an optional app, beside the stand-in with `input` and
+`power`; `dev` leaves it out, as the VMs have no GPU it draws with.
+
+- **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
+  `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
+  calls its `vk_icdGetInstanceProcAddr`. The shell sets the driver's one variable,
+  `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`, in its own environment, which the system
+  cleared, before it starts a thread.
+- **Drawing:** the display allocates two dumb buffers of the mode, linear XRGB8888,
+  the only layout its planes read, in memory it can scan out. The GPU imports each
+  as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
+  commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
+  next frame drawn once the last is shown.
+- **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
+  after its commit counts as a hang. A timeout, a failed call, the display's loss,
+  disconnection or new lease, or no GPU at all ends it with a line that says why, and
+  the system starts it again, as any app. While its display has no connected
+  connector, it looks again every second.
+
 ## The image
 
 `qdboot` builds a GPT disk image from a board profile (`boards/<name>.toml`), what
@@ -102,7 +126,9 @@ pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
 (DockSeed's mainline release) and GPU firmware, it pins by SHA-256. The initrd holds
 the profile's modules alone, and the files it names, which the kernel's firmware
-loader finds in `/lib/firmware`.
+loader finds in `/lib/firmware`. For a distro with an app linked against Alpine's
+musl, it holds the `lib/` and `usr/lib/` of the profile's `libraries`: on the A7Z
+Mesa's Vulkan driver and what it links ("The shell").
 
 ## Boot
 

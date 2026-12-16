@@ -119,7 +119,7 @@ stick bundle device size:
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
-# Distros: the profiles in distros/ (dev | bare)
+# Distros: the profiles in distros/ (dev | shell | bare)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
 install board="qemu-x86" profile="release" distro="dev": (binaries board profile distro)

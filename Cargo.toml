@@ -24,6 +24,7 @@ members = [
   "companion/bin",
   "firmware/app",
   "user-test",
+  "shell",
 ]
 
 [workspace.dependencies]

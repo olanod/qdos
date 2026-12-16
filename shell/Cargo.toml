@@ -1,0 +1,21 @@
+[package]
+name = "qdos-shell"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# The shell (docs/how-it-works.md, "The shell"). On the host it builds and tests
+# against glibc.
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
+libloading = "0.8"
+qdos = { path = "../qdos" }
+rustix = { workspace = true, features = ["event"] }
+rusty-drm = { path = "../support/rusty-drm" }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["event", "mm"] }
+
+[build-dependencies]
+naga = { version = "31", features = ["wgsl-in", "spv-out"] }
