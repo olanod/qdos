@@ -12,6 +12,7 @@ members = [
   "support/rusty-alsa",
   "support/rusty-drm",
   "support/rusty-input",
+  "support/rusty-usb",
   "support/rusty-v4l2",
   "support/btrfs",
   "support/bootstate",
