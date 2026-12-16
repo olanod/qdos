@@ -973,6 +973,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
+name = "glasses"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
 name = "gpt"
 version = "0.1.0"
 dependencies = [
@@ -1831,11 +1838,13 @@ name = "qdos-shell"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "glasses",
  "libloading",
  "naga",
  "qdos",
  "rustix",
  "rusty-drm",
+ "rusty-usb",
 ]
 
 [[package]]
@@ -1850,6 +1859,7 @@ dependencies = [
  "esprom",
  "etherparse",
  "eyra",
+ "glasses",
  "gpt",
  "link",
  "md-5",
@@ -1858,6 +1868,7 @@ dependencies = [
  "rustix",
  "rusty-drm",
  "rusty-input",
+ "rusty-usb",
  "serde",
  "sha2 0.11.3",
  "signal-hook 0.4.4",
@@ -2301,6 +2312,13 @@ dependencies = [
 
 [[package]]
 name = "rusty-input"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
+name = "rusty-usb"
 version = "0.1.0"
 dependencies = [
  "rustix",
