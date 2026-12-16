@@ -1,8 +1,9 @@
-# `dev` with the shell on the display, for a board whose GPU it draws with: the A7Z.
+# `dev` with the shell on the display, turned as the glasses' motion sensor tracks the
+# head, for a board whose GPU it draws with: the A7Z.
 # The stand-in keeps input and power.
 [app.shell]
 package = "qdos-shell"
-grants = ["display", "gpu"]
+grants = ["display", "gpu", "glasses"]
 # Linked against musl, not eyra, to load Mesa's Vulkan driver from the board's
 # Alpine libraries.
 musl = true

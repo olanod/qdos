@@ -17,6 +17,9 @@ signal-hook = "0.4.3"
 qdos = { path = "../qdos" }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
+rusty-usb = { path = "../support/rusty-usb" }
+# The glasses known.
+glasses = { path = "../support/glasses" }
 btrfs = { path = "../support/btrfs" }
 bootstate = { path = "../support/bootstate", optional = true }
 bundle = { path = "../support/bundle", optional = true }

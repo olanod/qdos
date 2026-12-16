@@ -44,12 +44,16 @@ ends ("Health and the watchdog").
   which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
-  at its next start. The events of the system, storage, the network and the apps
-  reach every app. Of `display`, `input` and `gpu` there is one holder at most:
+  at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
+  their USB device that holds their model's interfaces, claimed from their drivers
+  (what else the file may do: `system/src/app/glasses.rs`). The events of the
+  system, storage, the network and the apps reach every app. Of `display`, `input`,
+  `gpu` and `glasses` there is one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
-  from the copies passed on too: a revoke acts on the open file, and a lease ends
-  with its master.
+  from the copies passed on too: a revoke acts on the open file, a lease ends with
+  its master, and the glasses' file loses their interfaces and the right to claim
+  one.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -78,10 +82,12 @@ get the stop at once, and none is started again.
 
 ## The shell
 
-The shell (`shell/`, #41) is the app that draws with the GPU: for now one triangle,
-turning, on the first display with a connected connector. The `shell` distro runs it
-with `display` and `gpu`, as an optional app, beside the stand-in with `input` and
-`power`; `dev` leaves it out, as the VMs have no GPU it draws with.
+The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
+panels around the viewer, in the world, and a marker ahead of the eyes, on the head,
+on the first display with a connected connector, seen as the head turns, tracked by
+the glasses' motion sensor. The `shell` distro runs it with `display`, `gpu` and
+`glasses`, as an optional app, beside the stand-in with `input` and `power`; `dev`
+leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -93,6 +99,19 @@ with `display` and `gpu`, as an optional app, beside the stand-in with `input` a
   as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
   next frame drawn once the last is shown.
+- **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
+  USB ids: its optics, its motion sensor's interface, how to start the sensor and
+  how its reports read (for now the XREAL Air 2 Pro, from the community's reverse
+  engineering); the system announces only the glasses it knows. The kernel has no
+  `hidraw`, so the shell reads the sensor through usbfs: transfers kept queued on
+  its interrupt endpoint, the reports read as they come, gyroscope and
+  accelerometer fused (Mahony's filter, with the gyroscope's bias learnt all along,
+  as it shifts with the sensor's warmth, from moments the head is nearly still).
+  Each frame is drawn with the orientation read last, through a perspective of the
+  model's field of view. Gravity keeps pitch and roll; yaw is ahead where the head
+  faced as the sensor started, and drifts slowly. Without glasses, or once they are
+  unplugged, the view faces ahead; a sensor that fails ends the shell, as a GPU
+  does.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss,
   disconnection or new lease, or no GPU at all ends it with a line that says why, and
@@ -313,8 +332,9 @@ An update bundle is one file, read from the start of a disk:
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
-  state, what apps send) is parsed by crates that forbid `unsafe` and deny indexing,
-  `unwrap`, `expect` and `panic`. `just test` runs clippy on them.
+  state, what apps send, what glasses send) is parsed by crates that forbid
+  `unsafe` and deny indexing, `unwrap`, `expect` and `panic`. `just test` runs
+  clippy on them.
 - **Privileges:** each app and the companion has its own uid, no capabilities and
   its own cgroup with its own limits, which every kill takes whole. The apps together
   may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;

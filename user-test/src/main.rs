@@ -29,7 +29,7 @@ use std::{
 use qdos::{
     CONNECTION_FD, Event, FromUser, System, Update, VERSION, apps,
     conduits::{self, Conduit, Message, TrySend},
-    display, input, network, storage, system,
+    display, glasses, input, network, storage, system,
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -422,6 +422,7 @@ fn line(update: &Update) -> String {
     let event = match update {
         Update::Input { info, .. } => return added(info),
         Update::Display { info, .. } => return ready(info),
+        Update::Glasses { info, .. } => return plugged(info),
         Update::Conduit { app, .. } => return format!("conduit {app} opened"),
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
@@ -440,6 +441,8 @@ fn line(update: &Update) -> String {
         Event::Display(display::Event::Lost { card }) => format!("display {card} lost"),
         Event::Input(input::Event::DeviceAdded(device)) => added(device),
         Event::Input(input::Event::DeviceRemoved(id)) => format!("input {} removed", id.0),
+        Event::Glasses(glasses::Event::Added(info)) => plugged(info),
+        Event::Glasses(glasses::Event::Removed { name }) => format!("glasses {name} removed"),
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
@@ -448,6 +451,10 @@ fn line(update: &Update) -> String {
 fn added(device: &input::DeviceInfo) -> String {
     let kind = format!("{:?}", device.kind).to_lowercase();
     format!("input {} added: {kind} {:?}", device.id.0, device.name)
+}
+
+fn plugged(glasses: &glasses::GlassesInfo) -> String {
+    format!("glasses {} added: {:04x}:{:04x}", glasses.name, glasses.vendor, glasses.product)
 }
 
 fn ready(display: &display::DisplayInfo) -> String {

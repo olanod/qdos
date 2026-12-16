@@ -1,0 +1,13 @@
+[package]
+name = "glasses"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+# None: it parses what a USB device sends, and all of what it runs is here.
+[dependencies]
+
+[dev-dependencies]
+# The tests' commands are sealed with another CRC than the module's.
+crc32fast = "1"

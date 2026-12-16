@@ -36,6 +36,7 @@ use tracing::{debug, info, trace, warn};
 
 pub(crate) mod companion;
 pub(crate) mod display;
+pub(crate) mod glasses;
 pub mod input;
 pub(crate) mod storage;
 mod update;
@@ -425,10 +426,11 @@ impl Devices {
                     }
                     if lost {
                         // A device may have gone, or come back under another name,
-                        // unseen: disks but the mounted root, the MCU's tty and input
-                        // devices are looked at afresh, and root candidates tried at
-                        // once. Interfaces and displays are not (#11).
+                        // unseen: disks but the mounted root, the MCU's tty, input
+                        // devices and glasses are looked at afresh, and root
+                        // candidates tried at once. Interfaces and displays are not (#11).
                         input::forget_all(&self.bus);
+                        glasses::forget_all(&self.bus);
                         let root = &self.root;
                         self.disks.retain(|name| root.as_ref() == Some(name));
                         self.retries = Retries::default();
@@ -504,6 +506,9 @@ impl Devices {
         for name in class_entries("tty").await {
             self.add_tty(&name);
         }
+        for name in entries(Path::new(crate::app::glasses::DEVICES)).await {
+            glasses::add(&self.bus, &name);
+        }
     }
 
     async fn handle(&mut self, event: Uevent) {
@@ -512,6 +517,12 @@ impl Devices {
             Some("net") => self.handle_net_event(&event).await,
             Some("drm") => self.handle_drm_event(&event).await,
             Some("input") => self.handle_input_event(&event),
+            // A USB device's or interface's: `1-1`, `1-1:1.3`.
+            Some("usb") => match (event.action, event.path.rsplit_once('/')) {
+                (Action::Add, Some((_, name))) => glasses::add(&self.bus, name),
+                (Action::Remove, Some((_, name))) => glasses::remove(&self.bus, name),
+                _ => {}
+            },
             Some("tty") => match (event.action, event.devname.as_deref()) {
                 (Action::Add, Some(name)) => self.add_tty(name),
                 (Action::Remove, Some(name)) => self.remove_tty(name),
@@ -629,8 +640,13 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 /// The names under `/sys/class/<class>`.
 async fn class_entries(class: &str) -> Vec<String> {
+    entries(&Path::new("/sys/class").join(class)).await
+}
+
+/// The names in the directory `dir`; none if it cannot be read.
+async fn entries(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
-    let Ok(mut entries) = fs::read_dir(Path::new("/sys/class").join(class)).await else {
+    let Ok(mut entries) = fs::read_dir(dir).await else {
         return names;
     };
     while let Ok(Some(entry)) = entries.next_entry().await {

@@ -13,7 +13,10 @@ use std::{
 
 use ash::{ext, khr, vk};
 
-use crate::{Result, failed};
+use crate::{
+    Result, failed,
+    scene::{Matrix, PANELS, Scene},
+};
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
@@ -28,14 +31,13 @@ const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 /// `DRM_FORMAT_MOD_LINEAR`: rows one after the other, the only layout the A733's
 /// display reads.
 const LINEAR: u64 = 0;
-/// The colour around the shape.
+/// The colour around the shapes.
 const BACKGROUND: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 
-/// The shaders, `shape.wgsl` compiled by the build script.
-const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shape.spv"));
-/// Their push constants: the angle the shape is turned by, and the screen's width
-/// over its height.
-type Constants = [f32; 2];
+/// The shaders, `scene.wgsl` compiled by the build script.
+const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/scene.spv"));
+/// Their push constants: what takes the shapes of a draw to clip space.
+type Constants = Matrix;
 
 /// What it draws with: the display's buffers as dma-bufs, in their linear layout,
 /// handed back to the display, which waits for a sync file of the frame.
@@ -46,11 +48,6 @@ const EXTENSIONS: [&CStr; 5] = [
     khr::external_semaphore_fd::NAME,
     ext::queue_family_foreign::NAME,
 ];
-
-/// What a frame shows: the shape turned by `angle`, in radians.
-pub struct Scene {
-    pub angle: f32,
-}
 
 /// The GPU, ready to draw.
 pub struct Gpu {
@@ -251,10 +248,13 @@ impl Gpu {
             let viewport = vk::Viewport { width, height, max_depth: 1.0, ..Default::default() };
             device.cmd_set_viewport(commands, 0, &[viewport]);
             device.cmd_set_scissor(commands, 0, &[area]);
-            let constants: Constants = [scene.angle, width / height];
-            let constants: Vec<u8> = constants.iter().flat_map(|constant| constant.to_ne_bytes()).collect();
-            device.cmd_push_constants(commands, self.layout, vk::ShaderStageFlags::VERTEX, 0, &constants);
-            device.cmd_draw(commands, 3, 1, 0, 0);
+            // The panels in the world, then the marker on the head: two triangles each.
+            let [world, on_head] = scene.clips(width / height);
+            for (clip, instances, first) in [(world, PANELS, 0), (on_head, 1, PANELS)] {
+                let constants: Vec<u8> = clip.as_flattened().iter().flat_map(|c| c.to_ne_bytes()).collect();
+                device.cmd_push_constants(commands, self.layout, vk::ShaderStageFlags::VERTEX, 0, &constants);
+                device.cmd_draw(commands, 6, instances, 0, first);
+            }
             device.cmd_end_render_pass(commands);
             // Handed to the display, which reads it as it is: its contents are kept.
             let release = vk::ImageMemoryBarrier::default()
@@ -372,7 +372,7 @@ unsafe fn render_pass(device: &ash::Device) -> Result<vk::RenderPass> {
     unsafe { device.create_render_pass(&info, None) }.map_err(failed("creating the render pass"))
 }
 
-/// The pipeline that draws the shape, and its layout: the push constants of the
+/// The pipeline that draws the shapes, and its layout: the push constants of the
 /// vertex shader, the viewport set at each frame.
 ///
 /// # Safety
@@ -441,12 +441,12 @@ mod tests {
     };
     use std::{env, fs};
 
-    /// The shape at angle 0 drawn into a dumb buffer of the host's first card, read
-    /// back through its dma-buf: the background in a corner, the red corner at the
-    /// top and the three colours mixed at the centre.
+    /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
+    /// the host's first card, read back through its dma-buf: the background in the
+    /// corners, the marker in the middle and the first panel, white, above it.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
-    fn the_shape_is_drawn_into_a_display_buffer() {
+    fn the_scene_is_drawn_into_a_display_buffer() {
         let driver = env::var_os("QDOS_VULKAN_DRIVER").expect("the host's Vulkan driver in QDOS_VULKAN_DRIVER");
         let cards = fs::read_dir("/dev/dri").unwrap().flatten().map(|entry| entry.path());
         let card = cards.filter(|path| path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("card"))).min();
@@ -457,7 +457,8 @@ mod tests {
         let pixels = dmabuf.try_clone().unwrap();
         let gpu = Gpu::open(Path::new(&driver)).unwrap();
         let target = gpu.target(dmabuf, dumb.size, width, height, dumb.pitch).unwrap();
-        if let Some(drawn) = gpu.draw(&target, &Scene { angle: 0.0 }).unwrap() {
+        let scene = Scene { orientation: glasses::Quat::IDENTITY, fov: glasses::MODELS[0].fov };
+        if let Some(drawn) = gpu.draw(&target, &scene).unwrap() {
             let timeout = Timespec::try_from(TIMEOUT).unwrap();
             let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
             assert_eq!(polled, 1, "not drawn in time");
@@ -478,10 +479,10 @@ mod tests {
         };
         assert!(near(pixel(0, 0), [5, 5, 20]), "background {:?}", pixel(0, 0));
         assert!(near(pixel(width - 1, height - 1), [5, 5, 20]), "background {:?}", pixel(width - 1, height - 1));
-        // 0.6 of the half height above the centre is the red corner.
-        let [r, g, b] = pixel(width / 2, height / 2 - height * 5 / 20);
-        assert!(r > 150 && g < 100 && b < 100, "below the top corner {:?}", [r, g, b]);
+        // The marker reaches 25 pixels up, the panel 151.
         let [r, g, b] = pixel(width / 2, height / 2);
-        assert!([r, g, b].iter().all(|&c| (40..140).contains(&c)), "centre {:?}", [r, g, b]);
+        assert!(r > 240 && (200..235).contains(&g) && b < 70, "the marker {:?}", [r, g, b]);
+        let panel = pixel(width / 2, height / 2 - 100);
+        assert!(panel.iter().all(|&c| c > 180), "the first panel {panel:?}");
     }
 }
