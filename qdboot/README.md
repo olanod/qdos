@@ -38,7 +38,8 @@ write.
 A board is a profile in `boards/<name>.toml`, what the hardware needs: architecture,
 the daemon's Rust target and features, the companion MCU's USB id
 (`companion`) and firmware (`companion_firmware`), the Alpine release branch, the
-packages, the kernel modules the daemon loads, packages from postmarketOS
+packages, the libraries apps linked against Alpine's musl link and load
+(`libraries`), the kernel modules the daemon loads, packages from postmarketOS
 (`[postmarketos]`) or Debian (`[debian]`, Radxa's U-Boot for the A7Z), files fetched
 by URL, and the boot section (image name, kernel, device tree, command line, first
 partition, firmware blob, bootloader file, U-Boot environment). The container profile
@@ -106,6 +107,14 @@ unless it says `optional = true`: an update's trial (`qd.trial`) commits only on
 every essential app has said it is ready, and one that fails before rolls the update
 back. Two apps have a conduit between them if either names the other in `conduits`
 (`qdos::apps`, "Conduits"); one to an unknown app, or to itself, is refused.
+
+An app is built with eyra for the board's `rust_target`, unless it says
+`musl = true`, to load a C library: then it is built for the musl target of the
+board's architecture, linked dynamically against the musl of the board's
+`libraries`, and the image carries their `lib/` and `usr/lib/`.
+`qdboot sysroot --board <profile>` unpacks them into `target/sysroot/<board>` to link
+with, and `just build_musl` builds such an app.
+
 `dev` runs the development stand-in `qdos-user-test` as the essential app `test`;
 `bare` runs the base system alone.
 

@@ -45,6 +45,7 @@ Recipes live in the [`justfile`](justfile) (`just <recipe>`):
 |---|---|
 | `just t` / `just test` | every test that needs no VM |
 | `just b` / `just build [target] [features] [profile] [package]` | build the system daemon, or another package the same way (default `x86_64-unknown-linux-gnu`, `distro-linux`, `release`, `qdos-system`) |
+| `just build_musl <board> <profile> <package>` | build a package for the board's architecture, linked dynamically against the musl of its Alpine `libraries`, as `just binaries` does for an app with `musl = true` |
 | `just i` / `just install [board] [profile] [distro]` | build + pack an image into `out/` for a board profile in `boards/` (`qemu-x86`, `qemu-x86-mcu`, `qemu-aarch64`, `a7z`, `rpi-zero2w`, `librem5`) and a distro profile in `distros/` (`dev`, `bare`) |
 | `just binaries [board] [profile] [distro]` | build only what the image carries; then `cargo run -p qdboot` picks a board and packs it, guided |
 | `just lock <board>` | pin the board's packages to what the signed index offers now (`boards/<board>.lock`) |

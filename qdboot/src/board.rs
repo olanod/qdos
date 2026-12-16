@@ -35,6 +35,11 @@ pub struct Board {
     /// Alpine packages: all their files are packed but for the modules not selected.
     #[serde(default)]
     pub packages: Vec<Name>,
+    /// Alpine packages that apps linked against Alpine's musl link and load, musl
+    /// itself among them: packed, their `lib/` and `usr/lib/` alone, only for a distro
+    /// with such an app.
+    #[serde(default)]
+    pub libraries: Vec<Name>,
     /// The kernel modules the daemon loads, in this order after what they depend
     /// on. Required with `boot`: no others are packed.
     pub modules: Option<Vec<Module>>,
@@ -391,7 +396,9 @@ impl Board {
         if board.boot.as_ref().is_some_and(|b| b.dtb.is_some() && b.dtb_file.is_some()) {
             return Err(io::Error::other(format!("{}: both a `dtb` and a `dtb_file`", profile.display())));
         }
-        let alpine = board.boot.iter().flat_map(|b| &b.bootloader).next().is_some() || !board.packages.is_empty();
+        let alpine = board.boot.iter().flat_map(|b| &b.bootloader).next().is_some()
+            || !board.packages.is_empty()
+            || !board.libraries.is_empty();
         if alpine && board.alpine.is_none() {
             return Err(io::Error::other(format!(
                 "{}: Alpine packages without an `alpine` release to take them from",
@@ -523,6 +530,7 @@ mod tests {
             // A distro's.
             (format!("{X86}user = \"qdos-user-test\"\n"), "unknown field `user`"),
             ("arch = \"aarch64\"\npackages = [\"linux-virt\"]\n".into(), "without an `alpine` release"),
+            ("arch = \"aarch64\"\nlibraries = [\"musl\"]\n".into(), "without an `alpine` release"),
             (format!("{BOOT}dtb = \"a.dtb\"\ndtb_file = \"b.dtb\"\n"), "both a `dtb` and a `dtb_file`"),
             (format!("{X86}{}", tarball(&SHA256.to_uppercase(), "")), "is not a SHA-256 in lower-case hex"),
             (format!("{X86}{}", tarball(&SHA256[1..], "")), "is not a SHA-256 in lower-case hex"),

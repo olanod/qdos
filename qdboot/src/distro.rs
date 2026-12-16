@@ -32,6 +32,11 @@ pub struct App {
     /// The apps it has a conduit to (`apps::App::conduits`).
     #[serde(default)]
     pub conduits: BTreeSet<apps::Name>,
+    /// Its program is linked dynamically against the musl of the board's
+    /// `libraries`, to load a C library from them, instead of statically with eyra: it
+    /// is built for the musl target of the board's architecture. Not unless said so.
+    #[serde(default)]
+    pub musl: bool,
 }
 
 impl Distro {
@@ -118,6 +123,7 @@ mod tests {
             (app("A", ""), "\"A\" is not an app name"),
             (app("a.b", ""), "unknown field `b`"),
             (app("a", "") + "optional = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
+            (app("a", "") + "musl = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "essential = true\n", "unknown field `essential`"),
             (app("a", "") + "conduits = [\"a\"]\n", "app a names a conduit to itself"),
             (app("a", "") + "conduits = [\"b\"]\n", "app a names a conduit to b, which is no app"),

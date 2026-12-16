@@ -53,6 +53,7 @@ fn wanted(board: &Board) -> impl Iterator<Item = (&Name, &'static [Repo])> {
     board
         .packages
         .iter()
+        .chain(&board.libraries)
         .chain(bootloader)
         .map(|n| (n, ALPINE))
         .chain(pmos.map(|n| (n, PMOS)))
@@ -526,6 +527,23 @@ pub mod testing {
     /// The lock of a board that names no package.
     pub fn empty_lock(board: &Board) -> Lock {
         Lock::for_board(board)
+    }
+
+    /// The lock of `board` that pins the main repository's package `name`, version
+    /// 1.0-r0, to `bytes`, and the URL the mirror serves it at.
+    pub fn lock_of(board: &Board, name: &str, bytes: &[u8]) -> (Lock, String) {
+        let mut lock = Lock::for_board(board);
+        let locked = Locked {
+            name: Name::try_from(name.to_owned()).unwrap(),
+            version: Name::try_from("1.0-r0".to_owned()).unwrap(),
+            repo: Repo::Main,
+            file: None,
+            size: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+        };
+        let (dir, file) = lock.location(&locked).unwrap();
+        lock.packages.push(locked);
+        (lock, format!("{dir}/{file}"))
     }
 }
 
