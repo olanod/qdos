@@ -9,10 +9,12 @@ publish = false
 # against glibc.
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
+glasses = { path = "../support/glasses" }
 libloading = "0.8"
 qdos = { path = "../qdos" }
 rustix = { workspace = true, features = ["event"] }
 rusty-drm = { path = "../support/rusty-drm" }
+rusty-usb = { path = "../support/rusty-usb" }
 
 [dev-dependencies]
 rustix = { workspace = true, features = ["event", "mm"] }

@@ -13,7 +13,8 @@ use rusty_drm::{Change, Connector, ModeInfo, Property};
 
 use crate::{
     Result, failed,
-    gpu::{Gpu, ROW_PIXELS, Scene, Target},
+    gpu::{Gpu, ROW_PIXELS, Target},
+    scene::Scene,
 };
 
 /// The `type` of a primary plane.

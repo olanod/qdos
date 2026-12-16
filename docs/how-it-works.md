@@ -82,10 +82,12 @@ get the stop at once, and none is started again.
 
 ## The shell
 
-The shell (`shell/`, #41) is the app that draws with the GPU: for now one triangle,
-turning, on the first display with a connected connector. The `shell` distro runs it
-with `display` and `gpu`, as an optional app, beside the stand-in with `input` and
-`power`; `dev` leaves it out, as the VMs have no GPU it draws with.
+The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
+panels around the viewer, in the world, and a marker ahead of the eyes, on the head,
+on the first display with a connected connector, seen as the head turns, tracked by
+the glasses' motion sensor. The `shell` distro runs it with `display`, `gpu` and
+`glasses`, as an optional app, beside the stand-in with `input` and `power`; `dev`
+leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -97,6 +99,19 @@ with `display` and `gpu`, as an optional app, beside the stand-in with `input` a
   as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
   next frame drawn once the last is shown.
+- **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
+  USB ids: its optics, its motion sensor's interface, how to start the sensor and
+  how its reports read (for now the XREAL Air 2 Pro, from the community's reverse
+  engineering); the system announces only the glasses it knows. The kernel has no
+  `hidraw`, so the shell reads the sensor through usbfs: transfers kept queued on
+  its interrupt endpoint, the reports read as they come, gyroscope and
+  accelerometer fused (Mahony's filter, with the gyroscope's bias learnt all along,
+  as it shifts with the sensor's warmth, from moments the head is nearly still).
+  Each frame is drawn with the orientation read last, through a perspective of the
+  model's field of view. Gravity keeps pitch and roll; yaw is ahead where the head
+  faced as the sensor started, and drifts slowly. Without glasses, or once they are
+  unplugged, the view faces ahead; a sensor that fails ends the shell, as a GPU
+  does.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss,
   disconnection or new lease, or no GPU at all ends it with a line that says why, and
