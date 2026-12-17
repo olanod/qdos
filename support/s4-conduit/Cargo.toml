@@ -13,8 +13,8 @@ description = "An app's S4 view over a conduit: the app's side and the shell's"
 [dependencies]
 qdos = { path = "../../qdos" }
 rustix = { workspace = true, features = ["event"] }
-s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "ee5b39cefd4d1cad56f7a56634636d7ab7fab886" }
-s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "ee5b39cefd4d1cad56f7a56634636d7ab7fab886" }
+s4-protocol.workspace = true
+s4-rui.workspace = true
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
 
 [dev-dependencies]

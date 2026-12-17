@@ -2,20 +2,26 @@
 name = "panels"
 version = "0.1.0"
 edition = "2024"
-# The atlas is baked from a font under the SIL OFL.
+# The atlas is baked from a font under the SIL OFL. The crate links S4, which is
+# AGPL-3.0-or-later: a program built with it is under the AGPL's §13 as a whole
+# (support/s4-conduit/Cargo.toml).
 license = "GPL-3.0-only AND OFL-1.1"
 publish = false
 
-# What the shell's panels show: for now text, from a signed distance field atlas of
-# Atkinson Hyperlegible Regular that the build script bakes. The font, under the SIL
-# OFL (fonts/OFL.txt), is google/fonts':
+# What the shell's panels show: an app's S4 document laid out, its text from a
+# signed distance field atlas of Atkinson Hyperlegible Regular that the build script
+# bakes. The font, under the SIL OFL (fonts/OFL.txt), is google/fonts':
 # https://github.com/google/fonts/blob/5e5a3e04a1af8effa6e5708e4e963a49faff93ab/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-Regular.ttf
 [dependencies]
+s4-protocol.workspace = true
+taffy = { version = "0.11", default-features = false, features = ["std", "flexbox"] }
 
 [build-dependencies]
 sha2 = { version = "0.11", default-features = false }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 
-# The tests check the build script's flattening, in build/flatten.rs.
+# The tests check the build script's flattening, in build/flatten.rs, and build
+# documents as apps do.
 [dev-dependencies]
+s4-rui.workspace = true
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

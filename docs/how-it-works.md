@@ -73,7 +73,7 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 - **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
   program that links it is under the AGPL's §13 as a whole and must ship its text,
   `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons and a
-  list), and the shell once it shows views. The system daemon links none of it,
+  list), and the shell, through `panels`. The system daemon links none of it,
   which `just test` checks.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
@@ -132,6 +132,10 @@ head turns, tracked by the glasses' motion sensor. The `shell` distro runs it wi
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
   on the glasses. For now each panel has a label: qdos and the GPU's name on the
   first, its slot on the others.
+- **Views:** `panels::Layout` lays an app's S4 document out once a revision, by
+  taffy's flexbox in S4's units, with bounded work, and draws it when it, the focus
+  or a scroll changes: quads clipped to the panel, and its targets, buttons and
+  list rows ([layout.rs](../support/panels/src/layout.rs), [view.rs](../support/panels/src/view.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, and how their reports
