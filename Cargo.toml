@@ -28,6 +28,7 @@ members = [
   "companion/bin",
   "firmware/app",
   "user-test",
+  "demo",
   "shell",
 ]
 

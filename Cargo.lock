@@ -1869,6 +1869,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "qdos-demo"
+version = "0.1.0"
+dependencies = [
+ "eyra",
+ "qdos",
+ "s4-conduit",
+]
+
+[[package]]
 name = "qdos-shell"
 version = "0.1.0"
 dependencies = [
