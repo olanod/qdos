@@ -7,7 +7,7 @@ use std::{
 };
 
 use s4_protocol::{
-    Capabilities, ClientHello, EncodeError, Grants, Identifier, Message, Observe, Peer, Phase, ServerHello, StateError,
+    Capabilities, ClientHello, EncodeError, Grants, Identifier, Message, Observe, Peer, Phase, ServerHello,
 };
 use s4_rui::{App, DocumentSession, DocumentTurn, Runtime, ViewContext};
 
@@ -61,11 +61,13 @@ impl Server {
     /// the shell if one is there, and sends what the app makes of it: breaks once
     /// the app exits.
     ///
-    /// An event at what the document no longer has, such as a press at a button a
-    /// patch has just removed, is dropped. Fails with [`Error::Closed`] once the
-    /// shell closes the conduit, which ends only this session. Any other error ends
-    /// the view, such as a fatal error from the shell, or a document over its
-    /// limits, which the shell is told of.
+    /// A stale event, such as a press at a button a patch has just removed, is
+    /// dropped and acknowledged with a patch. A press at a removed node that an
+    /// identical one replaced is not stale: apps key collection items.
+    ///
+    /// Fails with [`Error::Closed`] once the shell closes the conduit, which ends
+    /// only this session. Any other error ends the view, such as a fatal error
+    /// from the shell, or a document over its limits, which the shell is told of.
     pub fn turn(&mut self) -> Result<ControlFlow<()>, Error> {
         let turn = if self.timeout() == Some(Duration::ZERO) {
             self.wake = None;
@@ -73,9 +75,10 @@ impl Server {
         } else {
             match self.link.try_recv() {
                 Ok(Some((message, Observe::Apply))) => self.answer(message),
+                Ok(Some((Message::Event(event), Observe::DropStale))) => {
+                    self.session.acknowledge(event.sequence).map_err(Error::Session).and_then(|turn| self.finish(turn))
+                }
                 Ok(Some(_) | None) => Ok(ControlFlow::Continue(())),
-                // A press as a patch removes its node: an ordinary race.
-                Err(Error::Protocol(StateError::BadEventContext)) => Ok(ControlFlow::Continue(())),
                 Err(e) => Err(e),
             }
         };
