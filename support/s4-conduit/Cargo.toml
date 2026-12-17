@@ -1,0 +1,21 @@
+[package]
+name = "s4-conduit"
+version = "0.1.0"
+edition = "2024"
+# Links S4, which is AGPL-3.0-or-later: GPLv3 §13 allows the combination, and a
+# program built with this crate is under the AGPL's §13 as a whole, and ships S4's
+# licence, AGPL-3.0.txt here. Kept apart from `qdos` so that the system daemon links
+# no AGPL code.
+license = "GPL-3.0-only"
+publish = false
+description = "An app's S4 view over a conduit: the app's side and the shell's"
+
+[dependencies]
+qdos = { path = "../../qdos" }
+rustix = { workspace = true, features = ["event"] }
+s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "ee5b39cefd4d1cad56f7a56634636d7ab7fab886" }
+s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "ee5b39cefd4d1cad56f7a56634636d7ab7fab886" }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["event", "net"] }

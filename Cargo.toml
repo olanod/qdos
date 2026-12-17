@@ -9,6 +9,7 @@ members = [
   "qdboot",
   "bench",
   "support/conduits",
+  "support/s4-conduit",
   "support/rusty-alsa",
   "support/rusty-drm",
   "support/rusty-input",
@@ -27,6 +28,7 @@ members = [
   "companion/bin",
   "firmware/app",
   "user-test",
+  "demo",
   "shell",
 ]
 
