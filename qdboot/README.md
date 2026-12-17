@@ -115,6 +115,10 @@ board's architecture, linked dynamically against the musl of the board's
 `qdboot sysroot --board <profile>` unpacks them into `target/sysroot/<board>` to link
 with, and `just build_musl` builds such an app.
 
+The licences an app's program must ship with, such as that of a font it draws with,
+are files of the source tree it names in `licences`: the image carries each at
+`/usr/share/licenses/<name>/`, by its file name.
+
 `dev` runs the development stand-in `qdos-user-test` as the essential app `test`;
 `bare` runs the base system alone. `shell` runs the shell, linked against musl to load
 Mesa's Vulkan driver, with the display and the GPU, beside the stand-in with neither:

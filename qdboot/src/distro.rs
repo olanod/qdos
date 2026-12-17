@@ -1,7 +1,7 @@
 //! Distro profiles, `distros/<name>.toml`: which apps an image runs and what each
 //! may use. An image is a board and a distro.
 
-use crate::apk::Name;
+use crate::{apk::Name, board::RelativePath};
 use qdos::apps::{self, Grant};
 use serde::Deserialize;
 use std::{
@@ -37,6 +37,10 @@ pub struct App {
     /// is built for the musl target of the board's architecture. Not unless said so.
     #[serde(default)]
     pub musl: bool,
+    /// The licences its program ships with, such as a font's it draws with: files of
+    /// the source tree, packed at `/usr/share/licenses/<name>/`, each by its file name.
+    #[serde(default)]
+    pub licences: Vec<RelativePath>,
 }
 
 impl Distro {
@@ -125,6 +129,8 @@ mod tests {
             (app("a", "") + "optional = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "musl = \"yes\"\n", "invalid type: string \"yes\", expected a boolean"),
             (app("a", "") + "essential = true\n", "unknown field `essential`"),
+            (app("a", "") + "licences = [\"/etc/passwd\"]\n", "/etc/passwd is not a plain relative path"),
+            (app("a", "") + "licences = [\"../OFL.txt\"]\n", "../OFL.txt is not a plain relative path"),
             (app("a", "") + "conduits = [\"a\"]\n", "app a names a conduit to itself"),
             (app("a", "") + "conduits = [\"b\"]\n", "app a names a conduit to b, which is no app"),
             (app("a", "") + "conduits = [\"B\"]\n", "\"B\" is not an app name"),
