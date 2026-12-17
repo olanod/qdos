@@ -54,6 +54,7 @@ test:
     cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p rusty-usb -- -D warnings
     cargo clippy -p glasses -- -D warnings
+    cargo clippy -p panels -- -D warnings
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings

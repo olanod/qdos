@@ -1,0 +1,21 @@
+[package]
+name = "panels"
+version = "0.1.0"
+edition = "2024"
+# The atlas is baked from a font under the SIL OFL.
+license = "GPL-3.0-only AND OFL-1.1"
+publish = false
+
+# What the shell's panels show: for now text, from a signed distance field atlas of
+# Atkinson Hyperlegible Regular that the build script bakes. The font, under the SIL
+# OFL (fonts/OFL.txt), is google/fonts':
+# https://github.com/google/fonts/blob/5e5a3e04a1af8effa6e5708e4e963a49faff93ab/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-Regular.ttf
+[dependencies]
+
+[build-dependencies]
+sha2 = { version = "0.11", default-features = false }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+
+# The tests check the build script's flattening, in build/flatten.rs.
+[dev-dependencies]
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

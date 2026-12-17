@@ -31,6 +31,8 @@ const BOARD_FILE: &str = "etc/qdos/board";
 const BUNDLE_PUB_FILE: &str = "etc/qdos/bundle.pub";
 /// The board's companion MCU device, in an image with a companion.
 const COMPANION_FILE: &str = "etc/qdos/companion";
+/// Where each app's licences go, in a directory of its name.
+const LICENCES_DIR: &str = "usr/share/licenses";
 
 /// Where the justfile's `firmware` recipe leaves the merged image of a firmware (its
 /// `fw`).
@@ -262,6 +264,14 @@ impl Build {
             let size = file.metadata()?.size();
             output.file(Path::new(name), 0o100755, &mut file, size)?;
             report(Update::File(name.into()))?;
+        }
+        for (name, app) in &distro.app {
+            for RelativePath(licence) in &app.licences {
+                let file = licence.file_name().ok_or_else(|| eyre!("{}: no file name", licence.display()))?;
+                let path = Path::new(LICENCES_DIR).join(name.to_string()).join(file);
+                output.bytes(&path, &fs::read(licence).map_err(|e| eyre!("{}: {e}", licence.display()))?)?;
+                report(Update::File(path))?;
+            }
         }
         // What the updater checks a bundle against: the board it names and the key
         // that signed it. Without the key, the image takes no update. And the

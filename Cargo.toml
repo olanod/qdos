@@ -19,6 +19,7 @@ members = [
   "support/bundle",
   "support/gpt",
   "support/glasses",
+  "support/panels",
   "support/link",
   "support/esprom",
   "support/tty",

@@ -1,5 +1,5 @@
 // What the shell draws: quads, each two triangles of `scene.rs`'s vertices, in the
-// shape the texture's distance field has where they sample it, blended over what is
+// shape the atlas's distance field has where they sample it, blended over what is
 // behind them by their alpha. A solid quad samples where the field is all inside.
 // Each draw's `clip` takes its quads' space to clip space.
 
@@ -28,10 +28,11 @@ fn vs_main(vertex: Vertex) -> Corner {
 
 @fragment
 fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
-    // The edge fades over about two pixels: over as much of the field as a pixel
-    // spans, on either side of it; never over none, where the field is flat.
+    // The edge fades over about a pixel: over half as much of the field as a pixel
+    // spans, on either side of it, so that a stem of text two pixels wide is solid;
+    // never over none, where the field is flat.
     let field = textureSample(distances, filtered, corner.uv).r;
-    let pixel = max(fwidth(field), 1e-3);
-    let inside = smoothstep(0.5 - pixel, 0.5 + pixel, field);
+    let half_pixel = max(0.5 * fwidth(field), 1e-3);
+    let inside = smoothstep(0.5 - half_pixel, 0.5 + half_pixel, field);
     return vec4(corner.color.rgb, corner.color.a * inside);
 }
