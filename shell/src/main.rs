@@ -5,11 +5,17 @@
 //! or motion sensor that hangs, fails or is lost ends it, and the system starts it
 //! afresh; so does a GPU that is not there, after it says so. Glasses unplugged
 //! leave the view ahead.
+//!
+//! The glasses' display is kept in one picture to both eyes (`device`). Their
+//! DisplayPort sink shows a picture again only after a fresh lease and mode set, so
+//! the shell asks to be started afresh (`qdos::RESTART`) as the connector shown
+//! changes, which it does as their mode changes or they are unplugged, or `SETTLE`
+//! after their display came back to one picture, if it did not change before.
 
+mod device;
 mod display;
 mod gpu;
 mod scene;
-mod tracker;
 
 use std::{
     env,
@@ -28,10 +34,10 @@ use qdos::{
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use display::Display;
+use device::Device;
+use display::{Display, Found};
 use gpu::Gpu;
 use scene::Scene;
-use tracker::Tracker;
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
 const DRIVER: &str = "/usr/lib/libvulkan_powervr_mesa.so";
@@ -40,6 +46,10 @@ const DRIVER: &str = "/usr/lib/libvulkan_powervr_mesa.so";
 const SHOWN: Duration = Duration::from_secs(5);
 /// How often a lease with no connector connected is looked at again.
 const AGAIN: Duration = Duration::from_secs(1);
+/// How long the glasses' link may take to settle once their display came back to
+/// one picture, when its connector does not say: on the board, a set up afresh 30
+/// ms after showed nothing.
+const SETTLE: Duration = Duration::from_secs(3);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
 
@@ -50,15 +60,44 @@ fn failed<E: fmt::Display>(what: &'static str) -> impl FnOnce(E) -> Box<dyn Erro
     move |e| format!("{what}: {e}").into()
 }
 
+/// How a run ends, but for a failure.
+enum End {
+    /// The system stops.
+    Stopped,
+    /// The display shown is to be set up afresh: why.
+    Afresh(String),
+}
+
 /// The display the shell shows on.
 enum Screen {
     /// None given yet, or the one given was lost.
     None,
-    /// One given, with the card's name and its lease, while no connector of it is
-    /// connected: when it is looked at again, none before it was looked at once.
-    Waiting { card: String, lease: OwnedFd, again: Option<Instant> },
+    /// One given, with the card's name and its lease, not shown yet, and when to
+    /// look at it.
+    Waiting { card: String, lease: OwnedFd, look: Look },
     /// One shown, and when the frame committed last must be shown by.
     Shown { display: Box<Display>, due: Instant },
+}
+
+/// When to look at a display waiting.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Now,
+    /// None of its connectors is connected: again in a while.
+    At(Instant),
+    /// Its mode cannot be shown: once a connector changes.
+    OnChange,
+}
+
+impl Look {
+    /// When, if not only once a connector changes.
+    fn due(self) -> Option<Instant> {
+        match self {
+            Look::Now => Some(Instant::now()),
+            Look::At(at) => Some(at),
+            Look::OnChange => None,
+        }
+    }
 }
 
 impl Screen {
@@ -75,18 +114,18 @@ impl Screen {
     fn deadline(&self) -> Option<Instant> {
         match self {
             Screen::None => None,
-            Screen::Waiting { again, .. } => *again,
+            Screen::Waiting { look, .. } => look.due(),
             Screen::Shown { due, .. } => Some(*due),
         }
     }
 }
 
-/// The glasses given: their device's name, their model, and the tracker of their
-/// motion sensor while it reads.
+/// The glasses given: their device's name, their model, and their device while it
+/// reads.
 struct Glasses {
     name: String,
     model: &'static Model,
-    tracker: Option<Tracker>,
+    device: Option<Device>,
 }
 
 fn main() -> ExitCode {
@@ -100,7 +139,11 @@ fn main() -> ExitCode {
     // nothing else takes it.
     let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
     match run(connection) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(End::Stopped) => ExitCode::SUCCESS,
+        Ok(End::Afresh(why)) => {
+            eprintln!("{why}: starting afresh");
+            ExitCode::from(qdos::RESTART)
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
@@ -111,29 +154,31 @@ fn main() -> ExitCode {
 /// Opens the GPU, then shows a frame at each vblank on the first display it is given
 /// that has a connector connected, until the system stops. Each frame is seen from
 /// the orientation the motion sensor's reports read before it gave.
-fn run(connection: OwnedFd) -> Result<()> {
+fn run(connection: OwnedFd) -> Result<End> {
     let gpu = Gpu::open(Path::new(DRIVER))?;
     eprintln!("GPU: {}", gpu.name);
     let system = System::connect(connection)?;
     system.ready()?;
-    let (mut screen, mut glasses) = (Screen::None, None::<Glasses>);
+    // And when the glasses' display has settled, once it came back to one picture.
+    let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
     let show = |display: &mut Display, glasses: Option<&Glasses>| -> Result<Instant> {
         display.show(&gpu, &scene(glasses))?;
         Ok(Instant::now() + SHOWN)
     };
     loop {
-        // While a frame is shown, the lease says when; once reports came, the tracker.
-        let tracker = glasses.as_ref().and_then(|glasses| glasses.tracker.as_ref());
+        // While a frame is shown, the lease says when; once reports came, the device.
+        let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
         fds.extend(screen.display().map(|display| PollFd::new(display, PollFlags::IN)));
-        fds.extend(tracker.map(|tracker| PollFd::new(tracker, PollFlags::OUT)));
-        let timeout = screen.deadline().map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
+        fds.extend(device.map(|device| PollFd::new(device, PollFlags::OUT)));
+        let deadline = screen.deadline().into_iter().chain(settled).min();
+        let timeout = deadline.map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
         poll(&mut fds, timeout.transpose()?.as_ref())?;
         // Each polled's, in order; none for one not polled.
         let mut revents = fds.iter().map(PollFd::revents);
         let mut next = |polled: bool| polled.then(|| revents.next()).flatten().unwrap_or(PollFlags::empty());
         let (connection, flipped) = (next(true), next(screen.display().is_some()));
-        let reported = next(tracker.is_some());
+        let reported = next(device.is_some());
         drop(fds);
         for (revents, what) in [(connection, "the connection"), (flipped, "the lease")] {
             if !revents.difference(PollFlags::IN).is_empty() {
@@ -141,15 +186,11 @@ fn run(connection: OwnedFd) -> Result<()> {
             }
         }
         // Read before any frame is drawn.
-        if let Some(Glasses { name, tracker: tracking @ Some(_), .. }) = &mut glasses
+        if let Some(glasses) = &mut glasses
             && !reported.is_empty()
-            && let Some(Err(e)) = tracking.as_mut().map(Tracker::read)
+            && read(glasses)?
         {
-            if !rusty_usb::gone(&e) {
-                return Err(format!("the motion sensor of glasses {name} failed: {e}").into());
-            }
-            eprintln!("Glasses {name}: the motion sensor is gone, the view faces ahead");
-            *tracking = None;
+            settled = Some(Instant::now() + SETTLE);
         }
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {
@@ -163,7 +204,6 @@ fn run(connection: OwnedFd) -> Result<()> {
                 return Err(format!("no frame was shown within {} s", SHOWN.as_secs()).into());
             }
         }
-        let mut look = false;
         while let Some(update) = system.try_next()? {
             match update {
                 // After a `Lagged` the system takes back the lease shown, and gives
@@ -173,14 +213,14 @@ fn run(connection: OwnedFd) -> Result<()> {
                 }
                 Update::Display { info, lease } if screen.display().is_none() => {
                     eprintln!("Display {} given", info.card);
-                    screen = Screen::Waiting { card: info.card, lease, again: None };
+                    screen = Screen::Waiting { card: info.card, lease, look: Look::Now };
                 }
                 // New glasses replace those held, which after a `Lagged` were taken back.
                 Update::Glasses { info, fd } => {
                     let model = glasses::model(info.vendor, info.product)
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
-                    let tracker = Tracker::start(&info, model, fd)?;
-                    glasses = Some(Glasses { name: info.name, model, tracker: Some(tracker) });
+                    let device = Some(Device::start(&info, model, fd)?);
+                    glasses = Some(Glasses { name: info.name, model, device });
                 }
                 Update::Event(Event::Glasses(GlassesEvent::Removed { name }))
                     if glasses.as_ref().is_some_and(|glasses| glasses.name == name) =>
@@ -188,11 +228,14 @@ fn run(connection: OwnedFd) -> Result<()> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
-                Update::Event(Event::Display(DisplayEvent::ConnectorChanged(_))) => match &screen {
-                    Screen::Shown { display, .. } if !display.connected()? => {
-                        return Err(format!("display {} disconnected", display.card).into());
+                // However it changed, its link may have been trained again, or be
+                // about to be.
+                Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
+                    Screen::Shown { display, .. } if display.connector == info.name => {
+                        let (card, state) = (&display.card, if info.connected { "changed" } else { "disconnected" });
+                        return Ok(End::Afresh(format!("display {card} {} {state}", info.name)));
                     }
-                    Screen::Waiting { .. } => look = true,
+                    Screen::Waiting { look, .. } => *look = Look::Now,
                     _ => {}
                 },
                 Update::Event(Event::Display(DisplayEvent::Lost { card })) => match &screen {
@@ -202,42 +245,68 @@ fn run(connection: OwnedFd) -> Result<()> {
                     Screen::Waiting { card: given, .. } if *given == card => screen = Screen::None,
                     _ => {}
                 },
-                Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(()),
+                Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(End::Stopped),
                 _ => {}
+            }
+        }
+        // Settled with no change of the connector shown, the glasses' display is set up
+        // afresh as well; one not shown yet will be.
+        if settled.is_some_and(|settled| Instant::now() >= settled) {
+            settled = None;
+            if let Some(display) = screen.display() {
+                let why = format!("display {}: the glasses' display is back in one picture", display.card);
+                return Ok(End::Afresh(why));
             }
         }
         // A connector may come up later, unannounced: a DisplayPort sink once its
         // USB-C port has entered DisplayPort mode.
-        if let Screen::Waiting { card, lease, again } = &mut screen
-            && (look || again.is_none_or(|again| Instant::now() >= again))
+        if let Screen::Waiting { card, lease, look } = &mut screen
+            && look.due().is_some_and(|due| Instant::now() >= due)
         {
-            match Display::new(card, lease, &gpu)? {
-                Some(mut display) => {
-                    let mode = display.mode;
-                    eprintln!("Showing {}x{} at {} Hz", mode.hdisplay, mode.vdisplay, mode.vrefresh);
+            match Display::find(card, lease, &gpu)? {
+                Found::Display(mut display) => {
+                    let due = show(&mut display, glasses.as_ref())?;
+                    eprintln!("Showing {} on {card}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
                     }
-                    let due = show(&mut display, glasses.as_ref())?;
-                    screen = Screen::Shown { display: Box::new(display), due };
+                    screen = Screen::Shown { display, due };
                 }
-                None => {
-                    if again.is_none() {
+                Found::Nothing => {
+                    if *look == Look::Now {
                         eprintln!("No connector connected: looking again every {} s", AGAIN.as_secs());
                     }
-                    *again = Some(Instant::now() + AGAIN);
+                    *look = Look::At(Instant::now() + AGAIN);
+                }
+                Found::Refused(why) => {
+                    eprintln!("Display {card}: {why}: looking again once a connector changes");
+                    *look = Look::OnChange;
                 }
             }
         }
     }
 }
 
+/// Takes in what the device of `glasses` reported. Whether their display came back to
+/// one picture. A device gone leaves the view ahead.
+fn read(glasses: &mut Glasses) -> Result<bool> {
+    let Some(device) = &mut glasses.device else { return Ok(false) };
+    match device.read(&glasses.name) {
+        Err(e) if rusty_usb::gone(&e) => {
+            eprintln!("Glasses {}: the device is gone, the view faces ahead", glasses.name);
+            glasses.device = None;
+            Ok(false)
+        }
+        read => Ok(read.map_err(|e| format!("glasses {} failed: {e}", glasses.name))?),
+    }
+}
+
 /// The scene as `glasses` see it: through their optics, and as their motion sensor
 /// turns, if it reads; or ahead.
 fn scene(glasses: Option<&Glasses>) -> Scene {
-    let tracker = glasses.and_then(|glasses| glasses.tracker.as_ref());
+    let device = glasses.and_then(|glasses| glasses.device.as_ref());
     Scene {
-        orientation: tracker.map_or(Quat::IDENTITY, Tracker::orientation),
+        orientation: device.map_or(Quat::IDENTITY, Device::orientation),
         fov: glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov),
     }
 }

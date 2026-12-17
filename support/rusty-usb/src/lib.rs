@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::{
+    collections::BTreeMap,
     ffi::c_void,
     io,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
@@ -90,25 +91,33 @@ pub fn gone(e: &io::Error) -> bool {
     matches!(Errno::from_io_error(e), Some(Errno::NODEV | Errno::SHUTDOWN | Errno::NOENT))
 }
 
-/// How many transfers in a row may fail before a `Reader` gives up.
+/// How many transfers in a row of an endpoint may fail before a `Reader` gives up.
 const FAILURES: u32 = 100;
 
-/// Reads an interrupt IN endpoint through transfers kept queued, so that as many
-/// can complete as there are before any is read. A transfer ends with a packet
-/// shorter than the endpoint's, or once full. Once one has, `poll` reports `POLLOUT`
-/// on its file; `POLLHUP` once the device is gone.
+/// Reads interrupt IN endpoints through transfers kept queued, so that as many can
+/// complete as there are before any is read. A transfer ends with a packet shorter
+/// than its endpoint's, or once full. Once one has, `poll` reports `POLLOUT` on its
+/// file; `POLLHUP` once the device is gone.
 ///
 /// It must be the only submitter of transfers on its open file: the kernel writes a
-/// transfer's result through the pointers its submitter gave.
+/// transfer's result through the pointers its submitter gave, and hands any of the
+/// file's transfers to whoever reaps.
 pub struct Reader {
     /// Closed before `urbs` is freed. The kernel writes into a transfer's memory
     /// only as it is reaped, which only this file does here: no other copy of it
     /// in this process is made, and the system's never reaps.
     device: OwnedFd,
     urbs: Urbs,
-    endpoint: u8,
-    /// The transfers that failed in a row.
-    failures: u32,
+    /// The transfers that failed in a row, by endpoint.
+    failures: BTreeMap<u8, u32>,
+}
+
+/// The transfers a [`Reader`] keeps queued on an interrupt IN endpoint: the
+/// endpoint's address, how many, and of how many bytes.
+pub struct Queue {
+    pub address: u8,
+    pub transfers: usize,
+    pub length: usize,
 }
 
 /// The transfers' memory, from `Box::into_raw`: the kernel holds their addresses
@@ -133,25 +142,29 @@ struct Slot {
 }
 
 impl Reader {
-    /// Queues `count` transfers of `length` bytes on `device`'s interrupt IN
-    /// endpoint `endpoint`.
-    pub fn new(device: OwnedFd, endpoint: u8, count: usize, length: usize) -> io::Result<Reader> {
-        i32::try_from(length).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let slots = (0..count).map(|_| {
-            let slot = Box::new(Slot { urb: Urb::default(), buffer: vec![0; length].into() });
-            NonNull::from(Box::leak(slot))
-        });
-        let reader = Reader { device, urbs: Urbs(slots.collect()), endpoint, failures: 0 };
+    /// Queues the transfers of each of `queues`, on interrupt IN endpoints of
+    /// `device`.
+    pub fn new(device: OwnedFd, queues: &[Queue]) -> io::Result<Reader> {
+        let mut urbs = Urbs(Vec::new());
+        for &Queue { address, transfers, length } in queues {
+            i32::try_from(length).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            urbs.0.extend((0..transfers).map(|_| {
+                let urb = Urb { endpoint: address, ..Urb::default() };
+                NonNull::from(Box::leak(Box::new(Slot { urb, buffer: vec![0; length].into() })))
+            }));
+        }
+        let reader = Reader { device, urbs, failures: BTreeMap::new() };
         for &slot in &reader.urbs.0 {
             reader.submit(slot)?;
         }
         Ok(reader)
     }
 
-    /// Hands the data of each transfer done to `each`, in order, and queues the
-    /// transfer again. One that failed is queued again too, up to `FAILURES` in a
-    /// row. Fails once the device is gone ([`gone`]), or that many failed.
-    pub fn read(&mut self, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    /// Hands the endpoint and the data of each transfer done to `each`, in order,
+    /// and queues the transfer again. One that failed is queued again too, up to
+    /// `FAILURES` in a row of its endpoint. Fails once the device is gone
+    /// ([`gone`]), or that many of an endpoint failed.
+    pub fn read(&mut self, mut each: impl FnMut(u8, &[u8])) -> io::Result<()> {
         loop {
             let mut done: *mut c_void = ptr::null_mut();
             // SAFETY: the pointer REAPURBNDELAY writes; it writes a transfer's
@@ -165,13 +178,14 @@ impl Reader {
             })?;
             // SAFETY: reaped, the slot is the process's again until it is queued.
             let Slot { urb, buffer } = unsafe { slot.as_ref() };
+            let failures = self.failures.entry(urb.endpoint).or_default();
             if urb.status == 0 {
-                self.failures = 0;
-                each(buffer.get(..usize::try_from(urb.actual_length).unwrap_or(0)).unwrap_or_default());
+                *failures = 0;
+                each(urb.endpoint, buffer.get(..usize::try_from(urb.actual_length).unwrap_or(0)).unwrap_or_default());
             } else {
                 let failed = io::Error::from_raw_os_error(-urb.status);
-                self.failures += 1;
-                if gone(&failed) || self.failures >= FAILURES {
+                *failures += 1;
+                if gone(&failed) || *failures >= FAILURES {
                     return Err(failed);
                 }
             }
@@ -187,7 +201,8 @@ impl Reader {
             let buffer = &mut (*slot).buffer;
             (*slot).urb = Urb {
                 kind: INTERRUPT,
-                endpoint: self.endpoint,
+                // Its endpoint since `new`: the kernel leaves it as it is.
+                endpoint: (*slot).urb.endpoint,
                 // Checked in `new`.
                 buffer_length: buffer.len() as i32,
                 buffer: NonNull::new(buffer.as_mut_ptr().cast()),

@@ -35,31 +35,31 @@ use tracing::warn;
 /// they are passed as, so that no `dup2` in the child replaces another's source.
 const ABOVE: RawFd = 10;
 
-/// The wait before a process that ended is started again: from `RESTART`, doubled
-/// after each run shorter than `STABLE`, up to `RESTART_MAX`. A crash loop then
-/// costs a start every half a minute, and a start that fails a line as often.
-const RESTART: Duration = Duration::from_secs(1);
-const RESTART_MAX: Duration = Duration::from_secs(32);
+/// The wait before a process that ended is started again: from `WAIT`, doubled
+/// after each run shorter than `STABLE`, up to `WAIT_MAX`. A crash loop then costs
+/// a start every half a minute, and a start that fails a line as often.
+const WAIT: Duration = Duration::from_secs(1);
+const WAIT_MAX: Duration = Duration::from_secs(32);
 const STABLE: Duration = Duration::from_secs(60);
 
-/// The wait before each start again, `RESTART` at first.
+/// The wait before each start again, `WAIT` at first.
 pub struct Backoff(Duration);
 
 impl Default for Backoff {
     fn default() -> Self {
-        Self(RESTART)
+        Self(WAIT)
     }
 }
 
 impl Backoff {
     /// The wait after a run of `ran`, which doubles the next; a run of `STABLE` or
-    /// longer starts it over from `RESTART`.
+    /// longer starts it over from `WAIT`.
     pub fn next(&mut self, ran: Duration) -> Duration {
         if ran >= STABLE {
-            self.0 = RESTART;
+            self.0 = WAIT;
         }
         let wait = self.0;
-        self.0 = (wait * 2).min(RESTART_MAX);
+        self.0 = (wait * 2).min(WAIT_MAX);
         wait
     }
 }
@@ -212,6 +212,13 @@ fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd)], id: u32) -
 #[derive(Debug)]
 pub struct Exit(io::Result<WaitIdStatus>);
 
+impl Exit {
+    /// Whether the process asked to be started afresh (`qdos::RESTART`).
+    pub fn restarts(&self) -> bool {
+        self.0.as_ref().is_ok_and(|status| status.exit_status() == Some(qdos::RESTART.into()))
+    }
+}
+
 impl fmt::Display for Exit {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self.0.as_ref().map(|status| (status.exit_status(), status.terminating_signal())) {
@@ -233,8 +240,8 @@ mod tests {
         let short = Duration::from_millis(10);
         let waits: Vec<_> = (0..8).map(|_| backoff.next(short).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 32, 32]);
-        assert_eq!(backoff.next(STABLE), RESTART);
-        assert_eq!(backoff.next(STABLE - short), RESTART * 2);
+        assert_eq!(backoff.next(STABLE), WAIT);
+        assert_eq!(backoff.next(STABLE - short), WAIT * 2);
     }
 
     /// Off root, the groups cannot be dropped: the spawn fails before the exec.

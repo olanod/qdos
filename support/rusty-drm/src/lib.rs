@@ -7,7 +7,7 @@
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::{
-    io,
+    fmt, io,
     os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
     path::Path,
 };
@@ -127,6 +127,7 @@ pub fn connector(card: impl AsFd, id: u32) -> io::Result<Connector> {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ModeInfo {
+    /// The pixel clock, in kHz.
     clock: u32,
     pub hdisplay: u16,
     hsync_start: u16,
@@ -142,6 +143,14 @@ pub struct ModeInfo {
     flags: u32,
     kind: u32,
     name: [u8; 32],
+}
+
+impl fmt::Display for ModeInfo {
+    /// Its size, rate and pixel clock: `1920x1080 at 60 Hz (148.5 MHz)`.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let mhz = f64::from(self.clock) / 1000.0;
+        write!(f, "{}x{} at {} Hz ({mhz} MHz)", self.hdisplay, self.vdisplay, self.vrefresh)
+    }
 }
 
 /// A buffer in kernel memory that any card can scan out.
@@ -166,6 +175,20 @@ pub fn add_fb(card: impl AsFd, width: u32, height: u32, buffer: &Dumb) -> io::Re
     // SAFETY: no pointer in it.
     unsafe { update::<ADDFB, _>(card.as_fd(), &mut fb)? };
     Ok(fb.fb_id)
+}
+
+/// Removes framebuffer `fb`, which `card` made.
+pub fn remove_fb(card: impl AsFd, fb: u32) -> io::Result<()> {
+    let mut fb = fb;
+    // SAFETY: the u32 RMFB takes.
+    unsafe { update::<RMFB, _>(card.as_fd(), &mut fb) }
+}
+
+/// Frees dumb buffer `buffer`, which `card` made, once nothing holds it.
+pub fn destroy_dumb(card: impl AsFd, buffer: Dumb) -> io::Result<()> {
+    let mut handle = buffer.handle;
+    // SAFETY: `struct drm_mode_destroy_dumb`, its handle alone.
+    unsafe { update::<DESTROY_DUMB, _>(card.as_fd(), &mut handle) }
 }
 
 /// Shows framebuffer `fb` on `crtc` in `mode`, driving `connectors`.
@@ -267,6 +290,13 @@ pub fn mode_blob(card: impl AsFd, mode: &ModeInfo) -> io::Result<u32> {
     Ok(blob.blob_id)
 }
 
+/// Frees blob `blob`, which `card` made, once nothing holds it.
+pub fn destroy_blob(card: impl AsFd, blob: u32) -> io::Result<()> {
+    let mut blob = blob;
+    // SAFETY: `struct drm_mode_destroy_blob`, its id alone.
+    unsafe { update::<DESTROYPROPBLOB, _>(card.as_fd(), &mut blob) }
+}
+
 /// [`commit`] only checks the changes.
 pub const TEST_ONLY: u32 = 0x100;
 /// [`commit`] returns before the changes are shown.
@@ -349,7 +379,9 @@ const GETRESOURCES: Opcode = opcode::read_write::<CardRes>(D, 0xA0);
 const SETCRTC: Opcode = opcode::read_write::<Crtc>(D, 0xA2);
 const GETCONNECTOR: Opcode = opcode::read_write::<GetConnector>(D, 0xA7);
 const ADDFB: Opcode = opcode::read_write::<FbCmd>(D, 0xAE);
+const RMFB: Opcode = opcode::read_write::<u32>(D, 0xAF);
 const CREATE_DUMB: Opcode = opcode::read_write::<CreateDumb>(D, 0xB2);
+const DESTROY_DUMB: Opcode = opcode::read_write::<u32>(D, 0xB4);
 const CREATE_LEASE: Opcode = opcode::read_write::<CreateLease>(D, 0xC6);
 const SET_CLIENT_CAP: Opcode = opcode::write::<ClientCap>(D, 0x0D);
 const PRIME_HANDLE_TO_FD: Opcode = opcode::read_write::<PrimeHandle>(D, 0x2D);
@@ -359,6 +391,7 @@ const GETPLANE: Opcode = opcode::read_write::<GetPlane>(D, 0xB6);
 const OBJ_GETPROPERTIES: Opcode = opcode::read_write::<ObjProperties>(D, 0xB9);
 const ATOMIC: Opcode = opcode::read_write::<Atomic>(D, 0xBC);
 const CREATEPROPBLOB: Opcode = opcode::read_write::<CreateBlob>(D, 0xBD);
+const DESTROYPROPBLOB: Opcode = opcode::read_write::<u32>(D, 0xBE);
 
 /// `DRM_CLIENT_CAP_ATOMIC`.
 const CLIENT_CAP_ATOMIC: u64 = 3;
@@ -542,6 +575,12 @@ mod tests {
     use super::*;
     use std::mem::size_of;
 
+    #[test]
+    fn a_mode_reads_as_its_size_rate_and_clock() {
+        let mode = ModeInfo { clock: 148_500, hdisplay: 1920, vdisplay: 1080, vrefresh: 60, ..Default::default() };
+        assert_eq!(mode.to_string(), "1920x1080 at 60 Hz (148.5 MHz)");
+    }
+
     /// The values the C macros give on x86_64 and aarch64, from the host's
     /// `/usr/include/drm`.
     #[test]
@@ -550,7 +589,9 @@ mod tests {
         assert_eq!(SETCRTC, 0xc068_64a2);
         assert_eq!(GETCONNECTOR, 0xc050_64a7);
         assert_eq!(ADDFB, 0xc01c_64ae);
+        assert_eq!(RMFB, 0xc004_64af);
         assert_eq!(CREATE_DUMB, 0xc020_64b2);
+        assert_eq!(DESTROY_DUMB, 0xc004_64b4);
         assert_eq!(CREATE_LEASE, 0xc018_64c6);
         assert_eq!(SET_CLIENT_CAP, 0x4010_640d);
         assert_eq!(PRIME_HANDLE_TO_FD, 0xc00c_642d);
@@ -560,6 +601,7 @@ mod tests {
         assert_eq!(OBJ_GETPROPERTIES, 0xc020_64b9);
         assert_eq!(ATOMIC, 0xc038_64bc);
         assert_eq!(CREATEPROPBLOB, 0xc010_64bd);
+        assert_eq!(DESTROYPROPBLOB, 0xc004_64be);
     }
 
     #[test]

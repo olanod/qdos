@@ -2,9 +2,10 @@
 //! fact per line, what it was given and what it can reach, then each message its
 //! connection brings and what the devices and leases it was given allow, and
 //! stays in `/qdos` until it is killed. The smoke tests read all of it from the
-//! serial console. With `qd.user-test=second-hello`, `=exit` or `=oom` on the
-//! kernel command line it forks a child that only waits, then breaks the protocol,
-//! exits once it has the state, or fills memory until it is killed; each run that
+//! serial console. With `qd.user-test=second-hello`, `=exit`, `=restart` or `=oom`
+//! on the kernel command line it forks a child that only waits, then breaks the
+//! protocol, exits once it has the state, the same asking to be started afresh
+//! (`qdos::RESTART`), or fills memory until it is killed; each run that
 //! the daemon starts again does the same. With `=ignore-term` it ignores
 //! SIGTERM, which leaves the stop its kill; with `=flood` it does so too, and
 //! writes to its stderr without pause; with `=companion` it tries to kill the
@@ -159,7 +160,7 @@ fn talk(sys: &System) {
             }
         }
         // It exits at `system ready`.
-        Some(Test::Exit) => fork_idle(),
+        Some(Test::Exit | Test::Restart) => fork_idle(),
         Some(Test::Oom) => {
             fork_idle();
             // Filled, not zeroed, so each page is touched.
@@ -182,7 +183,8 @@ fn talk(sys: &System) {
         Some(Test::Unready) | None => {}
     }
     let at_ready = match test {
-        Some(Test::Exit) => AtReady::Exit,
+        Some(Test::Exit) => AtReady::Exit(0),
+        Some(Test::Restart) => AtReady::Exit(qdos::RESTART),
         Some(Test::Unready) => AtReady::Silent,
         _ => AtReady::Say,
     };
@@ -369,8 +371,8 @@ fn receive(sys: &System, given: &mut Given, app: &str, at_ready: AtReady) -> Con
             eprintln!("got: {got}");
         }
     }
-    if ready && at_ready == AtReady::Exit {
-        std::process::exit(0);
+    if ready && let AtReady::Exit(code) = at_ready {
+        std::process::exit(code.into());
     }
     ControlFlow::Continue(())
 }
@@ -492,12 +494,13 @@ fn open_first(dir: &str, prefix: &str) {
 }
 
 /// What a VM test asks of it, besides its report: leave a process of its own
-/// behind, then break the protocol, exit, or fill memory; or outlast the stop's
-/// SIGTERM, filling the log or not; or try to kill the companion; or never say it
-/// is ready.
+/// behind, then break the protocol, exit, exit asking to be started afresh, or fill
+/// memory; or outlast the stop's SIGTERM, filling the log or not; or try to kill
+/// the companion; or never say it is ready.
 enum Test {
     SecondHello,
     Exit,
+    Restart,
     Oom,
     IgnoreTerm,
     Flood,
@@ -518,6 +521,7 @@ impl Test {
         let test = match ours.next_back()? {
             "second-hello" => Test::SecondHello,
             "exit" => Test::Exit,
+            "restart" => Test::Restart,
             "oom" => Test::Oom,
             "ignore-term" => Test::IgnoreTerm,
             "flood" => Test::Flood,
@@ -538,12 +542,13 @@ fn app_name() -> String {
     program.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
-/// What it does at `system ready`: says it is ready, says nothing, or exits.
+/// What it does at `system ready`: says it is ready, says nothing, or exits with a
+/// code.
 #[derive(Clone, Copy, PartialEq)]
 enum AtReady {
     Say,
     Silent,
-    Exit,
+    Exit(u8),
 }
 
 unsafe extern "C" {

@@ -9,7 +9,7 @@
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-use rusty_drm::{Change, Connector, ModeInfo, Property};
+use rusty_drm::{Change, Connector, Dumb, ModeInfo, Property};
 
 use crate::{
     Result, failed,
@@ -20,13 +20,22 @@ use crate::{
 /// The `type` of a primary plane.
 const PRIMARY: u64 = 1;
 
+/// What a lease has to show on.
+pub enum Found {
+    Display(Box<Display>),
+    /// No connector is connected.
+    Nothing,
+    /// One is, but no CRTC and primary plane of the lease shows its mode: why.
+    Refused(String),
+}
+
 /// A display being shown.
 pub struct Display {
     /// Its card's name, and the lease of it.
     pub card: String,
     lease: OwnedFd,
-    /// The connector shown on.
-    connector: u32,
+    /// The name of the connector shown on, such as `DP-1`.
+    pub connector: String,
     /// The primary plane, and its `FB_ID` and `IN_FENCE_FD`.
     plane: u32,
     fb_id: u32,
@@ -47,17 +56,17 @@ struct Buffer {
 
 impl Display {
     /// The display of `lease`, of card `card`, in the mode its first connected
-    /// connector prefers, set with its first frame; none while no connector of it is
-    /// connected.
-    pub fn new(card: &str, lease: &OwnedFd, gpu: &Gpu) -> Result<Option<Display>> {
+    /// connector prefers, set with its first frame. A mode that no CRTC and primary
+    /// plane shows, as a test commit says, leaves nothing allocated.
+    pub fn find(card: &str, lease: &OwnedFd, gpu: &Gpu) -> Result<Found> {
         let lease = lease.try_clone().map_err(failed("copying the lease"))?;
         rusty_drm::enable_atomic(&lease).map_err(failed("turning the atomic API on"))?;
         let resources = rusty_drm::resources(&lease).map_err(failed("listing the lease's CRTCs and connectors"))?;
         let connectors = resources.connectors.iter().map(|&id| Ok((id, rusty_drm::connector(&lease, id)?)));
         let connectors = connectors.collect::<std::io::Result<Vec<_>>>().map_err(failed("probing the connectors"))?;
-        let Some((connector, mode)) = preferred(&connectors) else { return Ok(None) };
+        let Some((connector, name, mode)) = preferred(&connectors) else { return Ok(Found::Nothing) };
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-        let buffers = [buffer(&lease, gpu, width, height)?, buffer(&lease, gpu, width, height)?];
+        let (dumb, fb) = framebuffer(&lease, width, height)?;
         let blob = rusty_drm::mode_blob(&lease, &mode).map_err(failed("making the mode's blob"))?;
         let properties = |id| rusty_drm::properties(&lease, id).map_err(failed("listing properties"));
         let at_connector = properties(connector)?;
@@ -88,27 +97,36 @@ impl Display {
                     set(plane, &at_plane, "CRTC_W", width.into())?,
                     set(plane, &at_plane, "CRTC_H", height.into())?,
                 ];
-                let first = set(plane, &at_plane, "FB_ID", buffers[0].fb.into())?;
+                let first = set(plane, &at_plane, "FB_ID", fb.into())?;
                 let tested = [&modeset[..], &[first]].concat();
-                match rusty_drm::commit(&lease, rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET, &tested) {
-                    Ok(()) => {
-                        let in_fence = find(&at_plane, "IN_FENCE_FD")?.id;
-                        let (card, fb_id, modeset) = (card.to_owned(), first.property, Some(modeset));
-                        let display =
-                            Display { card, lease, connector, plane, fb_id, in_fence, buffers, next: 0, modeset, mode };
-                        return Ok(Some(display));
-                    }
-                    Err(e) => refused = Some(e),
+                if let Err(e) = rusty_drm::commit(&lease, rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET, &tested) {
+                    refused = Some(e);
+                    continue;
                 }
+                let in_fence = find(&at_plane, "IN_FENCE_FD")?.id;
+                let shown = buffer(&lease, gpu, width, height, dumb, fb)?;
+                let (dumb, fb) = framebuffer(&lease, width, height)?;
+                let buffers = [shown, buffer(&lease, gpu, width, height, dumb, fb)?];
+                let display = Display {
+                    card: card.to_owned(),
+                    lease,
+                    connector: name,
+                    plane,
+                    fb_id: first.property,
+                    in_fence,
+                    buffers,
+                    next: 0,
+                    modeset: Some(modeset),
+                    mode,
+                };
+                return Ok(Found::Display(Box::new(display)));
             }
         }
+        rusty_drm::remove_fb(&lease, fb).map_err(failed("removing a framebuffer"))?;
+        rusty_drm::destroy_dumb(&lease, dumb).map_err(failed("freeing a display buffer"))?;
+        rusty_drm::destroy_blob(&lease, blob).map_err(failed("freeing the mode's blob"))?;
         let why = refused.map(|e| format!(": {e}")).unwrap_or_default();
-        Err(format!("no CRTC and primary plane of the lease can show the mode{why}").into())
-    }
-
-    /// Whether the connector shown on is still connected.
-    pub fn connected(&self) -> Result<bool> {
-        Ok(rusty_drm::connector(&self.lease, self.connector).map_err(failed("probing the connector"))?.connected())
+        Ok(Found::Refused(format!("no CRTC and primary plane of the lease shows {mode}{why}")))
     }
 
     /// Draws `scene` into the buffer not shown and commits it, to be shown at the
@@ -140,22 +158,28 @@ impl AsFd for Display {
     }
 }
 
-/// A buffer of `width` by `height` pixels: a dumb buffer of `lease`, its framebuffer,
-/// and its dma-buf imported by `gpu`.
-fn buffer(lease: &OwnedFd, gpu: &Gpu, width: u32, height: u32) -> Result<Buffer> {
+/// A dumb buffer of `lease`, `width` by `height` pixels, and its framebuffer.
+fn framebuffer(lease: &OwnedFd, width: u32, height: u32) -> Result<(Dumb, u32)> {
     let dumb = rusty_drm::create_dumb(lease, width.next_multiple_of(ROW_PIXELS), height)
         .map_err(failed("allocating a display buffer"))?;
     let fb = rusty_drm::add_fb(lease, width, height, &dumb).map_err(failed("making a framebuffer"))?;
+    Ok((dumb, fb))
+}
+
+/// The dumb buffer `dumb` of `lease`, `width` by `height` pixels, and its
+/// framebuffer `fb`, as a buffer `gpu` draws into through its dma-buf.
+fn buffer(lease: &OwnedFd, gpu: &Gpu, width: u32, height: u32, dumb: Dumb, fb: u32) -> Result<Buffer> {
     let dmabuf = rusty_drm::export(lease, dumb.handle).map_err(failed("exporting a display buffer"))?;
     Ok(Buffer { fb, target: gpu.target(dmabuf, dumb.size, width, height, dumb.pitch)? })
 }
 
-/// The first of `connectors` that is connected and has a mode, by its id, with its
-/// preferred mode.
-fn preferred(connectors: &[(u32, Connector)]) -> Option<(u32, ModeInfo)> {
-    connectors
-        .iter()
-        .find_map(|(id, connector)| Some((*id, *connector.modes.first().filter(|_| connector.connected())?)))
+/// The first of `connectors` that is connected and has a mode, by its id and name,
+/// with its preferred mode.
+fn preferred(connectors: &[(u32, Connector)]) -> Option<(u32, String, ModeInfo)> {
+    connectors.iter().find_map(|(id, connector)| {
+        let mode = *connector.modes.first().filter(|_| connector.connected())?;
+        Some((*id, connector.name(), mode))
+    })
 }
 
 /// The property `name` among `properties`.
@@ -186,11 +210,12 @@ mod tests {
             });
             Connector { kind: 10, kind_id: 1, connection: if connected { 1 } else { 2 }, modes: modes.collect() }
         };
-        let shown = |connectors: &[(u32, Connector)]| preferred(connectors).map(|(id, mode)| (id, mode.hdisplay));
+        let shown = |connectors: &[(u32, Connector)]| preferred(connectors).map(|(id, _, mode)| (id, mode.hdisplay));
         assert_eq!(shown(&[]), None);
         assert_eq!(shown(&[(1, connector(false, &[800])), (2, connector(true, &[]))]), None);
         let three = [(1, connector(false, &[800])), (2, connector(true, &[1920, 800])), (3, connector(true, &[800]))];
         assert_eq!(shown(&three), Some((2, 1920)));
+        assert_eq!(preferred(&three).map(|(_, name, _)| name).as_deref(), Some("DP-1"));
         assert_eq!(shown(&[(4, connector(true, &[800]))]), Some((4, 800)));
     }
 

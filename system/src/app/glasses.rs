@@ -56,14 +56,22 @@ pub fn open(name: &str) -> io::Result<(OwnedFd, OwnedFd)> {
 /// Takes the interfaces of the glasses `file`, from [`open`], back from it, and so
 /// from every copy of it: the file may claim none any more, and releases them.
 pub fn revoke(file: &OwnedFd) -> io::Result<()> {
-    let revoked = model(file).and_then(|model| {
-        rusty_usb::drop_privileges(file, &[])?;
-        model.interfaces().into_iter().try_for_each(|interface| rusty_usb::release(file, interface))
+    // The privileges first, whatever the device says it is, so that no interface is
+    // claimed again; then each interface, whatever another's release did. The
+    // first error is told.
+    let dropped = tolerated(rusty_usb::drop_privileges(file, &[]));
+    let released = model(file).and_then(|model| {
+        let released = model.interfaces().map(|interface| tolerated(rusty_usb::release(file, interface)));
+        released.into_iter().collect()
     });
-    match revoked {
-        // The device is gone, or an interface was released already.
+    dropped.and(tolerated(released))
+}
+
+/// `done`, but for a device gone, or an interface released already.
+fn tolerated(done: io::Result<()>) -> io::Result<()> {
+    match done {
         Err(e) if rusty_usb::gone(&e) || e.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => Ok(()),
-        revoked => revoked,
+        done => done,
     }
 }
 

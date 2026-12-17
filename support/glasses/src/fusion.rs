@@ -18,6 +18,8 @@ use crate::{
 
 /// Up, in the world's frame.
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
+/// Ahead, in the head's frame, and in the world's where the head faced first.
+const AHEAD: [f32; 3] = [0.0, 0.0, -1.0];
 /// How strongly the accelerometer corrects the estimate, a second: an error fades
 /// in about 2 s.
 const PULL: f32 = 0.5;
@@ -68,6 +70,23 @@ impl Fusion {
     /// it.
     pub fn orientation(&self) -> Quat {
         self.orientation.unwrap_or(Quat::IDENTITY)
+    }
+
+    /// Turns the world about up so that ahead is where the head faces. Returns how
+    /// far it faced from ahead before, in radians, turning left positive: for a
+    /// head that faced ahead, the yaw drifted. Nothing before the first sample, or
+    /// while the head faces nearly straight up or down, where which way it turned
+    /// is not clear.
+    pub fn recenter(&mut self) -> Option<f32> {
+        let orientation = self.orientation?;
+        let [x, _, z] = orientation.rotate(AHEAD);
+        // Within 12° of straight up or down.
+        if x.hypot(z) <= 0.2 {
+            return None;
+        }
+        let yaw = (-x).atan2(-z);
+        self.orientation = Some((Quat::from_rotation_vector([0.0, -yaw, 0.0]) * orientation).normalized());
+        Some(yaw)
     }
 
     /// Takes `sample` in: the first that feels gravity sets the orientation level
@@ -141,7 +160,6 @@ mod tests {
     use crate::quat::tests::near;
     use std::f32::consts::{FRAC_PI_2, TAU};
 
-    const AHEAD: [f32; 3] = [0.0, 0.0, -1.0];
     const LEVEL: [f32; 3] = [0.0, G, 0.0];
 
     /// `fusion` fed `seconds` of samples at 1 kHz, from `start` ms, of `gyro` and `accel`.
@@ -167,6 +185,28 @@ mod tests {
                 (self.0 as f32 / u32::MAX as f32 * 2.0 - 1.0) * self.1
             })
         }
+    }
+
+    /// Turned 40° to the left and looking 20° down, a recenter is 40° off, and
+    /// leaves the head facing ahead, still looking down.
+    #[test]
+    fn a_recenter_turns_ahead_to_where_the_head_faces() {
+        let mut fusion = Fusion::default();
+        assert_eq!(fusion.recenter(), None);
+        let pitched = |left: f32, down: f32| {
+            Quat::from_rotation_vector([0.0, left.to_radians(), 0.0])
+                * Quat::from_rotation_vector([down.to_radians(), 0.0, 0.0])
+        };
+        fusion.orientation = Some(pitched(40.0, -20.0));
+        assert!((fusion.recenter().unwrap() - 40f32.to_radians()).abs() < 1e-5);
+        let facing = fusion.orientation().rotate(AHEAD);
+        let down = -20f32.to_radians();
+        assert!(near(facing, [0.0, down.sin(), -down.cos()], 1e-5), "{facing:?}");
+        assert!(fusion.recenter().unwrap().abs() < 1e-5);
+        // Looking nearly straight down, nothing is recentered.
+        fusion.orientation = Some(pitched(40.0, -85.0));
+        assert_eq!(fusion.recenter(), None);
+        assert_eq!(fusion.orientation(), pitched(40.0, -85.0));
     }
 
     /// A quarter turn a second to the left, for a second, faces left.

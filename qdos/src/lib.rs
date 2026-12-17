@@ -69,6 +69,10 @@ pub mod tokio;
 
 pub const VERSION: u32 = 6;
 
+/// The exit code of an app that asks to be started afresh: its end is no failure.
+/// It is `EX_TEMPFAIL` of `sysexits.h`, "try again later".
+pub const RESTART: u8 = 75;
+
 /// An app's end of its connection.
 pub type AppEnd = Conduit<FromUser, ToUser>;
 /// The daemon's end of an app's connection.

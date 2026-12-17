@@ -67,9 +67,10 @@ commits only once every essential app has said it ("Health and the watchdog").
 
 The system process is the apps' supervisor. An app that ends, breaks the protocol
 and is killed, or does not start is started again as the companion is: after 1 s,
-doubled after each run shorter than 60 s, up to 32 s. Each start is afresh: a new
-process in a new cgroup, with a new connection, over which it gets the state again
-after its Hello, and its devices; the last run's cgroup was killed whole and is
+doubled after each run shorter than 60 s, up to 32 s. An app that exits with
+`qdos::RESTART` asks to be started afresh: its end is no failure. Each start is
+afresh: a new process in a new cgroup, with a new connection, over which it gets
+the state again after its Hello, and its devices; the last run's cgroup was killed whole and is
 removed first, or the start fails, and its devices were revoked. All its runs write
 to one pipe, read at its share of the log. Every app is told whether each app runs
 or ended (`apps::Event`), so that a UI can show one that keeps failing. An app's
@@ -100,23 +101,34 @@ leaves it out, as the VMs have no GPU it draws with.
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
   next frame drawn once the last is shown.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
-  USB ids: its optics, its motion sensor's interface, how to start the sensor and
-  how its reports read (for now the XREAL Air 2 Pro, from the community's reverse
-  engineering); the system announces only the glasses it knows. The kernel has no
-  `hidraw`, so the shell reads the sensor through usbfs: transfers kept queued on
-  its interrupt endpoint, the reports read as they come, gyroscope and
-  accelerometer fused (Mahony's filter, with the gyroscope's bias learnt all along,
-  as it shifts with the sensor's warmth, from moments the head is nearly still).
-  Each frame is drawn with the orientation read last, through a perspective of the
-  model's field of view. Gravity keeps pitch and roll; yaw is ahead where the head
-  faced as the sensor started, and drifts slowly. Without glasses, or once they are
-  unplugged, the view faces ahead; a sensor that fails ends the shell, as a GPU
-  does.
+  USB ids: its optics, its motion sensor's and its controller's interfaces, how to
+  start the sensor, how to set its display to one picture, and how their reports
+  read (for now the XREAL Air 2 Pro, from the community's reverse engineering); the
+  system announces only the glasses it knows. The kernel has no `hidraw`, so the
+  shell reads them through usbfs: transfers kept queued on each interface's
+  interrupt endpoint, the reports read as they come, gyroscope and accelerometer
+  fused (Mahony's filter, with the gyroscope's bias learnt all along, as it shifts
+  with the sensor's warmth, from moments the head is nearly still). Each frame is
+  drawn with the orientation read last, through a perspective of the model's field
+  of view. Gravity keeps pitch and roll; yaw is ahead where the head faced as the
+  sensor started, and drifts slowly. Without glasses, or once they are unplugged,
+  the view faces ahead; a sensor that fails ends the shell, as a GPU does.
+- **The glasses' controller:** the model reads its messages as what the wearer
+  asks, not in its own numbers, and answers those it should. On the Air 2 Pro, in
+  volume mode (a long press of the brightness rocker's down), the rocker's up
+  recenters: ahead becomes where the head faces, and the shell logs how far it
+  faced from it, the yaw drifted.
+- **One picture:** the glasses' display is kept in one picture to both eyes: a mode
+  they switch to themselves, such as side by side, is set back, at most 3 times a
+  run. Their DisplayPort sink shows a picture again only after a fresh lease and
+  mode set, so the shell exits with `qdos::RESTART` whenever the connector shown
+  changes, as it does when they change mode or are unplugged, and 3 s after their
+  display came back to one picture if it did not change before.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
-  after its commit counts as a hang. A timeout, a failed call, the display's loss,
-  disconnection or new lease, or no GPU at all ends it with a line that says why, and
-  the system starts it again, as any app. While its display has no connected
-  connector, it looks again every second.
+  after its commit counts as a hang. A timeout, a failed call, the display's loss
+  or new lease, or no GPU at all ends it with a line that says why, and the system
+  starts it again, as any app. While its display has no connected connector, it
+  looks again every second; a mode it cannot show waits for a connector to change.
 
 ## The image
 

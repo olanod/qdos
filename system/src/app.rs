@@ -225,16 +225,40 @@ async fn supervise(app: App, id: u32, shared: Shared, mut stop: oneshot::Receive
                 // Its connection is dropped as it returns: the devices it holds are
                 // revoked before the kill.
                 let Err(why) = process.run(connection, &bus, &requests, &mut stop).await else { return };
-                warn!("App {name} {why}");
-                essential.send_if_modified(|essential| essential.mark_failed(&app));
-                if let Failure::Fault(_) = why {
-                    // A live process with no connection is worse than a dead one.
-                    process.child.kill();
-                    let Some(ended) = process.child.killed(&mut stop).await else {
-                        warn!("App {name} did not end");
-                        return;
-                    };
+                // Only an app that ended, or closed its connection as it does when it
+                // ends, may ask to be started afresh.
+                let (ended, afresh) = match why {
+                    Failure::Exited(ended) => {
+                        let afresh = ended.restarts();
+                        (ended, afresh)
+                    }
+                    Failure::Fault(fault) => {
+                        let closed = fault.closed();
+                        let ended = if closed { timeout(GRACE, process.child.exited()).await.ok() } else { None };
+                        // A live process with no connection is worse than a dead one.
+                        let ended = match ended {
+                            Some(ended) => ended,
+                            None => {
+                                process.child.kill();
+                                let Some(ended) = process.child.killed(&mut stop).await else {
+                                    warn!("App {name} {fault}, and did not end");
+                                    return;
+                                };
+                                ended
+                            }
+                        };
+                        let afresh = closed && ended.restarts();
+                        if !afresh {
+                            warn!("App {name} {fault}");
+                        }
+                        (ended, afresh)
+                    }
+                };
+                if afresh {
+                    info!("App {name} asked to be started afresh");
+                } else {
                     warn!("App {name} ended: {ended}");
+                    essential.send_if_modified(|essential| essential.mark_failed(&app));
                 }
                 // Dropped here: nothing it started outlives the run, and an OOM kill
                 // of any of it is logged.
