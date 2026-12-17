@@ -123,6 +123,13 @@ pub enum Fault {
     SecondHello,
 }
 
+impl Fault {
+    /// Whether the app closed its connection, as it does when it ends.
+    pub fn closed(&self) -> bool {
+        matches!(self, Fault::Received(Error::Closed) | Fault::NotSent(Error::Closed))
+    }
+}
+
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {

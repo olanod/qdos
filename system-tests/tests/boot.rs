@@ -358,6 +358,16 @@ fn an_app_that_exits_leaves_the_system_running() {
     app_ends("an_app_that_exits_leaves_the_system_running", "exit", &ended);
 }
 
+/// The stand-in forks a child, then exits once it has the state, asking to be
+/// started afresh: that is no failure, and the daemon kills the child and starts it
+/// again.
+#[test]
+#[ignore = "boots a VM; run with `just smoke`"]
+fn an_app_that_asks_is_started_afresh() {
+    let ended = ["app: App test asked to be started afresh", AGAIN];
+    app_ends("an_app_that_asks_is_started_afresh", "restart", &ended);
+}
+
 /// The stand-in forks a child, then fills memory: past its cgroup's limit the
 /// kernel kills it, the daemon says why and starts it again, and the system runs on
 /// and stops cleanly.
