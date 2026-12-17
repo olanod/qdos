@@ -12,7 +12,7 @@ use std::{
 
 use glasses::{Fusion, Model, Quat};
 use qdos::glasses::GlassesInfo;
-use rusty_usb::Reader;
+use rusty_usb::{Queue, Reader};
 
 use crate::{Result, failed};
 
@@ -36,7 +36,8 @@ impl Tracker {
         let endpoints = glasses::usb::endpoints(&descriptors, model.imu)
             .ok_or("the glasses' motion sensor lacks an interrupt IN or OUT endpoint")?;
         // Queued first, for its first reports.
-        let reader = Reader::new(device, endpoints.input, QUEUED, model.report)
+        let queued = Queue { address: endpoints.input, transfers: QUEUED, length: model.report };
+        let reader = Reader::new(device, &[queued])
             .map_err(failed("queuing the motion sensor's transfers"))?;
         rusty_usb::write(&reader, endpoints.output, model.start, TIMEOUT)
             .map_err(failed("starting the motion sensor"))?;
@@ -49,7 +50,7 @@ impl Tracker {
     /// `rusty_usb::gone` tells, or the sensor failed.
     pub fn read(&mut self) -> io::Result<()> {
         let Tracker { model, reader, fusion } = self;
-        reader.read(|report| {
+        reader.read(|_, report| {
             if let Some(sample) = (model.sample)(report) {
                 fusion.update(&sample);
             }
