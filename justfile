@@ -37,17 +37,33 @@ build_musl board profile package:
 # crates built for the regular libc. qdos and conduits are tested apart, with their
 # feature tokio.
 # Clippy on the crates that read a less-trusted device or app: their bans on indexing,
-# unwrap and panic are clippy lints. Then on the firmware's host crates.
+# unwrap and panic are clippy lints. Then on the firmware's host crates. S4's
+# protocol crate is a git dependency, whose lints Cargo caps, so clippy runs on its
+# checkout as a package of its own, with S4's bans given again so that a later pin
+# cannot drop them; its other lints are S4's own affair. Its build is kept apart for
+# each checkout, as Cargo does not tell the copies of one crate apart. The system
+# daemon must link no S4, which is AGPL. The demo app is checked, not tested.
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
-    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-companion --exclude qdos --exclude conduits
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-companion --exclude qdos --exclude conduits
     cargo test -p qdos -p conduits --all-features
     cargo clippy -p qdos -- -D warnings
     cargo clippy -p qdos --all-features -- -D warnings
     cargo clippy -p conduits -- -D warnings
     cargo clippy -p conduits --all-features -- -D warnings
+    cargo clippy -p s4-conduit -- -D warnings
+    cargo clippy -p qdos-demo -- -D warnings
+    let s4 = (cargo metadata --format-version 1 | from json | get packages | where name == "s4-protocol" | get manifest_path.0); \
+    let checkout = ($s4 | path dirname | path dirname | path basename); \
+    cargo clippy --locked --manifest-path $s4 --target-dir $"target/s4/($checkout)" -- -A warnings -F unsafe_code \
+        -D clippy::indexing_slicing -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable \
+        -D clippy::todo -D clippy::unimplemented -D clippy::arithmetic_side_effects
+    let tree = (cargo tree -p qdos-system --all-features --target all --prefix none); \
+    if ($tree | lines | any {|line| $line starts-with "s4" or ($line | str contains "codeberg.org/Virto/s4") }) { \
+        error make { msg: "qdos-system depends on S4" } \
+    }
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
