@@ -61,6 +61,21 @@ one socket over its connection and speaks `conduits::Conduit` over it; a new run
 of either gets a new conduit. The rules are in `qdos::apps`, "Conduits"
 ([qdos/src/apps.rs](../qdos/src/apps.rs)).
 
+An app shows its view through the shell in [S4](https://codeberg.org/Virto/s4), a
+semantic UI protocol: a document of widgets from the app, and the user's events
+back. `support/s4-conduit` binds it to a conduit between the two: one S4 message a
+datagram, under the shell's limits (`LIMITS`), and the whole document must fit one
+message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/src/lib.rs).
+
+- **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
+  is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
+  shell gives it.
+- **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
+  program that links it is under the AGPL's §13 as a whole and must ship its text,
+  `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons and a
+  list), and the shell once it shows views. The system daemon links none of it,
+  which `just test` checks.
+
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
 commits only once every essential app has said it ("Health and the watchdog").
@@ -361,9 +376,12 @@ An update bundle is one file, read from the start of a disk:
 - **Trust flows from the SBC to the MCU,** which verifies nothing, holds no secret and
   has no eFuse burned. Anyone who can reach its USB port can reflash it.
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
-  state, what apps send, what glasses send) is parsed by crates that forbid
-  `unsafe` and deny indexing, `unwrap`, `expect` and `panic`. `just test` runs
-  clippy on them.
+  state, what apps send, what glasses send, the S4 messages between an app and the
+  shell) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
+  `expect` and `panic`. `just test` runs clippy on them, and on S4's
+  `s4-protocol`, whose lints Cargo caps as a git dependency. Its CBOR decoders,
+  `ciborium` and `half`, are taken as `postcard` is, behind S4's check of the
+  bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities and
   its own cgroup with its own limits, which every kill takes whole. The apps together
   may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
