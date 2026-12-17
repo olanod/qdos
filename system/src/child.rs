@@ -7,7 +7,7 @@ use std::{
     fmt, io,
     mem::ManuallyDrop,
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
         unix::process::CommandExt,
     },
     process::Command,
@@ -15,7 +15,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{Mode, OFlags, openat},
+    fs::{Mode, OFlags, fstat, open, openat},
     io::{Errno, dup2, fcntl_dupfd_cloexec, write},
     process::{
         Gid, Pid, PidfdFlags, Signal, Uid, WaitId, WaitIdOptions, WaitIdStatus, pidfd_open, pidfd_send_signal, waitid,
@@ -31,8 +31,10 @@ use tokio::{
 };
 use tracing::warn;
 
-/// Where the descriptors to pass are moved before the fork: above every number
-/// they are passed as, so that no `dup2` in the child replaces another's source.
+/// The first number no descriptor is passed at. The descriptors to pass are moved
+/// here or above before the fork, so that no `dup2` in the child replaces
+/// another's source; and `hold_numbers` keeps every number below open in the
+/// daemon, so that std's channel for spawn errors lies here or above too.
 const ABOVE: RawFd = 10;
 
 /// The wait before a process that ended is started again: from `WAIT`, doubled
@@ -100,8 +102,14 @@ impl Child {
     /// once it joined the cgroup whose directory is `cgroup`, if any, and has each
     /// of `fds` at the number paired with it and no other descriptor of the
     /// daemon's but its standard ones. Fails, and the program never runs, if any of
-    /// that cannot be done.
+    /// that cannot be done, if a number in `fds` is not in `3..ABOVE`, or if what
+    /// the daemon had at one of them changed before the fork (`EBUSY`).
     pub fn spawn(command: &mut Command, id: u32, cgroup: Option<&OwnedFd>, fds: &[(BorrowedFd, RawFd)]) -> io::Result<Child> {
+        if let Some((_, to)) = fds.iter().find(|(_, to)| !(3..ABOVE).contains(to)) {
+            let message = format!("descriptor number {to} is not in 3..{ABOVE}");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        }
+        hold_numbers()?;
         let file = |dir, name| openat(dir, name, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty());
         let procs = cgroup.map(|dir| file(dir, "cgroup.procs")).transpose()?;
         // Since Linux 5.14.
@@ -113,7 +121,10 @@ impl Child {
             .iter()
             .map(|&(fd, to)| Ok((fcntl_dupfd_cloexec(fd, ABOVE)?, to)))
             .collect::<rustix::io::Result<Vec<_>>>()?;
-        let raw: Vec<_> = moved.iter().map(|(fd, to)| (fd.as_raw_fd(), *to)).collect();
+        let raw = moved
+            .iter()
+            .map(|(fd, to)| Ok((fd.as_raw_fd(), *to, identity(*to).map_err(|_| Errno::BUSY)?)))
+            .collect::<rustix::io::Result<Vec<_>>>()?;
         let procs_fd = procs.as_ref().map(|procs| procs.as_raw_fd());
         // SAFETY: runs in the child between fork and exec, where only raw system calls
         // are safe: nothing in it allocates or takes a lock. `moved` and `procs` are
@@ -176,19 +187,50 @@ impl Child {
     }
 }
 
+/// Opens `/dev/null`, close-on-exec, at every free number below `ABOVE`, never
+/// replacing a descriptor. Before every spawn, as a descriptor someone else had
+/// at one of them may have been closed since.
+fn hold_numbers() -> io::Result<()> {
+    loop {
+        let null = open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
+        if null.as_raw_fd() >= ABOVE {
+            return Ok(());
+        }
+        // Never closed.
+        let _ = null.into_raw_fd();
+    }
+}
+
+/// The device and inode of what is open at number `fd`.
+fn identity(fd: RawFd) -> rustix::io::Result<(u64, u64)> {
+    // SAFETY: only read; a number closed meanwhile fails with EBADF.
+    let stat = fstat(unsafe { BorrowedFd::borrow_raw(fd) })?;
+    Ok((stat.st_dev, stat.st_ino))
+}
+
+/// Fails with `EBUSY` unless each number of `fds` still has what the daemon had
+/// there before the fork. Only then is none of them std's channel for spawn
+/// errors, a socket pair it makes after its `/dev/null` opens: one another owner
+/// closed between `hold_numbers` and the fork may be, and a `dup2` onto it would
+/// have a failed spawn reported as started.
+fn unchanged(fds: &[(RawFd, RawFd, (u64, u64))]) -> rustix::io::Result<()> {
+    if fds.iter().all(|&(_, to, had)| identity(to) == Ok(had)) { Ok(()) } else { Err(Errno::BUSY) }
+}
+
 /// In the child, between fork and exec, in this order: joins the cgroup whose
-/// `cgroup.procs` is `procs`, if any, puts each descriptor of `fds` at the number
-/// paired with it, then drops every privilege for good, to uid and gid `id`. Raw
-/// system calls only.
-fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd)], id: u32) -> rustix::io::Result<()> {
+/// `cgroup.procs` is `procs`, if any, checks that the numbers of `fds` are
+/// `unchanged`, puts each of its descriptors at the number paired with it, then
+/// drops every privilege for good, to uid and gid `id`. Raw system calls only.
+fn drop_privileges(procs: Option<BorrowedFd>, fds: &[(RawFd, RawFd, (u64, u64))], id: u32) -> rustix::io::Result<()> {
     // While it may: `0` is the writer itself.
     if let Some(procs) = procs {
         write(procs, b"0")?;
     }
-    for &(from, to) in fds {
+    unchanged(fds)?;
+    for &(from, to, _) in fds {
         // Replaces what the child has there, such as the supervisor's signal socket
-        // in the system process, and never std's channel for spawn errors. The
-        // copy is not close-on-exec, and its source, above, is.
+        // in the system process or a `/dev/null` of `hold_numbers`. The copy is not
+        // close-on-exec, and its source, above, is.
         // SAFETY: `from` is open until the exec; `to` is only replaced, never
         // closed here: the child execs or exits.
         let mut fd = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(to) });
@@ -232,6 +274,8 @@ impl fmt::Display for Exit {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs::File, os::unix::net::UnixStream};
+
     use super::*;
 
     #[test]
@@ -247,8 +291,41 @@ mod tests {
     /// Off root, the groups cannot be dropped: the spawn fails before the exec.
     #[test]
     fn a_spawn_that_cannot_drop_privileges_fails() {
-        let Err(e) = Child::spawn(&mut Command::new("/nonexistent"), 1000, None, &[]) else { panic!("spawned") };
         let expected = if rustix::process::geteuid().is_root() { Errno::NOENT } else { Errno::PERM };
+        let e = spawn_error(&[]);
         assert_eq!(e.raw_os_error(), Some(expected.raw_os_error()), "{e}");
+    }
+
+    /// Passed at every number from 3 to `ABOVE`, a descriptor replaces none of
+    /// std's channel for spawn errors, wherever the free numbers are: the spawn
+    /// is reported failed, if a number changed with `EBUSY`. Not in a runtime,
+    /// whose descriptors would take the numbers that are free here.
+    #[test]
+    fn a_spawn_that_passes_every_number_still_reports_its_failure() {
+        let null = File::open("/dev/null").unwrap();
+        let fds: Vec<_> = (3..ABOVE).map(|to| (null.as_fd(), to)).collect();
+        spawn_error(&fds);
+    }
+
+    #[test]
+    fn a_number_out_of_range_is_refused() {
+        let null = File::open("/dev/null").unwrap();
+        for to in [2, ABOVE] {
+            assert_eq!(spawn_error(&[(null.as_fd(), to)]).kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn a_number_whose_descriptor_changed_is_found() {
+        let pair = UnixStream::pair().unwrap();
+        let (a, b) = (pair.0.as_raw_fd(), pair.1.as_raw_fd());
+        let had = identity(a).unwrap();
+        assert_eq!(unchanged(&[(-1, a, had)]), Ok(()));
+        assert_eq!(unchanged(&[(-1, b, had)]), Err(Errno::BUSY));
+    }
+
+    fn spawn_error(fds: &[(BorrowedFd, RawFd)]) -> io::Error {
+        let Err(e) = Child::spawn(&mut Command::new("/nonexistent"), 1000, None, fds) else { panic!("spawned") };
+        e
     }
 }
