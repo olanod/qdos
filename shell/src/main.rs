@@ -1,5 +1,5 @@
 //! The shell, the system's UI (#41): for now a ring of panels around the viewer and
-//! a marker ahead of the eyes, on the display the system leases it, seen as the head
+//! a reticle ahead of the eyes, on the display the system leases it, seen as the head
 //! turns, tracked by the glasses it is given, if any. An app granted `display`,
 //! `gpu` and `glasses` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display
 //! or motion sensor that hangs, fails or is lost ends it, and the system starts it
@@ -155,7 +155,7 @@ fn main() -> ExitCode {
 /// that has a connector connected, until the system stops. Each frame is seen from
 /// the orientation the motion sensor's reports read before it gave.
 fn run(connection: OwnedFd) -> Result<End> {
-    let gpu = Gpu::open(Path::new(DRIVER))?;
+    let gpu = Gpu::open(Path::new(DRIVER), &scene::texture())?;
     eprintln!("GPU: {}", gpu.name);
     let system = System::connect(connection)?;
     system.ready()?;

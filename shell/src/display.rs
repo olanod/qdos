@@ -133,7 +133,7 @@ impl Display {
     /// vblank after the GPU drew it; the lease reads a page-flip event then. The
     /// first commit sets the mode too.
     pub fn show(&mut self, gpu: &Gpu, scene: &Scene) -> Result<()> {
-        let Buffer { fb, target } = &self.buffers[self.next];
+        let Buffer { fb, target } = &mut self.buffers[self.next];
         let drawn = gpu.draw(target, scene)?;
         let mut flags = rusty_drm::NONBLOCK | rusty_drm::PAGE_FLIP_EVENT;
         if self.modeset.is_some() {
