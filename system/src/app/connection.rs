@@ -452,7 +452,7 @@ mod tests {
 
     use conduits::{DecodeError, Message, encode};
     use qdos::{AppEnd, apps};
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use tokio::{task::JoinHandle, time::timeout};
 
     use super::super::mailboxes::tests::{AppToApp, app, closed, conduit, joined, name};
@@ -626,6 +626,13 @@ mod tests {
 
         fn ready(&self) {
             self.say(&FromUser::Ready);
+        }
+
+        /// Closes the app's end, as the app does when it ends. It is shut down
+        /// first: a test that spawns a process, running beside, holds a copy of
+        /// every descriptor from its fork to its exec.
+        fn close(self) {
+            shutdown(self.conduit.get_ref(), Shutdown::Both).unwrap();
         }
 
         /// The next message, in short, if one comes soon: `closed` at the end.
@@ -1003,7 +1010,7 @@ mod tests {
 
         let t = setup(&[]);
         t.peer.hello();
-        drop(t.peer);
+        t.peer.close();
         // The daemon's Hello finds it closed.
         assert!(matches!(t.served.await.unwrap(), Err(Fault::NotSent(Error::Closed))));
     }
@@ -1017,7 +1024,7 @@ mod tests {
         // The daemon's Hello has come, and is left unread.
         t.peer.conduit.readable().await.unwrap().retain_ready();
         t.peer.request(1, Request::Shutdown);
-        drop(t.peer);
+        t.peer.close();
         let fault = t.served.await.unwrap().unwrap_err();
         assert!(matches!(fault, Fault::NotSent(Error::Closed)), "{fault}");
         assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
