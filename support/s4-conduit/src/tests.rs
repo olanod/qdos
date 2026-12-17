@@ -319,10 +319,11 @@ fn serve_goes_on_over_a_new_conduit_until_the_shell_fails() {
     give("other", view);
     let (socket, view) = pair();
     give("shell", view);
+    // The other app's hello goes before `serve` starts, which may close its conduit at once.
+    let mut client = shell(other);
     let served = thread::spawn(move || serve(System::connect(app)?, "shell", Counter::default()));
 
     // The other app's conduit is closed unanswered.
-    let mut client = shell(other);
     let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
     assert_eq!(poll(&mut [PollFd::new(&client, PollFlags::IN)], Some(&timeout)).unwrap(), 1);
     assert!(matches!(client.try_recv(), Err(Error::Closed)));
