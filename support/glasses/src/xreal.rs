@@ -1,8 +1,9 @@
-//! XREAL's glasses: the Air 2 Pro, whose motion sensor is USB interface 3, a HID
-//! interface of XREAL's own protocol. The protocol is reverse-engineered: this is
-//! what `ar-drivers-rs` (`src/nreal_air.rs`) and the community's driver
-//! (gitlab.com/TheJackiMonster/nrealAirLinuxDriver, `interface_lib/src/device_imu.c`)
-//! agree on, and a board run confirmed.
+//! XREAL's glasses: the Air 2 Pro, whose motion sensor is USB interface 3 and whose
+//! controller is interface 4, HID interfaces of XREAL's own protocol. The protocol
+//! is reverse-engineered: this is what `ar-drivers-rs` (`src/nreal_air.rs`) and the
+//! community's driver (gitlab.com/TheJackiMonster/nrealAirLinuxDriver,
+//! `interface_lib/src/device_imu.c` and `device_mcu.c`) agree on, and a board run
+//! confirmed for the motion sensor.
 //!
 //! - **A command** is a report of 64 bytes: `AA`, a CRC-32 (IEEE) of what follows it
 //!   up to the end of the data, the length of that (itself, the command and the
@@ -16,10 +17,32 @@
 //!   community's driver found the magnetometer made its fusion worse. The answers
 //!   to commands also come here, from `AA`.
 //!
+//! - **A message of the controller**, either way, is a report of 64 bytes: `FD`, a
+//!   CRC-32 (IEEE) of what follows it up to the end of the data, the length of that
+//!   (itself, a timestamp of 8 bytes, the message's id, 5 reserved bytes and the
+//!   data), the timestamp, the id, the reserved bytes, the data, then zeros;
+//!   numbers little-endian. An answer has the id of the command it answers, and
+//!   its data starts with a status, 0 for done. A board run found every message
+//!   the glasses sent sealed so.
+//! - **The display's mode** is read by command `07` and set by `08` with the mode's
+//!   number: 1 (`MONO`), the one it starts in, is 1920x1080 at 60 Hz, one picture
+//!   to both eyes. The others are faster, or side by side, a half to each eye: 3 at
+//!   3840x1080, 8 at 1920x1080 each half stretched; the glasses switch to 3
+//!   themselves at a long press of the rocker's up, and back to 1 at the next.
+//! - **A press** is message `6C05`: the button at data 0 (1 the top one, 2 and 3
+//!   the rocker's up and down), what the press did at 4, and the value it set at
+//!   8. The glasses act on each press themselves; of what a press does, a board run
+//!   found the rocker's in volume mode (`VOLUME_UP`, and `09` for its down) does
+//!   nothing but beep. The top button's short press cycles the lenses' dimming
+//!   (`0C`), and a slightly longer one turns the screen off or on, as message
+//!   `6C04` alone. A long press of the rocker's down toggles volume mode (`0F`); no
+//!   command is known to set it.
+//! - **A heartbeat**, `6C02` then `6C12`, comes every 20 s.
+//!
 //! The glasses also hold a calibration (gyroscope and accelerometer biases), which
 //! neither source applies as it is stored; the fusion learns the gyroscope's bias.
 
-use crate::{G, Model, Sample};
+use crate::{Answer, Event, G, Mode, Model, Sample};
 
 pub const AIR_2_PRO: Model = Model {
     name: "XREAL Air 2 Pro",
@@ -31,28 +54,102 @@ pub const AIR_2_PRO: Model = Model {
     start: &command(0x19, 1),
     report: 64,
     sample,
+    controller: 4,
+    ask_mode: &ASK_MODE,
+    set_mono: &request(WRITE_MODE, Some(MONO)),
+    event,
 };
+
+/// The head of the controller's messages.
+const HEAD: u8 = 0xFD;
+/// The length of a message without its data: the length's own 2 bytes, the
+/// timestamp's 8, the id's 2 and 5 reserved.
+const HEADER: usize = 17;
+/// The ids of the messages read.
+const READ_MODE: u16 = 0x07;
+const WRITE_MODE: u16 = 0x08;
+const PRESSED: u16 = 0x6C05;
+const HEARTBEAT: [u16; 2] = [0x6C02, 0x6C12];
+/// The status of a command done.
+const DONE: u8 = 0;
+/// What a press did.
+const MODE_2D: u8 = 0x0A;
+const MODE_3D: u8 = 0x0B;
+const VOLUME_UP: u8 = 0x08;
+/// The display's mode of one picture, the one it starts in.
+const MONO: u8 = 1;
+
+const ASK_MODE: [u8; 64] = request(READ_MODE, None);
+
+/// The controller's message `id`, with the byte `data` if any.
+const fn request(id: u16, data: Option<u8>) -> [u8; 64] {
+    let length = if data.is_some() { HEADER + 1 } else { HEADER };
+    let mut report = [0; 64];
+    report[0] = HEAD;
+    [report[5], report[6]] = (length as u16).to_le_bytes();
+    [report[15], report[16]] = id.to_le_bytes();
+    if let Some(data) = data {
+        report[5 + HEADER] = data;
+    }
+    sealed(report, length)
+}
+
+/// The id and the data of a message of the controller, framed and sealed as it
+/// should be.
+fn message(report: &[u8]) -> Option<(u16, &[u8])> {
+    let [HEAD, c0, c1, c2, c3, l0, l1, ..] = *report else { return None };
+    let end = 5 + usize::from(u16::from_le_bytes([l0, l1]));
+    let data = report.get(5 + HEADER..end)?;
+    let sealed = report.get(5..end)?;
+    if crc32(sealed) != u32::from_le_bytes([c0, c1, c2, c3]) {
+        return None;
+    }
+    Some((u16::from_le_bytes(bytes(report, 15)?), data))
+}
+
+/// What a report of the controller tells. The display's mode is asked once it was
+/// set, or the glasses switched it.
+fn event(report: &[u8]) -> (Option<Event>, Answer) {
+    let Some((id, data)) = message(report) else {
+        let head = report.iter().take(8).map(|byte| format!("{byte:02x}")).collect::<Vec<_>>();
+        return (Some(Event::Note(format!("a message framed or sealed wrong: {} …", head.join(" ")))), None);
+    };
+    let note = |note: String| (Some(Event::Note(note)), None);
+    match (id, data) {
+        (PRESSED, &[button, _, _, _, action, _, _, _, value, ..]) => match action {
+            VOLUME_UP => (Some(Event::Recenter), None),
+            MODE_2D | MODE_3D => (None, Some(&ASK_MODE)),
+            _ => note(format!("a press: button {button}, action {action}, value {value}")),
+        },
+        (READ_MODE, &[DONE, MONO, ..]) => (Some(Event::Mode(Mode::Mono)), None),
+        (READ_MODE, &[DONE, number, ..]) => (Some(Event::Mode(Mode::Other(number))), None),
+        (WRITE_MODE, &[DONE, ..]) => (None, Some(&ASK_MODE)),
+        (WRITE_MODE, _) => (Some(Event::Note("the display refused a mode".into())), Some(&ASK_MODE)),
+        (id, _) if HEARTBEAT.contains(&id) => (None, None),
+        (id, data) => note(format!("a message {id:#06x} of {} bytes", data.len())),
+    }
+}
 
 /// Where the gyroscope's multiplier is, and the accelerometer's.
 const GYRO: usize = 12;
 const ACCEL: usize = 27;
 
-/// The report of command `id` with the one byte `data`. Built at compile time, so
-/// with no slice indexed by a variable.
+/// The sensor's command `id` with the one byte `data`: its length, 4 (itself, the
+/// command and its data), the command and its data.
 const fn command(id: u8, data: u8) -> [u8; 64] {
-    // Its length, 4 (little-endian), the command and its data.
-    let sealed = [4, 0, id, data];
-    let crc = crc32(&sealed).to_le_bytes();
     let mut report = [0; 64];
     report[0] = 0xAA;
-    report[1] = crc[0];
-    report[2] = crc[1];
-    report[3] = crc[2];
-    report[4] = crc[3];
-    report[5] = sealed[0];
-    report[6] = sealed[1];
-    report[7] = sealed[2];
-    report[8] = sealed[3];
+    [report[5], report[6], report[7], report[8]] = [4, 0, id, data];
+    sealed(report, 4)
+}
+
+/// `report`, a command's, sealed: the CRC-32 of its `length` bytes from byte 5
+/// written before them. The commands are built at compile time, so with no slice
+/// indexed by a variable.
+const fn sealed(mut report: [u8; 64], length: usize) -> [u8; 64] {
+    let (_, body) = report.split_at(5);
+    let crc = crc32(body.split_at(length).0).to_le_bytes();
+    [report[1], report[2], report[3], report[4]] = crc;
     report
 }
 
@@ -150,6 +247,93 @@ mod tests {
         assert!(near(degrees, [1.0, -4.0, 2.0]), "{degrees:?}");
         let gs = sample.accel.map(|a| a / G);
         assert!(near(gs, [-1.0, 2.0, -0.5]), "{gs:?}");
+    }
+
+    /// A message of the controller: `data` after the timestamp `time`, sealed with
+    /// crc32fast's CRC.
+    fn message(time: u64, id: u16, data: &[u8]) -> Vec<u8> {
+        let mut body = ((HEADER + data.len()) as u16).to_le_bytes().to_vec();
+        body.extend(time.to_le_bytes());
+        body.extend(id.to_le_bytes());
+        body.extend([0; 5]);
+        body.extend(data);
+        let mut report = vec![HEAD];
+        report.extend(crc32fast::hash(&body).to_le_bytes());
+        report.extend(body);
+        report.resize(64, 0);
+        report
+    }
+
+    /// A report the glasses sent on the board, from its bytes in hex up to the
+    /// zeros that end it.
+    fn sent(hex: &str) -> Vec<u8> {
+        let mut report: Vec<u8> = hex.split(' ').map(|byte| u8::from_str_radix(byte, 16).unwrap()).collect();
+        report.resize(64, 0);
+        report
+    }
+
+    #[test]
+    fn the_controllers_commands_are_framed_and_sealed() {
+        assert_eq!(AIR_2_PRO.ask_mode, message(0, 0x07, &[]).as_slice());
+        // Its length, 17, then a timestamp of 0, the id and reserved bytes.
+        let head = [0xFD, 0x0D, 0x9D, 0xBF, 0x9C, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(&AIR_2_PRO.ask_mode[..23], &head);
+        assert_eq!(AIR_2_PRO.set_mono, message(0, 0x08, &[1]).as_slice());
+    }
+
+    /// As the glasses sent them on the board: each with what it tells, and whether
+    /// the display's mode is asked after it.
+    #[test]
+    fn presses_and_answers_read_as_events() {
+        let event = |hex| {
+            let (event, answer) = (AIR_2_PRO.event)(&sent(hex));
+            (event, answer == Some(AIR_2_PRO.ask_mode))
+        };
+        // The rocker's up and down in volume mode, the top button's short press, a
+        // long press of the rocker's up, and a short one.
+        let recenter = "fd a7 fe bc 15 1d 00 00 00 00 00 07 06 f3 08 05 6c 00 00 00 00 00 02 00 00 00 08";
+        assert_eq!(event(recenter), (Some(Event::Recenter), false));
+        let down = "fd 91 ba 01 9e 1d 00 00 00 00 00 3f 20 fb 08 05 6c 00 00 00 00 00 03 00 00 00 09";
+        assert_eq!(event(down), (Some(Event::Note("a press: button 3, action 9, value 0".into())), false));
+        let dimming = "fd 48 14 c9 58 1d 00 00 00 00 00 2a 6a 16 0c 05 6c 00 00 00 00 00 01 00 00 00 0c 00 00 00 03";
+        assert_eq!(event(dimming), (Some(Event::Note("a press: button 1, action 12, value 3".into())), false));
+        let three_d = "fd 5e d2 99 4f 1d 00 00 00 00 00 62 2b 77 08 05 6c 00 00 00 00 00 02 00 00 00 0b 00 00 00 03";
+        assert_eq!(event(three_d), (None, true));
+        let brighter = "fd a4 6b 99 ba 1d 00 00 00 00 00 78 98 8d 05 05 6c 00 00 00 00 00 02 00 00 00 06 00 00 00 02";
+        let note = Event::Note("a press: button 2, action 6, value 2".into());
+        assert_eq!(event(brighter), (Some(note), false));
+        let mode_1 = "fd fe d6 65 4b 16 00 00 00 00 00 c2 c8 32 00 07 00 00 00 00 00 00 00 01";
+        assert_eq!(event(mode_1), (Some(Event::Mode(Mode::Mono)), false));
+        let mode_3 = "fd 0a 6b 0c 8e 16 00 00 00 00 00 ff 4b bd 05 07 00 00 00 00 00 00 00 03";
+        assert_eq!(event(mode_3), (Some(Event::Mode(Mode::Other(3))), false));
+        let set = "fd 08 c4 0c ea 12 00 00 00 00 00 1c 2d bd 05 08";
+        assert_eq!(event(set), (None, true));
+        let heartbeat = "fd 41 34 89 5e 13 00 00 00 00 00 b2 b7 b5 01 02 6c 00 00 00 00 00 19";
+        assert_eq!(event(heartbeat), (None, false));
+        let unknown = "fd 2a ec 76 61 12 00 00 00 00 00 e7 2a 7a 00 18 6c 00 00 00 00 00 01";
+        assert_eq!(event(unknown), (Some(Event::Note("a message 0x6c18 of 1 bytes".into())), false));
+        let event = |id, data: &[u8]| (AIR_2_PRO.event)(&message(0, id, data)).0;
+        assert_eq!(event(0x08, &[1]), Some(Event::Note("the display refused a mode".into())));
+        let mut broken = message(0, 0x07, &[0, 1]);
+        broken[2] ^= 1;
+        let note = "a message framed or sealed wrong: fd 93 28 7a 79 13 00 00 …";
+        assert_eq!((AIR_2_PRO.event)(&broken).0, Some(Event::Note(note.into())));
+    }
+
+    #[test]
+    fn only_a_whole_sealed_message_is_read() {
+        let pressed = message(42, 0x6C05, &[1, 0, 0, 0, 0x0C, 0, 0, 0, 2]);
+        assert_eq!(super::message(&pressed), Some((0x6C05, &pressed[22..31])));
+        // Past its end, under its header's length, with another head, or with a
+        // bit flipped.
+        for (at, byte) in [(5, 60), (5, 16), (0, 0xAA), (20, 1), (2, pressed[2] ^ 1)] {
+            let mut broken = pressed.clone();
+            broken[at] = byte;
+            assert_eq!(super::message(&broken), None, "byte {at} as {byte}");
+        }
+        assert_eq!(super::message(&pressed[..30]), None);
+        assert_eq!(super::message(&[]), None);
+        assert_eq!(super::message(&[0xFD; 7]), None);
     }
 
     #[test]

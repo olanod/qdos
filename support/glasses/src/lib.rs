@@ -3,15 +3,18 @@
 //!
 //! A [`Model`] is found in [`MODELS`] by its USB ids. The system gives the glasses
 //! to the app granted `glasses`, which starts the reports of the model's motion
-//! sensor and turns each into a [`Sample`]: of the protocol, only the model's
-//! module knows anything. Another model is another module and another entry of
-//! `MODELS`; [`Fusion`] knows only samples.
+//! sensor and turns each into a [`Sample`], and reads its controller's as
+//! [`Event`]s: of the protocol, only the model's module knows anything. Another
+//! model is another module and another entry of `MODELS`; [`Fusion`] knows only
+//! samples.
 //!
 //! What glasses send, and the descriptors their device gives ([`usb`]), are read by
 //! this crate, held to the rules for untrusted input.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use std::fmt;
 
 mod fusion;
 mod quat;
@@ -36,7 +39,8 @@ pub struct Sample {
     pub accel: [f32; 3],
 }
 
-/// A model of glasses: its USB device, its optics and its motion sensor.
+/// A model of glasses: its USB device, its optics, its motion sensor and its
+/// controller, which tells the display's mode and what the wearer asks.
 pub struct Model {
     pub name: &'static str,
     /// The USB device's ids.
@@ -48,20 +52,61 @@ pub struct Model {
     pub imu: u8,
     /// The report that starts the sensor's reports, written to its interface.
     pub start: &'static [u8],
-    /// The length of the sensor's reports, in bytes: a transfer of this length ends
-    /// at each, however long its endpoint's packets.
+    /// The length of the reports of the sensor and of the controller, in bytes: a
+    /// transfer of this length ends at each, however long its endpoint's packets.
     pub report: usize,
     /// A report the sensor sent, as a sample; none for any other it sends, such as
     /// the answer to `start`.
     pub sample: fn(&[u8]) -> Option<Sample>,
+    /// The USB interface of the controller.
+    pub controller: u8,
+    /// The report that asks the controller the display's mode: an [`Event::Mode`]
+    /// answers it.
+    pub ask_mode: &'static [u8],
+    /// The report that sets the display to one picture, [`Mode::Mono`].
+    pub set_mono: &'static [u8],
+    /// What a report the controller sent tells, if anything, and the report to
+    /// answer it with, if any.
+    pub event: fn(&[u8]) -> (Option<Event>, Answer),
 }
 
+/// The report to answer a report of the controller with, if any.
+pub type Answer = Option<&'static [u8]>;
+
 impl Model {
-    /// The interfaces of the device an app is given: the motion sensor's, for now. A
-    /// model's controller (its display's mode, its buttons) is another interface,
-    /// which joins it here.
-    pub fn interfaces(&self) -> [u8; 1] {
-        [self.imu]
+    /// The interfaces of the device an app is given: the motion sensor's and the
+    /// controller's.
+    pub fn interfaces(&self) -> [u8; 2] {
+        [self.imu, self.controller]
+    }
+}
+
+/// What the controller of glasses tells.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// The wearer asks that ahead be where the head faces.
+    Recenter,
+    /// The display's mode, as asked, and again whenever it changes.
+    Mode(Mode),
+    /// Something the model does not act on, for the log: a press of no use, a
+    /// message not known, or one framed or sealed wrong.
+    Note(String),
+}
+
+/// A mode of the glasses' display: one picture of the model's own size to both
+/// eyes, the one it starts in, or another, by the model's number for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Mono,
+    Other(u8),
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Mode::Mono => write!(f, "one picture"),
+            Mode::Other(number) => write!(f, "mode {number}"),
+        }
     }
 }
 
@@ -80,7 +125,7 @@ mod tests {
     #[test]
     fn a_model_is_found_by_its_ids() {
         let model = model(0x3318, 0x0432).unwrap();
-        assert_eq!((model.name, model.interfaces()), ("XREAL Air 2 Pro", [3]));
+        assert_eq!((model.name, model.interfaces()), ("XREAL Air 2 Pro", [3, 4]));
         assert!(super::model(0x3318, 0x0433).is_none());
         assert!(super::model(0x303a, 0x1001).is_none());
     }
