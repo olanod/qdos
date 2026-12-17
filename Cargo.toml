@@ -35,6 +35,9 @@ members = [
 [workspace.dependencies]
 flate2 = "1.1.5"
 rustix = "1.1"
+# S4, at one pin for all that link it.
+s4-protocol = { git = "https://codeberg.org/Virto/s4", rev = "ee5b39cefd4d1cad56f7a56634636d7ab7fab886" }
+s4-rui = { git = "https://codeberg.org/Virto/s4", rev = "ee5b39cefd4d1cad56f7a56634636d7ab7fab886" }
 
 # Unoptimised, an SLH-DSA signature takes seconds and its check 10 ms, and the bundle
 # tests make tens of thousands of checks. `bundle` holds the code generic over the

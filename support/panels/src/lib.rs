@@ -1,18 +1,25 @@
 //! Panels: what the shell shows on a panel, in the panel's pixels, x right and y
-//! down. For now text, drawn from a signed distance field atlas of Atkinson
-//! Hyperlegible Regular that the build script bakes: no font is read at run time.
+//! down: an app's S4 document as a [`Layout`], drawn as a [`View`]. Text is drawn
+//! from a signed distance field atlas of Atkinson Hyperlegible Regular that the
+//! build script bakes: no font is read at run time.
 //!
 //! Text is measured and wrapped in ems; [`quads`] sets a line at a size, the em in
 //! pixels, as a quad of the panel and of the [`ATLAS`] for each glyph. A character
 //! is a glyph, with no kerning or shaping. The atlas holds Latin-1's printable
 //! characters, the font's General Punctuation, every space, and U+FFFD, the font's
 //! box, which any other character shows. What apps write reaches it, so no text
-//! panics.
+//! or document panics.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::iter;
+
+pub use layout::{Layout, MAX_QUADS, Target, Work, max_quads};
+pub use view::{Scrolls, View};
+
+mod layout;
+mod view;
 
 mod font {
     use super::{Glyph, Shape, Uv};
@@ -29,6 +36,8 @@ pub use font::{DISC, SOLID};
 /// A rectangle of the atlas, from its top left to its bottom right, each from (0,
 /// 0), the atlas's top left, to (1, 1), its bottom right.
 pub type Uv = [[f32; 2]; 2];
+/// A rectangle of a panel, from its top left to its bottom right, in pixels.
+pub type Rect = [[f32; 2]; 2];
 /// Red, green, blue, and straight alpha.
 pub type Color = [u8; 4];
 
@@ -44,11 +53,10 @@ pub struct Atlas {
 pub static ATLAS: Atlas =
     Atlas { width: font::WIDTH, height: font::HEIGHT, texels: include_bytes!(concat!(env!("OUT_DIR"), "/atlas.r8")) };
 
-/// One glyph to draw: a rectangle of the panel, from its top left to its bottom
-/// right, in pixels, in the shape the atlas has in `uv`.
+/// One quad to draw: a rectangle of the panel in the shape the atlas has in `uv`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
-    pub rect: [[f32; 2]; 2],
+    pub rect: Rect,
     pub uv: Uv,
     pub color: Color,
 }
