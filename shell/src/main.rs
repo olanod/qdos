@@ -1,7 +1,7 @@
-//! The shell, the system's UI (#41): for now a ring of panels around the viewer and
-//! a reticle ahead of the eyes, on the display the system leases it, seen as the head
-//! turns, tracked by the glasses it is given, if any. An app granted `display`,
-//! `gpu` and `glasses` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display
+//! The shell, the system's UI (#41): for now a ring of labelled panels around the
+//! viewer and a reticle ahead of the eyes, on the display the system leases it, seen
+//! as the head turns, tracked by the glasses it is given, if any. An app granted
+//! `display`, `gpu` and `glasses` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display
 //! or motion sensor that hangs, fails or is lost ends it, and the system starts it
 //! afresh; so does a GPU that is not there, after it says so. Glasses unplugged
 //! leave the view ahead.
@@ -37,7 +37,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use device::Device;
 use display::{Display, Found};
 use gpu::Gpu;
-use scene::Scene;
+use scene::{Scene, Vertex};
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
 const DRIVER: &str = "/usr/lib/libvulkan_powervr_mesa.so";
@@ -155,14 +155,15 @@ fn main() -> ExitCode {
 /// that has a connector connected, until the system stops. Each frame is seen from
 /// the orientation the motion sensor's reports read before it gave.
 fn run(connection: OwnedFd) -> Result<End> {
-    let gpu = Gpu::open(Path::new(DRIVER), &scene::texture())?;
+    let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
+    let ring = scene::ring(&gpu.name);
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to one picture.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
     let show = |display: &mut Display, glasses: Option<&Glasses>| -> Result<Instant> {
-        display.show(&gpu, &scene(glasses))?;
+        display.show(&gpu, &scene(glasses, &ring))?;
         Ok(Instant::now() + SHOWN)
     };
     loop {
@@ -301,12 +302,13 @@ fn read(glasses: &mut Glasses) -> Result<bool> {
     }
 }
 
-/// The scene as `glasses` see it: through their optics, and as their motion sensor
-/// turns, if it reads; or ahead.
-fn scene(glasses: Option<&Glasses>) -> Scene {
+/// The scene of `ring` as `glasses` see it: through their optics, and as their
+/// motion sensor turns, if it reads; or ahead.
+fn scene<'a>(glasses: Option<&Glasses>, ring: &'a [Vertex]) -> Scene<'a> {
     let device = glasses.and_then(|glasses| glasses.device.as_ref());
     Scene {
         orientation: device.map_or(Quat::IDENTITY, Device::orientation),
         fov: glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov),
+        ring,
     }
 }

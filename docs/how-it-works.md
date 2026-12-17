@@ -84,9 +84,9 @@ get the stop at once, and none is started again.
 ## The shell
 
 The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
-panels around the viewer, in the world, and a round reticle ahead of the eyes, on
-the head, on the first display with a connected connector, seen as the head turns,
-tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
+labelled panels around the viewer, in the world, and a round reticle ahead of the
+eyes, on the head, on the first display with a connected connector, seen as the
+head turns, tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
 `gpu` and `glasses`, as an optional app, beside the stand-in with `input` and
 `power`; `dev` leaves it out, as the VMs have no GPU it draws with.
 
@@ -101,10 +101,22 @@ tracked by the glasses' motion sensor. The `shell` distro runs it with `display`
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
   next frame drawn once the last is shown.
 - **Quads:** everything drawn is a quad the CPU builds (`scene.rs`), in the shape
-  of a signed distance field, one R8 texture uploaded as the GPU opens: for now a
-  disc's, the reticle's; a solid quad samples its middle. The edge fades over about
-  two pixels, and quads blend by straight alpha. Each display buffer has its own
-  vertex buffer, written at each frame.
+  of a signed distance field, one R8 texture uploaded as the GPU opens: the atlas
+  of `panels`, whose disc is the reticle's; a solid quad samples the disc's middle.
+  The edge fades over about a pixel, so that a stem of text two pixels wide is
+  solid, and quads blend by straight alpha. Each display buffer has its own vertex
+  buffer, written at each frame.
+- **Text:** the crate `panels`, pure and held to the rules for untrusted input,
+  sets text in Atkinson Hyperlegible Regular, under the SIL OFL, which the image
+  carries at `/usr/share/licenses/shell/OFL.txt`. Its build script checks the
+  font's SHA-256 and bakes it into the atlas: 48 texels to an em, the field
+  reaching 6 texels either side of an edge, for Latin-1, the font's General
+  Punctuation, every space, and U+FFFD, the font's box, which any other character
+  shows. A character is a glyph, with no kerning or shaping. Text is measured and
+  wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
+  about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
+  on the glasses. For now each panel has a label: qdos and the GPU's name on the
+  first, its slot on the others.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, and how their reports

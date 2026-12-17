@@ -10,6 +10,8 @@ musl = true
 # The A7Z's GPU runs under a driver that is not conformant yet: a shell that fails
 # does not roll an update back.
 optional = true
+# It draws text with Atkinson Hyperlegible, under the SIL OFL, which goes with it.
+licences = ["support/panels/fonts/OFL.txt"]
 
 [app.test]
 package = "qdos-user-test"

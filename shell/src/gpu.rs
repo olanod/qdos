@@ -15,10 +15,11 @@ use std::{
 };
 
 use ash::{ext, khr, vk};
+use panels::Atlas;
 
 use crate::{
     Result, failed,
-    scene::{Layer, Matrix, Scene, Texture, Vertex},
+    scene::{Layer, Matrix, Scene, Vertex},
 };
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
@@ -96,10 +97,10 @@ pub struct Target {
 }
 
 impl Gpu {
-    /// Loads the Vulkan driver at `driver`, opens its first GPU, and uploads `texture`
+    /// Loads the Vulkan driver at `driver`, opens its first GPU, and uploads `atlas`
     /// for the quads. Nothing it keeps is destroyed, and the driver is never unloaded:
     /// the process ends with the GPU, and after a timeout it must not wait for it.
-    pub fn open(driver: &Path, texture: &Texture) -> Result<Gpu> {
+    pub fn open(driver: &Path, atlas: &Atlas) -> Result<Gpu> {
         // SAFETY: a Vulkan driver runs no code at its load that the process must
         // prepare for.
         let driver = unsafe { libloading::Library::new(driver) }.map_err(failed("no Vulkan driver"))?;
@@ -148,7 +149,7 @@ impl Gpu {
                 .queue_family_index(family)
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
             let commands = device.create_command_pool(&pool, None).map_err(failed("creating the command pool"))?;
-            let view = upload(&device, &memory, queue, commands, texture)?;
+            let view = upload(&device, &memory, queue, commands, atlas)?;
             let (texture_layout, texture_set) = descriptors(&device, view)?;
             let render_pass = render_pass(&device)?;
             let (layout, pipeline) = pipeline(&device, render_pass, texture_layout)?;
@@ -391,7 +392,7 @@ unsafe fn mapped(
     }
 }
 
-/// `texture` in an image the fragment shader samples, as a view: copied from a
+/// `atlas` in an image the fragment shader samples, as a view: copied from a
 /// staging buffer by a command buffer of `pool` on `queue`, waited for.
 ///
 /// # Safety
@@ -401,10 +402,10 @@ unsafe fn upload(
     memory: &vk::PhysicalDeviceMemoryProperties,
     queue: vk::Queue,
     pool: vk::CommandPool,
-    texture: &Texture,
+    atlas: &Atlas,
 ) -> Result<vk::ImageView> {
     use vk::{AccessFlags as Access, ImageLayout as Layout, PipelineStageFlags as Stage};
-    let Texture { width, height, texels } = texture;
+    let Atlas { width, height, texels } = atlas;
     let size = texels.len();
     if size == 0 || u64::from(*width) * u64::from(*height) != size as u64 {
         return Err(format!("a texture of {size} texels, {width} by {height}: none, or not as many").into());
@@ -725,7 +726,8 @@ mod tests {
     /// the host's first card, read back through its dma-buf: the background in the
     /// corners, the first panel, grey, in the middle, over which the background
     /// shows a little, and over it the reticle, a disc drawn from its distance field,
-    /// its edge smoothed into the panel.
+    /// its edge blended into the panel over about a pixel; and the panel's title,
+    /// its d upright and not mirrored.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -737,10 +739,12 @@ mod tests {
         let dumb = rusty_drm::create_dumb(&card, width, height).unwrap();
         let dmabuf = rusty_drm::export(&card, dumb.handle).unwrap();
         let pixels = dmabuf.try_clone().unwrap();
-        let gpu = Gpu::open(Path::new(&driver), &crate::scene::texture()).unwrap();
+        let gpu = Gpu::open(Path::new(&driver), &panels::ATLAS).unwrap();
         let mut target = gpu.target(dmabuf, dumb.size, width, height, dumb.pitch).unwrap();
+        let ring = crate::scene::ring(&gpu.name);
+        let scene = |orientation| Scene { orientation, fov: glasses::MODELS[0].fov, ring: &ring };
         let mut draw = |orientation| {
-            let scene = Scene { orientation, fov: glasses::MODELS[0].fov };
+            let scene = scene(orientation);
             if let Some(drawn) = gpu.draw(&mut target, &scene).unwrap() {
                 let timeout = Timespec::try_from(TIMEOUT).unwrap();
                 let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
@@ -764,19 +768,19 @@ mod tests {
         };
         assert!(near(pixel(0, 0), [5, 5, 20]), "background {:?}", pixel(0, 0));
         assert!(near(pixel(width - 1, height - 1), [5, 5, 20]), "background {:?}", pixel(width - 1, height - 1));
-        // The panel reaches 151 pixels up: grey, with a fifth of the background's
-        // blue over its red and green.
+        // The panel reaches 151 pixels down, below its label: grey, darker than at its
+        // top, with a fifth of the background's blue over its red and green.
         let (middle, row) = (width / 2, height / 2);
-        let [r, g, b] = pixel(middle, row - 100);
+        let [r, g, b] = pixel(middle, row + 100);
         assert!(
-            r == g && (2..=4).contains(&(i16::from(b) - i16::from(r))) && (150..200).contains(&r),
+            r == g && (2..=4).contains(&(i16::from(b) - i16::from(r))) && (110..140).contains(&r),
             "the first panel {:?}",
             [r, g, b]
         );
         // The reticle's disc reaches 19 pixels across from the middle, its quad 25.
         // Its colour in the middle; its quad's corner shows the panel, as beside it
         // on its row; and on the way out, the one blended into the other by how much
-        // of a pixel the disc covers, falling, half at its edge.
+        // of a pixel the disc covers, falling over about a pixel, half at its edge.
         let reticle = [255, 217, 51];
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         assert_eq!(pixel(middle + 16, row - 16), pixel(middle + 40, row - 16), "the reticle's corner");
@@ -791,9 +795,47 @@ mod tests {
         }
         assert!(covered.is_sorted_by(|a, b| a + 0.02 >= *b), "{covered:?}");
         assert!(covered.first().is_some_and(|&c| c > 0.98) && covered.last().is_some_and(|&c| c < 0.02));
-        assert!(covered.iter().any(|c| (0.1..0.9).contains(c)), "a smooth edge {covered:?}");
+        assert!(covered.iter().filter(|c| (0.02..0.98).contains(*c)).count() <= 2, "a sharp edge {covered:?}");
         let edge = covered.iter().position(|&c| c < 0.5);
         assert!(edge.is_some_and(|edge| (18..=20).contains(&edge)), "the edge {covered:?}");
+        // The title's d, the second glyph of the labels after the panels, where the
+        // world's clip puts its quad: from its top left (its last corner) to its
+        // bottom right (its second).
+        let [world, _] = scene(glasses::Quat::IDENTITY).layers(width as f32 / height as f32);
+        let d = world.vertices[crate::scene::PANELS * 6..].chunks(6).nth(1).unwrap();
+        let screen = |at: [f32; 3]| {
+            let [x, y, _, w] =
+                std::array::from_fn(|row| (0..3).map(|i| world.clip[i][row] * at[i]).sum::<f32>() + world.clip[3][row]);
+            [(x / w + 1.0) / 2.0 * width as f32, (1.0 - y / w) / 2.0 * height as f32]
+        };
+        let ([left, top], [right, bottom]) = (screen(d[5].at), screen(d[1].at));
+        // Its quad set at 1 px an em, the baseline at 0: where a point in ems from
+        // the pen on the baseline is drawn.
+        let quad = panels::quads("d", 1.0, [0.0, -panels::ASCENDER], [0; 4]).next().unwrap();
+        let [[from_x, from_y], [to_x, to_y]] = quad.rect;
+        let at = |[x, y]: [f32; 2]| {
+            let x = left + (x - from_x) / (to_x - from_x) * (right - left);
+            [x as u32, (top + (y - from_y) / (to_y - from_y) * (bottom - top)) as u32]
+        };
+        // How much the text covers of each pixel along a row of it, `y` ems from
+        // the baseline, across its advance, against the panel above its bowl.
+        let advance = panels::measure("d");
+        let panel = f32::from(pixel(at([0.0, -0.6])[0] - 2, at([0.0, -0.6])[1])[0]);
+        let coverage = |y: f32| {
+            let ([from, row], [to, _]) = (at([0.0, y]), at([advance, y]));
+            (from..=to).map(|x| (panel - f32::from(pixel(x, row)[0])) / (panel - 16.0)).collect::<Vec<_>>()
+        };
+        // Above its bowl only its stem, on the right; across the bowl, the bowl's
+        // left side and the stem, with a hole between. Mirrored or upside down, it
+        // would not be so.
+        let above = coverage(-0.6);
+        let (stem_left, stem_right) = above.split_at(above.len() / 2);
+        assert!(stem_left.iter().all(|&c| c < 0.2) && stem_right.iter().any(|&c| c > 0.7), "{above:?}");
+        let bowl = coverage(-0.25);
+        let third = bowl.len() / 3;
+        let parts = [&bowl[..third], &bowl[third..2 * third], &bowl[2 * third..]];
+        assert!(parts[0].iter().any(|&c| c > 0.7) && parts[2].iter().any(|&c| c > 0.7), "{bowl:?}");
+        assert!(parts[1].iter().any(|&c| c < 0.2), "{bowl:?}");
         // Drawn again into the same buffer, once its first frame is waited for, with
         // the head turned 45° to the left: the second panel, of a red hue, is behind
         // the reticle, which stays in the middle.

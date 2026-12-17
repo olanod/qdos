@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
 glasses = { path = "../support/glasses" }
+panels = { path = "../support/panels" }
 libloading = "0.8"
 qdos = { path = "../qdos" }
 rustix = { workspace = true, features = ["event"] }

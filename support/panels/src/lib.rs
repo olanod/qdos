@@ -1,0 +1,388 @@
+//! Panels: what the shell shows on a panel, in the panel's pixels, x right and y
+//! down. For now text, drawn from a signed distance field atlas of Atkinson
+//! Hyperlegible Regular that the build script bakes: no font is read at run time.
+//!
+//! Text is measured and wrapped in ems; [`quads`] sets a line at a size, the em in
+//! pixels, as a quad of the panel and of the [`ATLAS`] for each glyph. A character
+//! is a glyph, with no kerning or shaping. The atlas holds Latin-1's printable
+//! characters, the font's General Punctuation, every space, and U+FFFD, the font's
+//! box, which any other character shows. What apps write reaches it, so no text
+//! panics.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use std::iter;
+
+mod font {
+    use super::{Glyph, Shape, Uv};
+    include!(concat!(env!("OUT_DIR"), "/font.rs"));
+}
+
+/// The font's metrics, in ems: how far its ascender reaches above the baseline,
+/// the height of a line, and the width of `0`.
+pub use font::{ASCENDER, CH, LINE_HEIGHT};
+/// The atlas's disc, for round marks, and a point of it where the field is all
+/// inside, for solid quads: its texels' neighbours are inside too.
+pub use font::{DISC, SOLID};
+
+/// A rectangle of the atlas, from its top left to its bottom right, each from (0,
+/// 0), the atlas's top left, to (1, 1), its bottom right.
+pub type Uv = [[f32; 2]; 2];
+/// Red, green, blue, and straight alpha.
+pub type Color = [u8; 4];
+
+/// A signed distance field of one channel, row by row from the top: 128 on a
+/// shape's edge, more inside, less outside.
+pub struct Atlas {
+    pub width: u32,
+    pub height: u32,
+    pub texels: &'static [u8],
+}
+
+/// The glyphs' atlas, with a disc.
+pub static ATLAS: Atlas =
+    Atlas { width: font::WIDTH, height: font::HEIGHT, texels: include_bytes!(concat!(env!("OUT_DIR"), "/atlas.r8")) };
+
+/// One glyph to draw: a rectangle of the panel, from its top left to its bottom
+/// right, in pixels, in the shape the atlas has in `uv`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quad {
+    pub rect: [[f32; 2]; 2],
+    pub uv: Uv,
+    pub color: Color,
+}
+
+/// A line of wrapped text, and how wide it is, in ems.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line<'a> {
+    pub text: &'a str,
+    pub width: f32,
+}
+
+/// A character's glyph, in ems: how far it moves the pen, and its shape, if any.
+#[derive(Debug, PartialEq)]
+struct Glyph {
+    c: char,
+    advance: f32,
+    shape: Option<Shape>,
+}
+
+/// A glyph's rectangle, from its top left to its bottom right, from the pen on the
+/// baseline, and its rectangle of the atlas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    rect: [[f32; 2]; 2],
+    uv: Uv,
+}
+
+/// The glyph of `c`, or U+FFFD's if the atlas has none.
+fn glyph(c: char) -> &'static Glyph {
+    let found = font::GLYPHS.binary_search_by_key(&c, |glyph| glyph.c);
+    found.ok().and_then(|i| font::GLYPHS.get(i)).unwrap_or(&font::REPLACEMENT)
+}
+
+/// How wide `line` is, in ems.
+pub fn measure(line: &str) -> f32 {
+    line.chars().map(|c| glyph(c).advance).sum()
+}
+
+/// `text` in lines at most `width` ems wide: broken at each newline, and between
+/// words where the next would not fit. A word wider than a line is a line of its
+/// own, wider. Lines keep the spaces between their words, but none at their ends;
+/// a no-break space does not break.
+pub fn wrap(text: &str, width: f32) -> impl Iterator<Item = Line<'_>> {
+    text.split('\n').flat_map(move |paragraph| {
+        let part = |start: usize, end: usize| paragraph.get(start..end).unwrap_or_default();
+        let mut words = words(paragraph).peekable();
+        // An empty paragraph is an empty line.
+        let mut empty = words.peek().is_none();
+        iter::from_fn(move || {
+            let Some((start, mut end)) = words.next() else {
+                return std::mem::take(&mut empty).then_some(Line { text: "", width: 0.0 });
+            };
+            let mut wide = measure(part(start, end));
+            // The spaces before the next word, and the word, while they fit.
+            while let Some((next, wider)) = words
+                .peek()
+                .map(|&(_, next)| (next, wide + measure(part(end, next))))
+                .filter(|&(_, wider)| wider <= width)
+            {
+                (end, wide) = (next, wider);
+                words.next();
+            }
+            Some(Line { text: part(start, end), width: wide })
+        })
+    })
+}
+
+/// Where breaks may be: any space but the no-break ones.
+fn breaks(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{2007}' | '\u{202F}')
+}
+
+/// Where each word of `paragraph` starts and ends, in bytes.
+fn words(paragraph: &str) -> impl Iterator<Item = (usize, usize)> {
+    let mut at = 0;
+    paragraph.split_inclusive(breaks).filter_map(move |piece| {
+        let start = at;
+        at += piece.len();
+        let word = piece.trim_end_matches(breaks);
+        (!word.is_empty()).then_some((start, start + word.len()))
+    })
+}
+
+/// The quads of `line` set at `size`, coloured `color`, its box's top left `at`:
+/// the baseline is the ascender below it. None unless the size is finite and more
+/// than 0, and `at` finite.
+pub fn quads(line: &str, size: f32, at: [f32; 2], color: Color) -> impl Iterator<Item = Quad> {
+    let set = size.is_finite() && size > 0.0 && at.iter().all(|t| t.is_finite());
+    let [mut pen, baseline] = [at[0], at[1] + ASCENDER * size];
+    line.chars().take_while(move |_| set).filter_map(move |c| {
+        let Glyph { advance, shape, .. } = glyph(c);
+        let x = pen;
+        pen += advance * size;
+        shape.map(|Shape { rect, uv }| Quad {
+            rect: rect.map(|[ex, ey]| [x + ex * size, baseline + ey * size]),
+            uv,
+            color,
+        })
+    })
+}
+
+#[cfg(test)]
+#[path = "../build/flatten.rs"]
+mod flatten;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: f32 = 24.0;
+
+    /// The rectangle of the atlas that `glyph`'s shape has, in texels: left, top,
+    /// right and bottom.
+    fn cell(glyph: &Glyph) -> [usize; 4] {
+        let [[left, top], [right, bottom]] = glyph.shape.unwrap().uv;
+        let [width, height] = [ATLAS.width, ATLAS.height].map(|side| side as f32);
+        [left * width, top * height, right * width, bottom * height].map(|t| t.round() as usize)
+    }
+
+    fn texel(x: usize, y: usize) -> u8 {
+        ATLAS.texels[y * ATLAS.width as usize + x]
+    }
+
+    /// The texel of `glyph`'s cell at (x, y) from the pen on the baseline, in ems.
+    fn at(glyph: &Glyph, [x, y]: [f32; 2]) -> u8 {
+        let ([left, top, right, _], [[from_x, from_y], [to_x, _]]) = (cell(glyph), glyph.shape.unwrap().rect);
+        let per_em = (right - left) as f32 / (to_x - from_x);
+        texel(left + ((x - from_x) * per_em) as usize, top + ((y - from_y) * per_em) as usize)
+    }
+
+    /// The build script flattens a curve to within its tolerance: each point it
+    /// gives is on the curve, and each point of the curve that close to a segment.
+    #[test]
+    fn a_flattened_curve_is_within_tolerance() {
+        use flatten::{Flatten, Point, TOLERANCE};
+        use ttf_parser::OutlineBuilder;
+        let mut outline = Flatten::new(1.0);
+        outline.move_to(0.0, 0.0);
+        outline.line_to(40.0, 0.0);
+        outline.quad_to(40.0, 40.0, 0.0, 40.0);
+        outline.close();
+        // In texels, y down: the line, the arc's segments, and the one closing it.
+        let (first, rest) = outline.segments.split_first().unwrap();
+        let (last, arc) = rest.split_last().unwrap();
+        assert_eq!((*first, *last), ([[0.0, 0.0], [40.0, 0.0]], [[0.0, -40.0], [0.0, 0.0]]));
+        assert!(arc.len() > 4, "{arc:?}");
+        let curve: Vec<Point> = (0..=10_000)
+            .map(|i| i as f32 / 10_000.0)
+            .map(|t| [40.0 * (1.0 - t * t), -40.0 * (2.0 * t - t * t)])
+            .collect();
+        let distance = |p: Point, [a, b]: [Point; 2]| {
+            let (ab, ap) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1])).clamp(0.0, 1.0);
+            (ap[0] - t * ab[0]).hypot(ap[1] - t * ab[1])
+        };
+        for &[_, end] in arc {
+            assert!(curve.iter().any(|p| (end[0] - p[0]).hypot(end[1] - p[1]) < 0.01), "{end:?} is off the curve");
+        }
+        for &p in &curve {
+            let nearest = arc.iter().map(|&segment| distance(p, segment)).fold(f32::MAX, f32::min);
+            assert!(nearest <= TOLERANCE + 1e-4, "{p:?} is {nearest} from the segments");
+        }
+    }
+
+    /// Latin-1's printable characters, General Punctuation's that the font has or
+    /// that are drawn as another, and U+FFFD, the font's box, are each their own
+    /// glyph; its other spaces and invisible formats are blank; any other character
+    /// is U+FFFD's.
+    #[test]
+    fn the_charset_is_in_the_atlas_and_the_rest_is_u_fffd() {
+        assert!(font::GLYPHS.is_sorted_by(|a, b| a.c < b.c));
+        let punctuation = "–—‘’‚“”„†‡•…‰‹›⁄\u{2010}\u{2011}\u{2012}\u{2015}\u{2024}\u{2027}\u{FFFD}";
+        let printable = ('!'..='~').chain('\u{A1}'..='\u{FF}').filter(|&c| c != '\u{AD}');
+        for c in printable.chain(punctuation.chars()) {
+            let glyph = glyph(c);
+            let [left, top, right, bottom] = cell(glyph);
+            assert_eq!(glyph.c, c);
+            assert!(left < right && top < bottom && glyph.advance > 0.0, "{c:?}");
+            assert!(right <= ATLAS.width as usize && bottom <= ATLAS.height as usize, "{c:?}");
+        }
+        for c in ['\u{AD}', '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{206F}'] {
+            assert_eq!(glyph(c), &Glyph { c, advance: 0.0, shape: None });
+        }
+        for c in ['\0', '\u{7F}', '\u{9F}', 'Ā', '\u{301}', '\u{2032}', '\u{2070}', '←', '✓', '😀', '\u{10FFFF}']
+        {
+            assert_eq!(glyph(c), &font::REPLACEMENT, "{c:?}");
+        }
+        assert_eq!(font::REPLACEMENT.c, '\u{FFFD}');
+    }
+
+    /// Every space is blank. One where text breaks is as wide as a space, but for
+    /// General Punctuation's, which have widths of their own.
+    #[test]
+    fn every_space_is_blank() {
+        let space = glyph(' ').advance;
+        for c in (char::MIN..=char::MAX).filter(|c| c.is_whitespace()) {
+            let glyph = glyph(c);
+            assert_eq!((glyph.c, glyph.shape), (c, None), "{c:?}");
+            assert!(glyph.advance > 0.0, "{c:?}");
+            if breaks(c) && !matches!(c, '\u{2000}'..='\u{200A}' | '\u{205F}') {
+                assert_eq!(glyph.advance, space, "{c:?}");
+            }
+        }
+    }
+
+    /// The metrics are the font's: 1000 units to an em.
+    #[test]
+    fn the_metrics_are_the_font_s() {
+        assert_eq!([ASCENDER, LINE_HEIGHT, CH], [0.95, 1.24, 0.648]);
+        assert_eq!(glyph('H').advance, 0.69);
+    }
+
+    /// A glyph's field is inside where its shape is and outside around it, upright
+    /// and not mirrored: L's stem is on the left, its foot at the bottom. Each
+    /// cell's border is all outside, so that no neighbour bleeds into it.
+    #[test]
+    fn glyphs_are_their_shapes() {
+        let l = glyph('L');
+        // The stem, the empty space right of it, and the foot under that.
+        assert!(at(l, [0.12, -0.33]) > 128);
+        assert_eq!(at(l, [0.4, -0.33]), 0);
+        assert!(at(l, [0.4, -0.04]) > 128);
+        // The hole of an o is outside; its ring inside.
+        let o = glyph('o');
+        assert_eq!(at(o, [0.276, -0.246]), 0);
+        assert!(at(o, [0.07, -0.246]) > 128);
+        for glyph in font::GLYPHS.iter().filter(|glyph| glyph.shape.is_some()) {
+            let [left, top, right, bottom] = cell(glyph);
+            let border = (left..right).flat_map(|x| [texel(x, top), texel(x, bottom - 1)]);
+            assert!(border.chain((top..bottom).flat_map(|y| [texel(left, y), texel(right - 1, y)])).all(|t| t == 0));
+            assert!((left..right).any(|x| (top..bottom).any(|y| texel(x, y) > 128)), "{:?}", glyph.c);
+        }
+    }
+
+    /// `SOLID` is between four texels all inside, each with its neighbours inside;
+    /// `DISC` is a disc's field, outside in its corners.
+    #[test]
+    fn the_solid_texel_is_inside_and_the_disc_round() {
+        let at = |[u, v]: [f32; 2]| [u * ATLAS.width as f32, v * ATLAS.height as f32].map(|t| t as usize);
+        assert_eq!(SOLID[0], SOLID[1]);
+        let [x, y] = at(SOLID[0]);
+        assert!((x - 2..x + 2).all(|x| (y - 2..y + 2).all(|y| texel(x, y) == 255)));
+        let ([left, top], [right, bottom]) = (at(DISC[0]), at(DISC[1]));
+        assert_eq!([right - left, bottom - top], [64, 64]);
+        assert_eq!([(left + right) / 2, (top + bottom) / 2], [x, y]);
+        for (x, y) in [(left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1)] {
+            assert_eq!(texel(x, y), 0);
+        }
+        assert!(texel(x + 23, y) > 128 && texel(x + 24, y) < 128);
+    }
+
+    /// A line is as wide as its characters' advances.
+    #[test]
+    fn a_line_is_as_wide_as_its_advances() {
+        assert_eq!(measure(""), 0.0);
+        assert_eq!(measure("00"), 2.0 * CH);
+        assert!((measure("Hello world") - (measure("Hello") + glyph(' ').advance + measure("world"))).abs() < 1e-5);
+        assert_eq!(measure("\u{FFFD}"), measure("😀"));
+    }
+
+    /// Text breaks at newlines, and between words where the next would not fit;
+    /// each line says how wide it is.
+    #[test]
+    fn text_wraps_greedily_between_words() {
+        let lines = |text, width| wrap(text, width).map(|line| line.text).collect::<Vec<_>>();
+        let two = 2.0 * measure("ab") + measure(" ");
+        assert_eq!(lines("ab ab ab", two + 1e-4), ["ab ab", "ab"]);
+        assert_eq!(lines("ab ab ab", two - 1e-4), ["ab", "ab", "ab"]);
+        assert_eq!(lines("  aa   bb  ", 1e6), ["aa   bb"]);
+        assert_eq!(lines("aa\n\nbb cc\n", 1e6), ["aa", "", "bb cc", ""]);
+        assert_eq!(lines("", 1e6), [""]);
+        assert_eq!(lines("   ", 1e6), [""]);
+        // A word wider than a line is a line of its own.
+        assert_eq!(lines("a wonderful day", measure("a day")), ["a", "wonderful", "day"]);
+        // No-break spaces hold, other spaces break.
+        assert_eq!(lines("10\u{A0}km a\u{2003}b\tc", 0.0), ["10\u{A0}km", "a", "b", "c"]);
+        for line in wrap("the quick brown fox\njumps", 5.0) {
+            assert!((line.width - measure(line.text)).abs() < 1e-5, "{line:?}");
+        }
+    }
+
+    /// A line's quads follow the pen from its box's top left, each its glyph's
+    /// shape at the size; a space is none. There are none unless the size and the
+    /// top left are numbers, and the size more than 0.
+    #[test]
+    fn a_line_is_a_quad_a_glyph() {
+        let color = [1, 2, 3, 4];
+        let quads: Vec<Quad> = quads("Hi y", SIZE, [10.0, 20.0], color).collect();
+        assert_eq!(quads.len(), 3);
+        let baseline = 20.0 + ASCENDER * SIZE;
+        let (mut pen, space) = (10.0, glyph(' ').advance * SIZE);
+        for (quad, c) in quads.iter().zip(['H', 'i', 'y']) {
+            let Shape { rect, uv } = glyph(c).shape.unwrap();
+            assert_eq!(quad, &Quad { rect: rect.map(|[x, y]| [pen + x * SIZE, baseline + y * SIZE]), uv, color });
+            pen += glyph(c).advance * SIZE + if c == 'i' { space } else { 0.0 };
+        }
+        // H's cap is at the cap height above the baseline, y's tail below it; the
+        // cells are larger than the shapes by the field's reach, 7 texels of 48.
+        assert!((quads[0].rect[0][1] - (baseline - (0.668 + 7.0 / 48.0) * SIZE)).abs() <= 0.5, "{:?}", quads[0]);
+        assert!(quads[2].rect[1][1] > baseline + 0.2 * SIZE);
+        for (size, at) in [(0.0, [0.0; 2]), (-1.0, [0.0; 2]), (f32::NAN, [0.0; 2]), (f32::INFINITY, [0.0; 2])]
+            .into_iter()
+            .chain([(SIZE, [f32::NAN, 0.0]), (SIZE, [0.0, f32::NEG_INFINITY])])
+        {
+            assert_eq!(super::quads("Hi", size, at, color).count(), 0, "{size} {at:?}");
+        }
+    }
+
+    /// No text panics, at any size or width.
+    #[test]
+    fn no_text_panics() {
+        let tricky = [
+            "",
+            "\n\n\n",
+            "\0\t\r\u{7}\u{7F}\u{85}\u{9F}\u{FEFF}",
+            "e\u{301}\u{302}\u{303}",
+            "👩\u{200D}👩\u{200D}👧 🏳️\u{200D}🌈",
+            "שלום عربي",
+            "\u{2028}\u{2029}\u{200B}\u{AD}",
+            "\u{10FFFF}\u{E000}",
+        ];
+        let sizes = [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX, SIZE];
+        for text in tricky {
+            for width in [0.0, -1.0, f32::NAN, f32::INFINITY, 4.0] {
+                for line in wrap(text, width) {
+                    assert!(text.contains(line.text));
+                    for size in sizes {
+                        quads(line.text, size, [width, size], [255; 4]).for_each(drop);
+                    }
+                }
+            }
+        }
+        let long = "word ".repeat(20_000) + &"x".repeat(20_000);
+        assert!(wrap(&long, 10.0).all(|line| line.width <= 10.0 || !line.text.contains(' ')));
+        quads(&long, SIZE, [0.0; 2], [255; 4]).for_each(drop);
+    }
+}
