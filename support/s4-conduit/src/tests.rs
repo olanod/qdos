@@ -1,0 +1,462 @@
+use std::{ops::ControlFlow, os::fd::OwnedFd, thread};
+
+use qdos::{
+    SystemEnd, ToUser, Update,
+    conduits::{Datagram, TrySend},
+};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    net::{AddressFamily, SendFlags, SocketFlags, SocketType, send, socketpair},
+};
+use s4_protocol::{Message, NodeId, Patch, UiEvent, Value, WidgetInstance, decode};
+use s4_rui::{App, Cx, ListItem, Subscriptions, View, ViewContext, view};
+
+use super::*;
+
+/// A count with a + button, a button that adds 40 KB of text, and one that hides
+/// itself, last: S4 gives a node an id by its place, so a node after it would take
+/// its id.
+#[derive(Default)]
+struct Counter {
+    count: i64,
+    hidden: bool,
+    texts: usize,
+}
+
+#[derive(Clone)]
+enum Msg {
+    Add,
+    Hide,
+    Grow,
+}
+
+impl App for Counter {
+    type Message = Msg;
+
+    fn view(&self, _context: &ViewContext) -> View<Msg> {
+        let mut root = view::column().text(format!("count {}", self.count)).button("+", Msg::Add);
+        for _ in 0..self.texts {
+            root = root.text("x".repeat(40_000));
+        }
+        root = root.button("grow", Msg::Grow);
+        if !self.hidden {
+            root = root.button("hide", Msg::Hide);
+        }
+        View::new(root)
+    }
+
+    fn update(&mut self, msg: Msg, _cx: &mut Cx<Msg>) {
+        match msg {
+            Msg::Add => self.count += 1,
+            Msg::Hide => self.hidden = true,
+            Msg::Grow => self.texts += 1,
+        }
+    }
+}
+
+/// A list of twelve, as the demo's, and the item selected.
+#[derive(Default)]
+struct List(u64);
+
+impl App for List {
+    type Message = u64;
+
+    fn view(&self, _context: &ViewContext) -> View<u64> {
+        let items = (0..12).map(|i| ListItem::new(format!("item {i}"))).collect();
+        let list = view::list(items, |i| i).selected(self.0).build();
+        View::new(view::column().child(list).text(format!("selected: item {}", self.0)))
+    }
+
+    fn update(&mut self, selected: u64, _cx: &mut Cx<u64>) {
+        self.0 = selected;
+    }
+}
+
+/// The times its timer went off, every millisecond.
+#[derive(Default)]
+struct Clock(u32);
+
+impl App for Clock {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        View::new(view::text(format!("ticks {}", self.0)))
+    }
+
+    fn update(&mut self, _tick: (), _cx: &mut Cx<()>) {
+        self.0 += 1;
+    }
+
+    fn subscriptions(&self) -> Subscriptions<()> {
+        Subscriptions::new().timer("tick", 1, |_| ())
+    }
+}
+
+/// Two connected ends of a conduit.
+fn pair() -> (OwnedFd, OwnedFd) {
+    socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
+}
+
+/// A shell over `socket`, its hello sent.
+fn shell(socket: OwnedFd) -> Client {
+    Client::connect(socket, 40, 12).unwrap()
+}
+
+/// A shell and an app's view, connected, the shell's hello sent.
+fn connect<A: App + Send>(app: A) -> (Client, Server) {
+    let (client, view) = pair();
+    (shell(client), Server::new(view, app).unwrap())
+}
+
+/// One turn of `server`, which goes on.
+fn turn(server: &mut Server) {
+    assert_eq!(server.turn().unwrap(), ControlFlow::Continue(()));
+}
+
+/// The next message `client` has, reduced.
+fn next(client: &mut Client) -> Message {
+    let frame = client.link.frames.try_recv().unwrap().expect("a message");
+    client.link.receive(&frame.0).unwrap();
+    decode(&frame.0, LIMITS).unwrap()
+}
+
+/// The next message `client` has, a patch.
+fn patch(client: &mut Client) -> Patch {
+    let Message::Patch(patch) = next(client) else { panic!("no patch") };
+    patch
+}
+
+/// The ServerHello and the whole document, `client` having said hello to `server`.
+fn hello(client: &mut Client, server: &mut Server) -> Box<WidgetInstance> {
+    turn(server);
+    assert!(matches!(next(client), Message::ServerHello(_)));
+    let Message::Document(document) = next(client) else { panic!("no document") };
+    assert_eq!(document.input_ack, 0);
+    document.root
+}
+
+/// The node of `client`'s document whose `prop` is `text`.
+fn node(client: &Client, prop: &str, text: &str) -> Option<NodeId> {
+    fn find(node: &WidgetInstance, prop: &str, text: &str) -> Option<NodeId> {
+        match node.props.get(prop) {
+            Some(Value::Text(t)) if t == text => Some(node.id),
+            _ => node.children.iter().find_map(|child| find(child, prop, text)),
+        }
+    }
+    find(&client.documents().document()?.root, prop, text)
+}
+
+fn button(client: &Client, label: &str) -> NodeId {
+    node(client, "label", label).unwrap_or_else(|| panic!("no button {label}"))
+}
+
+fn press(client: &mut Client, label: &str) {
+    let node = button(client, label);
+    assert_eq!(client.try_send(UiEvent::Activate { node }).unwrap(), TrySend::Sent);
+}
+
+/// The count `client`'s document shows.
+fn count(client: &Client) -> i64 {
+    (0..100).find(|n| node(client, "text", &format!("count {n}")).is_some()).expect("a count")
+}
+
+/// Reduces what `client` is sent, waiting for it, until `done`.
+fn until(client: &mut Client, done: impl Fn(&Client) -> bool) {
+    let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
+    while !done(client) {
+        assert_eq!(poll(&mut [PollFd::new(client, PollFlags::IN)], Some(&timeout)).unwrap(), 1, "nothing came");
+        client.try_recv().unwrap();
+    }
+}
+
+#[test]
+fn a_message_of_the_most_bytes_fits_a_datagram() {
+    let len = LIMITS.max_frame_bytes as usize;
+    assert!(Datagram::new(&Frame(vec![0; len])).is_ok());
+    assert!(Datagram::new(&Frame(vec![0; len + 1])).is_err());
+}
+
+#[test]
+fn the_shell_says_hello_and_gets_the_document() {
+    let (mut client, mut server) = connect(Counter::default());
+    let root = hello(&mut client, &mut server);
+    assert_eq!(client.documents().document().map(|d| &d.root), Some(&root));
+    assert_eq!(count(&client), 0);
+}
+
+#[test]
+fn an_activation_is_answered_with_a_patch_that_acknowledges_it() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    press(&mut client, "+");
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    assert_eq!(count(&client), 1);
+}
+
+/// The shell reduces one document or patch a call, as LIMITS says.
+#[test]
+fn the_shell_reduces_one_change_a_call() {
+    let (mut client, mut server) = connect(Counter::default());
+    turn(&mut server);
+    assert!(client.try_recv().unwrap(), "the hello and the document");
+    for _ in 0..2 {
+        press(&mut client, "+");
+        turn(&mut server);
+    }
+    assert!(client.try_recv().unwrap());
+    assert_eq!(count(&client), 1);
+    assert!(client.try_recv().unwrap());
+    assert_eq!(count(&client), 2);
+    assert!(!client.try_recv().unwrap());
+}
+
+#[test]
+fn a_selection_in_a_list_is_answered_with_a_patch() {
+    let (mut client, mut server) = connect(List::default());
+    hello(&mut client, &mut server);
+    let list = client.documents().document().unwrap().root.children[0].clone();
+    assert_eq!(list.kind.as_str(), "s4.listbox");
+    let name = Identifier::new("selected").unwrap();
+    let selected = UiEvent::Action { node: list.id, name, value: Value::from(6u64) };
+    assert_eq!(client.try_send(selected).unwrap(), TrySend::Sent);
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    assert!(node(&client, "text", "selected: item 6").is_some());
+}
+
+#[test]
+fn a_timer_runs_while_the_shell_sees_the_view() {
+    let (mut client, mut server) = connect(Clock::default());
+    assert_eq!(server.timeout(), None);
+    hello(&mut client, &mut server);
+    thread::sleep(server.timeout().expect("a timer"));
+    turn(&mut server);
+    patch(&mut client);
+    assert!(node(&client, "text", "ticks 1").is_some());
+}
+
+/// The user presses a button twice before the patch that removes it comes: the
+/// app drops the second press, and goes on.
+#[test]
+fn an_event_at_a_removed_node_is_dropped() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    let hide = button(&client, "hide");
+    press(&mut client, "hide");
+    press(&mut client, "hide");
+    press(&mut client, "+");
+    turn(&mut server);
+    // The second press, at a node the app's document no longer has: nothing is sent.
+    turn(&mut server);
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    assert_eq!(node(&client, "label", "hide"), None);
+    assert_eq!(patch(&mut client).input_ack, 3);
+    assert_eq!(count(&client), 1);
+    assert!(client.link.frames.try_recv().unwrap().is_none());
+    // Now the shell refuses it itself.
+    assert!(matches!(client.try_send(UiEvent::Activate { node: hide }), Err(Error::Protocol(_))));
+}
+
+/// A new shell's events count from 1 again, and the app takes them all.
+#[test]
+fn a_new_conduit_gets_the_whole_document_and_its_first_events() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    for _ in 0..3 {
+        press(&mut client, "+");
+        turn(&mut server);
+        next(&mut client);
+    }
+    assert_eq!(count(&client), 3);
+
+    let (socket, view) = pair();
+    let mut client = shell(socket);
+    server.reconnect(view).unwrap();
+    hello(&mut client, &mut server);
+    assert_eq!(count(&client), 3);
+    for n in 1..=3 {
+        press(&mut client, "+");
+        turn(&mut server);
+        assert_eq!(patch(&mut client).input_ack, n);
+    }
+    assert_eq!(count(&client), 6);
+}
+
+/// The patch that adds a second 40 KB text fits a message, the whole document no
+/// longer does.
+#[test]
+fn a_document_over_the_limits_ends_the_view_with_its_size() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    press(&mut client, "grow");
+    turn(&mut server);
+    patch(&mut client);
+    press(&mut client, "grow");
+    let e = server.turn().unwrap_err();
+    let Error::TooLarge { what: "bytes in the whole document", size: Some(size), max } = e else { panic!("{e}") };
+    assert!(size > 80_000);
+    assert_eq!(max, LIMITS.max_frame_bytes.into());
+    assert_eq!(e.to_string(), format!("{size} bytes in the whole document, over the limit of {max}"));
+    // The shell is told.
+    let Err(Error::Failed(failed)) = client.try_recv() else { panic!("not told") };
+    assert_eq!(failed.code.as_str(), code::TOO_LARGE);
+}
+
+/// `serve` takes the conduits of the shell alone, goes on over the next when one
+/// closes, with the app's state, and ends at a fatal error from the shell.
+#[test]
+fn serve_goes_on_over_a_new_conduit_until_the_shell_fails() {
+    let (app, system) = pair();
+    let system = SystemEnd::try_from(system).unwrap();
+    system.send(&ToUser::Hello { version: qdos::VERSION }).unwrap();
+    let give = |from: &str, socket| {
+        let app = from.to_string().try_into().unwrap();
+        system.send(&ToUser::Update(Update::Conduit { app, socket })).unwrap();
+    };
+    let (other, view) = pair();
+    give("other", view);
+    let (socket, view) = pair();
+    give("shell", view);
+    let served = thread::spawn(move || serve(System::connect(app)?, "shell", Counter::default()));
+
+    // The other app's conduit is closed unanswered.
+    let mut client = shell(other);
+    let timeout = Timespec { tv_sec: 5, tv_nsec: 0 };
+    assert_eq!(poll(&mut [PollFd::new(&client, PollFlags::IN)], Some(&timeout)).unwrap(), 1);
+    assert!(matches!(client.try_recv(), Err(Error::Closed)));
+
+    let mut client = shell(socket);
+    until(&mut client, |client| client.documents().document().is_some());
+    press(&mut client, "+");
+    until(&mut client, |client| count(client) == 1);
+    drop(client);
+
+    let (socket, view) = pair();
+    give("shell", view);
+    let mut client = shell(socket);
+    until(&mut client, |client| client.documents().document().is_some());
+    assert_eq!(count(&client), 1);
+    assert_eq!(client.fail("the test is over").unwrap(), TrySend::Sent);
+    let Err(Error::Failed(e)) = served.join().unwrap() else { panic!("serve went on") };
+    assert_eq!((e.code.as_str(), e.message.as_str()), (code::SHELL, "the test is over"));
+}
+
+/// xorshift64, from a fixed seed.
+fn randoms() -> impl FnMut() -> u64 {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    }
+}
+
+/// `frame` with a few bytes changed, and maybe its last cut.
+fn mutated(frame: &[u8], random: &mut impl FnMut() -> u64) -> Vec<u8> {
+    let mut frame = frame.to_vec();
+    for _ in 0..=random() % 3 {
+        let i = random() as usize % frame.len();
+        frame[i] = if random().is_multiple_of(2) { random() as u8 } else { frame[i] ^ (1 << (random() % 8)) };
+    }
+    frame.truncate(frame.len() - random() as usize % 2);
+    frame
+}
+
+/// Sends `view` a datagram from `random`: bytes that may not even be a frame, a
+/// random frame, or one of `frames`, the one at `at`, changed.
+fn hostile(view: &Conduit<Frame, Frame>, frames: &[Vec<u8>], at: usize, random: &mut impl FnMut() -> u64) {
+    match random() % 8 {
+        0 => {
+            let bytes: Vec<u8> = (0..=random() % 256).map(|_| random() as u8).collect();
+            send(view, &bytes, SendFlags::empty()).unwrap();
+        }
+        1 => view.send(&Frame((0..random() % 256).map(|_| random() as u8).collect())).unwrap(),
+        _ => view.send(&Frame(mutated(&frames[at], random))).unwrap(),
+    }
+}
+
+/// Datagrams at a shell that has said hello, has the app's hello, or has its
+/// document too: random bytes, and the app's own frames changed. Taking them never
+/// panics.
+#[test]
+fn arbitrary_datagrams_at_the_shell_never_panic() {
+    // A session's frames: the hello, the document, and a patch.
+    let (mut client, mut server) = connect(Counter::default());
+    turn(&mut server);
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut take = |client: &mut Client| {
+        let frame = client.link.frames.try_recv().unwrap().unwrap().0;
+        client.link.receive(&frame).unwrap();
+        frames.push(frame);
+    };
+    take(&mut client);
+    take(&mut client);
+    press(&mut client, "hide");
+    turn(&mut server);
+    take(&mut client);
+
+    let mut random = randoms();
+    let mut taken = 0;
+    for _ in 0..20_000 {
+        let (socket, view) = pair();
+        let mut client = shell(socket);
+        let view = Conduit::try_from(view).unwrap();
+        // How far the session went: 0 to 2 of its frames.
+        let at = random() as usize % 3;
+        for frame in &frames[..at] {
+            view.send(&Frame(frame.clone())).unwrap();
+            client.try_recv().unwrap();
+        }
+        hostile(&view, &frames, at, &mut random);
+        if client.try_recv().is_ok() {
+            taken += 1;
+        }
+    }
+    assert!(taken > 500, "only {taken} datagrams taken: the generator misses the valid ones");
+}
+
+/// Datagrams at an app that has none yet, or has the shell's hello: random bytes,
+/// and the shell's own frames changed. Taking them never panics.
+#[test]
+fn arbitrary_datagrams_at_the_app_never_panic() {
+    // A session's frames: the hello, and an event.
+    let (socket, view) = pair();
+    let mut client = shell(socket);
+    let view = Conduit::<Frame, Frame>::try_from(view).unwrap();
+    let hello = view.try_recv().unwrap().unwrap();
+    let (relay, app) = pair();
+    let relay = Conduit::<Frame, Frame>::try_from(relay).unwrap();
+    let mut server = Server::new(app, Counter::default()).unwrap();
+    relay.send(&hello).unwrap();
+    turn(&mut server);
+    while let Some(frame) = relay.try_recv().unwrap() {
+        view.send(&frame).unwrap();
+    }
+    while client.documents().document().is_none() {
+        client.try_recv().unwrap();
+    }
+    press(&mut client, "+");
+    let frames = [hello.0, view.try_recv().unwrap().unwrap().0];
+
+    let mut random = randoms();
+    let mut taken = 0;
+    for _ in 0..20_000 {
+        let (socket, app) = pair();
+        let shell = Conduit::try_from(socket).unwrap();
+        let mut server = Server::new(app, Counter::default()).unwrap();
+        // How far the session went: 0 or 1 of its frames.
+        let at = random() as usize % 2;
+        for frame in &frames[..at] {
+            shell.send(&Frame(frame.clone())).unwrap();
+            turn(&mut server);
+        }
+        hostile(&shell, &frames, at, &mut random);
+        if server.turn().is_ok() {
+            taken += 1;
+        }
+    }
+    assert!(taken > 500, "only {taken} datagrams taken: the generator misses the valid ones");
+}

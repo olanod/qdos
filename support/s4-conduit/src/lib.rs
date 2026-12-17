@@ -1,0 +1,302 @@
+//! An app's view over a conduit, in [S4](https://codeberg.org/Virto/s4), a semantic
+//! UI protocol. The shell is S4's client, a [`Client`] for each conduit: it says
+//! ClientHello, keeps the document the app sends, checked and reduced, and sends
+//! the user's events. The app is S4's server: [`serve`] runs an [`App`] as the view
+//! of each conduit the shell gives it, with a [`Server`].
+//!
+//! The binding: each datagram of the conduit carries one message, as
+//! `s4_protocol::encode` makes it, with no length prefix of S4's. [`LIMITS`] are
+//! the shell's ceilings, which both hellos state, and the whole document must fit
+//! one message. Each conduit is one S4 session with one document. A new conduit is
+//! a new session, the app's state kept: the app's first message on it is the whole
+//! document.
+//!
+//! What the other side sends is untrusted. Each side checks every message against
+//! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use std::{
+    fmt,
+    ops::ControlFlow,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+};
+
+use qdos::{
+    System, Update,
+    conduits::{self, Conduit, LEN_CEILING},
+};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+};
+use s4_protocol::{
+    DecodeError, DocumentError, EncodeError, Identifier, Limits, Message, Observe, Peer, ProtocolError, SessionState,
+    StateError,
+};
+use s4_rui::{App, DocumentSessionError};
+use serde::{Deserialize, Serialize};
+
+pub use client::Client;
+pub use s4_protocol;
+pub use s4_rui;
+pub use server::Server;
+
+mod client;
+mod server;
+#[cfg(test)]
+mod tests;
+
+/// The shell's ceilings, which both hellos state: a panel's document is small, and
+/// an app has no facility, resource or flow.
+pub const LIMITS: Limits = Limits {
+    // What a datagram holds, but for the 3 bytes of postcard's length before it.
+    max_frame_bytes: LEN_CEILING as u32 - 3,
+    // S4 counts at least 160 bytes a node.
+    max_document_bytes: 1 << 20,
+    max_nodes: 4096,
+    max_depth: 32,
+    max_patch_ops: 1024,
+    // One a frame the shell draws.
+    max_patch_hz: 60,
+    max_pending_calls: 0,
+    max_open_resources: 0,
+    max_open_flows: 0,
+    max_flow_chunk: 0,
+    max_flow_credit: 0,
+};
+
+/// One encoded message, a datagram.
+#[derive(Serialize, Deserialize)]
+struct Frame(Vec<u8>);
+
+impl conduits::Message for Frame {
+    const MAX_LEN: usize = LEN_CEILING;
+}
+
+/// One S4 session over a conduit, from one side.
+struct Link {
+    frames: Conduit<Frame, Frame>,
+    state: SessionState,
+    /// The session's limits: the shell's, until the app's hello chooses them.
+    limits: Limits,
+}
+
+impl Link {
+    /// A session over `socket`, a conduit's, as `side`.
+    fn new(socket: OwnedFd, side: Peer) -> Result<Self, Error> {
+        let frames = Conduit::try_from(socket).map_err(|e| Error::Conduit(e.into()))?;
+        Ok(Link { frames, state: SessionState::new(side, LIMITS), limits: LIMITS })
+    }
+
+    /// `message` encoded, once S4's rules let this side send it.
+    fn frame(&mut self, message: &Message) -> Result<Frame, Error> {
+        // First, as only the encoder says how large a message is.
+        let encoded = s4_protocol::encode(message, self.limits);
+        let frame = Frame(encoded.map_err(|e| Error::encoding(e, "bytes in a message"))?);
+        self.state.sent(message).map_err(|e| Error::checked(e, &self.limits))?;
+        if let Message::ServerHello(hello) = message {
+            self.limits = hello.limits;
+        }
+        Ok(frame)
+    }
+
+    /// The next message the other side sent, if one is there, as S4's rules take
+    /// it.
+    fn try_recv(&mut self) -> Result<Option<(Message, Observe)>, Error> {
+        match self.frames.try_recv()? {
+            Some(frame) => self.receive(&frame.0).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The message `frame` holds, as S4's rules take it.
+    fn receive(&mut self, frame: &[u8]) -> Result<(Message, Observe), Error> {
+        let message = s4_protocol::decode(frame, self.limits).map_err(Error::Decode)?;
+        let observed = self.state.received(&message).map_err(|e| Error::checked(e, &self.limits))?;
+        if let (Observe::Apply, Message::ServerHello(hello)) = (observed, &message) {
+            self.limits = hello.limits;
+        }
+        Ok((message, observed))
+    }
+
+    /// `e`, once the other side is told, if it broke S4's rules or a limit: by a
+    /// fatal error, sent if there is room, as the session ends anyway.
+    fn end(&mut self, e: Error) -> Error {
+        let code = match e {
+            Error::Conduit(_) | Error::Decode(_) | Error::Protocol(_) => code::BAD_STATE,
+            Error::TooLarge { .. } => code::TOO_LARGE,
+            _ => return e,
+        };
+        if let Ok(frame) = fatal(code, &e).and_then(|message| self.frame(&message)) {
+            let _ = self.frames.try_send(&frame);
+        }
+        e
+    }
+}
+
+impl AsFd for Link {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.frames.as_fd()
+    }
+}
+
+/// Codes of the fatal errors the two sides send.
+mod code {
+    /// A message out of S4's rules, as S4's state machines name it.
+    pub const BAD_STATE: &str = "s4.bad-state";
+    /// A document over the shell's limits.
+    pub const TOO_LARGE: &str = "qdos.too-large";
+    /// The shell cannot show the app's view.
+    pub const SHELL: &str = "qdos.shell";
+}
+
+/// A fatal error of `code`, saying `why`.
+fn fatal(code: &str, why: impl fmt::Display) -> Result<Message, Error> {
+    let code = Identifier::new(code).map_err(|_| Error::Encode(EncodeError::Invalid("error code")))?;
+    Ok(Message::Error(ProtocolError { code, message: why.to_string(), fatal: true }))
+}
+
+/// Why a session ended.
+#[derive(Debug)]
+pub enum Error {
+    /// The other side closed its conduit, or said Goodbye.
+    Closed,
+    /// The conduit failed, or brought a datagram that is no frame.
+    Conduit(conduits::Error),
+    /// The other side sent a frame that is no S4 message.
+    Decode(DecodeError),
+    /// A message that does not encode.
+    Encode(EncodeError),
+    /// A message out of S4's rules, sent or received.
+    Protocol(StateError),
+    /// The other side ended the session with this error.
+    Failed(ProtocolError),
+    /// Over the session's limit `max` of `what`, at `size` if S4 says it.
+    TooLarge { what: &'static str, size: Option<u64>, max: u64 },
+    /// The app's runtime failed to make its next document.
+    Session(DocumentSessionError),
+    /// The app asked for an effect or a flow, which [`serve`] does not run.
+    Effect,
+    /// The app ended with this failure.
+    App(String),
+    /// The connection to the system failed.
+    System(qdos::Error),
+}
+
+impl Error {
+    /// `e`, a check of S4's rules that failed in a session of `limits`: a document
+    /// over them is [`Error::TooLarge`].
+    fn checked(e: StateError, limits: &Limits) -> Self {
+        let (what, max) = match e {
+            StateError::Document(DocumentError::NodeLimit) => ("nodes in the document", limits.max_nodes.into()),
+            StateError::Document(DocumentError::DepthLimit) => ("levels in the document", limits.max_depth.into()),
+            StateError::Document(DocumentError::DocumentByteLimit) => {
+                ("document bytes, as S4 counts them", limits.max_document_bytes.into())
+            }
+            StateError::Document(DocumentError::PatchOpLimit) => ("operations in a patch", limits.max_patch_ops.into()),
+            e => return Error::Protocol(e),
+        };
+        Error::TooLarge { what, size: None, max }
+    }
+
+    /// `e`, which encoding a message failed with: over the limit, a message of
+    /// `what`.
+    fn encoding(e: EncodeError, what: &'static str) -> Self {
+        match e {
+            EncodeError::Limit { actual, maximum } => {
+                Error::TooLarge { what, size: Some(actual as u64), max: maximum as u64 }
+            }
+            e => Error::Encode(e),
+        }
+    }
+}
+
+/// The other side's `text`, cut short, with no control character.
+fn theirs(text: &str) -> String {
+    text.chars().take(160).map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Error::Closed => write!(f, "the other side closed the conduit"),
+            Error::Conduit(e) => write!(f, "the conduit: {e}"),
+            Error::Decode(e) => write!(f, "a frame that does not decode: {e}"),
+            Error::Encode(e) => write!(f, "a message that does not encode: {e}"),
+            Error::Protocol(e) => write!(f, "{e}"),
+            Error::Failed(e) => write!(f, "the other side failed: {}: {}", e.code.as_str(), theirs(&e.message)),
+            Error::TooLarge { what, size: Some(size), max } => write!(f, "{size} {what}, over the limit of {max}"),
+            Error::TooLarge { what, size: None, max } => write!(f, "more {what} than the limit of {max}"),
+            Error::Session(e) => write!(f, "the app's document: {e}"),
+            Error::Effect => write!(f, "the app asked for an effect or a flow, which its view does not run"),
+            Error::App(why) => write!(f, "the app failed: {}", theirs(why)),
+            Error::System(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<conduits::Error> for Error {
+    fn from(e: conduits::Error) -> Self {
+        match e {
+            conduits::Error::Closed => Error::Closed,
+            e => Error::Conduit(e),
+        }
+    }
+}
+
+impl From<qdos::Error> for Error {
+    fn from(e: qdos::Error) -> Self {
+        Error::System(e)
+    }
+}
+
+/// Says the app is ready, then runs `app` as the view of each conduit the app
+/// named `shell` gives, until the app exits. A new conduit from it replaces the
+/// last; once one closes, it waits for the next. Conduits from other apps are
+/// ignored.
+///
+/// It runs the app's view, its events and its timers. An app that asks for an
+/// effect or a flow fails with [`Error::Effect`]. Fails once a session fails, or
+/// the connection to the system does.
+pub fn serve<A: App + Send>(system: System, shell: &str, app: A) -> Result<(), Error> {
+    system.ready()?;
+    let mut server = Server::new(conduit(&system, shell)?, app)?;
+    loop {
+        let timeout = server.timeout().and_then(|wait| Timespec::try_from(wait).ok());
+        let mut fds = [PollFd::new(&system, PollFlags::IN), PollFd::new(&server, PollFlags::IN)];
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(e) => return Err(Error::Conduit(conduits::Error::Io(e.into()))),
+        }
+        let [given, _] = fds.map(|fd| !fd.revents().is_empty());
+        if given
+            && let Some(Update::Conduit { app, socket }) = system.try_next()?
+            && *app == *shell
+        {
+            server.reconnect(socket)?;
+        }
+        // A turn with nothing to take and no timer due does nothing.
+        match server.turn() {
+            Ok(ControlFlow::Continue(())) => {}
+            Ok(ControlFlow::Break(())) => return Ok(()),
+            Err(Error::Closed) => server.reconnect(conduit(&system, shell)?)?,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The socket of the next conduit the app named `shell` gives.
+fn conduit(system: &System, shell: &str) -> Result<OwnedFd, Error> {
+    loop {
+        if let Update::Conduit { app, socket } = system.next()?
+            && *app == *shell
+        {
+            return Ok(socket);
+        }
+    }
+}

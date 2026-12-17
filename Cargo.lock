@@ -316,6 +316,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "ciborium"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e"
+dependencies = [
+ "ciborium-io",
+ "ciborium-ll",
+ "serde",
+]
+
+[[package]]
+name = "ciborium-io"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757"
+
+[[package]]
+name = "ciborium-ll"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
+dependencies = [
+ "ciborium-io",
+ "half",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2345,6 +2372,38 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "s4-conduit"
+version = "0.1.0"
+dependencies = [
+ "qdos",
+ "rustix",
+ "s4-protocol",
+ "s4-rui",
+ "serde",
+]
+
+[[package]]
+name = "s4-protocol"
+version = "0.1.0"
+source = "git+https://codeberg.org/Virto/s4?rev=ee5b39cefd4d1cad56f7a56634636d7ab7fab886#ee5b39cefd4d1cad56f7a56634636d7ab7fab886"
+dependencies = [
+ "base64",
+ "ciborium",
+ "ciborium-io",
+ "serde",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "s4-rui"
+version = "0.1.0"
+source = "git+https://codeberg.org/Virto/s4?rev=ee5b39cefd4d1cad56f7a56634636d7ab7fab886#ee5b39cefd4d1cad56f7a56634636d7ab7fab886"
+dependencies = [
+ "s4-protocol",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "scopeguard"
