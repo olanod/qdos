@@ -490,7 +490,7 @@ fn a_long_article_loses_its_end() {
     let whole = texts.iter().take_while(|text| **text == paragraph).count();
     assert_eq!(whole, MAX_TEXT / paragraph.len());
     assert!(texts[whole..].iter().all(|text| text.ends_with('…')));
-    assert_eq!(layout.starved(), 0);
+    assert_eq!(layout.starved, 0);
     assert!(drawn(&layout, None).cut());
 }
 
@@ -547,7 +547,31 @@ fn flat(count: u64) -> WidgetInstance {
 
 /// The shell's panel: 1.2 m by 0.8 m at 2.5 m, at 47 pixels a degree, its body
 /// text 24 pixels to an em.
-const SHELL: Viewport = Viewport { columns: 83, rows: 29, pixel_width: 1293, pixel_height: 862 };
+const SHELL: Viewport = Viewport { columns: 83, rows: 28, pixel_width: 1292, pixel_height: 861 };
+
+/// A scroll of `count` boxes 0 high, each holding a button as large as the shell's
+/// panel: each button is drawn over the last, all where the scroll shows.
+fn stacked(count: u64) -> WidgetInstance {
+    let mut root = WidgetInstance::leaf(1, kind("s4.scroll"));
+    root.children.extend((0..count).map(|n| {
+        let mut button = WidgetInstance::leaf(10 + 2 * n + 1, kind("s4.button"));
+        button.props.insert("label".into(), Value::Text("press".into()));
+        let [columns, rows] = [SHELL.columns, SHELL.rows].map(|units| FiniteF64::new(units.into()).unwrap());
+        (button.layout.width, button.layout.height) = (Length::Units(columns), Length::Units(rows));
+        let mut flat = WidgetInstance::leaf(10 + 2 * n, kind("s4.column"));
+        flat.layout.height = Length::Units(FiniteF64::new(0.0).unwrap());
+        flat.children.push(button);
+        flat
+    }));
+    root
+}
+
+/// The area `view`'s quads cover, in all, in the panels of `viewport` they fill.
+fn panels_filled(view: &View, viewport: Viewport) -> f32 {
+    let area =
+        view.quads().iter().map(|Quad { rect: [[left, top], [right, bottom]], .. }| (right - left) * (bottom - top));
+    area.sum::<f32>() / (viewport.pixel_width as f32 * viewport.pixel_height as f32)
+}
 
 /// `deep`'s chain, growing, over a row of `count` short texts: many items, each
 /// asked many sizes.
@@ -562,8 +586,10 @@ fn over_wide(depth: u64, count: u64) -> WidgetInstance {
 /// is laid out more than `MAX_LAYOUTS` times, the layout no more than
 /// `TREE_LAYOUTS` allow, and no more than `MAX_MEASURED` bytes are measured. Of the
 /// documents S4 commits, these starve: trees of rows and columns 32 deep that
-/// wrap or grow, with long text, in a small panel, or that both wrap and grow; and
-/// thousands of items each asked many sizes.
+/// wrap or grow, with long text, in a small panel, or that both wrap and grow with
+/// long text; and thousands of items each asked many sizes. Drawn, no document
+/// makes more than `max_quads`, nor covers more than `MAX_PANELS_FILLED` times the
+/// panel: a stack of panel-sized buttons is cut.
 #[test]
 fn hostile_documents_are_bounded() {
     let long = "lorem ipsum dolor sit amet ".repeat(40);
@@ -578,21 +604,21 @@ fn hostile_documents_are_bounded() {
         (deep(32, false, true, "x y"), [false, false]),
         (deep(32, false, true, &long), [true, false]),
         (deep(32, true, false, &long), [true, false]),
-        (deep(32, true, true, "x y"), [false, true]),
+        (deep(32, true, true, "x y"), [false, false]),
         (deep(32, true, true, &long), [true, true]),
         (over_wide(2, 3900), [true, true]),
         (over_wide(12, 3900), [true, true]),
         (beside, [true, true]),
+        (stacked(1000), [false, false]),
     ];
     for (root, starves) in documents {
         let document = committed(root);
         for (viewport, starves) in [VIEWPORT, SHELL].into_iter().zip(starves) {
-            let layout = Layout::new(&document, viewport);
-            let Work { layouts, measured } = layout.work();
+            let (layout, Work { layouts, measured }) = Layout::with_work(&document, viewport);
             let most = (layout.items.len() * LAYOUTS_PER_ITEM).clamp(TREE_LAYOUTS.start, TREE_LAYOUTS.end);
             assert!(layouts <= most && measured <= MAX_MEASURED, "{layouts} layouts, {measured} bytes");
             assert_eq!(
-                layout.starved() > 0,
+                layout.starved > 0,
                 starves,
                 "{} items, {layouts} layouts, {measured} bytes",
                 layout.items.len()
@@ -600,8 +626,25 @@ fn hostile_documents_are_bounded() {
             assert!(layout.items.iter().filter(|item| item.starved).all(|item| visible(item.rect).is_none()));
             let view = layout.draw(None, &mut Scrolls::default());
             assert!(view.quads().len() <= max_quads(viewport));
+            assert!(panels_filled(&view, viewport) <= MAX_PANELS_FILLED);
         }
     }
+    let view = Layout::new(&committed(stacked(1000)), SHELL).draw(None, &mut Scrolls::default());
+    assert!(view.cut() && panels_filled(&view, SHELL) > MAX_PANELS_FILLED - 1.0, "{}", panels_filled(&view, SHELL));
+}
+
+/// A panel full of text, and buttons, one focused, is not cut for the area it
+/// covers.
+#[test]
+fn a_full_panel_is_drawn_whole() {
+    let line = "Wm".repeat(SHELL.columns as usize / 2);
+    let texts = (0..SHELL.rows - 4).fold(view::column(), |column, _| column.text(line.as_str()));
+    let buttons = (0..8).fold(view::row(), |row, n| row.button(format!("button {n}"), ()));
+    let layout = Layout::new(&document(texts.child(buttons)), SHELL);
+    let button = layout.items.iter().find_map(Target::of);
+    let view = layout.draw(button, &mut Scrolls::default());
+    let filled = panels_filled(&view, SHELL);
+    assert!(!view.cut() && filled < MAX_PANELS_FILLED / 2.0, "{filled}");
 }
 
 /// Short text in rows and columns 30 deep all shows, in a panel large enough.
@@ -609,7 +652,7 @@ fn hostile_documents_are_bounded() {
 fn deep_short_text_all_shows() {
     let viewport = Viewport { columns: 400, rows: 100, pixel_width: 6400, pixel_height: 3100 };
     let layout = Layout::new(&committed(deep(30, false, false, "x")), viewport);
-    assert_eq!(layout.starved(), 0);
+    assert_eq!(layout.starved, 0);
     assert_eq!(drawn(&layout, None).quads().len(), 1 + 30);
 }
 
