@@ -59,11 +59,18 @@ impl Server {
 
     /// Runs the app's timers if they are due, or else takes the next message from
     /// the shell if one is there, and sends what the app makes of it: breaks once
-    /// the app exits.
+    /// the app exits. A turn takes one message, so S4 checks each event against
+    /// all that the app sent for those before it.
     ///
-    /// A stale event, such as a press at a button a patch has just removed, is
-    /// dropped and acknowledged with a patch. A press at a removed node that an
-    /// identical one replaced is not stale: apps key collection items.
+    /// A stale event is dropped and acknowledged with a patch. A press or a
+    /// selection is stale once a patch changes what its node means or removes it,
+    /// or adds or removes a child of any node above it; typed text, a toggle or
+    /// focus only once a patch changes what its node means or removes it. S4 knows
+    /// an unkeyed item by its place alone, so after an item before it goes, typed
+    /// text or a toggle can still reach the item that took its id, and a removal
+    /// with an addition under the same parent, or a move, goes unseen: apps key the
+    /// items of a collection that changes, and give children that change often a
+    /// container of their own.
     ///
     /// Fails with [`Error::Closed`] once the shell closes the conduit, which ends
     /// only this session. Any other error ends the view, such as a fatal error
