@@ -6,7 +6,7 @@ use qdos::{
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    net::{AddressFamily, SendFlags, SocketFlags, SocketType, send, socketpair},
+    net::{self, AddressFamily, SendFlags, SocketFlags, SocketType, socketpair},
 };
 use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, WidgetInstance, decode};
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
@@ -91,19 +91,66 @@ impl App for Clock {
     }
 }
 
-/// Rows, each a button that removes it. S4 gives a node an id by its place: once a
-/// row goes, the next row's button takes its id.
-struct Rows(Vec<u32>);
+/// Rows, each a button labelled delete that removes it, under a text that names
+/// the rows left. S4 gives a node an id by its place: once a row goes, the next
+/// row's button takes its id.
+struct Deletes(Vec<u32>);
 
-impl App for Rows {
+impl App for Deletes {
     type Message = u32;
 
     fn view(&self, _context: &ViewContext) -> View<u32> {
-        View::new(self.0.iter().fold(view::column(), |column, &row| column.button(format!("remove {row}"), row)))
+        let column = view::column().text(format!("rows {:?}", self.0));
+        View::new(self.0.iter().fold(column, |column, &row| column.button("delete", row)))
     }
 
     fn update(&mut self, row: u32, _cx: &mut Cx<u32>) {
         self.0.retain(|&r| r != row);
+    }
+}
+
+/// A list of rows where selecting one removes it.
+struct Picks(Vec<u32>);
+
+impl App for Picks {
+    type Message = u64;
+
+    fn view(&self, _context: &ViewContext) -> View<u64> {
+        let items = self.0.iter().map(|&row| ListItem::new(format!("row {row}")).key(row)).collect();
+        View::new(view::list(items, |i| i))
+    }
+
+    fn update(&mut self, index: u64, _cx: &mut Cx<u64>) {
+        self.0.remove(index as usize);
+    }
+}
+
+/// A field, the text typed in it, and a button that appends a note after them.
+#[derive(Default)]
+struct Notes {
+    typed: String,
+    notes: usize,
+}
+
+#[derive(Clone)]
+enum Edit {
+    Type(String),
+    Add,
+}
+
+impl App for Notes {
+    type Message = Edit;
+
+    fn view(&self, _context: &ViewContext) -> View<Edit> {
+        let column = view::column().text(format!("typed {}", self.typed)).field(&self.typed, Edit::Type);
+        View::new((0..self.notes).fold(column.button("note", Edit::Add), |column, n| column.text(format!("note {n}"))))
+    }
+
+    fn update(&mut self, edit: Edit, _cx: &mut Cx<Edit>) {
+        match edit {
+            Edit::Type(text) => self.typed = text,
+            Edit::Add => self.notes += 1,
+        }
     }
 }
 
@@ -190,9 +237,21 @@ fn button(client: &Client, label: &str) -> NodeId {
     node(client, "label", label).unwrap_or_else(|| panic!("no button {label}"))
 }
 
+/// Sends `event`, bound to what `client` draws from now.
+fn send(client: &mut Client, event: UiEvent) {
+    let drawn = client.drawing().unwrap();
+    assert_eq!(client.try_send(event, drawn).unwrap(), TrySend::Sent);
+}
+
 fn press(client: &mut Client, label: &str) {
     let node = button(client, label);
-    assert_eq!(client.try_send(UiEvent::Activate { node }).unwrap(), TrySend::Sent);
+    send(client, UiEvent::Activate { node });
+}
+
+/// Selects the item at `index` of `list`.
+fn select(client: &mut Client, list: NodeId, index: u64) {
+    let name = Identifier::new("selected").unwrap();
+    send(client, UiEvent::Action { node: list, name, value: Value::from(index) });
 }
 
 /// The count `client`'s document shows.
@@ -219,7 +278,7 @@ fn a_message_of_the_most_bytes_fits_a_datagram() {
 #[test]
 fn the_shell_says_hello_and_gets_the_document() {
     let (mut client, mut server) = connect(Counter::default());
-    assert!(matches!(client.try_send(UiEvent::Resync), Err(Error::Stale)), "an event before the document");
+    assert_eq!(client.drawing(), None, "a drawing before the document");
     let root = hello(&mut client, &mut server);
     assert_eq!(client.documents().document().map(|d| &d.root), Some(&root));
     assert_eq!(count(&client), 0);
@@ -255,12 +314,10 @@ fn the_shell_reduces_one_change_a_call() {
 #[test]
 fn a_selection_in_a_list_is_answered_with_a_patch() {
     let (mut client, mut server) = connect(List::default());
-    hello(&mut client, &mut server);
-    let list = client.documents().document().unwrap().root.children[0].clone();
+    let root = hello(&mut client, &mut server);
+    let list = &root.children[0];
     assert_eq!(list.kind.as_str(), "s4.listbox");
-    let name = Identifier::new("selected").unwrap();
-    let selected = UiEvent::Action { node: list.id, name, value: Value::from(6u64) };
-    assert_eq!(client.try_send(selected).unwrap(), TrySend::Sent);
+    select(&mut client, list.id, 6);
     turn(&mut server);
     assert_eq!(patch(&mut client).input_ack, 1);
     assert!(node(&client, "text", "selected: item 6").is_some());
@@ -277,10 +334,11 @@ fn a_timer_runs_while_the_shell_sees_the_view() {
     assert!(node(&client, "text", "ticks 1").is_some());
 }
 
-/// The user presses a button twice before the patch that removes it comes: the
-/// app drops the second press, acknowledges it, and goes on.
+/// The user presses a button twice before the patch that removes it comes, and
+/// then +: the app drops the second press, acknowledges it, and goes on. It drops
+/// the press at + too, as + is under the column that lost a child since.
 #[test]
-fn an_event_at_a_removed_node_is_dropped() {
+fn a_press_at_a_removed_node_or_beside_it_is_dropped() {
     let (mut client, mut server) = connect(Counter::default());
     hello(&mut client, &mut server);
     let hide = button(&client, "hide");
@@ -293,33 +351,114 @@ fn an_event_at_a_removed_node_is_dropped() {
     assert_eq!(patch(&mut client).input_ack, 1);
     assert_eq!(node(&client, "label", "hide"), None);
     acknowledged(&mut client, 2);
-    assert_eq!(patch(&mut client).input_ack, 3);
-    assert_eq!(count(&client), 1);
+    acknowledged(&mut client, 3);
     assert!(client.link.frames.try_recv().unwrap().is_none());
+    press(&mut client, "+");
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 4);
+    assert_eq!(count(&client), 1);
     // Now the shell refuses it itself.
-    assert!(matches!(client.try_send(UiEvent::Activate { node: hide }), Err(Error::Stale)));
+    let drawn = client.drawing().unwrap();
+    assert!(matches!(client.try_send(UiEvent::Activate { node: hide }, drawn), Err(Error::Stale)));
 }
 
-/// The user presses a row's button twice before the patch that removes the row
-/// comes, and the next row's button, a different one, takes its id: the second
-/// press is dropped, not taken as a press at the next row. The view goes on.
+/// The user presses one of several identical delete buttons twice before the
+/// patch that removes its row comes, and the next row's button, alike, takes its
+/// id: the second press is dropped, as its row lost a sibling since, and only one
+/// row goes.
 #[test]
-fn a_press_at_a_removed_row_does_not_reach_the_row_that_takes_its_id() {
-    let (mut client, mut server) = connect(Rows((0..5).collect()));
+fn a_second_press_at_one_of_identical_rows_removes_no_other() {
+    let (mut client, mut server) = connect(Deletes((0..5).collect()));
     hello(&mut client, &mut server);
-    let id = button(&client, "remove 2");
-    press(&mut client, "remove 2");
-    press(&mut client, "remove 2");
+    press(&mut client, "delete");
+    press(&mut client, "delete");
     turn(&mut server);
     turn(&mut server);
-    patch(&mut client);
-    assert_eq!(button(&client, "remove 3"), id, "the next row took the id");
+    assert_eq!(patch(&mut client).input_ack, 1);
     acknowledged(&mut client, 2);
-    press(&mut client, "remove 3");
+    assert!(node(&client, "text", "rows [1, 2, 3, 4]").is_some());
+    // The view goes on: a press now is at the row that took the id.
+    press(&mut client, "delete");
     turn(&mut server);
     assert_eq!(patch(&mut client).input_ack, 3);
-    assert_eq!(node(&client, "label", "remove 3"), None);
-    button(&client, "remove 4");
+    assert!(node(&client, "text", "rows [2, 3, 4]").is_some());
+}
+
+/// The shell has the patch that removes a row, and the user presses the delete
+/// button it drew there before, which the next row's button took the id of: the
+/// press, bound to that older drawing, is not sent, as the next row has lost a
+/// sibling since. Bound to the drawing now, it removes the next row.
+#[test]
+fn a_press_from_an_older_drawing_does_not_reach_the_row_that_took_its_id() {
+    let (mut client, mut server) = connect(Deletes((0..5).collect()));
+    hello(&mut client, &mut server);
+    let (held, drawn) = (button(&client, "delete"), client.drawing().unwrap());
+    press(&mut client, "delete");
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    assert!(node(&client, "text", "rows [1, 2, 3, 4]").is_some());
+    assert_eq!(button(&client, "delete"), held, "the next row took the id");
+    assert!(matches!(client.try_send(UiEvent::Activate { node: held }, drawn), Err(Error::Stale)));
+    turn(&mut server);
+    assert!(client.link.frames.try_recv().unwrap().is_none(), "the press was sent");
+    send(&mut client, UiEvent::Activate { node: held });
+    turn(&mut server);
+    // S4 counted the press not sent.
+    assert_eq!(patch(&mut client).input_ack, 3);
+    assert!(node(&client, "text", "rows [2, 3, 4]").is_some());
+}
+
+/// The shell has a whole document of another id, at the same revision, with a +
+/// of the same id: a press from a drawing of the document before is not sent,
+/// one from a drawing of this one is.
+#[test]
+fn a_press_from_a_drawing_of_another_document_is_not_sent() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    let (plus, drawn) = (button(&client, "+"), client.drawing().unwrap());
+    let mut document = client.documents().document().unwrap().clone();
+    document.document += 1;
+    let frame = s4_protocol::encode(&Message::Document(document), LIMITS).unwrap();
+    assert_eq!(client.link.receive(&frame).unwrap().1, Observe::Apply);
+    assert_eq!(button(&client, "+"), plus);
+    assert!(matches!(client.try_send(UiEvent::Activate { node: plus }, drawn), Err(Error::Stale)));
+    send(&mut client, UiEvent::Activate { node: plus });
+}
+
+/// The user selects a row of a list twice before the patch that removes it comes,
+/// and the next row takes its index: the second selection is dropped, and only one
+/// row goes.
+#[test]
+fn a_second_selection_at_a_removed_row_removes_no_other() {
+    let (mut client, mut server) = connect(Picks((0..5).collect()));
+    let list = hello(&mut client, &mut server).id;
+    select(&mut client, list, 2);
+    select(&mut client, list, 2);
+    turn(&mut server);
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    acknowledged(&mut client, 2);
+    assert_eq!(node(&client, "text", "row 2"), None);
+    for row in [0, 1, 3, 4] {
+        assert!(node(&client, "text", &format!("row {row}")).is_some(), "row {row} went");
+    }
+}
+
+/// The user adds a note after a field, then types in the field before the patch
+/// that adds the note comes: the text is taken, as typing is checked against what
+/// the field means, not against its siblings.
+#[test]
+fn typing_in_a_field_is_taken_while_a_sibling_is_added() {
+    let (mut client, mut server) = connect(Notes::default());
+    let field = hello(&mut client, &mut server).children[1].id;
+    press(&mut client, "note");
+    send(&mut client, UiEvent::Input { node: field, value: "hi".into() });
+    turn(&mut server);
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    assert!(node(&client, "text", "note 0").is_some());
+    assert_eq!(patch(&mut client).input_ack, 2);
+    assert!(node(&client, "text", "typed hi").is_some());
 }
 
 /// The shell does not send an invoke of a command its document shows disabled,
@@ -331,7 +470,8 @@ fn an_invoke_of_a_disabled_command_is_not_sent() {
     let save = &root.interaction.commands[0];
     assert_eq!((save.id.as_str(), save.enabled), ("save", false));
     let invoke = UiEvent::Invoke { node: root.id, command: save.id.clone() };
-    assert!(matches!(client.try_send(invoke), Err(Error::Stale)));
+    let drawn = client.drawing().unwrap();
+    assert!(matches!(client.try_send(invoke, drawn), Err(Error::Stale)));
     turn(&mut server);
     assert!(client.link.frames.try_recv().unwrap().is_none(), "the app acknowledged an event");
     press(&mut client, "+");
@@ -490,7 +630,7 @@ fn hostile(view: &Conduit<Frame, Frame>, frames: &[Vec<u8>], at: usize, random: 
     match random() % 8 {
         0 => {
             let bytes: Vec<u8> = (0..=random() % 256).map(|_| random() as u8).collect();
-            send(view, &bytes, SendFlags::empty()).unwrap();
+            net::send(view, &bytes, SendFlags::empty()).unwrap();
         }
         1 => view.send(&Frame((0..random() % 256).map(|_| random() as u8).collect())).unwrap(),
         _ => view.send(&Frame(mutated(&frames[at], random))).unwrap(),

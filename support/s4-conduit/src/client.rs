@@ -22,6 +22,14 @@ pub struct Client {
     pub(crate) link: Link,
 }
 
+/// What the shell drew from: the app's document, at a revision. An event names a
+/// node from a drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drawing {
+    document: u64,
+    revision: u64,
+}
+
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], no
     /// capability or grant, and a viewport of `columns` ch across and `lines`
@@ -65,10 +73,10 @@ impl Client {
     /// Acts on `message`, as S4's rules took it: true if the document changed.
     fn reduce(&mut self, message: Message, observed: Observe) -> Result<bool, Error> {
         match (observed, message) {
-            (Observe::RequestResync, _) => match self.try_send(UiEvent::Resync) {
-                // A patch before the first document, which a Resync cannot bind to: dropped.
-                Ok(_) | Err(Error::Stale) => Ok(false),
-                Err(e) => Err(e),
+            // A patch before the first document, which a Resync cannot bind to: dropped.
+            (Observe::RequestResync, _) => match self.drawing().map(|drawn| self.try_send(UiEvent::Resync, drawn)) {
+                None | Some(Ok(_) | Err(Error::Stale)) => Ok(false),
+                Some(Err(e)) => Err(e),
             },
             // S4 says DropStale only of an event, which the app takes, never the shell.
             (Observe::IgnoreDuplicate | Observe::DropStale, _) => Ok(false),
@@ -84,16 +92,26 @@ impl Client {
         self.link.state.documents()
     }
 
-    /// Sends `event` if the socket has room, bound to the document as the shell has
-    /// it: its revision, and the generation of the node the event is at. Fails with
-    /// [`Error::Stale`], and sends nothing, if the shell has no document yet, if
-    /// the node is one the document no longer has, or if S4 calls the event stale.
-    pub fn try_send(&mut self, event: UiEvent) -> Result<TrySend, Error> {
+    /// What the shell draws from now, once it has a document.
+    pub fn drawing(&self) -> Option<Drawing> {
+        let document = self.documents().document()?;
+        Some(Drawing { document: document.document, revision: document.revision })
+    }
+
+    /// Sends `event` if the socket has room, bound to `drawn`, the drawing it names
+    /// a node from, so that the app drops it if a patch since has displaced the
+    /// node. Fails with [`Error::Stale`], and sends nothing, if the shell's document
+    /// is not the one drawn or is older, if the node is one the document no longer
+    /// has or that changed since it was drawn, or if S4 calls the event stale.
+    pub fn try_send(&mut self, event: UiEvent, drawn: Drawing) -> Result<TrySend, Error> {
+        let now = self.drawing().ok_or(Error::Stale)?;
+        if now.document != drawn.document || now.revision < drawn.revision {
+            return Err(Error::Stale);
+        }
         let documents = self.link.state.documents();
-        let document = documents.document().ok_or(Error::Stale)?;
-        let target_generation =
-            target(&event).map(|node| documents.generation(node).ok_or(Error::Stale)).transpose()?;
-        let context = EventContext { document: document.document, revision: document.revision, target_generation };
+        let generation = |node| documents.generation(node).filter(|&generation| generation <= drawn.revision);
+        let target_generation = target(&event).map(|node| generation(node).ok_or(Error::Stale)).transpose()?;
+        let context = EventContext { document: drawn.document, revision: drawn.revision, target_generation };
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
         self.send(&Message::Event(Event { sequence, context, event }))
     }

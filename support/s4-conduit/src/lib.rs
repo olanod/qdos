@@ -38,7 +38,7 @@ use s4_protocol::{
 use s4_rui::{App, DocumentSessionError};
 use serde::{Deserialize, Serialize};
 
-pub use client::Client;
+pub use client::{Client, Drawing};
 pub use s4_protocol;
 pub use s4_rui;
 pub use server::Server;
@@ -175,9 +175,10 @@ pub enum Error {
     Encode(EncodeError),
     /// A message out of S4's rules, sent or received.
     Protocol(StateError),
-    /// The shell's event, not sent, the session going on: the shell has no document
-    /// yet, the event is at a node the document no longer has, or S4 calls it
-    /// stale, as an invoke of a command the document shows disabled.
+    /// The shell's event, not sent, the session going on: it is from a drawing of
+    /// another document, or at a node the document no longer has or that changed
+    /// since it was drawn, or S4 calls it stale, as an invoke of a command the
+    /// document shows disabled.
     Stale,
     /// The other side ended the session with this error.
     Failed(ProtocolError),
