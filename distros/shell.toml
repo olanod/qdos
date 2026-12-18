@@ -1,6 +1,15 @@
 # `dev` with the shell on the display, turned as the glasses' motion sensor tracks the
-# head, for a board whose GPU it draws with: the A7Z.
-# The stand-in keeps input and power.
+# head, for a board whose GPU it draws with: the A7Z. The demo app's view shows on a
+# panel. The stand-in keeps input and power.
+[app.demo]
+package = "qdos-demo"
+grants = []
+conduits = ["shell"]
+# A demo: its failure does not roll an update back.
+optional = true
+# It links S4, under the AGPL, whose licence goes with it.
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
 [app.shell]
 package = "qdos-shell"
 grants = ["display", "gpu", "glasses"]

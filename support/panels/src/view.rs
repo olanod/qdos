@@ -1,6 +1,6 @@
 //! A [`Layout`] drawn: quads in the panel's pixels, and where its targets and
-//! scrolls show. The shell keeps a [`View`] until the layout, the focus or a scroll
-//! changes, and draws it again then.
+//! scrolls show. The shell draws a layout again when it, the focus or a scroll
+//! changes.
 //!
 //! Drawn as themselves: `s4.column`, `s4.row`, `s4.text`, `s4.button`, `s4.scroll` (a
 //! column clipped to its box) and `s4.listbox`, a list of rows with a mark on the
@@ -14,9 +14,12 @@
 //! scrolled ([`Scrolls`]), which the user may change. When the focus changes, each
 //! scroll it is in moves as little as shows it, the innermost first; when a list's
 //! selected row changes, or a scroll first shows, as little as shows that row. At
-//! most [`max_quads`] are drawn, in painter's order, and the work stops there: a
-//! text shows as far as it fits, a button or a row whole or not at all. A target
-//! shows where it is drawn, and a point finds what is drawn on top there.
+//! most [`max_quads`] are drawn, in painter's order, covering at most
+//! `MAX_PANELS_FILLED` times the panel's area, and the work stops there: a text
+//! shows as far as it fits, a button or a row whole or not at all. Text is walked
+//! up to the clip's right, so a drawing walks at most the layout's text,
+//! `MAX_TEXT` bytes. A target shows where it is drawn, and a point finds what is
+//! drawn on top there.
 
 use std::collections::BTreeMap;
 
@@ -28,9 +31,15 @@ use crate::{
     quads,
 };
 
-/// The panel's colours: a panel is dim, as the glasses add light, and focus the
-/// reticle's yellow.
-const PANEL: Color = [24, 26, 32, 255];
+/// How many times its panel's area a view's quads cover at most, in all, so that
+/// a hostile document cannot have the GPU fill the panel hundreds of times. A
+/// panel full of text and buttons, one focused, covers it less than twice: its
+/// background, the glyphs' quads, larger than their cells, and the buttons' boxes.
+const MAX_PANELS_FILLED: f32 = 6.0;
+
+/// A panel's background, dim, as the glasses add light.
+pub const PANEL: Color = [24, 26, 32, 255];
+/// The colours of buttons, and of focus, the reticle's yellow.
 const BUTTON: Color = [64, 70, 86, 255];
 const DISABLED: Color = [36, 38, 44, 255];
 const FOCUS: Color = [255, 217, 51, 255];
@@ -68,7 +77,9 @@ impl Scrolls {
 #[derive(Debug, Default)]
 pub struct View {
     quads: Vec<Quad>,
-    max_quads: usize,
+    /// What is left to draw: quads, and their area in pixels.
+    quads_left: usize,
+    area_left: f32,
     /// Every target, in the order of the tree, and where it shows, if it does.
     targets: Vec<(Target, Option<Rect>)>,
     /// What is under a point, in painter's order: targets, and the disabled
@@ -102,9 +113,9 @@ impl View {
         &self.scrolls
     }
 
-    /// Whether anything was left out: a text cut, or what did not fit in
-    /// [`max_quads`]. The chrome may say so, as it may if items were starved
-    /// ([`Layout::starved`]).
+    /// Whether anything was left out: a text cut, an item starved in the layout,
+    /// or what did not fit in [`max_quads`] or `MAX_PANELS_FILLED`. The chrome may
+    /// say so.
     pub fn cut(&self) -> bool {
         self.cut
     }
@@ -140,7 +151,8 @@ impl View {
     }
 
     /// Draws `text`'s lines from `[left, top]`, clipped to `clip`: only the lines
-    /// and glyphs in the clip are made.
+    /// and glyphs in the clip are made, walked up to its right. None once the view
+    /// is full.
     fn text(&mut self, text: &Text, [left, top]: [f32; 2], clip: Rect) -> Option<()> {
         let [[_, clip_top], [clip_right, clip_bottom]] = clip;
         let line_height = text.line_height();
@@ -173,12 +185,17 @@ impl View {
         self.push(Quad { rect, uv: SOLID, color }, clip)
     }
 
-    /// Adds `quad` clipped to `clip`, if any of it shows. None once the view is full.
+    /// Adds `quad` clipped to `clip`, if any of it shows. None once the view is
+    /// full: of quads, or of the area they cover.
     fn push(&mut self, quad: Quad, clip: Rect) -> Option<()> {
-        if self.quads.len() >= self.max_quads {
+        let Some(quad) = clipped(quad, clip) else { return Some(()) };
+        let [[left, top], [right, bottom]] = quad.rect;
+        self.quads_left = self.quads_left.checked_sub(1)?;
+        self.area_left -= (right - left) * (bottom - top);
+        if self.area_left < 0.0 {
             return None;
         }
-        self.quads.extend(clipped(quad, clip));
+        self.quads.push(quad);
         Some(())
     }
 }
@@ -188,8 +205,14 @@ impl Layout {
     /// says, moved to show the focus if it changed, or a list's selected row if
     /// that did, and keeps in `scrolls` how far they are now.
     pub fn draw(&self, focus: Option<Target>, scrolls: &mut Scrolls) -> View {
-        let mut view = View { max_quads: self.max_quads, cut: self.cut > 0, ..View::default() };
         let panel = self.panel;
+        let [[left, top], [right, bottom]] = panel;
+        let mut view = View {
+            quads_left: self.max_quads,
+            area_left: MAX_PANELS_FILLED * (right - left) * (bottom - top),
+            cut: self.cut > 0 || self.starved > 0,
+            ..View::default()
+        };
         let focused = focus.and_then(|focus| self.items.iter().position(|item| Target::of(item) == Some(focus)));
         let offsets = self.offsets(focused.filter(|_| scrolls.focus != focus), scrolls);
         scrolls.focus = focus;

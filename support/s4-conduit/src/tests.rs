@@ -8,7 +8,7 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType, socketpair},
 };
-use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, WidgetInstance, decode};
+use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, Viewport, WidgetInstance, decode};
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
@@ -179,7 +179,7 @@ fn pair() -> (OwnedFd, OwnedFd) {
 
 /// A shell over `socket`, its hello sent.
 fn shell(socket: OwnedFd) -> Client {
-    Client::connect(socket, 40, 12).unwrap()
+    Client::connect(socket, Viewport { columns: 40, rows: 12, pixel_width: 640, pixel_height: 372 }).unwrap()
 }
 
 /// A shell and an app's view, connected, the shell's hello sent.

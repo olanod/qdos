@@ -29,6 +29,10 @@ const SPREAD: f32 = 6.0;
 /// The texels around a shape: the spread and one more, so that a cell's border is
 /// all outside, and sampling it never takes in its neighbour.
 const PAD: f32 = SPREAD + 1.0;
+/// The symbols beyond Latin-1 and General Punctuation that apps' views use and
+/// the font has: minus, the euro, trade mark, the comparisons and infinity. It
+/// has no arrows and no check mark.
+const SYMBOLS: &str = "−€™≈≠≤≥∞";
 /// The atlas's width, in texels.
 const WIDTH: usize = 1024;
 /// The disc's radius, in its cell of `DISC_CELL` texels a side.
@@ -55,13 +59,14 @@ fn main() {
     let width = |c| face.glyph_index(c).map_or(0.0, advance);
 
     // What the atlas holds: Latin-1's printable characters, General Punctuation, every
-    // space, and U+FFFD. Each shows the glyph of its own or of another, if the font
-    // has one, or is blank, as wide as its advance, in ems.
+    // space, the symbols of `SYMBOLS`, and U+FFFD. Each shows the glyph of its own or
+    // of another, if the font has one, or is blank, as wide as its advance, in ems.
     let whitespace = (char::MIN..=char::MAX).filter(|c| c.is_whitespace());
     let charset: BTreeSet<char> = (' '..='~')
         .chain('\u{A0}'..='\u{FF}')
         .chain('\u{2000}'..='\u{206F}')
         .chain(whitespace)
+        .chain(SYMBOLS.chars())
         .chain(['\u{FFFD}'])
         .collect();
     let shown = |c: char| -> Option<(f32, Option<GlyphId>)> {

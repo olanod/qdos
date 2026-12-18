@@ -17,7 +17,7 @@
 //! the layout's; and [`LAYOUTS_PER_ITEM`] for each item in all, within
 //! [`TREE_LAYOUTS`], so that a revision costs a few frames at most on the board.
 //! At most [`MAX_MEASURED`] bytes of text are wrapped. A node asked for more is starved: it and what is in it show
-//! nothing, and [`Layout::starved`] counts them.
+//! nothing, and a view drawn of the layout says that content was left out.
 //!
 //! Dropped: a scroll's `axis` (all scroll down) and `follow`, the height of a list's
 //! rows' own scroll, and any widget's props but its text, as `s4.tabs`' `labels`.
@@ -95,7 +95,7 @@ impl Target {
 }
 
 /// An app's document laid out in a panel, once for each revision of it, to be
-/// drawn ([`Layout::draw`]) when it, the focus or a scroll changes.
+/// drawn ([`Layout::draw`]).
 #[derive(Debug, Default)]
 pub struct Layout {
     pub(crate) items: Vec<Item>,
@@ -103,15 +103,16 @@ pub struct Layout {
     pub(crate) panel: Rect,
     pub(crate) max_quads: usize,
     focus: Option<Target>,
+    /// How many texts were cut, and how many items starved: a view drawn says that
+    /// content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
-    starved: usize,
-    work: Work,
+    pub(crate) starved: usize,
 }
 
 /// What laying a document out took: the layouts taffy made of its nodes, and the
-/// bytes of text it measured. The shell logs it with each revision.
+/// bytes of text it measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Work {
+pub(crate) struct Work {
     pub layouts: usize,
     pub measured: usize,
 }
@@ -120,7 +121,12 @@ impl Layout {
     /// `document` in a panel of `viewport`, its columns and lines and its size in
     /// pixels, the root filling it; empty if the viewport is.
     pub fn new(document: &Document, viewport: Viewport) -> Self {
-        let Some(metrics) = Metrics::new(viewport) else { return Self::default() };
+        Self::with_work(document, viewport).0
+    }
+
+    /// The layout of `document` in `viewport`, and what it took.
+    pub(crate) fn with_work(document: &Document, viewport: Viewport) -> (Self, Work) {
+        let Some(metrics) = Metrics::new(viewport) else { return Default::default() };
         let cells = (viewport.columns as usize).saturating_mul(viewport.rows as usize);
         let mut tree = Tree {
             items: Vec::new(),
@@ -170,8 +176,8 @@ impl Layout {
             let (i, item) = items.iter().enumerate().find(|(_, item)| item.node == Some(node))?;
             Target::of(item).or_else(|| first_row(&items, i))
         });
-        let max_quads = max_quads(viewport);
-        Self { items, panel: [[0.0; 2], [metrics.width, metrics.height]], max_quads, focus, cut, starved, work }
+        let (panel, max_quads) = ([[0.0; 2], [metrics.width, metrics.height]], max_quads(viewport));
+        (Self { items, panel, max_quads, focus, cut, starved }, work)
     }
 
     /// The target the app puts the focus on, if any: on a list, its selected row,
@@ -179,16 +185,6 @@ impl Layout {
     /// moves it from there.
     pub fn focus(&self) -> Option<Target> {
         self.focus
-    }
-
-    /// How many items were starved, and show nothing: the chrome may say that
-    /// content was left out, as it may if a text was cut ([`crate::View::cut`]).
-    pub fn starved(&self) -> usize {
-        self.starved
-    }
-
-    pub fn work(&self) -> Work {
-        self.work
     }
 }
 
@@ -200,9 +196,10 @@ const CHROME_QUADS: usize = 64;
 /// The most quads drawn of a panel of `viewport`: two a cell, more glyphs than
 /// show, and the panel's own, at most [`MAX_QUADS`]. The shell sizes its buffers
 /// for it.
-pub fn max_quads(viewport: Viewport) -> usize {
+pub const fn max_quads(viewport: Viewport) -> usize {
     let cells = (viewport.columns as usize).saturating_mul(viewport.rows as usize);
-    cells.saturating_mul(2).saturating_add(CHROME_QUADS).min(MAX_QUADS)
+    let quads = cells.saturating_mul(2).saturating_add(CHROME_QUADS);
+    if quads < MAX_QUADS { quads } else { MAX_QUADS }
 }
 
 /// The row of the list `items[list]` that is selected, or else its first.

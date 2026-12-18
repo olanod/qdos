@@ -6,17 +6,17 @@
 //! Text is measured and wrapped in ems; [`quads`] sets a line at a size, the em in
 //! pixels, as a quad of the panel and of the [`ATLAS`] for each glyph. A character
 //! is a glyph, with no kerning or shaping. The atlas holds Latin-1's printable
-//! characters, the font's General Punctuation, every space, and U+FFFD, the font's
-//! box, which any other character shows. What apps write reaches it, so no text
-//! or document panics.
+//! characters, the font's General Punctuation, every space, a few symbols (−, €,
+//! ™, ≈, ≠, ≤, ≥, ∞), and U+FFFD, the font's box, which any other character shows.
+//! What apps write reaches it, so no text or document panics.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::iter;
 
-pub use layout::{Layout, MAX_QUADS, Target, Work, max_quads};
-pub use view::{Scrolls, View};
+pub use layout::{Layout, MAX_QUADS, Target, max_quads};
+pub use view::{PANEL, Scrolls, View};
 
 mod layout;
 mod view;
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn the_charset_is_in_the_atlas_and_the_rest_is_u_fffd() {
         assert!(font::GLYPHS.is_sorted_by(|a, b| a.c < b.c));
-        let punctuation = "–—‘’‚“”„†‡•…‰‹›⁄\u{2010}\u{2011}\u{2012}\u{2015}\u{2024}\u{2027}\u{FFFD}";
+        let punctuation = "–—‘’‚“”„†‡•…‰‹›⁄\u{2010}\u{2011}\u{2012}\u{2015}\u{2024}\u{2027}−€™≈≠≤≥∞\u{FFFD}";
         let printable = ('!'..='~').chain('\u{A1}'..='\u{FF}').filter(|&c| c != '\u{AD}');
         for c in printable.chain(punctuation.chars()) {
             let glyph = glyph(c);
@@ -295,7 +295,7 @@ mod tests {
     /// `DISC` is a disc's field, outside in its corners.
     #[test]
     fn the_solid_texel_is_inside_and_the_disc_round() {
-        let at = |[u, v]: [f32; 2]| [u * ATLAS.width as f32, v * ATLAS.height as f32].map(|t| t as usize);
+        let at = |[u, v]: [f32; 2]| [u * ATLAS.width as f32, v * ATLAS.height as f32].map(|t| t.round() as usize);
         assert_eq!(SOLID[0], SOLID[1]);
         let [x, y] = at(SOLID[0]);
         assert!((x - 2..x + 2).all(|x| (y - 2..y + 2).all(|y| texel(x, y) == 255)));
