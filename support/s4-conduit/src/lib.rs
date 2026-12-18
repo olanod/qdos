@@ -90,12 +90,15 @@ impl Link {
         Ok(Link { frames, state: SessionState::new(side, LIMITS), limits: LIMITS })
     }
 
-    /// `message` encoded, once S4's rules let this side send it.
+    /// `message` encoded, once S4's rules let this side send it, and do not call
+    /// it stale.
     fn frame(&mut self, message: &Message) -> Result<Frame, Error> {
         // First, as only the encoder says how large a message is.
         let encoded = s4_protocol::encode(message, self.limits);
         let frame = Frame(encoded.map_err(|e| Error::encoding(e, "bytes in a message"))?);
-        self.state.sent(message).map_err(|e| Error::checked(e, &self.limits))?;
+        if self.state.sent(message).map_err(|e| Error::checked(e, &self.limits))? == Observe::DropStale {
+            return Err(Error::Stale);
+        }
         if let Message::ServerHello(hello) = message {
             self.limits = hello.limits;
         }
@@ -158,7 +161,8 @@ fn fatal(code: &str, why: impl fmt::Display) -> Result<Message, Error> {
     Ok(Message::Error(ProtocolError { code, message: why.to_string(), fatal: true }))
 }
 
-/// Why a session ended.
+/// Why a session ended, or, for [`Error::Stale`] alone, why the shell's event was
+/// not sent while the session goes on.
 #[derive(Debug)]
 pub enum Error {
     /// The other side closed its conduit, or said Goodbye.
@@ -171,6 +175,10 @@ pub enum Error {
     Encode(EncodeError),
     /// A message out of S4's rules, sent or received.
     Protocol(StateError),
+    /// The shell's event, not sent, the session going on: the shell has no document
+    /// yet, the event is at a node the document no longer has, or S4 calls it
+    /// stale, as an invoke of a command the document shows disabled.
+    Stale,
     /// The other side ended the session with this error.
     Failed(ProtocolError),
     /// Over the session's limit `max` of `what`, at `size` if S4 says it.
@@ -226,6 +234,7 @@ impl fmt::Display for Error {
             Error::Decode(e) => write!(f, "a frame that does not decode: {e}"),
             Error::Encode(e) => write!(f, "a message that does not encode: {e}"),
             Error::Protocol(e) => write!(f, "{e}"),
+            Error::Stale => write!(f, "an event the document cannot take"),
             Error::Failed(e) => write!(f, "the other side failed: {}: {}", e.code.as_str(), theirs(&e.message)),
             Error::TooLarge { what, size: Some(size), max } => write!(f, "{size} {what}, over the limit of {max}"),
             Error::TooLarge { what, size: None, max } => write!(f, "more {what} than the limit of {max}"),

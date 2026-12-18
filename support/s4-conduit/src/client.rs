@@ -43,8 +43,9 @@ impl Client {
 
     /// Takes what the app sent, up to the first document or patch, which it
     /// reduces, and at most 8 messages: true if the document changed. A patch the
-    /// document cannot take is answered with a Resync. Anything else out of S4's
-    /// rules ends the session, and the app is told why.
+    /// document cannot take is answered with a Resync, or dropped if it comes
+    /// before the first document. Anything else out of S4's rules ends the
+    /// session, and the app is told why.
     pub fn try_recv(&mut self) -> Result<bool, Error> {
         for _ in 0..MESSAGES {
             let changed = match self.link.try_recv() {
@@ -64,8 +65,13 @@ impl Client {
     /// Acts on `message`, as S4's rules took it: true if the document changed.
     fn reduce(&mut self, message: Message, observed: Observe) -> Result<bool, Error> {
         match (observed, message) {
-            (Observe::RequestResync, _) => self.try_send(UiEvent::Resync).map(|_| false),
-            (Observe::IgnoreDuplicate, _) => Ok(false),
+            (Observe::RequestResync, _) => match self.try_send(UiEvent::Resync) {
+                // A patch before the first document, which a Resync cannot bind to: dropped.
+                Ok(_) | Err(Error::Stale) => Ok(false),
+                Err(e) => Err(e),
+            },
+            // S4 says DropStale only of an event, which the app takes, never the shell.
+            (Observe::IgnoreDuplicate | Observe::DropStale, _) => Ok(false),
             (Observe::Apply, Message::Document(_) | Message::Patch(_)) => Ok(true),
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
@@ -79,19 +85,17 @@ impl Client {
     }
 
     /// Sends `event` if the socket has room, bound to the document as the shell has
-    /// it: its revision, and the generation of the node the event is at. Fails, and
-    /// sends nothing, if S4's rules refuse it, as they refuse one at a node the
-    /// document no longer has.
+    /// it: its revision, and the generation of the node the event is at. Fails with
+    /// [`Error::Stale`], and sends nothing, if the shell has no document yet, if
+    /// the node is one the document no longer has, or if S4 calls the event stale.
     pub fn try_send(&mut self, event: UiEvent) -> Result<TrySend, Error> {
         let documents = self.link.state.documents();
+        let document = documents.document().ok_or(Error::Stale)?;
+        let target_generation =
+            target(&event).map(|node| documents.generation(node).ok_or(Error::Stale)).transpose()?;
+        let context = EventContext { document: document.document, revision: document.revision, target_generation };
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
-        let mut event = Event::unbound(sequence, event);
-        if let Some(document) = documents.document() {
-            let target_generation = target(&event.event).and_then(|node| documents.generation(node));
-            event.context =
-                EventContext { document: document.document, revision: document.revision, target_generation };
-        }
-        self.send(&Message::Event(event))
+        self.send(&Message::Event(Event { sequence, context, event }))
     }
 
     /// Ends the session with a fatal error that says `why` the shell cannot go on,

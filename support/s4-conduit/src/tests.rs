@@ -8,14 +8,13 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     net::{AddressFamily, SendFlags, SocketFlags, SocketType, send, socketpair},
 };
-use s4_protocol::{Message, NodeId, Patch, UiEvent, Value, WidgetInstance, decode};
-use s4_rui::{App, Cx, ListItem, Subscriptions, View, ViewContext, view};
+use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, WidgetInstance, decode};
+use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
 
 use super::*;
 
 /// A count with a + button, a button that adds 40 KB of text, and one that hides
-/// itself, last: S4 gives a node an id by its place, so a node after it would take
-/// its id.
+/// itself, last, so that no node takes its id.
 #[derive(Default)]
 struct Counter {
     count: i64,
@@ -92,6 +91,40 @@ impl App for Clock {
     }
 }
 
+/// Rows, each a button that removes it. S4 gives a node an id by its place: once a
+/// row goes, the next row's button takes its id.
+struct Rows(Vec<u32>);
+
+impl App for Rows {
+    type Message = u32;
+
+    fn view(&self, _context: &ViewContext) -> View<u32> {
+        View::new(self.0.iter().fold(view::column(), |column, &row| column.button(format!("remove {row}"), row)))
+    }
+
+    fn update(&mut self, row: u32, _cx: &mut Cx<u32>) {
+        self.0.retain(|&r| r != row);
+    }
+}
+
+/// A count with a + button, under a command, save, that is disabled.
+#[derive(Default)]
+struct Disabled(i64);
+
+impl App for Disabled {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        let save = Command::new("save", "Save", ()).unwrap().enabled(false);
+        let root = view::column().text(format!("count {}", self.0)).button("+", ());
+        View::new(root.command(save).unwrap())
+    }
+
+    fn update(&mut self, _add: (), _cx: &mut Cx<()>) {
+        self.0 += 1;
+    }
+}
+
 /// Two connected ends of a conduit.
 fn pair() -> (OwnedFd, OwnedFd) {
     socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
@@ -124,6 +157,13 @@ fn next(client: &mut Client) -> Message {
 fn patch(client: &mut Client) -> Patch {
     let Message::Patch(patch) = next(client) else { panic!("no patch") };
     patch
+}
+
+/// The next message `client` has, a patch that changes nothing but acknowledges
+/// event `sequence`: what the app sends for a stale event it drops.
+fn acknowledged(client: &mut Client, sequence: u64) {
+    let patch = patch(client);
+    assert_eq!((patch.input_ack, patch.ops.len()), (sequence, 0));
 }
 
 /// The ServerHello and the whole document, `client` having said hello to `server`.
@@ -179,6 +219,7 @@ fn a_message_of_the_most_bytes_fits_a_datagram() {
 #[test]
 fn the_shell_says_hello_and_gets_the_document() {
     let (mut client, mut server) = connect(Counter::default());
+    assert!(matches!(client.try_send(UiEvent::Resync), Err(Error::Stale)), "an event before the document");
     let root = hello(&mut client, &mut server);
     assert_eq!(client.documents().document().map(|d| &d.root), Some(&root));
     assert_eq!(count(&client), 0);
@@ -237,7 +278,7 @@ fn a_timer_runs_while_the_shell_sees_the_view() {
 }
 
 /// The user presses a button twice before the patch that removes it comes: the
-/// app drops the second press, and goes on.
+/// app drops the second press, acknowledges it, and goes on.
 #[test]
 fn an_event_at_a_removed_node_is_dropped() {
     let (mut client, mut server) = connect(Counter::default());
@@ -246,17 +287,94 @@ fn an_event_at_a_removed_node_is_dropped() {
     press(&mut client, "hide");
     press(&mut client, "hide");
     press(&mut client, "+");
-    turn(&mut server);
-    // The second press, at a node the app's document no longer has: nothing is sent.
-    turn(&mut server);
-    turn(&mut server);
+    for _ in 0..3 {
+        turn(&mut server);
+    }
     assert_eq!(patch(&mut client).input_ack, 1);
     assert_eq!(node(&client, "label", "hide"), None);
+    acknowledged(&mut client, 2);
     assert_eq!(patch(&mut client).input_ack, 3);
     assert_eq!(count(&client), 1);
     assert!(client.link.frames.try_recv().unwrap().is_none());
     // Now the shell refuses it itself.
-    assert!(matches!(client.try_send(UiEvent::Activate { node: hide }), Err(Error::Protocol(_))));
+    assert!(matches!(client.try_send(UiEvent::Activate { node: hide }), Err(Error::Stale)));
+}
+
+/// The user presses a row's button twice before the patch that removes the row
+/// comes, and the next row's button, a different one, takes its id: the second
+/// press is dropped, not taken as a press at the next row. The view goes on.
+#[test]
+fn a_press_at_a_removed_row_does_not_reach_the_row_that_takes_its_id() {
+    let (mut client, mut server) = connect(Rows((0..5).collect()));
+    hello(&mut client, &mut server);
+    let id = button(&client, "remove 2");
+    press(&mut client, "remove 2");
+    press(&mut client, "remove 2");
+    turn(&mut server);
+    turn(&mut server);
+    patch(&mut client);
+    assert_eq!(button(&client, "remove 3"), id, "the next row took the id");
+    acknowledged(&mut client, 2);
+    press(&mut client, "remove 3");
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 3);
+    assert_eq!(node(&client, "label", "remove 3"), None);
+    button(&client, "remove 4");
+}
+
+/// The shell does not send an invoke of a command its document shows disabled,
+/// which the app would drop, and goes on. S4 counts the event all the same.
+#[test]
+fn an_invoke_of_a_disabled_command_is_not_sent() {
+    let (mut client, mut server) = connect(Disabled::default());
+    let root = hello(&mut client, &mut server);
+    let save = &root.interaction.commands[0];
+    assert_eq!((save.id.as_str(), save.enabled), ("save", false));
+    let invoke = UiEvent::Invoke { node: root.id, command: save.id.clone() };
+    assert!(matches!(client.try_send(invoke), Err(Error::Stale)));
+    turn(&mut server);
+    assert!(client.link.frames.try_recv().unwrap().is_none(), "the app acknowledged an event");
+    press(&mut client, "+");
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 2);
+    assert_eq!(count(&client), 1);
+}
+
+/// A patch from the app that chains nodes 2400 levels deep, one insert under the
+/// last: the shell refuses it before it walks the chain, which would overflow the
+/// stack.
+#[test]
+fn a_patch_that_chains_nodes_too_deep_is_refused() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    let document = client.documents().document().unwrap();
+    let column = TypeRef::new(Identifier::new("s4.column").unwrap(), 1).unwrap();
+    // A chain of `LENGTH` columns from `first` to `last`, each the parent of the next.
+    const LENGTH: u64 = 30;
+    let chain = |first: NodeId, last: NodeId| {
+        (first..last).rev().fold(WidgetInstance::leaf(last, column.clone()), |child, node| {
+            let mut column = WidgetInstance::leaf(node, column.clone());
+            column.children.push(child);
+            column
+        })
+    };
+    let (mut parent, mut ops) = (document.root.id, Vec::new());
+    for first in (1 << 20..).step_by(LENGTH as usize).take(80) {
+        let last = first + LENGTH - 1;
+        ops.push(PatchOp::Insert { parent, index: 0, node: chain(first, last) });
+        parent = last;
+    }
+    let patch = Patch {
+        document: document.document,
+        base_revision: document.revision,
+        revision: document.revision + 1,
+        input_ack: 0,
+        ops,
+        focus: None,
+    };
+    let frame = s4_protocol::encode(&Message::Patch(patch), LIMITS).unwrap();
+    let refused = client.link.receive(&frame);
+    let Err(Error::TooLarge { what: "levels in the document", .. }) = refused else { panic!("{refused:?}") };
 }
 
 /// A new shell's events count from 1 again, and the app takes them all.
