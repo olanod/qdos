@@ -73,7 +73,7 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 - **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
   program that links it is under the AGPL's §13 as a whole and must ship its text,
   `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons and a
-  list), and the shell, through `panels`. The system daemon links none of it,
+  list), and the shell. The system daemon links none of it,
   which `just test` checks.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
@@ -99,11 +99,12 @@ get the stop at once, and none is started again.
 ## The shell
 
 The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
-labelled panels around the viewer, in the world, and a round reticle ahead of the
-eyes, on the head, on the first display with a connected connector, seen as the
-head turns, tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
-`gpu` and `glasses`, as an optional app, beside the stand-in with `input` and
-`power`; `dev` leaves it out, as the VMs have no GPU it draws with.
+panels around the viewer, in the world, showing the apps' views, and a round
+reticle ahead of the eyes, on the head, on the first display with a connected
+connector, seen as the head turns, tracked by the glasses' motion sensor. The
+`shell` distro runs it with `display`, `gpu` and `glasses`, as an optional app,
+beside the demo app, optional too, whose view it shows, and the stand-in with
+`input` and `power`; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -120,22 +121,34 @@ head turns, tracked by the glasses' motion sensor. The `shell` distro runs it wi
   of `panels`, whose disc is the reticle's; a solid quad samples the disc's middle.
   The edge fades over about a pixel, so that a stem of text two pixels wide is
   solid, and quads blend by straight alpha. Each display buffer has its own vertex
-  buffer, written at each frame.
+  buffer, written at each frame, of about 6 MB: every panel at its most.
 - **Text:** the crate `panels`, pure and held to the rules for untrusted input,
   sets text in Atkinson Hyperlegible Regular, under the SIL OFL, which the image
   carries at `/usr/share/licenses/shell/OFL.txt`. Its build script checks the
   font's SHA-256 and bakes it into the atlas: 48 texels to an em, the field
   reaching 6 texels either side of an edge, for Latin-1, the font's General
-  Punctuation, every space, and U+FFFD, the font's box, which any other character
-  shows. A character is a glyph, with no kerning or shaping. Text is measured and
+  Punctuation, every space, a few symbols such as −, ≤ and €, and U+FFFD, the
+  font's box, which any other character shows (it has no arrows and no check
+  mark). A character is a glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses. For now each panel has a label: qdos and the GPU's name on the
-  first, its slot on the others.
-- **Views:** `panels::Layout` lays an app's S4 document out once a revision, by
-  taffy's flexbox in S4's units, with bounded work, and draws it when it, the focus
-  or a scroll changes: quads clipped to the panel, and its targets, buttons and
-  list rows ([layout.rs](../support/panels/src/layout.rs), [view.rs](../support/panels/src/view.rs)).
+  on the glasses. A panel with no app's view has a label: qdos and the GPU's name
+  on the first, its slot on the others.
+- **Views:** each app with a conduit to the shell (`conduits = ["shell"]`) gets a
+  panel, the first ahead, and a new conduit replaces its view there; with no panel
+  free, it takes one whose view ended, or else its conduit is closed
+  ([views.rs](../shell/src/views.rs)). The panel, 1292 by 861 pixels, is the
+  view's S4 viewport, 83 `ch` by 28 lines, and the view covers it exactly.
+  `panels::Layout` lays the app's document out once a revision, by taffy's flexbox
+  in S4's units, with bounded work, and draws it: quads clipped to the panel, at
+  most six times its area, and its targets, buttons and list rows
+  ([layout.rs](../support/panels/src/layout.rs), [view.rs](../support/panels/src/view.rs)).
+  Each view has a thread of its own, apart from the frames: it takes in what the
+  app sends, lays the document out at most once in 33 ms, always of the latest
+  document (a layout takes up to about 65 ms on the A733), and hands the frames
+  the view placed in the world. Chrome above each panel has the app's name as the
+  distro has it, and says "connecting…", "content left out", or "ended" and why,
+  in the shell's words.
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, and how their reports

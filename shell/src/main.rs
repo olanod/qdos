@@ -1,10 +1,11 @@
-//! The shell, the system's UI (#41): for now a ring of labelled panels around the
-//! viewer and a reticle ahead of the eyes, on the display the system leases it, seen
-//! as the head turns, tracked by the glasses it is given, if any. An app granted
-//! `display`, `gpu` and `glasses` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display
-//! or motion sensor that hangs, fails or is lost ends it, and the system starts it
-//! afresh; so does a GPU that is not there, after it says so. Glasses unplugged
-//! leave the view ahead.
+//! The shell, the system's UI (#41): for now a ring of panels around the viewer,
+//! showing the views of the apps that have a conduit to it (`views`), and a reticle
+//! ahead of the eyes, on the display the system leases it, seen as the head turns,
+//! tracked by the glasses it is given, if any. An app granted `display`, `gpu` and
+//! `glasses` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion
+//! sensor that hangs, fails or is lost ends it, and the system starts it afresh; so
+//! does a GPU that is not there, after it says so. Glasses unplugged leave the view
+//! ahead.
 //!
 //! The glasses' display is kept in one picture to both eyes (`device`). Their
 //! DisplayPort sink shows a picture again only after a fresh lease and mode set, so
@@ -16,6 +17,7 @@ mod device;
 mod display;
 mod gpu;
 mod scene;
+mod views;
 
 use std::{
     env,
@@ -37,7 +39,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use device::Device;
 use display::{Display, Found};
 use gpu::Gpu;
-use scene::{Scene, Vertex};
+use scene::{Ring, Scene, Vertex};
+use views::Views;
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
 const DRIVER: &str = "/usr/lib/libvulkan_powervr_mesa.so";
@@ -153,17 +156,20 @@ fn main() -> ExitCode {
 
 /// Opens the GPU, then shows a frame at each vblank on the first display it is given
 /// that has a connector connected, until the system stops. Each frame is seen from
-/// the orientation the motion sensor's reports read before it gave.
+/// the orientation the motion sensor's reports read before it gave, and shows the
+/// apps' views as far as they came.
 fn run(connection: OwnedFd) -> Result<End> {
     let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
-    let ring = scene::ring(&gpu.name);
+    let ring = Ring::new(&gpu.name);
+    let mut views = Views::default();
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to one picture.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
-    let show = |display: &mut Display, glasses: Option<&Glasses>| -> Result<Instant> {
-        display.show(&gpu, &scene(glasses, &ring))?;
+    let show = |display: &mut Display, glasses: Option<&Glasses>, views: &Views| -> Result<Instant> {
+        let shown = views.shown();
+        display.show(&gpu, &scene(glasses, ring.world(&shown)))?;
         Ok(Instant::now() + SHOWN)
     };
     loop {
@@ -198,7 +204,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 let mut events = [0; 256];
                 let read = rustix::io::read(&**display, &mut events)?;
                 if rusty_drm::flips(events.get(..read).unwrap_or_default()) > 0 {
-                    *due = show(display, glasses.as_ref())?;
+                    *due = show(display, glasses.as_ref(), &views)?;
                 }
             }
             if Instant::now() >= *due {
@@ -229,6 +235,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                     eprintln!("Glasses {name} removed: the view faces ahead");
                     glasses = None;
                 }
+                Update::Conduit { app, socket } => views.connect(&app, socket),
                 // However it changed, its link may have been trained again, or be
                 // about to be.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
@@ -266,7 +273,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         {
             match Display::find(card, lease, &gpu)? {
                 Found::Display(mut display) => {
-                    let due = show(&mut display, glasses.as_ref())?;
+                    let due = show(&mut display, glasses.as_ref(), &views)?;
                     eprintln!("Showing {} on {card}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
@@ -302,13 +309,13 @@ fn read(glasses: &mut Glasses) -> Result<bool> {
     }
 }
 
-/// The scene of `ring` as `glasses` see it: through their optics, and as their
+/// The scene of `world` as `glasses` see it: through their optics, and as their
 /// motion sensor turns, if it reads; or ahead.
-fn scene<'a>(glasses: Option<&Glasses>, ring: &'a [Vertex]) -> Scene<'a> {
+fn scene<'a>(glasses: Option<&Glasses>, world: Vec<&'a [Vertex]>) -> Scene<'a> {
     let device = glasses.and_then(|glasses| glasses.device.as_ref());
     Scene {
         orientation: device.map_or(Quat::IDENTITY, Device::orientation),
         fov: glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov),
-        ring,
+        world,
     }
 }

@@ -37,7 +37,8 @@ build_musl board profile package:
 # crates built for the regular libc. qdos and conduits are tested apart, with their
 # feature tokio.
 # Clippy on the crates that read a less-trusted device or app: their bans on indexing,
-# unwrap and panic are clippy lints. Then on the firmware's host crates. S4's
+# unwrap and panic are clippy lints; and on the shell, which draws what apps send,
+# with its tests. Then on the firmware's host crates. S4's
 # protocol crate is a git dependency, whose lints Cargo caps, so clippy runs on its
 # checkout as a package of its own, with S4's bans given again so that a later pin
 # cannot drop them; its other lints are S4's own affair. Its build is kept apart for
@@ -71,6 +72,7 @@ test:
     cargo clippy -p rusty-usb -- -D warnings
     cargo clippy -p glasses -- -D warnings
     cargo clippy -p panels -- -D warnings
+    cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings

@@ -2,6 +2,8 @@
 name = "qdos-shell"
 version = "0.1.0"
 edition = "2024"
+# Links S4, which is AGPL-3.0-or-later: GPLv3 §13 allows the combination, and the
+# program is under the AGPL's §13 as a whole.
 license = "GPL-3.0-only"
 publish = false
 
@@ -13,12 +15,13 @@ glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 libloading = "0.8"
 qdos = { path = "../qdos" }
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "pipe"] }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-usb = { path = "../support/rusty-usb" }
+s4-conduit = { path = "../support/s4-conduit" }
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["event", "mm"] }
+rustix = { workspace = true, features = ["event", "mm", "net", "pipe"] }
 
 [build-dependencies]
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }

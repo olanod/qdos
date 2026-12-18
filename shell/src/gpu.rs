@@ -4,7 +4,6 @@
 //! shell's Vulkan calls, all `unsafe`, are here: Vulkan's API is C's.
 
 use std::{
-    cell::Cell,
     ffi::CStr,
     io::Cursor,
     mem,
@@ -19,7 +18,7 @@ use panels::Atlas;
 
 use crate::{
     Result, failed,
-    scene::{Layer, Matrix, Scene, Vertex},
+    scene::{Layer, MAX_VERTICES, Matrix, Scene, Vertex},
 };
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
@@ -38,9 +37,6 @@ const LINEAR: u64 = 0;
 /// The colour behind the quads.
 const BACKGROUND: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 
-/// The most vertices a frame draws, those of 1024 quads: of a scene with more, only
-/// the first are drawn, and the first such frame is logged.
-pub const MAX_VERTICES: usize = 6 * 1024;
 /// The texture's format: one channel, a byte.
 const TEXTURE_FORMAT: vk::Format = vk::Format::R8_UNORM;
 
@@ -74,8 +70,6 @@ pub struct Gpu {
     /// The texture, as the fragment shader samples it.
     texture_set: vk::DescriptorSet,
     commands: vk::CommandPool,
-    /// Whether a frame had more than `MAX_VERTICES`.
-    overfull: Cell<bool>,
     /// As the driver names it.
     pub name: String,
 }
@@ -165,7 +159,6 @@ impl Gpu {
                 pipeline,
                 texture_set,
                 commands,
-                overfull: Cell::new(false),
                 name,
             })
         }
@@ -262,10 +255,6 @@ impl Gpu {
         let (device, commands) = (&self.device, target.commands);
         let (width, height) = (target.extent.width as f32, target.extent.height as f32);
         let layers = scene.layers(width / height);
-        let count: usize = layers.iter().map(|layer| layer.vertices.len()).sum();
-        if count > MAX_VERTICES && !self.overfull.replace(true) {
-            eprintln!("A frame of {count} vertices: only the first {MAX_VERTICES} are drawn, of this and later frames");
-        }
         // SAFETY: valid handles and structures, as in `open`; the command buffer,
         // the image and the vertex buffer are not in use once the fence of their last
         // frame signalled.
@@ -292,15 +281,19 @@ impl Gpu {
             let viewport = vk::Viewport { width, height, max_depth: 1.0, ..Default::default() };
             device.cmd_set_viewport(commands, 0, &[viewport]);
             device.cmd_set_scissor(commands, 0, &[area]);
-            // Each layer's quads after the last's, drawn over them, as many as fit.
-            let mut first = 0;
-            for Layer { clip, vertices } in &layers {
-                let vertices = &vertices[..vertices.len().min(MAX_VERTICES - first)];
-                target.vertices[first..][..vertices.len()].copy_from_slice(vertices);
+            // Each layer's quads after the last's, drawn over them, as many as fit:
+            // its parts copied in turn, the vertices' one copy in a frame.
+            let mut end = 0;
+            for Layer { clip, parts } in &layers {
+                let first = end;
+                for part in parts {
+                    let part = &part[..part.len().min(MAX_VERTICES - end)];
+                    target.vertices[end..][..part.len()].copy_from_slice(part);
+                    end += part.len();
+                }
                 let constants: Vec<u8> = clip.as_flattened().iter().flat_map(|c| c.to_ne_bytes()).collect();
                 device.cmd_push_constants(commands, self.layout, vk::ShaderStageFlags::VERTEX, 0, &constants);
-                device.cmd_draw(commands, vertices.len() as u32, 1, first as u32, 0);
-                first += vertices.len();
+                device.cmd_draw(commands, (end - first) as u32, 1, first as u32, 0);
             }
             device.cmd_end_render_pass(commands);
             // Handed to the display, which reads it as it is: its contents are kept.
@@ -720,14 +713,17 @@ mod tests {
         event::{PollFd, PollFlags, Timespec, poll},
         mm::{MapFlags, ProtFlags, mmap},
     };
-    use std::{env, fs};
+    use s4_conduit::s4_protocol::{Document, Route};
+    use std::{env, fs, sync::Arc};
+
+    use crate::scene::{PANELS, Ring, VIEWPORT, placed};
 
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
     /// the host's first card, read back through its dma-buf: the background in the
     /// corners, the first panel, grey, in the middle, over which the background
     /// shows a little, and over it the reticle, a disc drawn from its distance field,
     /// its edge blended into the panel over about a pixel; and the panel's title,
-    /// its d upright and not mirrored.
+    /// its d upright and not mirrored. Then turned, and then with an app's view.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -741,17 +737,20 @@ mod tests {
         let pixels = dmabuf.try_clone().unwrap();
         let gpu = Gpu::open(Path::new(&driver), &panels::ATLAS).unwrap();
         let mut target = gpu.target(dmabuf, dumb.size, width, height, dumb.pitch).unwrap();
-        let ring = crate::scene::ring(&gpu.name);
-        let scene = |orientation| Scene { orientation, fov: glasses::MODELS[0].fov, ring: &ring };
-        let mut draw = |orientation| {
-            let scene = scene(orientation);
-            if let Some(drawn) = gpu.draw(&mut target, &scene).unwrap() {
+        let ring = Ring::new(&gpu.name);
+        let none = Default::default();
+        type Shown = [Option<Arc<[Vertex]>>; PANELS];
+        fn scene<'a>(ring: &'a Ring, orientation: glasses::Quat, shown: &'a Shown) -> Scene<'a> {
+            Scene { orientation, fov: glasses::MODELS[0].fov, world: ring.world(shown) }
+        }
+        let mut draw = |orientation, shown: &Shown| {
+            if let Some(drawn) = gpu.draw(&mut target, &scene(&ring, orientation, shown)).unwrap() {
                 let timeout = Timespec::try_from(TIMEOUT).unwrap();
                 let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
                 assert_eq!(polled, 1, "not drawn in time");
             }
         };
-        draw(glasses::Quat::IDENTITY);
+        draw(glasses::Quat::IDENTITY, &none);
         let size = dumb.size as usize;
         // SAFETY: a shared mapping of the buffer, never unmapped.
         let map = unsafe { mmap(std::ptr::null_mut(), size, ProtFlags::READ, MapFlags::SHARED, &pixels, 0) }.unwrap();
@@ -798,11 +797,12 @@ mod tests {
         assert!(covered.iter().filter(|c| (0.02..0.98).contains(*c)).count() <= 2, "a sharp edge {covered:?}");
         let edge = covered.iter().position(|&c| c < 0.5);
         assert!(edge.is_some_and(|edge| (18..=20).contains(&edge)), "the edge {covered:?}");
-        // The title's d, the second glyph of the labels after the panels, where the
-        // world's clip puts its quad: from its top left (its last corner) to its
-        // bottom right (its second).
-        let [world, _] = scene(glasses::Quat::IDENTITY).layers(width as f32 / height as f32);
-        let d = world.vertices[crate::scene::PANELS * 6..].chunks(6).nth(1).unwrap();
+        // The title's d, the second glyph of the first panel's label, after the
+        // panel, where the world's clip puts its quad: from its top left (its last
+        // corner) to its bottom right (its second).
+        let ahead = scene(&ring, glasses::Quat::IDENTITY, &none);
+        let [world, _] = ahead.layers(width as f32 / height as f32);
+        let d = world.parts[0][6..].chunks(6).nth(1).unwrap();
         let screen = |at: [f32; 3]| {
             let [x, y, _, w] =
                 std::array::from_fn(|row| (0..3).map(|i| world.clip[i][row] * at[i]).sum::<f32>() + world.clip[3][row]);
@@ -839,9 +839,28 @@ mod tests {
         // Drawn again into the same buffer, once its first frame is waited for, with
         // the head turned 45° to the left: the second panel, of a red hue, is behind
         // the reticle, which stays in the middle.
-        draw(glasses::Quat::from_rotation_vector([0.0, std::f32::consts::FRAC_PI_4, 0.0]));
+        draw(glasses::Quat::from_rotation_vector([0.0, std::f32::consts::FRAC_PI_4, 0.0]), &none);
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         let [r, g, b] = pixel(middle + 40, row);
         assert!(r > g + 80 && b > g + 50, "the second panel {:?}", [r, g, b]);
+        // An app's view in place of the first panel, seen ahead: its background,
+        // dark and opaque, and its text, light, at its top left: the count, in the
+        // panel's first 90 pixels across and 30 down.
+        let view = s4_conduit::s4_rui::View::new(s4_conduit::s4_rui::view::column().text("count 0").button("+", ()));
+        let root = Box::new(view.into_protocol());
+        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+        let layout = panels::Layout::new(&document, VIEWPORT);
+        let mut shown: Shown = Default::default();
+        shown[0] = Some(placed(0, layout.draw(None, &mut panels::Scrolls::default()).quads().to_vec()).into());
+        draw(glasses::Quat::IDENTITY, &shown);
+        let dark = [24, 26, 32];
+        assert!(near(pixel(middle, row + 100), dark), "the view's background {:?}", pixel(middle, row + 100));
+        assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
+        let ([left, top], [right, _]) = (screen(world.parts[0][5].at), screen(world.parts[0][1].at));
+        let [x0, y0] = [left.ceil(), top.ceil()].map(|t| t as u32);
+        let scale = (right - left) / VIEWPORT.pixel_width as f32;
+        let [across, down] = [90.0, 30.0].map(|t| (t * scale) as u32);
+        let text = (x0..x0 + across).flat_map(|x| (y0..y0 + down).map(move |y| (x, y)));
+        assert!(text.map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
     }
 }
