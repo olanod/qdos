@@ -58,7 +58,8 @@ pub const LIMITS: Limits = Limits {
     max_nodes: 4096,
     max_depth: 32,
     max_patch_ops: 1024,
-    // One a frame the shell draws.
+    // Stated, not enforced: the shell takes in all an app sends, and lays out at
+    // most about 30 times a second, always the latest document.
     max_patch_hz: 60,
     max_pending_calls: 0,
     max_open_resources: 0,

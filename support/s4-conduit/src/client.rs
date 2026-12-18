@@ -11,7 +11,7 @@ use s4_protocol::{
 use crate::{Error, LIMITS, Link, code, fatal};
 
 /// The most messages [`Client::try_recv`] takes at a call, which the shell makes
-/// once for each picture it draws.
+/// each time the conduit has something to read.
 const MESSAGES: usize = 8;
 
 /// The shell's end of an app's conduit: the app's document, as far as it came.
@@ -32,9 +32,9 @@ pub struct Drawing {
 
 impl Client {
     /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], no
-    /// capability or grant, and a viewport of `columns` ch across and `lines`
-    /// down, neither 0.
-    pub fn connect(socket: OwnedFd, columns: u32, lines: u32) -> Result<Self, Error> {
+    /// capability or grant, and `viewport`, its `ch` across and lines down neither
+    /// 0, and its pixels.
+    pub fn connect(socket: OwnedFd, viewport: Viewport) -> Result<Self, Error> {
         let mut client = Client { link: Link::new(socket, Peer::Client)? };
         // A new socket has room.
         let _ = client.send(&Message::ClientHello(ClientHello {
@@ -43,7 +43,7 @@ impl Client {
             limits: LIMITS,
             capabilities: Capabilities::default(),
             grants: Grants::default(),
-            viewport: Viewport { columns, rows: lines, pixel_width: 0, pixel_height: 0 },
+            viewport,
             resume: None,
         }))?;
         Ok(client)
