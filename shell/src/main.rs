@@ -2,7 +2,8 @@
 //! showing the views of the apps that have a conduit to it (`views`), and a reticle
 //! ahead of the eyes, on the display the system leases it, seen as the head turns,
 //! tracked by the glasses it is given, if any. The keys of the keyboards it is
-//! given go to the view on the panel the head faces (`keys`). An app granted
+//! given go to the view on the panel the head faces (`keys`), and so does the
+//! gaze, where the head looks on it, at each frame (`views`). An app granted
 //! `display`, `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The
 //! shell"). A GPU, display or motion sensor that hangs, fails or is lost ends it,
 //! and the system starts it afresh; so does a GPU that is not there, after it says
@@ -172,7 +173,9 @@ fn run(connection: OwnedFd) -> Result<End> {
     system.ready()?;
     // And when the glasses' display has settled, once it came back to one picture.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
-    let show = |display: &mut Display, glasses: Option<&Glasses>, views: &Views| -> Result<Instant> {
+    let show = |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
+        // Where the head looks on the panel ahead, if tracked, as this frame shows.
+        views.gaze(ahead, tracked(glasses).and_then(|orientation| scene::gaze(orientation, ahead)));
         let shown = views.shown();
         display.show(&gpu, &scene(glasses, ring.world(&shown)))?;
         Ok(Instant::now() + SHOWN)
@@ -217,7 +220,7 @@ fn run(connection: OwnedFd) -> Result<End> {
                 let mut events = [0; 256];
                 let read = rustix::io::read(&**display, &mut events)?;
                 if rusty_drm::flips(events.get(..read).unwrap_or_default()) > 0 {
-                    *due = show(display, glasses.as_ref(), &views)?;
+                    *due = show(display, glasses.as_ref(), &mut views, ahead)?;
                 }
             }
             if Instant::now() >= *due {
@@ -289,7 +292,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         {
             match Display::find(card, lease, &gpu)? {
                 Found::Display(mut display) => {
-                    let due = show(&mut display, glasses.as_ref(), &views)?;
+                    let due = show(&mut display, glasses.as_ref(), &mut views, ahead)?;
                     eprintln!("Showing {} on {card}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
@@ -335,5 +338,11 @@ fn scene<'a>(glasses: Option<&Glasses>, world: Vec<&'a [Vertex]>) -> Scene<'a> {
 /// How `glasses` turn the head's frame into the world's, if their motion sensor
 /// reads; or ahead.
 fn orientation(glasses: Option<&Glasses>) -> Quat {
-    glasses.and_then(|glasses| glasses.device.as_ref()).map_or(Quat::IDENTITY, Device::orientation)
+    tracked(glasses).unwrap_or(Quat::IDENTITY)
+}
+
+/// How `glasses` turn the head's frame into the world's, once their motion sensor
+/// read it: the head is tracked.
+fn tracked(glasses: Option<&Glasses>) -> Option<Quat> {
+    glasses?.device.as_ref()?.orientation()
 }

@@ -181,6 +181,23 @@ pub fn ahead(orientation: Quat, was: usize) -> usize {
     (turns.round() as i32).rem_euclid(PANELS as i32) as usize
 }
 
+/// Where the eyes look on `panel`, as `orientation` turns the head, in its pixels
+/// from its top left: the gaze; none if the look misses the panel.
+pub fn gaze(orientation: Quat, panel: usize) -> Option<[f32; 2]> {
+    let look = orientation.rotate([0.0, 0.0, -1.0]);
+    let (top_left, across) = frame(panel);
+    // How far the look goes the way to the panel's middle, whose plane is
+    // `RADIUS` that way: none if it goes away.
+    let towards = look[0] * across[2] - look[2] * across[0];
+    if towards <= 0.0 {
+        return None;
+    }
+    let off: [f32; 3] = std::array::from_fn(|i| look[i] * RADIUS / towards - top_left[i]);
+    let point = [(off[0] * across[0] + off[2] * across[2]) / PIXEL, -off[1] / PIXEL];
+    let within = point.iter().zip(PANEL_PIXELS).all(|(&at, side)| (0.0..side as f32).contains(&at));
+    within.then_some(point)
+}
+
 /// The top left of `panel`, and the way across it to its right, a unit.
 fn frame(panel: usize) -> ([f32; 3], [f32; 3]) {
     let (sin, cos) = (panel as f32 * TAU / PANELS as f32).sin_cos();
@@ -320,6 +337,48 @@ mod tests {
         for pitch in [-65.0, 70.0] {
             assert_eq!(ahead(turned(90.0, pitch), 0), 0, "{pitch}°");
         }
+    }
+
+    /// The gaze is where the look meets a panel, at the pixel `placed` puts there:
+    /// facing a panel, its middle; at its edges, just inside or none; and none on a
+    /// panel aside or behind.
+    #[test]
+    fn the_gaze_is_where_the_look_meets_a_panel() {
+        let turned = |yaw: f32, pitch: f32| {
+            Quat::from_rotation_vector([0.0, yaw, 0.0]) * Quat::from_rotation_vector([pitch, 0.0, 0.0])
+        };
+        let [width, height] = PANEL_PIXELS.map(|side| side as f32);
+        let close = |point: [f32; 2], to: [f32; 2], by: f32| point.iter().zip(to).all(|(a, b)| (a - b).abs() < by);
+        for panel in 0..PANELS {
+            let at = turned(panel as f32 * TAU / PANELS as f32, 0.0);
+            assert!(gaze(at, panel).is_some_and(|point| close(point, [width / 2.0, height / 2.0], 0.01)), "{panel}");
+            // A quarter turn aside, and behind.
+            for other in [2, 4] {
+                assert_eq!(gaze(at, (panel + other) % PANELS), None, "{panel}");
+            }
+        }
+        // Just inside each edge, by about 6 pixels, then as far past it: left, right,
+        // top and bottom.
+        let [across, down] = [HALF_WIDTH, HALF_HEIGHT].map(|half| (half / RADIUS).atan());
+        let edges = [
+            (across, 0.0, [0.0, height / 2.0]),
+            (-across, 0.0, [width, height / 2.0]),
+            (0.0, down, [width / 2.0, 0.0]),
+            (0.0, -down, [width / 2.0, height]),
+        ];
+        for (yaw, pitch, edge) in edges {
+            assert!(
+                gaze(turned(yaw * 0.99, pitch * 0.99), 0).is_some_and(|point| close(point, edge, 10.0)),
+                "{edge:?}"
+            );
+            assert_eq!(gaze(turned(yaw * 1.01, pitch * 1.01), 0), None, "{edge:?}");
+        }
+        // Anywhere on a panel, `placed` puts the pixel of the gaze on the look.
+        let at = turned(0.9, 0.1);
+        let point = gaze(at, 1).unwrap();
+        let corner = placed(1, [Quad { rect: [point, point.map(|c| c + 1.0)], uv: SOLID, color: [0; 4] }])[5].at;
+        let distance = corner.iter().map(|c| c * c).sum::<f32>().sqrt();
+        assert!(near(corner.map(|c| c / distance), at.rotate([0.0, 0.0, -1.0])), "{corner:?}");
     }
 
     /// The ring's panels are solid and slightly see-through, the first grey and

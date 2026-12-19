@@ -16,6 +16,10 @@
 //! button or list is reported to the app, as S4's clients do. Presses and
 //! reports are best-effort: one that finds the conduit full, or that a patch
 //! made stale, is dropped.
+//!
+//! The gaze moves the focus too, only once it comes on a target anew and rests
+//! there: held still, it never takes the focus, so whichever moved it last wins
+//! (`views`). Only Enter or Space presses.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 

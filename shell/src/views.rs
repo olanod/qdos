@@ -22,6 +22,17 @@
 //! view is replaced. Keys typed while a layout is made are taken before it is
 //! shown, as the user saw the view.
 //!
+//! The gaze, where the head looks on the panel ahead, if glasses track it, goes
+//! to its view's thread too, over the same pipe, once it moved a few pixels, came
+//! or left; a full pipe has it told later. Resting `DWELL` on a target that
+//! shows, a button or a list's row, counted from when the thread takes it, it
+//! moves the focus there, as a key does, but never presses. Whichever moved the
+//! focus last wins: the gaze moves it only once it comes on a target anew, and a
+//! dwell under way ends as the focus moves, by a key or the document, or a
+//! layout puts another target under the gaze. So a gaze held still never takes
+//! the focus: not back from a key, not as the view scrolls under it, and not
+//! from where a layout puts it.
+//!
 //! The focus is a target. At a view's first layout, and whenever the document
 //! moves its focus to a node, it is where the document says; otherwise it stays
 //! on its target while the layout has it, and is on none once it does not. A
@@ -47,7 +58,10 @@ use rustix::{
     io::Errno,
     pipe::{PipeFlags, pipe_with},
 };
-use s4_conduit::{Client, Drawing, Error, s4_protocol::NodeId};
+use s4_conduit::{
+    Client, Drawing, Error,
+    s4_protocol::{NodeId, UiEvent},
+};
 
 use crate::{
     keys::{self, Key},
@@ -56,6 +70,10 @@ use crate::{
 
 /// The least time between the end of a view's layout and the start of its next.
 const RELAYOUT: Duration = Duration::from_millis(33);
+/// How long the gaze rests on a target before the focus moves there, and how
+/// many pixels of a panel it moves before its view is told.
+const DWELL: Duration = Duration::from_millis(150);
+const GAZE_MOVES: u16 = 4;
 /// The chrome's sizes, the em in pixels, of the app's name and of what follows it,
 /// how far above the panel its top is, and its colours.
 const NAME: f32 = 32.0;
@@ -83,9 +101,56 @@ pub struct Views {
 struct AppView {
     app: String,
     shared: Shared,
-    /// The end of a pipe its thread reads keys from, a byte each: dropped, it
-    /// stops the thread.
-    keys: OwnedFd,
+    /// The end of a pipe its thread reads its input from: dropped, it stops the
+    /// thread.
+    input: OwnedFd,
+    /// Where the gaze is on its panel, as its thread was told last.
+    told: Option<[u16; 2]>,
+}
+
+impl AppView {
+    /// Gives `input` to the thread: false if its pipe is full, for it to be given
+    /// later. One for a thread that ended is lost, as Rust's runtime ignores
+    /// SIGPIPE.
+    fn give(&self, input: Input) -> bool {
+        rustix::io::write(&self.input, &input.record()) != Err(Errno::AGAIN)
+    }
+}
+
+/// What the shell gives a view's thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Input {
+    Key(Key),
+    /// Where the gaze is on the view's panel, in its whole pixels; none once it
+    /// left.
+    Gaze(Option<[u16; 2]>),
+}
+
+/// An input on the pipe: a key at its byte, or `GAZE` and where, x then y, or
+/// `LEFT`. A record is less than `PIPE_BUF`, so it is written whole or not at all.
+const RECORD: usize = 5;
+const GAZE: u8 = 0xfe;
+const LEFT: u8 = 0xff;
+
+impl Input {
+    fn record(self) -> [u8; RECORD] {
+        match self {
+            Input::Key(key) => [key.byte(), 0, 0, 0, 0],
+            Input::Gaze(Some([x, y])) => {
+                let ([x0, x1], [y0, y1]) = (x.to_le_bytes(), y.to_le_bytes());
+                [GAZE, x0, x1, y0, y1]
+            }
+            Input::Gaze(None) => [LEFT, 0, 0, 0, 0],
+        }
+    }
+
+    fn from_record([tag, x0, x1, y0, y1]: [u8; RECORD]) -> Option<Input> {
+        match tag {
+            GAZE => Some(Input::Gaze(Some([u16::from_le_bytes([x0, x1]), u16::from_le_bytes([y0, y1])]))),
+            LEFT => Some(Input::Gaze(None)),
+            _ => Key::from_byte(tag).map(Input::Key),
+        }
+    }
 }
 
 impl Views {
@@ -103,27 +168,46 @@ impl Views {
         };
         let viewer = Viewer::new(panel, app);
         let shared = viewer.shared.clone();
-        // Neither end waits: a key for a thread that has many waiting is dropped.
+        // Neither end waits: a key for a thread that has many inputs waiting is
+        // dropped.
         let pipe = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(io::Error::from);
-        let spawned = pipe.and_then(|(read, keys)| {
+        let spawned = pipe.and_then(|(read, input)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, read))?;
-            Ok(keys)
+            Ok(input)
         });
         match spawned {
-            Ok(keys) => {
+            Ok(input) => {
                 eprintln!("App {app}: its view shows in slot {}", panel + 1);
-                self.views[panel] = Some(AppView { app: app.into(), shared, keys });
+                self.views[panel] = Some(AppView { app: app.into(), shared, input, told: None });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
     }
 
     /// Gives `key` to the view on `panel`, if any. A view whose thread has many
-    /// keys waiting drops it, as does one that ended: Rust's runtime ignores
-    /// SIGPIPE.
+    /// inputs waiting drops it, as does one that ended.
     pub fn key(&self, panel: usize, key: Key) {
         if let Some(view) = self.views.get(panel).and_then(Option::as_ref) {
-            let _ = rustix::io::write(&view.keys, &[key.byte()]);
+            view.give(Input::Key(key));
+        }
+    }
+
+    /// Tells the view on `ahead` where the gaze is on its panel, `point` in its
+    /// pixels, and each other view that the gaze is not on its panel: each once
+    /// the gaze came or left, or moved `GAZE_MOVES` pixels since it was told. A
+    /// view whose thread has many inputs waiting is told later.
+    pub fn gaze(&mut self, ahead: usize, point: Option<[f32; 2]>) {
+        let point = point.map(|point| point.map(|at| at as u16));
+        for (panel, view) in self.views.iter_mut().enumerate() {
+            let Some(view) = view else { continue };
+            let point = point.filter(|_| panel == ahead);
+            let moved = match (view.told, point) {
+                (Some(was), Some(now)) => was.iter().zip(now).any(|(was, now)| was.abs_diff(now) >= GAZE_MOVES),
+                (was, now) => was != now,
+            };
+            if moved && view.give(Input::Gaze(point)) {
+                view.told = point;
+            }
         }
     }
 
@@ -143,6 +227,11 @@ struct Viewer {
     shown: Option<Shown>,
     scrolls: Scrolls,
     focus: Option<Target>,
+    /// Where the gaze is on the panel, in its pixels, if it is.
+    gaze: Option<[f32; 2]>,
+    /// The target the gaze came on, and when the focus moves there, unless the
+    /// gaze or the focus moves first.
+    dwell: Option<(Target, Instant)>,
 }
 
 /// A layout, the drawing of the app's document it was laid out from and the
@@ -159,60 +248,66 @@ impl Viewer {
     fn new(panel: usize, app: &str) -> Viewer {
         let vertices = vertices(panel, app, None, status(None, None)).into();
         let shared = Arc::new(Mutex::new(Handover { vertices, ended: false }));
-        Viewer { panel, app: app.into(), shared, shown: None, scrolls: Scrolls::default(), focus: None }
+        let scrolls = Scrolls::default();
+        Viewer { panel, app: app.into(), shared, shown: None, scrolls, focus: None, gaze: None, dwell: None }
     }
 
-    /// Shows the app's view over its conduit `socket`, with the keys that come
-    /// on `keys`, until the view ends, and says so, or `keys` closes.
-    fn run(mut self, socket: OwnedFd, keys: OwnedFd) {
-        if let Err(why) = self.serve(socket, &keys) {
+    /// Shows the app's view over its conduit `socket`, with the input that
+    /// comes on `input`, until the view ends, and says so, or `input` closes.
+    fn run(mut self, socket: OwnedFd, input: OwnedFd) {
+        if let Err(why) = self.serve(socket, &input) {
             self.hand_over(Some(why));
             eprintln!("App {}: its view ended: {why}", self.app);
         }
     }
 
-    /// Takes the keys that come on `keys` and what the app sends over `socket`,
-    /// and lays its document out again once it changed, at most once in
-    /// `RELAYOUT`, until `keys` closes; or fails with why the view ended.
-    fn serve(&mut self, socket: OwnedFd, keys: &OwnedFd) -> Result<(), &'static str> {
+    /// Takes the input that comes on `input` and what the app sends over
+    /// `socket`, lays its document out again once it changed, at most once in
+    /// `RELAYOUT`, and moves the focus once the gaze dwelt, until `input` closes;
+    /// or fails with why the view ended.
+    fn serve(&mut self, socket: OwnedFd, input: &OwnedFd) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
         // Whether the document changed since it was last laid out, and when it may
         // be laid out next.
         let (mut changed, mut next) = (false, Instant::now());
         loop {
-            let wait = changed.then(|| Timespec::try_from(next.saturating_duration_since(Instant::now())).ok());
-            let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(keys, PollFlags::IN)];
+            let due = [changed.then_some(next), self.dwell.map(|(_, at)| at)].into_iter().flatten().min();
+            let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
+            let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(input, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(_) => return Err("failed"),
             }
-            let [sent, keyed] = fds.map(|fd| fd.revents());
-            if keyed.contains(PollFlags::HUP) {
+            let [sent, given] = fds.map(|fd| fd.revents());
+            if given.contains(PollFlags::HUP) {
                 return Ok(());
             }
             // First, as the user saw the view as last drawn.
-            if !keyed.is_empty() {
-                self.take_keys(&mut client, keys)?;
+            if !given.is_empty() {
+                self.take(&mut client, input)?;
             }
             changed |= !sent.is_empty() && client.try_recv().map_err(|e| ended(&e))?;
             if changed && Instant::now() >= next {
                 changed = false;
-                self.lay_out(&mut client, keys)?;
+                self.lay_out(&mut client, input)?;
                 next = Instant::now() + RELAYOUT;
             }
+            self.dwelt(&mut client, Instant::now())?;
         }
     }
 
-    /// Takes the keys waiting on `keys` (`Viewer::keys`).
-    fn take_keys(&mut self, client: &mut Client, keys: &OwnedFd) -> Result<(), &'static str> {
-        let mut bytes = [0; 16];
+    /// Takes the input waiting on `input` (`Viewer::input`).
+    fn take(&mut self, client: &mut Client, input: &OwnedFd) -> Result<(), &'static str> {
+        let mut bytes = [0; 16 * RECORD];
         loop {
-            let read = match rustix::io::read(keys, &mut bytes) {
+            let read = match rustix::io::read(input, &mut bytes) {
                 Ok(read) => read,
                 Err(Errno::AGAIN | Errno::INTR) => 0,
                 Err(_) => return Err("failed"),
             };
-            self.keys(client, bytes.iter().take(read).filter_map(|&byte| Key::from_byte(byte)))?;
+            // Each write is a whole record, and so is each read of whole ones.
+            let (records, []) = bytes.get(..read).unwrap_or_default().as_chunks() else { return Err("failed") };
+            self.input(client, records.iter().filter_map(|&record| Input::from_record(record)), Instant::now())?;
             if read < bytes.len() {
                 return Ok(());
             }
@@ -220,14 +315,16 @@ impl Viewer {
     }
 
     /// Lays out the document `client` has, if any, draws it and hands it over;
-    /// the keys that came on `keys` meanwhile are taken first, as the user saw
+    /// the input that came on `input` meanwhile is taken first, as the user saw
     /// the view before. The focus is where the document says at the first
     /// layout and once the document moves it to a node, and else on its target
-    /// if the layout has it.
-    fn lay_out(&mut self, client: &mut Client, keys: &OwnedFd) -> Result<(), &'static str> {
+    /// if the layout has it. A layout never starts a dwell: one under way goes on
+    /// only if the focus stayed and the same target is under the gaze.
+    fn lay_out(&mut self, client: &mut Client, input: &OwnedFd) -> Result<(), &'static str> {
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let (layout, asked) = (Layout::new(document, VIEWPORT), document.focus);
-        self.take_keys(client, keys)?;
+        self.take(client, input)?;
+        let (focus, gazed) = (self.focus, self.gazed());
         self.focus = match (&self.shown, asked) {
             (Some(shown), Some(_)) if shown.asked != asked => layout.focus(),
             (Some(_), _) => self.focus.filter(|&target| layout.has(target)),
@@ -235,36 +332,44 @@ impl Viewer {
         };
         let view = layout.draw(self.focus, &mut self.scrolls);
         self.shown = Some(Shown { layout, drawing, asked, view });
+        if self.focus != focus || self.gazed() != gazed {
+            self.dwell = None;
+        }
         self.hand_over(None);
         Ok(())
     }
 
-    /// Moves the focus as `keys` ask, among the targets of the view as last drawn,
-    /// and sends `client`'s app each report of the focus moved, and each press of
-    /// a focused target that shows, bound to the drawing it came from; each move
-    /// draws the view again, as the user will see it, and the last drawing is
-    /// handed over.
-    fn keys(&mut self, client: &mut Client, keys: impl IntoIterator<Item = Key>) -> Result<(), &'static str> {
-        let Some(shown) = &mut self.shown else { return Ok(()) };
+    /// Takes `inputs`, given by `now`: moves the focus as keys ask, among the
+    /// targets of the view as last drawn, and sends `client`'s app each report of
+    /// the focus moved, and each press of a focused target that shows; and dwells
+    /// on each target the gaze comes on. The last drawing is handed over.
+    fn input(
+        &mut self,
+        client: &mut Client,
+        inputs: impl IntoIterator<Item = Input>,
+        now: Instant,
+    ) -> Result<(), &'static str> {
         let mut drawn = false;
-        for key in keys {
-            let event = if key == Key::Enter {
-                let shows =
-                    |focus| shown.view.targets().iter().any(|&(target, rect)| target == focus && rect.is_some());
-                self.focus.filter(|&focus| shows(focus)).and_then(keys::press)
-            } else {
-                let from = self.focus;
-                self.focus = keys::moved(shown.view.targets(), |list| shown.layout.entry(list), from, key);
-                if self.focus != from {
-                    shown.view = shown.layout.draw(self.focus, &mut self.scrolls);
-                    drawn = true;
+        for input in inputs {
+            match input {
+                Input::Gaze(point) => {
+                    let gazed = self.gazed();
+                    self.gaze = point.map(|point| point.map(|at| f32::from(at) + 0.5));
+                    let on = self.gazed();
+                    if on != gazed {
+                        self.dwell = on.map(|on| (on, now + DWELL));
+                    }
                 }
-                keys::report(from, self.focus)
-            };
-            if let Some(event) = event {
-                match client.try_send(event, shown.drawing) {
-                    Ok(_) | Err(Error::Stale) => {}
-                    Err(e) => return Err(ended(&e)),
+                Input::Key(Key::Enter) => {
+                    let Some(shown) = &self.shown else { continue };
+                    let shows =
+                        |focus| shown.view.targets().iter().any(|&(target, rect)| target == focus && rect.is_some());
+                    self.send(client, self.focus.filter(|&focus| shows(focus)).and_then(keys::press))?;
+                }
+                Input::Key(key) => {
+                    let Some(shown) = &self.shown else { continue };
+                    let to = keys::moved(shown.view.targets(), |list| shown.layout.entry(list), self.focus, key);
+                    drawn |= self.focus_on(client, to)?;
                 }
             }
         }
@@ -272,6 +377,51 @@ impl Viewer {
             self.hand_over(None);
         }
         Ok(())
+    }
+
+    /// Moves the focus to the target the gaze is on, once it rested there for
+    /// `DWELL` by `now`, and hands the view over drawn so.
+    fn dwelt(&mut self, client: &mut Client, now: Instant) -> Result<(), &'static str> {
+        if let Some((on, at)) = self.dwell
+            && now >= at
+        {
+            self.dwell = None;
+            if self.focus_on(client, Some(on))? {
+                self.hand_over(None);
+            }
+        }
+        Ok(())
+    }
+
+    /// The target that shows under the gaze, in the view as last drawn.
+    fn gazed(&self) -> Option<Target> {
+        self.shown.as_ref()?.view.target(self.gaze?)
+    }
+
+    /// Moves the focus `to` a target of the view as last drawn, draws the view
+    /// again if it moved, and sends the app the report of it. Once it moved, a
+    /// dwell under way ends: a key's move holds until the gaze comes on a target
+    /// anew, and a gaze held still does not walk as the view scrolls. Whether the
+    /// focus moved.
+    fn focus_on(&mut self, client: &mut Client, to: Option<Target>) -> Result<bool, &'static str> {
+        let Some(shown) = &mut self.shown else { return Ok(false) };
+        let from = mem::replace(&mut self.focus, to);
+        if to != from {
+            shown.view = shown.layout.draw(to, &mut self.scrolls);
+            self.dwell = None;
+        }
+        self.send(client, keys::report(from, to))?;
+        Ok(to != from)
+    }
+
+    /// Sends `client`'s app `event`, if any, bound to the drawing its target came
+    /// from, if the conduit has room; one that a patch since made stale is dropped.
+    fn send(&self, client: &mut Client, event: Option<UiEvent>) -> Result<(), &'static str> {
+        let (Some(event), Some(shown)) = (event, &self.shown) else { return Ok(()) };
+        match client.try_send(event, shown.drawing) {
+            Ok(_) | Err(Error::Stale) => Ok(()),
+            Err(e) => Err(ended(&e)),
+        }
     }
 
     /// Hands over the view as last drawn, `ended` if it did.
@@ -601,24 +751,48 @@ mod tests {
     impl Steps {
         /// The view of `app`, laid out once.
         fn new(app: impl App + Send) -> Steps {
+            let mut steps = Steps::connected(app);
+            steps.lay_out();
+            steps
+        }
+
+        /// The view of `app`, its document taken but not laid out.
+        fn connected(app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
             let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT).unwrap());
             let typing = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
             let mut steps = Steps { viewer: Viewer::new(0, "app"), client, server, typing };
             steps.settle();
-            steps.lay_out();
             steps
         }
 
         /// Types `keys` while the next layout is made.
         fn type_meanwhile(&self, keys: &[Key]) {
-            let bytes: Vec<u8> = keys.iter().map(|key| key.byte()).collect();
+            let bytes: Vec<u8> = keys.iter().flat_map(|&key| Input::Key(key).record()).collect();
             assert_eq!(rustix::io::write(&self.typing.1, &bytes).unwrap(), bytes.len());
         }
 
         /// Gives the view `keys`, which must not end it.
         fn keys(&mut self, keys: &[Key]) {
-            self.viewer.keys(&mut self.client, keys.iter().copied()).unwrap();
+            self.viewer.input(&mut self.client, keys.iter().map(|&key| Input::Key(key)), Instant::now()).unwrap();
+        }
+
+        /// Gives the view the gaze at `point`, by `now`.
+        fn gaze(&mut self, point: Option<[u16; 2]>, now: Instant) {
+            self.viewer.input(&mut self.client, [Input::Gaze(point)], now).unwrap();
+        }
+
+        /// Lets the gaze dwell until `now`.
+        fn dwell(&mut self, now: Instant) {
+            self.viewer.dwelt(&mut self.client, now).unwrap();
+        }
+
+        /// The `n`th target of the view as last drawn, in the order of the tree,
+        /// and the middle of where it shows.
+        fn target(&self, n: usize) -> (Target, [u16; 2]) {
+            let (target, rect) = self.viewer.shown.as_ref().unwrap().view.targets()[n];
+            let [[left, top], [right, bottom]] = rect.unwrap();
+            (target, [(left + right) / 2.0, (top + bottom) / 2.0].map(|at| at as u16))
         }
 
         /// Turns the server, the client taking what it sends, a turn for each
@@ -836,6 +1010,266 @@ mod tests {
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
         assert_eq!(*buttons.0.lock().unwrap(), [0]);
+    }
+
+    #[test]
+    fn an_input_is_a_record() {
+        let keys = [Key::Tab, Key::BackTab, Key::Down, Key::Up, Key::Enter].map(Input::Key);
+        let gazes = [Some([0, 0]), Some([1291, 860]), Some([u16::MAX; 2]), None].map(Input::Gaze);
+        for input in keys.into_iter().chain(gazes) {
+            assert_eq!(Input::from_record(input.record()), Some(input));
+        }
+        assert_eq!(Input::from_record([5, 1, 2, 3, 4]), None);
+    }
+
+    /// The inputs waiting on the pipe's end `read`.
+    fn told(read: &OwnedFd) -> Vec<Input> {
+        let mut bytes = [0; 64 * RECORD];
+        let read = rustix::io::read(read, &mut bytes).unwrap_or(0);
+        bytes[..read].as_chunks().0.iter().map(|&record| Input::from_record(record).unwrap()).collect()
+    }
+
+    /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
+    /// pixels from where it was told; a view the gaze left is told it did; and a
+    /// view whose pipe was full is told once it has room.
+    #[test]
+    fn the_gaze_is_told_as_it_moves() {
+        let mut views = Views::default();
+        let [two, three] = [2, 3].map(|panel| {
+            let (read, input) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+            let shared = Viewer::new(panel, "app").shared;
+            views.views[panel] = Some(AppView { app: "app".into(), shared, input, told: None });
+            read
+        });
+        views.gaze(2, None);
+        assert_eq!(told(&two), []);
+        for point in [[100.7, 200.2], [103.9, 197.5], [97.0, 203.0]] {
+            views.gaze(2, Some(point));
+        }
+        views.gaze(2, Some([104.0, 200.0]));
+        assert_eq!(told(&two), [Input::Gaze(Some([100, 200])), Input::Gaze(Some([104, 200]))]);
+        views.gaze(3, Some([10.0, 10.0]));
+        assert_eq!((told(&two), told(&three)), (vec![Input::Gaze(None)], vec![Input::Gaze(Some([10, 10]))]));
+        views.gaze(3, None);
+        views.gaze(3, None);
+        assert_eq!(told(&three), [Input::Gaze(None)]);
+        // Full, then emptied.
+        let tab = Input::Key(Key::Tab);
+        while views.views[3].as_ref().unwrap().give(tab) {}
+        views.gaze(3, Some([10.0, 10.0]));
+        let mut waiting = Vec::new();
+        while let inputs @ [_, ..] = &told(&three)[..] {
+            waiting.extend_from_slice(inputs);
+        }
+        assert!(waiting.iter().all(|&input| input == tab), "the gaze did not fit");
+        views.gaze(3, Some([10.0, 10.0]));
+        assert_eq!(told(&three), [Input::Gaze(Some([10, 10]))]);
+    }
+
+    /// The gaze moves the focus to a target it rests on for `DWELL`, which is
+    /// reported once; held there, or moved within it, it does nothing more, and
+    /// it never presses. A key's move then holds until the gaze rests on another
+    /// target; one it leaves before then is not focused.
+    #[test]
+    fn the_gaze_focuses_what_it_rests_on() {
+        let demo = Demo::default();
+        let mut steps = Steps::new(demo.clone());
+        let ([(minus, at_minus), (plus, at_plus)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
+        let (reported, after) = (steps.acknowledged(), |dwells: u32| start + dwells * DWELL);
+        assert_eq!(steps.viewer.focus, None);
+        steps.gaze(Some(at_plus), start);
+        // A key that moves nothing leaves the gaze dwelling.
+        steps.keys(&[Key::Down]);
+        steps.dwell(after(1) - Duration::from_millis(1));
+        assert_eq!(steps.viewer.focus, None);
+        steps.dwell(after(1));
+        assert_eq!(steps.viewer.focus, Some(plus));
+        let [x, y] = at_plus;
+        steps.gaze(Some([x + 3, y + 2]), after(2));
+        // Off it and back on: dwelt on again, focused already, with nothing to wait for.
+        steps.gaze(None, after(3));
+        steps.gaze(Some(at_plus), after(3));
+        steps.dwell(after(4));
+        assert_eq!(steps.viewer.dwell, None);
+        steps.dwell(after(10));
+        steps.settle();
+        assert_eq!((steps.viewer.focus, steps.acknowledged()), (Some(plus), reported + 1));
+        // Tab moves the focus on, to the list, and the gaze on + leaves it there.
+        steps.keys(&[Key::Tab]);
+        let list = steps.viewer.focus;
+        assert!(matches!(list, Some(Target::Row { .. })));
+        steps.gaze(Some(at_plus), after(11));
+        steps.dwell(after(20));
+        assert_eq!(steps.viewer.focus, list);
+        // On − too briefly, then long enough.
+        steps.gaze(Some(at_minus), after(21));
+        steps.gaze(None, after(21) + DWELL / 2);
+        steps.dwell(after(30));
+        assert_eq!(steps.viewer.focus, list);
+        steps.gaze(Some(at_minus), after(31));
+        steps.dwell(after(32));
+        assert_eq!(steps.viewer.focus, Some(minus));
+        steps.settle();
+        assert_eq!(*demo.0.lock().unwrap(), (0, 0), "nothing was pressed");
+    }
+
+    /// The gaze on a list's row focuses the list there, and Enter selects it.
+    #[test]
+    fn the_gaze_focuses_a_list_s_row() {
+        let demo = Demo::default();
+        let mut steps = Steps::new(demo.clone());
+        let ((row, at), start) = (steps.target(5), Instant::now());
+        assert!(matches!(row, Target::Row { index: 3, .. }), "{row:?}");
+        steps.gaze(Some(at), start);
+        steps.dwell(start + DWELL);
+        assert_eq!(steps.viewer.focus, Some(row));
+        steps.keys(&[Key::Enter]);
+        steps.settle();
+        assert_eq!(*demo.0.lock().unwrap(), (0, 3));
+    }
+
+    /// A list of forty rows, more than the panel shows.
+    struct Rows;
+
+    impl App for Rows {
+        type Message = u64;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<u64> {
+            let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
+            s4_rui::View::new(view::list(rows, std::convert::identity).build())
+        }
+
+        fn update(&mut self, _row: u64, _cx: &mut Cx<u64>) {}
+    }
+
+    /// Keys that scroll a list under a gaze held still keep the focus: the row
+    /// then under the gaze counts as dwelt on.
+    #[test]
+    fn keys_scrolling_a_list_under_the_gaze_keep_the_focus() {
+        let mut steps = Steps::new(Rows);
+        let ((first, at), start) = (steps.target(0), Instant::now());
+        steps.gaze(Some(at), start);
+        steps.dwell(start + DWELL);
+        assert_eq!(steps.viewer.focus, Some(first));
+        steps.keys(&[Key::Down; 39]);
+        let Target::Row { list, .. } = first else { panic!("{first:?}") };
+        let last = Some(Target::Row { list, index: 39 });
+        assert_eq!(steps.viewer.focus, last);
+        assert!(steps.viewer.gazed().is_some_and(|under| under != first), "scrolled under the gaze");
+        steps.gaze(Some(at), start + 2 * DWELL);
+        steps.dwell(start + 10 * DWELL);
+        assert_eq!(steps.viewer.focus, last);
+    }
+
+    /// Buttons a and b, and once one is pressed, a new one before them; all keyed.
+    #[derive(Default)]
+    struct Grows(bool);
+
+    impl App for Grows {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let new = self.0.then(|| view::button_at(Id::root("new"), "new", ()));
+            let column = new.into_iter().fold(view::column(), |column, new| column.child(new));
+            let [a, b] = ["a", "b"].map(|name| view::button_at(Id::root(name), name, ()));
+            s4_rui::View::new(column.child(a).child(b))
+        }
+
+        fn update(&mut self, _press: (), _cx: &mut Cx<()>) {
+            self.0 = true;
+        }
+    }
+
+    /// A layout that puts another target under a gaze held still starts no
+    /// dwell: the focus a key moved stays.
+    #[test]
+    fn a_layout_never_starts_a_dwell() {
+        let mut steps = Steps::new(Grows::default());
+        let ([(a, at), (b, _)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
+        steps.gaze(Some(at), start);
+        steps.dwell(start + DWELL);
+        assert_eq!(steps.viewer.focus, Some(a));
+        steps.keys(&[Key::Tab, Key::Enter]);
+        steps.settle();
+        steps.lay_out();
+        assert_eq!(steps.viewer.focus, Some(b));
+        assert!(steps.viewer.gazed().is_some_and(|under| under != a), "another target is under the gaze");
+        steps.gaze(Some(at), start + 2 * DWELL);
+        steps.dwell(start + 10 * DWELL);
+        assert_eq!(steps.viewer.focus, Some(b));
+    }
+
+    /// The first layout under a gaze held still keeps the focus where the
+    /// document says.
+    #[test]
+    fn the_first_layout_under_the_gaze_keeps_the_document_s_focus() {
+        let at = Steps::new(Hides::default()).target(1).1;
+        let (mut steps, start) = (Steps::connected(Hides::default()), Instant::now());
+        steps.gaze(Some(at), start);
+        steps.lay_out();
+        steps.dwell(start + 10 * DWELL);
+        assert_eq!(steps.viewer.gazed(), Some(steps.target(1).0));
+        assert_eq!(steps.viewer.focus, Some(steps.target(0).0));
+    }
+
+    /// Buttons a, b and c, keyed: a focused by the app at its start, and c once
+    /// one is pressed.
+    struct Moves;
+
+    impl App for Moves {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let buttons = ["a", "b", "c"].map(|name| view::button_at(Id::root(name), name, ()));
+            s4_rui::View::new(buttons.into_iter().fold(view::column(), |column, button| column.child(button)))
+        }
+
+        fn update(&mut self, _press: (), cx: &mut Cx<()>) {
+            cx.focus(Id::root("c"));
+        }
+
+        fn start(&mut self, cx: &mut Cx<()>) {
+            cx.focus(Id::root("a"));
+        }
+    }
+
+    /// A dwell under way goes on through a layout that keeps the focus and what
+    /// is under the gaze, and ends at one where the document moves the focus.
+    #[test]
+    fn a_layout_keeps_a_dwell_unless_the_document_moves_the_focus() {
+        let demo = Demo::default();
+        let mut steps = Steps::new(demo.clone());
+        let ((minus, at), start) = (steps.target(0), Instant::now());
+        steps.keys(&[Key::Tab, Key::Tab, Key::Enter]);
+        steps.gaze(Some(at), start);
+        steps.settle();
+        steps.lay_out();
+        assert_eq!(*demo.0.lock().unwrap(), (1, 0));
+        steps.dwell(start + DWELL);
+        assert_eq!(steps.viewer.focus, Some(minus));
+        let mut steps = Steps::new(Moves);
+        let ([(a, _), (b, at), (c, _)], start) = ([0, 1, 2].map(|n| steps.target(n)), Instant::now());
+        assert_eq!(steps.viewer.focus, Some(a));
+        steps.keys(&[Key::Enter]);
+        steps.gaze(Some(at), start);
+        steps.settle();
+        steps.lay_out();
+        assert_eq!((steps.viewer.focus, steps.viewer.gazed()), (Some(c), Some(b)));
+        steps.dwell(start + 10 * DWELL);
+        assert_eq!(steps.viewer.focus, Some(c));
+    }
+
+    /// Through the view's thread: the gaze resting on + focuses it, and Enter
+    /// presses it.
+    #[test]
+    fn the_gaze_focuses_through_the_view_s_thread() {
+        let at = Steps::new(Demo::default()).target(1).1;
+        let (mut views, demo) = (Views::default(), Demo::default());
+        let mut server = shown(&mut views, &demo);
+        let drawn = views.shown()[0].clone().unwrap();
+        views.gaze(0, Some(at.map(f32::from)));
+        until(&views, &mut [&mut server], |shown| shown[0].as_ref().is_some_and(|now| !Arc::ptr_eq(now, &drawn)));
+        keyed(&views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
     /// The chrome is above its panel: the app's name, then its status after it.

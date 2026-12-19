@@ -149,10 +149,14 @@ stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, and says "connecting…", "content left out", or "ended" and why,
   in the shell's words.
-- **Keys:** the shell reads the keyboards it is given (`rusty-input`), and each
-  key goes to the view's thread on the panel the head faces, which moves the
-  focus or presses what it is on. The key model, the shell's own until S4's
-  keyboard navigator, is in [keys.rs](../shell/src/keys.rs).
+- **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
+  and each key goes to the view's thread on the panel the head faces, which moves
+  the focus or presses what it is on. The key model, the shell's own until S4's
+  keyboard navigator, is in [keys.rs](../shell/src/keys.rs). The gaze, where the
+  head looks on that panel while glasses track it, goes there too: once it comes
+  on a button or a row anew and rests there 150 ms, it moves the focus there, but
+  never presses. Held still, it never takes the focus, so whichever moved the
+  focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, and how their reports
