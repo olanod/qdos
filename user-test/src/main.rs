@@ -38,7 +38,7 @@ use rustix::{
     net::SendFlags,
 };
 use rusty_drm::ModeInfo;
-use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, InputEvent, KeyState, codes};
+use rusty_input::{Device, DeviceId, INPUT_EVENT_SIZE, KeyState, codes};
 use serde::{Deserialize, Serialize};
 
 /// What it says on a conduit to another app: its app's name.
@@ -401,12 +401,11 @@ const READS: usize = 16;
 
 /// Prints each key pressed or released that `device` has; false once it fails.
 fn read_keys(id: u32, device: &Device) -> bool {
-    let mut events = [InputEvent::default(); 16];
     loop {
-        match device.read_pending(&mut events) {
-            Ok(0) => return true,
-            Ok(n) => {
-                for event in events[..n].iter().filter(|e| e.kind == codes::EV_KEY) {
+        match rusty_input::read(device) {
+            Ok(events) if events.is_empty() => return true,
+            Ok(events) => {
+                for event in events.iter().filter(|e| e.kind == codes::EV_KEY) {
                     match KeyState::from_value(event.value) {
                         Some(KeyState::Pressed) => eprintln!("read: input {id}: key {} pressed", event.code),
                         Some(KeyState::Released) => eprintln!("read: input {id}: key {} released", event.code),

@@ -14,7 +14,8 @@ use rustix::ioctl::{Direction, Ioctl, IoctlOutput, Opcode, opcode};
 
 use crate::codes;
 use crate::error::{Error, Result};
-use crate::sys::{self, InputEvent};
+use crate::event::InputEvent;
+use crate::sys;
 
 const U: u8 = b'U';
 const UINPUT_MAX_NAME_SIZE: usize = 80;
@@ -115,12 +116,12 @@ struct UiGetSysname<'a> {
 }
 
 impl<'a> UiGetSysname<'a> {
+    /// At most `sys::MAX_SIZE` bytes of `buf`, which its opcode says.
     fn new(buf: &'a mut [u8]) -> Self {
-        Self {
-            // UI_GET_SYSNAME(len) = _IOC(_IOC_READ, 'U', 44, len)
-            opcode: opcode::from_components(Direction::Read, U, 44, buf.len()),
-            buf,
-        }
+        let len = buf.len().min(sys::MAX_SIZE);
+        let buf = buf.get_mut(..len).unwrap_or_default();
+        // UI_GET_SYSNAME(len) = _IOC(_IOC_READ, 'U', 44, len)
+        Self { opcode: opcode::from_components(Direction::Read, U, 44, buf.len()), buf }
     }
 }
 
@@ -259,16 +260,19 @@ impl VirtualKeyboard {
         }
 
         // Populate uinput_setup and register
-        let mut setup = UinputSetup::default();
-        setup.id = InputId {
-            bustype: 0x03, // BUS_USB
-            vendor: 0xdead,
-            product: 0xbeef,
-            version: 1,
+        let mut setup = UinputSetup {
+            id: InputId {
+                bustype: 0x03, // BUS_USB
+                vendor: 0xdead,
+                product: 0xbeef,
+                version: 1,
+            },
+            ..UinputSetup::default()
         };
-        let name_bytes = name.as_bytes();
-        let n = name_bytes.len().min(UINPUT_MAX_NAME_SIZE - 1);
-        setup.name[..n].copy_from_slice(&name_bytes[..n]);
+        // At most all but the last byte, which stays NUL.
+        for (to, from) in setup.name.iter_mut().take(UINPUT_MAX_NAME_SIZE - 1).zip(name.bytes()) {
+            *to = from;
+        }
 
         unsafe {
             rustix::ioctl::ioctl(&fd, rustix::ioctl::Setter::<{ UI_DEV_SETUP }, UinputSetup>::new(setup))
@@ -308,7 +312,7 @@ impl VirtualKeyboard {
 
     fn write_event(&self, kind: u16, code: u16, value: i32) -> Result<()> {
         let ev = InputEvent { tv_sec: 0, tv_usec: 0, kind, code, value };
-        rustix::io::write(self.fd.as_fd(), sys::as_bytes(&ev)).map(|_| ()).map_err(Error::from)
+        rustix::io::write(self.fd.as_fd(), &ev.to_bytes()).map(|_| ()).map_err(Error::from)
     }
 }
 
@@ -326,15 +330,13 @@ fn sys_name_to_event_index(fd: &impl AsFd) -> Option<u32> {
     // the single `eventN` child directory.
     let mut buf = [0u8; 128];
     let n = unsafe { rustix::ioctl::ioctl(fd.as_fd(), UiGetSysname::new(&mut buf)) }.ok()?;
-    let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
-    let sys_name = std::str::from_utf8(&buf[..end]).ok()?;
+    let sys_name = std::str::from_utf8(buf.get(..n)?.split(|&b| b == 0).next()?).ok()?;
 
     // Find the eventN entry under /sys/devices/virtual/input/<sys_name>/
     let path = String::from("/sys/devices/virtual/input/") + sys_name;
     let dir_fd =
         rustix::fs::open(&path[..], OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
-    let mut dir = rustix::fs::Dir::read_from(&dir_fd).ok()?;
-    while let Some(entry) = dir.next() {
+    for entry in rustix::fs::Dir::read_from(&dir_fd).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name().to_bytes();
         let Ok(name) = std::str::from_utf8(name) else {

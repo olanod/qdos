@@ -9,3 +9,6 @@ uinput = []
 
 [dependencies]
 rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["fs", "pipe"] }

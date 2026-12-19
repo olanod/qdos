@@ -395,10 +395,11 @@ An update bundle is one file, read from the start of a disk:
 - **Untrusted input** (the MCU's link and ROM, update bundles, disks' GPTs, the boot
   state, what apps send, what glasses send, the S4 messages between an app and the
   shell) is parsed by crates that forbid `unsafe` and deny indexing, `unwrap`,
-  `expect` and `panic`. `just test` runs clippy on them, and on S4's
-  `s4-protocol`, whose lints Cargo caps as a git dependency. Its CBOR decoders,
-  `ciborium` and `half`, are taken as `postcard` is, behind S4's check of the
-  bytes' depth and lengths first.
+  `expect` and `panic`; what input devices send, by `rusty-input`, which denies
+  the same and whose ioctls are its only `unsafe`. `just test` runs clippy on
+  them, and on S4's `s4-protocol`, whose lints Cargo caps as a git dependency.
+  Its CBOR decoders, `ciborium` and `half`, are taken as `postcard` is, behind
+  S4's check of the bytes' depth and lengths first.
 - **Privileges:** each app and the companion has its own uid, no capabilities and
   its own cgroup with its own limits, which every kill takes whole. The apps together
   may use all memory but 256 MiB. Module loading, SysRq and user namespaces are off;
