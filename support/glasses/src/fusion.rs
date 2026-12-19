@@ -66,10 +66,9 @@ struct Window {
 
 impl Fusion {
     /// What turns a direction in the head's frame into the world's, whose y is up
-    /// and whose -z is where the head faced at the first sample; the identity before
-    /// it.
-    pub fn orientation(&self) -> Quat {
-        self.orientation.unwrap_or(Quat::IDENTITY)
+    /// and whose -z is where the head faced at the first sample; none before it.
+    pub fn orientation(&self) -> Option<Quat> {
+        self.orientation
     }
 
     /// Turns the world about up so that ahead is where the head faces. Returns how
@@ -199,14 +198,14 @@ mod tests {
         };
         fusion.orientation = Some(pitched(40.0, -20.0));
         assert!((fusion.recenter().unwrap() - 40f32.to_radians()).abs() < 1e-5);
-        let facing = fusion.orientation().rotate(AHEAD);
+        let facing = fusion.orientation().unwrap().rotate(AHEAD);
         let down = -20f32.to_radians();
         assert!(near(facing, [0.0, down.sin(), -down.cos()], 1e-5), "{facing:?}");
         assert!(fusion.recenter().unwrap().abs() < 1e-5);
         // Looking nearly straight down, nothing is recentered.
         fusion.orientation = Some(pitched(40.0, -85.0));
         assert_eq!(fusion.recenter(), None);
-        assert_eq!(fusion.orientation(), pitched(40.0, -85.0));
+        assert_eq!(fusion.orientation(), Some(pitched(40.0, -85.0)));
     }
 
     /// A quarter turn a second to the left, for a second, faces left.
@@ -215,7 +214,7 @@ mod tests {
         let mut fusion = Fusion::default();
         feed(&mut fusion, 0, 1, [0.0, FRAC_PI_2, 0.0], LEVEL);
         fusion.update(&Sample { time: 1_000_000_000, gyro: [0.0; 3], accel: LEVEL });
-        let facing = fusion.orientation().rotate(AHEAD);
+        let facing = fusion.orientation().unwrap().rotate(AHEAD);
         assert!(near(facing, [-1.0, 0.0, 0.0], 0.01), "{facing:?}");
     }
 
@@ -226,7 +225,7 @@ mod tests {
         let mut fusion = Fusion::default();
         let tilted = Quat::from_rotation_vector([30f32.to_radians(), 0.0, 0.0]).conjugate().rotate(LEVEL);
         fusion.update(&Sample { time: 5, gyro: [0.0; 3], accel: tilted });
-        let facing = fusion.orientation().rotate(AHEAD);
+        let facing = fusion.orientation().unwrap().rotate(AHEAD);
         assert!(near(facing, [0.0, 0.5, -0.866], 1e-3), "{facing:?}");
     }
 
@@ -236,7 +235,7 @@ mod tests {
     #[test]
     fn gravity_keeps_pitch_from_drifting() {
         let mut fusion = Fusion::default();
-        let up = |fusion: &Fusion| fusion.orientation().conjugate().rotate([0.0, 1.0, 0.0]);
+        let up = |fusion: &Fusion| fusion.orientation().unwrap().conjugate().rotate([0.0, 1.0, 0.0]);
         feed(&mut fusion, 0, 30, [0.1, 0.0, 0.0], LEVEL);
         let at_30 = degrees(up(&fusion), [0.0, 1.0, 0.0]);
         feed(&mut fusion, 30_000, 30, [0.1, 0.0, 0.0], LEVEL);
@@ -251,9 +250,9 @@ mod tests {
         let mut fusion = Fusion::default();
         let bias = [0.01, 0.01, 0.01];
         feed(&mut fusion, 0, 60, bias, LEVEL);
-        let before = fusion.orientation().rotate(AHEAD);
+        let before = fusion.orientation().unwrap().rotate(AHEAD);
         feed(&mut fusion, 60_000, 10, bias, LEVEL);
-        let drift = degrees(fusion.orientation().rotate(AHEAD), before);
+        let drift = degrees(fusion.orientation().unwrap().rotate(AHEAD), before);
         assert!(drift < 0.2, "{drift}°");
     }
 
@@ -270,7 +269,7 @@ mod tests {
             fusion.update(&Sample { time: ms * 1_000_000, gyro, accel: LEVEL });
         }
         let expected = Quat::from_rotation_vector([0.0, turn * 20.0, 0.0]).rotate(AHEAD);
-        let off = degrees(fusion.orientation().rotate(AHEAD), expected);
+        let off = degrees(fusion.orientation().unwrap().rotate(AHEAD), expected);
         assert!(off < 0.5, "{off}° off");
     }
 
@@ -292,7 +291,8 @@ mod tests {
         for ms in 0..minutes * 60_000u64 {
             let t = ms as f32 * dt;
             let small = |phase: f32| {
-                0.5f32.to_radians() * (TAU * 0.25 * t + phase).sin() + 0.3f32.to_radians() * (TAU * 0.7 * t + phase).sin()
+                0.5f32.to_radians() * (TAU * 0.25 * t + phase).sin()
+                    + 0.3f32.to_radians() * (TAU * 0.7 * t + phase).sin()
             };
             // 10 s into each minute, over 2 s each way.
             let turn = match t % 60.0 {
@@ -306,7 +306,7 @@ mod tests {
             let gyro = zip(moving, noise.next(), |w, n| w + n + bias);
             fusion.update(&Sample { time: ms * 1_000_000, gyro, accel: truth.conjugate().rotate(LEVEL) });
             if ms % 1000 == 0 && t > 60.0 {
-                let off = (heading(fusion.orientation()) - heading(truth) + 540.0) % 360.0 - 180.0;
+                let off = (heading(fusion.orientation().unwrap()) - heading(truth) + 540.0) % 360.0 - 180.0;
                 worst = worst.max(off.abs());
             }
         }
@@ -323,6 +323,6 @@ mod tests {
             fusion.update(&Sample { time, gyro, accel: LEVEL });
         }
         fusion.update(&Sample { time: 0, gyro: [0.0; 3], accel: [f32::INFINITY; 3] });
-        assert_eq!(fusion.orientation(), Quat::IDENTITY);
+        assert_eq!(fusion.orientation(), Some(Quat::IDENTITY));
     }
 }

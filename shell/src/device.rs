@@ -152,7 +152,8 @@ impl Device {
         Ok(came_back)
     }
 
-    pub fn orientation(&self) -> Quat {
+    /// The head's orientation, once the sensor gave it.
+    pub fn orientation(&self) -> Option<Quat> {
         self.fusion.orientation()
     }
 
