@@ -40,11 +40,7 @@ struct UinputSetup {
 
 impl Default for UinputSetup {
     fn default() -> Self {
-        Self {
-            id: InputId::default(),
-            name: [0; UINPUT_MAX_NAME_SIZE],
-            ff_effects_max: 0,
-        }
+        Self { id: InputId::default(), name: [0; UINPUT_MAX_NAME_SIZE], ff_effects_max: 0 }
     }
 }
 
@@ -105,15 +101,8 @@ unsafe impl<const OPCODE: Opcode> Ioctl for UinputIntArg<OPCODE> {
         self.value as usize as *mut c_void
     }
 
-    unsafe fn output_from_ptr(
-        out: IoctlOutput,
-        _ptr: *mut c_void,
-    ) -> rustix::io::Result<()> {
-        if out < 0 {
-            Err(Errno::from_raw_os_error(-out))
-        } else {
-            Ok(())
-        }
+    unsafe fn output_from_ptr(out: IoctlOutput, _ptr: *mut c_void) -> rustix::io::Result<()> {
+        if out < 0 { Err(Errno::from_raw_os_error(-out)) } else { Ok(()) }
     }
 }
 
@@ -147,15 +136,8 @@ unsafe impl<'a> Ioctl for UiGetSysname<'a> {
         self.buf.as_mut_ptr().cast()
     }
 
-    unsafe fn output_from_ptr(
-        out: IoctlOutput,
-        _ptr: *mut c_void,
-    ) -> rustix::io::Result<usize> {
-        if out < 0 {
-            Err(Errno::from_raw_os_error(-out))
-        } else {
-            Ok(out as usize)
-        }
+    unsafe fn output_from_ptr(out: IoctlOutput, _ptr: *mut c_void) -> rustix::io::Result<usize> {
+        if out < 0 { Err(Errno::from_raw_os_error(-out)) } else { Ok(out as usize) }
     }
 }
 
@@ -174,56 +156,105 @@ impl VirtualKeyboard {
     /// corresponding `/dev/input/eventN` node may take a few milliseconds to
     /// appear — callers should give it a brief grace period before opening.
     pub fn create(name: &str) -> Result<Self> {
-        let fd = rustix::fs::open(
-            "/dev/uinput",
-            OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(Error::from)?;
+        let fd = rustix::fs::open("/dev/uinput", OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+            .map_err(Error::from)?;
 
         // Enable EV_KEY capability
         unsafe {
-            rustix::ioctl::ioctl(
-                &fd,
-                UinputIntArg::<{ UI_SET_EVBIT }>::new(codes::EV_KEY as i32),
-            )
-            .map_err(Error::from)?;
+            rustix::ioctl::ioctl(&fd, UinputIntArg::<{ UI_SET_EVBIT }>::new(codes::EV_KEY as i32))
+                .map_err(Error::from)?;
         }
 
         // Enable the full set of keys rusty-input's classifier looks for,
         // plus the text keys.
         let keys: &[u16] = &[
             codes::KEY_ESC,
-            codes::KEY_1, codes::KEY_2, codes::KEY_3, codes::KEY_4, codes::KEY_5,
-            codes::KEY_6, codes::KEY_7, codes::KEY_8, codes::KEY_9, codes::KEY_0,
-            codes::KEY_MINUS, codes::KEY_EQUAL, codes::KEY_BACKSPACE, codes::KEY_TAB,
-            codes::KEY_Q, codes::KEY_W, codes::KEY_E, codes::KEY_R, codes::KEY_T,
-            codes::KEY_Y, codes::KEY_U, codes::KEY_I, codes::KEY_O, codes::KEY_P,
-            codes::KEY_LEFTBRACE, codes::KEY_RIGHTBRACE, codes::KEY_ENTER,
+            codes::KEY_1,
+            codes::KEY_2,
+            codes::KEY_3,
+            codes::KEY_4,
+            codes::KEY_5,
+            codes::KEY_6,
+            codes::KEY_7,
+            codes::KEY_8,
+            codes::KEY_9,
+            codes::KEY_0,
+            codes::KEY_MINUS,
+            codes::KEY_EQUAL,
+            codes::KEY_BACKSPACE,
+            codes::KEY_TAB,
+            codes::KEY_Q,
+            codes::KEY_W,
+            codes::KEY_E,
+            codes::KEY_R,
+            codes::KEY_T,
+            codes::KEY_Y,
+            codes::KEY_U,
+            codes::KEY_I,
+            codes::KEY_O,
+            codes::KEY_P,
+            codes::KEY_LEFTBRACE,
+            codes::KEY_RIGHTBRACE,
+            codes::KEY_ENTER,
             codes::KEY_LEFTCTRL,
-            codes::KEY_A, codes::KEY_S, codes::KEY_D, codes::KEY_F, codes::KEY_G,
-            codes::KEY_H, codes::KEY_J, codes::KEY_K, codes::KEY_L,
-            codes::KEY_SEMICOLON, codes::KEY_APOSTROPHE, codes::KEY_GRAVE,
-            codes::KEY_LEFTSHIFT, codes::KEY_BACKSLASH,
-            codes::KEY_Z, codes::KEY_X, codes::KEY_C, codes::KEY_V, codes::KEY_B,
-            codes::KEY_N, codes::KEY_M, codes::KEY_COMMA, codes::KEY_DOT, codes::KEY_SLASH,
-            codes::KEY_RIGHTSHIFT, codes::KEY_LEFTALT, codes::KEY_SPACE, codes::KEY_CAPSLOCK,
-            codes::KEY_F1, codes::KEY_F2, codes::KEY_F3, codes::KEY_F4, codes::KEY_F5,
-            codes::KEY_F6, codes::KEY_F7, codes::KEY_F8, codes::KEY_F9, codes::KEY_F10,
-            codes::KEY_F11, codes::KEY_F12,
-            codes::KEY_RIGHTCTRL, codes::KEY_RIGHTALT,
-            codes::KEY_HOME, codes::KEY_UP, codes::KEY_PAGEUP,
-            codes::KEY_LEFT, codes::KEY_RIGHT, codes::KEY_END, codes::KEY_DOWN,
-            codes::KEY_PAGEDOWN, codes::KEY_INSERT, codes::KEY_DELETE,
-            codes::KEY_LEFTMETA, codes::KEY_RIGHTMETA,
+            codes::KEY_A,
+            codes::KEY_S,
+            codes::KEY_D,
+            codes::KEY_F,
+            codes::KEY_G,
+            codes::KEY_H,
+            codes::KEY_J,
+            codes::KEY_K,
+            codes::KEY_L,
+            codes::KEY_SEMICOLON,
+            codes::KEY_APOSTROPHE,
+            codes::KEY_GRAVE,
+            codes::KEY_LEFTSHIFT,
+            codes::KEY_BACKSLASH,
+            codes::KEY_Z,
+            codes::KEY_X,
+            codes::KEY_C,
+            codes::KEY_V,
+            codes::KEY_B,
+            codes::KEY_N,
+            codes::KEY_M,
+            codes::KEY_COMMA,
+            codes::KEY_DOT,
+            codes::KEY_SLASH,
+            codes::KEY_RIGHTSHIFT,
+            codes::KEY_LEFTALT,
+            codes::KEY_SPACE,
+            codes::KEY_CAPSLOCK,
+            codes::KEY_F1,
+            codes::KEY_F2,
+            codes::KEY_F3,
+            codes::KEY_F4,
+            codes::KEY_F5,
+            codes::KEY_F6,
+            codes::KEY_F7,
+            codes::KEY_F8,
+            codes::KEY_F9,
+            codes::KEY_F10,
+            codes::KEY_F11,
+            codes::KEY_F12,
+            codes::KEY_RIGHTCTRL,
+            codes::KEY_RIGHTALT,
+            codes::KEY_HOME,
+            codes::KEY_UP,
+            codes::KEY_PAGEUP,
+            codes::KEY_LEFT,
+            codes::KEY_RIGHT,
+            codes::KEY_END,
+            codes::KEY_DOWN,
+            codes::KEY_PAGEDOWN,
+            codes::KEY_INSERT,
+            codes::KEY_DELETE,
+            codes::KEY_LEFTMETA,
+            codes::KEY_RIGHTMETA,
         ];
         for &key in keys {
             unsafe {
-                rustix::ioctl::ioctl(
-                    &fd,
-                    UinputIntArg::<{ UI_SET_KEYBIT }>::new(key as i32),
-                )
-                .map_err(Error::from)?;
+                rustix::ioctl::ioctl(&fd, UinputIntArg::<{ UI_SET_KEYBIT }>::new(key as i32)).map_err(Error::from)?;
             }
         }
 
@@ -240,14 +271,10 @@ impl VirtualKeyboard {
         setup.name[..n].copy_from_slice(&name_bytes[..n]);
 
         unsafe {
-            rustix::ioctl::ioctl(
-                &fd,
-                rustix::ioctl::Setter::<{ UI_DEV_SETUP }, UinputSetup>::new(setup),
-            )
-            .map_err(Error::from)?;
-
-            rustix::ioctl::ioctl(&fd, rustix::ioctl::NoArg::<{ UI_DEV_CREATE }>::new())
+            rustix::ioctl::ioctl(&fd, rustix::ioctl::Setter::<{ UI_DEV_SETUP }, UinputSetup>::new(setup))
                 .map_err(Error::from)?;
+
+            rustix::ioctl::ioctl(&fd, rustix::ioctl::NoArg::<{ UI_DEV_CREATE }>::new()).map_err(Error::from)?;
         }
 
         // Resolve the /dev/input/eventN index
@@ -280,26 +307,15 @@ impl VirtualKeyboard {
     }
 
     fn write_event(&self, kind: u16, code: u16, value: i32) -> Result<()> {
-        let ev = InputEvent {
-            tv_sec: 0,
-            tv_usec: 0,
-            kind,
-            code,
-            value,
-        };
-        rustix::io::write(self.fd.as_fd(), sys::as_bytes(&ev))
-            .map(|_| ())
-            .map_err(Error::from)
+        let ev = InputEvent { tv_sec: 0, tv_usec: 0, kind, code, value };
+        rustix::io::write(self.fd.as_fd(), sys::as_bytes(&ev)).map(|_| ()).map_err(Error::from)
     }
 }
 
 impl Drop for VirtualKeyboard {
     fn drop(&mut self) {
         unsafe {
-            let _ = rustix::ioctl::ioctl(
-                self.fd.as_fd(),
-                rustix::ioctl::NoArg::<{ UI_DEV_DESTROY }>::new(),
-            );
+            let _ = rustix::ioctl::ioctl(self.fd.as_fd(), rustix::ioctl::NoArg::<{ UI_DEV_DESTROY }>::new());
         }
     }
 }
@@ -315,12 +331,8 @@ fn sys_name_to_event_index(fd: &impl AsFd) -> Option<u32> {
 
     // Find the eventN entry under /sys/devices/virtual/input/<sys_name>/
     let path = String::from("/sys/devices/virtual/input/") + sys_name;
-    let dir_fd = rustix::fs::open(
-        &path[..],
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
+    let dir_fd =
+        rustix::fs::open(&path[..], OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok()?;
     let mut dir = rustix::fs::Dir::read_from(&dir_fd).ok()?;
     while let Some(entry) = dir.next() {
         let entry = entry.ok()?;
@@ -336,4 +348,3 @@ fn sys_name_to_event_index(fd: &impl AsFd) -> Option<u32> {
     }
     None
 }
-

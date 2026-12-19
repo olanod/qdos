@@ -70,33 +70,19 @@ pub(crate) struct ReadBytes<'a> {
 impl<'a> ReadBytes<'a> {
     /// `EVIOCGNAME(len)` — fetches the device name string.
     pub(crate) fn name(buf: &'a mut [u8]) -> Self {
-        Self {
-            opcode: opcode::from_components(Direction::Read, E, 0x06, buf.len()),
-            buf,
-        }
+        Self { opcode: opcode::from_components(Direction::Read, E, 0x06, buf.len()), buf }
     }
 
     /// `EVIOCGBIT(0, len)` — fetches the supported event-type bitmap.
     pub(crate) fn supported_event_types(buf: &'a mut [u8]) -> Self {
-        Self {
-            opcode: opcode::from_components(Direction::Read, E, 0x20, buf.len()),
-            buf,
-        }
+        Self { opcode: opcode::from_components(Direction::Read, E, 0x20, buf.len()), buf }
     }
 
     /// `EVIOCGBIT(ev_type, len)` — fetches the supported codes bitmap for a
     /// given event type (e.g. `EV_KEY`, `EV_ABS`).
     pub(crate) fn supported_codes(ev_type: u8, buf: &'a mut [u8]) -> Self {
         debug_assert!(ev_type <= 0x1f);
-        Self {
-            opcode: opcode::from_components(
-                Direction::Read,
-                E,
-                0x20 + ev_type,
-                buf.len(),
-            ),
-            buf,
-        }
+        Self { opcode: opcode::from_components(Direction::Read, E, 0x20 + ev_type, buf.len()), buf }
     }
 }
 
@@ -112,15 +98,8 @@ unsafe impl<'a> Ioctl for ReadBytes<'a> {
         self.buf.as_mut_ptr().cast()
     }
 
-    unsafe fn output_from_ptr(
-        out: IoctlOutput,
-        _ptr: *mut c_void,
-    ) -> rustix::io::Result<Self::Output> {
-        if out < 0 {
-            Err(Errno::from_raw_os_error(-out))
-        } else {
-            Ok(out as usize)
-        }
+    unsafe fn output_from_ptr(out: IoctlOutput, _ptr: *mut c_void) -> rustix::io::Result<Self::Output> {
+        if out < 0 { Err(Errno::from_raw_os_error(-out)) } else { Ok(out as usize) }
     }
 }
 

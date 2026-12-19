@@ -61,10 +61,7 @@ impl Device {
         let name = read_name(fd.as_fd())?;
         let kind = classify(fd.as_fd())?;
 
-        Ok(Self {
-            info: DeviceInfo { id, name, kind },
-            fd,
-        })
+        Ok(Self { info: DeviceInfo { id, name, kind }, fd })
     }
 
     pub fn info(&self) -> &DeviceInfo {
@@ -158,8 +155,8 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
         let mut key_bits = [0u8; (codes::KEY_CNT + 7) / 8];
         read_bytes(fd, ReadBytes::supported_codes(codes::EV_KEY as u8, &mut key_bits))?;
 
-        let has_letters = sys::bit_set(&key_bits, codes::KEY_A as usize)
-            && sys::bit_set(&key_bits, codes::KEY_Z as usize);
+        let has_letters =
+            sys::bit_set(&key_bits, codes::KEY_A as usize) && sys::bit_set(&key_bits, codes::KEY_Z as usize);
         let has_btn_left = sys::bit_set(&key_bits, codes::BTN_LEFT as usize);
         let has_btn_touch = sys::bit_set(&key_bits, codes::BTN_TOUCH as usize);
         let has_btn_finger = sys::bit_set(&key_bits, codes::BTN_TOOL_FINGER as usize);
@@ -173,11 +170,7 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
         }
         if has_btn_touch && has_abs {
             // Distinguish touchpad (has BTN_TOOL_FINGER) from touchscreen
-            return Ok(if has_btn_finger {
-                DeviceKind::Touchpad
-            } else {
-                DeviceKind::Touchscreen
-            });
+            return Ok(if has_btn_finger { DeviceKind::Touchpad } else { DeviceKind::Touchscreen });
         }
         if has_btn_left && has_rel {
             return Ok(DeviceKind::Mouse);
@@ -187,4 +180,3 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
 
     Ok(DeviceKind::Other)
 }
-
