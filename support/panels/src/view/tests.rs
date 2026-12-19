@@ -172,6 +172,27 @@ fn enabled_buttons_are_targets() {
     assert_eq!(fills(&drawn(&layout, Some(on_target))), [PANEL, FOCUS, BUTTON, DISABLED]);
 }
 
+/// A layout has its buttons and rows as targets; the focus enters a list at its
+/// selected row, or else its first.
+#[test]
+fn a_list_is_entered_at_its_selected_row() {
+    let rows = |selected: Option<u64>| {
+        let list = view::list((0..3).map(|i| ListItem::new(format!("row {i}"))).collect(), |_| ());
+        match selected {
+            Some(selected) => list.selected(selected).build(),
+            None => list.build(),
+        }
+    };
+    for (selected, entered) in [(Some(2), 2), (None, 0)] {
+        let layout = laid_out(&document(view::column().button("On", ()).child(rows(selected))));
+        let (list, on) = (list_of(&layout), item(&layout, "On").node.unwrap());
+        assert_eq!(layout.entry(list), Some(Target::Row { list, index: entered }));
+        assert!(layout.has(Target::Button(on)) && layout.has(Target::Row { list, index: 1 }));
+        assert!(!layout.has(Target::Row { list, index: 3 }) && !layout.has(Target::Button(list)));
+        assert_eq!(layout.entry(on), None);
+    }
+}
+
 /// A disabled button drawn over an enabled one hides it from a point too.
 #[test]
 fn what_covers_a_target_hides_it() {

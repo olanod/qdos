@@ -181,10 +181,22 @@ impl Layout {
     }
 
     /// The target the app puts the focus on, if any: on a list, its selected row,
-    /// or else its first. On a full document, S4's focus is adopted: the user's
-    /// moves it from there.
+    /// or else its first. The shell adopts it at a view's first layout and once
+    /// the document moves its focus to a node; the user's keys move it from there.
     pub fn focus(&self) -> Option<Target> {
         self.focus
+    }
+
+    /// Whether `target` is one of the layout's.
+    pub fn has(&self, target: Target) -> bool {
+        self.items.iter().any(|item| Target::of(item) == Some(target))
+    }
+
+    /// Where the focus enters the list `list`: its selected row, or else its
+    /// first; none if it has no row.
+    pub fn entry(&self, list: NodeId) -> Option<Target> {
+        let at = self.items.iter().position(|item| item.node == Some(list))?;
+        first_row(&self.items, at)
     }
 }
 
