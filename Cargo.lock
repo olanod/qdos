@@ -1898,6 +1898,7 @@ dependencies = [
  "qdos",
  "rustix",
  "rusty-drm",
+ "rusty-input",
  "rusty-usb",
  "s4-conduit",
 ]

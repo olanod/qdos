@@ -52,6 +52,10 @@ const PANEL_QUADS: usize = panels::max_quads(VIEWPORT) + EXTRA_QUADS;
 /// The most vertices a frame draws: each panel and as much as it shows, and the
 /// reticle. About 250,000, 6 MB of each display buffer's vertex buffer.
 pub const MAX_VERTICES: usize = 6 * (PANELS * (1 + PANEL_QUADS) + 1);
+/// How far past a panel's edge the look turns before another panel is ahead, and
+/// how steeply pitched a head holds the panel it had ahead.
+const PAST: f32 = 5f32.to_radians();
+const STEEP: f32 = 60f32.to_radians();
 /// How far ahead of the eyes the reticle is, half the side of its quad, and its
 /// colour. Its disc is three quarters as wide as the quad: 3 cm in radius.
 const RETICLE_AT: f32 = 1.5;
@@ -157,6 +161,24 @@ pub fn placed(panel: usize, quads: impl IntoIterator<Item = Quad>) -> Vec<Vertex
         quad(top_left, across, down, [color; 2], uv)
     });
     placed.flatten().collect()
+}
+
+/// The panel the head faces, as `orientation` turns it, after `was`: the one
+/// whose middle is nearest in yaw to where the eyes look, but `was` until the
+/// look is `PAST` beyond its edge, or while the head is pitched more than
+/// `STEEP` up or down, as when looking at a keyboard, where yaw means little.
+pub fn ahead(orientation: Quat, was: usize) -> usize {
+    let [x, _, z] = orientation.rotate([0.0, 0.0, -1.0]);
+    if x.hypot(z) < STEEP.cos() {
+        return was;
+    }
+    // The middle of panel n is towards (-sin, 0, -cos) of n turns of a panel's.
+    let turns = (-x).atan2(-z) / (TAU / PANELS as f32);
+    let from_was = (turns - was as f32 + PANELS as f32 / 2.0).rem_euclid(PANELS as f32) - PANELS as f32 / 2.0;
+    if from_was.abs() <= 0.5 + PAST / (TAU / PANELS as f32) {
+        return was;
+    }
+    (turns.round() as i32).rem_euclid(PANELS as i32) as usize
 }
 
 /// The top left of `panel`, and the way across it to its right, a unit.
@@ -271,6 +293,32 @@ mod tests {
             assert!(near(vertex.at, [x, y, -1.0]), "{vertex:?}");
             assert_eq!(vertex.uv, [if x < 0.0 { 0.25 } else { 0.75 }, if y > 0.0 { 0.5 } else { 1.0 }]);
             assert_eq!(vertex.color, if y < 0.0 { bottom } else { top });
+        }
+    }
+
+    /// Ahead is the panel whose middle is nearest in yaw to the eyes' look,
+    /// however the head is pitched, but the one ahead before stays until the
+    /// look is 5° past its edge, and while the head is pitched steeply.
+    #[test]
+    fn ahead_is_the_panel_faced() {
+        let turned = |yaw: f32, pitch: f32| {
+            let pitch = Quat::from_rotation_vector([pitch.to_radians(), 0.0, 0.0]);
+            Quat::from_rotation_vector([0.0, yaw.to_radians(), 0.0]) * pitch
+        };
+        for (yaw, panel) in [(0.0, 0), (45.0, 1), (-45.0, 7), (-20.0, 0), (180.0, 4), (-170.0, 4)] {
+            for (pitch, was) in [(0.0, 0), (30.0, 3), (-55.0, 6), (0.0, 4)] {
+                assert_eq!(ahead(turned(yaw, pitch), was), panel, "{yaw}° {pitch}° after {was}");
+            }
+        }
+        // 22.5° is the edge between the first two; -22.5° between the last and the
+        // first; ±157.5° either side of behind.
+        let edges = [(26.0, 0, 0), (28.0, 0, 1), (19.0, 1, 1), (17.0, 1, 0), (-26.0, 0, 0), (-28.0, 0, 7)];
+        let round = [(-19.0, 7, 7), (-17.0, 7, 0), (170.0, 4, 4), (-155.0, 4, 4), (-151.0, 4, 5), (151.0, 4, 3)];
+        for (yaw, was, panel) in edges.into_iter().chain(round) {
+            assert_eq!(ahead(turned(yaw, 0.0), was), panel, "{yaw}° after {was}");
+        }
+        for pitch in [-65.0, 70.0] {
+            assert_eq!(ahead(turned(90.0, pitch), 0), 0, "{pitch}°");
         }
     }
 

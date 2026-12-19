@@ -1,5 +1,5 @@
-//! The evdev codes from `linux/input-event-codes.h` that the classifier and the
-//! virtual keyboard use. Others can be given as numbers.
+//! The evdev codes from `linux/input-event-codes.h` that the classifier, the
+//! virtual keyboard and the shell use. Others can be given as numbers.
 
 // -- Event types (struct input_event::type) --
 
@@ -10,6 +10,8 @@ pub const EV_ABS: u16 = 0x03;
 
 // -- Sync codes --
 pub const SYN_REPORT: u16 = 0;
+/// The device's buffer overran: events were lost until the next report.
+pub const SYN_DROPPED: u16 = 3;
 
 // -- Key codes: the virtual keyboard's, of which the classifier uses A and Z --
 
@@ -82,6 +84,7 @@ pub const KEY_F9: u16 = 67;
 pub const KEY_F10: u16 = 68;
 pub const KEY_F11: u16 = 87;
 pub const KEY_F12: u16 = 88;
+pub const KEY_KPENTER: u16 = 96;
 pub const KEY_RIGHTCTRL: u16 = 97;
 pub const KEY_RIGHTALT: u16 = 100;
 pub const KEY_HOME: u16 = 102;

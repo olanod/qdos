@@ -102,9 +102,9 @@ The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
 panels around the viewer, in the world, showing the apps' views, and a round
 reticle ahead of the eyes, on the head, on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The
-`shell` distro runs it with `display`, `gpu` and `glasses`, as an optional app,
-beside the demo app, optional too, whose view it shows, and the stand-in with
-`input` and `power`; `dev` leaves it out, as the VMs have no GPU it draws with.
+`shell` distro runs it with `display`, `gpu`, `glasses` and `input`, as an
+optional app, beside the demo app, optional too, whose view it shows, and the
+stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -149,6 +149,10 @@ beside the demo app, optional too, whose view it shows, and the stand-in with
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, and says "connecting…", "content left out", or "ended" and why,
   in the shell's words.
+- **Keys:** the shell reads the keyboards it is given (`rusty-input`), and each
+  key goes to the view's thread on the panel the head faces, which moves the
+  focus or presses what it is on. The key model, the shell's own until S4's
+  keyboard navigator, is in [keys.rs](../shell/src/keys.rs).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, and how their reports
