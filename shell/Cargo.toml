@@ -17,6 +17,7 @@ libloading = "0.8"
 qdos = { path = "../qdos" }
 rustix = { workspace = true, features = ["event", "pipe"] }
 rusty-drm = { path = "../support/rusty-drm" }
+rusty-input = { path = "../support/rusty-input" }
 rusty-usb = { path = "../support/rusty-usb" }
 s4-conduit = { path = "../support/s4-conduit" }
 

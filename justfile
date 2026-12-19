@@ -70,6 +70,7 @@ test:
     cargo clippy -p gpt -- -D warnings
     cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p rusty-usb -- -D warnings
+    cargo clippy -p rusty-input --all-features -- -D warnings
     cargo clippy -p glasses -- -D warnings
     cargo clippy -p panels -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings

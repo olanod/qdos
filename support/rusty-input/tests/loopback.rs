@@ -46,21 +46,18 @@ fn open_device_with_retry(idx: u32) -> rusty_input::Result<Device> {
 }
 
 fn drain_events(device: &Device, timeout: Duration) -> Vec<InputEvent> {
-    let mut buf = [InputEvent::default(); 64];
     let mut out = Vec::new();
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        match device.read_pending(&mut buf) {
-            Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+        match rusty_input::read(device) {
+            Ok(events) if !events.is_empty() => out.extend(events),
             _ => thread::sleep(Duration::from_millis(5)),
         }
         // Once we've seen at least one KEY event, wait a tiny bit more for
         // trailing SYN then return.
         if out.iter().any(|e| e.kind == codes::EV_KEY) {
             thread::sleep(Duration::from_millis(10));
-            if let Ok(n) = device.read_pending(&mut buf) {
-                out.extend_from_slice(&buf[..n]);
-            }
+            out.extend(rusty_input::read(device).unwrap_or_default());
             return out;
         }
     }

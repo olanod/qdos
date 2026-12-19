@@ -1,5 +1,7 @@
 //! evdev device: opens `/dev/input/eventN`, queries capabilities, classifies.
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
@@ -61,34 +63,11 @@ impl Device {
         let name = read_name(fd.as_fd())?;
         let kind = classify(fd.as_fd())?;
 
-        Ok(Self {
-            info: DeviceInfo { id, name, kind },
-            fd,
-        })
+        Ok(Self { info: DeviceInfo { id, name, kind }, fd })
     }
 
     pub fn info(&self) -> &DeviceInfo {
         &self.info
-    }
-
-    /// Drain pending events. Returns the events read in this call; an empty
-    /// slice means the device is currently quiet (EAGAIN).
-    ///
-    /// `Device` implements [`AsFd`] so you can register it with an async
-    /// reactor (e.g. `tokio::io::unix::AsyncFd`) for readiness notifications,
-    /// then call this method to drain the socket.
-    pub fn read_pending(&self, out: &mut [sys::InputEvent]) -> Result<usize> {
-        let mut n = 0;
-        while n < out.len() {
-            match sys::read_event(&self.fd)? {
-                Some(ev) => {
-                    out[n] = ev;
-                    n += 1;
-                }
-                None => break,
-            }
-        }
-        Ok(n)
     }
 }
 
@@ -139,9 +118,9 @@ pub fn revoke(fd: impl AsFd) -> Result<()> {
 fn read_name(fd: BorrowedFd<'_>) -> Result<String> {
     let mut buf = [0u8; 256];
     let n = read_bytes(fd, ReadBytes::name(&mut buf))?;
-    // The kernel includes a trailing NUL — strip it and any trailing zeroes.
-    let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
-    Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+    // The kernel includes a trailing NUL: the name ends at the first.
+    let name = buf.get(..n).unwrap_or_default().split(|&b| b == 0).next().unwrap_or_default();
+    Ok(String::from_utf8_lossy(name).into_owned())
 }
 
 fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
@@ -155,11 +134,11 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
 
     // Read EV_KEY bitmap if present
     if has_key {
-        let mut key_bits = [0u8; (codes::KEY_CNT + 7) / 8];
+        let mut key_bits = [0u8; codes::KEY_CNT.div_ceil(8)];
         read_bytes(fd, ReadBytes::supported_codes(codes::EV_KEY as u8, &mut key_bits))?;
 
-        let has_letters = sys::bit_set(&key_bits, codes::KEY_A as usize)
-            && sys::bit_set(&key_bits, codes::KEY_Z as usize);
+        let has_letters =
+            sys::bit_set(&key_bits, codes::KEY_A as usize) && sys::bit_set(&key_bits, codes::KEY_Z as usize);
         let has_btn_left = sys::bit_set(&key_bits, codes::BTN_LEFT as usize);
         let has_btn_touch = sys::bit_set(&key_bits, codes::BTN_TOUCH as usize);
         let has_btn_finger = sys::bit_set(&key_bits, codes::BTN_TOOL_FINGER as usize);
@@ -173,11 +152,7 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
         }
         if has_btn_touch && has_abs {
             // Distinguish touchpad (has BTN_TOOL_FINGER) from touchscreen
-            return Ok(if has_btn_finger {
-                DeviceKind::Touchpad
-            } else {
-                DeviceKind::Touchscreen
-            });
+            return Ok(if has_btn_finger { DeviceKind::Touchpad } else { DeviceKind::Touchscreen });
         }
         if has_btn_left && has_rel {
             return Ok(DeviceKind::Mouse);
@@ -187,4 +162,3 @@ fn classify(fd: BorrowedFd<'_>) -> Result<DeviceKind> {
 
     Ok(DeviceKind::Other)
 }
-

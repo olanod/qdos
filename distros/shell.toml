@@ -1,6 +1,6 @@
 # `dev` with the shell on the display, turned as the glasses' motion sensor tracks the
 # head, for a board whose GPU it draws with: the A7Z. The demo app's view shows on a
-# panel. The stand-in keeps input and power.
+# panel, and the keyboards' keys go to the shell. The stand-in keeps power.
 [app.demo]
 package = "qdos-demo"
 grants = []
@@ -12,7 +12,7 @@ licences = ["support/s4-conduit/AGPL-3.0.txt"]
 
 [app.shell]
 package = "qdos-shell"
-grants = ["display", "gpu", "glasses"]
+grants = ["display", "gpu", "glasses", "input"]
 # Linked against musl, not eyra, to load Mesa's Vulkan driver from the board's
 # Alpine libraries.
 musl = true
@@ -25,4 +25,4 @@ licences = ["support/panels/fonts/OFL.txt", "support/s4-conduit/AGPL-3.0.txt"]
 
 [app.test]
 package = "qdos-user-test"
-grants = ["input", "power"]
+grants = ["power"]

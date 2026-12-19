@@ -11,18 +11,26 @@
 //! reads sysfs and uevents).
 //!
 //! All file descriptors are non-blocking and exposed via `AsFd`, so the
-//! consumer integrates them with whatever async reactor it uses.
+//! consumer integrates them with whatever async reactor it uses. [`read`]
+//! reads the events of any device's file, such as one an app is given.
+//!
+//! What a device sends is untrusted input: it is parsed in modules that forbid
+//! `unsafe`, and the crate denies indexing, `unwrap`, `expect` and `panic`
+//! outside tests. Its ioctls are its only `unsafe`.
+
+#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod codes;
 mod device;
 mod error;
+mod event;
 mod sys;
 #[cfg(feature = "uinput")]
 pub mod uinput;
 
 pub use device::{Device, DeviceId, DeviceInfo, DeviceKind, open, revoke};
 pub use error::{Error, Result};
-pub use sys::{INPUT_EVENT_SIZE, InputEvent};
+pub use event::{INPUT_EVENT_SIZE, InputEvent, read};
 
 /// Event-value semantics for an `EV_KEY` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

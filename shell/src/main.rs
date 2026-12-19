@@ -1,11 +1,12 @@
 //! The shell, the system's UI (#41): for now a ring of panels around the viewer,
 //! showing the views of the apps that have a conduit to it (`views`), and a reticle
 //! ahead of the eyes, on the display the system leases it, seen as the head turns,
-//! tracked by the glasses it is given, if any. An app granted `display`, `gpu` and
-//! `glasses` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion
-//! sensor that hangs, fails or is lost ends it, and the system starts it afresh; so
-//! does a GPU that is not there, after it says so. Glasses unplugged leave the view
-//! ahead.
+//! tracked by the glasses it is given, if any. The keys of the keyboards it is
+//! given go to the view on the panel the head faces (`keys`). An app granted
+//! `display`, `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The
+//! shell"). A GPU, display or motion sensor that hangs, fails or is lost ends it,
+//! and the system starts it afresh; so does a GPU that is not there, after it says
+//! so. Glasses unplugged leave the view ahead.
 //!
 //! The glasses' display is kept in one picture to both eyes (`device`). Their
 //! DisplayPort sink shows a picture again only after a fresh lease and mode set, so
@@ -16,6 +17,7 @@
 mod device;
 mod display;
 mod gpu;
+mod keys;
 mod scene;
 mod views;
 
@@ -32,13 +34,14 @@ use std::{
 use glasses::{Model, Quat};
 use qdos::{
     CONNECTION_FD, Event, System, Update, display::Event as DisplayEvent, glasses::Event as GlassesEvent,
-    system::Event as SystemEvent,
+    input::Event as InputEvent, system::Event as SystemEvent,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use device::Device;
 use display::{Display, Found};
 use gpu::Gpu;
+use keys::Keyboards;
 use scene::{Ring, Scene, Vertex};
 use views::Views;
 
@@ -162,7 +165,9 @@ fn run(connection: OwnedFd) -> Result<End> {
     let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
     let ring = Ring::new(&gpu.name);
-    let mut views = Views::default();
+    let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
+    // The panel the keys go to.
+    let mut ahead = 0;
     let system = System::connect(connection)?;
     system.ready()?;
     // And when the glasses' display has settled, once it came back to one picture.
@@ -178,6 +183,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         let mut fds = vec![PollFd::new(&system, PollFlags::IN)];
         fds.extend(screen.display().map(|display| PollFd::new(display, PollFlags::IN)));
         fds.extend(device.map(|device| PollFd::new(device, PollFlags::OUT)));
+        fds.extend(keyboards.files().map(|file| PollFd::from_borrowed_fd(file, PollFlags::IN)));
         let deadline = screen.deadline().into_iter().chain(settled).min();
         let timeout = deadline.map(|at| Timespec::try_from(at.saturating_duration_since(Instant::now())));
         poll(&mut fds, timeout.transpose()?.as_ref())?;
@@ -186,6 +192,8 @@ fn run(connection: OwnedFd) -> Result<End> {
         let mut next = |polled: bool| polled.then(|| revents.next()).flatten().unwrap_or(PollFlags::empty());
         let (connection, flipped) = (next(true), next(screen.display().is_some()));
         let reported = next(device.is_some());
+        // The keyboards', the rest; each that failed too, which its read drops.
+        let typed: Vec<bool> = revents.map(|revents| !revents.is_empty()).collect();
         drop(fds);
         for (revents, what) in [(connection, "the connection"), (flipped, "the lease")] {
             if !revents.difference(PollFlags::IN).is_empty() {
@@ -198,6 +206,11 @@ fn run(connection: OwnedFd) -> Result<End> {
             && read(glasses)?
         {
             settled = Some(Instant::now() + SETTLE);
+        }
+        // Read before the keyboards change, to the panel faced as last reported.
+        ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
+        for key in keyboards.read(typed) {
+            views.key(ahead, key);
         }
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {
@@ -236,6 +249,9 @@ fn run(connection: OwnedFd) -> Result<End> {
                     glasses = None;
                 }
                 Update::Conduit { app, socket } => views.connect(&app, socket),
+                // A keyboard given again, after a `Lagged`, replaces the one taken back.
+                Update::Input { info, fd } => keyboards.add(&info, fd),
+                Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),
                 // However it changed, its link may have been trained again, or be
                 // about to be.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
@@ -312,10 +328,12 @@ fn read(glasses: &mut Glasses) -> Result<bool> {
 /// The scene of `world` as `glasses` see it: through their optics, and as their
 /// motion sensor turns, if it reads; or ahead.
 fn scene<'a>(glasses: Option<&Glasses>, world: Vec<&'a [Vertex]>) -> Scene<'a> {
-    let device = glasses.and_then(|glasses| glasses.device.as_ref());
-    Scene {
-        orientation: device.map_or(Quat::IDENTITY, Device::orientation),
-        fov: glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov),
-        world,
-    }
+    let fov = glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov);
+    Scene { orientation: orientation(glasses), fov, world }
+}
+
+/// How `glasses` turn the head's frame into the world's, if their motion sensor
+/// reads; or ahead.
+fn orientation(glasses: Option<&Glasses>) -> Quat {
+    glasses.and_then(|glasses| glasses.device.as_ref()).map_or(Quat::IDENTITY, Device::orientation)
 }
