@@ -1,7 +1,11 @@
 //! The GPU, through a Vulkan driver this module loads itself, with no Vulkan loader:
-//! it draws the scene's quads into the display's buffers, imported as linear images,
-//! from a vertex buffer of each, blended, with one texture uploaded as it opens. The
-//! shell's Vulkan calls, all `unsafe`, are here: Vulkan's API is C's.
+//! it draws the scene into the display's buffers, imported as linear images, each
+//! with a depth buffer of its own. First the boxes, each the unit cube uploaded as
+//! it opens, opaque and writing depth; then the quads, from a vertex buffer of each
+//! display buffer, blended, with one texture uploaded as it opens, and tested
+//! against the boxes' depth but not writing it, so that a box hides what is behind
+//! it and the quads still blend over each other in their order. The shell's Vulkan
+//! calls, all `unsafe`, are here: Vulkan's API is C's.
 
 use std::{
     ffi::CStr,
@@ -9,7 +13,7 @@ use std::{
     mem,
     os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
     path::Path,
-    slice,
+    ptr, slice,
     time::Duration,
 };
 
@@ -18,7 +22,7 @@ use panels::Atlas;
 
 use crate::{
     Result, failed,
-    scene::{Layer, MAX_VERTICES, Matrix, Scene, Vertex},
+    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Layer, Lit, MAX_VERTICES, Matrix, Point, Scene, Vertex},
 };
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
@@ -39,11 +43,13 @@ const BACKGROUND: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 
 /// The texture's format: one channel, a byte.
 const TEXTURE_FORMAT: vk::Format = vk::Format::R8_UNORM;
+/// The depth buffers' format: 16 bits, which tell apart about a millimetre at the
+/// ring's distance, as the depth is the nearest over the distance.
+const DEPTH_FORMAT: vk::Format = vk::Format::D16_UNORM;
 
-/// The shaders, `quads.wgsl` compiled by the build script.
-const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quads.spv"));
-/// Their push constants: what takes the quads of a draw to clip space.
-type Constants = Matrix;
+/// The shaders, `quads.wgsl` and `boxes.wgsl` compiled by the build script.
+const QUAD_SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quads.spv"));
+const BOX_SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boxes.spv"));
 
 /// What it draws with: the display's buffers as dma-bufs, in their linear layout,
 /// handed back to the display, which waits for a sync file of the frame.
@@ -65,16 +71,25 @@ pub struct Gpu {
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
     render_pass: vk::RenderPass,
-    layout: vk::PipelineLayout,
-    pipeline: vk::Pipeline,
-    /// The texture, as the fragment shader samples it.
+    /// What draws the boxes, and the unit cube's points, then its triangles' indices.
+    boxes: Pipeline,
+    cube: vk::Buffer,
+    /// What draws the quads, and the texture, as its fragment shader samples it.
+    quads: Pipeline,
     texture_set: vk::DescriptorSet,
     commands: vk::CommandPool,
     /// As the driver names it.
     pub name: String,
 }
 
-/// One of the display's buffers, as an image the GPU draws into.
+/// A pipeline, and its layout.
+struct Pipeline {
+    layout: vk::PipelineLayout,
+    handle: vk::Pipeline,
+}
+
+/// One of the display's buffers, as an image the GPU draws into, with a depth
+/// buffer of its own.
 pub struct Target {
     image: vk::Image,
     framebuffer: vk::Framebuffer,
@@ -92,8 +107,9 @@ pub struct Target {
 
 impl Gpu {
     /// Loads the Vulkan driver at `driver`, opens its first GPU, and uploads `atlas`
-    /// for the quads. Nothing it keeps is destroyed, and the driver is never unloaded:
-    /// the process ends with the GPU, and after a timeout it must not wait for it.
+    /// for the quads and the unit cube for the boxes. Nothing it keeps is destroyed,
+    /// and the driver is never unloaded: the process ends with the GPU, and after a
+    /// timeout it must not wait for it.
     pub fn open(driver: &Path, atlas: &Atlas) -> Result<Gpu> {
         // SAFETY: a Vulkan driver runs no code at its load that the process must
         // prepare for.
@@ -146,7 +162,39 @@ impl Gpu {
             let view = upload(&device, &memory, queue, commands, atlas)?;
             let (texture_layout, texture_set) = descriptors(&device, view)?;
             let render_pass = render_pass(&device)?;
-            let (layout, pipeline) = pipeline(&device, render_pass, texture_layout)?;
+            let float3 = vk::Format::R32G32B32_SFLOAT;
+            let boxes = Draws {
+                shaders: BOX_SHADERS,
+                sets: &[],
+                constants: size_of::<Lit>(),
+                stride: size_of::<Point>(),
+                attributes: &[
+                    attribute(0, float3, mem::offset_of!(Point, at)),
+                    attribute(1, float3, mem::offset_of!(Point, normal)),
+                ],
+                solid: true,
+            };
+            let quads = Draws {
+                shaders: QUAD_SHADERS,
+                sets: &[texture_layout],
+                constants: size_of::<Matrix>(),
+                stride: size_of::<Vertex>(),
+                attributes: &[
+                    attribute(0, float3, mem::offset_of!(Vertex, at)),
+                    attribute(1, vk::Format::R32G32_SFLOAT, mem::offset_of!(Vertex, uv)),
+                    attribute(2, vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Vertex, color)),
+                ],
+                solid: false,
+            };
+            let (boxes, quads) = (pipeline(&device, render_pass, &boxes)?, pipeline(&device, render_pass, &quads)?);
+            let (points, triangles) = &*CUBE;
+            let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
+            let (cube, _, at) = mapped(&device, &memory, size_of_val(points) + size_of_val(triangles), usage)?;
+            // Mapped for good, as its memory is never freed, and aligned to at least
+            // 64 bytes; the indices after the points, aligned to theirs.
+            slice::from_raw_parts_mut(at.cast::<Point>(), points.len()).copy_from_slice(points);
+            slice::from_raw_parts_mut(at.add(size_of_val(points)).cast::<u16>(), triangles.len())
+                .copy_from_slice(triangles);
             Ok(Gpu {
                 device,
                 family,
@@ -155,8 +203,9 @@ impl Gpu {
                 memory_fd,
                 semaphore_fd,
                 render_pass,
-                layout,
-                pipeline,
+                boxes,
+                cube,
+                quads,
                 texture_set,
                 commands,
                 name,
@@ -215,13 +264,13 @@ impl Gpu {
             let memory = device.allocate_memory(&allocation, None).map_err(failed("importing a display buffer"))?;
             let _ = dmabuf.into_raw_fd();
             device.bind_image_memory(image, memory, 0).map_err(failed("binding a display buffer"))?;
-            let view = vk::ImageViewCreateInfo::default()
-                .image(image)
-                .view_type(vk::ImageViewType::TYPE_2D)
-                .format(FORMAT)
-                .subresource_range(COLOR);
-            let view = device.create_image_view(&view, None).map_err(failed("creating an image view"))?;
-            let views = [view];
+            // Its own, in memory that is the GPU's: no lazily allocated memory, which
+            // an image only of the render pass could have, as it is no transient
+            // attachment.
+            let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+            let depth =
+                local(device, &self.memory, DEPTH_FORMAT, extent.into(), usage).map_err(failed("a depth buffer"))?;
+            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth, DEPTH_FORMAT, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
                 .attachments(&views)
@@ -249,15 +298,16 @@ impl Gpu {
     }
 
     /// Draws `scene` into `target` once its last frame is drawn, waiting at most
-    /// `TIMEOUT` for that, and of its quads at most `MAX_VERTICES`' worth. Returns the
-    /// sync file that signals once this frame is, or none if it is already.
+    /// `TIMEOUT` for that: of its boxes those `Scene::lit` gives, and of its quads
+    /// at most `MAX_VERTICES`' worth. Returns the sync file that signals once this
+    /// frame is, or none if it is already.
     pub fn draw(&self, target: &mut Target, scene: &Scene) -> Result<Option<OwnedFd>> {
         let (device, commands) = (&self.device, target.commands);
         let (width, height) = (target.extent.width as f32, target.extent.height as f32);
         let layers = scene.layers(width / height);
         // SAFETY: valid handles and structures, as in `open`; the command buffer,
         // the image and the vertex buffer are not in use once the fence of their last
-        // frame signalled.
+        // frame signalled; the push constants, `Lit` and `Matrix`, are floats only.
         unsafe {
             wait(device, target.drawn)?;
             device.reset_fences(&[target.drawn]).map_err(failed("resetting a fence"))?;
@@ -266,7 +316,11 @@ impl Gpu {
                 .map_err(failed("resetting a command buffer"))?;
             let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             device.begin_command_buffer(commands, &begin).map_err(failed("recording a frame"))?;
-            let clear = [vk::ClearValue { color: vk::ClearColorValue { float32: BACKGROUND } }];
+            // The background, and the depth of nothing: 0, as far as can be.
+            let clear = [
+                vk::ClearValue { color: vk::ClearColorValue { float32: BACKGROUND } },
+                vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } },
+            ];
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: target.extent };
             let pass = vk::RenderPassBeginInfo::default()
                 .render_pass(self.render_pass)
@@ -274,15 +328,24 @@ impl Gpu {
                 .render_area(area)
                 .clear_values(&clear);
             device.cmd_begin_render_pass(commands, &pass, vk::SubpassContents::INLINE);
-            let graphics = vk::PipelineBindPoint::GRAPHICS;
-            device.cmd_bind_pipeline(commands, graphics, self.pipeline);
-            device.cmd_bind_descriptor_sets(commands, graphics, self.layout, 0, &[self.texture_set], &[]);
-            device.cmd_bind_vertex_buffers(commands, 0, &[target.vertex_buffer], &[0]);
             let viewport = vk::Viewport { width, height, max_depth: 1.0, ..Default::default() };
             device.cmd_set_viewport(commands, 0, &[viewport]);
             device.cmd_set_scissor(commands, 0, &[area]);
-            // Each layer's quads after the last's, drawn over them, as many as fit:
-            // its parts copied in turn, the vertices' one copy in a frame.
+            let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
+            // The boxes, each the cube drawn with its own push constants.
+            device.cmd_bind_pipeline(commands, graphics, self.boxes.handle);
+            device.cmd_bind_vertex_buffers(commands, 0, &[self.cube], &[0]);
+            let indices = size_of::<[Point; CUBE_POINTS]>() as u64;
+            device.cmd_bind_index_buffer(commands, self.cube, indices, vk::IndexType::UINT16);
+            for lit in scene.lit(width / height) {
+                device.cmd_push_constants(commands, self.boxes.layout, vertex, 0, bytes(&lit));
+                device.cmd_draw_indexed(commands, CUBE_INDICES as u32, 1, 0, 0, 0);
+            }
+            // Then the quads: each layer's after the last's, drawn over them, as many
+            // as fit, its parts copied in turn, the vertices' one copy in a frame.
+            device.cmd_bind_pipeline(commands, graphics, self.quads.handle);
+            device.cmd_bind_descriptor_sets(commands, graphics, self.quads.layout, 0, &[self.texture_set], &[]);
+            device.cmd_bind_vertex_buffers(commands, 0, &[target.vertex_buffer], &[0]);
             let mut end = 0;
             for Layer { clip, parts } in &layers {
                 let first = end;
@@ -291,8 +354,7 @@ impl Gpu {
                     target.vertices[end..][..part.len()].copy_from_slice(part);
                     end += part.len();
                 }
-                let constants: Vec<u8> = clip.as_flattened().iter().flat_map(|c| c.to_ne_bytes()).collect();
-                device.cmd_push_constants(commands, self.layout, vk::ShaderStageFlags::VERTEX, 0, &constants);
+                device.cmd_push_constants(commands, self.quads.layout, vertex, 0, bytes(clip));
                 device.cmd_draw(commands, (end - first) as u32, 1, first as u32, 0);
             }
             device.cmd_end_render_pass(commands);
@@ -328,7 +390,7 @@ impl Gpu {
     }
 }
 
-/// The whole of a colour image.
+/// The whole of a colour image, and of a depth image.
 const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     aspect_mask: vk::ImageAspectFlags::COLOR,
     base_mip_level: 0,
@@ -336,6 +398,18 @@ const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     base_array_layer: 0,
     layer_count: 1,
 };
+const DEPTH: vk::ImageSubresourceRange =
+    vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::DEPTH, ..COLOR };
+
+/// The bytes of `value`, as push constants take them.
+///
+/// # Safety
+/// `T` has no padding: each of its bytes is set, as in floats only, in C's layout,
+/// such as `Matrix` and `Lit`.
+unsafe fn bytes<T>(value: &T) -> &[u8] {
+    // SAFETY: as the caller ensures, and borrowed as long as `value`.
+    unsafe { slice::from_raw_parts(ptr::from_ref(value).cast(), size_of::<T>()) }
+}
 
 /// Waits at most `TIMEOUT` for `fence`: past it the GPU counts as hung.
 ///
@@ -385,6 +459,59 @@ unsafe fn mapped(
     }
 }
 
+/// An image of `format`, `extent` and `usage`, in memory of its own that is the
+/// GPU's, in the layout the GPU finds best, of one level and layer.
+///
+/// # Safety
+/// `device` is valid, and `memory` its GPU's.
+unsafe fn local(
+    device: &ash::Device,
+    memory: &vk::PhysicalDeviceMemoryProperties,
+    format: vk::Format,
+    extent: vk::Extent3D,
+    usage: vk::ImageUsageFlags,
+) -> Result<vk::Image> {
+    let info = vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .format(format)
+        .extent(extent)
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(usage)
+        .initial_layout(vk::ImageLayout::UNDEFINED);
+    // SAFETY: as the caller ensures.
+    unsafe {
+        let image = device.create_image(&info, None).map_err(failed("creating it"))?;
+        let needs = device.get_image_memory_requirements(image);
+        let local = memory_type(memory, needs.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(local);
+        let backing = device.allocate_memory(&allocation, None).map_err(failed("allocating it"))?;
+        device.bind_image_memory(image, backing, 0).map_err(failed("binding it"))?;
+        Ok(image)
+    }
+}
+
+/// A view of the whole of `image`, of `format`, as `range` says it.
+///
+/// # Safety
+/// `device` is valid, and `image` its.
+unsafe fn view(
+    device: &ash::Device,
+    image: vk::Image,
+    format: vk::Format,
+    range: vk::ImageSubresourceRange,
+) -> Result<vk::ImageView> {
+    let view = vk::ImageViewCreateInfo::default()
+        .image(image)
+        .view_type(vk::ImageViewType::TYPE_2D)
+        .format(format)
+        .subresource_range(range);
+    // SAFETY: as the caller ensures.
+    unsafe { device.create_image_view(&view, None) }.map_err(failed("creating an image view"))
+}
+
 /// `atlas` in an image the fragment shader samples, as a view: copied from a
 /// staging buffer by a command buffer of `pool` on `queue`, waited for.
 ///
@@ -404,16 +531,7 @@ unsafe fn upload(
         return Err(format!("a texture of {size} texels, {width} by {height}: none, or not as many").into());
     }
     let extent = vk::Extent3D { width: *width, height: *height, depth: 1 };
-    let info = vk::ImageCreateInfo::default()
-        .image_type(vk::ImageType::TYPE_2D)
-        .format(TEXTURE_FORMAT)
-        .extent(extent)
-        .mip_levels(1)
-        .array_layers(1)
-        .samples(vk::SampleCountFlags::TYPE_1)
-        .tiling(vk::ImageTiling::OPTIMAL)
-        .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
-        .initial_layout(Layout::UNDEFINED);
+    let usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
     // The image's layout, and the access and stage that last used it or use it next.
     let unused = (Layout::UNDEFINED, Access::empty(), Stage::TOP_OF_PIPE);
     let copied = (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE, Stage::TRANSFER);
@@ -428,12 +546,7 @@ unsafe fn upload(
     // SAFETY: as the caller ensures; what is destroyed is not in use once the GPU's
     // work is waited for.
     unsafe {
-        let image = device.create_image(&info, None).map_err(failed("creating the texture"))?;
-        let needs = device.get_image_memory_requirements(image);
-        let local = memory_type(memory, needs.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
-        let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(local);
-        let backing = device.allocate_memory(&allocation, None).map_err(failed("allocating the texture"))?;
-        device.bind_image_memory(image, backing, 0).map_err(failed("binding the texture"))?;
+        let image = local(device, memory, TEXTURE_FORMAT, extent, usage).map_err(failed("the texture"))?;
         let (staging, staged, at) = mapped(device, memory, size, vk::BufferUsageFlags::TRANSFER_SRC)?;
         slice::from_raw_parts_mut(at, size).copy_from_slice(texels);
         let commands = vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1);
@@ -467,12 +580,7 @@ unsafe fn upload(
         device.free_command_buffers(pool, &commands);
         device.destroy_buffer(staging, None);
         device.free_memory(staged, None);
-        let view = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(TEXTURE_FORMAT)
-            .subresource_range(COLOR);
-        device.create_image_view(&view, None).map_err(failed("creating the texture's view"))
+        view(device, image, TEXTURE_FORMAT, COLOR)
     }
 }
 
@@ -526,7 +634,8 @@ unsafe fn descriptors(
 }
 
 /// Fails unless `physical` has `EXTENSIONS`, imports a linear XRGB8888 dma-buf it
-/// can draw into and blend in, and exports a semaphore as a sync file.
+/// can draw into and blend in, has a 16-bit depth buffer, takes a box's push
+/// constants, and exports a semaphore as a sync file.
 ///
 /// # Safety
 /// `physical` is a GPU of `instance`.
@@ -579,6 +688,14 @@ unsafe fn check(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Resul
         if !linear.is_some_and(|linear| linear.drm_format_modifier_tiling_features.contains(blended)) {
             return Err("the GPU lacks blending into a linear XRGB8888 image".into());
         }
+        let depth = instance.get_physical_device_format_properties(physical, DEPTH_FORMAT);
+        if !depth.optimal_tiling_features.contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT) {
+            return Err("the GPU lacks a 16-bit depth buffer".into());
+        }
+        let pushed = instance.get_physical_device_properties(physical).limits.max_push_constants_size;
+        if (pushed as usize) < size_of::<Lit>() {
+            return Err(format!("the GPU takes {pushed} bytes of push constants, not {}", size_of::<Lit>()).into());
+        }
         let sync_file = vk::PhysicalDeviceExternalSemaphoreInfo::default()
             .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
         let mut semaphore = vk::ExternalSemaphoreProperties::default();
@@ -590,65 +707,93 @@ unsafe fn check(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Resul
     }
 }
 
-/// One subpass that clears the image and draws into it, which leaves it a colour
-/// attachment.
+/// One subpass that clears the image and its depth buffer and draws into them,
+/// which leaves the image a colour attachment. The depth is not kept.
 ///
 /// # Safety
 /// `device` is valid.
 unsafe fn render_pass(device: &ash::Device) -> Result<vk::RenderPass> {
-    let attachments = [vk::AttachmentDescription::default()
-        .format(FORMAT)
-        .samples(vk::SampleCountFlags::TYPE_1)
-        .load_op(vk::AttachmentLoadOp::CLEAR)
-        .store_op(vk::AttachmentStoreOp::STORE)
-        .initial_layout(vk::ImageLayout::UNDEFINED)
-        .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
+    use vk::{
+        AccessFlags as Access, AttachmentLoadOp as Load, AttachmentStoreOp as Store, PipelineStageFlags as Stage,
+    };
+    let depth_layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    let attachments = [
+        vk::AttachmentDescription::default()
+            .format(FORMAT)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(Load::CLEAR)
+            .store_op(Store::STORE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL),
+        vk::AttachmentDescription::default()
+            .format(DEPTH_FORMAT)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(Load::CLEAR)
+            .store_op(Store::DONT_CARE)
+            .stencil_load_op(Load::DONT_CARE)
+            .stencil_store_op(Store::DONT_CARE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(depth_layout),
+    ];
     let color = [vk::AttachmentReference { attachment: 0, layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL }];
+    let depth = vk::AttachmentReference { attachment: 1, layout: depth_layout };
     let subpasses = [vk::SubpassDescription::default()
         .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-        .color_attachments(&color)];
-    // The clear, and the blending that reads what is drawn, wait for the image's last
-    // use, as it starts.
+        .color_attachments(&color)
+        .depth_stencil_attachment(&depth)];
+    // The clears, the blending that reads what is drawn and the depth tests wait for
+    // the images' last use, as it starts.
+    let tests = Stage::EARLY_FRAGMENT_TESTS | Stage::LATE_FRAGMENT_TESTS;
     let dependencies = [vk::SubpassDependency::default()
         .src_subpass(vk::SUBPASS_EXTERNAL)
-        .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-        .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-        .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_READ | vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
+        .src_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT | tests)
+        .dst_stage_mask(Stage::COLOR_ATTACHMENT_OUTPUT | tests)
+        .src_access_mask(Access::DEPTH_STENCIL_ATTACHMENT_WRITE)
+        .dst_access_mask(
+            Access::COLOR_ATTACHMENT_READ
+                | Access::COLOR_ATTACHMENT_WRITE
+                | Access::DEPTH_STENCIL_ATTACHMENT_READ
+                | Access::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        )];
     let info =
         vk::RenderPassCreateInfo::default().attachments(&attachments).subpasses(&subpasses).dependencies(&dependencies);
     // SAFETY: as the caller ensures.
     unsafe { device.create_render_pass(&info, None) }.map_err(failed("creating the render pass"))
 }
 
-/// The pipeline that draws the quads, and its layout: `Vertex`'s from a vertex
-/// buffer, the push constants of the vertex shader, the texture's set of
-/// `texture_layout`, and the viewport set at each frame. It blends by straight alpha.
+/// What a pipeline draws, and how.
+struct Draws<'a> {
+    /// Its shaders, as the build script compiled them.
+    shaders: &'a [u8],
+    /// The layouts of its descriptor sets, and the size of its vertex shader's push
+    /// constants.
+    sets: &'a [vk::DescriptorSetLayout],
+    constants: usize,
+    /// The size of its vertices, from one vertex buffer, and what they hold.
+    stride: usize,
+    attributes: &'a [vk::VertexInputAttributeDescription],
+    /// Opaque and closed: culled where it faces away, and writing its depth. Else
+    /// blended by straight alpha over what is drawn, and only tested against it.
+    solid: bool,
+}
+
+/// An attribute of a vertex, at `location` in the vertex shader: of `format`, at
+/// `offset` in it.
+fn attribute(location: u32, format: vk::Format, offset: usize) -> vk::VertexInputAttributeDescription {
+    vk::VertexInputAttributeDescription { location, binding: 0, format, offset: offset as u32 }
+}
+
+/// The pipeline that draws as `draws` says, and its layout, in triangles, nearer
+/// over farther as the depth is greater, with the viewport set at each frame.
 ///
 /// # Safety
-/// `device` is valid, and `render_pass` and `texture_layout` its.
-unsafe fn pipeline(
-    device: &ash::Device,
-    render_pass: vk::RenderPass,
-    texture_layout: vk::DescriptorSetLayout,
-) -> Result<(vk::PipelineLayout, vk::Pipeline)> {
-    let code = ash::util::read_spv(&mut Cursor::new(SHADERS)).map_err(failed("reading the shaders"))?;
-    let constants = [vk::PushConstantRange::default()
-        .stage_flags(vk::ShaderStageFlags::VERTEX)
-        .size(size_of::<Constants>() as u32)];
-    let sets = [texture_layout];
-    let layout = vk::PipelineLayoutCreateInfo::default().set_layouts(&sets).push_constant_ranges(&constants);
-    let bindings = [vk::VertexInputBindingDescription::default().stride(size_of::<Vertex>() as u32)];
-    let attribute = |location, format, offset: usize| vk::VertexInputAttributeDescription {
-        location,
-        binding: 0,
-        format,
-        offset: offset as u32,
-    };
-    let attributes = [
-        attribute(0, vk::Format::R32G32B32_SFLOAT, mem::offset_of!(Vertex, at)),
-        attribute(1, vk::Format::R32G32_SFLOAT, mem::offset_of!(Vertex, uv)),
-        attribute(2, vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Vertex, color)),
-    ];
+/// `device` is valid, and `render_pass` and the layouts of `draws` its.
+unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Draws) -> Result<Pipeline> {
+    let &Draws { shaders, sets, constants, stride, attributes, solid } = draws;
+    let code = ash::util::read_spv(&mut Cursor::new(shaders)).map_err(failed("reading the shaders"))?;
+    let constants = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::VERTEX).size(constants as u32)];
+    let layout = vk::PipelineLayoutCreateInfo::default().set_layouts(sets).push_constant_ranges(&constants);
+    let bindings = [vk::VertexInputBindingDescription::default().stride(stride as u32)];
     // SAFETY: as the caller ensures; the module is the build script's SPIR-V.
     unsafe {
         let module = device
@@ -667,19 +812,25 @@ unsafe fn pipeline(
         ];
         let vertices = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&bindings)
-            .vertex_attribute_descriptions(&attributes);
+            .vertex_attribute_descriptions(attributes);
         let assembly =
             vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST);
         let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+        // A triangle faces the eye whose corners go counter-clockwise on the screen.
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(if solid { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let samples =
             vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        // Over what is drawn behind, by the quad's alpha.
+        let depth = vk::PipelineDepthStencilStateCreateInfo::default()
+            .depth_test_enable(true)
+            .depth_write_enable(solid)
+            .depth_compare_op(vk::CompareOp::GREATER);
+        // Over what is drawn behind, by the alpha drawn.
         let blend = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(true)
+            .blend_enable(!solid)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -695,6 +846,7 @@ unsafe fn pipeline(
             .viewport_state(&viewport)
             .rasterization_state(&raster)
             .multisample_state(&samples)
+            .depth_stencil_state(&depth)
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
             .layout(layout)
@@ -702,13 +854,14 @@ unsafe fn pipeline(
         let pipelines = device
             .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
             .map_err(|(_, result)| failed("creating the pipeline")(result))?;
-        Ok((layout, pipelines[0]))
+        Ok(Pipeline { layout, handle: pipelines[0] })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glasses::Quat;
     use rustix::{
         event::{PollFd, PollFlags, Timespec, poll},
         mm::{MapFlags, ProtFlags, mmap},
@@ -716,14 +869,20 @@ mod tests {
     use s4_conduit::s4_protocol::{Document, Route};
     use std::{env, fs, sync::Arc};
 
-    use crate::scene::{PANELS, Ring, VIEWPORT, placed};
+    use crate::scene::{Cuboid, PANELS, Ring, VIEWPORT, placed, stress};
+
+    /// The light, and the ambient light, as `boxes.wgsl` has them, which lights by
+    /// a wrapped Lambert.
+    const LIGHT: [f32; 3] = [0.36, 0.8, 0.48];
+    const AMBIENT: f32 = 0.3;
 
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
     /// the host's first card, read back through its dma-buf: the background in the
     /// corners, the first panel, grey, in the middle, over which the background
     /// shows a little, and over it the reticle, a disc drawn from its distance field,
     /// its edge blended into the panel over about a pixel; and the panel's title,
-    /// its d upright and not mirrored. Then turned, and then with an app's view.
+    /// its d upright and not mirrored. Then turned, then with an app's view, then
+    /// with a box before the panel, one behind it, and a stress draw.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -740,17 +899,17 @@ mod tests {
         let ring = Ring::new(&gpu.name);
         let none = Default::default();
         type Shown = [Option<Arc<[Vertex]>>; PANELS];
-        fn scene<'a>(ring: &'a Ring, orientation: glasses::Quat, shown: &'a Shown) -> Scene<'a> {
-            Scene { orientation, fov: glasses::MODELS[0].fov, world: ring.world(shown) }
+        fn scene<'a>(ring: &'a Ring, orientation: Quat, shown: &'a Shown, boxes: &'a [Cuboid]) -> Scene<'a> {
+            Scene { orientation, fov: glasses::MODELS[0].fov, world: ring.world(shown), boxes }
         }
-        let mut draw = |orientation, shown: &Shown| {
-            if let Some(drawn) = gpu.draw(&mut target, &scene(&ring, orientation, shown)).unwrap() {
+        let mut draw = |orientation, shown: &Shown, boxes: &[Cuboid]| {
+            if let Some(drawn) = gpu.draw(&mut target, &scene(&ring, orientation, shown, boxes)).unwrap() {
                 let timeout = Timespec::try_from(TIMEOUT).unwrap();
                 let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
                 assert_eq!(polled, 1, "not drawn in time");
             }
         };
-        draw(glasses::Quat::IDENTITY, &none);
+        draw(Quat::IDENTITY, &none, &[]);
         let size = dumb.size as usize;
         // SAFETY: a shared mapping of the buffer, never unmapped.
         let map = unsafe { mmap(std::ptr::null_mut(), size, ProtFlags::READ, MapFlags::SHARED, &pixels, 0) }.unwrap();
@@ -776,6 +935,7 @@ mod tests {
             "the first panel {:?}",
             [r, g, b]
         );
+        let beside = pixel(middle + 200, row);
         // The reticle's disc reaches 19 pixels across from the middle, its quad 25.
         // Its colour in the middle; its quad's corner shows the panel, as beside it
         // on its row; and on the way out, the one blended into the other by how much
@@ -800,7 +960,7 @@ mod tests {
         // The title's d, the second glyph of the first panel's label, after the
         // panel, where the world's clip puts its quad: from its top left (its last
         // corner) to its bottom right (its second).
-        let ahead = scene(&ring, glasses::Quat::IDENTITY, &none);
+        let ahead = scene(&ring, Quat::IDENTITY, &none, &[]);
         let [world, _] = ahead.layers(width as f32 / height as f32);
         let d = world.parts[0][6..].chunks(6).nth(1).unwrap();
         let screen = |at: [f32; 3]| {
@@ -839,7 +999,7 @@ mod tests {
         // Drawn again into the same buffer, once its first frame is waited for, with
         // the head turned 45° to the left: the second panel, of a red hue, is behind
         // the reticle, which stays in the middle.
-        draw(glasses::Quat::from_rotation_vector([0.0, std::f32::consts::FRAC_PI_4, 0.0]), &none);
+        draw(Quat::from_rotation_vector([0.0, std::f32::consts::FRAC_PI_4, 0.0]), &none, &[]);
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         let [r, g, b] = pixel(middle + 40, row);
         assert!(r > g + 80 && b > g + 50, "the second panel {:?}", [r, g, b]);
@@ -852,7 +1012,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Shown = Default::default();
         shown[0] = Some(placed(0, layout.draw(None, &mut panels::Scrolls::default()).quads().to_vec()).into());
-        draw(glasses::Quat::IDENTITY, &shown);
+        draw(Quat::IDENTITY, &shown, &[]);
         let dark = [24, 26, 32];
         assert!(near(pixel(middle, row + 100), dark), "the view's background {:?}", pixel(middle, row + 100));
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
@@ -862,5 +1022,50 @@ mod tests {
         let [across, down] = [90.0, 30.0].map(|t| (t * scale) as u32);
         let text = (x0..x0 + across).flat_map(|x| (y0..y0 + down).map(move |y| (x, y)));
         assert!(text.map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
+        // A box ahead, nearer than the reticle and in front of the first panel,
+        // turned to show three of its faces: the middle of each is the box's colour
+        // as the light shades that face, the panel behind it hidden, each face
+        // shaded apart; over it in the middle, the reticle; and beside it, the panel.
+        let rotation = Quat::from_rotation_vector([0.0, 0.5, 0.0]) * Quat::from_rotation_vector([0.4, 0.0, 0.0]);
+        let (at, half, rgb) = ([0.0, 0.0, -1.3], 0.12, [200, 120, 40]);
+        draw(Quat::IDENTITY, &none, &[Cuboid::new(at, rotation, [2.0 * half; 3], rgb)]);
+        assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
+        assert_eq!(pixel(middle + 200, row), beside, "the panel beside the box");
+        let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        // The box's colour on a face of `normal`, by the wrapped Lambert.
+        let lit = |normal| rgb.map(|c| f32::from(c) * (AMBIENT + (1.0 - AMBIENT) * (0.5 + 0.5 * dot(normal, LIGHT))));
+        let mut faces = Vec::new();
+        for normal in CUBE.0.chunks(4).map(|face| rotation.rotate(face[0].normal)) {
+            let centre: [f32; 3] = std::array::from_fn(|i| at[i] + half * normal[i]);
+            // Seen only if it faces the eye.
+            if dot(normal, centre) >= 0.0 {
+                continue;
+            }
+            let lit = lit(normal).map(|c| c.round() as u8);
+            let [x, y] = screen(centre).map(|at| at as u32);
+            assert!(near(pixel(x, y), lit), "a face of {normal:?}: {:?}, not {lit:?}", pixel(x, y));
+            faces.push(lit);
+        }
+        assert_eq!(faces.len(), 3);
+        assert!(faces.iter().all(|a| faces.iter().filter(|b| a[0].abs_diff(b[0]) > 20).count() == 2), "{faces:?}");
+        // A box behind the first panel, which blends over its face by the panel's
+        // alpha, as it does over the background beside it.
+        let (at, half) = ([-0.5, 0.0, -3.0], 0.15);
+        draw(Quat::IDENTITY, &none, &[Cuboid::new(at, Quat::IDENTITY, [2.0 * half; 3], rgb)]);
+        let [x, y] = screen([at[0], at[1], at[2] + half]).map(|at| at as u32);
+        let (panel, behind) = (pixel(middle + 100, row).map(f32::from), pixel(x, y).map(f32::from));
+        let through = 1.0 - 204.0 / 255.0;
+        let face = lit([0.0, 0.0, 1.0]);
+        let expected: [f32; 3] = std::array::from_fn(|c| panel[c] + through * (face[c] - BACKGROUND[c] * 255.0));
+        assert!(behind.iter().zip(expected).all(|(b, e)| (b - e).abs() <= 3.0), "behind {behind:?}, not {expected:?}");
+        // The most boxes a frame draws, as many on each panel, with the reticle over
+        // them: the first panel's last, at its bottom right, is drawn over it, less
+        // blue than red where the grey panel is not.
+        let boxes = stress();
+        draw(Quat::IDENTITY, &none, &boxes);
+        assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
+        let [x, y] = screen(std::array::from_fn(|i| boxes[255].model[3][i])).map(|at| at as u32);
+        let [r, _, b] = pixel(x, y);
+        assert!(b + 20 < r, "the last box on the first panel {:?}", pixel(x, y));
     }
 }

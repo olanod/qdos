@@ -1,13 +1,13 @@
 //! The shell, the system's UI (#41): for now a ring of panels around the viewer,
-//! showing the views of the apps that have a conduit to it (`views`), and a reticle
-//! ahead of the eyes, on the display the system leases it, seen as the head turns,
-//! tracked by the glasses it is given, if any. The keys of the keyboards it is
-//! given go to the view on the panel the head faces (`keys`), and so does the
-//! gaze, where the head looks on it, at each frame (`views`). An app granted
-//! `display`, `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The
-//! shell"). A GPU, display or motion sensor that hangs, fails or is lost ends it,
-//! and the system starts it afresh; so does a GPU that is not there, after it says
-//! so. Glasses unplugged leave the view ahead.
+//! showing the views of the apps that have a conduit to it (`views`), lit boxes
+//! beside them, and a reticle ahead of the eyes, on the display the system leases
+//! it, seen as the head turns, tracked by the glasses it is given, if any. The keys
+//! of the keyboards it is given go to the view on the panel the head faces
+//! (`keys`), and so does the gaze, where the head looks on it, at each frame
+//! (`views`). An app granted `display`, `gpu`, `glasses` and `input`
+//! (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion sensor
+//! that hangs, fails or is lost ends it, and the system starts it afresh; so does a
+//! GPU that is not there, after it says so. Glasses unplugged leave the view ahead.
 //!
 //! The glasses' display is kept in one picture to both eyes (`device`). Their
 //! DisplayPort sink shows a picture again only after a fresh lease and mode set, so
@@ -43,7 +43,7 @@ use device::Device;
 use display::{Display, Found};
 use gpu::Gpu;
 use keys::Keyboards;
-use scene::{Ring, Scene, Vertex};
+use scene::{Cuboid, Ring, Scene, Vertex};
 use views::Views;
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
@@ -59,6 +59,13 @@ const AGAIN: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_secs(3);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
+/// Built with `QDOS_SHELL_STRESS=1`, the shell draws the most boxes a frame draws,
+/// on the panels, in place of those beside the ring: a stress draw, to measure the
+/// budget on the board, as the system starts it with no environment. A scaffold of
+/// the measurement, gone once views draw their own boxes.
+const STRESS: bool = matches!(option_env!("QDOS_SHELL_STRESS"), Some(value) if matches!(value.as_bytes(), b"1"));
+/// How often the pace of the frames is logged.
+const PACE: Duration = Duration::from_secs(30);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -166,6 +173,12 @@ fn run(connection: OwnedFd) -> Result<End> {
     let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
     let ring = Ring::new(&gpu.name);
+    let boxes = if STRESS { scene::stress() } else { scene::beside().to_vec() };
+    if STRESS {
+        eprintln!("A stress draw: {} boxes", boxes.len());
+    }
+    // From the first frame shown.
+    let mut pace = None::<Pace>;
     let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
     // The panel the keys go to.
     let mut ahead = 0;
@@ -173,13 +186,18 @@ fn run(connection: OwnedFd) -> Result<End> {
     system.ready()?;
     // And when the glasses' display has settled, once it came back to one picture.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
-    let show = |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
-        // Where the head looks on the panel ahead, if tracked, as this frame shows.
-        views.gaze(ahead, tracked(glasses).and_then(|orientation| scene::gaze(orientation, ahead)));
-        let shown = views.shown();
-        display.show(&gpu, &scene(glasses, ring.world(&shown)))?;
-        Ok(Instant::now() + SHOWN)
-    };
+    let mut show =
+        |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
+            // Where the head looks on the panel ahead, if tracked, as this frame shows.
+            views.gaze(ahead, tracked(glasses).and_then(|orientation| scene::gaze(orientation, ahead)));
+            let shown = views.shown();
+            display.show(&gpu, &scene(glasses, ring.world(&shown), &boxes))?;
+            match &mut pace {
+                Some(pace) => pace.shown(),
+                None => pace = Some(Pace::new()),
+            }
+            Ok(Instant::now() + SHOWN)
+        };
     loop {
         // While a frame is shown, the lease says when; once reports came, the device.
         let device = glasses.as_ref().and_then(|glasses| glasses.device.as_ref());
@@ -328,11 +346,57 @@ fn read(glasses: &mut Glasses) -> Result<bool> {
     }
 }
 
-/// The scene of `world` as `glasses` see it: through their optics, and as their
-/// motion sensor turns, if it reads; or ahead.
-fn scene<'a>(glasses: Option<&Glasses>, world: Vec<&'a [Vertex]>) -> Scene<'a> {
+/// The scene of `world` and `boxes` as `glasses` see it: through their optics, and
+/// as their motion sensor turns, if it reads; or ahead.
+fn scene<'a>(glasses: Option<&Glasses>, world: Vec<&'a [Vertex]>, boxes: &'a [Cuboid]) -> Scene<'a> {
     let fov = glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov);
-    Scene { orientation: orientation(glasses), fov, world }
+    Scene { orientation: orientation(glasses), fov, world, boxes }
+}
+
+/// The pace of the frames since a frame shown, until it is logged: when that frame
+/// was, and the last; how many came after it, the longest between two; and the
+/// frame thread's CPU time at it.
+struct Pace {
+    from: Instant,
+    last: Instant,
+    frames: u32,
+    longest: Duration,
+    cpu: Duration,
+}
+
+impl Pace {
+    /// Since a frame shown now.
+    fn new() -> Pace {
+        let now = Instant::now();
+        Pace { from: now, last: now, frames: 0, longest: Duration::ZERO, cpu: cpu() }
+    }
+
+    /// Counts a frame shown now, and once `PACE` passed, logs the pace and starts
+    /// again from this frame: the frames, how far apart, and the frame thread's
+    /// whole CPU time for each, all it does between them included.
+    fn shown(&mut self) {
+        let now = Instant::now();
+        self.frames += 1;
+        self.longest = self.longest.max(now - self.last);
+        self.last = now;
+        if now - self.from >= PACE {
+            let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+            let (frames, each) = (self.frames, |time| ms(time) / f64::from(self.frames));
+            eprintln!(
+                "Frames: {frames} in {:.1} s, {:.2} ms apart, at most {:.2}; the frame thread's CPU {:.2} ms each",
+                (now - self.from).as_secs_f64(),
+                each(now - self.from),
+                ms(self.longest),
+                each(cpu().saturating_sub(self.cpu)),
+            );
+            *self = Pace::new();
+        }
+    }
+}
+
+/// The CPU time this thread has taken.
+fn cpu() -> Duration {
+    Duration::try_from(rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime)).unwrap_or_default()
 }
 
 /// How `glasses` turn the head's frame into the world's, if their motion sensor

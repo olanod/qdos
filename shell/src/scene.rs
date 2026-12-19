@@ -1,9 +1,10 @@
 //! What a frame shows, and the camera that shows it: the head's eye, looking down
 //! its -z with its y up, through a perspective of the glasses' field of view. It
-//! shows quads, built here and drawn by `quads.wgsl` in the shapes of `panels`'
-//! atlas: a ring of panels in the world, which stays where it is as the head turns,
-//! each showing an app's view or else a label, and a round reticle on the head,
-//! which turns with it. Distances are in metres.
+//! shows boxes, drawn lit by `boxes.wgsl`, and quads, built here and drawn by
+//! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
+//! which stays where it is as the head turns, each showing an app's view or else a
+//! label, boxes beside it, and a round reticle on the head, which turns with it and
+//! shows over everything. Distances are in metres.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -61,9 +62,75 @@ const STEEP: f32 = 60f32.to_radians();
 const RETICLE_AT: f32 = 1.5;
 const RETICLE_HALF_SIDE: f32 = 0.04;
 const RETICLE_COLOR: Color = [255, 217, 51, 255];
+/// The most boxes a frame draws, about 25,000 triangles: as many for each panel, a
+/// view's share once views draw their own.
+const VIEW_BOXES: usize = 256;
+const MAX_BOXES: usize = PANELS * VIEW_BOXES;
+/// The boxes beside the ring: the side of each cube, and its colour.
+const BESIDE: f32 = 0.2;
+const BESIDE_RGB: [u8; 3] = [230, 140, 60];
 
 /// A 4×4 matrix, by its columns, as WGSL takes it.
 pub type Matrix = [[f32; 4]; 4];
+
+/// A box in the world: the unit cube, from -0.5 to 0.5 along each axis, as `model`
+/// takes it into the world, in an RGB colour.
+#[derive(Clone, Copy, Debug)]
+pub struct Cuboid {
+    pub model: Matrix,
+    pub rgb: [u8; 3],
+}
+
+impl Cuboid {
+    /// The unit cube scaled by `size`, turned by `rotation`, and moved to `at`.
+    pub fn new(at: [f32; 3], rotation: Quat, size: [f32; 3], rgb: [u8; 3]) -> Cuboid {
+        let [x, y, z] = rotation.columns();
+        let column = |[a, b, c]: [f32; 3], scale: f32| [a * scale, b * scale, c * scale, 0.0];
+        let model = [column(x, size[0]), column(y, size[1]), column(z, size[2]), [at[0], at[1], at[2], 1.0]];
+        Cuboid { model, rgb }
+    }
+}
+
+/// What `boxes.wgsl` draws a box with, its push constants: what takes the unit cube
+/// to clip space; what turns its normals into the world's, by columns of 4 floats,
+/// the last unused; and its colour, opaque.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lit {
+    pub mvp: Matrix,
+    pub normals: [[f32; 4]; 3],
+    pub color: [f32; 4],
+}
+
+/// Push constants of 128 bytes, the least a Vulkan GPU holds.
+const _: () = assert!(size_of::<Lit>() == 128);
+
+/// A corner of a face of the unit cube, as `boxes.wgsl` reads it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub at: [f32; 3],
+    /// The face's, outwards.
+    pub normal: [f32; 3],
+}
+
+/// The unit cube: the four corners of each face, with its normal, and its two
+/// triangles, each counter-clockwise seen from outside.
+pub const CUBE_POINTS: usize = 24;
+pub const CUBE_INDICES: usize = 36;
+pub static CUBE: LazyLock<([Point; CUBE_POINTS], [u16; CUBE_INDICES])> = LazyLock::new(|| {
+    let points = std::array::from_fn(|i| {
+        let (axis, sign) = (i / 8, if i % 8 < 4 { 1.0 } else { -1.0 });
+        let unit = |axis: usize| -> [f32; 3] { std::array::from_fn(|c| if c == axis % 3 { 1.0 } else { 0.0 }) };
+        let normal = unit(axis).map(|c| c * sign);
+        // Across and up the face: their cross product is its normal, so its corners
+        // go counter-clockwise round it.
+        let (across, up) = if sign > 0.0 { (unit(axis + 1), unit(axis + 2)) } else { (unit(axis + 2), unit(axis + 1)) };
+        let [a, b] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]][i % 4];
+        Point { at: std::array::from_fn(|c| 0.5 * (normal[c] + a * across[c] + b * up[c])), normal }
+    });
+    (points, std::array::from_fn(|i| (i / 6 * 4 + [0, 1, 2, 0, 2, 3][i % 6]) as u16))
+});
 
 /// A quad's corner, as `quads.wgsl` reads it.
 #[repr(C)]
@@ -90,6 +157,8 @@ pub struct Scene<'a> {
     pub fov: f32,
     /// The world, in parts, as `Ring::world` gives it.
     pub world: Vec<&'a [Vertex]>,
+    /// The boxes in it.
+    pub boxes: &'a [Cuboid],
 }
 
 /// The reticle, the atlas's disc, ahead of the eyes.
@@ -99,22 +168,81 @@ static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
 });
 
 impl Scene<'_> {
-    /// What a frame draws on a screen `aspect` wide for 1 high, in order: the world,
-    /// then the reticle on the head.
+    /// What draws each box on a screen `aspect` wide for 1 high, of at most
+    /// `MAX_BOXES`.
+    pub fn lit(&self, aspect: f32) -> impl Iterator<Item = Lit> {
+        let [world, _] = self.clips(aspect);
+        self.boxes.iter().take(MAX_BOXES).map(move |Cuboid { model, rgb }| {
+            let [r, g, b] = rgb.map(|c| f32::from(c) / 255.0);
+            Lit { mvp: multiply(&world, model), normals: normals(model), color: [r, g, b, 1.0] }
+        })
+    }
+
+    /// The quads a frame draws over the boxes on a screen `aspect` wide for 1 high,
+    /// in order: the world, then the reticle on the head.
     pub fn layers(&self, aspect: f32) -> [Layer<'_>; 2] {
         let [world, on_head] = self.clips(aspect);
         [Layer { clip: world, parts: self.world.clone() }, Layer { clip: on_head, parts: vec![&RETICLE[..]] }]
     }
 
-    /// What takes the world, and what takes the head's frame, to clip space.
+    /// What takes the world, and what takes the head's frame, to clip space: the
+    /// head's at the nearest depth, 1, its depth its w, so that the reticle shows
+    /// over all the world.
     fn clips(&self, aspect: f32) -> [Matrix; 2] {
         let projection = projection(self.fov, aspect);
         // The world turned into the head's frame: by the orientation's inverse,
         // whose columns are its rows.
         let [x, y, z] = self.orientation.columns();
         let view = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
-        [multiply(&projection, &view), projection]
+        [multiply(&projection, &view), projection.map(|[x, y, _, w]| [x, y, w, w])]
     }
+}
+
+/// The boxes beside the ring, one in each gap between two panels, at eye level: a
+/// cube turned to show the middle of the ring three of its faces, each shaded by how
+/// it faces the light. They are a scaffold, until views draw their own.
+pub fn beside() -> [Cuboid; PANELS] {
+    std::array::from_fn(|gap| {
+        let turn = (gap as f32 + 0.5) * TAU / PANELS as f32;
+        let (sin, cos) = turn.sin_cos();
+        let tilted = Quat::from_rotation_vector([0.0, 0.5, 0.0]) * Quat::from_rotation_vector([0.4, 0.0, 0.0]);
+        let rotation = Quat::from_rotation_vector([0.0, turn, 0.0]) * tilted;
+        Cuboid::new([-sin * RADIUS, 0.0, -cos * RADIUS], rotation, [BESIDE; 3], BESIDE_RGB)
+    })
+}
+
+/// A stress draw of the most boxes a frame draws: on each panel its share, 4 cm
+/// cubes in a grid over it, 10 cm in front of it, each turned its own way and
+/// coloured by where it is.
+pub fn stress() -> Vec<Cuboid> {
+    let side = VIEW_BOXES.isqrt();
+    (0..MAX_BOXES)
+        .map(|n| {
+            let (panel, [column, row]) = (n / VIEW_BOXES, [n % side, n % VIEW_BOXES / side]);
+            let ([x, y, z], across) = frame(panel);
+            let [right, down] = [column, row].map(|at| (at as f32 + 0.5) / side as f32);
+            let (right, down) = (right * 2.0 * HALF_WIDTH, down * 2.0 * HALF_HEIGHT);
+            // Off the panel towards the middle of the ring: across it turned a
+            // quarter.
+            let at = [x + right * across[0] - 0.1 * across[2], y - down, z + right * across[2] + 0.1 * across[0]];
+            let rotation = Quat::from_rotation_vector([0.6, 0.8, 0.0].map(|axis| axis * n as f32 * 0.1));
+            let rgb = [64 + column * 12, 64 + row * 12, 160].map(|c| c as u8);
+            Cuboid::new(at, rotation, [0.04; 3], rgb)
+        })
+        .collect()
+}
+
+/// What turns normals as `model` turns the unit cube: the inverse transpose of its
+/// 3×3, by its determinant, which is positive while it scales by positive factors,
+/// and which the shader's normalizing undoes. Its columns are the cross products of
+/// the model's.
+fn normals(model: &Matrix) -> [[f32; 4]; 3] {
+    let [a, b, c] = [0, 1, 2].map(|i| [model[i][0], model[i][1], model[i][2]]);
+    [cross(b, c), cross(c, a), cross(a, b)].map(|[x, y, z]| [x, y, z, 0.0])
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// The ring's panels, each with its label, for when no app's view shows on it.
@@ -269,6 +397,25 @@ mod tests {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
     }
 
+    fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a.iter().zip(b).map(|(a, b)| a * b).sum()
+    }
+
+    fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|i| a[i] - b[i])
+    }
+
+    /// `v` turned by the 3×3 of `columns`, which the 4th row of each pads.
+    fn turned(columns: &[[f32; 4]], v: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|row| columns.iter().zip(v).map(|(column, v)| column[row] * v).sum())
+    }
+
+    /// Where `model` puts `point`.
+    fn moved(model: &Matrix, point: [f32; 3]) -> [f32; 3] {
+        let turned = turned(&model[..3], point);
+        std::array::from_fn(|row| turned[row] + model[3][row])
+    }
+
     const FOV: f32 = glasses::MODELS[0].fov;
     const ASPECT: f32 = 16.0 / 9.0;
 
@@ -276,7 +423,7 @@ mod tests {
     /// half the field of view from it.
     #[test]
     fn ahead_is_the_middle_and_the_corner_half_the_fov_off() {
-        let [world, _] = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new() }.clips(ASPECT);
+        let [world, _] = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: &[] }.clips(ASPECT);
         assert!(near(shown(&world, [0.0, 0.0, -2.5]).0, [0.0, 0.0, NEAR / 2.5]));
         let corner = (FOV / 2.0).tan() / (1.0 + ASPECT * ASPECT).sqrt();
         let top_right = shown(&world, [corner * ASPECT, corner, -1.0]).0;
@@ -285,16 +432,102 @@ mod tests {
     }
 
     /// Turned 45° to the left, the second panel is in the middle, and the first to
-    /// the right; the reticle stays in the middle.
+    /// the right; the reticle stays in the middle, at the nearest depth, as it is
+    /// off the middle.
     #[test]
     fn the_world_turns_against_the_head_and_the_reticle_with_it() {
         let orientation = Quat::from_rotation_vector([0.0, FRAC_PI_4, 0.0]);
-        let [world, on_head] = Scene { orientation, fov: FOV, world: Vec::new() }.clips(ASPECT);
+        let [world, on_head] = Scene { orientation, fov: FOV, world: Vec::new(), boxes: &[] }.clips(ASPECT);
         let second = [-FRAC_PI_4.sin() * 2.5, 0.0, -FRAC_PI_4.cos() * 2.5];
         assert!(near(shown(&world, second).0, [0.0, 0.0, NEAR / 2.5]));
         let ([x, y, _], front) = shown(&world, [0.0, 0.0, -2.5]);
         assert!(x > 1.0 && y.abs() < 1e-4 && front, "{x}");
-        assert!(near(shown(&on_head, [0.0, 0.0, -1.5]).0, [0.0, 0.0, NEAR / 1.5]));
+        assert!(near(shown(&on_head, [0.0, 0.0, -1.5]).0, [0.0, 0.0, 1.0]));
+        assert_eq!(shown(&on_head, [0.2, -0.1, -1.5]).0[2], 1.0);
+    }
+
+    /// Each face of the unit cube is a square of its four corners, half a unit out
+    /// along its normal, of two triangles that wind counter-clockwise seen from
+    /// outside.
+    #[test]
+    fn the_cube_s_faces_wind_outwards() {
+        let (points, triangles) = &*CUBE;
+        for face in points.chunks(4) {
+            let normal = face[0].normal;
+            assert_eq!(normal.iter().map(|c| c.abs()).sum::<f32>(), 1.0, "{face:?}");
+            for point in face {
+                assert_eq!(point.normal, normal);
+                assert!(point.at.iter().all(|c| c.abs() == 0.5), "{point:?}");
+                assert_eq!(dot(point.at, normal), 0.5, "{point:?}");
+            }
+        }
+        for triangle in triangles.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| points[usize::from(triangle[i])]);
+            assert!(triangle.iter().all(|&i| i / 4 == triangle[0] / 4), "{triangle:?}");
+            assert_eq!(dot(cross(minus(b.at, a.at), minus(c.at, a.at)), a.normal), 1.0, "{triangle:?}");
+        }
+    }
+
+    /// A box's model scales the unit cube, turns it and moves it; its clip matrix is
+    /// the world's after it, and its normals stay at right angles to its faces,
+    /// outwards, however unevenly it scales.
+    #[test]
+    fn a_box_is_drawn_where_its_model_puts_it_and_lit_by_its_faces() {
+        let rotation = Quat::from_rotation_vector([0.3, -0.7, 0.2]);
+        let (at, size) = ([0.4, -0.2, -2.0], [0.1, 0.5, 2.0]);
+        let boxes = [Cuboid::new(at, rotation, size, [255, 51, 0])];
+        let orientation = Quat::from_rotation_vector([0.0, 0.2, 0.1]);
+        let scene = Scene { orientation, fov: FOV, world: Vec::new(), boxes: &boxes };
+        let [world, _] = scene.clips(ASPECT);
+        let lit: Vec<_> = scene.lit(ASPECT).collect();
+        assert_eq!(lit.len(), 1);
+        assert_eq!(lit[0].color, [1.0, 0.2, 0.0, 1.0]);
+        let model = |v| turned(&boxes[0].model[..3], v);
+        for Point { at: point, .. } in CUBE.0 {
+            let moved = moved(&boxes[0].model, point);
+            let [x, y, z] = rotation.rotate(std::array::from_fn(|i| point[i] * size[i]));
+            assert!(near(moved, [x + at[0], y + at[1], z + at[2]]), "{moved:?}");
+            assert!(near(shown(&lit[0].mvp, point).0, shown(&world, moved).0), "{point:?}");
+        }
+        for face in CUBE.0.chunks(4) {
+            let normal = turned(&lit[0].normals, face[0].normal);
+            for along in [minus(face[1].at, face[0].at), minus(face[3].at, face[0].at)].map(model) {
+                assert!(dot(normal, along).abs() < 1e-5 * dot(normal, normal).sqrt(), "{face:?}");
+            }
+            assert!(dot(normal, model(face[0].normal)) > 0.0, "{face:?}");
+        }
+    }
+
+    /// Each box beside the ring is between two panels, clear of their edges, as seen
+    /// from the middle, and not far from eye level.
+    #[test]
+    fn the_boxes_beside_the_ring_are_between_its_panels() {
+        let edge = (HALF_WIDTH / RADIUS).atan();
+        for (gap, cuboid) in beside().iter().enumerate() {
+            let middle = (gap as f32 + 0.5) * TAU / PANELS as f32;
+            for Point { at: corner, .. } in CUBE.0 {
+                let [x, y, z] = moved(&cuboid.model, corner);
+                let off = ((-x).atan2(-z) - middle + PI).rem_euclid(TAU) - PI;
+                assert!(off.abs() < TAU / PANELS as f32 / 2.0 - edge - 0.02, "{gap}: {off}");
+                assert!(y.abs() < BESIDE, "{gap}: {y}");
+            }
+        }
+    }
+
+    /// A stress draw is the most boxes a frame draws, each view's share in front of
+    /// its panel, within it; one more is left out.
+    #[test]
+    fn a_stress_draw_is_the_budget_on_the_panels() {
+        let mut boxes = stress();
+        assert_eq!(boxes.len(), MAX_BOXES);
+        for (n, cuboid) in boxes.iter().enumerate() {
+            let [x, y, depth] = on(n / VIEW_BOXES, [0, 1, 2].map(|row| cuboid.model[3][row]));
+            assert!((0.0..PANEL_PIXELS[0] as f32).contains(&x) && (0.0..PANEL_PIXELS[1] as f32).contains(&y), "{n}");
+            assert!((depth - 0.1).abs() < 1e-4, "{n}: {depth}");
+        }
+        boxes.push(boxes[0]);
+        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: &boxes };
+        assert_eq!(scene.lit(ASPECT).count(), MAX_BOXES);
     }
 
     /// A quad is two triangles that share its diagonal from its bottom left to its
