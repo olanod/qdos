@@ -294,7 +294,21 @@ fn an_activation_is_answered_with_a_patch_that_acknowledges_it() {
     assert_eq!(count(&client), 1);
 }
 
-/// The shell reduces one document or patch a call, as LIMITS says.
+/// A patch that only acknowledges an event, such as a focus report, is taken in
+/// but changes nothing drawn.
+#[test]
+fn an_acknowledgement_alone_is_no_change() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    let node = button(&client, "+");
+    send(&mut client, UiEvent::Focus { node: Some(node) });
+    turn(&mut server);
+    assert!(!client.try_recv().unwrap());
+    assert_eq!(client.documents().document().map(|document| document.input_ack), Some(1));
+}
+
+/// The shell reduces one change a call, a document or a patch with operations,
+/// as LIMITS says.
 #[test]
 fn the_shell_reduces_one_change_a_call() {
     let (mut client, mut server) = connect(Counter::default());

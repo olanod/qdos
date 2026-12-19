@@ -49,8 +49,10 @@ impl Client {
         Ok(client)
     }
 
-    /// Takes what the app sent, up to the first document or patch, which it
-    /// reduces, and at most 8 messages: true if the document changed. A patch the
+    /// Takes what the app sent, up to the first document or patch that changes
+    /// what is drawn, which it reduces, and at most 8 messages: true if the
+    /// document changed. A patch that only acknowledges events is reduced, and
+    /// the messages after it are taken too. A patch the
     /// document cannot take is answered with a Resync, or dropped if it comes
     /// before the first document. Anything else out of S4's rules ends the
     /// session, and the app is told why.
@@ -80,7 +82,9 @@ impl Client {
             },
             // S4 says DropStale only of an event, which the app takes, never the shell.
             (Observe::IgnoreDuplicate | Observe::DropStale, _) => Ok(false),
-            (Observe::Apply, Message::Document(_) | Message::Patch(_)) => Ok(true),
+            (Observe::Apply, Message::Document(_)) => Ok(true),
+            // One that only acknowledges events changes nothing drawn.
+            (Observe::Apply, Message::Patch(patch)) => Ok(!patch.ops.is_empty() || patch.focus.is_some()),
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
             (Observe::Apply, _) => Ok(false),
