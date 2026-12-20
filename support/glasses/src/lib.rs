@@ -6,7 +6,7 @@
 //! sensor and turns each into a [`Sample`], and reads its controller's as
 //! [`Event`]s: of the protocol, only the model's module knows anything. Another
 //! model is another module and another entry of `MODELS`; [`Fusion`] knows only
-//! samples.
+//! samples. A model with a picture for each eye says so, as its [`Stereo`] mode.
 //!
 //! What glasses send, and the descriptors their device gives ([`usb`]), are read by
 //! this crate, held to the rules for untrusted input.
@@ -46,7 +46,8 @@ pub struct Model {
     /// The USB device's ids.
     pub vendor: u16,
     pub product: u16,
-    /// The diagonal field of view, in radians.
+    /// The diagonal field of view of each eye, in radians: of one picture, and of
+    /// each half side by side.
     pub fov: f32,
     /// The USB interface of the motion sensor (the IMU).
     pub imu: u8,
@@ -65,9 +66,23 @@ pub struct Model {
     pub ask_mode: &'static [u8],
     /// The report that sets the display to one picture, [`Mode::Mono`].
     pub set_mono: &'static [u8],
+    /// Its display's mode with a picture for each eye, if it has one.
+    pub stereo: Option<Stereo>,
     /// What a report the controller sent tells, if anything, and the report to
     /// answer it with, if any.
     pub event: fn(&[u8]) -> (Option<Event>, Answer),
+}
+
+/// A display's mode with a picture for each eye, [`Mode::Stereo`]: side by side,
+/// the left half the left eye's, each seen through the model's `fov`.
+pub struct Stereo {
+    /// The report that sets the display to it.
+    pub set: &'static [u8],
+    /// The width and height of both halves together, in pixels.
+    pub size: [u32; 2],
+    /// How far apart the eyes are, in metres: an average adult's, as glasses do not
+    /// measure the wearer's.
+    pub ipd: f32,
 }
 
 /// The report to answer a report of the controller with, if any.
@@ -97,10 +112,12 @@ pub enum Event {
 }
 
 /// A mode of the glasses' display: one picture of the model's own size to both
-/// eyes, the one it starts in, or another, by the model's number for it.
+/// eyes, the one it starts in; the model's [`Stereo`], side by side; or another,
+/// by the model's number for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Mono,
+    Stereo,
     Other(u8),
 }
 
@@ -108,6 +125,7 @@ impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Mode::Mono => write!(f, "one picture"),
+            Mode::Stereo => write!(f, "side by side"),
             Mode::Other(number) => write!(f, "mode {number}"),
         }
     }

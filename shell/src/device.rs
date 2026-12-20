@@ -73,7 +73,7 @@ enum Step {
 /// another mode, a fresh setup.
 fn step(was: Option<Mode>, said: Mode) -> Step {
     match said {
-        Mode::Other(_) if was != Some(said) => Step::SetBack,
+        Mode::Stereo | Mode::Other(_) if was != Some(said) => Step::SetBack,
         Mode::Mono if was.is_some_and(|was| was != Mode::Mono) => Step::CameBack,
         _ => Step::Nothing,
     }

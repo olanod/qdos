@@ -26,9 +26,10 @@
 //!   the glasses sent sealed so.
 //! - **The display's mode** is read by command `07` and set by `08` with the mode's
 //!   number: 1 (`MONO`), the one it starts in, is 1920x1080 at 60 Hz, one picture
-//!   to both eyes. The others are faster, or side by side, a half to each eye: 3 at
-//!   3840x1080, 8 at 1920x1080 each half stretched; the glasses switch to 3
-//!   themselves at a long press of the rocker's up, and back to 1 at the next.
+//!   to both eyes. The others are faster, or side by side, a half to each eye: 3
+//!   (`STEREO`) at 3840x1080, the model's stereo mode, 8 at 1920x1080 each half
+//!   stretched; the glasses switch to 3 themselves at a long press of the rocker's
+//!   up, and back to 1 at the next.
 //! - **A press** is message `6C05`: the button at data 0 (1 the top one, 2 and 3
 //!   the rocker's up and down), what the press did at 4, and the value it set at
 //!   8. The glasses act on each press themselves, and send no release: a message
@@ -47,7 +48,7 @@
 //! The glasses also hold a calibration (gyroscope and accelerometer biases), which
 //! neither source applies as it is stored; the fusion learns the gyroscope's bias.
 
-use crate::{Answer, Event, G, Mode, Model, Sample};
+use crate::{Answer, Event, G, Mode, Model, Sample, Stereo};
 
 pub const AIR_2_PRO: Model = Model {
     name: "XREAL Air 2 Pro",
@@ -62,6 +63,8 @@ pub const AIR_2_PRO: Model = Model {
     controller: 4,
     ask_mode: &ASK_MODE,
     set_mono: &request(WRITE_MODE, Some(MONO)),
+    // 63 mm: the mean of adults' (Dodgson, 2004).
+    stereo: Some(Stereo { set: &request(WRITE_MODE, Some(STEREO)), size: [3840, 1080], ipd: 0.063 }),
     event,
 };
 
@@ -82,8 +85,10 @@ const MODE_2D: u8 = 0x0A;
 const MODE_3D: u8 = 0x0B;
 const VOLUME_UP: u8 = 0x08;
 const VOLUME_DOWN: u8 = 0x09;
-/// The display's mode of one picture, the one it starts in.
+/// The display's mode of one picture, the one it starts in, and of a picture for
+/// each eye, side by side.
 const MONO: u8 = 1;
+const STEREO: u8 = 3;
 
 const ASK_MODE: [u8; 64] = request(READ_MODE, None);
 
@@ -129,6 +134,7 @@ fn event(report: &[u8]) -> (Option<Event>, Answer) {
             _ => note(format!("a press: button {button}, action {action}, value {value}")),
         },
         (READ_MODE, &[DONE, MONO, ..]) => (Some(Event::Mode(Mode::Mono)), None),
+        (READ_MODE, &[DONE, STEREO, ..]) => (Some(Event::Mode(Mode::Stereo)), None),
         (READ_MODE, &[DONE, number, ..]) => (Some(Event::Mode(Mode::Other(number))), None),
         (WRITE_MODE, &[DONE, ..]) => (None, Some(&ASK_MODE)),
         (WRITE_MODE, _) => (Some(Event::Note("the display refused a mode".into())), Some(&ASK_MODE)),
@@ -288,6 +294,21 @@ mod tests {
         assert_eq!(AIR_2_PRO.set_mono, message(0, 0x08, &[1]).as_slice());
     }
 
+    /// The stereo mode is 3, side by side at 3840x1080: a half of 1920x1080 to each
+    /// eye, as one picture is, so seen through the same field of view. Mode 8, side
+    /// by side stretched, is another.
+    #[test]
+    fn side_by_side_is_the_stereo_mode() {
+        let stereo = AIR_2_PRO.stereo.as_ref().unwrap();
+        assert_eq!(stereo.set, message(0, 0x08, &[3]).as_slice());
+        assert_eq!(stereo.size, [3840, 1080]);
+        assert!((0.055..0.075).contains(&stereo.ipd), "{}", stereo.ipd);
+        let said = |number| (AIR_2_PRO.event)(&message(0, 0x07, &[0, number])).0;
+        assert_eq!(said(3), Some(Event::Mode(Mode::Stereo)));
+        assert_eq!(said(8), Some(Event::Mode(Mode::Other(8))));
+        assert_eq!(Mode::Stereo.to_string(), "side by side");
+    }
+
     /// As the glasses sent them on the board: each with what it tells, and whether
     /// the display's mode is asked after it.
     #[test]
@@ -312,7 +333,7 @@ mod tests {
         let mode_1 = "fd fe d6 65 4b 16 00 00 00 00 00 c2 c8 32 00 07 00 00 00 00 00 00 00 01";
         assert_eq!(event(mode_1), (Some(Event::Mode(Mode::Mono)), false));
         let mode_3 = "fd 0a 6b 0c 8e 16 00 00 00 00 00 ff 4b bd 05 07 00 00 00 00 00 00 00 03";
-        assert_eq!(event(mode_3), (Some(Event::Mode(Mode::Other(3))), false));
+        assert_eq!(event(mode_3), (Some(Event::Mode(Mode::Stereo)), false));
         let set = "fd 08 c4 0c ea 12 00 00 00 00 00 1c 2d bd 05 08";
         assert_eq!(event(set), (None, true));
         let heartbeat = "fd 41 34 89 5e 13 00 00 00 00 00 b2 b7 b5 01 02 6c 00 00 00 00 00 19";
