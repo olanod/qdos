@@ -70,6 +70,11 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 - **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
   is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
   shell gives it.
+- **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
+  volume, a rect of the view with boxes in it, shows its fallback where it is not.
+  The app's pose flows move the boxes, one for each volume, on the conduit beside
+  the documents. A chunk the conduit has no room for is dropped. A pose changes no
+  document, so `Client::try_recv` says `Poses`, apart from `Document`.
 - **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
   program that links it is under the AGPL's §13 as a whole and must ship its text,
   `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons and a

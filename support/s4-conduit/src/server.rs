@@ -1,35 +1,67 @@
 //! The app's side of a view: S4's server.
 
 use std::{
+    collections::{BTreeMap, VecDeque},
     ops::ControlFlow,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     time::{Duration, Instant},
 };
 
 use s4_protocol::{
-    Capabilities, ClientHello, EncodeError, Grants, Identifier, Message, Observe, Peer, Phase, ServerHello,
+    Capabilities, ClientHello, Close, EncodeError, FlowAccept, FlowData, FlowId, FlowOffer, FlowSpec, Grants,
+    Identifier, LaneOffer, Message, Observe, Peer, Phase, ServerHello, StateError, Value, spatial,
 };
-use s4_rui::{App, DocumentSession, DocumentTurn, Runtime, ViewContext};
+use s4_rui::{
+    App, DocumentSession, DocumentTurn, EffectKey, EffectOutput, EffectRequest, HostCommand, Runtime,
+    SubscriptionEvent, SubscriptionSource, ViewContext,
+};
 
-use crate::{Error, LIMITS, Link};
+use crate::{CONTROL_LANE, Error, LIMITS, Link, extension};
 
 /// The app's identity in S4, which only remembered grants use: the shell grants
 /// none, and names a panel by its conduit's app.
 const APPLICATION: &str = "qdos.app";
 
+/// The most turns a message or a timer leads to, as an app may answer the end
+/// of an effect with another: S4's server allows as many.
+const TURNS: usize = 256;
+
 /// An app's view, served over one conduit at a time, a turn at a time, for a poll
 /// loop to drive through its descriptor and [`Server::timeout`].
 ///
-/// The view is made to [`LIMITS`], which the shell's hello must allow. A turn waits
-/// while the shell's socket is full: the shell reads every view at each frame it
-/// draws.
+/// The view is made to [`LIMITS`], or the lower limits the shell's hello states.
+/// A turn waits while the shell's socket is full: the shell reads every view at
+/// each frame it draws. Only pose data does not wait: a chunk the socket has no
+/// room for is dropped.
+///
+/// It offers the spatial extension, which the shell selects whole or not at all.
+/// A volume shows its fallback in a session without it. With it, each pose flow
+/// the app declares is offered once its volume shows, and offered again in each
+/// new session. One past the session's limit of open flows, counting offers not
+/// yet answered, is refused, and the app hears so.
 pub struct Server {
     session: DocumentSession,
     /// The sessions so far, which number them.
     sessions: u64,
     link: Link,
+    /// The flows of this session, by id.
+    flows: BTreeMap<FlowId, Flow>,
+    /// The last flow id of this session, which counts them up from 1.
+    last_flow: FlowId,
     /// When the app's next timer is due.
     wake: Option<Instant>,
+}
+
+/// A flow, which holds a place among the session's open flows until it closes or
+/// is refused.
+enum Flow {
+    /// Offered for the effect of the key, not yet answered.
+    Offered(EffectKey),
+    /// Offered, its effect ended since: it is closed once accepted, and the app
+    /// never hears of it.
+    Cancelled,
+    /// Accepted, with the sequence of its next chunk.
+    Open(u64),
 }
 
 impl Server {
@@ -40,6 +72,8 @@ impl Server {
             session: DocumentSession::new(Box::new(Runtime::new(app)), LIMITS),
             sessions: 0,
             link: Link::new(socket, Peer::Server)?,
+            flows: BTreeMap::new(),
+            last_flow: 0,
             wake: None,
         })
     }
@@ -48,6 +82,7 @@ impl Server {
     /// session, which waits for the shell's hello. The app's state stays.
     pub fn reconnect(&mut self, socket: OwnedFd) -> Result<(), Error> {
         self.link = Link::new(socket, Peer::Server)?;
+        (self.flows, self.last_flow) = (BTreeMap::new(), 0);
         Ok(())
     }
 
@@ -96,6 +131,16 @@ impl Server {
         let turn = match message {
             Message::ClientHello(hello) => self.hello(&hello)?,
             Message::Event(event) => self.session.event(event).map_err(Error::Session)?,
+            Message::FlowAccept(accept) => match self.accepted(accept)? {
+                Some(turn) => turn,
+                None => return Ok(ControlFlow::Continue(())),
+            },
+            // The shell never closes a pose flow, but S4 lets it: the session offers it again.
+            Message::FlowClose(close) => {
+                self.flows.remove(&close.id);
+                let (flow, closed) = (SubscriptionSource::Flow { flow: close.id }, SubscriptionEvent::Closed);
+                self.session.deliver_subscription(flow, closed).map_err(Error::Session)?
+            }
             Message::Error(e) if e.fatal => return Err(Error::Failed(e)),
             Message::Goodbye { .. } => return Err(Error::Closed),
             _ => return Ok(ControlFlow::Continue(())),
@@ -103,23 +148,30 @@ impl Server {
         self.finish(turn)
     }
 
-    /// Answers the shell's `hello` with [`LIMITS`] and no capability or grant;
-    /// then the app starts, or, in a later session, goes on as it was. Either way
-    /// the turn holds the whole document.
+    /// Answers the shell's `hello` with [`LIMITS`], or the lower limits it states,
+    /// and what it offers of the spatial extension; then the app starts, or, in a
+    /// later session, goes on as it was. Either way the turn holds the whole
+    /// document.
     fn hello(&mut self, hello: &ClientHello) -> Result<DocumentTurn, Error> {
         self.sessions += 1;
         let application =
             Identifier::new(APPLICATION).map_err(|_| Error::Encode(EncodeError::Invalid("application")))?;
+        // S4 checked the hello's capabilities and grants.
+        let bad = |_| Error::Protocol(StateError::BadHello);
+        let capabilities = Capabilities::negotiate(&hello.capabilities, &extension()).map_err(bad)?;
+        let grants = Grants::select(&hello.grants, &capabilities).map_err(bad)?;
         let reply = Message::ServerHello(ServerHello {
             application,
             session: self.sessions,
             resumed: false,
-            limits: LIMITS,
-            capabilities: Capabilities::default(),
-            grants: Grants::default(),
+            limits: LIMITS.intersect(hello.limits),
+            capabilities,
+            grants,
         });
         let frame = self.link.frame(&reply)?;
         self.link.frames.send(&frame)?;
+        let state = &self.link.state;
+        self.session.set_negotiated(state.negotiated_capabilities(), state.negotiated_grants(), self.link.limits);
         self.session.set_view_context(ViewContext::new(hello.viewport.columns, hello.viewport.rows));
         let turn = match self.session.document() {
             Some(_) => self.session.control_epoch(),
@@ -128,28 +180,120 @@ impl Server {
         turn.map_err(Error::Session)
     }
 
-    /// Sends what the app made in a turn, once its whole document fits a message,
-    /// and keeps its next timer.
+    /// Sends what the app made in a turn, and in the turns its commands lead to:
+    /// each message, once its whole document fits a message, before its
+    /// commands. Keeps the app's next timer.
     fn finish(&mut self, turn: DocumentTurn) -> Result<ControlFlow<()>, Error> {
-        if !turn.commands.is_empty() {
-            return Err(Error::Effect);
-        }
-        if let Some(wait) = turn.wake_ms {
-            self.wake = Instant::now().checked_add(Duration::from_millis(wait.into()));
-        }
-        if let Some(message) = turn.message {
-            if let (Message::Patch(_), Some(document)) = (&message, self.session.document()) {
-                let whole = s4_protocol::encode(&Message::Document(document.clone()), self.link.limits);
-                whole.map_err(|e| Error::encoding(e, "bytes in the whole document"))?;
+        let mut turns = VecDeque::from([turn]);
+        for _ in 0..TURNS {
+            let Some(turn) = turns.pop_front() else { break };
+            if let Some(wait) = turn.wake_ms {
+                self.wake = Instant::now().checked_add(Duration::from_millis(wait.into()));
             }
-            let frame = self.link.frame(&message)?;
-            self.link.frames.send(&frame)?;
+            if let Some(message) = turn.message {
+                if let (Message::Patch(_), Some(document)) = (&message, self.session.document()) {
+                    let whole = s4_protocol::encode(&Message::Document(document.clone()), self.link.limits);
+                    whole.map_err(|e| Error::encoding(e, "bytes in the whole document"))?;
+                }
+                let frame = self.link.frame(&message)?;
+                self.link.frames.send(&frame)?;
+            }
+            for command in turn.commands {
+                turns.extend(self.run(command)?);
+            }
+            match turn {
+                DocumentTurn { failure: Some(why), .. } => return Err(Error::App(why)),
+                DocumentTurn { exit: true, .. } => return Ok(ControlFlow::Break(())),
+                DocumentTurn { .. } => {}
+            }
         }
-        match turn {
-            DocumentTurn { failure: Some(why), .. } => Err(Error::App(why)),
-            DocumentTurn { exit: true, .. } => Ok(ControlFlow::Break(())),
-            DocumentTurn { .. } => Ok(ControlFlow::Continue(())),
+        match turns.is_empty() {
+            true => Ok(ControlFlow::Continue(())),
+            false => Err(Error::Turns),
         }
+    }
+
+    /// Runs a command of the app's: the turn it leads to, if any.
+    fn run(&mut self, command: HostCommand) -> Result<Option<DocumentTurn>, Error> {
+        match command {
+            HostCommand::StartEffect { key, request: EffectRequest::OpenFlow { spec, parameters } }
+                if spec.kind == spatial::pose_flow() =>
+            {
+                self.offer(key, spec, parameters)
+            }
+            HostCommand::SendFlow { flow, bytes } => {
+                if let Some(Flow::Open(next)) = self.flows.get_mut(&flow) {
+                    let sequence = *next;
+                    *next = sequence.saturating_add(1);
+                    let frame = self.link.frame(&Message::FlowData(FlowData { flow, sequence, bytes }))?;
+                    // A realtime flow may lose a chunk.
+                    let _ = self.link.frames.try_send(&frame)?;
+                }
+                Ok(None)
+            }
+            HostCommand::CloseFlow { flow, reason } => {
+                if let Some(Flow::Open(_)) = self.flows.get(&flow) {
+                    self.flows.remove(&flow);
+                    self.close(flow, reason)?;
+                }
+                Ok(None)
+            }
+            HostCommand::CancelEffect { key } => {
+                for flow in self.flows.values_mut() {
+                    if matches!(flow, Flow::Offered(offered) if *offered == key) {
+                        *flow = Flow::Cancelled;
+                    }
+                }
+                Ok(None)
+            }
+            HostCommand::StartEffect { .. } | HostCommand::Focus(_) | HostCommand::SendPoses { .. } => {
+                Err(Error::Effect)
+            }
+        }
+    }
+
+    /// Offers the pose flow of `spec` and `parameters` for the effect of `key`,
+    /// or refuses it if the session has no room for another.
+    fn offer(&mut self, key: EffectKey, spec: FlowSpec, parameters: Value) -> Result<Option<DocumentTurn>, Error> {
+        let room = self.flows.len() < self.link.limits.max_open_flows.into();
+        let Some(flow) = self.last_flow.checked_add(1).filter(|_| room) else {
+            let refused = EffectOutput::Flow { id: 0, accepted: false };
+            return self.session.complete_effect(&key, refused).map(Some).map_err(Error::Session);
+        };
+        let lane = LaneOffer {
+            binding: Identifier::new(CONTROL_LANE).map_err(|_| Error::Encode(EncodeError::Invalid("lane")))?,
+            parameters: Value::Null,
+        };
+        let offer = Message::FlowOffer(FlowOffer { flow, spec, parameters, lanes: vec![lane] });
+        let frame = self.link.frame(&offer)?;
+        self.link.frames.send(&frame)?;
+        self.last_flow = flow;
+        self.flows.insert(flow, Flow::Offered(key));
+        Ok(None)
+    }
+
+    /// Takes the shell's answer to an offer: the turn the app makes of it, unless
+    /// its effect ended since, when an accepted flow is closed at once.
+    fn accepted(&mut self, FlowAccept { flow, selection }: FlowAccept) -> Result<Option<DocumentTurn>, Error> {
+        let turn = match (self.flows.remove(&flow), selection) {
+            (Some(Flow::Offered(key)), Some(selection)) => {
+                self.flows.insert(flow, Flow::Open(0));
+                self.session.accept_flow(&key, flow, selection.max_chunk)
+            }
+            (Some(Flow::Offered(key)), None) => {
+                self.session.complete_effect(&key, EffectOutput::Flow { id: flow, accepted: false })
+            }
+            (Some(Flow::Cancelled), Some(_)) => return self.close(flow, "cancelled".into()).map(|()| None),
+            // S4 takes one answer to an offer, so this flow is no open one.
+            _ => return Ok(None),
+        };
+        turn.map(Some).map_err(Error::Session)
+    }
+
+    /// Closes the open flow `flow`, saying `reason`.
+    fn close(&mut self, flow: FlowId, reason: String) -> Result<(), Error> {
+        let frame = self.link.frame(&Message::FlowClose(Close { id: flow, code: 0, reason }))?;
+        Ok(self.link.frames.send(&frame)?)
     }
 }
 

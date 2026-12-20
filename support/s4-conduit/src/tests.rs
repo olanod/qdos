@@ -13,6 +13,8 @@ use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view}
 
 use super::*;
 
+mod spatial;
+
 /// A count with a + button, a button that adds 40 KB of text, and one that hides
 /// itself, last, so that no node takes its id.
 #[derive(Default)]
@@ -303,7 +305,7 @@ fn an_acknowledgement_alone_is_no_change() {
     let node = button(&client, "+");
     send(&mut client, UiEvent::Focus { node: Some(node) });
     turn(&mut server);
-    assert!(!client.try_recv().unwrap());
+    assert_eq!(client.try_recv().unwrap(), None);
     assert_eq!(client.documents().document().map(|document| document.input_ack), Some(1));
 }
 
@@ -313,16 +315,16 @@ fn an_acknowledgement_alone_is_no_change() {
 fn the_shell_reduces_one_change_a_call() {
     let (mut client, mut server) = connect(Counter::default());
     turn(&mut server);
-    assert!(client.try_recv().unwrap(), "the hello and the document");
+    assert_eq!(client.try_recv().unwrap(), Some(Received::Document), "the hello and the document");
     for _ in 0..2 {
         press(&mut client, "+");
         turn(&mut server);
     }
-    assert!(client.try_recv().unwrap());
+    assert_eq!(client.try_recv().unwrap(), Some(Received::Document));
     assert_eq!(count(&client), 1);
-    assert!(client.try_recv().unwrap());
+    assert_eq!(client.try_recv().unwrap(), Some(Received::Document));
     assert_eq!(count(&client), 2);
-    assert!(!client.try_recv().unwrap());
+    assert_eq!(client.try_recv().unwrap(), None);
 }
 
 #[test]
@@ -671,19 +673,25 @@ fn arbitrary_datagrams_at_the_shell_never_panic() {
     turn(&mut server);
     take(&mut client);
 
+    hostile_at_the_shell(&frames);
+}
+
+/// Datagrams at a shell that took `frames`, an app's, up to one: random bytes,
+/// and that frame changed. Taking them never panics.
+fn hostile_at_the_shell(frames: &[Vec<u8>]) {
     let mut random = randoms();
     let mut taken = 0;
     for _ in 0..20_000 {
         let (socket, view) = pair();
         let mut client = shell(socket);
         let view = Conduit::try_from(view).unwrap();
-        // How far the session went: 0 to 2 of its frames.
-        let at = random() as usize % 3;
+        // How far the session went.
+        let at = random() as usize % frames.len();
         for frame in &frames[..at] {
             view.send(&Frame(frame.clone())).unwrap();
             client.try_recv().unwrap();
         }
-        hostile(&view, &frames, at, &mut random);
+        hostile(&view, frames, at, &mut random);
         if client.try_recv().is_ok() {
             taken += 1;
         }
@@ -712,21 +720,25 @@ fn arbitrary_datagrams_at_the_app_never_panic() {
         client.try_recv().unwrap();
     }
     press(&mut client, "+");
-    let frames = [hello.0, view.try_recv().unwrap().unwrap().0];
+    hostile_at_the_app(&[hello.0, view.try_recv().unwrap().unwrap().0], Counter::default);
+}
 
+/// Datagrams at the view of an app from `app` that took `frames`, a shell's, up
+/// to one: random bytes, and that frame changed. Taking them never panics.
+fn hostile_at_the_app<A: App + Send>(frames: &[Vec<u8>], app: impl Fn() -> A) {
     let mut random = randoms();
     let mut taken = 0;
     for _ in 0..20_000 {
-        let (socket, app) = pair();
+        let (socket, view) = pair();
         let shell = Conduit::try_from(socket).unwrap();
-        let mut server = Server::new(app, Counter::default()).unwrap();
-        // How far the session went: 0 or 1 of its frames.
-        let at = random() as usize % 2;
+        let mut server = Server::new(view, app()).unwrap();
+        // How far the session went.
+        let at = random() as usize % frames.len();
         for frame in &frames[..at] {
             shell.send(&Frame(frame.clone())).unwrap();
             turn(&mut server);
         }
-        hostile(&shell, &frames, at, &mut random);
+        hostile(&shell, frames, at, &mut random);
         if server.turn().is_ok() {
             taken += 1;
         }
