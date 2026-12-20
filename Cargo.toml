@@ -21,6 +21,7 @@ members = [
   "support/gpt",
   "support/glasses",
   "support/panels",
+  "support/spatial",
   "support/link",
   "support/esprom",
   "support/tty",

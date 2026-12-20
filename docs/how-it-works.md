@@ -154,6 +154,16 @@ stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, and says "connecting…", "content left out", or "ended" and why,
   in the shell's words.
+- **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
+  lays out, draws nothing on, and reports while all of it shows. The crate
+  `spatial`, pure and held to the rules for untrusted input, keeps on the view's
+  thread each volume's boxes, taken at each change of the document, and their
+  latest poses from the app's pose flows. It fits each volume, unturned and in its
+  shape, into the pyramid from the eye through its rect, its back 5 mm in front of
+  the panel, and gives each box as the model matrix of a unit cube and a colour:
+  at most 256 placed a view, covering at most 6 rects. A box whose bounds leave
+  its volume is left out, so none covers what is around the rect
+  ([lib.rs](../support/spatial/src/lib.rs)). The shell does not draw them yet.
 - **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
   and each key goes to the view's thread on the panel the head faces, which moves
   the focus or presses what it is on. The key model, the shell's own until S4's
