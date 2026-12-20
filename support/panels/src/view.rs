@@ -7,7 +7,9 @@
 //! selected one. Any other widget is a column of its kind, faint, its text, if it has
 //! one, and what is in it. Text is plain: a link is not followable, and a heading is
 //! an `s4.text` in a `header` or `title` slot, set larger. A button's variant, and
-//! whether it is selected or expanded, are not shown.
+//! whether it is selected or expanded, are not shown. A `spatial.volume` draws
+//! nothing here: its rect is where the shell draws its boxes, in 3D, if all of it
+//! shows ([`View::volumes`]).
 //!
 //! Content is clipped to the panel and to the scrolls it is in, and only what shows
 //! is made. The shell keeps from one drawing to the next how far each scroll is
@@ -87,6 +89,8 @@ pub struct View {
     hits: Vec<(Rect, Option<Target>)>,
     /// The scrolls that show, and where.
     scrolls: Vec<(NodeId, Rect)>,
+    /// The volumes that show whole, and where.
+    volumes: Vec<(NodeId, Rect)>,
     cut: bool,
 }
 
@@ -113,6 +117,14 @@ impl View {
         &self.scrolls
     }
 
+    /// The volumes whose rects show whole, not cut by the panel or a scroll, in
+    /// the order of the tree, and where: for the shell to draw their boxes. One
+    /// that shows in part has none, as one scrolled out; one that is empty, or
+    /// that the panel cuts, not a scroll, is left out ([`View::cut`]).
+    pub fn volumes(&self) -> &[(NodeId, Rect)] {
+        &self.volumes
+    }
+
     /// Whether anything was left out: a text cut, an item starved in the layout,
     /// or what did not fit in [`max_quads`] or `MAX_PANELS_FILLED`. The chrome may
     /// say so.
@@ -126,7 +138,7 @@ impl View {
         let [[left, _], _] = rect;
         let [[content_left, content_top], [_, content_bottom]] = content;
         match &item.what {
-            What::Box | What::Scroll => {}
+            What::Box | What::Scroll | What::Volume => {}
             What::Text(text) => self.text(text, content[0], clip)?,
             What::Button { label, enabled } => {
                 self.outlined(rect, if *enabled { BUTTON } else { DISABLED }, focused, clip)?;
@@ -217,10 +229,12 @@ impl Layout {
         let offsets = self.offsets(focused.filter(|_| scrolls.focus != focus), scrolls);
         scrolls.focus = focus;
         let mut full = visible(panel).is_none() || view.solid(panel, PANEL, panel).is_none();
-        // How far up each item's children are moved, and the clip they are in.
-        let mut inside: Vec<(f32, Rect)> = Vec::with_capacity(self.items.len());
+        // How far up each item's children are moved, the clip they are in, and
+        // whether in a scroll.
+        let mut inside: Vec<(f32, Rect, bool)> = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
-            let (up, clip) = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or((0.0, panel));
+            let (up, clip, scrolled) =
+                item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or((0.0, panel, false));
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             let target = Target::of(item);
             let mut shown = None;
@@ -245,13 +259,22 @@ impl Layout {
                 view.targets.push((target, shown));
             }
             inside.push(match (&item.what, item.node) {
+                (What::Volume, Some(node)) => {
+                    if !item.starved && visible(rect).is_some_and(|rect| intersect(rect, clip) == rect) {
+                        view.volumes.push((node, rect));
+                    } else if !scrolled || visible(rect).is_none() {
+                        // Cut by the panel rather than scrolled, or empty.
+                        view.cut = true;
+                    }
+                    (up, clip, scrolled)
+                }
                 (What::Scroll, Some(node)) => {
                     if let Some(rect) = visible(intersect(rect, clip)).filter(|_| !item.starved) {
                         view.scrolls.push((node, rect));
                     }
-                    (up + offsets.get(i).copied().unwrap_or_default(), intersect(clip, rect))
+                    (up + offsets.get(i).copied().unwrap_or_default(), intersect(clip, rect), true)
                 }
-                _ => (up, clip),
+                _ => (up, clip, scrolled),
             });
         }
         view
