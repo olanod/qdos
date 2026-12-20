@@ -1077,6 +1077,8 @@ mod tests {
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         assert_eq!(pixel(middle + 200, row), beside, "the panel beside the box");
         let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        // From the eye, which the head facing ahead holds ahead of the origin.
+        let from_eye = |[x, y, z]: [f32; 3]| [x, y, z - glasses::NECK.to_eye[2]];
         // The box's colour on a face of `normal`, a unit, by the wrapped Lambert.
         let lit = |rgb: [u8; 3], normal| {
             rgb.map(|c| f32::from(c) * (AMBIENT + (1.0 - AMBIENT) * (0.5 + 0.5 * dot(normal, LIGHT))))
@@ -1088,7 +1090,7 @@ mod tests {
             for (axis, sign) in (0..3).flat_map(|axis| [(axis, 0.5), (axis, -0.5)]) {
                 let out: [f32; 3] = std::array::from_fn(|i| cuboid.model[axis][i] * sign);
                 let centre: [f32; 3] = std::array::from_fn(|i| cuboid.model[3][i] + out[i]);
-                if dot(out, centre) >= 0.0 {
+                if dot(out, from_eye(centre)) >= 0.0 {
                     continue;
                 }
                 let lit = lit(cuboid.rgb, out.map(|t| t / dot(out, out).sqrt())).map(|c| c.round() as u8);
@@ -1155,7 +1157,7 @@ mod tests {
         let front = |cuboid: &Cuboid| {
             let unit = |v: [f32; 3]| v.map(|t| t / dot(v, v).sqrt());
             let centre = |out: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| cuboid.model[3][i] + out[i]) };
-            let facing = |out: [f32; 3]| dot(unit(out), unit(centre(out)));
+            let facing = |out: [f32; 3]| dot(unit(out), unit(from_eye(centre(out))));
             let outs = (0..3).flat_map(|axis| {
                 [0.5, -0.5].map(|sign| -> [f32; 3] { std::array::from_fn(|i| cuboid.model[axis][i] * sign) })
             });
