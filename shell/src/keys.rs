@@ -1,6 +1,7 @@
 //! Keys, from the keyboards the system gives the shell (the `input` grant), each
-//! as its device's file, read-only. They go to the view on the panel ahead, whose
-//! thread moves its focus and presses what is focused (`views`).
+//! as its device's file, read-only, and from the glasses, whose select is Enter
+//! (`device`). They go to the view on the panel ahead, whose thread moves its
+//! focus and presses what is focused (`views`).
 //!
 //! The shell's own minimal key model, until S4's keyboard navigator:
 //! - **Tab and Shift+Tab** move the focus to the next or previous button or
@@ -38,7 +39,7 @@ pub enum Key {
     Down,
     /// ↑ or ←.
     Up,
-    /// Enter, the keypad's too, or Space.
+    /// Enter, the keypad's too, Space, or the glasses' select.
     Enter,
 }
 

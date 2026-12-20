@@ -211,10 +211,13 @@ draws with.
   sensor started, and drifts slowly. Without glasses, or once they are unplugged,
   the view faces ahead; a sensor that fails ends the shell, as a GPU does.
 - **The glasses' controller:** the model reads its messages as what the wearer
-  asks, not in its own numbers, and answers those it should. On the Air 2 Pro, in
-  volume mode (a long press of the brightness rocker's down), the rocker's up
-  recenters: ahead becomes where the head faces, and the shell logs how far it
-  faced from it, the yaw drifted.
+  asks, not in its own numbers, and answers those it should. On the Air 2 Pro the
+  brightness rocker asks something only in volume mode, which a long press of its
+  down toggles: its up recenters (ahead becomes where the head faces, and the
+  shell logs how far it faced from it, the yaw drifted), and its down selects,
+  pressing what is focused as Enter does, while a picture shows. The glasses
+  report no release, so leaving volume mode by that long press may select once
+  first.
 - **One picture:** the glasses' display is kept in one picture to both eyes: a mode
   they switch to themselves, such as side by side, is set back, at most 3 times a
   run. Their DisplayPort sink shows a picture again only after a fresh lease and

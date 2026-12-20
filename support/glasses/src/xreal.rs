@@ -31,12 +31,17 @@
 //!   themselves at a long press of the rocker's up, and back to 1 at the next.
 //! - **A press** is message `6C05`: the button at data 0 (1 the top one, 2 and 3
 //!   the rocker's up and down), what the press did at 4, and the value it set at
-//!   8. The glasses act on each press themselves; of what a press does, a board run
-//!   found the rocker's in volume mode (`VOLUME_UP`, and `09` for its down) does
-//!   nothing but beep. The top button's short press cycles the lenses' dimming
-//!   (`0C`), and a slightly longer one turns the screen off or on, as message
-//!   `6C04` alone. A long press of the rocker's down toggles volume mode (`0F`); no
-//!   command is known to set it.
+//!   8. The glasses act on each press themselves, and send no release: a message
+//!   is a press. Of what a press does, a board run found the rocker's in volume
+//!   mode (`VOLUME_UP` and `VOLUME_DOWN`) does nothing but beep, and outside it
+//!   steps the brightness (`07` for its down). The top button's short press cycles
+//!   the lenses' dimming (`0C`), and a slightly longer one turns the screen off or
+//!   on, as message `6C04` alone. A long press of the rocker's down toggles volume
+//!   mode (`0F`); no command is known to set it.
+//!   So only in volume mode does the rocker ask anything: its up recenters, and its
+//!   down selects. Leaving volume mode by that long press may select once first, as
+//!   the glasses report no release: on the board, a `VOLUME_DOWN` came just before
+//!   the `0F`.
 //! - **A heartbeat**, `6C02` then `6C12`, comes every 20 s.
 //!
 //! The glasses also hold a calibration (gyroscope and accelerometer biases), which
@@ -76,6 +81,7 @@ const DONE: u8 = 0;
 const MODE_2D: u8 = 0x0A;
 const MODE_3D: u8 = 0x0B;
 const VOLUME_UP: u8 = 0x08;
+const VOLUME_DOWN: u8 = 0x09;
 /// The display's mode of one picture, the one it starts in.
 const MONO: u8 = 1;
 
@@ -118,6 +124,7 @@ fn event(report: &[u8]) -> (Option<Event>, Answer) {
     match (id, data) {
         (PRESSED, &[button, _, _, _, action, _, _, _, value, ..]) => match action {
             VOLUME_UP => (Some(Event::Recenter), None),
+            VOLUME_DOWN => (Some(Event::Select), None),
             MODE_2D | MODE_3D => (None, Some(&ASK_MODE)),
             _ => note(format!("a press: button {button}, action {action}, value {value}")),
         },
@@ -294,7 +301,7 @@ mod tests {
         let recenter = "fd a7 fe bc 15 1d 00 00 00 00 00 07 06 f3 08 05 6c 00 00 00 00 00 02 00 00 00 08";
         assert_eq!(event(recenter), (Some(Event::Recenter), false));
         let down = "fd 91 ba 01 9e 1d 00 00 00 00 00 3f 20 fb 08 05 6c 00 00 00 00 00 03 00 00 00 09";
-        assert_eq!(event(down), (Some(Event::Note("a press: button 3, action 9, value 0".into())), false));
+        assert_eq!(event(down), (Some(Event::Select), false));
         let dimming = "fd 48 14 c9 58 1d 00 00 00 00 00 2a 6a 16 0c 05 6c 00 00 00 00 00 01 00 00 00 0c 00 00 00 03";
         assert_eq!(event(dimming), (Some(Event::Note("a press: button 1, action 12, value 3".into())), false));
         let three_d = "fd 5e d2 99 4f 1d 00 00 00 00 00 62 2b 77 08 05 6c 00 00 00 00 00 02 00 00 00 0b 00 00 00 03";
@@ -318,6 +325,25 @@ mod tests {
         broken[2] ^= 1;
         let note = "a message framed or sealed wrong: fd 93 28 7a 79 13 00 00 …";
         assert_eq!((AIR_2_PRO.event)(&broken).0, Some(Event::Note(note.into())));
+    }
+
+    /// The rocker's down selects in volume mode alone: outside it, where it steps
+    /// the brightness, at its long press, which toggles volume mode, and at the
+    /// other buttons' presses, it is a note, and so is a press too short to say
+    /// what it did.
+    #[test]
+    fn the_rocker_s_down_selects_in_volume_mode() {
+        let event = |data: &[u8]| (AIR_2_PRO.event)(&message(0, PRESSED, data));
+        let press = |button, action| [button, 0, 0, 0, action, 0, 0, 0, 1];
+        assert_eq!(event(&press(3, VOLUME_DOWN)), (Some(Event::Select), None));
+        let note = |note: &str| (Some(Event::Note(note.into())), None);
+        assert_eq!(event(&press(3, 0x07)), note("a press: button 3, action 7, value 1"));
+        assert_eq!(event(&press(3, 0x0F)), note("a press: button 3, action 15, value 1"));
+        assert_eq!(event(&press(2, 0x06)), note("a press: button 2, action 6, value 1"));
+        assert_eq!(event(&press(1, 0x0C)), note("a press: button 1, action 12, value 1"));
+        for short in [&[][..], &[3], &press(3, VOLUME_DOWN)[..8]] {
+            assert_eq!(event(short), note(&format!("a message 0x6c05 of {} bytes", short.len())));
+        }
     }
 
     #[test]

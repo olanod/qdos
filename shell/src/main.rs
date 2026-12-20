@@ -2,12 +2,13 @@
 //! showing the views of the apps that have a conduit to it (`views`) and the lit
 //! boxes of their volumes, and a reticle ahead of the eyes, on the display the
 //! system leases it, seen as the head turns, tracked by the glasses it is given, if
-//! any. The keys of the keyboards it is given go to the view on the panel the head
-//! faces (`keys`), and so does the gaze, where the head looks on it, at each frame
-//! (`views`). An app granted `display`, `gpu`, `glasses` and `input`
-//! (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion sensor
-//! that hangs, fails or is lost ends it, and the system starts it afresh; so does a
-//! GPU that is not there, after it says so. Glasses unplugged leave the view ahead.
+//! any. The keys of the keyboards it is given, and of the glasses, go to the view on
+//! the panel the head faces (`keys`), and so does the gaze, where the head looks on
+//! it, at each frame (`views`). An app granted `display`, `gpu`, `glasses` and
+//! `input` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion
+//! sensor that hangs, fails or is lost ends it, and the system starts it afresh; so
+//! does a GPU that is not there, after it says so. Glasses unplugged leave the view
+//! ahead.
 //!
 //! The glasses' display is kept in one picture to both eyes (`device`). Their
 //! DisplayPort sink shows a picture again only after a fresh lease and mode set, so
@@ -39,7 +40,7 @@ use qdos::{
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use device::Device;
+use device::{Device, Told};
 use display::{Display, Found};
 use gpu::Gpu;
 use keys::Keyboards;
@@ -217,15 +218,20 @@ fn run(connection: OwnedFd) -> Result<End> {
             }
         }
         // Read before any frame is drawn.
-        if let Some(glasses) = &mut glasses
-            && !reported.is_empty()
-            && read(glasses)?
-        {
+        let told = match &mut glasses {
+            Some(glasses) if !reported.is_empty() => read(glasses)?,
+            _ => Told::default(),
+        };
+        if told.came_back {
             settled = Some(Instant::now() + SETTLE);
         }
-        // Read before the keyboards change, to the panel faced as last reported.
+        // The glasses' keys, then the keyboards', read before the keyboards change, to
+        // the panel faced as last reported. The glasses' are dropped while no picture
+        // shows, as while their display settles back into one picture: the wearer saw
+        // nothing to press.
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
-        for key in keyboards.read(typed) {
+        let shows = screen.display().is_some() && settled.is_none();
+        for key in told.keys.into_iter().filter(|_| shows).chain(keyboards.read(typed)) {
             views.key(ahead, key);
         }
         if let Screen::Shown { display, due } = &mut screen {
@@ -327,15 +333,15 @@ fn run(connection: OwnedFd) -> Result<End> {
     }
 }
 
-/// Takes in what the device of `glasses` reported. Whether their display came back to
-/// one picture. A device gone leaves the view ahead.
-fn read(glasses: &mut Glasses) -> Result<bool> {
-    let Some(device) = &mut glasses.device else { return Ok(false) };
+/// Takes in what the device of `glasses` reported, and returns what it tells the
+/// shell. A device gone tells nothing and leaves the view ahead.
+fn read(glasses: &mut Glasses) -> Result<Told> {
+    let Some(device) = &mut glasses.device else { return Ok(Told::default()) };
     match device.read(&glasses.name) {
         Err(e) if rusty_usb::gone(&e) => {
             eprintln!("Glasses {}: the device is gone, the view faces ahead", glasses.name);
             glasses.device = None;
-            Ok(false)
+            Ok(Told::default())
         }
         read => Ok(read.map_err(|e| format!("glasses {} failed: {e}", glasses.name))?),
     }
