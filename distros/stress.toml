@@ -1,0 +1,70 @@
+# `shell` with a stress draw in place of the demo: eight stress apps, a view on each
+# panel, each a volume of 256 boxes that its pose flow turns, the most boxes the
+# shell draws. The frames' pace log measures them on the board.
+[app.stress1]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress2]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress3]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress4]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress5]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress6]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress7]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.stress8]
+package = "qdos-stress"
+grants = []
+conduits = ["shell"]
+optional = true
+licences = ["support/s4-conduit/AGPL-3.0.txt"]
+
+[app.shell]
+package = "qdos-shell"
+grants = ["display", "gpu", "glasses", "input"]
+# As in shell.toml.
+musl = true
+optional = true
+licences = ["support/panels/fonts/OFL.txt", "support/s4-conduit/AGPL-3.0.txt"]
+
+[app.test]
+package = "qdos-user-test"
+grants = ["power"]

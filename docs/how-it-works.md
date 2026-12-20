@@ -77,9 +77,9 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   document, so `Client::try_recv` says `Poses`, apart from `Document`.
 - **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
   program that links it is under the AGPL's §13 as a whole and must ship its text,
-  `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons and a
-  list), and the shell. The system daemon links none of it,
-  which `just test` checks.
+  `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons, a
+  list and a turning box), the stress app (`stress/`) and the shell. The system
+  daemon links none of it, which `just test` checks.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
@@ -104,13 +104,14 @@ get the stop at once, and none is started again.
 ## The shell
 
 The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
-panels around the viewer, in the world, showing the apps' views, lit boxes beside
-them, and a round reticle ahead of the eyes, on the head, on the first display
-with a connected connector, seen as the head turns, tracked by the glasses' motion
-sensor. The
-`shell` distro runs it with `display`, `gpu`, `glasses` and `input`, as an
-optional app, beside the demo app, optional too, whose view it shows, and the
-stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with.
+panels around the viewer, in the world, showing the apps' views and the lit boxes
+of their volumes, and a round reticle ahead of the eyes, on the head, on the first
+display with a connected connector, seen as the head turns, tracked by the
+glasses' motion sensor. The `shell` distro runs it with `display`, `gpu`,
+`glasses` and `input`, as an optional app, beside the demo app, optional too,
+whose view it shows, and the stand-in with `power`; `stress` runs it with eight
+stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
+draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -138,12 +139,13 @@ stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with
   write it; the quads are tested against it but do not write it, so a box hides a
   panel behind it while text still blends over its panel in order. The reticle is
   drawn last, at the nearest depth, over everything. A frame draws at most 2048
-  boxes (`MAX_BOXES`): 256 for each panel, a view's share once views draw their
-  own. Until then a box shows in each gap between two panels, and a build with
-  `QDOS_SHELL_STRESS=1` draws the 2048 instead, 256 on each panel, to measure the
-  budget: both are scaffolds that go once views draw boxes. Every build logs the
-  frames' pace every 30 s: how far apart they were, and the frame thread's whole
-  CPU time for each.
+  boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro shows that many,
+  to measure the budget: eight stress apps (`stress/`), a view on each panel, each
+  a volume of 256 boxes that its pose flow turns every 34 ms, as often as S4's
+  pacing lets 256 poses go. That is the most the GPU draws, not the most a view's
+  thread does. Every build logs the frames' pace every 30 s: how far apart they
+  were, and for each, the whole CPU time of the frame thread and of each view's
+  thread.
 - **Text:** the crate `panels`, pure and held to the rules for untrusted input,
   sets text in Atkinson Hyperlegible Regular, under the SIL OFL, which the image
   carries at `/usr/share/licenses/shell/OFL.txt`. Its build script checks the
@@ -180,7 +182,12 @@ stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with
   the panel, and gives each box as the model matrix of a unit cube and a colour:
   at most 256 placed a view, covering at most 6 rects. A box whose bounds leave
   its volume is left out, so none covers what is around the rect
-  ([lib.rs](../support/spatial/src/lib.rs)). The shell does not draw them yet.
+  ([lib.rs](../support/spatial/src/lib.rs)), and the chrome says content was
+  left out. The view's thread draws the boxes whenever it draws the view, and
+  again when poses arrive, at most once in 17 ms; a pose replaces only the boxes,
+  and the view is not laid out again ([views.rs](../shell/src/views.rs)). The
+  demo's box turns by its pose flow, at an angle from the time elapsed, and its ‹
+  and › move it.
 - **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
   and each key goes to the view's thread on the panel the head faces, which moves
   the focus or presses what it is on. The key model, the shell's own until S4's

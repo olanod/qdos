@@ -2,9 +2,9 @@
 //! its -z with its y up, through a perspective of the glasses' field of view. It
 //! shows boxes, drawn lit by `boxes.wgsl`, and quads, built here and drawn by
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
-//! which stays where it is as the head turns, each showing an app's view or else a
-//! label, boxes beside it, and a round reticle on the head, which turns with it and
-//! shows over everything. Distances are in metres.
+//! which stays where it is as the head turns, each showing an app's view, with the
+//! boxes of its volumes in front of it, or else a label; and a round reticle on the
+//! head, which turns with it and shows over everything. Distances are in metres.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -14,6 +14,7 @@ use std::{
 use glasses::Quat;
 use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, SOLID, Uv};
 use s4_conduit::s4_protocol::Viewport;
+use spatial::{Cuboid, Matrix, Panel, VIEW_BOXES};
 
 /// The nearest that is drawn, in metres. Nothing is too far.
 const NEAR: f32 = 0.1;
@@ -62,34 +63,9 @@ const STEEP: f32 = 60f32.to_radians();
 const RETICLE_AT: f32 = 1.5;
 const RETICLE_HALF_SIDE: f32 = 0.04;
 const RETICLE_COLOR: Color = [255, 217, 51, 255];
-/// The most boxes a frame draws, about 25,000 triangles: as many for each panel, a
-/// view's share once views draw their own.
-const VIEW_BOXES: usize = 256;
+/// The most boxes a frame draws, about 25,000 triangles: each view's share, as
+/// `spatial` places at most, for each panel.
 const MAX_BOXES: usize = PANELS * VIEW_BOXES;
-/// The boxes beside the ring: the side of each cube, and its colour.
-const BESIDE: f32 = 0.2;
-const BESIDE_RGB: [u8; 3] = [230, 140, 60];
-
-/// A 4×4 matrix, by its columns, as WGSL takes it.
-pub type Matrix = [[f32; 4]; 4];
-
-/// A box in the world: the unit cube, from -0.5 to 0.5 along each axis, as `model`
-/// takes it into the world, in an RGB colour.
-#[derive(Clone, Copy, Debug)]
-pub struct Cuboid {
-    pub model: Matrix,
-    pub rgb: [u8; 3],
-}
-
-impl Cuboid {
-    /// The unit cube scaled by `size`, turned by `rotation`, and moved to `at`.
-    pub fn new(at: [f32; 3], rotation: Quat, size: [f32; 3], rgb: [u8; 3]) -> Cuboid {
-        let [x, y, z] = rotation.columns();
-        let column = |[a, b, c]: [f32; 3], scale: f32| [a * scale, b * scale, c * scale, 0.0];
-        let model = [column(x, size[0]), column(y, size[1]), column(z, size[2]), [at[0], at[1], at[2], 1.0]];
-        Cuboid { model, rgb }
-    }
-}
 
 /// What `boxes.wgsl` draws a box with, its push constants: what takes the unit cube
 /// to clip space; what turns its normals into the world's, by columns of 4 floats,
@@ -143,6 +119,14 @@ pub struct Vertex {
     pub color: Color,
 }
 
+/// What a panel shows of an app's view, placed in the world: its quads' vertices,
+/// and the boxes of its volumes.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub vertices: Arc<[Vertex]>,
+    pub boxes: Arc<[Cuboid]>,
+}
+
 /// One draw: quads, in parts, and what takes their space to clip space.
 pub struct Layer<'a> {
     pub clip: Matrix,
@@ -157,8 +141,8 @@ pub struct Scene<'a> {
     pub fov: f32,
     /// The world, in parts, as `Ring::world` gives it.
     pub world: Vec<&'a [Vertex]>,
-    /// The boxes in it.
-    pub boxes: &'a [Cuboid],
+    /// The boxes in it, in parts: each view's.
+    pub boxes: Vec<&'a [Cuboid]>,
 }
 
 /// The reticle, the atlas's disc, ahead of the eyes.
@@ -167,12 +151,22 @@ static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
     quad([-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT], across, down, [RETICLE_COLOR; 2], DISC)
 });
 
+impl<'a> Scene<'a> {
+    /// The scene of `ring`, each panel as `shown` has it, and the boxes of its
+    /// view, seen as `orientation` turns the head, through `fov`.
+    pub fn new(orientation: Quat, fov: f32, ring: &'a Ring, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
+        let boxes = shown.iter().flatten().map(|shown| &shown.boxes[..]).collect();
+        Scene { orientation, fov, world: ring.world(shown), boxes }
+    }
+}
+
 impl Scene<'_> {
     /// What draws each box on a screen `aspect` wide for 1 high, of at most
-    /// `MAX_BOXES`.
+    /// `MAX_BOXES`: a bound of the frame's own, on top of the share `spatial`
+    /// gives each view.
     pub fn lit(&self, aspect: f32) -> impl Iterator<Item = Lit> {
         let [world, _] = self.clips(aspect);
-        self.boxes.iter().take(MAX_BOXES).map(move |Cuboid { model, rgb }| {
+        self.boxes.iter().copied().flatten().take(MAX_BOXES).map(move |Cuboid { model, rgb }| {
             let [r, g, b] = rgb.map(|c| f32::from(c) / 255.0);
             Lit { mvp: multiply(&world, model), normals: normals(model), color: [r, g, b, 1.0] }
         })
@@ -196,40 +190,6 @@ impl Scene<'_> {
         let view = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
         [multiply(&projection, &view), projection.map(|[x, y, _, w]| [x, y, w, w])]
     }
-}
-
-/// The boxes beside the ring, one in each gap between two panels, at eye level: a
-/// cube turned to show the middle of the ring three of its faces, each shaded by how
-/// it faces the light. They are a scaffold, until views draw their own.
-pub fn beside() -> [Cuboid; PANELS] {
-    std::array::from_fn(|gap| {
-        let turn = (gap as f32 + 0.5) * TAU / PANELS as f32;
-        let (sin, cos) = turn.sin_cos();
-        let tilted = Quat::from_rotation_vector([0.0, 0.5, 0.0]) * Quat::from_rotation_vector([0.4, 0.0, 0.0]);
-        let rotation = Quat::from_rotation_vector([0.0, turn, 0.0]) * tilted;
-        Cuboid::new([-sin * RADIUS, 0.0, -cos * RADIUS], rotation, [BESIDE; 3], BESIDE_RGB)
-    })
-}
-
-/// A stress draw of the most boxes a frame draws: on each panel its share, 4 cm
-/// cubes in a grid over it, 10 cm in front of it, each turned its own way and
-/// coloured by where it is.
-pub fn stress() -> Vec<Cuboid> {
-    let side = VIEW_BOXES.isqrt();
-    (0..MAX_BOXES)
-        .map(|n| {
-            let (panel, [column, row]) = (n / VIEW_BOXES, [n % side, n % VIEW_BOXES / side]);
-            let ([x, y, z], across) = frame(panel);
-            let [right, down] = [column, row].map(|at| (at as f32 + 0.5) / side as f32);
-            let (right, down) = (right * 2.0 * HALF_WIDTH, down * 2.0 * HALF_HEIGHT);
-            // Off the panel towards the middle of the ring: across it turned a
-            // quarter.
-            let at = [x + right * across[0] - 0.1 * across[2], y - down, z + right * across[2] + 0.1 * across[0]];
-            let rotation = Quat::from_rotation_vector([0.6, 0.8, 0.0].map(|axis| axis * n as f32 * 0.1));
-            let rgb = [64 + column * 12, 64 + row * 12, 160].map(|c| c as u8);
-            Cuboid::new(at, rotation, [0.04; 3], rgb)
-        })
-        .collect()
 }
 
 /// What turns normals as `model` turns the unit cube: the inverse transpose of its
@@ -274,9 +234,16 @@ impl Ring {
 
     /// The world, in parts: each panel's, as `shown` has it, such as an app's view
     /// that covers it, or else its own, labelled.
-    pub fn world<'a>(&'a self, shown: &'a [Option<Arc<[Vertex]>>; PANELS]) -> Vec<&'a [Vertex]> {
-        shown.iter().zip(&self.panels).map(|(shown, own)| shown.as_deref().unwrap_or(own)).collect()
+    pub fn world<'a>(&'a self, shown: &'a [Option<Shown>; PANELS]) -> Vec<&'a [Vertex]> {
+        let own = self.panels.iter().map(Vec::as_slice);
+        shown.iter().zip(own).map(|(shown, own)| shown.as_ref().map_or(own, |shown| &shown.vertices)).collect()
     }
+}
+
+/// Where `panel` is in the world, for `spatial` to fit its view's volumes to it.
+pub fn panel(panel: usize) -> Panel {
+    let (top_left, across) = frame(panel);
+    Panel { top_left, across, down: [0.0, -1.0, 0.0], pixel: PIXEL }
 }
 
 /// `quads`, in the pixels of `panel`, from its top left, placed on it in the world,
@@ -381,9 +348,18 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_4;
+
+    /// A box in the world: the unit cube scaled by `size`, turned by `rotation`, and
+    /// moved to `at`.
+    pub(crate) fn cuboid(at: [f32; 3], rotation: Quat, size: [f32; 3], rgb: [u8; 3]) -> Cuboid {
+        let [x, y, z] = rotation.columns();
+        let column = |[a, b, c]: [f32; 3], scale: f32| [a * scale, b * scale, c * scale, 0.0];
+        let model = [column(x, size[0]), column(y, size[1]), column(z, size[2]), [at[0], at[1], at[2], 1.0]];
+        Cuboid { model, rgb }
+    }
 
     /// Where `clip` puts `point`: its x and y on the screen, from -1 to 1 with y
     /// up, its depth, and whether it is in front.
@@ -423,7 +399,8 @@ mod tests {
     /// half the field of view from it.
     #[test]
     fn ahead_is_the_middle_and_the_corner_half_the_fov_off() {
-        let [world, _] = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: &[] }.clips(ASPECT);
+        let [world, _] =
+            Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
         assert!(near(shown(&world, [0.0, 0.0, -2.5]).0, [0.0, 0.0, NEAR / 2.5]));
         let corner = (FOV / 2.0).tan() / (1.0 + ASPECT * ASPECT).sqrt();
         let top_right = shown(&world, [corner * ASPECT, corner, -1.0]).0;
@@ -437,7 +414,7 @@ mod tests {
     #[test]
     fn the_world_turns_against_the_head_and_the_reticle_with_it() {
         let orientation = Quat::from_rotation_vector([0.0, FRAC_PI_4, 0.0]);
-        let [world, on_head] = Scene { orientation, fov: FOV, world: Vec::new(), boxes: &[] }.clips(ASPECT);
+        let [world, on_head] = Scene { orientation, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
         let second = [-FRAC_PI_4.sin() * 2.5, 0.0, -FRAC_PI_4.cos() * 2.5];
         assert!(near(shown(&world, second).0, [0.0, 0.0, NEAR / 2.5]));
         let ([x, y, _], front) = shown(&world, [0.0, 0.0, -2.5]);
@@ -475,9 +452,9 @@ mod tests {
     fn a_box_is_drawn_where_its_model_puts_it_and_lit_by_its_faces() {
         let rotation = Quat::from_rotation_vector([0.3, -0.7, 0.2]);
         let (at, size) = ([0.4, -0.2, -2.0], [0.1, 0.5, 2.0]);
-        let boxes = [Cuboid::new(at, rotation, size, [255, 51, 0])];
+        let boxes = [cuboid(at, rotation, size, [255, 51, 0])];
         let orientation = Quat::from_rotation_vector([0.0, 0.2, 0.1]);
-        let scene = Scene { orientation, fov: FOV, world: Vec::new(), boxes: &boxes };
+        let scene = Scene { orientation, fov: FOV, world: Vec::new(), boxes: vec![&boxes] };
         let [world, _] = scene.clips(ASPECT);
         let lit: Vec<_> = scene.lit(ASPECT).collect();
         assert_eq!(lit.len(), 1);
@@ -498,36 +475,36 @@ mod tests {
         }
     }
 
-    /// Each box beside the ring is between two panels, clear of their edges, as seen
-    /// from the middle, and not far from eye level.
+    /// Each view's boxes are drawn in turn, of at most `MAX_BOXES` in all.
     #[test]
-    fn the_boxes_beside_the_ring_are_between_its_panels() {
-        let edge = (HALF_WIDTH / RADIUS).atan();
-        for (gap, cuboid) in beside().iter().enumerate() {
-            let middle = (gap as f32 + 0.5) * TAU / PANELS as f32;
-            for Point { at: corner, .. } in CUBE.0 {
-                let [x, y, z] = moved(&cuboid.model, corner);
-                let off = ((-x).atan2(-z) - middle + PI).rem_euclid(TAU) - PI;
-                assert!(off.abs() < TAU / PANELS as f32 / 2.0 - edge - 0.02, "{gap}: {off}");
-                assert!(y.abs() < BESIDE, "{gap}: {y}");
-            }
-        }
+    fn a_frame_draws_its_views_boxes_up_to_the_budget() {
+        let views: Vec<Vec<Cuboid>> = (0..=PANELS)
+            .map(|view| {
+                (0..VIEW_BOXES)
+                    .map(|n| cuboid([n as f32, view as f32, -2.0], Quat::IDENTITY, [0.1; 3], [0; 3]))
+                    .collect()
+            })
+            .collect();
+        let boxes = views.iter().map(Vec::as_slice).collect();
+        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes };
+        let [world, _] = scene.clips(ASPECT);
+        let lit: Vec<_> = scene.lit(ASPECT).collect();
+        assert_eq!(lit.len(), MAX_BOXES);
+        let drawn = views.iter().flatten().zip(&lit);
+        assert!(drawn.into_iter().all(|(cuboid, lit)| lit.mvp == multiply(&world, &cuboid.model)));
     }
 
-    /// A stress draw is the most boxes a frame draws, each view's share in front of
-    /// its panel, within it; one more is left out.
+    /// The panel `spatial` fits volumes to is where `placed` puts the panel's pixels.
     #[test]
-    fn a_stress_draw_is_the_budget_on_the_panels() {
-        let mut boxes = stress();
-        assert_eq!(boxes.len(), MAX_BOXES);
-        for (n, cuboid) in boxes.iter().enumerate() {
-            let [x, y, depth] = on(n / VIEW_BOXES, [0, 1, 2].map(|row| cuboid.model[3][row]));
-            assert!((0.0..PANEL_PIXELS[0] as f32).contains(&x) && (0.0..PANEL_PIXELS[1] as f32).contains(&y), "{n}");
-            assert!((depth - 0.1).abs() < 1e-4, "{n}: {depth}");
+    fn a_panel_for_the_volumes_is_where_its_pixels_are() {
+        let point = [100.0, 700.0];
+        for n in 0..PANELS {
+            let Panel { top_left, across, down, pixel } = panel(n);
+            let at: [f32; 3] =
+                std::array::from_fn(|i| top_left[i] + (point[0] * across[i] + point[1] * down[i]) * pixel);
+            let placed = placed(n, [Quad { rect: [point, point.map(|c| c + 1.0)], uv: SOLID, color: [0; 4] }]);
+            assert!(near(at, placed[5].at), "{n}: {at:?}");
         }
-        boxes.push(boxes[0]);
-        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: &boxes };
-        assert_eq!(scene.lit(ASPECT).count(), MAX_BOXES);
     }
 
     /// A quad is two triangles that share its diagonal from its bottom left to its
@@ -686,12 +663,15 @@ mod tests {
         let quad = |rect| Quad { rect, uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
         let ring = Ring::new("A GPU");
-        let mut shown: [Option<Arc<[Vertex]>>; PANELS] = Default::default();
-        shown[2] = Some(placed(2, quads).into());
+        let mut shown: [Option<Shown>; PANELS] = Default::default();
+        shown[2] = Some(Shown { vertices: placed(2, quads).into(), boxes: Arc::default() });
         let world = ring.world(&shown);
         assert_eq!(world.len(), PANELS);
         for (panel, part) in world.iter().enumerate() {
-            assert_eq!(*part, if panel == 2 { shown[2].as_deref().unwrap() } else { &ring.panels[panel][..] });
+            assert_eq!(
+                *part,
+                if panel == 2 { &shown[2].as_ref().unwrap().vertices[..] } else { &ring.panels[panel][..] }
+            );
         }
         for (vertices, Quad { rect: [top_left, bottom_right], .. }) in world[2].chunks(6).zip(&quads) {
             let [[x, y, depth], [right, bottom, _]] = [on(2, vertices[5].at), on(2, vertices[1].at)];

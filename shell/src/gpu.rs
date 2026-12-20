@@ -19,10 +19,11 @@ use std::{
 
 use ash::{ext, khr, vk};
 use panels::Atlas;
+use spatial::Matrix;
 
 use crate::{
     Result, failed,
-    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Layer, Lit, MAX_VERTICES, Matrix, Point, Scene, Vertex},
+    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Layer, Lit, MAX_VERTICES, Point, Scene, Vertex},
 };
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
@@ -869,7 +870,9 @@ mod tests {
     use s4_conduit::s4_protocol::{Document, Route};
     use std::{env, fs, sync::Arc};
 
-    use crate::scene::{Cuboid, PANELS, Ring, VIEWPORT, placed, stress};
+    use spatial::Cuboid;
+
+    use crate::scene::{PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
 
     /// The light, and the ambient light, as `boxes.wgsl` has them, which lights by
     /// a wrapped Lambert.
@@ -882,7 +885,8 @@ mod tests {
     /// shows a little, and over it the reticle, a disc drawn from its distance field,
     /// its edge blended into the panel over about a pixel; and the panel's title,
     /// its d upright and not mirrored. Then turned, then with an app's view, then
-    /// with a box before the panel, one behind it, and a stress draw.
+    /// with a box before the panel, one behind it, and an app's view with a box in
+    /// its volume.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -898,11 +902,14 @@ mod tests {
         let mut target = gpu.target(dmabuf, dumb.size, width, height, dumb.pitch).unwrap();
         let ring = Ring::new(&gpu.name);
         let none = Default::default();
-        type Shown = [Option<Arc<[Vertex]>>; PANELS];
-        fn scene<'a>(ring: &'a Ring, orientation: Quat, shown: &'a Shown, boxes: &'a [Cuboid]) -> Scene<'a> {
-            Scene { orientation, fov: glasses::MODELS[0].fov, world: ring.world(shown), boxes }
+        type Panels = [Option<Shown>; PANELS];
+        // With the views' boxes, and `boxes`.
+        fn scene<'a>(ring: &'a Ring, orientation: Quat, shown: &'a Panels, boxes: &'a [Cuboid]) -> Scene<'a> {
+            let mut scene = Scene::new(orientation, glasses::MODELS[0].fov, ring, shown);
+            scene.boxes.push(boxes);
+            scene
         }
-        let mut draw = |orientation, shown: &Shown, boxes: &[Cuboid]| {
+        let mut draw = |orientation, shown: &Panels, boxes: &[Cuboid]| {
             if let Some(drawn) = gpu.draw(&mut target, &scene(&ring, orientation, shown, boxes)).unwrap() {
                 let timeout = Timespec::try_from(TIMEOUT).unwrap();
                 let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
@@ -1010,8 +1017,9 @@ mod tests {
         let root = Box::new(view.into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let layout = panels::Layout::new(&document, VIEWPORT);
-        let mut shown: Shown = Default::default();
-        shown[0] = Some(placed(0, layout.draw(None, &mut panels::Scrolls::default()).quads().to_vec()).into());
+        let mut shown: Panels = Default::default();
+        let vertices = placed(0, layout.draw(None, &mut panels::Scrolls::default()).quads().to_vec()).into();
+        shown[0] = Some(Shown { vertices, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let dark = [24, 26, 32];
         assert!(near(pixel(middle, row + 100), dark), "the view's background {:?}", pixel(middle, row + 100));
@@ -1028,44 +1036,66 @@ mod tests {
         // shaded apart; over it in the middle, the reticle; and beside it, the panel.
         let rotation = Quat::from_rotation_vector([0.0, 0.5, 0.0]) * Quat::from_rotation_vector([0.4, 0.0, 0.0]);
         let (at, half, rgb) = ([0.0, 0.0, -1.3], 0.12, [200, 120, 40]);
-        draw(Quat::IDENTITY, &none, &[Cuboid::new(at, rotation, [2.0 * half; 3], rgb)]);
+        let ahead = cuboid(at, rotation, [2.0 * half; 3], rgb);
+        draw(Quat::IDENTITY, &none, std::slice::from_ref(&ahead));
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         assert_eq!(pixel(middle + 200, row), beside, "the panel beside the box");
         let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
-        // The box's colour on a face of `normal`, by the wrapped Lambert.
-        let lit = |normal| rgb.map(|c| f32::from(c) * (AMBIENT + (1.0 - AMBIENT) * (0.5 + 0.5 * dot(normal, LIGHT))));
-        let mut faces = Vec::new();
-        for normal in CUBE.0.chunks(4).map(|face| rotation.rotate(face[0].normal)) {
-            let centre: [f32; 3] = std::array::from_fn(|i| at[i] + half * normal[i]);
-            // Seen only if it faces the eye.
-            if dot(normal, centre) >= 0.0 {
-                continue;
+        // The box's colour on a face of `normal`, a unit, by the wrapped Lambert.
+        let lit = |rgb: [u8; 3], normal| {
+            rgb.map(|c| f32::from(c) * (AMBIENT + (1.0 - AMBIENT) * (0.5 + 0.5 * dot(normal, LIGHT))))
+        };
+        // The colours of the faces of `cuboid` seen from the eye, each as the light
+        // shades it, in its middle.
+        let faces = |cuboid: &Cuboid| {
+            let mut faces = Vec::new();
+            for (axis, sign) in (0..3).flat_map(|axis| [(axis, 0.5), (axis, -0.5)]) {
+                let out: [f32; 3] = std::array::from_fn(|i| cuboid.model[axis][i] * sign);
+                let centre: [f32; 3] = std::array::from_fn(|i| cuboid.model[3][i] + out[i]);
+                if dot(out, centre) >= 0.0 {
+                    continue;
+                }
+                let lit = lit(cuboid.rgb, out.map(|t| t / dot(out, out).sqrt())).map(|c| c.round() as u8);
+                let [x, y] = screen(centre).map(|at| at as u32);
+                assert!(near(pixel(x, y), lit), "a face of {out:?}: {:?}, not {lit:?}", pixel(x, y));
+                faces.push(lit);
             }
-            let lit = lit(normal).map(|c| c.round() as u8);
-            let [x, y] = screen(centre).map(|at| at as u32);
-            assert!(near(pixel(x, y), lit), "a face of {normal:?}: {:?}, not {lit:?}", pixel(x, y));
-            faces.push(lit);
-        }
-        assert_eq!(faces.len(), 3);
-        assert!(faces.iter().all(|a| faces.iter().filter(|b| a[0].abs_diff(b[0]) > 20).count() == 2), "{faces:?}");
+            faces
+        };
+        let seen = faces(&ahead);
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|a| seen.iter().filter(|b| a[0].abs_diff(b[0]) > 20).count() == 2), "{seen:?}");
         // A box behind the first panel, which blends over its face by the panel's
         // alpha, as it does over the background beside it.
         let (at, half) = ([-0.5, 0.0, -3.0], 0.15);
-        draw(Quat::IDENTITY, &none, &[Cuboid::new(at, Quat::IDENTITY, [2.0 * half; 3], rgb)]);
+        draw(Quat::IDENTITY, &none, &[cuboid(at, Quat::IDENTITY, [2.0 * half; 3], rgb)]);
         let [x, y] = screen([at[0], at[1], at[2] + half]).map(|at| at as u32);
         let (panel, behind) = (pixel(middle + 100, row).map(f32::from), pixel(x, y).map(f32::from));
         let through = 1.0 - 204.0 / 255.0;
-        let face = lit([0.0, 0.0, 1.0]);
+        let face = lit(rgb, [0.0, 0.0, 1.0]);
         let expected: [f32; 3] = std::array::from_fn(|c| panel[c] + through * (face[c] - BACKGROUND[c] * 255.0));
         assert!(behind.iter().zip(expected).all(|(b, e)| (b - e).abs() <= 3.0), "behind {behind:?}, not {expected:?}");
-        // The most boxes a frame draws, as many on each panel, with the reticle over
-        // them: the first panel's last, at its bottom right, is drawn over it, less
-        // blue than red where the grey panel is not.
-        let boxes = stress();
-        draw(Quat::IDENTITY, &none, &boxes);
-        assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
-        let [x, y] = screen(std::array::from_fn(|i| boxes[255].model[3][i])).map(|at| at as u32);
-        let [r, _, b] = pixel(x, y);
-        assert!(b + 20 < r, "the last box on the first panel {:?}", pixel(x, y));
+        // An app's view with a box in its volume, at rest, turned to show three of
+        // its faces: the middle of each is the box's colour as the light shades that
+        // face, the view behind it hidden; and every pixel of the box is within the
+        // volume's rect, as the eye sees it.
+        let (view, rect) = crate::views::tests::at_rest();
+        let [cuboid] = &view.boxes[..] else { panic!("{view:?}") };
+        let mut shown: Panels = Default::default();
+        shown[0] = Some(view.clone());
+        draw(Quat::IDENTITY, &shown, &[]);
+        assert_eq!(faces(cuboid).len(), 3);
+        let corners = placed(0, [panels::Quad { rect, uv: panels::SOLID, color: [0; 4] }]);
+        let ([from_x, from_y], [to_x, to_y]) = (screen(corners[5].at), screen(corners[1].at));
+        let blue = (0..width).flat_map(|x| (0..height).map(move |y| (x, y))).filter(|&(x, y)| {
+            let [r, _, b] = pixel(x, y);
+            b >= r.saturating_add(40)
+        });
+        let blue: Vec<_> = blue.collect();
+        assert!(blue.len() > 100, "the box shows in {} pixels", blue.len());
+        for (x, y) in blue {
+            let [x, y] = [x, y].map(|at| at as f32 + 0.5);
+            assert!((from_x - 1.0..to_x + 1.0).contains(&x) && (from_y - 1.0..to_y + 1.0).contains(&y), "{x} {y}");
+        }
     }
 }

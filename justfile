@@ -43,12 +43,13 @@ build_musl board profile package:
 # checkout as a package of its own, with S4's bans given again so that a later pin
 # cannot drop them; its other lints are S4's own affair. Its build is kept apart for
 # each checkout, as Cargo does not tell the copies of one crate apart. The system
-# daemon must link no S4, which is AGPL. The demo app is checked, not tested.
+# daemon must link no S4, which is AGPL. The demo and stress apps are checked, not
+# tested.
 # Run every test that needs no VM.
 test:
     cargo test -p qdos-system --features distro-linux
     cargo check -p qdos-system
-    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-companion --exclude qdos --exclude conduits
+    cargo test --workspace --exclude qdos-system --exclude qdos-user-test --exclude qdos-demo --exclude qdos-stress --exclude qdos-companion --exclude qdos --exclude conduits
     cargo test -p qdos -p conduits --all-features
     cargo clippy -p qdos -- -D warnings
     cargo clippy -p qdos --all-features -- -D warnings
@@ -56,6 +57,7 @@ test:
     cargo clippy -p conduits --all-features -- -D warnings
     cargo clippy -p s4-conduit -- -D warnings
     cargo clippy -p qdos-demo -- -D warnings
+    cargo clippy -p qdos-stress -- -D warnings
     let s4 = (cargo metadata --format-version 1 | from json | get packages | where name == "s4-protocol" | get manifest_path.0); \
     let checkout = ($s4 | path dirname | path dirname | path basename); \
     cargo clippy --locked --manifest-path $s4 --target-dir $"target/s4/($checkout)" -- -A warnings -F unsafe_code \
@@ -142,7 +144,7 @@ stick bundle device size:
 # ── Install (build + pack initrd) ───────────────────────────────
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
-# Distros: the profiles in distros/ (dev | shell | bare)
+# Distros: the profiles in distros/ (dev | shell | stress | bare)
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
 install board="qemu-x86" profile="release" distro="dev": (binaries board profile distro)
