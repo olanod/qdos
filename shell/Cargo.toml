@@ -15,7 +15,7 @@ glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 libloading = "0.8"
 qdos = { path = "../qdos" }
-rustix = { workspace = true, features = ["event", "pipe"] }
+rustix = { workspace = true, features = ["event", "pipe", "time"] }
 rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
 rusty-usb = { path = "../support/rusty-usb" }

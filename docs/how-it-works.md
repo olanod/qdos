@@ -104,9 +104,10 @@ get the stop at once, and none is started again.
 ## The shell
 
 The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
-panels around the viewer, in the world, showing the apps' views, and a round
-reticle ahead of the eyes, on the head, on the first display with a connected
-connector, seen as the head turns, tracked by the glasses' motion sensor. The
+panels around the viewer, in the world, showing the apps' views, lit boxes beside
+them, and a round reticle ahead of the eyes, on the head, on the first display
+with a connected connector, seen as the head turns, tracked by the glasses' motion
+sensor. The
 `shell` distro runs it with `display`, `gpu`, `glasses` and `input`, as an
 optional app, beside the demo app, optional too, whose view it shows, and the
 stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with.
@@ -121,12 +122,28 @@ stand-in with `power`; `dev` leaves it out, as the VMs have no GPU it draws with
   as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
   next frame drawn once the last is shown.
-- **Quads:** everything drawn is a quad the CPU builds (`scene.rs`), in the shape
-  of a signed distance field, one R8 texture uploaded as the GPU opens: the atlas
-  of `panels`, whose disc is the reticle's; a solid quad samples the disc's middle.
-  The edge fades over about a pixel, so that a stem of text two pixels wide is
-  solid, and quads blend by straight alpha. Each display buffer has its own vertex
-  buffer, written at each frame, of about 6 MB: every panel at its most.
+- **Quads:** the panels, their text and the reticle are quads the CPU builds
+  (`scene.rs`), in the shape of a signed distance field, one R8 texture uploaded as
+  the GPU opens: the atlas of `panels`, whose disc is the reticle's; a solid quad
+  samples the disc's middle. The edge fades over about a pixel, so that a stem of
+  text two pixels wide is solid, and quads blend by straight alpha. Each display
+  buffer has its own vertex buffer, written at each frame, of about 6 MB: every
+  panel at its most.
+- **Boxes and depth:** boxes are drawn first, each the unit cube, uploaded once,
+  with 128 bytes of push constants: its clip matrix, the matrix that turns its
+  normals, and its colour. They are opaque, lit by one light in the world and an
+  ambient light, by a wrapped Lambert: a face turned from the light is still
+  shaded by how far. Each display buffer has a 16-bit depth buffer, cleared to 0
+  and tested with greater, as the depth is 0.1 m over the distance. The boxes
+  write it; the quads are tested against it but do not write it, so a box hides a
+  panel behind it while text still blends over its panel in order. The reticle is
+  drawn last, at the nearest depth, over everything. A frame draws at most 2048
+  boxes (`MAX_BOXES`): 256 for each panel, a view's share once views draw their
+  own. Until then a box shows in each gap between two panels, and a build with
+  `QDOS_SHELL_STRESS=1` draws the 2048 instead, 256 on each panel, to measure the
+  budget: both are scaffolds that go once views draw boxes. Every build logs the
+  frames' pace every 30 s: how far apart they were, and the frame thread's whole
+  CPU time for each.
 - **Text:** the crate `panels`, pure and held to the rules for untrusted input,
   sets text in Atkinson Hyperlegible Regular, under the SIL OFL, which the image
   carries at `/usr/share/licenses/shell/OFL.txt`. Its build script checks the
