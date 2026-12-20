@@ -30,6 +30,7 @@ members = [
   "firmware/app",
   "user-test",
   "demo",
+  "stress",
   "shell",
 ]
 

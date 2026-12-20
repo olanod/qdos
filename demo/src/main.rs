@@ -1,24 +1,63 @@
 //! An app with a view for the shell to show: a title, a count with − and +
-//! buttons, a list, and the item selected in it.
+//! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
+//! turns, at an angle from the time elapsed, and ‹ and › move.
 
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::{
+    f64::consts::TAU,
+    os::fd::{FromRawFd, OwnedFd},
+    time::Instant,
+};
 
 use qdos::{CONNECTION_FD, System};
-use s4_conduit::s4_rui::{App, Cx, ListItem, View, ViewContext, view};
+use s4_conduit::s4_rui::{
+    App, Cx, Effect, EffectOutput, Id, ListItem, Subscriptions, View, ViewContext,
+    spatial::{self, Transform},
+    view,
+};
 
 const ITEMS: [&str; 12] =
     ["Mercury", "Venus", "Earth", "Mars", "Ceres", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto", "Haumea", "Eris"];
 
-#[derive(Default)]
+/// The volume's extent, in the app's units, and the box's side and colour.
+const EXTENT: [f32; 3] = [6.0, 4.0, 2.0];
+const SIDE: f32 = 1.0;
+const ORANGE: u32 = 0xe6_8c3c;
+/// How far a press of ‹ or › moves the box, and the most steps it goes either
+/// way: its corners are at most √3/2 of its side from its middle, however it
+/// turns, so 2 units off the middle it stays within the extent, which goes 3.
+const STEP: f32 = 0.5;
+const STEPS: i8 = 4;
+/// How often the box turns, in ms, and how fast, in radians a second, about an
+/// axis, a unit, that shows the eye its faces in turn.
+const TICK: u32 = 16;
+const SPEED: f64 = 1.0;
+const AXIS: [f32; 3] = [0.36, 0.8, 0.48];
+
 struct Demo {
     count: i64,
     selected: u64,
+    /// Where the box is, in steps from the middle; whether the shell took its pose
+    /// flow; and since when it turns.
+    at: i8,
+    flowing: bool,
+    start: Instant,
 }
 
 #[derive(Clone)]
 enum Msg {
     Add(i64),
     Select(u64),
+    Move(i8),
+    Flowing(bool),
+    Turn,
+}
+
+fn volume_id() -> Id {
+    Id::root("demo").child("volume")
+}
+
+fn cube_id() -> Id {
+    volume_id().child("box")
 }
 
 impl App for Demo {
@@ -27,19 +66,53 @@ impl App for Demo {
     fn view(&self, _context: &ViewContext) -> View<Msg> {
         let items = ITEMS.iter().copied().map(ListItem::new).collect();
         let selected = ITEMS.get(self.selected as usize).unwrap_or(&"none");
+        let cube = spatial::cuboid_at(cube_id(), [SIDE; 3], ORANGE);
+        let volume = spatial::volume_at(volume_id(), EXTENT).cuboid(cube).fallback(view::text("A turning box"));
+        let moves = view::row().button("‹", Msg::Move(-1)).button("›", Msg::Move(1));
         View::new(
             view::column()
                 .text("qdos demo")
                 .row(|row| row.button("−", Msg::Add(-1)).text(self.count.to_string()).button("+", Msg::Add(1)))
-                .child(view::list(items, Msg::Select).selected(self.selected).build())
+                .row(|row| {
+                    let list = view::list(items, Msg::Select).selected(self.selected).build();
+                    row.child(list).column(|column| column.child(volume).child(moves))
+                })
                 .text(format!("Selected: {selected}")),
         )
     }
 
-    fn update(&mut self, msg: Msg, _cx: &mut Cx<Msg>) {
+    fn start(&mut self, cx: &mut Cx<Msg>) {
+        let accepted = |output| Msg::Flowing(matches!(output, EffectOutput::Flow { accepted: true, .. }));
+        cx.effect(Effect::pose_flow("pose", volume_id(), accepted));
+    }
+
+    fn update(&mut self, msg: Msg, cx: &mut Cx<Msg>) {
         match msg {
             Msg::Add(n) => self.count = self.count.saturating_add(n),
             Msg::Select(i) => self.selected = i,
+            Msg::Move(by) => {
+                self.at = (self.at + by).clamp(-STEPS, STEPS);
+                cx.skip_redraw();
+            }
+            Msg::Flowing(flowing) => self.flowing = flowing,
+            // The box's pose now, at an angle from the time elapsed.
+            Msg::Turn => {
+                let time = self.start.elapsed();
+                let half = ((time.as_secs_f64() * SPEED) % TAU / 2.0) as f32;
+                let (sin, cos) = half.sin_cos();
+                let [x, y, z] = AXIS.map(|axis| axis * sin);
+                let pose = Transform { translation: [f32::from(self.at) * STEP, 0.0, 0.0], ..Transform::IDENTITY };
+                cx.send_poses(volume_id(), time, [(cube_id(), Transform { rotation: [x, y, z, cos], ..pose })]);
+                cx.skip_redraw();
+            }
+        }
+    }
+
+    /// The box turns while the shell takes its poses.
+    fn subscriptions(&self) -> Subscriptions<Msg> {
+        match self.flowing {
+            true => Subscriptions::new().timer("tick", TICK, |_| Msg::Turn),
+            false => Subscriptions::new(),
         }
     }
 }
@@ -47,7 +120,8 @@ impl App for Demo {
 fn main() {
     // SAFETY: the system starts each app with its connection at CONNECTION_FD.
     let system = System::connect(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) });
-    if let Err(e) = system.map_err(Into::into).and_then(|system| s4_conduit::serve(system, "shell", Demo::default())) {
+    let demo = Demo { count: 0, selected: 0, at: 0, flowing: false, start: Instant::now() };
+    if let Err(e) = system.map_err(Into::into).and_then(|system| s4_conduit::serve(system, "shell", demo)) {
         eprintln!("{e}");
         std::process::exit(1);
     }

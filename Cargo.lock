@@ -1901,6 +1901,16 @@ dependencies = [
  "rusty-input",
  "rusty-usb",
  "s4-conduit",
+ "spatial",
+]
+
+[[package]]
+name = "qdos-stress"
+version = "0.1.0"
+dependencies = [
+ "eyra",
+ "qdos",
+ "s4-conduit",
 ]
 
 [[package]]

@@ -20,9 +20,10 @@ rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
 rusty-usb = { path = "../support/rusty-usb" }
 s4-conduit = { path = "../support/s4-conduit" }
+spatial = { path = "../support/spatial" }
 
 [dev-dependencies]
-rustix = { workspace = true, features = ["event", "mm", "net", "pipe"] }
+rustix = { workspace = true, features = ["mm", "net"] }
 
 [build-dependencies]
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }

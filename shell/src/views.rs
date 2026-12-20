@@ -13,6 +13,14 @@
 //! it all on the view's panel, and hands the vertices over; each frame shows the
 //! newest each view handed over.
 //!
+//! The thread keeps the view's volumes too (`spatial`), moved by the app's pose
+//! flows, and takes them again at each document the app sends, never coalesced, so
+//! that poses that come between two documents move the boxes of the first. It draws the
+//! boxes whenever it draws the view, and again when poses arrive, at most once in
+//! `REDRAW`. A pose replaces only the boxes; the quads are redrawn only when the
+//! chrome's "content left out" changes, as when a box is posed out of its volume.
+//! Each thread tells the CPU time it took too.
+//!
 //! The keys for a view (`keys`) go to its thread, which moves the focus among
 //! the targets of the view as last drawn, draws it again, the focused target
 //! outlined, and hands it over; and sends the app each report of the focus
@@ -47,7 +55,10 @@
 use std::{
     io, mem,
     os::fd::OwnedFd,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -62,14 +73,25 @@ use s4_conduit::{
     Client, Drawing, Error, Received,
     s4_protocol::{NodeId, UiEvent},
 };
+use spatial::{Cuboid, Volumes};
 
 use crate::{
+    cpu,
     keys::{self, Key},
-    scene::{PANELS, VIEWPORT, Vertex, placed},
+    scene::{self, PANELS, Shown, VIEWPORT, Vertex, placed},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
 const RELAYOUT: Duration = Duration::from_millis(33);
+/// The least time between two drawings of a view's volumes for their poses: at
+/// least a vblank, as no frame shows more. The shell's `Client` does not pace the
+/// app's poses, so this bounds the drawings a flooding app makes its view's
+/// thread do.
+const REDRAW: Duration = Duration::from_millis(17);
+/// The most changes a view's thread takes from its conduit at a time, before it
+/// looks at its input and its timers again: so that an app that floods it with
+/// poses holds neither off.
+const RECEIVES: usize = 16;
 /// How long the gaze rests on a target before the focus moves there, and how
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
@@ -82,14 +104,19 @@ const ABOVE: f32 = 48.0;
 const NAME_COLOR: Color = [235, 235, 240, 255];
 const STATUS_COLOR: Color = [150, 150, 160, 255];
 
-/// What a view's thread hands over: the newest vertices it made, and whether the
-/// view ended.
+/// What a view's thread hands over: the newest vertices it made and boxes it drew,
+/// and whether the view ended.
 struct Handover {
-    vertices: Arc<[Vertex]>,
+    shown: Shown,
     ended: bool,
 }
 
-type Shared = Arc<Mutex<Handover>>;
+/// What a view's thread shares: its handover, and the CPU time it took, in
+/// nanoseconds.
+struct Shared {
+    handover: Mutex<Handover>,
+    cpu: AtomicU64,
+}
 
 /// The apps' views, by panel.
 #[derive(Default)]
@@ -100,12 +127,14 @@ pub struct Views {
 /// An app's view, kept by its thread.
 struct AppView {
     app: String,
-    shared: Shared,
+    shared: Arc<Shared>,
     /// The end of a pipe its thread reads its input from: dropped, it stops the
     /// thread.
     input: OwnedFd,
     /// Where the gaze is on its panel, as its thread was told last.
     told: Option<[u16; 2]>,
+    /// The CPU time its thread took, as `Views::spent` saw it last.
+    spent: Duration,
 }
 
 impl AppView {
@@ -178,7 +207,7 @@ impl Views {
         match spawned {
             Ok(input) => {
                 eprintln!("App {app}: its view shows in slot {}", panel + 1);
-                self.views[panel] = Some(AppView { app: app.into(), shared, input, told: None });
+                self.views[panel] = Some(AppView { app: app.into(), shared, input, told: None, spent: Duration::ZERO });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
@@ -213,8 +242,19 @@ impl Views {
 
     /// What each panel shows of its app, if it has one: the newest its view's
     /// thread handed over, placed in the world.
-    pub fn shown(&self) -> [Option<Arc<[Vertex]>>; PANELS] {
-        self.views.each_ref().map(|view| view.as_ref().map(|view| lock(&view.shared).vertices.clone()))
+    pub fn shown(&self) -> [Option<Shown>; PANELS] {
+        self.views.each_ref().map(|view| view.as_ref().map(|view| lock(&view.shared).shown.clone()))
+    }
+
+    /// Each view's app, and the CPU time its thread took since the last call, or
+    /// since it started.
+    pub fn spent(&mut self) -> Vec<(&str, Duration)> {
+        let views = self.views.iter_mut().flatten();
+        let spent = views.map(|view| {
+            let total = Duration::from_nanos(view.shared.cpu.load(Ordering::Relaxed));
+            (view.app.as_str(), total.saturating_sub(mem::replace(&mut view.spent, total)))
+        });
+        spent.collect()
     }
 }
 
@@ -222,9 +262,9 @@ impl Views {
 struct Viewer {
     panel: usize,
     app: String,
-    shared: Shared,
+    shared: Arc<Shared>,
     /// Its last layout, as drawn.
-    shown: Option<Shown>,
+    shown: Option<Laid>,
     scrolls: Scrolls,
     focus: Option<Target>,
     /// Where the gaze is on the panel, in its pixels, if it is.
@@ -232,11 +272,20 @@ struct Viewer {
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
+    /// The view's volumes, and whether its chrome says content was left out, as
+    /// last handed over once laid out.
+    volumes: Volumes,
+    cut: Option<bool>,
+    /// Whether the document changed since it was last laid out; whether poses came
+    /// since the volumes were last drawn, and when they may be drawn next.
+    changed: bool,
+    posed: bool,
+    next_draw: Instant,
 }
 
 /// A layout, the drawing of the app's document it was laid out from and the
 /// focus the document said, and the view drawn of it.
-struct Shown {
+struct Laid {
     layout: Layout,
     drawing: Drawing,
     asked: Option<NodeId>,
@@ -247,9 +296,23 @@ impl Viewer {
     /// The view of `app` on `panel`, connecting.
     fn new(panel: usize, app: &str) -> Viewer {
         let vertices = vertices(panel, app, None, status(None, None)).into();
-        let shared = Arc::new(Mutex::new(Handover { vertices, ended: false }));
-        let scrolls = Scrolls::default();
-        Viewer { panel, app: app.into(), shared, shown: None, scrolls, focus: None, gaze: None, dwell: None }
+        let handover = Handover { shown: Shown { vertices, boxes: Arc::default() }, ended: false };
+        let shared = Arc::new(Shared { handover: Mutex::new(handover), cpu: AtomicU64::new(0) });
+        Viewer {
+            panel,
+            app: app.into(),
+            shared,
+            shown: None,
+            scrolls: Scrolls::default(),
+            focus: None,
+            gaze: None,
+            dwell: None,
+            volumes: Volumes::default(),
+            cut: None,
+            changed: false,
+            posed: false,
+            next_draw: Instant::now(),
+        }
     }
 
     /// Shows the app's view over its conduit `socket`, with the input that
@@ -263,15 +326,16 @@ impl Viewer {
 
     /// Takes the input that comes on `input` and what the app sends over
     /// `socket`, lays its document out again once it changed, at most once in
-    /// `RELAYOUT`, and moves the focus once the gaze dwelt, until `input` closes;
-    /// or fails with why the view ended.
+    /// `RELAYOUT`, draws its volumes again once poses came, at most once in
+    /// `REDRAW`, and moves the focus once the gaze dwelt, until `input` closes; or
+    /// fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, input: &OwnedFd) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
-        // Whether the document changed since it was last laid out, and when it may
-        // be laid out next.
-        let (mut changed, mut next) = (false, Instant::now());
+        // When the document may be laid out next.
+        let mut next_layout = Instant::now();
         loop {
-            let due = [changed.then_some(next), self.dwell.map(|(_, at)| at)].into_iter().flatten().min();
+            let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
+            let due = [layout, draw, self.dwell.map(|(_, at)| at)].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(input, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -286,15 +350,46 @@ impl Viewer {
             if !given.is_empty() {
                 self.take(&mut client, input)?;
             }
-            // The shell draws no volumes yet: poses are dropped.
-            changed |= !sent.is_empty() && client.try_recv().map_err(|e| ended(&e))? == Some(Received::Document);
-            if changed && Instant::now() >= next {
-                changed = false;
+            if !sent.is_empty() {
+                self.receive(&mut client)?;
+            }
+            if self.changed && Instant::now() >= next_layout {
+                self.changed = false;
                 self.lay_out(&mut client, input)?;
-                next = Instant::now() + RELAYOUT;
+                next_layout = Instant::now() + RELAYOUT;
+            }
+            if self.posed && Instant::now() >= self.next_draw {
+                self.draw_volumes();
             }
             self.dwelt(&mut client, Instant::now())?;
+            let spent = u64::try_from(cpu().as_nanos()).unwrap_or(u64::MAX);
+            self.shared.cpu.store(spent, Ordering::Relaxed);
         }
+    }
+
+    /// Takes what the app sent, up to `RECEIVES` changes of what is drawn: poses
+    /// of the volumes' boxes, which are drawn later, until a document, whose
+    /// volumes are taken at once, and which is laid out later.
+    fn receive(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        for _ in 0..RECEIVES {
+            match client.try_recv().map_err(|e| ended(&e))? {
+                None => break,
+                Some(Received::Document) => {
+                    self.volumes.changed(client.documents());
+                    self.changed = true;
+                    break;
+                }
+                Some(Received::Poses { volume, poses }) => {
+                    self.volumes.pose(volume, &poses);
+                    self.posed = true;
+                }
+                Some(Received::Rest(volume)) => {
+                    self.volumes.rest(volume);
+                    self.posed = true;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Takes the input waiting on `input` (`Viewer::input`).
@@ -332,7 +427,7 @@ impl Viewer {
             (None, _) => layout.focus(),
         };
         let view = layout.draw(self.focus, &mut self.scrolls);
-        self.shown = Some(Shown { layout, drawing, asked, view });
+        self.shown = Some(Laid { layout, drawing, asked, view });
         if self.focus != focus || self.gazed() != gazed {
             self.dwell = None;
         }
@@ -425,17 +520,50 @@ impl Viewer {
         }
     }
 
-    /// Hands over the view as last drawn, `ended` if it did.
-    fn hand_over(&self, ended: Option<&str>) {
+    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on
+    /// it.
+    fn hand_over(&mut self, ended: Option<&str>) {
+        let drawn = self.volumes_drawn();
         let view = self.shown.as_ref().map(|shown| &shown.view);
-        let vertices = vertices(self.panel, &self.app, view, status(ended, view)).into();
-        // The last, freed once the lock is not held.
-        let _last = mem::replace(&mut *lock(&self.shared), Handover { vertices, ended: ended.is_some() });
+        let cut = self.left_out(&drawn);
+        let vertices = vertices(self.panel, &self.app, view, status(ended, cut)).into();
+        (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
+        let shown = Shown { vertices, boxes: drawn.boxes.into() };
+        let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended: ended.is_some() });
+        // Freed once the lock is not held.
+        drop(last);
+    }
+
+    /// Draws the volumes again, of their latest poses, and hands them over with
+    /// the vertices handed over last; or, once whether the chrome says content was
+    /// left out changed, with the view and its chrome drawn again.
+    fn draw_volumes(&mut self) {
+        let drawn = self.volumes_drawn();
+        if self.left_out(&drawn) != self.cut {
+            return self.hand_over(None);
+        }
+        (self.posed, self.next_draw) = (false, Instant::now() + REDRAW);
+        let boxes: Arc<[Cuboid]> = drawn.boxes.into();
+        let last = mem::replace(&mut lock(&self.shared).shown.boxes, boxes);
+        // Freed once the lock is not held.
+        drop(last);
+    }
+
+    /// The boxes of the volumes that show in the view as last drawn, on its panel.
+    fn volumes_drawn(&self) -> spatial::Drawn {
+        let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
+        self.volumes.draw(shown, &scene::panel(self.panel))
+    }
+
+    /// Whether content was left out of the view as last drawn, with the boxes of
+    /// its volumes `drawn`; none before it is laid out.
+    fn left_out(&self, drawn: &spatial::Drawn) -> Option<bool> {
+        self.shown.as_ref().map(|shown| shown.view.cut() || drawn.cut)
     }
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
+    shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What `panel` shows of `app`'s view, placed in the world: `view`, or else an
@@ -447,13 +575,13 @@ fn vertices(panel: usize, app: &str, view: Option<&View>, status: Option<String>
     placed(panel, quads.iter().copied().chain(chrome(app, status.as_deref())))
 }
 
-/// How a view is, `ended` if it did and drawn as `view` if it is, unless plainly
-/// shown.
-fn status(ended: Option<&str>, view: Option<&View>) -> Option<String> {
-    match (ended, view) {
+/// How a view is, `ended` if it did, and once drawn, whether content was left out
+/// of it, unless plainly shown.
+fn status(ended: Option<&str>, cut: Option<bool>) -> Option<String> {
+    match (ended, cut) {
         (Some(why), _) => Some(format!("ended: {why}")),
         (None, None) => Some("connecting…".into()),
-        (None, Some(view)) => view.cut().then(|| "content left out".into()),
+        (None, Some(cut)) => cut.then(|| "content left out".into()),
     }
 }
 
@@ -483,15 +611,18 @@ fn ended(e: &Error) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::ops::ControlFlow;
 
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
-        s4_protocol::{Document, Route},
-        s4_rui::{self, App, Cx, Id, ListItem, Subscriptions, ViewContext, view},
+        s4_protocol::{
+            Document, Route,
+            spatial::{Transform, poses::Pose},
+        },
+        s4_rui::{self, App, Cx, Effect, Id, ListItem, Subscriptions, ViewContext, view},
     };
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -602,7 +733,12 @@ mod tests {
         Server::new(view, app).unwrap()
     }
 
-    type Frame = [Option<Arc<[Vertex]>>; PANELS];
+    type Frame = [Option<Shown>; PANELS];
+
+    /// The vertices panel `panel` shows of its view, if any.
+    fn vertices_on(shown: &Frame, panel: usize) -> Option<&[Vertex]> {
+        shown[panel].as_ref().map(|shown| &shown.vertices[..])
+    }
 
     /// Turns `servers` and takes what `views` show until `done` says so, within a
     /// few seconds.
@@ -623,7 +759,7 @@ mod tests {
 
     /// Whether panel `panel` shows `app`'s view, its chrome saying `status`.
     fn says(shown: &Frame, panel: usize, app: &str, status: Option<&str>) -> bool {
-        shown[panel].as_ref().is_some_and(|shown| shown.ends_with(&placed(panel, chrome(app, status))))
+        vertices_on(shown, panel).is_some_and(|shown| shown.ends_with(&placed(panel, chrome(app, status))))
     }
 
     /// An app's view says it is connecting, on an empty panel, until its first
@@ -634,11 +770,11 @@ mod tests {
         let mut views = Views::default();
         let mut server = connect(&mut views, "demo", Counter::default());
         let shown = views.shown();
-        assert_eq!(shown[0].as_deref(), Some(&vertices(0, "demo", None, Some("connecting…".into()))[..]));
+        assert_eq!(vertices_on(&shown, 0), Some(&vertices(0, "demo", None, Some("connecting…".into()))[..]));
         assert!(shown[1..].iter().all(Option::is_none));
         let shown = until(&views, &mut [&mut server], |shown| says(shown, 0, "demo", None));
         // The panel, the count's glyphs, and the button and its label.
-        let shown = shown[0].as_deref().unwrap();
+        let shown = vertices_on(&shown, 0).unwrap();
         assert_eq!(shown.len(), 6 * (1 + 6 + 2 + chrome("demo", None).len()));
         assert_eq!(shown[..6], vertices(0, "demo", None, None)[..6]);
     }
@@ -679,14 +815,14 @@ mod tests {
         let shown = until(&views, &mut [&mut long, &mut closing], |shown| {
             says(shown, 0, "long", Some("content left out")) && says(shown, 1, "closing", None)
         });
-        let view = shown[1].as_deref().unwrap();
+        let view = vertices_on(&shown, 1).unwrap();
         let view = &view[..view.len() - 6 * chrome("closing", None).len()];
         drop(closing);
         let shown = until(&views, &mut [], |shown| says(shown, 1, "closing", Some("ended: closed")));
-        assert!(shown[1].as_deref().unwrap().starts_with(view));
+        assert!(vertices_on(&shown, 1).unwrap().starts_with(view));
         views.connect("stream", pair(SocketType::STREAM).0);
         let ended = Some("ended: the conduit failed".into());
-        until(&views, &mut [], |shown| shown[2].as_deref() == Some(&vertices(2, "stream", None, ended.clone())));
+        until(&views, &mut [], |shown| vertices_on(shown, 2) == Some(&vertices(2, "stream", None, ended.clone())[..]));
     }
 
     /// While an app sends a document a millisecond, its view is laid out at most
@@ -703,9 +839,11 @@ mod tests {
         let (mut seen, mut handovers) = (views.shown()[0].clone(), 0);
         until(&views, &mut [&mut server], |shown| {
             let now = shown[0].clone();
-            handovers += usize::from(!now.as_ref().zip(seen.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(a, b)));
+            handovers += usize::from(
+                !now.as_ref().zip(seen.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(&a.vertices, &b.vertices)),
+            );
             seen = now;
-            seen.as_deref() == Some(&last[..])
+            seen.as_ref().is_some_and(|seen| *seen.vertices == last[..])
         });
         let most = start.elapsed().as_millis() / RELAYOUT.as_millis() + 1;
         assert!((1..=most as usize).contains(&handovers), "{handovers} layouts in {:?}", start.elapsed());
@@ -759,10 +897,15 @@ mod tests {
 
         /// The view of `app`, its document taken but not laid out.
         fn connected(app: impl App + Send) -> Steps {
+            Steps::connected_on(0, app)
+        }
+
+        /// The view of `app` on `panel`, its document taken but not laid out.
+        fn connected_on(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
             let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT).unwrap());
             let typing = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
-            let mut steps = Steps { viewer: Viewer::new(0, "app"), client, server, typing };
+            let mut steps = Steps { viewer: Viewer::new(panel, "app"), client, server, typing };
             steps.settle();
             steps
         }
@@ -796,12 +939,12 @@ mod tests {
             (target, [(left + right) / 2.0, (top + bottom) / 2.0].map(|at| at as u16))
         }
 
-        /// Turns the server, the client taking what it sends, a turn for each
-        /// event that can be waiting.
+        /// Turns the server, the view taking what it sends, a turn for each event
+        /// that can be waiting.
         fn settle(&mut self) {
             for _ in 0..16 {
                 assert_eq!(self.server.turn().unwrap(), ControlFlow::Continue(()));
-                self.client.try_recv().unwrap();
+                self.viewer.receive(&mut self.client).unwrap();
             }
         }
 
@@ -1039,7 +1182,7 @@ mod tests {
         let [two, three] = [2, 3].map(|panel| {
             let (read, input) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
             let shared = Viewer::new(panel, "app").shared;
-            views.views[panel] = Some(AppView { app: "app".into(), shared, input, told: None });
+            views.views[panel] = Some(AppView { app: "app".into(), shared, input, told: None, spent: Duration::ZERO });
             read
         });
         views.gaze(2, None);
@@ -1269,7 +1412,9 @@ mod tests {
         let mut server = shown(&mut views, &demo);
         let drawn = views.shown()[0].clone().unwrap();
         views.gaze(0, Some(at.map(f32::from)));
-        until(&views, &mut [&mut server], |shown| shown[0].as_ref().is_some_and(|now| !Arc::ptr_eq(now, &drawn)));
+        until(&views, &mut [&mut server], |shown| {
+            shown[0].as_ref().is_some_and(|now| !Arc::ptr_eq(&now.vertices, &drawn.vertices))
+        });
         keyed(&views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
@@ -1285,5 +1430,247 @@ mod tests {
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         assert!(both[name.len()..].iter().all(|quad| quad.rect[0][0] > name_right));
+    }
+
+    /// A demo-like view: a volume of one box, which its pose flow turns a step at
+    /// each tick, every 4 ms while it spins, as far along x as ‹ and › moved it;
+    /// under it those buttons, one that starts or stops the spin, and one that
+    /// grows the volume. What it did, as the tests see it too. A turn of its server
+    /// runs a timer due before it reads, so the tick is a few of `until`'s turns
+    /// apart, for the others to read what the view sent.
+    #[derive(Clone, Default)]
+    struct Spinner(Arc<Mutex<Spin>>);
+
+    #[derive(Default)]
+    struct Spin {
+        spinning: bool,
+        steps: u32,
+        at: i32,
+        grown: bool,
+    }
+
+    #[derive(Clone)]
+    enum Turn {
+        Tick,
+        Move(i32),
+        Spin,
+        Grow,
+        Answered,
+    }
+
+    impl Spinner {
+        fn spinning() -> Spinner {
+            Spinner(Arc::new(Mutex::new(Spin { spinning: true, ..Spin::default() })))
+        }
+
+        fn spin(&self) -> std::sync::MutexGuard<'_, Spin> {
+            self.0.lock().unwrap()
+        }
+    }
+
+    fn volume_id() -> Id {
+        Id::root("spinner").child("volume")
+    }
+
+    fn cube_id() -> Id {
+        volume_id().child("cube")
+    }
+
+    /// The box's colour, and its volume's extent, before it grows.
+    const BLUE: u32 = 0x4a_90e2;
+    const EXTENT: [f32; 3] = [6.0, 4.0, 2.0];
+
+    /// The box after `steps` steps, `at` steps along x: turned 0.6 radians, and a
+    /// tenth more each step, about an axis that shows the eye three of its faces.
+    /// At rest, it is the box after none, in the middle.
+    fn pose(steps: u32, at: i32) -> Transform {
+        let (sin, cos) = ((0.6 + 0.1 * steps as f32) / 2.0).sin_cos();
+        let rotation = [0.6 * sin, 0.8 * sin, 0.0, cos];
+        Transform { translation: [0.5 * at as f32, 0.0, 0.0], rotation, ..Transform::IDENTITY }
+    }
+
+    impl App for Spinner {
+        type Message = Turn;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Turn> {
+            let extent = if self.spin().grown { [8.0, 4.0, 2.0] } else { EXTENT };
+            let cube = s4_rui::spatial::cuboid_at(cube_id(), [1.0; 3], BLUE).transform(pose(0, 0));
+            let volume = s4_rui::spatial::volume_at(volume_id(), extent).cuboid(cube).fallback(view::text("a box"));
+            let buttons = view::row().button("‹", Turn::Move(-1)).button("›", Turn::Move(1));
+            let buttons = buttons.button("spin", Turn::Spin).button("grow", Turn::Grow);
+            s4_rui::View::new(view::column().child(volume).child(buttons))
+        }
+
+        fn start(&mut self, cx: &mut Cx<Turn>) {
+            cx.effect(Effect::pose_flow("spin", volume_id(), |_| Turn::Answered));
+        }
+
+        fn update(&mut self, turn: Turn, cx: &mut Cx<Turn>) {
+            let mut spin = self.spin();
+            match turn {
+                Turn::Tick => {
+                    spin.steps += 1;
+                    // 10 ms of the app's time a step, slower than S4's pacing.
+                    let time = Duration::from_millis(10 * u64::from(spin.steps));
+                    cx.send_poses(volume_id(), time, [(cube_id(), pose(spin.steps, spin.at))]);
+                    cx.skip_redraw();
+                }
+                Turn::Move(by) => {
+                    spin.at += by;
+                    cx.skip_redraw();
+                }
+                Turn::Spin => spin.spinning = !spin.spinning,
+                Turn::Grow => spin.grown = true,
+                Turn::Answered => cx.skip_redraw(),
+            }
+        }
+
+        fn subscriptions(&self) -> Subscriptions<Turn> {
+            match self.spin().spinning {
+                true => Subscriptions::new().timer("tick", 4, |_| Turn::Tick),
+                false => Subscriptions::new(),
+            }
+        }
+    }
+
+    /// The boxes panel `panel` shows of its view.
+    fn boxes_on(shown: &Frame, panel: usize) -> &[Cuboid] {
+        shown[panel].as_ref().map_or(&[], |shown| &shown.boxes[..])
+    }
+
+    /// Whether `cuboid` is turned as `rotation` turns: on the first panel, whose
+    /// axes are the world's, each of its edges along the rotation's axes.
+    fn turned_as(cuboid: &Cuboid, [x, y, z, w]: [f32; 4]) -> bool {
+        let axes = glasses::Quat { w, x, y, z }.columns();
+        cuboid.model[..3].iter().zip(axes).all(|(edge, axis)| {
+            let length = edge[..3].iter().map(|t| t * t).sum::<f32>().sqrt();
+            edge[..3].iter().zip(axis).all(|(t, a)| (t / length - a).abs() < 1e-3)
+        })
+    }
+
+    /// Gives the view on the first panel `keys`, then turns `server` until its
+    /// app's state is `done`.
+    fn pressed(views: &Views, server: &mut Server, keys: &[Key], spinner: &Spinner, done: impl Fn(&Spin) -> bool) {
+        for &key in keys {
+            views.key(0, key);
+        }
+        until(views, &mut [server], |_| done(&spinner.spin()));
+    }
+
+    /// Turns `server` until the box on the first panel moved `moves` times; what
+    /// shows then.
+    fn spun(views: &Views, server: &mut Server, moves: usize) -> Frame {
+        let mut seen = Vec::new();
+        until(views, &mut [server], |shown| {
+            if let [cuboid] = boxes_on(shown, 0)
+                && !seen.contains(&cuboid.model)
+            {
+                seen.push(cuboid.model);
+            }
+            seen.len() > moves
+        })
+    }
+
+    /// Through the view's thread: as poses come, the box moves on its panel, while
+    /// the view is neither laid out nor drawn again, its vertices as they were.
+    #[test]
+    fn a_pose_moves_the_box_and_lays_nothing_out() {
+        let mut views = Views::default();
+        let mut server = connect(&mut views, "spinner", Spinner::spinning());
+        let first = until(&views, &mut [&mut server], |shown| boxes_on(shown, 0).len() == 1);
+        let moved = spun(&views, &mut server, 5);
+        assert!(Arc::ptr_eq(&first[0].as_ref().unwrap().vertices, &moved[0].as_ref().unwrap().vertices));
+    }
+
+    /// A view replaced by a new conduit from its app starts with no boxes; one that
+    /// ended keeps those it showed.
+    #[test]
+    fn a_new_view_has_no_boxes_and_an_ended_one_keeps_its_own() {
+        let mut views = Views::default();
+        let mut server = connect(&mut views, "spinner", Spinner::default());
+        until(&views, &mut [&mut server], |shown| boxes_on(shown, 0).len() == 1);
+        let mut server = connect(&mut views, "spinner", Spinner::default());
+        assert!(boxes_on(&views.shown(), 0).is_empty());
+        let shown = until(&views, &mut [&mut server], |shown| boxes_on(shown, 0).len() == 1);
+        drop(server);
+        let ended = until(&views, &mut [], |shown| says(shown, 0, "spinner", Some("ended: closed")));
+        assert_eq!(boxes_on(&ended, 0), boxes_on(&shown, 0));
+    }
+
+    /// Through the view's thread, while poses flow: Tab focuses ‹ and Enter
+    /// presses it, and the box moves left.
+    #[test]
+    fn a_press_lands_while_poses_flow() {
+        let (mut views, spinner) = (Views::default(), Spinner::spinning());
+        let mut server = connect(&mut views, "spinner", spinner.clone());
+        let middle = boxes_on(&spun(&views, &mut server, 3), 0)[0].model[3];
+        pressed(&views, &mut server, &[Key::Tab, Key::Enter], &spinner, |spin| spin.at == -1);
+        let moved = until(&views, &mut [&mut server], |shown| boxes_on(shown, 0)[0].model[3][0] < middle[0] - 0.01);
+        assert!(spinner.spin().spinning && (boxes_on(&moved, 0)[0].model[3][1] - middle[1]).abs() < 1e-4);
+    }
+
+    /// A volume that changes has its flow closed, and its box rests, in the
+    /// volume as it is now; its flow, offered again, moves the box again.
+    #[test]
+    fn a_volume_changed_rests_its_box_until_its_flow_moves_it_again() {
+        let (mut views, spinner) = (Views::default(), Spinner::spinning());
+        let mut server = connect(&mut views, "spinner", spinner.clone());
+        let posed = boxes_on(&spun(&views, &mut server, 3), 0)[0].model;
+        let rest = pose(0, 0).rotation;
+        let keys = [Key::Tab, Key::Tab, Key::Tab, Key::Enter];
+        pressed(&views, &mut server, &keys, &spinner, |spin| !spin.spinning);
+        pressed(&views, &mut server, &[Key::Tab, Key::Enter], &spinner, |spin| spin.grown);
+        let at_rest = until(&views, &mut [&mut server], |shown| boxes_on(shown, 0).iter().all(|c| turned_as(c, rest)));
+        // Smaller, as the volume grew across.
+        let [edge, ..] = boxes_on(&at_rest, 0)[0].model;
+        assert!(edge[..3].iter().map(|t| t * t).sum::<f32>() < posed[0][..3].iter().map(|t| t * t).sum::<f32>());
+        pressed(&views, &mut server, &[Key::BackTab, Key::Enter], &spinner, |spin| spin.spinning);
+        until(&views, &mut [&mut server], |shown| boxes_on(shown, 0).iter().all(|c| !turned_as(c, rest)));
+    }
+
+    /// The volumes of a view on any panel of the ring are drawn: there, its box
+    /// on its rect.
+    #[test]
+    fn a_view_s_volumes_are_drawn_on_any_panel() {
+        for panel in 0..PANELS {
+            let mut steps = Steps::connected_on(panel, Spinner::default());
+            steps.lay_out();
+            let drawn = steps.viewer.volumes_drawn();
+            assert!(drawn.boxes.len() == 1 && !drawn.cut, "{panel}: {drawn:?}");
+            assert_eq!(lock(&steps.viewer.shared).shown.boxes[..], drawn.boxes[..]);
+        }
+    }
+
+    /// A pose that takes the box out of its volume leaves it out, and the chrome
+    /// says so, drawn again; one that brings it back draws it, and the chrome as it
+    /// was.
+    #[test]
+    fn a_box_posed_out_of_its_volume_is_left_out_and_the_chrome_says_so() {
+        let Steps { viewer, .. } = &mut Steps::new(Spinner::default());
+        let handed = |viewer: &Viewer| lock(&viewer.shared).shown.clone();
+        let (volume, node) = (volume_id().as_raw(), cube_id().as_raw());
+        let at = |at| [Pose { node, transform: pose(1, at) }];
+        let before = handed(viewer);
+        viewer.volumes.pose(volume, &at(9));
+        viewer.draw_volumes();
+        let out = handed(viewer);
+        assert!(out.boxes.is_empty() && out.vertices.ends_with(&placed(0, chrome("app", Some("content left out")))));
+        viewer.volumes.pose(volume, &at(1));
+        viewer.draw_volumes();
+        let back = handed(viewer);
+        assert!(back.boxes.len() == 1 && back.vertices[..] == before.vertices[..]);
+        // Drawn again only as the cut flips.
+        viewer.volumes.pose(volume, &at(2));
+        viewer.draw_volumes();
+        let again = handed(viewer);
+        assert!(Arc::ptr_eq(&again.vertices, &back.vertices) && again.boxes[..] != back.boxes[..]);
+    }
+
+    /// The demo-like view on the first panel, laid out, its box at rest, and the
+    /// rect of its volume there.
+    pub(crate) fn at_rest() -> (Shown, panels::Rect) {
+        let steps = Steps::new(Spinner::default());
+        let [(_, rect)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
+        (lock(&steps.viewer.shared).shown.clone(), rect)
     }
 }
