@@ -19,6 +19,11 @@
 //! At most [`MAX_MEASURED`] bytes of text are wrapped. A node asked for more is starved: it and what is in it show
 //! nothing, and a view drawn of the layout says that content was left out.
 //!
+//! A `spatial.volume` is a box of its width and height, which S4 checked are units
+//! or a fraction, and which it keeps where there is no room: it does not shrink.
+//! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
+//! fraction of a parent whose size is not definite is 0: such a volume is empty.
+//!
 //! Dropped: a scroll's `axis` (all scroll down) and `follow`, the height of a list's
 //! rows' own scroll, and any widget's props but its text, as `s4.tabs`' `labels`.
 
@@ -26,7 +31,7 @@ use std::ops::Range;
 
 use s4_protocol::{
     CoreWidget, CrossAlign, Document, FiniteF64, Integer, LayoutSpec, Length, MainAlign, NodeId, Value, Viewport,
-    WidgetInstance,
+    WidgetInstance, spatial,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -307,6 +312,8 @@ pub(crate) enum What {
     Box,
     /// A column, or a list, whose children are clipped to it and scrolled.
     Scroll,
+    /// A volume, whose boxes the shell draws in 3D.
+    Volume,
     Text(Text),
     Button {
         label: Text,
@@ -326,14 +333,14 @@ impl What {
     pub fn text(&self) -> Option<&Text> {
         match self {
             What::Text(text) | What::Button { label: text, .. } | What::Row { text, .. } => Some(text),
-            What::Box | What::Scroll => None,
+            What::Box | What::Scroll | What::Volume => None,
         }
     }
 
     fn text_mut(&mut self) -> Option<&mut Text> {
         match self {
             What::Text(text) | What::Button { label: text, .. } | What::Row { text, .. } => Some(text),
-            What::Box | What::Scroll => None,
+            What::Box | What::Scroll | What::Volume => None,
         }
     }
 }
@@ -417,6 +424,7 @@ impl Tree {
         let Metrics { ch, line, em, .. } = self.metrics;
         let color = if disabled { DIM } else { TEXT };
         let id = Some(node.id);
+        let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
         match (CoreWidget::from_type(&node.kind), node.children.as_slice()) {
             (Some(CoreWidget::Column), _) => self.container(What::Box, style, parent, node, at.child(false, true)),
             (Some(CoreWidget::Row), _) => {
@@ -460,6 +468,10 @@ impl Tree {
                     }
                 }
                 self.close(list)
+            }
+            (None, _) if volume => {
+                style.flex_shrink = 0.0;
+                self.add(id, What::Volume, style, parent).map(|_| ())
             }
             // Any other widget: its kind, faint, then its text and what is in it.
             // A password is not shown.

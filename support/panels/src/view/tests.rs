@@ -1,8 +1,8 @@
 use s4_protocol::{
-    Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route, TypeRef, Value, Viewport,
-    WidgetInstance,
+    Capabilities, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route, TypeRef,
+    Value, Viewport, WidgetInstance, spatial,
 };
-use s4_rui::{ListItem, Node, view};
+use s4_rui::{Id, ListItem, Node, view};
 
 use super::*;
 use crate::{
@@ -705,4 +705,96 @@ fn the_metrics_are_the_viewport_s() {
     let metrics = Metrics::new(VIEWPORT).unwrap();
     assert_eq!([metrics.ch, metrics.line], [16.0, LINE]);
     assert!(near(metrics.em, EM) && near(metrics.em * LINE_HEIGHT, LINE));
+}
+
+/// What an app's view of what `root` makes sends a shell that speaks S4's spatial
+/// extension, committed.
+fn spatial_document(root: impl Fn() -> Node<()> + 'static) -> Document {
+    struct Shows<F>(F);
+    impl<F: Fn() -> Node<()> + 'static> s4_rui::App for Shows<F> {
+        type Message = ();
+        fn view(&self, _context: &s4_rui::ViewContext) -> s4_rui::View<()> {
+            s4_rui::View::new((self.0)())
+        }
+        fn update(&mut self, (): (), _cx: &mut s4_rui::Cx<()>) {}
+    }
+    let mut runtime = s4_rui::Runtime::new(Shows(root));
+    let flows = vec![spatial::pose_flow()];
+    runtime.set_capabilities(&Capabilities {
+        extensions: spatial::widget_types().to_vec(),
+        flows,
+        ..Default::default()
+    });
+    let root = Box::new(runtime.document());
+    let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+    let mut store = DocumentStore::with_extensions(Limits::default(), spatial::widget_types().to_vec());
+    store.adopt(document).unwrap();
+    store.document().unwrap().clone()
+}
+
+/// The test's volume `n`, of a box.
+fn volume(n: u64) -> s4_rui::spatial::Volume<()> {
+    let id = Id::root("panels").key(n);
+    s4_rui::spatial::volume_at(id, [1.0; 3]).cuboid(s4_rui::spatial::cuboid_at(id.child("box"), [1.0; 3], 0))
+}
+
+fn volume_node(n: u64) -> NodeId {
+    Id::root("panels").key(n).as_raw()
+}
+
+/// A volume is a box of its width and height, in `ch` and lines or parts of its
+/// parent's, which draws nothing, nor do its boxes. Its rect shows whole.
+#[test]
+fn a_volume_is_a_rect_of_its_size_that_draws_nothing() {
+    let document = spatial_document(|| {
+        let column = view::column().text("top").child(volume(0).width_units(10.0).height_units(4.0));
+        column.child(volume(1).width_fraction(0.5).height_fraction(0.25)).into()
+    });
+    let view = drawn(&laid_out(&document), None);
+    let below = 5.0 * LINE;
+    let rects = [[[0.0, LINE], [160.0, below]], [[0.0, below], [WIDTH / 2.0, below + HEIGHT / 4.0]]];
+    assert_eq!(view.volumes(), [(volume_node(0), rects[0]), (volume_node(1), rects[1])]);
+    // The panel, and the glyphs of "top".
+    assert_eq!(view.quads().len(), 1 + "top".len());
+    assert!(!view.cut() && view.targets().is_empty());
+}
+
+/// A volume that does not show whole has no rect: scrolled out, in part, or wider
+/// than its panel.
+#[test]
+fn a_volume_that_does_not_show_whole_has_no_rect() {
+    // 20 lines, then a volume of 4: the panel shows 12.
+    // Scrolled out, or in part, it is not cut.
+    let layout = laid_out(&spatial_document(|| lead(20).child(volume(0).width_units(10.0).height_units(4.0)).into()));
+    let scroll = layout.items[0].node.unwrap();
+    let mut scrolls = Scrolls::default();
+    let shown = |scrolls: &mut Scrolls| {
+        let view = layout.draw(None, scrolls);
+        assert!(!view.cut());
+        view.volumes().to_vec()
+    };
+    assert_eq!(shown(&mut scrolls), []);
+    scrolls.scroll(scroll, 10.0 * LINE);
+    assert_eq!(shown(&mut scrolls), []);
+    scrolls.scroll(scroll, 2.0 * LINE);
+    let top = 8.0 * LINE;
+    assert_eq!(shown(&mut scrolls), [(volume_node(0), [[0.0, top], [160.0, top + 4.0 * LINE]])]);
+    // Cut by the panel, or empty, it is left out.
+    let wide = spatial_document(|| view::column().child(volume(0).width_units(41.0).height_units(4.0)).into());
+    // Under 10 lines of a column of 12, it keeps its 4, past the panel.
+    let low = || {
+        spatial_document(|| {
+            let column = (0..10).fold(view::column(), |column, i| column.text(format!("line {i}")));
+            column.child(volume(0).width_units(10.0).height_units(4.0)).into()
+        })
+    };
+    // A fraction of a row's height, which is not definite.
+    let empty = spatial_document(|| view::column().row(|row| row.child(volume(0).height_fraction(0.5))).into());
+    for document in [wide, low(), empty] {
+        let view = drawn(&laid_out(&document), None);
+        assert!(view.volumes().is_empty() && view.cut(), "{:?}", view.volumes());
+    }
+    let low = laid_out(&low());
+    let volume = low.items.iter().find(|item| item.what == What::Volume).unwrap();
+    assert_eq!(volume.rect, [[0.0, 10.0 * LINE], [160.0, 14.0 * LINE]]);
 }
