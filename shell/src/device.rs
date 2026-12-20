@@ -18,7 +18,7 @@ use glasses::{Event, Fusion, Mode, Model, Quat, usb::Endpoints};
 use qdos::glasses::GlassesInfo;
 use rusty_usb::{Queue, Reader};
 
-use crate::{Result, failed};
+use crate::{Result, failed, keys::Key};
 
 /// The sensor's transfers kept queued: the reports of 64 ms at 1 kHz, more than a
 /// frame's work keeps the loop away.
@@ -47,6 +47,15 @@ pub struct Device {
     set_backs: u32,
     /// When the second in which lines were logged started, and how many were.
     noted: (Instant, u32),
+}
+
+/// What the glasses' reports read tell the shell.
+#[derive(Default)]
+pub struct Told {
+    /// Whether the glasses' display came back to one picture.
+    pub came_back: bool,
+    /// The keys the wearer pressed, in order.
+    pub keys: Vec<Key>,
 }
 
 /// What a mode the glasses said, after the one they said before, asks.
@@ -96,10 +105,10 @@ impl Device {
     /// Takes in the reports that came: the sensor's into the orientation, and the
     /// controller's as what they tell, answered as the model says, each answer once.
     /// Recenters as the wearer asks, sets the display back to one picture, and logs
-    /// what it does, as the glasses `name`. Whether their display came back to one
-    /// picture. Fails once the device is gone, which `rusty_usb::gone` tells, or a
-    /// transfer failed too often.
-    pub fn read(&mut self, name: &str) -> io::Result<bool> {
+    /// what it does, as the glasses `name`. Returns what they tell the shell. Fails
+    /// once the device is gone, which `rusty_usb::gone` tells, or a transfer failed
+    /// too often.
+    pub fn read(&mut self, name: &str) -> io::Result<Told> {
         let (mut events, mut answers) = (Vec::new(), Vec::new());
         let Device { model, reader, imu, controller, fusion, .. } = self;
         reader.read(|endpoint, report| {
@@ -118,9 +127,13 @@ impl Device {
         for answer in answers {
             self.send(answer);
         }
-        let mut came_back = false;
+        let mut told = Told::default();
         for event in events {
             match event {
+                Event::Select => {
+                    self.note(name, "a select");
+                    told.keys.push(Key::Enter);
+                }
                 Event::Recenter => match self.fusion.recenter() {
                     Some(yaw) => {
                         let (yaw, ahead) = (yaw.to_degrees(), "ahead is where the head faces");
@@ -142,14 +155,14 @@ impl Device {
                             }
                         }
                         Step::SetBack => self.note(name, &format!("not set back: set back {SET_BACKS} times")),
-                        Step::CameBack => came_back = true,
+                        Step::CameBack => told.came_back = true,
                         Step::Nothing => {}
                     }
                 }
                 Event::Note(note) => self.note(name, &note),
             }
         }
-        Ok(came_back)
+        Ok(told)
     }
 
     /// The head's orientation, once the sensor gave it.

@@ -86,6 +86,9 @@ impl Model {
 pub enum Event {
     /// The wearer asks that ahead be where the head faces.
     Recenter,
+    /// The wearer selects, by the model's button for it: once a press, with no
+    /// release.
+    Select,
     /// The display's mode, as asked, and again whenever it changes.
     Mode(Mode),
     /// Something the model does not act on, for the log: a press of no use, a
