@@ -2407,7 +2407,7 @@ dependencies = [
 [[package]]
 name = "s4-protocol"
 version = "0.1.0"
-source = "git+https://codeberg.org/Virto/s4?rev=f57956fa94c30cacf7015635c148a3e0c596cfea#f57956fa94c30cacf7015635c148a3e0c596cfea"
+source = "git+https://codeberg.org/Virto/s4?rev=3d7c4b17ae7561137779180f6e5790ee3e650818#3d7c4b17ae7561137779180f6e5790ee3e650818"
 dependencies = [
  "base64",
  "ciborium",
@@ -2419,7 +2419,7 @@ dependencies = [
 [[package]]
 name = "s4-rui"
 version = "0.1.0"
-source = "git+https://codeberg.org/Virto/s4?rev=f57956fa94c30cacf7015635c148a3e0c596cfea#f57956fa94c30cacf7015635c148a3e0c596cfea"
+source = "git+https://codeberg.org/Virto/s4?rev=3d7c4b17ae7561137779180f6e5790ee3e650818#3d7c4b17ae7561137779180f6e5790ee3e650818"
 dependencies = [
  "s4-protocol",
  "sha2 0.10.9",

@@ -1,25 +1,37 @@
 //! The shell's side of a view: S4's client.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::{
+    collections::VecDeque,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+};
 
 use qdos::conduits::TrySend;
 use s4_protocol::{
-    Capabilities, ClientHello, DocumentStore, Event, EventContext, Grants, Message, NodeId, Observe, Peer, Route,
-    StateError, UiEvent, Viewport,
+    ClientHello, DocumentStore, Event, EventContext, FlowAccept, FlowData, FlowId, FlowOffer, FlowSelection, Grant,
+    Grants, Message, NodeId, Observe, Peer, Permission, Route, StateError, UiEvent, Viewport, WidgetInstance,
+    spatial::{
+        self,
+        poses::{self, Pose},
+    },
 };
 
-use crate::{Error, LIMITS, Link, code, fatal};
+use crate::{CONTROL_LANE, Error, Frame, LIMITS, Link, code, extension, fatal};
 
 /// The most messages [`Client::try_recv`] takes at a call, which the shell makes
 /// each time the conduit has something to read.
 const MESSAGES: usize = 8;
 
-/// The shell's end of an app's conduit: the app's document, as far as it came.
+/// The shell's end of an app's conduit: the app's document, as far as it came,
+/// and the pose flows that move its boxes.
 ///
 /// It never waits: what it sends goes if the socket has room, and is dropped if
-/// not.
+/// not, but for its answers to the app's offers of flows, which wait for room.
 pub struct Client {
     pub(crate) link: Link,
+    /// The pose flows open, one at most for each volume.
+    flows: Vec<PoseFlow>,
+    /// The answers to offers the socket had no room for yet.
+    answers: VecDeque<Frame>,
 }
 
 /// What the shell drew from: the app's document, at a revision. An event names a
@@ -30,65 +42,179 @@ pub struct Drawing {
     revision: u64,
 }
 
+/// What [`Client::try_recv`] took in that changes what is drawn.
+#[derive(Debug, PartialEq)]
+pub enum Received {
+    /// The document changed.
+    Document,
+    /// Poses of boxes of the volume `volume`; the document is as it was. Of
+    /// several poses of a box, the last counts. A pose replaces its box's rest
+    /// pose until the volume's flow closes, the box leaves the volume, or the
+    /// box's generation changes.
+    Poses { volume: NodeId, poses: Vec<Pose> },
+    /// The pose flow of the volume closed: its boxes are at rest.
+    Rest(NodeId),
+}
+
+/// A pose flow the shell accepted.
+struct PoseFlow {
+    flow: FlowId,
+    volume: NodeId,
+    /// The document, and the volume's generation in it, when the flow was
+    /// accepted.
+    document: u64,
+    generation: u64,
+    /// The volume's boxes, sorted, while it is in that document with that
+    /// generation. Once it is not, the app closes the flow, and its chunks are
+    /// dropped until then.
+    boxes: Option<Vec<NodeId>>,
+}
+
 impl Client {
-    /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], no
-    /// capability or grant, and `viewport`, its `ch` across and lines down neither
-    /// 0, and its pixels.
+    /// Takes `socket`, a conduit to an app, and says ClientHello: [`LIMITS`], S4's
+    /// spatial extension, with its pose flow granted for the session, and
+    /// `viewport`, its `ch` across and lines down neither 0, and its pixels.
     pub fn connect(socket: OwnedFd, viewport: Viewport) -> Result<Self, Error> {
-        let mut client = Client { link: Link::new(socket, Peer::Client)? };
+        let mut client = Client { link: Link::new(socket, Peer::Client)?, flows: Vec::new(), answers: VecDeque::new() };
+        let pose_flow = Permission { ty: spatial::pose_flow(), grant: Grant::Session };
         // A new socket has room.
         let _ = client.send(&Message::ClientHello(ClientHello {
             application: None,
             route: Route::root(),
             limits: LIMITS,
-            capabilities: Capabilities::default(),
-            grants: Grants::default(),
+            capabilities: extension(),
+            grants: Grants { flows: vec![pose_flow], ..Grants::default() },
             viewport,
             resume: None,
         }))?;
         Ok(client)
     }
 
-    /// Takes what the app sent, up to the first document or patch that changes
-    /// what is drawn, which it reduces, and at most 8 messages: true if the
-    /// document changed. A patch that only acknowledges events is reduced, and
-    /// the messages after it are taken too. A patch the
-    /// document cannot take is answered with a Resync, or dropped if it comes
-    /// before the first document. Anything else out of S4's rules ends the
-    /// session, and the app is told why.
-    pub fn try_recv(&mut self) -> Result<bool, Error> {
-        for _ in 0..MESSAGES {
-            let changed = match self.link.try_recv() {
-                Ok(Some((message, observed))) => self.reduce(message, observed),
-                Ok(None) => return Ok(false),
-                Err(e) => Err(e),
-            };
-            match changed {
-                Ok(true) => return Ok(true),
-                Ok(false) => {}
-                Err(e) => return Err(self.link.end(e)),
-            }
-        }
-        Ok(false)
+    /// Takes what the app sent, up to the first message that changes what is
+    /// drawn, and at most 8 messages: what that one changed. A document or a
+    /// patch is reduced; one that only acknowledges events changes nothing drawn.
+    /// A patch the document cannot take is answered with a Resync, or dropped if
+    /// it comes before the first document.
+    ///
+    /// The shell accepts a pose flow for each volume, the first offered for it,
+    /// with chunks of the most bytes the app offers, and refuses any other. Poses
+    /// come a chunk a call, as fast as the app sends them: the shell keeps the
+    /// latest. A chunk is dropped once its volume changes or goes, until the app
+    /// closes its flow, and so is one that ends in part of a pose. A pose of a
+    /// node that is no box of the volume, or out of bounds, is skipped. Anything
+    /// out of S4's rules ends the session, and the app is told why.
+    pub fn try_recv(&mut self) -> Result<Option<Received>, Error> {
+        self.receive().map_err(|e| self.link.end(e))
     }
 
-    /// Acts on `message`, as S4's rules took it: true if the document changed.
-    fn reduce(&mut self, message: Message, observed: Observe) -> Result<bool, Error> {
+    fn receive(&mut self) -> Result<Option<Received>, Error> {
+        self.answer()?;
+        for _ in 0..MESSAGES {
+            let Some((message, observed)) = self.link.try_recv()? else { return Ok(None) };
+            if let Some(received) = self.reduce(message, observed)? {
+                return Ok(Some(received));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Acts on `message`, as S4's rules took it: what it changed of what is drawn.
+    fn reduce(&mut self, message: Message, observed: Observe) -> Result<Option<Received>, Error> {
         match (observed, message) {
             // A patch before the first document, which a Resync cannot bind to: dropped.
             (Observe::RequestResync, _) => match self.drawing().map(|drawn| self.try_send(UiEvent::Resync, drawn)) {
-                None | Some(Ok(_) | Err(Error::Stale)) => Ok(false),
+                None | Some(Ok(_) | Err(Error::Stale)) => Ok(None),
                 Some(Err(e)) => Err(e),
             },
             // S4 says DropStale only of an event, which the app takes, never the shell.
-            (Observe::IgnoreDuplicate | Observe::DropStale, _) => Ok(false),
-            (Observe::Apply, Message::Document(_)) => Ok(true),
-            // One that only acknowledges events changes nothing drawn.
-            (Observe::Apply, Message::Patch(patch)) => Ok(!patch.ops.is_empty() || patch.focus.is_some()),
+            (Observe::IgnoreDuplicate | Observe::DropStale, _) => Ok(None),
+            (Observe::Apply, Message::Document(_)) => Ok(Some(self.changed())),
+            (Observe::Apply, Message::Patch(patch)) if !patch.ops.is_empty() || patch.focus.is_some() => {
+                Ok(Some(self.changed()))
+            }
+            (Observe::Apply, Message::FlowOffer(offer)) => self.offered(&offer).map(|()| None),
+            (Observe::Apply, Message::FlowData(data)) => Ok(self.poses(&data)),
+            (Observe::Apply, Message::FlowClose(close)) => Ok(self.closed(close.id)),
             (Observe::Apply, Message::Error(e)) if e.fatal => Err(Error::Failed(e)),
             (Observe::Apply, Message::Goodbye { .. }) => Err(Error::Closed),
-            (Observe::Apply, _) => Ok(false),
+            (Observe::Apply, _) => Ok(None),
         }
+    }
+
+    /// Takes the document as changed: each pose flow whose volume changed or went
+    /// drops its chunks from now, and the others take the volume's boxes again.
+    fn changed(&mut self) -> Received {
+        let documents = self.link.state.documents();
+        if let Some(document) = documents.document().filter(|_| !self.flows.is_empty()) {
+            let shown = volumes(&document.root);
+            for flow in &mut self.flows {
+                let live = flow.boxes.is_some()
+                    && flow.document == document.document
+                    && documents.generation(flow.volume) == Some(flow.generation);
+                let volume = shown.iter().find(|volume| live && volume.id == flow.volume);
+                flow.boxes = volume.map(|volume| boxes(volume));
+            }
+        }
+        Received::Document
+    }
+
+    /// Answers `offer`, of a pose flow, as [`Client::try_recv`] says. An app that
+    /// offers one while it has not taken the answers to as many as it may have
+    /// open breaks S4's limit.
+    fn offered(&mut self, offer: &FlowOffer) -> Result<(), Error> {
+        if self.answers.len() >= self.link.limits.max_open_flows.into() {
+            return Err(Error::Protocol(StateError::Limit));
+        }
+        let selection = self.select(offer).map(|(selection, flow)| {
+            self.flows.push(flow);
+            selection
+        });
+        let answer = self.link.frame(&Message::FlowAccept(FlowAccept { flow: offer.flow, selection }))?;
+        self.answers.push_back(answer);
+        self.answer()
+    }
+
+    /// What the shell selects of `offer`, and the flow it opens, if it takes it.
+    /// S4 lets the app offer pose flows alone.
+    fn select(&self, offer: &FlowOffer) -> Option<(FlowSelection, PoseFlow)> {
+        let node = poses::volume_of(&offer.parameters)?;
+        if self.flows.iter().any(|flow| flow.volume == node) {
+            return None;
+        }
+        let documents = self.link.state.documents();
+        let document = documents.document()?;
+        let volume = volumes(&document.root).into_iter().find(|volume| volume.id == node)?;
+        let lane = offer.lanes.iter().position(|lane| lane.binding.as_str() == CONTROL_LANE)?;
+        let selection =
+            FlowSelection { lane: lane.try_into().ok()?, max_chunk: offer.spec.max_chunk, initial_credit: 0 };
+        let (document, generation) = (document.document, documents.generation(node)?);
+        let flow = PoseFlow { flow: offer.flow, volume: node, document, generation, boxes: Some(boxes(volume)) };
+        Some((selection, flow))
+    }
+
+    /// Sends the answers to offers that wait, while the socket has room.
+    fn answer(&mut self) -> Result<(), Error> {
+        while let Some(answer) = self.answers.front() {
+            if self.link.frames.try_send(answer)? == TrySend::Full {
+                break;
+            }
+            self.answers.pop_front();
+        }
+        Ok(())
+    }
+
+    /// The poses `data` carries, as [`Client::try_recv`] takes them.
+    fn poses(&self, data: &FlowData) -> Option<Received> {
+        let flow = self.flows.iter().find(|flow| flow.flow == data.flow)?;
+        let (boxes, chunk) = (flow.boxes.as_deref()?, poses::decode(&data.bytes).ok()?);
+        let poses: Vec<Pose> = chunk.poses().filter(|pose| boxes.binary_search(&pose.node).is_ok()).collect();
+        (!poses.is_empty()).then_some(Received::Poses { volume: flow.volume, poses })
+    }
+
+    /// Forgets the pose flow `flow`, which the app closed.
+    fn closed(&mut self, flow: FlowId) -> Option<Received> {
+        let at = self.flows.iter().position(|open| open.flow == flow)?;
+        Some(Received::Rest(self.flows.swap_remove(at).volume))
     }
 
     /// The app's document, as far as it came, with its nodes' generations.
@@ -145,6 +271,22 @@ fn target(event: &UiEvent) -> Option<NodeId> {
         UiEvent::Focus { node } => node,
         UiEvent::Viewport { .. } | UiEvent::Resync => None,
     }
+}
+
+/// The volumes in the tree of `node`. S4 checked that the document is no deeper
+/// than [`LIMITS`] allow, and that it has at most 16 volumes.
+fn volumes(node: &WidgetInstance) -> Vec<&WidgetInstance> {
+    if node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME {
+        return vec![node];
+    }
+    node.children.iter().flat_map(volumes).collect()
+}
+
+/// The boxes of `volume`, its children, sorted.
+fn boxes(volume: &WidgetInstance) -> Vec<NodeId> {
+    let mut boxes: Vec<NodeId> = volume.children.iter().map(|child| child.id).collect();
+    boxes.sort_unstable();
+    boxes
 }
 
 impl AsFd for Client {

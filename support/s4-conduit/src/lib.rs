@@ -13,6 +13,12 @@
 //!
 //! What the other side sends is untrusted. Each side checks every message against
 //! S4's rules (`s4_protocol::SessionState`), those it receives and those it sends.
+//!
+//! Both sides speak S4's spatial extension (`s4_protocol::spatial`): volumes, the
+//! boxes in them, and the realtime pose flows that move the boxes, which the
+//! shell takes all or none of. A view the shell does not take them for shows each
+//! volume's fallback. Pose flows go beside the documents, one chunk a datagram:
+//! the app drops a chunk the socket has no room for. Poses change no document.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -32,13 +38,14 @@ use rustix::{
     io::Errno,
 };
 use s4_protocol::{
-    DecodeError, DocumentError, EncodeError, Identifier, Limits, Message, Observe, Peer, ProtocolError, SessionState,
-    StateError,
+    Capabilities, DecodeError, DocumentError, EncodeError, Identifier, Limits, Message, Observe, Peer, ProtocolError,
+    SessionState, StateError,
+    spatial::{self, poses},
 };
 use s4_rui::{App, DocumentSessionError};
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, Drawing};
+pub use client::{Client, Drawing, Received};
 pub use s4_protocol;
 pub use s4_rui;
 pub use server::Server;
@@ -49,7 +56,8 @@ mod server;
 mod tests;
 
 /// The shell's ceilings, which both hellos state: a panel's document is small, and
-/// an app has no facility, resource or flow.
+/// an app has no facility or resource. Its flows are pose flows, one for each of
+/// at most 16 volumes, of the largest chunks they take.
 pub const LIMITS: Limits = Limits {
     // What a datagram holds, but for the 3 bytes of postcard's length before it.
     max_frame_bytes: LEN_CEILING as u32 - 3,
@@ -63,10 +71,23 @@ pub const LIMITS: Limits = Limits {
     max_patch_hz: 60,
     max_pending_calls: 0,
     max_open_resources: 0,
-    max_open_flows: 0,
-    max_flow_chunk: 0,
+    max_open_flows: spatial::MAX_VOLUMES_PER_DOCUMENT as u16,
+    max_flow_chunk: poses::MAX_CHUNK,
+    // A realtime flow takes no credit.
     max_flow_credit: 0,
 };
+
+/// The lane of every flow: the conduit's datagrams, beside the documents.
+const CONTROL_LANE: &str = "s4.control";
+
+/// What both sides speak of S4's extensions: the spatial extension, whole.
+fn extension() -> Capabilities {
+    Capabilities {
+        extensions: spatial::widget_types().to_vec(),
+        flows: vec![spatial::pose_flow()],
+        ..Capabilities::default()
+    }
+}
 
 /// One encoded message, a datagram.
 #[derive(Serialize, Deserialize)]
@@ -187,8 +208,12 @@ pub enum Error {
     TooLarge { what: &'static str, size: Option<u64>, max: u64 },
     /// The app's runtime failed to make its next document.
     Session(DocumentSessionError),
-    /// The app asked for an effect or a flow, which [`serve`] does not run.
+    /// The app asked for an effect other than a pose flow, which [`serve`] does
+    /// not run.
     Effect,
+    /// A message or a timer led to more than 256 turns of the app's, as it
+    /// answered the ends of its effects with more.
+    Turns,
     /// The app ended with this failure.
     App(String),
     /// The connection to the system failed.
@@ -241,7 +266,8 @@ impl fmt::Display for Error {
             Error::TooLarge { what, size: Some(size), max } => write!(f, "{size} {what}, over the limit of {max}"),
             Error::TooLarge { what, size: None, max } => write!(f, "more {what} than the limit of {max}"),
             Error::Session(e) => write!(f, "the app's document: {e}"),
-            Error::Effect => write!(f, "the app asked for an effect or a flow, which its view does not run"),
+            Error::Effect => write!(f, "the app asked for an effect its view does not run"),
+            Error::Turns => write!(f, "the app answered its effects' ends with more, past 256 turns at once"),
             Error::App(why) => write!(f, "the app failed: {}", theirs(why)),
             Error::System(e) => write!(f, "{e}"),
         }
@@ -270,8 +296,8 @@ impl From<qdos::Error> for Error {
 /// last; once one closes, it waits for the next. Conduits from other apps are
 /// ignored.
 ///
-/// It runs the app's view, its events and its timers. An app that asks for an
-/// effect or a flow fails with [`Error::Effect`]. Fails once a session fails, or
+/// It runs the app's view, its events, its timers and its pose flows. An app that
+/// asks for another effect fails with [`Error::Effect`]. Fails once a session fails, or
 /// the connection to the system does.
 pub fn serve<A: App + Send>(system: System, shell: &str, app: A) -> Result<(), Error> {
     system.ready()?;

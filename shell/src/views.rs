@@ -59,7 +59,7 @@ use rustix::{
     pipe::{PipeFlags, pipe_with},
 };
 use s4_conduit::{
-    Client, Drawing, Error,
+    Client, Drawing, Error, Received,
     s4_protocol::{NodeId, UiEvent},
 };
 
@@ -286,7 +286,8 @@ impl Viewer {
             if !given.is_empty() {
                 self.take(&mut client, input)?;
             }
-            changed |= !sent.is_empty() && client.try_recv().map_err(|e| ended(&e))?;
+            // The shell draws no volumes yet: poses are dropped.
+            changed |= !sent.is_empty() && client.try_recv().map_err(|e| ended(&e))? == Some(Received::Document);
             if changed && Instant::now() >= next {
                 changed = false;
                 self.lay_out(&mut client, input)?;
@@ -477,7 +478,7 @@ fn ended(e: &Error) -> &'static str {
         Error::Protocol(_) | Error::Stale => "out of S4's rules",
         Error::Failed(_) => "the app failed",
         Error::TooLarge { .. } => "too large",
-        Error::Session(_) | Error::Effect | Error::App(_) | Error::System(_) => "failed",
+        Error::Session(_) | Error::Effect | Error::Turns | Error::App(_) | Error::System(_) => "failed",
     }
 }
 
