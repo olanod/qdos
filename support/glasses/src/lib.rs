@@ -8,6 +8,9 @@
 //! model is another module and another entry of `MODELS`; [`Fusion`] knows only
 //! samples.
 //!
+//! [`Fusion`] gives the head's orientation, and [`NECK`] where that puts the eye:
+//! the wearer's neck, the same whichever glasses they wear.
+//!
 //! What glasses send, and the descriptors their device gives ([`usb`]), are read by
 //! this crate, held to the rules for untrusted input.
 
@@ -17,11 +20,13 @@
 use std::fmt;
 
 mod fusion;
+mod neck;
 mod quat;
 pub mod usb;
 mod xreal;
 
 pub use fusion::Fusion;
+pub use neck::{NECK, Neck};
 pub use quat::Quat;
 
 /// Standard gravity, in m/s².
