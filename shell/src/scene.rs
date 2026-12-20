@@ -11,10 +11,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use glasses::Quat;
+use glasses::{NECK, Quat};
 use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, SOLID, Uv};
 use s4_conduit::s4_protocol::Viewport;
-use spatial::{Cuboid, Matrix, Panel, VIEW_BOXES};
+use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
 /// The nearest that is drawn, in metres. Nothing is too far.
 const NEAR: f32 = 0.1;
@@ -63,6 +63,9 @@ const STEEP: f32 = 60f32.to_radians();
 const RETICLE_AT: f32 = 1.5;
 const RETICLE_HALF_SIDE: f32 = 0.04;
 const RETICLE_COLOR: Color = [255, 217, 51, 255];
+/// The neck's pivot: on the upright axis through the origin, below it by as much
+/// as the eye is above the pivot.
+const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
 /// The most boxes a frame draws, about 25,000 triangles: each view's share, as
 /// `spatial` places at most, for each panel.
 pub const MAX_BOXES: usize = PANELS * VIEW_BOXES;
@@ -219,10 +222,12 @@ impl Ring {
     }
 }
 
-/// Where `panel` is in the world, for `spatial` to fit its view's volumes to it.
+/// Where `panel` is in the world, for `spatial` to fit its view's volumes to it,
+/// and where the eye may be as the head turns about the neck's pivot.
 pub fn panel(panel: usize) -> Panel {
     let (top_left, across) = frame(panel);
-    Panel { top_left, across, down: [0.0, -1.0, 0.0], pixel: PIXEL }
+    let eye = Ball { centre: PIVOT, radius: NECK.reach() };
+    Panel { top_left, across, down: [0.0, -1.0, 0.0], pixel: PIXEL, eye }
 }
 
 /// `quads`, in the pixels of `panel`, from its top left, placed on it in the world,
@@ -468,7 +473,7 @@ pub(crate) mod tests {
     fn a_panel_for_the_volumes_is_where_its_pixels_are() {
         let point = [100.0, 700.0];
         for n in 0..PANELS {
-            let Panel { top_left, across, down, pixel } = panel(n);
+            let Panel { top_left, across, down, pixel, .. } = panel(n);
             let at: [f32; 3] =
                 std::array::from_fn(|i| top_left[i] + (point[0] * across[i] + point[1] * down[i]) * pixel);
             let placed = placed(n, [Quad { rect: [point, point.map(|c| c + 1.0)], uv: SOLID, color: [0; 4] }]);

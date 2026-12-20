@@ -179,10 +179,11 @@ draws with.
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
   thread each volume's boxes, taken at each change of the document, and their
   latest poses from the app's pose flows. It fits each volume, unturned and in its
-  shape, into the pyramid from the eye through its rect, its back 5 mm in front of
-  the panel, and gives each box as the model matrix of a unit cube and a colour:
-  at most 256 placed a view, covering at most 6 rects. A box whose bounds leave
-  its volume is left out, so none covers what is around the rect
+  shape, into the pyramids through its rect from anywhere a turning head can put
+  the eye, its back 5 mm in front of the panel, and gives each box as the model
+  matrix of a unit cube and a colour: at most 256 placed a view, covering at most
+  6 rects. A box whose bounds leave its volume is left out, so none is seen over
+  what is around the rect, however the head turns
   ([lib.rs](../support/spatial/src/lib.rs)), and the chrome says content was
   left out. The view's thread draws the boxes whenever it draws the view, and
   again when poses arrive, at most once in 17 ms; a pose replaces only the boxes,
