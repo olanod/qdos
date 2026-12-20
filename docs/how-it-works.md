@@ -105,10 +105,10 @@ get the stop at once, and none is started again.
 
 The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
 panels around the viewer, in the world, showing the apps' views and the lit boxes
-of their volumes, and a round reticle ahead of the eyes, on the head, on the first
-display with a connected connector, seen as the head turns, tracked by the
-glasses' motion sensor. The `shell` distro runs it with `display`, `gpu`,
-`glasses` and `input`, as an optional app, beside the demo app, optional too,
+of their volumes, and a round reticle ahead of the eyes, on the head, as far as the
+panels, on the first display with a connected connector, seen as the head turns,
+tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
+`gpu`, `glasses` and `input`, as an optional app, beside the demo app, optional too,
 whose view it shows, and the stand-in with `power`; `stress` runs it with eight
 stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 draws with.
@@ -179,8 +179,9 @@ draws with.
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
   thread each volume's boxes, taken at each change of the document, and their
   latest poses from the app's pose flows. It fits each volume, unturned and in its
-  shape, into the pyramid from the eye through its rect, its back 5 mm in front of
-  the panel, and gives each box as the model matrix of a unit cube and a colour:
+  shape, into the pyramid from the head's eye through its rect (between the eyes,
+  side by side: "Stereo"), its back 5 mm in front of the panel, and gives each box
+  as the model matrix of a unit cube and a colour:
   at most 256 placed a view, covering at most 6 rects. A box whose bounds leave
   its volume is left out, so none covers what is around the rect
   ([lib.rs](../support/spatial/src/lib.rs)), and the chrome says content was
@@ -199,8 +200,10 @@ draws with.
   focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
-  start the sensor, how to set its display to one picture, and how their reports
-  read (for now the XREAL Air 2 Pro, from the community's reverse engineering); the
+  start the sensor, how to set its display to one picture, its stereo mode if it
+  has one (the report that sets it, its size and the eyes' distance apart), and
+  how their reports read (for now the XREAL Air 2 Pro, from the community's
+  reverse engineering); the
   system announces only the glasses it knows. The kernel has no `hidraw`, so the
   shell reads them through usbfs: transfers kept queued on each interface's
   interrupt endpoint, the reports read as they come, gyroscope and accelerometer
@@ -218,12 +221,26 @@ draws with.
   pressing what is focused as Enter does, while a picture shows. The glasses
   report no release, so leaving volume mode by that long press may select once
   first.
-- **One picture:** the glasses' display is kept in one picture to both eyes: a mode
-  they switch to themselves, such as side by side, is set back, at most 3 times a
-  run. Their DisplayPort sink shows a picture again only after a fresh lease and
-  mode set, so the shell exits with `qdos::RESTART` whenever the connector shown
-  changes, as it does when they change mode or are unplugged, and 3 s after their
-  display came back to one picture if it did not change before.
+- **The mode kept:** the glasses' display is kept in their model's stereo mode, if
+  it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
+  side by side at 3840x1080. Any other mode, the one they start in or one they
+  switch to themselves, as at a long press of the rocker's up, is set back, at most
+  3 times a run. Their DisplayPort sink shows a picture again only after a fresh
+  lease and mode set, so the shell exits with `qdos::RESTART` whenever the
+  connector shown changes, as it does when they change mode or are unplugged, and
+  3 s after their display came back to the mode kept if it did not change before.
+  On the A7Z, DockSeed's DisplayPort driver offers no mode above 154 MHz, so not
+  3840x1080 (#41).
+- **Stereo:** while the display shows a picture of the stereo mode's size, each
+  frame is drawn for each eye on its half, the left eye's on the left: from half
+  the eyes' distance (63 mm, an average adult's) either side of the head's eye
+  along its x, looking the same way, through the model's field of view. The boxes
+  and the quads' vertices are copied once a frame, and drawn again for each eye
+  through its own clip. The reticle is as far as the panels, so the eyes meet on
+  it where they rest on the panel faced; it still shows over everything. The gaze,
+  the panel faced and the fit of the volumes are the head's eye's, between the
+  two: boxes are fitted into its cone, not yet into both eyes'. A picture of any
+  other size is drawn once, for the head's eye.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss
   or new lease, or no GPU at all ends it with a line that says why, and the system

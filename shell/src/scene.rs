@@ -1,10 +1,15 @@
-//! What a frame shows, and the camera that shows it: the head's eye, looking down
-//! its -z with its y up, through a perspective of the glasses' field of view. It
-//! shows boxes, drawn lit by `boxes.wgsl`, and quads, built here and drawn by
-//! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
-//! which stays where it is as the head turns, each showing an app's view, with the
-//! boxes of its volumes in front of it, or else a label; and a round reticle on the
-//! head, which turns with it and shows over everything. Distances are in metres.
+//! What a frame shows, and the cameras that show it: the head's eye, looking down
+//! its -z with its y up, through a perspective of the glasses' field of view; or,
+//! on a screen side by side, each of two eyes, either side of it along the head's
+//! x, looking the same way, each through its half of the screen. It shows boxes,
+//! drawn lit by `boxes.wgsl`, and quads, built here and drawn by `quads.wgsl` in
+//! the shapes of `panels`' atlas: a ring of panels in the world, which stays where
+//! it is as the head turns, each showing an app's view, with the boxes of its
+//! volumes in front of it, or else a label; and a round reticle on the head, which
+//! turns with it and shows over everything. Distances are in metres.
+//!
+//! The head's eye, between the two, is where the gaze and the panel faced are
+//! seen from, and what `spatial` fits the boxes for.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -51,20 +56,24 @@ const EXTRA_QUADS: usize = 512;
 /// The most quads a panel shows over itself, of which `placed` makes no more: an
 /// app's view, at most `panels`' most for `VIEWPORT`, and the rest.
 const PANEL_QUADS: usize = panels::max_quads(VIEWPORT) + EXTRA_QUADS;
-/// The most vertices a frame draws: each panel and as much as it shows, and the
-/// reticle. About 250,000, 6 MB of each display buffer's vertex buffer.
+/// The most vertices a frame draws for each eye: each panel and as much as it
+/// shows, and the reticle. About 250,000, 6 MB of each display buffer's vertex
+/// buffer, which the eyes share.
 pub const MAX_VERTICES: usize = 6 * (PANELS * (1 + PANEL_QUADS) + 1);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
 const STEEP: f32 = 60f32.to_radians();
 /// How far ahead of the eyes the reticle is, half the side of its quad, and its
-/// colour. Its disc is three quarters as wide as the quad: 3 cm in radius.
-const RETICLE_AT: f32 = 1.5;
-const RETICLE_HALF_SIDE: f32 = 0.04;
+/// colour. It is as far as the panels, so that two eyes see it as one where they
+/// look at the panel faced: in its middle exactly, and anywhere on it within a
+/// pixel or two. Its quad is 3° across, and its disc three quarters as wide: 5 cm
+/// in radius.
+const RETICLE_AT: f32 = RADIUS;
+const RETICLE_HALF_SIDE: f32 = RETICLE_AT / 37.5;
 const RETICLE_COLOR: Color = [255, 217, 51, 255];
-/// The most boxes a frame draws, about 25,000 triangles: each view's share, as
-/// `spatial` places at most, for each panel.
+/// The most boxes a frame draws for each eye, about 25,000 triangles: each view's
+/// share, as `spatial` places at most, for each panel.
 pub const MAX_BOXES: usize = PANELS * VIEW_BOXES;
 
 /// A box as `boxes.wgsl` reads it, an instance of the unit cube: what takes the
@@ -122,18 +131,27 @@ pub struct Shown {
     pub boxes: Arc<[Cuboid]>,
 }
 
-/// One draw: quads, in parts, and what takes their space to clip space.
-pub struct Layer<'a> {
-    pub clip: Matrix,
-    pub parts: Vec<&'a [Vertex]>,
+/// An eye a frame is drawn for: its part of the screen, the whole height of it,
+/// from `left` and `width` across, in pixels; and what takes the world, and the
+/// head's frame, to its clip space.
+#[derive(Debug, PartialEq)]
+pub struct Eye {
+    pub left: u32,
+    pub width: u32,
+    pub world: Matrix,
+    pub on_head: Matrix,
 }
 
 /// What a frame shows.
 pub struct Scene<'a> {
     /// What turns the head's frame into the world's.
     pub orientation: Quat,
-    /// The field of view across the screen's diagonal, in radians.
+    /// The field of view across the diagonal of each eye's part of the screen, in
+    /// radians.
     pub fov: f32,
+    /// How far apart the eyes are, in metres, on a screen side by side, a half to
+    /// each; none on one picture to both.
+    pub ipd: Option<f32>,
     /// The world, in parts, as `Ring::world` gives it.
     pub world: Vec<&'a [Vertex]>,
     /// The boxes in it, in parts: each view's.
@@ -148,10 +166,17 @@ static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
 
 impl<'a> Scene<'a> {
     /// The scene of `ring`, each panel as `shown` has it, and the boxes of its
-    /// view, seen as `orientation` turns the head, through `fov`.
-    pub fn new(orientation: Quat, fov: f32, ring: &'a Ring, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
+    /// view, seen as `orientation` turns the head, through `fov`, by eyes `ipd`
+    /// apart side by side, if they are.
+    pub fn new(
+        orientation: Quat,
+        fov: f32,
+        ipd: Option<f32>,
+        ring: &'a Ring,
+        shown: &'a [Option<Shown>; PANELS],
+    ) -> Scene<'a> {
         let boxes = shown.iter().flatten().map(|shown| &shown.boxes[..]).collect();
-        Scene { orientation, fov, world: ring.world(shown), boxes }
+        Scene { orientation, fov, ipd, world: ring.world(shown), boxes }
     }
 }
 
@@ -163,24 +188,39 @@ impl Scene<'_> {
         boxes.map(|&Cuboid { model, rgb: [r, g, b] }| Instance { model, color: [r, g, b, 255] })
     }
 
-    /// The quads a frame draws over the boxes on a screen `aspect` wide for 1 high,
-    /// in order: the world, then the reticle on the head. The boxes are drawn
-    /// through the world's clip.
-    pub fn layers(&self, aspect: f32) -> [Layer<'_>; 2] {
-        let [world, on_head] = self.clips(aspect);
-        [Layer { clip: world, parts: self.world.clone() }, Layer { clip: on_head, parts: vec![&RETICLE[..]] }]
+    /// The quads a frame draws over the boxes, in parts, in order: the world's,
+    /// drawn through each eye's `world` as the boxes are, then the reticle's on the
+    /// head, through its `on_head`.
+    pub fn layers(&self) -> [Vec<&[Vertex]>; 2] {
+        [self.world.clone(), vec![&RETICLE[..]]]
     }
 
-    /// What takes the world, and what takes the head's frame, to clip space: the
-    /// head's at the nearest depth, 1, its depth its w, so that the reticle shows
-    /// over all the world.
-    fn clips(&self, aspect: f32) -> [Matrix; 2] {
+    /// The eyes a screen `width` by `height` pixels shows: the head's, on all of
+    /// it; or, side by side, the left eye's on its left half and the right eye's
+    /// on its right, each half the eyes' distance from the head's eye along its x.
+    pub fn eyes(&self, [width, height]: [u32; 2]) -> Vec<Eye> {
+        let offsets = self.ipd.map_or(vec![0.0], |ipd| vec![-ipd / 2.0, ipd / 2.0]);
+        let width = width / offsets.len() as u32;
+        let eyes = (0..).zip(offsets).map(|(n, offset)| {
+            let [world, on_head] = self.clips(offset, width as f32 / height as f32);
+            Eye { left: n * width, width, world, on_head }
+        });
+        eyes.collect()
+    }
+
+    /// What takes the world, and what takes the head's frame, to the clip space of
+    /// an eye `offset` along the head's x from its middle, on a part of the screen
+    /// `aspect` wide for 1 high: the head's at the nearest depth, 1, its depth its
+    /// w, so that the reticle shows over all the world.
+    fn clips(&self, offset: f32, aspect: f32) -> [Matrix; 2] {
         let projection = projection(self.fov, aspect);
         // The world turned into the head's frame: by the orientation's inverse,
-        // whose columns are its rows.
+        // whose columns are its rows; then the head's frame moved to the eye's.
         let [x, y, z] = self.orientation.columns();
-        let view = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
-        [multiply(&projection, &view), projection.map(|[x, y, _, w]| [x, y, w, w])]
+        let turned = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let to_eye = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-offset, 0.0, 0.0, 1.0]];
+        let nearest = projection.map(|[x, y, _, w]| [x, y, w, w]);
+        [multiply(&projection, &multiply(&to_eye, &turned)), multiply(&nearest, &to_eye)]
     }
 }
 
@@ -377,13 +417,32 @@ pub(crate) mod tests {
 
     const FOV: f32 = glasses::MODELS[0].fov;
     const ASPECT: f32 = 16.0 / 9.0;
+    /// The Air 2 Pro's screen, of one picture and side by side, and its eyes'
+    /// distance apart.
+    const MONO: [u32; 2] = [1920, 1080];
+    const STEREO: [u32; 2] = [3840, 1080];
+    const IPD: f32 = 0.063;
+
+    /// A scene of nothing, seen as `orientation` turns the head, by eyes `ipd`
+    /// apart side by side, if they are.
+    fn looking(orientation: Quat, ipd: Option<f32>) -> Scene<'static> {
+        Scene { orientation, fov: FOV, ipd, world: Vec::new(), boxes: Vec::new() }
+    }
+
+    /// The one eye of a screen of one picture, seen from as `orientation` turns
+    /// the head.
+    fn one(orientation: Quat) -> Eye {
+        let mut eyes = looking(orientation, None).eyes(MONO);
+        assert_eq!(eyes.len(), 1);
+        eyes.remove(0)
+    }
 
     /// Facing ahead, the first panel is in the middle, and the screen's corner is
     /// half the field of view from it.
     #[test]
     fn ahead_is_the_middle_and_the_corner_half_the_fov_off() {
-        let [world, _] =
-            Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
+        let Eye { left, width, world, .. } = one(Quat::IDENTITY);
+        assert_eq!([left, width], [0, 1920]);
         assert!(near(shown(&world, [0.0, 0.0, -2.5]).0, [0.0, 0.0, NEAR / 2.5]));
         let corner = (FOV / 2.0).tan() / (1.0 + ASPECT * ASPECT).sqrt();
         let top_right = shown(&world, [corner * ASPECT, corner, -1.0]).0;
@@ -396,14 +455,77 @@ pub(crate) mod tests {
     /// off the middle.
     #[test]
     fn the_world_turns_against_the_head_and_the_reticle_with_it() {
-        let orientation = Quat::from_rotation_vector([0.0, FRAC_PI_4, 0.0]);
-        let [world, on_head] = Scene { orientation, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
+        let Eye { world, on_head, .. } = one(Quat::from_rotation_vector([0.0, FRAC_PI_4, 0.0]));
         let second = [-FRAC_PI_4.sin() * 2.5, 0.0, -FRAC_PI_4.cos() * 2.5];
         assert!(near(shown(&world, second).0, [0.0, 0.0, NEAR / 2.5]));
         let ([x, y, _], front) = shown(&world, [0.0, 0.0, -2.5]);
         assert!(x > 1.0 && y.abs() < 1e-4 && front, "{x}");
-        assert!(near(shown(&on_head, [0.0, 0.0, -1.5]).0, [0.0, 0.0, 1.0]));
-        assert_eq!(shown(&on_head, [0.2, -0.1, -1.5]).0[2], 1.0);
+        assert!(near(shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0, [0.0, 0.0, 1.0]));
+        assert_eq!(shown(&on_head, [0.2, -0.1, -RETICLE_AT]).0[2], 1.0);
+    }
+
+    /// Side by side, each eye has its half of the screen, of the aspect one picture
+    /// has, and is half the eyes' distance from the head's eye towards its side,
+    /// along the head's x however it turns, looking the same way. So a point
+    /// straight ahead shows right of the middle of the left eye's half and left of
+    /// the right's, more the nearer it is: crossed. Nothing is drawn nearer than
+    /// `NEAR`, from either eye.
+    #[test]
+    fn side_by_side_each_eye_sees_from_its_side() {
+        for orientation in [Quat::IDENTITY, Quat::from_rotation_vector([0.3, -1.1, 0.2])] {
+            let eyes = looking(orientation, Some(IPD)).eyes(STEREO);
+            let [left_eye, right_eye] = &eyes[..] else { panic!("{eyes:?}") };
+            assert_eq!([left_eye.left, left_eye.width, right_eye.left, right_eye.width], [0, 1920, 1920, 1920]);
+            // Each eye, in the world, is where its clip puts the eye's own point.
+            for (eye, side) in [(left_eye, -1.0), (right_eye, 1.0)] {
+                let at = orientation.rotate([side * IPD / 2.0, 0.0, 0.0]);
+                let ahead = orientation.rotate([side * IPD / 2.0, 0.0, -1.0]);
+                assert!(near(shown(&eye.world, ahead).0, [0.0, 0.0, NEAR]), "{side}");
+                let [x, y, _, w] = std::array::from_fn(|row| {
+                    (0..3).map(|i| eye.world[i][row] * at[i]).sum::<f32>() + eye.world[3][row]
+                });
+                assert!([x, y, w].iter().all(|c| c.abs() < 1e-6), "{side}: {at:?}");
+            }
+            // How far right a point straight ahead of the head's eye, `distance`
+            // away, shows on each half, from its middle.
+            let x = |eye: &Eye, distance: f32| shown(&eye.world, orientation.rotate([0.0, 0.0, -distance])).0[0];
+            let (projection, near_by) = (projection(FOV, ASPECT)[0][0], 1.3);
+            for distance in [near_by, RADIUS] {
+                let expected = projection * IPD / 2.0 / distance;
+                assert!((x(left_eye, distance) - expected).abs() < 1e-5, "{distance}");
+                assert!((x(right_eye, distance) + expected).abs() < 1e-5, "{distance}");
+            }
+            assert!(x(left_eye, near_by) > x(left_eye, RADIUS) && x(right_eye, near_by) < x(right_eye, RADIUS));
+        }
+    }
+
+    /// Side by side, the reticle shows in the middle of each eye's half as the
+    /// point straight ahead at the panels' distance does, so the eyes meet on it as
+    /// on the panel faced; still at the nearest depth.
+    #[test]
+    fn side_by_side_the_reticle_meets_where_the_panels_are() {
+        let orientation = Quat::from_rotation_vector([0.1, 0.7, 0.0]);
+        let ahead = orientation.rotate([0.0, 0.0, -RADIUS]);
+        for eye in looking(orientation, Some(IPD)).eyes(STEREO) {
+            let ([x, y, depth], _) = shown(&eye.on_head, [0.0, 0.0, -RETICLE_AT]);
+            let ([panel_x, panel_y, _], _) = shown(&eye.world, ahead);
+            assert!(near([x, y, depth], [panel_x, panel_y, 1.0]), "{eye:?}");
+            assert!(x.abs() > 1e-3, "{x}");
+            assert_eq!(shown(&eye.on_head, [0.2, -0.1, -RETICLE_AT]).0[2], 1.0);
+        }
+    }
+
+    /// One picture is one eye, the head's, on all of the screen: the world only
+    /// turned into the head's frame, and the head's frame not moved.
+    #[test]
+    fn one_picture_is_the_head_s_eye() {
+        let orientation = Quat::from_rotation_vector([0.2, 0.5, -0.1]);
+        let eye = one(orientation);
+        let [x, y, z] = orientation.columns();
+        let turned = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let projection = projection(FOV, ASPECT);
+        assert_eq!(eye.world, multiply(&projection, &turned));
+        assert_eq!(eye.on_head, projection.map(|[x, y, _, w]| [x, y, w, w]));
     }
 
     /// Each face of the unit cube is a square of its four corners, half a unit out
@@ -435,7 +557,7 @@ pub(crate) mod tests {
         let rotation = Quat::from_rotation_vector([0.3, -0.7, 0.2]);
         let (at, size) = ([0.4, -0.2, -2.0], [0.1, 0.5, 2.0]);
         let boxes = [cuboid(at, rotation, size, [255, 51, 0])];
-        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: vec![&boxes] };
+        let scene = Scene { boxes: vec![&boxes], ..looking(Quat::IDENTITY, None) };
         let instances: Vec<_> = scene.instances().collect();
         assert_eq!(instances, [Instance { model: boxes[0].model, color: [255, 51, 0, 255] }]);
         for Point { at: point, .. } in CUBE.0 {
@@ -456,7 +578,7 @@ pub(crate) mod tests {
             })
             .collect();
         let boxes = views.iter().map(Vec::as_slice).collect();
-        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes };
+        let scene = Scene { boxes, ..looking(Quat::IDENTITY, None) };
         let instances: Vec<_> = scene.instances().collect();
         assert_eq!(instances.len(), MAX_BOXES);
         let drawn = views.iter().flatten().zip(&instances);

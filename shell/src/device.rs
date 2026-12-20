@@ -5,8 +5,9 @@
 //! orientation, and the controller's into events, answering those it should.
 //! Commands go to each interface's interrupt OUT endpoint.
 //!
-//! The device keeps the glasses' display in one picture: a mode they switch to
-//! themselves, such as side by side, is set back, at most `SET_BACKS` times a run.
+//! The device keeps the glasses' display in the model's stereo mode, side by side,
+//! if it has one, or else in one picture: any other mode it is in, as at the start
+//! or as they switch to it themselves, is set back, at most `SET_BACKS` times a run.
 
 use std::{
     io,
@@ -32,7 +33,7 @@ const START: Duration = Duration::from_secs(1);
 const COMMAND: Duration = Duration::from_millis(20);
 /// The most lines of the controller's messages logged in a second.
 const NOTES: u32 = 4;
-/// The most times a run sets the display back to one picture.
+/// The most times a run sets the display back to the mode kept.
 const SET_BACKS: u32 = 3;
 
 pub struct Device {
@@ -43,7 +44,7 @@ pub struct Device {
     fusion: Fusion,
     /// The display's mode, once the glasses said it.
     mode: Option<Mode>,
-    /// The times it was set back to one picture.
+    /// The times it was set back to the mode kept.
     set_backs: u32,
     /// When the second in which lines were logged started, and how many were.
     noted: (Instant, u32),
@@ -52,7 +53,7 @@ pub struct Device {
 /// What the glasses' reports read tell the shell.
 #[derive(Default)]
 pub struct Told {
-    /// Whether the glasses' display came back to one picture.
+    /// Whether the glasses' display came back to the mode kept, after another.
     pub came_back: bool,
     /// The keys the wearer pressed, in order.
     pub keys: Vec<Key>,
@@ -62,20 +63,28 @@ pub struct Told {
 #[derive(Debug, PartialEq)]
 enum Step {
     Nothing,
-    /// To set it back to one picture.
+    /// To set it back to the mode kept.
     SetBack,
-    /// That their display be set up afresh: it came back to one picture.
+    /// That their display be set up afresh: it came back to the mode kept.
     CameBack,
 }
 
-/// What the display's mode `said`, after `was`, asks: a mode not said before but
-/// one picture is set back, once from each; a picture that comes back after
-/// another mode, a fresh setup.
-fn step(was: Option<Mode>, said: Mode) -> Step {
-    match said {
-        Mode::Stereo | Mode::Other(_) if was != Some(said) => Step::SetBack,
-        Mode::Mono if was.is_some_and(|was| was != Mode::Mono) => Step::CameBack,
-        _ => Step::Nothing,
+/// The mode the display of `model` is kept in, and the report that sets it: its
+/// stereo mode, if it has one, or else one picture.
+fn kept(model: &Model) -> (Mode, &'static [u8]) {
+    model.stereo.as_ref().map_or((Mode::Mono, model.set_mono), |stereo| (Mode::Stereo, stereo.set))
+}
+
+/// What the display's mode `said`, after `was`, asks while it is kept in `kept`: a
+/// mode not said before but the one kept is set back, once from each; the mode
+/// kept come back to after another, a fresh setup.
+fn step(was: Option<Mode>, said: Mode, kept: Mode) -> Step {
+    if said != kept {
+        if was == Some(said) { Step::Nothing } else { Step::SetBack }
+    } else if was.is_some_and(|was| was != kept) {
+        Step::CameBack
+    } else {
+        Step::Nothing
     }
 }
 
@@ -104,10 +113,10 @@ impl Device {
 
     /// Takes in the reports that came: the sensor's into the orientation, and the
     /// controller's as what they tell, answered as the model says, each answer once.
-    /// Recenters as the wearer asks, sets the display back to one picture, and logs
-    /// what it does, as the glasses `name`. Returns what they tell the shell. Fails
-    /// once the device is gone, which `rusty_usb::gone` tells, or a transfer failed
-    /// too often.
+    /// Recenters as the wearer asks, sets the display back to the mode kept, and
+    /// logs what it does, as the glasses `name`. Returns what they tell the shell.
+    /// Fails once the device is gone, which `rusty_usb::gone` tells, or a transfer
+    /// failed too often.
     pub fn read(&mut self, name: &str) -> io::Result<Told> {
         let (mut events, mut answers) = (Vec::new(), Vec::new());
         let Device { model, reader, imu, controller, fusion, .. } = self;
@@ -143,11 +152,11 @@ impl Device {
                 },
                 Event::Mode(said) => {
                     self.note(name, &format!("the display is in {said}"));
-                    let was = self.mode.replace(said);
-                    match step(was, said) {
+                    let ((kept, set), was) = (kept(self.model), self.mode.replace(said));
+                    match step(was, said, kept) {
                         Step::SetBack if self.set_backs < SET_BACKS => {
-                            eprintln!("Glasses {name}: setting the display back to {}", Mode::Mono);
-                            if self.send(self.model.set_mono) {
+                            eprintln!("Glasses {name}: setting the display to {kept}");
+                            if self.send(set) {
                                 self.set_backs += 1;
                             } else {
                                 // Set back again once said again.
@@ -200,18 +209,34 @@ impl AsFd for Device {
 mod tests {
     use super::*;
 
-    /// A mode but one picture is set back once from each; one picture after another
-    /// mode is a fresh setup; nothing else asks anything.
+    /// A mode but the one kept is set back once from each; the one kept after
+    /// another mode is a fresh setup; nothing else asks anything. Kept in one
+    /// picture, as for a model with no stereo mode, side by side is set back too.
     #[test]
     fn a_mode_said_steps_the_display() {
-        let (mono, three, eight) = (Mode::Mono, Mode::Other(3), Mode::Other(8));
-        assert_eq!(step(None, three), Step::SetBack);
-        assert_eq!(step(Some(mono), three), Step::SetBack);
-        assert_eq!(step(Some(eight), three), Step::SetBack);
-        // Refused: said again.
-        assert_eq!(step(Some(three), three), Step::Nothing);
-        assert_eq!(step(Some(three), mono), Step::CameBack);
-        assert_eq!(step(Some(mono), mono), Step::Nothing);
-        assert_eq!(step(None, mono), Step::Nothing);
+        let (mono, stereo, eight) = (Mode::Mono, Mode::Stereo, Mode::Other(8));
+        for (kept, other) in [(mono, stereo), (stereo, mono)] {
+            assert_eq!(step(None, other, kept), Step::SetBack);
+            assert_eq!(step(Some(kept), other, kept), Step::SetBack);
+            assert_eq!(step(Some(eight), other, kept), Step::SetBack);
+            assert_eq!(step(Some(kept), eight, kept), Step::SetBack);
+            // Refused: said again.
+            assert_eq!(step(Some(other), other, kept), Step::Nothing);
+            assert_eq!(step(Some(other), kept, kept), Step::CameBack);
+            assert_eq!(step(Some(eight), kept, kept), Step::CameBack);
+            assert_eq!(step(Some(kept), kept, kept), Step::Nothing);
+            assert_eq!(step(None, kept, kept), Step::Nothing);
+        }
+    }
+
+    /// The Air 2 Pro is kept side by side, set by its own report; a model with no
+    /// stereo mode, in one picture.
+    #[test]
+    fn a_model_is_kept_in_its_stereo_mode_if_it_has_one() {
+        let model = &glasses::MODELS[0];
+        let stereo = model.stereo.as_ref().unwrap();
+        assert_eq!(kept(model), (Mode::Stereo, stereo.set));
+        let mono = Model { stereo: None, ..glasses::MODELS[0] };
+        assert_eq!(kept(&mono), (Mode::Mono, model.set_mono));
     }
 }

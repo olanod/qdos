@@ -5,8 +5,9 @@
 //! uploaded as it opens, opaque and writing depth; then the quads, blended, with
 //! one texture uploaded as it opens, and tested against the boxes' depth but not
 //! writing it, so that a box hides what is behind it and the quads still blend
-//! over each other in their order. The shell's Vulkan calls, all `unsafe`, are
-//! here: Vulkan's API is C's.
+//! over each other in their order. Side by side, each eye's half is drawn so in
+//! turn, through its own clip, from the same boxes and vertices, copied once. The
+//! shell's Vulkan calls, all `unsafe`, are here: Vulkan's API is C's.
 
 use std::{
     ffi::CStr,
@@ -24,7 +25,7 @@ use spatial::Matrix;
 
 use crate::{
     Result, failed,
-    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Instance, Layer, MAX_BOXES, MAX_VERTICES, Point, Scene, Vertex},
+    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Scene, Vertex},
 };
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
@@ -328,12 +329,12 @@ impl Gpu {
 
     /// Draws `scene` into `target` once its last frame is drawn, waiting at most
     /// `TIMEOUT` for that: of its boxes those `Scene::instances` gives, and of its
-    /// quads at most `MAX_VERTICES`' worth. Returns the sync file that signals once this
-    /// frame is, or none if it is already.
+    /// quads at most `MAX_VERTICES`' worth, for each of `Scene::eyes` on its part of
+    /// the target. Returns the sync file that signals once this frame is, or none if
+    /// it is already.
     pub fn draw(&self, target: &mut Target, scene: &Scene) -> Result<Option<OwnedFd>> {
         let (device, commands) = (&self.device, target.commands);
-        let (width, height) = (target.extent.width as f32, target.extent.height as f32);
-        let [world, on_head] = scene.layers(width / height);
+        let eyes = scene.eyes([target.extent.width, target.extent.height]);
         // SAFETY: valid handles and structures, as in `open`; the command buffer,
         // the image and the buffer are not in use once the fence of their last frame
         // signalled; the push constants, a `Matrix`, are floats only.
@@ -357,12 +358,18 @@ impl Gpu {
                 .render_area(area)
                 .clear_values(&clear);
             device.cmd_begin_render_pass(commands, &pass, vk::SubpassContents::INLINE);
-            let viewport = vk::Viewport { width, height, max_depth: 1.0, ..Default::default() };
-            device.cmd_set_viewport(commands, 0, &[viewport]);
-            device.cmd_set_scissor(commands, 0, &[area]);
+            // Each eye's part of the screen, its whole height.
+            let view = |eye: &Eye| {
+                let (x, width, height) = (eye.left as f32, eye.width as f32, area.extent.height as f32);
+                let viewport = vk::Viewport { x, width, height, max_depth: 1.0, ..Default::default() };
+                device.cmd_set_viewport(commands, 0, &[viewport]);
+                let offset = vk::Offset2D { x: eye.left as i32, y: 0 };
+                let extent = vk::Extent2D { width: eye.width, ..area.extent };
+                device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent }]);
+            };
             let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
             // The boxes: each copied into the buffer once a frame, then the cube drawn
-            // once, an instance for each, through the world's clip.
+            // once for each eye, an instance for each, through the eye's world clip.
             let mut instances = 0;
             for (copy, instance) in target.boxes.iter_mut().zip(scene.instances()) {
                 *copy = instance;
@@ -370,27 +377,37 @@ impl Gpu {
             }
             if instances > 0 {
                 device.cmd_bind_pipeline(commands, graphics, self.boxes.handle);
-                device.cmd_push_constants(commands, self.boxes.layout, vertex, 0, bytes(&world.clip));
                 device.cmd_bind_vertex_buffers(commands, 0, &[self.cube, target.buffer], &[0, 0]);
                 let indices = size_of::<[Point; CUBE_POINTS]>() as u64;
                 device.cmd_bind_index_buffer(commands, self.cube, indices, vk::IndexType::UINT16);
-                device.cmd_draw_indexed(commands, CUBE_INDICES as u32, instances, 0, 0, 0);
+                for eye in &eyes {
+                    view(eye);
+                    device.cmd_push_constants(commands, self.boxes.layout, vertex, 0, bytes(&eye.world));
+                    device.cmd_draw_indexed(commands, CUBE_INDICES as u32, instances, 0, 0, 0);
+                }
             }
             // Then the quads: each layer's after the last's, drawn over them, as many
-            // as fit, its parts copied in turn, the vertices' one copy in a frame.
-            device.cmd_bind_pipeline(commands, graphics, self.quads.handle);
-            device.cmd_bind_descriptor_sets(commands, graphics, self.quads.layout, 0, &[self.texture_set], &[]);
-            device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
+            // as fit, its parts copied in turn, the vertices' one copy in a frame;
+            // then drawn for each eye, each layer through its clip.
             let mut end = 0;
-            for Layer { clip, parts } in [&world, &on_head] {
+            let layers = scene.layers().map(|parts| {
                 let first = end;
                 for part in parts {
                     let part = &part[..part.len().min(MAX_VERTICES - end)];
                     target.vertices[end..][..part.len()].copy_from_slice(part);
                     end += part.len();
                 }
-                device.cmd_push_constants(commands, self.quads.layout, vertex, 0, bytes(clip));
-                device.cmd_draw(commands, (end - first) as u32, 1, first as u32, 0);
+                (first as u32, (end - first) as u32)
+            });
+            device.cmd_bind_pipeline(commands, graphics, self.quads.handle);
+            device.cmd_bind_descriptor_sets(commands, graphics, self.quads.layout, 0, &[self.texture_set], &[]);
+            device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
+            for eye in &eyes {
+                view(eye);
+                for ((first, count), clip) in layers.iter().zip([&eye.world, &eye.on_head]) {
+                    device.cmd_push_constants(commands, self.quads.layout, vertex, 0, bytes(clip));
+                    device.cmd_draw(commands, *count, 1, *first, 0);
+                }
             }
             device.cmd_end_render_pass(commands);
             // Handed to the display, which reads it as it is: its contents are kept.
@@ -915,6 +932,61 @@ mod tests {
     const LIGHT: [f32; 3] = [0.36, 0.8, 0.48];
     const AMBIENT: f32 = 0.3;
 
+    type Panels = [Option<Shown>; PANELS];
+
+    /// A dumb buffer of `card`, `width` by `height` pixels, as a target of `gpu`;
+    /// and the red, green and blue of its pixel at x and y, from the blue first of
+    /// XRGB8888, read through a mapping of it as the GPU last left it.
+    fn buffer(card: &OwnedFd, gpu: &Gpu, width: u32, height: u32) -> (Target, impl Fn(u32, u32) -> [u8; 3]) {
+        let dumb = rusty_drm::create_dumb(card, width, height).unwrap();
+        let dmabuf = rusty_drm::export(card, dumb.handle).unwrap();
+        let (size, pitch) = (dumb.size as usize, dumb.pitch);
+        // SAFETY: a shared mapping of the buffer, never unmapped.
+        let map = unsafe { mmap(ptr::null_mut(), size, ProtFlags::READ, MapFlags::SHARED, &dmabuf, 0) }.unwrap();
+        let target = gpu.target(dmabuf, dumb.size, width, height, pitch).unwrap();
+        let pixel = move |x: u32, y: u32| {
+            let at = (y * pitch + x * 4) as usize;
+            assert!(at + 4 <= size);
+            // SAFETY: within the mapping, read once the GPU is done with the buffer.
+            [2, 1, 0].map(|byte| unsafe { map.cast::<u8>().add(at + byte).read_volatile() })
+        };
+        (target, pixel)
+    }
+
+    /// Waits for a frame drawn, by the sync file `Gpu::draw` gave, if any.
+    fn drawn(sync_file: Option<OwnedFd>) {
+        if let Some(drawn) = sync_file {
+            let timeout = Timespec::try_from(TIMEOUT).unwrap();
+            let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
+            assert_eq!(polled, 1, "not drawn in time");
+        }
+    }
+
+    /// The scene of `ring` through the Air 2 Pro's optics, by eyes `ipd` apart side
+    /// by side if they are, with the views' boxes, and `boxes`.
+    fn scene<'a>(
+        ring: &'a Ring,
+        orientation: Quat,
+        ipd: Option<f32>,
+        shown: &'a Panels,
+        boxes: &'a [&'a [Cuboid]],
+    ) -> Scene<'a> {
+        let mut scene = Scene::new(orientation, glasses::MODELS[0].fov, ipd, ring, shown);
+        scene.boxes.extend(boxes);
+        scene
+    }
+
+    /// Where on a screen `height` pixels high, from its top left, `eye` sees `at`.
+    fn screen(eye: &Eye, height: u32, at: [f32; 3]) -> [f32; 2] {
+        let clip = &eye.world;
+        let [x, y, _, w] = std::array::from_fn(|row| (0..3).map(|i| clip[i][row] * at[i]).sum::<f32>() + clip[3][row]);
+        [eye.left as f32 + (x / w + 1.0) / 2.0 * eye.width as f32, (1.0 - y / w) / 2.0 * height as f32]
+    }
+
+    fn near([r, g, b]: [u8; 3], [er, eg, eb]: [u8; 3]) -> bool {
+        [r.abs_diff(er), g.abs_diff(eg), b.abs_diff(eb)].iter().all(|&d| d <= 2)
+    }
+
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
     /// the host's first card, read back through its dma-buf: the background in the
     /// corners, the first panel, grey, in the middle, over which the background
@@ -922,7 +994,9 @@ mod tests {
     /// its edge blended into the panel over about a pixel; and the panel's title,
     /// its d upright and not mirrored. Then turned, then with an app's view, then
     /// with a box before the panel, one behind it, an app's view with a box in its
-    /// volume, and the most boxes a frame draws.
+    /// volume, and the most boxes a frame draws. Then side by side, a half to each
+    /// eye: the panel in both, the reticle where the panel is, and a box nearer
+    /// shifted further, crossed.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -930,43 +1004,15 @@ mod tests {
         let cards = fs::read_dir("/dev/dri").unwrap().flatten().map(|entry| entry.path());
         let card = cards.filter(|path| path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("card"))).min();
         let card = rusty_drm::open(card.expect("a card")).unwrap();
-        let (width, height) = (640, 480);
-        let dumb = rusty_drm::create_dumb(&card, width, height).unwrap();
-        let dmabuf = rusty_drm::export(&card, dumb.handle).unwrap();
-        let pixels = dmabuf.try_clone().unwrap();
         let gpu = Gpu::open(Path::new(&driver), &panels::ATLAS).unwrap();
-        let mut target = gpu.target(dmabuf, dumb.size, width, height, dumb.pitch).unwrap();
+        let (width, height) = (640, 480);
+        let (mut target, pixel) = buffer(&card, &gpu, width, height);
         let ring = Ring::new(&gpu.name);
         let none = Default::default();
-        type Panels = [Option<Shown>; PANELS];
-        // With the views' boxes, and `boxes`.
-        fn scene<'a>(ring: &'a Ring, orientation: Quat, shown: &'a Panels, boxes: &'a [&'a [Cuboid]]) -> Scene<'a> {
-            let mut scene = Scene::new(orientation, glasses::MODELS[0].fov, ring, shown);
-            scene.boxes.extend(boxes);
-            scene
-        }
         let mut draw = |orientation, shown: &Panels, boxes: &[&[Cuboid]]| {
-            if let Some(drawn) = gpu.draw(&mut target, &scene(&ring, orientation, shown, boxes)).unwrap() {
-                let timeout = Timespec::try_from(TIMEOUT).unwrap();
-                let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
-                assert_eq!(polled, 1, "not drawn in time");
-            }
+            drawn(gpu.draw(&mut target, &scene(&ring, orientation, None, shown, boxes)).unwrap());
         };
         draw(Quat::IDENTITY, &none, &[]);
-        let size = dumb.size as usize;
-        // SAFETY: a shared mapping of the buffer, never unmapped.
-        let map = unsafe { mmap(std::ptr::null_mut(), size, ProtFlags::READ, MapFlags::SHARED, &pixels, 0) }.unwrap();
-        // Red, green and blue, from the blue first of XRGB8888, read through the
-        // mapping as the GPU last left it.
-        let pixel = |x: u32, y: u32| {
-            let at = (y * dumb.pitch + x * 4) as usize;
-            assert!(at + 4 <= size);
-            // SAFETY: within the mapping, read once the GPU is done with the buffer.
-            [2, 1, 0].map(|byte| unsafe { map.cast::<u8>().add(at + byte).read_volatile() })
-        };
-        let near = |[r, g, b]: [u8; 3], [er, eg, eb]: [u8; 3]| {
-            [r.abs_diff(er), g.abs_diff(eg), b.abs_diff(eb)].iter().all(|&d| d <= 2)
-        };
         assert!(near(pixel(0, 0), [5, 5, 20]), "background {:?}", pixel(0, 0));
         assert!(near(pixel(width - 1, height - 1), [5, 5, 20]), "background {:?}", pixel(width - 1, height - 1));
         // The panel reaches 151 pixels down, below its label: grey, darker than at its
@@ -1003,14 +1049,11 @@ mod tests {
         // The title's d, the second glyph of the first panel's label, after the
         // panel, where the world's clip puts its quad: from its top left (its last
         // corner) to its bottom right (its second).
-        let ahead = scene(&ring, Quat::IDENTITY, &none, &[]);
-        let [world, _] = ahead.layers(width as f32 / height as f32);
-        let d = world.parts[0][6..].chunks(6).nth(1).unwrap();
-        let screen = |at: [f32; 3]| {
-            let [x, y, _, w] =
-                std::array::from_fn(|row| (0..3).map(|i| world.clip[i][row] * at[i]).sum::<f32>() + world.clip[3][row]);
-            [(x / w + 1.0) / 2.0 * width as f32, (1.0 - y / w) / 2.0 * height as f32]
-        };
+        let ahead = scene(&ring, Quat::IDENTITY, None, &none, &[]);
+        let ([world, _], eyes) = (ahead.layers(), ahead.eyes([width, height]));
+        let [eye] = &eyes[..] else { panic!("{eyes:?}") };
+        let d = world[0][6..].chunks(6).nth(1).unwrap();
+        let screen = |at| screen(eye, height, at);
         let ([left, top], [right, bottom]) = (screen(d[5].at), screen(d[1].at));
         // Its quad set at 1 px an em, the baseline at 0: where a point in ems from
         // the pen on the baseline is drawn.
@@ -1060,7 +1103,7 @@ mod tests {
         let dark = [24, 26, 32];
         assert!(near(pixel(middle, row + 100), dark), "the view's background {:?}", pixel(middle, row + 100));
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
-        let ([left, top], [right, _]) = (screen(world.parts[0][5].at), screen(world.parts[0][1].at));
+        let ([left, top], [right, _]) = (screen(world[0][5].at), screen(world[0][1].at));
         let [x0, y0] = [left.ceil(), top.ceil()].map(|t| t as u32);
         let scale = (right - left) / VIEWPORT.pixel_width as f32;
         let [across, down] = [90.0, 30.0].map(|t| (t * scale) as u32);
@@ -1184,5 +1227,69 @@ mod tests {
             let expected = if n < VIEW_BOXES { lit } else { without };
             assert!(near(pixel(x, y), expected), "box {n} alone: {:?}, not {expected:?}", pixel(x, y));
         }
+        // Side by side, on a buffer twice as wide, each half as the one before, the
+        // left eye's on the left: its corners the background, and the first panel in
+        // both, as far down, as grey.
+        let (mut target, pixel) = buffer(&card, &gpu, 2 * width, height);
+        let ipd = glasses::MODELS[0].stereo.as_ref().unwrap().ipd;
+        let mut draw = |boxes: &[&[Cuboid]]| {
+            drawn(gpu.draw(&mut target, &scene(&ring, Quat::IDENTITY, Some(ipd), &none, boxes)).unwrap());
+        };
+        draw(&[]);
+        let halves = [0, width];
+        for left in halves {
+            for (x, y) in [(left, 0), (left + width - 1, height - 1)] {
+                assert!(near(pixel(x, y), [5, 5, 20]), "background {x} {y}: {:?}", pixel(x, y));
+            }
+        }
+        let grey = pixel(middle, row + 100);
+        assert!(grey[0] == grey[1] && (110..140).contains(&grey[0]), "the first panel {grey:?}");
+        assert_eq!(pixel(width + middle, row + 100), grey, "the first panel on the right");
+        // How far right of a half's middle a point straight ahead `distance` away
+        // shows to the left eye, in pixels, by the perspective of 46° across the
+        // diagonal of a half 4 wide for 3 high: as far left to the right eye.
+        let aspect = width as f32 / height as f32;
+        let fx = (1.0 + aspect * aspect).sqrt() / (glasses::MODELS[0].fov / 2.0).tan() / aspect;
+        let shift = |distance: f32| fx * ipd / 2.0 / distance * width as f32 / 2.0;
+        // On row `y` of the half from `left`, the first and the last pixel whose
+        // colour `is`, from the half's left edge, if any.
+        let span = |left: u32, y: u32, is: &dyn Fn([u8; 3]) -> bool| {
+            let mut xs = (left..left + width).filter(|&x| is(pixel(x, y)));
+            let first = xs.next().map(|x| (x - left) as f32);
+            first.map(|first| (first, xs.last().map_or(first, |x| (x - left) as f32)))
+        };
+        // The panel's left edge, and the reticle's middle, are as far right in the
+        // left half as the panels' distance shifts them, and as far left in the
+        // right half: the reticle shows where the panel does, so the eyes meet on
+        // both at once.
+        let panel = |left| span(left, row + 100, &|rgb| !near(rgb, [5, 5, 20])).unwrap().0;
+        let crossed = panel(0) - panel(width);
+        assert!((crossed - 2.0 * shift(2.5)).abs() <= 1.5, "the panel's edge {crossed}, not {}", 2.0 * shift(2.5));
+        let reticle = |left| {
+            let (first, last) = span(left, row, &|rgb| near(rgb, [255, 217, 51])).unwrap();
+            (first + last + 1.0) / 2.0 - middle as f32
+        };
+        let (on_left, on_right) = (reticle(0), reticle(width));
+        assert!((on_left - shift(2.5)).abs() <= 1.0 && (on_right + shift(2.5)).abs() <= 1.0, "{on_left} {on_right}");
+        // A box straight ahead, below the reticle, nearer than the panel: right of
+        // the middle in the left half and left of it in the right, by how near it
+        // is, more than the panel: crossed, as it is nearer than where the eyes
+        // meet.
+        let (at, half) = ([0.0, -0.25, -1.3], 0.12);
+        draw(&[&[cuboid(at, Quat::IDENTITY, [2.0 * half; 3], [230, 40, 40])]]);
+        let red = |[r, g, b]: [u8; 3]| r >= g.saturating_add(80) && r >= b.saturating_add(80);
+        // Where the box's pixels are across a half, on average, from its middle.
+        let boxed = |left: u32| {
+            let all = (left..left + width).flat_map(|x| (0..height).map(move |y| (x, y)));
+            let xs: Vec<u32> = all.filter(|&(x, y)| red(pixel(x, y))).map(|(x, _)| x - left).collect();
+            assert!(xs.len() > 1000, "the box shows in {} pixels", xs.len());
+            xs.iter().sum::<u32>() as f32 / xs.len() as f32 + 0.5 - middle as f32
+        };
+        let (on_left, on_right) = (boxed(0), boxed(width));
+        // Its front face, the most of it seen, is 1.18 m away, its top 1.18 to 1.42.
+        let (nearest, farthest) = (shift(-at[2] - half), shift(-at[2] + half));
+        assert!((farthest - 1.0..nearest + 1.0).contains(&on_left), "{on_left}, not {farthest} to {nearest}");
+        assert!((-nearest - 1.0..-farthest + 1.0).contains(&on_right), "{on_right}, not {farthest} to {nearest}");
+        assert!(on_left - on_right > 2.0 * shift(2.5) + 10.0, "{on_left} {on_right}");
     }
 }
