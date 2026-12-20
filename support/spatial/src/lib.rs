@@ -63,7 +63,7 @@ pub type Matrix = [[f32; 4]; 4];
 pub type Rect = [[f32; 2]; 2];
 
 /// The most boxes a drawing of a view places, drawn or not, which bounds its work:
-/// for a ring of 8 panels, at most 2048 draws a frame, about 25,000 triangles.
+/// for a ring of 8 panels, at most 2048 boxes a frame, about 25,000 triangles.
 /// What the GPU fills is bounded by `FILLS`.
 pub const VIEW_BOXES: usize = 256;
 /// How many rects the bounds of a view's boxes cover at most, in all, as each

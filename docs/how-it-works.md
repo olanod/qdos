@@ -122,30 +122,31 @@ draws with.
   the only layout its planes read, in memory it can scan out. The GPU imports each
   as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
-  next frame drawn once the last is shown.
+  next frame drawn once the last is shown. Each display buffer has a vertex buffer
+  of its own, of about 6 MB, which its frame's boxes and then its quads' vertices
+  are copied into, once its last frame is drawn: every box and every panel at its
+  most.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`), in the shape of a signed distance field, one R8 texture uploaded as
   the GPU opens: the atlas of `panels`, whose disc is the reticle's; a solid quad
   samples the disc's middle. The edge fades over about a pixel, so that a stem of
-  text two pixels wide is solid, and quads blend by straight alpha. Each display
-  buffer has its own vertex buffer, written at each frame, of about 6 MB: every
-  panel at its most.
-- **Boxes and depth:** boxes are drawn first, each the unit cube, uploaded once,
-  with 128 bytes of push constants: its clip matrix, the matrix that turns its
-  normals, and its colour. They are opaque, lit by one light in the world and an
-  ambient light, by a wrapped Lambert: a face turned from the light is still
-  shaded by how far. Each display buffer has a 16-bit depth buffer, cleared to 0
-  and tested with greater, as the depth is 0.1 m over the distance. The boxes
-  write it; the quads are tested against it but do not write it, so a box hides a
-  panel behind it while text still blends over its panel in order. The reticle is
-  drawn last, at the nearest depth, over everything. A frame draws at most 2048
-  boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro shows that many,
-  to measure the budget: eight stress apps (`stress/`), a view on each panel, each
-  a volume of 256 boxes that its pose flow turns every 34 ms, as often as S4's
-  pacing lets 256 poses go. That is the most the GPU draws, not the most a view's
-  thread does. Every build logs the frames' pace every 30 s: how far apart they
-  were, and for each, the whole CPU time of the frame thread and of each view's
-  thread.
+  text two pixels wide is solid, and quads blend by straight alpha.
+- **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
+  once, an instance for each box, which reads its model matrix and its colour from
+  the display buffer's vertex buffer. They are opaque, lit by one light in the
+  world and an ambient light, by a wrapped Lambert: a face turned from the light
+  is still shaded by how far. Each display buffer has a 16-bit depth buffer,
+  cleared to 0 and tested with greater, as the depth is 0.1 m over the distance.
+  The boxes write it; the quads are tested against it but do not write it, so a
+  box hides a panel behind it while text still blends over its panel in order.
+  The reticle is drawn last, at the nearest depth, over everything. A frame draws
+  at most 2048 boxes (`MAX_BOXES`): the 256 of each view. The `stress` distro
+  shows that many, to measure the budget: eight stress apps (`stress/`), a view on
+  each panel, each a volume of 256 boxes that its pose flow turns every 34 ms, as
+  often as S4's pacing lets 256 poses go. That is the most the GPU draws, not the
+  most a view's thread does. Every build logs the frames' pace every 30 s: how far
+  apart they were, and for each, the whole CPU time of the frame thread and of
+  each view's thread.
 - **Text:** the crate `panels`, pure and held to the rules for untrusted input,
   sets text in Atkinson Hyperlegible Regular, under the SIL OFL, which the image
   carries at `/usr/share/licenses/shell/OFL.txt`. Its build script checks the

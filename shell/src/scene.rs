@@ -65,21 +65,16 @@ const RETICLE_HALF_SIDE: f32 = 0.04;
 const RETICLE_COLOR: Color = [255, 217, 51, 255];
 /// The most boxes a frame draws, about 25,000 triangles: each view's share, as
 /// `spatial` places at most, for each panel.
-const MAX_BOXES: usize = PANELS * VIEW_BOXES;
+pub const MAX_BOXES: usize = PANELS * VIEW_BOXES;
 
-/// What `boxes.wgsl` draws a box with, its push constants: what takes the unit cube
-/// to clip space; what turns its normals into the world's, by columns of 4 floats,
-/// the last unused; and its colour, opaque.
+/// A box as `boxes.wgsl` reads it, an instance of the unit cube: what takes the
+/// cube into the world, and its colour, opaque.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Lit {
-    pub mvp: Matrix,
-    pub normals: [[f32; 4]; 3],
-    pub color: [f32; 4],
+pub struct Instance {
+    pub model: Matrix,
+    pub color: Color,
 }
-
-/// Push constants of 128 bytes, the least a Vulkan GPU holds.
-const _: () = assert!(size_of::<Lit>() == 128);
 
 /// A corner of a face of the unit cube, as `boxes.wgsl` reads it.
 #[repr(C)]
@@ -161,19 +156,16 @@ impl<'a> Scene<'a> {
 }
 
 impl Scene<'_> {
-    /// What draws each box on a screen `aspect` wide for 1 high, of at most
-    /// `MAX_BOXES`: a bound of the frame's own, on top of the share `spatial`
-    /// gives each view.
-    pub fn lit(&self, aspect: f32) -> impl Iterator<Item = Lit> {
-        let [world, _] = self.clips(aspect);
-        self.boxes.iter().copied().flatten().take(MAX_BOXES).map(move |Cuboid { model, rgb }| {
-            let [r, g, b] = rgb.map(|c| f32::from(c) / 255.0);
-            Lit { mvp: multiply(&world, model), normals: normals(model), color: [r, g, b, 1.0] }
-        })
+    /// The boxes a frame draws, in the world, of at most `MAX_BOXES`: a bound of
+    /// the frame's own, on top of the share `spatial` gives each view.
+    pub fn instances(&self) -> impl Iterator<Item = Instance> {
+        let boxes = self.boxes.iter().copied().flatten().take(MAX_BOXES);
+        boxes.map(|&Cuboid { model, rgb: [r, g, b] }| Instance { model, color: [r, g, b, 255] })
     }
 
     /// The quads a frame draws over the boxes on a screen `aspect` wide for 1 high,
-    /// in order: the world, then the reticle on the head.
+    /// in order: the world, then the reticle on the head. The boxes are drawn
+    /// through the world's clip.
     pub fn layers(&self, aspect: f32) -> [Layer<'_>; 2] {
         let [world, on_head] = self.clips(aspect);
         [Layer { clip: world, parts: self.world.clone() }, Layer { clip: on_head, parts: vec![&RETICLE[..]] }]
@@ -190,19 +182,6 @@ impl Scene<'_> {
         let view = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
         [multiply(&projection, &view), projection.map(|[x, y, _, w]| [x, y, w, w])]
     }
-}
-
-/// What turns normals as `model` turns the unit cube: the inverse transpose of its
-/// 3×3, by its determinant, which is positive while it scales by positive factors,
-/// and which the shader's normalizing undoes. Its columns are the cross products of
-/// the model's.
-fn normals(model: &Matrix) -> [[f32; 4]; 3] {
-    let [a, b, c] = [0, 1, 2].map(|i| [model[i][0], model[i][1], model[i][2]]);
-    [cross(b, c), cross(c, a), cross(a, b)].map(|[x, y, z]| [x, y, z, 0.0])
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// The ring's panels, each with its label, for when no app's view shows on it.
@@ -381,6 +360,10 @@ pub(crate) mod tests {
         std::array::from_fn(|i| a[i] - b[i])
     }
 
+    fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    }
+
     /// `v` turned by the 3×3 of `columns`, which the 4th row of each pads.
     fn turned(columns: &[[f32; 4]], v: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|row| columns.iter().zip(v).map(|(column, v)| column[row] * v).sum())
@@ -445,33 +428,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// A box's model scales the unit cube, turns it and moves it; its clip matrix is
-    /// the world's after it, and its normals stay at right angles to its faces,
-    /// outwards, however unevenly it scales.
+    /// A box's model scales the unit cube, turns it and moves it, and the box is
+    /// drawn as an instance of the cube by its model and its colour, opaque.
     #[test]
-    fn a_box_is_drawn_where_its_model_puts_it_and_lit_by_its_faces() {
+    fn a_box_is_drawn_by_its_model_and_its_colour() {
         let rotation = Quat::from_rotation_vector([0.3, -0.7, 0.2]);
         let (at, size) = ([0.4, -0.2, -2.0], [0.1, 0.5, 2.0]);
         let boxes = [cuboid(at, rotation, size, [255, 51, 0])];
-        let orientation = Quat::from_rotation_vector([0.0, 0.2, 0.1]);
-        let scene = Scene { orientation, fov: FOV, world: Vec::new(), boxes: vec![&boxes] };
-        let [world, _] = scene.clips(ASPECT);
-        let lit: Vec<_> = scene.lit(ASPECT).collect();
-        assert_eq!(lit.len(), 1);
-        assert_eq!(lit[0].color, [1.0, 0.2, 0.0, 1.0]);
-        let model = |v| turned(&boxes[0].model[..3], v);
+        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: vec![&boxes] };
+        let instances: Vec<_> = scene.instances().collect();
+        assert_eq!(instances, [Instance { model: boxes[0].model, color: [255, 51, 0, 255] }]);
         for Point { at: point, .. } in CUBE.0 {
             let moved = moved(&boxes[0].model, point);
             let [x, y, z] = rotation.rotate(std::array::from_fn(|i| point[i] * size[i]));
             assert!(near(moved, [x + at[0], y + at[1], z + at[2]]), "{moved:?}");
-            assert!(near(shown(&lit[0].mvp, point).0, shown(&world, moved).0), "{point:?}");
-        }
-        for face in CUBE.0.chunks(4) {
-            let normal = turned(&lit[0].normals, face[0].normal);
-            for along in [minus(face[1].at, face[0].at), minus(face[3].at, face[0].at)].map(model) {
-                assert!(dot(normal, along).abs() < 1e-5 * dot(normal, normal).sqrt(), "{face:?}");
-            }
-            assert!(dot(normal, model(face[0].normal)) > 0.0, "{face:?}");
         }
     }
 
@@ -487,11 +457,10 @@ pub(crate) mod tests {
             .collect();
         let boxes = views.iter().map(Vec::as_slice).collect();
         let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes };
-        let [world, _] = scene.clips(ASPECT);
-        let lit: Vec<_> = scene.lit(ASPECT).collect();
-        assert_eq!(lit.len(), MAX_BOXES);
-        let drawn = views.iter().flatten().zip(&lit);
-        assert!(drawn.into_iter().all(|(cuboid, lit)| lit.mvp == multiply(&world, &cuboid.model)));
+        let instances: Vec<_> = scene.instances().collect();
+        assert_eq!(instances.len(), MAX_BOXES);
+        let drawn = views.iter().flatten().zip(&instances);
+        assert!(drawn.into_iter().all(|(cuboid, instance)| instance.model == cuboid.model));
     }
 
     /// The panel `spatial` fits volumes to is where `placed` puts the panel's pixels.
