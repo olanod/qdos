@@ -15,11 +15,11 @@ libraries = [
 ]
 
 # Loaded at boot in this order, each after what it needs. The kernel builds in the
-# clocks, pins, PMIC, MMC, the USB host controller and usb-storage, SCSI disks,
-# evdev, USB HID and the packet socket. Left out of the tree's devices: the DMA
-# engine and the hardware spinlock, which no enabled device uses, the crypto engine,
-# the NPU (etnaviv), and the DSU's devfreq driver (sun60i_a733_dsu), which froze the
-# board at boot under Radxa's firmware.
+# clocks, pins, PMIC, MMC, the USB host controllers and musb, J16's USB 2 PHY,
+# usb-storage, SCSI disks, evdev, USB HID and the packet socket. Left out of the
+# tree's devices: the DMA engine and the hardware spinlock, which no enabled device
+# uses, the crypto engine, the NPU (etnaviv), and the DSU's devfreq driver
+# (sun60i_a733_dsu), which froze the board at boot under Radxa's firmware.
 modules = [
     # The watchdog, which the system process opens once all of these are loaded.
     "sunxi_wdt",
