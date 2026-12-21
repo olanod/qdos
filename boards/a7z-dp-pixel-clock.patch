@@ -1,0 +1,14 @@
+Raises sun60i_dp's pixel clock cap from 154 to 300 MHz, as DockSeed's pull request
+does; boards/a7z.toml says why and until when.
+
+--- a/drivers/gpu/drm/sun4i/sun60i_dp.c
++++ b/drivers/gpu/drm/sun4i/sun60i_dp.c
+@@ -167,7 +167,7 @@
+  * It is a tested value, not a limit of the hardware; raise it only with a
+  * measurement.
+  */
+-#define SUN60I_DP_PIXEL_CLOCK_MAX_KHZ		154000
++#define SUN60I_DP_PIXEL_CLOCK_MAX_KHZ		300000
+ 
+ #define SUN60I_DP_MAX_LANES			4
+ #define SUN60I_DP_MAX_LEVEL			3
