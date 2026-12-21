@@ -43,7 +43,10 @@ use qdos::{
     CONNECTION_FD, Event, System, Update, display::Event as DisplayEvent, glasses::Event as GlassesEvent,
     input::Event as InputEvent, system::Event as SystemEvent,
 };
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    time::ClockId,
+};
 
 use device::{Device, Told};
 use display::{Display, Found};
@@ -189,9 +192,11 @@ fn run(connection: OwnedFd) -> Result<End> {
             views.gaze(ahead, tracked(glasses).and_then(|orientation| scene::gaze(orientation, ahead)));
             let shown = views.shown();
             let frame = scene(glasses, &ring, &shown);
+            // The frame committed last is shown now: the GPU drew it.
+            let took = display.took();
             display.show(&gpu, &frame)?;
             match &mut pace {
-                Some(pace) => pace.shown(views),
+                Some(pace) => pace.shown(views, took),
                 None => {
                     // The views' threads' CPU time counts from the first frame too.
                     views.spent();
@@ -377,13 +382,15 @@ fn stereo(glasses: Option<&Glasses>) -> Option<[u32; 2]> {
 }
 
 /// The pace of the frames since a frame shown, until it is logged: when that frame
-/// was, and the last; how many came after it, the longest between two; and the
-/// frame thread's CPU time at it.
+/// was, and the last; how many came after it, the longest between two; the GPU's
+/// time for each of those whose time is known; and the frame thread's CPU time at
+/// it.
 struct Pace {
     from: Instant,
     last: Instant,
     frames: u32,
     longest: Duration,
+    gpu: Spans,
     cpu: Duration,
 }
 
@@ -391,28 +398,35 @@ impl Pace {
     /// Since a frame shown now.
     fn new() -> Pace {
         let now = Instant::now();
-        Pace { from: now, last: now, frames: 0, longest: Duration::ZERO, cpu: cpu() }
+        let cpu = clock(ClockId::ThreadCPUTime);
+        Pace { from: now, last: now, frames: 0, longest: Duration::ZERO, gpu: Spans::default(), cpu }
     }
 
-    /// Counts a frame shown now, and once `PACE` passed, logs the pace and starts
-    /// again from this frame: the frames, how far apart, and the whole CPU time of
-    /// the frame thread for each, all it does between them included, and of each
-    /// thread of `views`.
-    fn shown(&mut self, views: &mut Views) {
+    /// Counts a frame shown now, which took the GPU `gpu`, if known, and once `PACE`
+    /// passed, logs the pace and starts again from this frame: the frames, how far
+    /// apart, the GPU's time for each, from its submission until drawn, and the
+    /// whole CPU time of the frame thread for each, all it does between them
+    /// included, and of each thread of `views`. A frame's GPU time is counted as it
+    /// is shown, a frame after it was drawn: a period's times lag its frames by one.
+    fn shown(&mut self, views: &mut Views, gpu: Option<Duration>) {
         let now = Instant::now();
         self.frames += 1;
         self.longest = self.longest.max(now - self.last);
         self.last = now;
+        if let Some(gpu) = gpu {
+            self.gpu.add(gpu);
+        }
         if now - self.from >= PACE {
-            let ms = |time: Duration| time.as_secs_f64() * 1000.0;
             let (frames, each) = (self.frames, |time| ms(time) / f64::from(self.frames));
             let spent = views.spent().into_iter().map(|(app, spent)| format!(", view {app} {:.2}", each(spent)));
             eprintln!(
-                "Frames: {frames} in {:.1} s, {:.2} ms apart, at most {:.2}; CPU ms a frame: the frame thread {:.2}{}",
+                "Frames: {frames} in {:.1} s, {:.2} ms apart, at most {:.2}; GPU ms a frame, submit to done: {}; \
+                 CPU ms a frame: the frame thread {:.2}{}",
                 (now - self.from).as_secs_f64(),
                 each(now - self.from),
                 ms(self.longest),
-                each(cpu().saturating_sub(self.cpu)),
+                self.gpu.summary(),
+                each(clock(ClockId::ThreadCPUTime).saturating_sub(self.cpu)),
                 spent.collect::<String>(),
             );
             *self = Pace::new();
@@ -420,9 +434,38 @@ impl Pace {
     }
 }
 
-/// The CPU time the thread that calls it has taken.
-fn cpu() -> Duration {
-    Duration::try_from(rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime)).unwrap_or_default()
+/// Spans of time: how many, in all, and the longest.
+#[derive(Default)]
+struct Spans {
+    count: u32,
+    total: Duration,
+    longest: Duration,
+}
+
+impl Spans {
+    fn add(&mut self, span: Duration) {
+        self.count += 1;
+        self.total += span;
+        self.longest = self.longest.max(span);
+    }
+
+    /// Their mean and the longest, in ms, or that there were none.
+    fn summary(&self) -> String {
+        match self.count {
+            0 => "none known".into(),
+            count => format!("{:.2}, at most {:.2}", ms(self.total) / f64::from(count), ms(self.longest)),
+        }
+    }
+}
+
+/// `time` in ms.
+fn ms(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
+}
+
+/// The time on clock `id`.
+fn clock(id: ClockId) -> Duration {
+    Duration::try_from(rustix::time::clock_gettime(id)).unwrap_or_default()
 }
 
 /// How `glasses` turn the head's frame into the world's, if their motion sensor
@@ -435,4 +478,21 @@ fn orientation(glasses: Option<&Glasses>) -> Quat {
 /// read it: the head is tracked.
 fn tracked(glasses: Option<&Glasses>) -> Option<Quat> {
     glasses?.device.as_ref()?.orientation()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The mean is over the spans added; the longest is kept.
+    #[test]
+    fn spans_read_as_their_mean_and_longest_in_ms() {
+        let mut spans = Spans::default();
+        assert_eq!(spans.summary(), "none known");
+        spans.add(Duration::from_micros(8_120));
+        assert_eq!(spans.summary(), "8.12, at most 8.12");
+        spans.add(Duration::from_micros(15_300));
+        spans.add(Duration::from_micros(1_575));
+        assert_eq!(spans.summary(), "8.33, at most 15.30");
+    }
 }

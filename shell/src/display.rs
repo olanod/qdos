@@ -8,13 +8,16 @@
 //! may scan out only memory it allocated, contiguous for one without an IOMMU (the
 //! A733's DE33 under sun4i-drm), and Mesa's own display path does the same.
 
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::{
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    time::Duration,
+};
 
 use rusty_drm::{Change, Connector, Dumb, ModeInfo, Property};
 
 use crate::{
     Result, failed,
-    gpu::{Gpu, ROW_PIXELS, Target},
+    gpu::{Frame, Gpu, ROW_PIXELS, Target},
     scene::Scene,
 };
 
@@ -46,6 +49,8 @@ pub struct Display {
     buffers: [Buffer; 2],
     /// The buffer drawn next: the other is shown, or about to be.
     next: usize,
+    /// The frame committed last, unless the GPU had drawn it by then.
+    committed: Option<Frame>,
     /// What the first commit sets besides the frame: the mode.
     modeset: Option<Vec<Change>>,
     pub mode: ModeInfo,
@@ -125,6 +130,7 @@ impl Display {
                         in_fence,
                         buffers,
                         next: 0,
+                        committed: None,
                         modeset: Some(modeset),
                         mode,
                         offered,
@@ -152,7 +158,7 @@ impl Display {
     /// first commit sets the mode too.
     pub fn show(&mut self, gpu: &Gpu, scene: &Scene) -> Result<()> {
         let Buffer { fb, target } = &mut self.buffers[self.next];
-        let drawn = gpu.draw(target, scene)?;
+        let frame = gpu.draw(target, scene)?;
         let mut flags = rusty_drm::NONBLOCK | rusty_drm::PAGE_FLIP_EVENT;
         if self.modeset.is_some() {
             flags |= rusty_drm::ALLOW_MODESET;
@@ -160,12 +166,19 @@ impl Display {
         let mut changes = self.modeset.take().unwrap_or_default();
         changes.push(Change { object: self.plane, property: self.fb_id, value: (*fb).into() });
         // The kernel holds the sync file from the commit on.
-        if let Some(drawn) = &drawn {
-            changes.push(Change { object: self.plane, property: self.in_fence, value: drawn.as_raw_fd() as u64 });
+        if let Some(frame) = &frame {
+            let value = frame.as_fd().as_raw_fd() as u64;
+            changes.push(Change { object: self.plane, property: self.in_fence, value });
         }
         rusty_drm::commit(&self.lease, flags, &changes).map_err(failed("showing a frame"))?;
         self.next ^= 1;
+        self.committed = frame;
         Ok(())
+    }
+
+    /// How long the GPU took for the frame committed last, once drawn, if known.
+    pub fn took(&self) -> Option<Duration> {
+        self.committed.as_ref()?.took()
     }
 }
 
