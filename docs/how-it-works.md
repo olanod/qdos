@@ -179,10 +179,11 @@ draws with.
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's
   thread each volume's boxes, taken at each change of the document, and their
   latest poses from the app's pose flows. It fits each volume, unturned and in its
-  shape, into the pyramid from the eye through its rect, its back 5 mm in front of
-  the panel, and gives each box as the model matrix of a unit cube and a colour:
-  at most 256 placed a view, covering at most 6 rects. A box whose bounds leave
-  its volume is left out, so none covers what is around the rect
+  shape, into the pyramids through its rect from anywhere a turning head can put
+  the eye, its back 5 mm in front of the panel, and gives each box as the model
+  matrix of a unit cube and a colour: at most 256 placed a view, covering at most
+  6 rects. A box whose bounds leave its volume is left out, so none is seen over
+  what is around the rect, however the head turns
   ([lib.rs](../support/spatial/src/lib.rs)), and the chrome says content was
   left out. The view's thread draws the boxes whenever it draws the view, and
   again when poses arrive, at most once in 17 ms; a pose replaces only the boxes,
@@ -192,11 +193,11 @@ draws with.
 - **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
   and each key goes to the view's thread on the panel the head faces, which moves
   the focus or presses what it is on. The key model, the shell's own until S4's
-  keyboard navigator, is in [keys.rs](../shell/src/keys.rs). The gaze, where the
-  head looks on that panel while glasses track it, goes there too: once it comes
-  on a button or a row anew and rests there 150 ms, it moves the focus there, but
-  never presses. Held still, it never takes the focus, so whichever moved the
-  focus last wins ([views.rs](../shell/src/views.rs)).
+  keyboard navigator, is in [keys.rs](../shell/src/keys.rs). The gaze, the point
+  of that panel under the reticle while glasses track the head, goes there too:
+  once it comes on a button or a row anew and rests there 150 ms, it moves the
+  focus there, but never presses. Held still, it never takes the focus, so
+  whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, and how their reports
@@ -207,9 +208,15 @@ draws with.
   fused (Mahony's filter, with the gyroscope's bias learnt all along, as it shifts
   with the sensor's warmth, from moments the head is nearly still). Each frame is
   drawn with the orientation read last, through a perspective of the model's field
-  of view. Gravity keeps pitch and roll; yaw is ahead where the head faced as the
-  sensor started, and drifts slowly. Without glasses, or once they are unplugged,
-  the view faces ahead; a sensor that fails ends the shell, as a GPU does.
+  of view, from the eye. The head turns about its neck (`glasses::NECK`): the eye
+  is 8.05 cm ahead of the pivot and 7.5 cm above it, an average adult's, so
+  turning the head moves it a few centimetres and near things shift against far
+  ones. The ring is centred on the pivot's upright axis, at the height of the
+  eye of a head held level, so the eye of a head turned to face a panel is on
+  the panel's centre line. Gravity keeps pitch and roll; yaw is ahead where the
+  head faced as the sensor started, and drifts slowly. Without glasses, or once
+  they are unplugged, the view faces ahead; a sensor that fails ends the shell,
+  as a GPU does.
 - **The glasses' controller:** the model reads its messages as what the wearer
   asks, not in its own numbers, and answers those it should. On the Air 2 Pro the
   brightness rocker asks something only in volume mode, which a long press of its

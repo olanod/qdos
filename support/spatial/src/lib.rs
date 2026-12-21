@@ -19,17 +19,22 @@
 //! turned, then moved by its transform. S4 does not say; this is the frame its
 //! builders' defaults assume, a box at rest in the middle of its volume.
 //!
-//! **The fit:** the eye is at the origin, and never moves under 3DoF. A volume's
-//! content keeps its shape, scaled alike along each axis, and is not turned: x
-//! along the panel's rows, y up its columns, z toward the eye. It is as large as
-//! fits the pyramid from the eye through its rect, both its faces, as the rect may
-//! be off to a side; its back 5 mm in front of the panel; and no nearer than half
-//! the panel's distance. Each bound keeps 1/16 of a pixel, for `f32`'s rounding,
-//! which holds while a pixel is at least 1/5000 of the panel's distance (the
-//! ring's is 1/2700) and the rect within 4 distances of the eye's axis; other
-//! panels are refused. So every box drawn, whatever its pose, projects inside its
-//! rect, in front of the panel, and covers nothing above the panel, such as the
-//! chrome.
+//! **The fit:** the eye moves as the head turns about its neck, anywhere within a
+//! [`Ball`]; distances are the origin's. A volume's content keeps its shape,
+//! scaled alike along each axis, and is not turned: x along the panel's rows, y
+//! up its columns, z toward the eye. It is as large as fits the pyramids through
+//! its rect from the corners of the box around the ball, along the panel's axes,
+//! both its faces, as the rect may be off to a side. Its back is 5 mm in front of
+//! the panel, and it is no nearer than half the panel's distance. Whether a point
+//! is seen inside a rect's edge is linear in where the eye is, so what is inside
+//! from those corners is inside from anywhere in the box. Each bound keeps 1/16
+//! of a pixel, for `f32`'s rounding, which holds while a pixel is at least 1/5000
+//! of the panel's distance (the ring's is 1/2700), the rect within 4 distances of
+//! the origin's axis, and the ball within a quarter of the distance of the
+//! origin; other panels are refused, as is a rect narrower than the eye's moves
+//! show it. So every box drawn, whatever its pose, is seen inside its rect from
+//! anywhere in the ball, in front of the panel, and covers nothing above the
+//! panel, such as the chrome.
 //!
 //! **Containment:** a box whose bounds, turned and scaled as posed, leave its
 //! volume's extent is not drawn, and the drawing is cut, as is one whose pose is
@@ -81,10 +86,12 @@ const NEAREST: f32 = 0.5;
 /// What each bound of the fit keeps, in the panel's pixels: about 0.06 mm on the
 /// ring's.
 const SLACK: f32 = 1.0 / 16.0;
-/// The least a pixel is of its panel's distance, and the farthest a rect is from
-/// the eye's axis, in distances, for the slack to hold `f32`'s rounding.
+/// The least a pixel is of its panel's distance, the farthest a rect is from the
+/// origin's axis, and the eye's ball from the origin, in distances, for the slack
+/// to hold `f32`'s rounding. The ball is then well before the content.
 const MIN_PIXEL: f32 = 1.0 / 5000.0;
 const MAX_OFF: f32 = 4.0;
+const MAX_EYE: f32 = 0.25;
 /// The shortest edge of a box drawn, in metres: the inverse of a model's 3×3,
 /// which turns its normals, is not finite in `f32` for a box much smaller, which
 /// would show no pixel anyway.
@@ -102,15 +109,25 @@ pub struct Cuboid {
     pub rgb: [u8; 3],
 }
 
-/// Where a panel is in the world, in metres, the eye at the origin: its top left,
-/// the units along its rows, to the right, and down its columns, at right angles,
-/// and the side of its pixel. A panel faces the eye.
+/// The geometry a view's volumes are fitted to: where the panel is, and where the
+/// eye may be. In metres: its top left, the units along its rows, to the right,
+/// and down its columns, at right angles, and the side of its pixel. A panel faces
+/// the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     pub top_left: [f32; 3],
     pub across: [f32; 3],
     pub down: [f32; 3],
     pub pixel: f32,
+    pub eye: Ball,
+}
+
+/// Anywhere within `radius` of `centre`, in metres: where the eye may be as the
+/// head turns about its neck. An eye that does not move has a radius of 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ball {
+    pub centre: [f32; 3],
+    pub radius: f32,
 }
 
 /// What a view draws of its volumes: the boxes, and whether any was left out.
@@ -275,26 +292,32 @@ struct Fit {
 impl Fit {
     /// The fit of a volume of `extent` to `rect` on `panel`, as the crate's docs
     /// say; none if the panel's axes are not units at right angles, if it is
-    /// behind the eye, too near it, or out of the range the slack holds in, or if
-    /// the rect or the extent is empty.
+    /// behind the origin, too near it, or out of the range the slack holds in, if
+    /// the eye's ball is too far from the origin, if the rect or the extent is
+    /// empty, or if the rect is too narrow to be seen inside from every corner of
+    /// the box around the ball.
     ///
-    /// Across and up from where the eye's perpendicular meets the panel, at its
-    /// `distance`, the rect is x0 to x1, and likewise up. At a distance d, the
-    /// pyramid is x0·d/distance to x1·d/distance across. The content's `back` is at
-    /// a distance b; at the `scale` s, its `front` at f = b − s·depth. What both
-    /// faces leave it across is from max(x0·f, x0·b)/distance to
-    /// min(x1·f, x1·b)/distance, which is at least s·width while
-    /// s ≤ b·(x1 − x0) / (distance·width + depth·(max(x1, 0) − min(x0, 0))); and
-    /// likewise up.
+    /// Across and up from where the origin's perpendicular meets the panel, at its
+    /// `distance`, the rect is x0 to x1, and likewise up. From an eye at e across
+    /// and at a distance d_e, the pyramid at a distance d is L(d) = e + (x0 − e)·k
+    /// to R(d) = e + (x1 − e)·k across, with k = (d − d_e)/(distance − d_e): its
+    /// edges are lines in d. The content's `back` is at a distance b; at the
+    /// `scale` s, its `front` at f = b − s·depth. For a left eye l and a right eye
+    /// r, the content fits while s·width ≤ min(R_r(f), R_r(b)) − max(L_l(f), L_l(b)).
+    /// Which face is the tighter follows from the sign of the edge's slope, so
+    /// both sides are linear in s, and s is at most the least solution over the
+    /// pairs of corners; and likewise up.
     fn new(panel: &Panel, rect: Rect, extent: [f32; 3]) -> Option<Self> {
-        let Panel { top_left, across, down, pixel } = *panel;
+        let Panel { top_left, across, down, pixel, eye: Ball { centre, radius } } = *panel;
         let up = down.map(|t| -t);
         let toward = cross(across, up);
-        let finite = top_left.iter().chain(&across).chain(&down).chain(rect.as_flattened()).all(|t| t.is_finite());
+        let vectors = [top_left, across, down, centre];
+        let finite = vectors.as_flattened().iter().chain(rect.as_flattened()).all(|t| t.is_finite());
         let square = [dot(across, across) - 1.0, dot(up, up) - 1.0, dot(across, up)].iter().all(|e| e.abs() <= SQUARE);
         let lengths = extent.iter().all(|side| (MIN_LENGTH..=MAX_COORDINATE).contains(side));
         let distance = -dot(toward, top_left);
-        if !(finite && square && lengths && pixel.is_finite() && pixel >= MIN_PIXEL * distance) {
+        let near_origin = radius >= 0.0 && dot(centre, centre).sqrt() + radius <= MAX_EYE * distance;
+        if !(finite && square && lengths && near_origin && pixel.is_finite() && pixel >= MIN_PIXEL * distance) {
             return None;
         }
         let [[left, top], [right, bottom]] = rect;
@@ -307,17 +330,42 @@ impl Fit {
             return None;
         }
         let [width, height, depth] = extent;
-        let most = |[from, to]: [f32; 2], side: f32| {
-            back * (to - from) / (distance * side + depth * (to.max(0.0) - from.min(0.0)))
+        // The corners of the box around the eye's ball, across and up, each as
+        // [e, d_e]: where it is that way, and its distance.
+        let d_e = -dot(toward, centre);
+        let corners = |e: f32| {
+            [
+                [e - radius, d_e - radius],
+                [e - radius, d_e + radius],
+                [e + radius, d_e - radius],
+                [e + radius, d_e + radius],
+            ]
         };
-        let scales = [most(across_rect, width), most(up_rect, height), (back - nearest) / depth];
-        if !scales.iter().all(|scale| scale.is_finite() && *scale > 0.0) {
+        let corners = [corners(dot(across, centre)), corners(dot(up, centre))];
+        // The edge of the pyramid from the eye at [e, d_e] through `x` on the
+        // panel: how far it comes in a unit of distance, and where it is at the
+        // distance `d`.
+        let slope = |x: f32, [e, d_e]: [f32; 2]| (x - e) / (distance - d_e);
+        let edge = |x: f32, eye @ [e, d_e]: [f32; 2], d: f32| e + slope(x, eye) * (d - d_e);
+        let most = |[from, to]: [f32; 2], side: f32, eyes: &[[f32; 2]; 4]| {
+            let pairs = eyes.iter().flat_map(|&l| eyes.iter().map(move |&r| (l, r)));
+            least(pairs.map(|(l, r)| {
+                let room = edge(to, r, back) - edge(from, l, back);
+                room / (side + depth * (slope(to, r).max(0.0) - slope(from, l).min(0.0)))
+            }))
+        };
+        let scales = [most(across_rect, width, &corners[0])?, most(up_rect, height, &corners[1])?];
+        let scale = least(scales.into_iter().chain([(back - nearest) / depth]))?;
+        if scale <= 0.0 {
             return None;
         }
-        let scale = scales.into_iter().fold(f32::INFINITY, f32::min);
         let front = back - scale * depth;
-        let middle = |[from, to]: [f32; 2]| ((from * front).max(from * back) + (to * front).min(to * back)) / 2.0;
-        let [a, b] = [across_rect, up_rect].map(|side| middle(side) / distance);
+        // Halfway between the innermost edges, of every eye and at both faces.
+        let middle = |[from, to]: [f32; 2], eyes: &[[f32; 2]; 4]| {
+            let edges = |x: f32| eyes.iter().flat_map(move |&eye| [front, back].map(|d| edge(x, eye, d)));
+            Some((least(edges(to))? - least(edges(from).map(|t| -t))?) / 2.0)
+        };
+        let [a, b] = [middle(across_rect, &corners[0])?, middle(up_rect, &corners[1])?];
         let origin = sum([scaled(across, a), scaled(up, b), scaled(toward, -(front + back) / 2.0)]);
         let axes = [across, up, toward].map(|axis| scaled(axis, scale));
         axes.iter().chain([&origin]).flatten().all(|t| t.is_finite()).then_some(Fit { extent, axes, origin })
@@ -374,6 +422,11 @@ fn dot([a, b, c]: [f32; 3], [x, y, z]: [f32; 3]) -> f32 {
 
 fn cross([a, b, c]: [f32; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
     [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+/// The least of `values`; none if any is not finite.
+fn least(values: impl IntoIterator<Item = f32>) -> Option<f32> {
+    values.into_iter().try_fold(f32::INFINITY, |least, t| t.is_finite().then(|| least.min(t)))
 }
 
 fn scaled(v: [f32; 3], by: f32) -> [f32; 3] {

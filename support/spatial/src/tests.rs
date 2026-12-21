@@ -36,8 +36,13 @@ fn rotation(random: &mut impl FnMut() -> u64) -> [f64; 4] {
 const RADIUS: f64 = 2.5;
 const PIXELS: [f32; 2] = [1292.0, 861.0];
 const PIXEL: f64 = RADIUS * PI / 180.0 / 47.0;
+/// Where the ring's eye may be: 11 cm about a pivot 7.5 cm below the origin, as
+/// the shell's neck turns it.
+const TURNING: Ball = Ball { centre: [0.0, -0.075, 0.0], radius: 0.11 };
+/// An eye that does not move, at the origin.
+const STILL: Ball = Ball { centre: [0.0; 3], radius: 0.0 };
 
-/// The panel `n` turns of an eighth to the left.
+/// The panel `n` turns of an eighth to the left, seen from `TURNING`.
 fn ring(n: usize) -> Panel {
     let (sin, cos) = (n as f64 * TAU / 8.0).sin_cos();
     let [half_width, half_height] = PIXELS.map(|side| f64::from(side) * PIXEL / 2.0);
@@ -47,11 +52,13 @@ fn ring(n: usize) -> Panel {
         across: [cos as f32, 0.0, -sin as f32],
         down: [0.0, -1.0, 0.0],
         pixel: PIXEL as f32,
+        eye: TURNING,
     }
 }
 
-/// A panel facing the eye, turned any way, `distance` away, off its middle by as
-/// much again either way, its pixels from 1/5000 to 1/500 of its distance.
+/// A panel facing the origin, turned any way, `distance` away, off its middle by
+/// as much again either way, its pixels from 1/5000 to 1/500 of its distance; seen
+/// from a ball within a quarter of the distance of the origin, or a still eye.
 fn panel(random: &mut impl FnMut() -> u64) -> Panel {
     let [across, up, toward] = turned(rotation(random).map(|t| t as f32)).map(|axis| axis.map(f64::from));
     let distance = between(random, 0.3, 6.0);
@@ -62,11 +69,16 @@ fn panel(random: &mut impl FnMut() -> u64) -> Panel {
             + (off[0] - f64::from(PIXELS[0]) * pixel / 2.0) * across[i]
             + (off[1] + f64::from(PIXELS[1]) * pixel / 2.0) * up[i]
     });
+    let [x, y, z, _] = rotation(random);
+    let (far, radius) = (between(random, 0.0, 0.124), between(random, 0.0, 0.124));
+    let centre = [x, y, z].map(|t| (t * far * distance) as f32);
+    let eye = if random().is_multiple_of(4) { STILL } else { Ball { centre, radius: (radius * distance) as f32 } };
     Panel {
         top_left: top_left.map(|t| t as f32),
         across: across.map(|t| t as f32),
         down: up.map(|t| -t as f32),
         pixel: pixel as f32,
+        eye,
     }
 }
 
@@ -78,16 +90,37 @@ fn cross64(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-/// Where the eye sees `point` on `panel`, in its pixels, and how far in front of
-/// the panel and from the eye it is, in metres, along the panel's normal; in f64.
-fn seen(panel: &Panel, point: [f64; 3]) -> ([f64; 2], f64, f64) {
+/// `panel`'s top left, its units across, up and toward the origin, and its
+/// distance from the origin; in f64.
+fn frame64(panel: &Panel) -> ([f64; 3], [[f64; 3]; 3], f64) {
     let wide = |v: [f32; 3]| v.map(f64::from);
-    let (top_left, across, down) = (wide(panel.top_left), wide(panel.across), wide(panel.down));
-    let toward = cross64(across, down.map(|t| -t));
-    let (distance, depth) = (-dot64(toward, top_left), -dot64(toward, point));
-    let on: [f64; 3] = std::array::from_fn(|i| point[i] * distance / depth - top_left[i]);
+    let (top_left, across, up) = (wide(panel.top_left), wide(panel.across), wide(panel.down).map(|t| -t));
+    let toward = cross64(across, up);
+    (top_left, [across, up, toward], -dot64(toward, top_left))
+}
+
+/// Where an eye at `eye` sees `point` on `panel`, in its pixels, how far in front
+/// of the panel it is, in metres, and its distance from the origin in parts of
+/// the panel's, both along the panel's normal; in f64.
+fn seen(panel: &Panel, eye: [f64; 3], point: [f64; 3]) -> ([f64; 2], f64, f64) {
+    let (top_left, [across, up, toward], distance) = frame64(panel);
+    let [depth, eye_depth] = [point, eye].map(|at| -dot64(toward, at));
+    let k = (distance - eye_depth) / (depth - eye_depth);
+    let on: [f64; 3] = std::array::from_fn(|i| eye[i] + (point[i] - eye[i]) * k - top_left[i]);
     let pixel = f64::from(panel.pixel);
-    ([dot64(on, across) / pixel, dot64(on, down) / pixel], distance - depth, depth / distance)
+    ([dot64(on, across) / pixel, -dot64(on, up) / pixel], distance - depth, depth / distance)
+}
+
+/// The corners of the box around `panel`'s ball, along the panel's axes: from
+/// them, as the fit has it, a point is seen inside a rect only if it is from
+/// anywhere in the box, and so in the ball.
+fn eyes(panel: &Panel) -> [[f64; 3]; 8] {
+    let (_, axes, _) = frame64(panel);
+    let (centre, radius) = (panel.eye.centre.map(f64::from), f64::from(panel.eye.radius));
+    std::array::from_fn(|n| {
+        let signs: [f64; 3] = std::array::from_fn(|axis| if n >> axis & 1 == 1 { radius } else { -radius });
+        std::array::from_fn(|i| centre[i] + (0..3).map(|axis| signs[axis] * axes[axis][i]).sum::<f64>())
+    })
 }
 
 /// The corners of the unit cube as `model` takes them, in f64.
@@ -102,16 +135,20 @@ fn corners(model: &Matrix) -> impl Iterator<Item = [f64; 3]> + '_ {
 }
 
 /// Asserts that `model` keeps the unit cube's handedness, and that each of its
-/// corners is seen inside `rect` on `panel`, at least `MARGIN` in front of it, and
-/// no nearer than `NEAREST` of its distance.
+/// corners is at least `MARGIN` in front of `panel`, no nearer than `NEAREST` of
+/// its distance, and seen inside `rect` from each of `eyes`: so from anywhere in
+/// the panel's ball.
 fn assert_inside(model: &Matrix, panel: &Panel, rect: Rect) {
     let [c0, c1, c2] = [0, 1, 2].map(|i| [0, 1, 2].map(|row| f64::from(model[i][row])));
     assert!(dot64(c0, cross64(c1, c2)) > 0.0, "{model:?} is mirrored");
     let [[left, top], [right, bottom]] = rect.map(|corner| corner.map(f64::from));
     for corner in corners(model) {
-        let ([x, y], before, part) = seen(panel, corner);
-        assert!((left..=right).contains(&x) && (top..=bottom).contains(&y), "{corner:?} at {x}, {y} out of {rect:?}");
-        assert!(before >= f64::from(MARGIN) && part >= f64::from(NEAREST) - 1e-6, "{corner:?}: {before} m, {part}");
+        for eye in eyes(panel) {
+            let ([x, y], before, part) = seen(panel, eye, corner);
+            let inside = (left..=right).contains(&x) && (top..=bottom).contains(&y);
+            assert!(inside, "{corner:?} from {eye:?} at {x}, {y} out of {rect:?}");
+            assert!(before >= f64::from(MARGIN) && part >= f64::from(NEAREST) - 1e-6, "{corner:?}: {before} m, {part}");
+        }
     }
 }
 
@@ -122,8 +159,9 @@ fn length(random: &mut impl FnMut() -> u64, around: f32) -> f32 {
 }
 
 /// For any panel in range, rect, extent and pose in S4's bounds, each box placed
-/// is seen inside its rect and in front of its panel: the extent whole, boxes
-/// against its faces, and boxes posed at random, of which many are placed.
+/// is seen inside its rect from anywhere in its eye's ball, and in front of its
+/// panel: the extent whole, boxes against its faces, and boxes posed at random, of
+/// which many are placed.
 #[test]
 fn every_box_placed_is_seen_inside_its_rect_in_front_of_its_panel() {
     let mut random = randoms();
@@ -164,20 +202,45 @@ fn every_box_placed_is_seen_inside_its_rect_in_front_of_its_panel() {
     assert!(fitted > 3800 && placed > boxes / 5, "{fitted} fitted, {placed} of {boxes} placed");
 }
 
-/// A cube's volume in the middle of a ring's panel fills its rect's height, the
-/// side it is short of, its back just before the panel.
+/// A cube's volume in the middle of a ring's panel, seen by an eye that does not
+/// move, fills its rect's height, the side it is short of, its back just before
+/// the panel. Seen from a turning eye's ball, it is a little smaller, and fills
+/// the height as seen from a corner of the box around the ball.
 #[test]
 fn a_volume_fills_its_rect_on_its_short_side() {
-    let panel = ring(0);
     let rect = [[346.0, 230.0], [946.0, 630.0]];
-    let (model, covers) = Fit::new(&panel, rect, [2.0; 3]).unwrap().place([2.0; 3], &Transform::IDENTITY).unwrap();
-    assert_inside(&model, &panel, rect);
+    // The highest and lowest its corners are seen, in pixels, from `eye`.
+    let extremes = |panel: &Panel, model: &Matrix, eye: [f64; 3]| {
+        let ys = corners(model).map(|corner| seen(panel, eye, corner).0[1]);
+        ys.fold((f64::MIN, f64::MAX), |(high, low), y| (high.max(y), low.min(y)))
+    };
+    let fitted =
+        |panel: &Panel| Fit::new(panel, rect, [2.0; 3]).unwrap().place([2.0; 3], &Transform::IDENTITY).unwrap();
+    let still = Panel { eye: STILL, ..ring(0) };
+    let (model, covers) = fitted(&still);
+    assert_inside(&model, &still, rect);
     assert_eq!(covers, 1.0);
-    let seen: Vec<_> = corners(&model).map(|corner| seen(&panel, corner)).collect();
-    let (high, low) = seen.iter().fold((f64::MIN, f64::MAX), |(high, low), ([_, y], _, _)| (high.max(*y), low.min(*y)));
+    let (high, low) = extremes(&still, &model, [0.0; 3]);
     assert!((low - 230.0 - 1.0 / 16.0).abs() < 0.01 && (630.0 - 1.0 / 16.0 - high).abs() < 0.01, "{low} {high}");
-    let back = seen.iter().map(|(_, before, _)| *before).fold(f64::MAX, f64::min);
+    let back = corners(&model).map(|corner| seen(&still, [0.0; 3], corner).1).fold(f64::MAX, f64::min);
     assert!((back - f64::from(MARGIN) - PIXEL / 16.0).abs() < 1e-5, "{back}");
+    // From a turning eye: from some corner of the box around its ball, the cube
+    // reaches the rect's top or bottom.
+    let panel = ring(0);
+    let (turning, _) = fitted(&panel);
+    assert_inside(&turning, &panel, rect);
+    let side = |model: &Matrix| dot64([0, 1, 2].map(|i| f64::from(model[0][i])), [1.0, 0.0, 0.0]);
+    let shrunk = side(&turning) / side(&model);
+    assert!((0.9..0.95).contains(&shrunk), "{shrunk}");
+    let reach = eyes(&panel).map(|eye| {
+        let (high, low) = extremes(&panel, &turning, eye);
+        (low - 230.0 - 1.0 / 16.0).min(630.0 - 1.0 / 16.0 - high)
+    });
+    let nearest = reach.into_iter().fold(f64::MAX, f64::min);
+    assert!(nearest.abs() < 0.01, "{nearest}");
+    // A rect narrower than the eye's moves show it fits nothing.
+    let narrow = [[600.0, 230.0], [600.5, 630.0]];
+    assert!(Fit::new(&still, narrow, [1.0; 3]).is_some() && Fit::new(&panel, narrow, [1.0; 3]).is_none());
 }
 
 /// A volume's x goes right along its panel, its y up and its z toward the eye, and
@@ -238,8 +301,14 @@ fn no_input_panics_or_makes_a_matrix_not_finite() {
     let floats = |random: &mut _, n: usize| -> Vec<f32> { (0..n).map(|_| float(random)).collect() };
     for case in 0..50_000 {
         let mut panel = ring(case % 8);
-        let wild = floats(&mut random, 10);
+        let wild = floats(&mut random, 14);
         let pick = random();
+        if pick & 16 == 16 {
+            panel.eye.centre = [wild[10], wild[11], wild[12]];
+        }
+        if pick & 32 == 32 {
+            panel.eye.radius = wild[13];
+        }
         if pick & 1 == 1 {
             panel.top_left = [wild[0], wild[1], wild[2]];
         }
@@ -266,16 +335,24 @@ fn no_input_panics_or_makes_a_matrix_not_finite() {
             }
         }
     }
-    // A panel behind the eye, through it, or too near; of pixels too small; with
-    // axes not units at right angles; a rect far off the eye's axis, or empty; an
-    // extent empty or too large.
+    // A panel behind the origin, through it, or too near; of pixels too small;
+    // with axes not units at right angles; seen from a ball reaching past a
+    // quarter of its distance, of a radius below 0 or not a number; a rect far off
+    // the origin's axis, or empty; an extent empty or too large.
     let square = [[0.0; 2], [100.0; 2]];
-    let mut panels = [ring(0); 5];
+    let mut panels = [Panel { eye: STILL, ..ring(0) }; 9];
     panels[0].top_left[2] = 2.5;
     panels[1].top_left[2] = 0.0;
     panels[2].top_left[2] = -0.009;
     panels[3].pixel = 2.5 / 5001.0;
     panels[4].down = [1e-5, -1.0, 0.0];
+    panels[5].eye = Ball { centre: [0.0, 0.0, -0.3], radius: 0.33 };
+    panels[6].eye = Ball { centre: [0.0, 0.0, 0.7], radius: 0.0 };
+    panels[7].eye.radius = -0.01;
+    panels[8].eye.radius = f32::NAN;
+    assert!(
+        Fit::new(&Panel { eye: Ball { centre: [0.0, 0.0, -0.3], radius: 0.3 }, ..ring(0) }, square, [1.0; 3]).is_some()
+    );
     for panel in panels {
         assert!(Fit::new(&panel, square, [1.0; 3]).is_none(), "{panel:?}");
     }
