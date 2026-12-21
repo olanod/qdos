@@ -189,14 +189,15 @@ fn run(connection: OwnedFd) -> Result<End> {
     let mut show =
         |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
-            views.gaze(ahead, tracked(glasses).and_then(|orientation| scene::gaze(orientation, ahead)));
+            let head = tracked(glasses);
+            views.gaze(ahead, head.and_then(|orientation| scene::gaze(orientation, ahead)));
             let shown = views.shown();
             let frame = scene(glasses, &ring, &shown);
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             display.show(&gpu, &frame)?;
             match &mut pace {
-                Some(pace) => pace.shown(views, took),
+                Some(pace) => pace.shown(views, took, head, ahead),
                 None => {
                     // The views' threads' CPU time counts from the first frame too.
                     views.spent();
@@ -408,7 +409,9 @@ impl Pace {
     /// whole CPU time of the frame thread for each, all it does between them
     /// included, and of each thread of `views`. A frame's GPU time is counted as it
     /// is shown, a frame after it was drawn: a period's times lag its frames by one.
-    fn shown(&mut self, views: &mut Views, gpu: Option<Duration>) {
+    /// Then where the head faced at this frame, as `head` turned it, if tracked, and
+    /// the panel `ahead`: what the GPU's time depends on, as it draws what is seen.
+    fn shown(&mut self, views: &mut Views, gpu: Option<Duration>, head: Option<Quat>, ahead: usize) {
         let now = Instant::now();
         self.frames += 1;
         self.longest = self.longest.max(now - self.last);
@@ -419,15 +422,20 @@ impl Pace {
         if now - self.from >= PACE {
             let (frames, each) = (self.frames, |time| ms(time) / f64::from(self.frames));
             let spent = views.spent().into_iter().map(|(app, spent)| format!(", view {app} {:.2}", each(spent)));
+            let faced = head.map_or("not tracked".into(), |head| {
+                let [yaw, pitch] = facing(head);
+                format!("{yaw:+.1}° left, {pitch:+.1}° up")
+            });
             eprintln!(
                 "Frames: {frames} in {:.1} s, {:.2} ms apart, at most {:.2}; GPU ms a frame, submit to done: {}; \
-                 CPU ms a frame: the frame thread {:.2}{}",
+                 CPU ms a frame: the frame thread {:.2}{}; head {faced}, slot {} ahead",
                 (now - self.from).as_secs_f64(),
                 each(now - self.from),
                 ms(self.longest),
                 self.gpu.summary(),
                 each(clock(ClockId::ThreadCPUTime).saturating_sub(self.cpu)),
                 spent.collect::<String>(),
+                ahead + 1,
             );
             *self = Pace::new();
         }
@@ -480,6 +488,13 @@ fn tracked(glasses: Option<&Glasses>) -> Option<Quat> {
     glasses?.device.as_ref()?.orientation()
 }
 
+/// Where the head faces as `orientation` turns it, in degrees: how far it turned
+/// left, and how far up.
+fn facing(orientation: Quat) -> [f32; 2] {
+    let [x, y, z] = orientation.rotate([0.0, 0.0, -1.0]);
+    [(-x).atan2(-z).to_degrees(), y.clamp(-1.0, 1.0).asin().to_degrees()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +509,19 @@ mod tests {
         spans.add(Duration::from_micros(15_300));
         spans.add(Duration::from_micros(1_575));
         assert_eq!(spans.summary(), "8.33, at most 15.30");
+    }
+
+    /// Ahead faces nowhere else; a head turned left, or tilted up, faces that far
+    /// left, or up.
+    #[test]
+    fn the_head_faces_as_far_as_it_turned() {
+        let near = |[yaw, pitch]: [f32; 2], expected: [f32; 2]| {
+            (yaw - expected[0]).abs() < 0.01 && (pitch - expected[1]).abs() < 0.01
+        };
+        assert!(near(facing(Quat::IDENTITY), [0.0, 0.0]));
+        let left = Quat::from_rotation_vector([0.0, 30f32.to_radians(), 0.0]);
+        assert!(near(facing(left), [30.0, 0.0]), "{:?}", facing(left));
+        let up = Quat::from_rotation_vector([20f32.to_radians(), 0.0, 0.0]);
+        assert!(near(facing(up), [0.0, 20.0]), "{:?}", facing(up));
     }
 }
