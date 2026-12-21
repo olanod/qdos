@@ -151,9 +151,12 @@ install board="qemu-x86" profile="release" distro="dev": (binaries board profile
     cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro distros/{{ distro }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the distro's apps, and the board's companion process and MCU firmware, each if named.
+# Build the daemon for `board` and what else the image carries: the board's module files that are missing, the distro's apps, and the board's companion process and MCU firmware, each if named.
 binaries board="qemu-x86" profile="release" distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
+    for module in ($cfg.module_file? | default {} | values) { \
+        if not ("boards" | path join $module.file | path exists) { just $module.recipe } \
+    }; \
     let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | uniq-by package); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
     for app in $apps { \

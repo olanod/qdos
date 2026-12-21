@@ -70,7 +70,17 @@ The device tree is a file of the kernel package (`dtb`), or one beside the profi
 
 `modules` is required with a boot section. Its order is the load order, each
 module after what it depends on. The initrd holds exactly those, unpacked, as
-`lib/modules/<name>.ko`, and `lib/modules/order` names them in load order.
+`lib/modules/<name>.ko`, and `lib/modules/order` names them in load order. A module
+of `modules` built apart is packed in place of the package's, once it matches its pin
+and the package module's `vermagic`:
+
+```toml
+[module_file.foo]
+file = "../target/foo.ko"   # relative to the profile
+sha256 = "…"
+recipe = "foo_module"       # the justfile recipe that builds it; `just binaries`
+                            # runs it when the file is missing
+```
 
 Next to it, `boards/<name>.lock` pins every package to a version, size and
 SHA-256. A build uses exactly what the lock names, from the cache or the

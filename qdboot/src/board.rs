@@ -4,7 +4,10 @@ use crate::{
     apk::{Branch, Name, Url, sha256_hex},
     openpgp,
 };
-use serde::{Deserialize, de::IgnoredAny};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, IgnoredAny},
+};
 use std::{
     collections::BTreeMap,
     fmt, fs, io,
@@ -53,6 +56,48 @@ pub struct Board {
     /// Files the initrd carries as they are.
     #[serde(default, rename = "file")]
     pub files: Vec<File>,
+    /// Modules packed from a file instead of the kernel package's, by name: each one
+    /// of `modules`.
+    #[serde(default, rename = "module_file", deserialize_with = "module_files")]
+    pub module_files: BTreeMap<Module, ModuleFile>,
+}
+
+/// A module built apart, pinned by its hash, by a justfile recipe that `just binaries`
+/// runs when the file is missing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleFile {
+    /// Relative to the profile's directory.
+    pub file: PathBuf,
+    pub sha256: Sha256,
+    pub recipe: String,
+}
+
+impl ModuleFile {
+    /// The file, once checked against its pin.
+    pub fn read(&self) -> io::Result<Vec<u8>> {
+        self.sha256.read(&self.file).map_err(|e| {
+            let (file, recipe) = (self.file.display(), &self.recipe);
+            io::Error::other(match e.kind() {
+                io::ErrorKind::NotFound => format!("{file}: {e}; `just {recipe}` builds it"),
+                _ => format!("{file}: {e}; rebuild it with `just {recipe}`, or update the pin if the recipe or its inputs changed"),
+            })
+        })
+    }
+}
+
+/// The `module_file` table, whose names are module names: two that the kernel reads as
+/// one are an error.
+fn module_files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Module, ModuleFile>, D::Error> {
+    let mut files = BTreeMap::new();
+    for (name, file) in BTreeMap::<String, ModuleFile>::deserialize(deserializer)? {
+        let module = Module::try_from(name).map_err(de::Error::custom)?;
+        if files.contains_key(&module) {
+            return Err(de::Error::custom(format!("two module files for {}", &*module)));
+        }
+        files.insert(module, file);
+    }
+    Ok(files)
 }
 
 /// A gzip tar at `url` whose files are below one top directory, such as a kernel
@@ -87,6 +132,12 @@ impl Sha256 {
             actual if actual == self.0 => Ok(()),
             actual => Err(io::Error::other(format!("SHA-256 is {actual}, the profile pins {}", self.0))),
         }
+    }
+
+    /// The file at `path`, if it hashes to it.
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let bytes = fs::read(path)?;
+        self.check(&bytes).map(|()| bytes)
     }
 }
 
@@ -233,8 +284,7 @@ impl Debian {
         }
         let keys = self.keys.iter().map(|pin| {
             let at = |e: &dyn fmt::Display| io::Error::other(format!("{}: {e}", pin.file.display()));
-            let bytes = fs::read(&pin.file).map_err(|e| at(&e))?;
-            pin.sha256.check(&bytes).map_err(|e| at(&e))?;
+            let bytes = pin.sha256.read(&pin.file).map_err(|e| at(&e))?;
             let key = openpgp::Key::parse(&bytes).map_err(|e| at(&e))?;
             if key.fingerprint() != pin.fingerprint {
                 return Err(at(&format_args!("the key is {}, the profile pins {}", key.fingerprint(), pin.fingerprint)));
@@ -297,7 +347,7 @@ impl FlashMib {
 }
 
 /// A kernel module name, with `-` read as `_` as the kernel does.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(try_from = "String")]
 pub struct Module(String);
 
@@ -393,6 +443,9 @@ impl Board {
         for dtb in board.boot.iter_mut().flat_map(|b| &mut b.dtb_file) {
             *dtb = dir.join(&*dtb);
         }
+        for module in board.module_files.values_mut() {
+            module.file = normal(&dir.join(&module.file));
+        }
         if board.boot.as_ref().is_some_and(|b| b.dtb.is_some() && b.dtb_file.is_some()) {
             return Err(io::Error::other(format!("{}: both a `dtb` and a `dtb_file`", profile.display())));
         }
@@ -423,8 +476,32 @@ impl Board {
                 profile.display()
             )));
         }
+        let loads = |name: &Module| board.modules.iter().flatten().any(|m| m == name);
+        if let Some(name) = board.module_files.keys().find(|name| !loads(name)) {
+            return Err(io::Error::other(format!(
+                "{}: a module file for {}, which `modules` does not list",
+                profile.display(),
+                &**name
+            )));
+        }
         Ok(board)
     }
+}
+
+/// `path` without its `.` parts, and each `..` that follows a name taken out with the
+/// name: `boards/../target/m.ko` is `target/m.ko`.
+fn normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(normal.components().next_back(), Some(Component::Normal(_))) => {
+                normal.pop();
+            }
+            part => normal.push(part),
+        }
+    }
+    normal
 }
 
 #[cfg(test)]
@@ -441,6 +518,14 @@ mod tests {
     /// A `[[tarball]]` pinned by `sha256`, with `rest`.
     fn tarball(sha256: &str, rest: &str) -> String {
         format!("[[tarball]]\nurl = \"https://files.example/k.tar.gz\"\nsha256 = \"{sha256}\"\n{rest}\n")
+    }
+
+    /// A board that loads usb-storage.
+    const LOADS: &str = "arch = \"aarch64\"\nmodules = [\"usb-storage\"]\n";
+
+    /// A `[module_file.<name>]` at `file`.
+    fn module_file(name: &str, file: &str) -> String {
+        format!("[module_file.\"{name}\"]\nfile = \"{file}\"\nsha256 = \"{SHA256}\"\nrecipe = \"u_ko\"\n")
     }
 
     /// `text` loaded as the profile `name` in `target/test-qdboot`.
@@ -542,6 +627,9 @@ mod tests {
             (format!("{X86}companion_firmware = {{ bin = \"t4-s3\", flash_mib = 0 }}\n"), "a flash of 0 MiB: from 1 to 16"),
             (format!("{X86}companion_firmware = {{ flash_mib = 16 }}\n"), "missing field `bin`"),
             (format!("{X86}companion_firmware = {{ bin = \"t4-s3\" }}\n"), "missing field `flash_mib`"),
+            (format!("{BOOT}{}", module_file("btrfs", "b.ko")), "a module file for btrfs, which `modules` does not list"),
+            (format!("{LOADS}{}{}", module_file("usb-storage", "a.ko"), module_file("usb_storage", "b.ko")), "two module files for usb_storage"),
+            (format!("{LOADS}{}", module_file("usb/storage", "a.ko")), "\"usb/storage\" is not a module name"),
         ] {
             let err = load("refused", &text).err().unwrap().to_string();
             assert!(err.contains(expected), "{expected}: {err}");
@@ -561,6 +649,18 @@ mod tests {
             assert_eq!(board.companion.unwrap().to_string(), good);
             assert_eq!(board.companion_firmware.unwrap().flash_mib.bytes(), 16 << 20);
         }
+    }
+
+    /// A module file is named as the kernel names the module, and found relative to the
+    /// profile, a path without `..` where it can.
+    #[test]
+    fn a_profile_names_its_module_files() {
+        let board = load("module-file", &format!("{LOADS}{}", module_file("usb-storage", "../a/u.ko"))).unwrap();
+        let [(name, module)] = &board.module_files.iter().collect::<Vec<_>>()[..] else { panic!("one module file") };
+        assert_eq!((&***name, &*module.recipe), ("usb_storage", "u_ko"));
+        assert!(module.file.ends_with("target/a/u.ko"), "{}", module.file.display());
+        assert!(!module.file.components().any(|c| c == Component::ParentDir), "{}", module.file.display());
+        assert_eq!(normal(Path::new("../a/./b/../c")), Path::new("../a/c"));
     }
 
     /// A kernel tarball and a file the initrd carries, each pinned by URL and hash.
