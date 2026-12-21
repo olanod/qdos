@@ -1,6 +1,7 @@
-//! The display, through the lease the system gave: the mode its first connected
-//! connector prefers, on a CRTC and its primary plane, with two buffers of that mode
-//! that the GPU draws into in turn. Each frame is shown by an atomic commit that
+//! The display, through the lease the system gave: on its first connected
+//! connector, in its mode of the size asked, if it has one a CRTC shows, or else in
+//! the one it prefers; on a CRTC and its primary plane, with two buffers of that
+//! mode that the GPU draws into in turn. Each frame is shown by an atomic commit that
 //! waits for the GPU's sync file, at most one a vblank.
 //!
 //! The buffers are the display's own, dumb buffers, imported by the GPU: a display
@@ -19,6 +20,8 @@ use crate::{
 
 /// The `type` of a primary plane.
 const PRIMARY: u64 = 1;
+/// The flags of a commit that tests a mode set, and does nothing.
+const TEST: u32 = rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET;
 
 /// What a lease has to show on.
 pub enum Found {
@@ -46,6 +49,8 @@ pub struct Display {
     /// What the first commit sets besides the frame: the mode.
     modeset: Option<Vec<Change>>,
     pub mode: ModeInfo,
+    /// The sizes of the connector's modes, but those no CRTC showed.
+    offered: Vec<[u32; 2]>,
 }
 
 /// A buffer of the mode: a framebuffer of the display and a target of the GPU.
@@ -55,78 +60,91 @@ struct Buffer {
 }
 
 impl Display {
-    /// The display of `lease`, of card `card`, in the mode its first connected
-    /// connector prefers, set with its first frame. A mode that no CRTC and primary
-    /// plane shows, as a test commit says, leaves nothing allocated.
-    pub fn find(card: &str, lease: &OwnedFd, gpu: &Gpu) -> Result<Found> {
+    /// The display of `lease`, of card `card`, on its first connected connector, in
+    /// the first of the modes `tried` gives for `size` that a CRTC and its primary
+    /// plane show, as a test commit says, set with its first frame. A mode refused
+    /// leaves nothing allocated.
+    pub fn find(card: &str, lease: &OwnedFd, gpu: &Gpu, size: Option<[u32; 2]>) -> Result<Found> {
         let lease = lease.try_clone().map_err(failed("copying the lease"))?;
         rusty_drm::enable_atomic(&lease).map_err(failed("turning the atomic API on"))?;
         let resources = rusty_drm::resources(&lease).map_err(failed("listing the lease's CRTCs and connectors"))?;
         let connectors = resources.connectors.iter().map(|&id| Ok((id, rusty_drm::connector(&lease, id)?)));
         let connectors = connectors.collect::<std::io::Result<Vec<_>>>().map_err(failed("probing the connectors"))?;
-        let Some((connector, name, mode)) = preferred(&connectors) else { return Ok(Found::Nothing) };
-        let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
-        let (dumb, fb) = framebuffer(&lease, width, height)?;
-        let blob = rusty_drm::mode_blob(&lease, &mode).map_err(failed("making the mode's blob"))?;
+        let Some(&(connector, ref wired)) = connected(&connectors) else { return Ok(Found::Nothing) };
+        let mut offered: Vec<_> = wired.modes.iter().map(ModeInfo::size).collect();
         let properties = |id| rusty_drm::properties(&lease, id).map_err(failed("listing properties"));
         let at_connector = properties(connector)?;
         let planes = rusty_drm::planes(&lease).map_err(failed("listing the lease's planes"))?;
-        // The first CRTC whose primary plane shows the mode, as a test commit says.
-        let mut refused = None;
-        for (index, &crtc) in resources.crtcs.iter().enumerate() {
-            let at_crtc = properties(crtc)?;
-            let bit = u32::try_from(index).ok().and_then(|index| 1u32.checked_shl(index)).unwrap_or(0);
-            for &plane in &planes {
-                let crtcs = rusty_drm::plane_crtcs(&lease, plane).map_err(failed("asking a plane's CRTCs"))?;
-                let at_plane = properties(plane)?;
-                if crtcs & bit == 0 || find(&at_plane, "type")?.value != PRIMARY {
-                    continue;
+        let mut refused = Vec::new();
+        for mode in tried(&wired.modes, size) {
+            let [width, height] = mode.size();
+            let (dumb, fb) = framebuffer(&lease, width, height)?;
+            let blob = rusty_drm::mode_blob(&lease, &mode).map_err(failed("making the mode's blob"))?;
+            // The first CRTC whose primary plane shows the mode, as a test commit says.
+            let mut why = None;
+            for (index, &crtc) in resources.crtcs.iter().enumerate() {
+                let at_crtc = properties(crtc)?;
+                let bit = u32::try_from(index).ok().and_then(|index| 1u32.checked_shl(index)).unwrap_or(0);
+                for &plane in &planes {
+                    let crtcs = rusty_drm::plane_crtcs(&lease, plane).map_err(failed("asking a plane's CRTCs"))?;
+                    let at_plane = properties(plane)?;
+                    if crtcs & bit == 0 || find(&at_plane, "type")?.value != PRIMARY {
+                        continue;
+                    }
+                    let modeset = vec![
+                        set(connector, &at_connector, "CRTC_ID", crtc.into())?,
+                        set(crtc, &at_crtc, "MODE_ID", blob.into())?,
+                        set(crtc, &at_crtc, "ACTIVE", 1)?,
+                        set(plane, &at_plane, "CRTC_ID", crtc.into())?,
+                        set(plane, &at_plane, "SRC_X", 0)?,
+                        set(plane, &at_plane, "SRC_Y", 0)?,
+                        // In 16.16 fixed point.
+                        set(plane, &at_plane, "SRC_W", u64::from(width) << 16)?,
+                        set(plane, &at_plane, "SRC_H", u64::from(height) << 16)?,
+                        set(plane, &at_plane, "CRTC_X", 0)?,
+                        set(plane, &at_plane, "CRTC_Y", 0)?,
+                        set(plane, &at_plane, "CRTC_W", width.into())?,
+                        set(plane, &at_plane, "CRTC_H", height.into())?,
+                    ];
+                    let first = set(plane, &at_plane, "FB_ID", fb.into())?;
+                    let tested = [&modeset[..], &[first]].concat();
+                    if let Err(e) = rusty_drm::commit(&lease, TEST, &tested) {
+                        why = Some(e);
+                        continue;
+                    }
+                    let in_fence = find(&at_plane, "IN_FENCE_FD")?.id;
+                    let shown = buffer(&lease, gpu, width, height, dumb, fb)?;
+                    let (dumb, fb) = framebuffer(&lease, width, height)?;
+                    let buffers = [shown, buffer(&lease, gpu, width, height, dumb, fb)?];
+                    let display = Display {
+                        card: card.to_owned(),
+                        lease,
+                        connector: wired.name(),
+                        plane,
+                        fb_id: first.property,
+                        in_fence,
+                        buffers,
+                        next: 0,
+                        modeset: Some(modeset),
+                        mode,
+                        offered,
+                    };
+                    return Ok(Found::Display(Box::new(display)));
                 }
-                let modeset = vec![
-                    set(connector, &at_connector, "CRTC_ID", crtc.into())?,
-                    set(crtc, &at_crtc, "MODE_ID", blob.into())?,
-                    set(crtc, &at_crtc, "ACTIVE", 1)?,
-                    set(plane, &at_plane, "CRTC_ID", crtc.into())?,
-                    set(plane, &at_plane, "SRC_X", 0)?,
-                    set(plane, &at_plane, "SRC_Y", 0)?,
-                    // In 16.16 fixed point.
-                    set(plane, &at_plane, "SRC_W", u64::from(width) << 16)?,
-                    set(plane, &at_plane, "SRC_H", u64::from(height) << 16)?,
-                    set(plane, &at_plane, "CRTC_X", 0)?,
-                    set(plane, &at_plane, "CRTC_Y", 0)?,
-                    set(plane, &at_plane, "CRTC_W", width.into())?,
-                    set(plane, &at_plane, "CRTC_H", height.into())?,
-                ];
-                let first = set(plane, &at_plane, "FB_ID", fb.into())?;
-                let tested = [&modeset[..], &[first]].concat();
-                if let Err(e) = rusty_drm::commit(&lease, rusty_drm::TEST_ONLY | rusty_drm::ALLOW_MODESET, &tested) {
-                    refused = Some(e);
-                    continue;
-                }
-                let in_fence = find(&at_plane, "IN_FENCE_FD")?.id;
-                let shown = buffer(&lease, gpu, width, height, dumb, fb)?;
-                let (dumb, fb) = framebuffer(&lease, width, height)?;
-                let buffers = [shown, buffer(&lease, gpu, width, height, dumb, fb)?];
-                let display = Display {
-                    card: card.to_owned(),
-                    lease,
-                    connector: name,
-                    plane,
-                    fb_id: first.property,
-                    in_fence,
-                    buffers,
-                    next: 0,
-                    modeset: Some(modeset),
-                    mode,
-                };
-                return Ok(Found::Display(Box::new(display)));
             }
+            rusty_drm::remove_fb(&lease, fb).map_err(failed("removing a framebuffer"))?;
+            rusty_drm::destroy_dumb(&lease, dumb).map_err(failed("freeing a display buffer"))?;
+            rusty_drm::destroy_blob(&lease, blob).map_err(failed("freeing the mode's blob"))?;
+            offered.retain(|&offer| offer != [width, height]);
+            refused.push(format!("{mode}{}", why.map(|e| format!(": {e}")).unwrap_or_default()));
         }
-        rusty_drm::remove_fb(&lease, fb).map_err(failed("removing a framebuffer"))?;
-        rusty_drm::destroy_dumb(&lease, dumb).map_err(failed("freeing a display buffer"))?;
-        rusty_drm::destroy_blob(&lease, blob).map_err(failed("freeing the mode's blob"))?;
-        let why = refused.map(|e| format!(": {e}")).unwrap_or_default();
-        Ok(Found::Refused(format!("no CRTC and primary plane of the lease shows {mode}{why}")))
+        Ok(Found::Refused(format!("no CRTC and primary plane of the lease shows {}", refused.join(", nor "))))
+    }
+
+    /// Whether, found afresh for a mode of `size`, it would show another mode than
+    /// it does.
+    pub fn would_change(&self, size: [u32; 2]) -> bool {
+        changes(self.mode.size(), &self.offered, size)
     }
 
     /// Draws `scene` into the buffer not shown and commits it, to be shown at the
@@ -173,13 +191,25 @@ fn buffer(lease: &OwnedFd, gpu: &Gpu, width: u32, height: u32, dumb: Dumb, fb: u
     Ok(Buffer { fb, target: gpu.target(dmabuf, dumb.size, width, height, dumb.pitch)? })
 }
 
-/// The first of `connectors` that is connected and has a mode, by its id and name,
-/// with its preferred mode.
-fn preferred(connectors: &[(u32, Connector)]) -> Option<(u32, String, ModeInfo)> {
-    connectors.iter().find_map(|(id, connector)| {
-        let mode = *connector.modes.first().filter(|_| connector.connected())?;
-        Some((*id, connector.name(), mode))
-    })
+/// The first of `connectors` that is connected and has a mode, with its id.
+fn connected(connectors: &[(u32, Connector)]) -> Option<&(u32, Connector)> {
+    connectors.iter().find(|(_, connector)| connector.connected() && !connector.modes.is_empty())
+}
+
+/// The modes to try on a connector of `modes`, the one it prefers first, in turn:
+/// its mode of `size`, if it has one, at the refresh of the one it prefers if it
+/// has several; then the one it prefers.
+fn tried(modes: &[ModeInfo], size: Option<[u32; 2]>) -> Vec<ModeInfo> {
+    let Some(&preferred) = modes.first() else { return Vec::new() };
+    let sized = |mode: &&ModeInfo| Some(mode.size()) == size && mode.size() != preferred.size();
+    let at_rate = modes.iter().filter(sized).find(|mode| mode.vrefresh == preferred.vrefresh);
+    at_rate.or_else(|| modes.iter().find(sized)).into_iter().chain([&preferred]).copied().collect()
+}
+
+/// Whether a display in a mode of size `shown`, on a connector with modes of
+/// `offered` sizes, would be in another, found afresh for a mode of `size`.
+fn changes(shown: [u32; 2], offered: &[[u32; 2]], size: [u32; 2]) -> bool {
+    shown != size && offered.contains(&size)
 }
 
 /// The property `name` among `properties`.
@@ -199,24 +229,60 @@ fn set(object: u32, properties: &[Property], name: &str, value: u64) -> Result<C
 mod tests {
     use super::*;
 
-    /// The first connector that is connected and has a mode, with its first mode.
+    /// A mode `width` by `height` pixels at `refresh` Hz.
+    fn mode(width: u16, height: u16, refresh: u32) -> ModeInfo {
+        let mut mode = ModeInfo::default();
+        (mode.hdisplay, mode.vdisplay, mode.vrefresh) = (width, height, refresh);
+        mode
+    }
+
+    /// The first connector that is connected and has a mode is shown.
     #[test]
     fn the_first_connected_connector_with_a_mode_is_shown() {
-        let connector = |connected, widths: &[u16]| {
-            let modes = widths.iter().map(|&width| {
-                let mut mode = ModeInfo::default();
-                mode.hdisplay = width;
-                mode
-            });
-            Connector { kind: 10, kind_id: 1, connection: if connected { 1 } else { 2 }, modes: modes.collect() }
+        let connector = |connected, modes: &[ModeInfo]| Connector {
+            kind: 10,
+            kind_id: 1,
+            connection: if connected { 1 } else { 2 },
+            modes: modes.to_vec(),
         };
-        let shown = |connectors: &[(u32, Connector)]| preferred(connectors).map(|(id, _, mode)| (id, mode.hdisplay));
+        let shown = |connectors: &[(u32, Connector)]| connected(connectors).map(|(id, _)| *id);
+        let some = [mode(800, 600, 60)];
         assert_eq!(shown(&[]), None);
-        assert_eq!(shown(&[(1, connector(false, &[800])), (2, connector(true, &[]))]), None);
-        let three = [(1, connector(false, &[800])), (2, connector(true, &[1920, 800])), (3, connector(true, &[800]))];
-        assert_eq!(shown(&three), Some((2, 1920)));
-        assert_eq!(preferred(&three).map(|(_, name, _)| name).as_deref(), Some("DP-1"));
-        assert_eq!(shown(&[(4, connector(true, &[800]))]), Some((4, 800)));
+        assert_eq!(shown(&[(1, connector(false, &some)), (2, connector(true, &[]))]), None);
+        let three = [(1, connector(false, &some)), (2, connector(true, &some)), (3, connector(true, &some))];
+        assert_eq!(shown(&three), Some(2));
+        assert_eq!(connected(&three).map(|(_, connector)| connector.name()).as_deref(), Some("DP-1"));
+    }
+
+    /// The mode of the size asked is tried first, at the preferred mode's refresh
+    /// if there are several, then the preferred mode; that alone if it is of the
+    /// size, or none is.
+    #[test]
+    fn a_mode_of_the_size_asked_is_tried_before_the_preferred() {
+        let modes = [mode(1920, 1080, 60), mode(3840, 2160, 60), mode(3840, 1080, 90), mode(3840, 1080, 60)];
+        let tried = |modes: &[ModeInfo], size| -> Vec<_> {
+            tried(modes, size).iter().map(|mode| (mode.size(), mode.vrefresh)).collect()
+        };
+        let preferred = ([1920, 1080], 60);
+        assert_eq!(tried(&modes, Some([3840, 1080])), [([3840, 1080], 60), preferred]);
+        assert_eq!(tried(&modes, Some([3840, 2160])), [([3840, 2160], 60), preferred]);
+        assert_eq!(tried(&modes[..3], Some([3840, 1080])), [([3840, 1080], 90), preferred]);
+        for size in [None, Some([1920, 1080]), Some([3840, 1200])] {
+            assert_eq!(tried(&modes, size), [preferred], "{size:?}");
+        }
+        assert!(tried(&[], Some([3840, 1080])).is_empty());
+    }
+
+    /// A display found before the size asked was known is found afresh if its
+    /// connector offers a mode of that size, but not if it shows one already or
+    /// the connector offers none.
+    #[test]
+    fn a_display_changes_for_a_size_it_offers() {
+        let offered = [[1920, 1080], [3840, 1080]];
+        assert!(changes([1920, 1080], &offered, [3840, 1080]));
+        assert!(!changes([3840, 1080], &offered, [3840, 1080]));
+        assert!(!changes([1920, 1080], &offered[..1], [3840, 1080]));
+        assert!(!changes([1920, 1080], &offered, [3840, 2160]));
     }
 
     #[test]

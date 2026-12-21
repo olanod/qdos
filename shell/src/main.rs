@@ -10,11 +10,16 @@
 //! does a GPU that is not there, after it says so. Glasses unplugged leave the view
 //! ahead.
 //!
-//! The glasses' display is kept in one picture to both eyes (`device`). Their
-//! DisplayPort sink shows a picture again only after a fresh lease and mode set, so
-//! the shell asks to be started afresh (`qdos::RESTART`) as the connector shown
-//! changes, which it does as their mode changes or they are unplugged, or `SETTLE`
-//! after their display came back to one picture, if it did not change before.
+//! The glasses' display is kept in their model's stereo mode, side by side, if it
+//! has one, or else in one picture to both eyes (`device`). The display is shown
+//! in a mode of the stereo mode's size, if it offers one, over the one it prefers,
+//! and set up afresh for it if the glasses come after it was found. A frame is
+//! drawn for each eye, each on its half, while the display shown is of that size;
+//! else once, for the head's eye. Their DisplayPort sink shows a picture
+//! again only after a fresh lease and mode set, so the shell asks to be started
+//! afresh (`qdos::RESTART`) as the connector shown changes, which it does as their
+//! mode changes or they are unplugged, or `SETTLE` after their display came back
+//! to the mode kept, if it did not change before.
 
 mod device;
 mod display;
@@ -55,8 +60,8 @@ const SHOWN: Duration = Duration::from_secs(5);
 /// How often a lease with no connector connected is looked at again.
 const AGAIN: Duration = Duration::from_secs(1);
 /// How long the glasses' link may take to settle once their display came back to
-/// one picture, when its connector does not say: on the board, a set up afresh 30
-/// ms after showed nothing.
+/// the mode kept, when its connector does not say: on the board, a set up afresh
+/// 30 ms after showed nothing.
 const SETTLE: Duration = Duration::from_secs(3);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
@@ -176,14 +181,15 @@ fn run(connection: OwnedFd) -> Result<End> {
     let mut ahead = 0;
     let system = System::connect(connection)?;
     system.ready()?;
-    // And when the glasses' display has settled, once it came back to one picture.
+    // And when the glasses' display has settled, once it came back to the mode kept.
     let (mut screen, mut glasses, mut settled) = (Screen::None, None::<Glasses>, None::<Instant>);
     let mut show =
         |display: &mut Display, glasses: Option<&Glasses>, views: &mut Views, ahead: usize| -> Result<Instant> {
             // Where the head looks on the panel ahead, if tracked, as this frame shows.
             views.gaze(ahead, tracked(glasses).and_then(|orientation| scene::gaze(orientation, ahead)));
             let shown = views.shown();
-            display.show(&gpu, &scene(glasses, &ring, &shown))?;
+            let frame = scene(glasses, &ring, &shown);
+            display.show(&gpu, &frame)?;
             match &mut pace {
                 Some(pace) => pace.shown(views),
                 None => {
@@ -227,8 +233,8 @@ fn run(connection: OwnedFd) -> Result<End> {
         }
         // The glasses' keys, then the keyboards', read before the keyboards change, to
         // the panel faced as last reported. The glasses' are dropped while no picture
-        // shows, as while their display settles back into one picture: the wearer saw
-        // nothing to press.
+        // shows, as while their display settles back into the mode kept: the wearer
+        // saw nothing to press.
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
         let shows = screen.display().is_some() && settled.is_none();
         for key in told.keys.into_iter().filter(|_| shows).chain(keyboards.read(typed)) {
@@ -263,6 +269,13 @@ fn run(connection: OwnedFd) -> Result<End> {
                         .ok_or_else(|| format!("glasses {} of no model known", info.name))?;
                     let device = Some(Device::start(&info, model, fd)?);
                     glasses = Some(Glasses { name: info.name, model, device });
+                    // A display found before them is in the mode it prefers.
+                    if let Some(display) = screen.display()
+                        && stereo(glasses.as_ref()).is_some_and(|size| display.would_change(size))
+                    {
+                        let why = format!("display {}: the glasses' stereo mode is offered", display.card);
+                        return Ok(End::Afresh(why));
+                    }
                 }
                 Update::Event(Event::Glasses(GlassesEvent::Removed { name }))
                     if glasses.as_ref().is_some_and(|glasses| glasses.name == name) =>
@@ -300,7 +313,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         if settled.is_some_and(|settled| Instant::now() >= settled) {
             settled = None;
             if let Some(display) = screen.display() {
-                let why = format!("display {}: the glasses' display is back in one picture", display.card);
+                let why = format!("display {}: the glasses' display is back in its mode", display.card);
                 return Ok(End::Afresh(why));
             }
         }
@@ -309,10 +322,13 @@ fn run(connection: OwnedFd) -> Result<End> {
         if let Screen::Waiting { card, lease, look } = &mut screen
             && look.due().is_some_and(|due| Instant::now() >= due)
         {
-            match Display::find(card, lease, &gpu)? {
+            // The glasses' stereo mode, which after their switch they may not prefer.
+            let size = stereo(glasses.as_ref());
+            match Display::find(card, lease, &gpu, size)? {
                 Found::Display(mut display) => {
                     let due = show(&mut display, glasses.as_ref(), &mut views, ahead)?;
-                    eprintln!("Showing {} on {card}", display.mode);
+                    let eyes = if size == Some(display.mode.size()) { ", a half to each eye" } else { "" };
+                    eprintln!("Showing {} on {card}{eyes}", display.mode);
                     if glasses.is_none() {
                         eprintln!("No glasses: the view faces ahead");
                     }
@@ -348,11 +364,16 @@ fn read(glasses: &mut Glasses) -> Result<Told> {
 }
 
 /// The scene of `ring`, as each panel `shown` has it, with the boxes of its view,
-/// as `glasses` see it: through their optics, and as their motion sensor turns, if
-/// it reads; or ahead.
+/// as `glasses` see it: through their optics, by both eyes on a screen of their
+/// stereo mode's size, and as their motion sensor turns, if it reads; or ahead.
 fn scene<'a>(glasses: Option<&Glasses>, ring: &'a Ring, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
     let fov = glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov);
-    Scene::new(orientation(glasses), fov, ring, shown)
+    Scene::new(orientation(glasses), fov, stereo(glasses), ring, shown)
+}
+
+/// The size of the stereo mode of `glasses`, if they have one.
+fn stereo(glasses: Option<&Glasses>) -> Option<[u32; 2]> {
+    Some(glasses?.model.stereo.as_ref()?.size)
 }
 
 /// The pace of the frames since a frame shown, until it is logged: when that frame

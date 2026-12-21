@@ -1,15 +1,21 @@
-//! What a frame shows, and the camera that shows it: the head's eye, looking down
-//! its -z with its y up, through a perspective of the glasses' field of view. The
-//! eye turns with the head about the neck's pivot (`glasses::NECK`), so that near
-//! things shift against far ones. The origin is on the pivot's upright axis, at
-//! the height of the eye of a head held level, and the ring of panels is centred
-//! on it: facing a panel, the eye is on the panel's centre line.
+//! What a frame shows, and the cameras that show it: the head's eye, looking down
+//! its -z with its y up, through a perspective of the glasses' field of view; or,
+//! on a screen side by side, each of the wearer's two eyes, half their distance
+//! apart either side of it along the head's x, looking the same way, each through
+//! its half of the screen. The eyes turn with the head about the neck's pivot
+//! (`glasses::NECK`), so that near things shift against far ones. The origin is
+//! on the pivot's upright axis, at the height of the eye of a head held level,
+//! and the ring of panels is centred on it: facing a panel, the head's eye is on
+//! the panel's centre line.
 //!
 //! It shows boxes, drawn lit by `boxes.wgsl`, and quads, built here and drawn by
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or else a label; and a round reticle on the
 //! head, which turns with it and shows over everything. Distances are in metres.
+//!
+//! The head's eye, between the two, is where the gaze and the panel faced are
+//! seen from; `spatial` fits the boxes for wherever either eye may be.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -56,23 +62,28 @@ const EXTRA_QUADS: usize = 512;
 /// The most quads a panel shows over itself, of which `placed` makes no more: an
 /// app's view, at most `panels`' most for `VIEWPORT`, and the rest.
 const PANEL_QUADS: usize = panels::max_quads(VIEWPORT) + EXTRA_QUADS;
-/// The most vertices a frame draws: each panel and as much as it shows, and the
-/// reticle. About 250,000, 6 MB of each display buffer's vertex buffer.
+/// The most vertices a frame draws for each eye: each panel and as much as it
+/// shows, and the reticle. About 250,000, 6 MB of each display buffer's vertex
+/// buffer, which the eyes share.
 pub const MAX_VERTICES: usize = 6 * (PANELS * (1 + PANEL_QUADS) + 1);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
 const STEEP: f32 = 60f32.to_radians();
 /// How far ahead of the eyes the reticle is, half the side of its quad, and its
-/// colour. Its disc is three quarters as wide as the quad: 3 cm in radius.
-const RETICLE_AT: f32 = 1.5;
-const RETICLE_HALF_SIDE: f32 = 0.04;
+/// colour. It is as far as the panel faced is from the head's eye facing its
+/// middle, 2.42 m, so that two eyes see it as one where they look at the panel:
+/// in its middle exactly, and anywhere on it within 1.6 pixels, the most at its
+/// top corners. Its quad is 3° across, and its disc three quarters as wide: 5 cm
+/// in radius.
+const RETICLE_AT: f32 = RADIUS + NECK.to_eye[2];
+const RETICLE_HALF_SIDE: f32 = RETICLE_AT / 37.5;
 const RETICLE_COLOR: Color = [255, 217, 51, 255];
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
-/// The most boxes a frame draws, about 25,000 triangles: each view's share, as
-/// `spatial` places at most, for each panel.
+/// The most boxes a frame draws for each eye, about 25,000 triangles: each view's
+/// share, as `spatial` places at most, for each panel.
 pub const MAX_BOXES: usize = PANELS * VIEW_BOXES;
 
 /// A box as `boxes.wgsl` reads it, an instance of the unit cube: what takes the
@@ -130,18 +141,27 @@ pub struct Shown {
     pub boxes: Arc<[Cuboid]>,
 }
 
-/// One draw: quads, in parts, and what takes their space to clip space.
-pub struct Layer<'a> {
-    pub clip: Matrix,
-    pub parts: Vec<&'a [Vertex]>,
+/// An eye a frame is drawn for: its part of the screen, the whole height of it,
+/// from `x` and `width` across, in pixels; and what takes the world, and the
+/// head's frame, to its clip space.
+#[derive(Debug)]
+pub struct Eye {
+    pub x: u32,
+    pub width: u32,
+    pub world: Matrix,
+    pub on_head: Matrix,
 }
 
 /// What a frame shows.
 pub struct Scene<'a> {
     /// What turns the head's frame into the world's.
     pub orientation: Quat,
-    /// The field of view across the screen's diagonal, in radians.
+    /// The field of view across the diagonal of each eye's part of the screen, in
+    /// radians.
     pub fov: f32,
+    /// The size of a screen side by side, a half to each eye, if any: a screen of
+    /// another size is one picture to both.
+    pub stereo: Option<[u32; 2]>,
     /// The world, in parts, as `Ring::world` gives it.
     pub world: Vec<&'a [Vertex]>,
     /// The boxes in it, in parts: each view's.
@@ -156,10 +176,17 @@ static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
 
 impl<'a> Scene<'a> {
     /// The scene of `ring`, each panel as `shown` has it, and the boxes of its
-    /// view, seen as `orientation` turns the head, through `fov`.
-    pub fn new(orientation: Quat, fov: f32, ring: &'a Ring, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
+    /// view, seen as `orientation` turns the head, through `fov`, by both eyes
+    /// side by side on a screen of the size `stereo`, if any.
+    pub fn new(
+        orientation: Quat,
+        fov: f32,
+        stereo: Option<[u32; 2]>,
+        ring: &'a Ring,
+        shown: &'a [Option<Shown>; PANELS],
+    ) -> Scene<'a> {
         let boxes = shown.iter().flatten().map(|shown| &shown.boxes[..]).collect();
-        Scene { orientation, fov, world: ring.world(shown), boxes }
+        Scene { orientation, fov, stereo, world: ring.world(shown), boxes }
     }
 }
 
@@ -171,20 +198,36 @@ impl Scene<'_> {
         boxes.map(|&Cuboid { model, rgb: [r, g, b] }| Instance { model, color: [r, g, b, 255] })
     }
 
-    /// The quads a frame draws over the boxes on a screen `aspect` wide for 1 high,
-    /// in order: the world, then the reticle on the head. The boxes are drawn
-    /// through the world's clip.
-    pub fn layers(&self, aspect: f32) -> [Layer<'_>; 2] {
-        let [world, on_head] = self.clips(aspect);
-        [Layer { clip: world, parts: self.world.clone() }, Layer { clip: on_head, parts: vec![&RETICLE[..]] }]
+    /// The quads a frame draws over the boxes, in parts, in order: the world's,
+    /// drawn through each eye's `world` as the boxes are, then the reticle's on the
+    /// head, through its `on_head`.
+    pub fn layers(&self) -> [Vec<&[Vertex]>; 2] {
+        [self.world.clone(), vec![&RETICLE[..]]]
     }
 
-    /// What takes the world, and what takes the head's frame, to clip space: the
-    /// head's at the nearest depth, 1, its depth its w, so that the reticle shows
-    /// over all the world.
-    fn clips(&self, aspect: f32) -> [Matrix; 2] {
-        let projection = projection(self.fov, aspect);
-        // The world from the eye, turned into the head's frame: by the
+    /// The eyes a screen `size` shows: side by side if it is of the size `stereo`,
+    /// the left eye's on its left half and the right eye's on its right, each
+    /// where `NECK.eyes` has it from the head's eye along the head's x; or else the
+    /// head's, on all of it.
+    pub fn eyes(&self, size: [u32; 2]) -> Vec<Eye> {
+        let asides: &[f32] = if self.stereo == Some(size) { &NECK.eyes() } else { &[0.0] };
+        let [width, height] = [size[0] / asides.len() as u32, size[1]];
+        let eyes = (0..).zip(asides).map(|(n, &aside)| {
+            let [world, on_head] = self.clips(aside, width as f32 / height as f32);
+            Eye { x: n * width, width, world, on_head }
+        });
+        eyes.collect()
+    }
+
+    /// What takes the world, and what takes the head's frame, to the clip space of
+    /// the eye `aside` along the head's x from the head's eye, on a part of the
+    /// screen `aspect` wide for 1 high: the head's at the nearest depth, 1, its
+    /// depth its w, so that the reticle shows over all the world.
+    fn clips(&self, aside: f32, aspect: f32) -> [Matrix; 2] {
+        // The head's frame from the eye, then its perspective.
+        let from_eye = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [-aside, 0.0, 0.0, 1.0]];
+        let projection = multiply(&projection(self.fov, aspect), &from_eye);
+        // The world from the head's eye, turned into the head's frame: by the
         // orientation's inverse, whose columns are its rows.
         let [x, y, z] = self.orientation.columns();
         let [a, b, c] = self.orientation.conjugate().rotate(eye(self.orientation)).map(|t| -t);
@@ -396,6 +439,31 @@ pub(crate) mod tests {
 
     const FOV: f32 = glasses::MODELS[0].fov;
     const ASPECT: f32 = 16.0 / 9.0;
+    /// The Air 2 Pro's screen, of one picture and side by side.
+    const MONO: [u32; 2] = [1920, 1080];
+    const STEREO: [u32; 2] = [3840, 1080];
+
+    /// A scene of nothing, seen through the Air 2 Pro as `orientation` turns the
+    /// head: by both eyes side by side on a screen of `STEREO`.
+    fn looking(orientation: Quat) -> Scene<'static> {
+        Scene { orientation, fov: FOV, stereo: Some(STEREO), world: Vec::new(), boxes: Vec::new() }
+    }
+
+    /// The one eye of a screen of one picture, seen from as `orientation` turns
+    /// the head.
+    fn one(orientation: Quat) -> Eye {
+        let mut eyes = looking(orientation).eyes(MONO);
+        assert_eq!(eyes.len(), 1);
+        eyes.remove(0)
+    }
+
+    /// The eye `aside` along the head's x from the head's eye, as `orientation`
+    /// turns the head.
+    fn eye_at(orientation: Quat, aside: f32) -> [f32; 3] {
+        let [x, y, z] = NECK.to_eye;
+        let from_pivot = orientation.rotate([x + aside, y, z]);
+        std::array::from_fn(|i| PIVOT[i] + from_pivot[i])
+    }
 
     /// How far ahead of the origin the eye is, as the head faces ahead.
     const AHEAD: f32 = -NECK.to_eye[2];
@@ -405,8 +473,8 @@ pub(crate) mod tests {
     #[test]
     fn ahead_is_the_middle_and_the_corner_half_the_fov_off() {
         assert_eq!(eye(Quat::IDENTITY), [0.0, 0.0, -AHEAD]);
-        let [world, _] =
-            Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
+        let Eye { x, width, world, .. } = one(Quat::IDENTITY);
+        assert_eq!([x, width], [0, 1920]);
         assert!(near(shown(&world, [0.0, 0.0, -2.5]).0, [0.0, 0.0, NEAR / (2.5 - AHEAD)]));
         let corner = (FOV / 2.0).tan() / (1.0 + ASPECT * ASPECT).sqrt();
         let top_right = shown(&world, [corner * ASPECT, corner, -1.0 - AHEAD]).0;
@@ -419,14 +487,85 @@ pub(crate) mod tests {
     /// off the middle.
     #[test]
     fn the_world_turns_against_the_head_and_the_reticle_with_it() {
-        let orientation = Quat::from_rotation_vector([0.0, FRAC_PI_4, 0.0]);
-        let [world, on_head] = Scene { orientation, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
+        let Eye { world, on_head, .. } = one(Quat::from_rotation_vector([0.0, FRAC_PI_4, 0.0]));
         let second = [-FRAC_PI_4.sin() * 2.5, 0.0, -FRAC_PI_4.cos() * 2.5];
         assert!(near(shown(&world, second).0, [0.0, 0.0, NEAR / (2.5 - AHEAD)]));
         let ([x, y, _], front) = shown(&world, [0.0, 0.0, -2.5]);
         assert!(x > 1.0 && y.abs() < 1e-4 && front, "{x}");
-        assert!(near(shown(&on_head, [0.0, 0.0, -1.5]).0, [0.0, 0.0, 1.0]));
-        assert_eq!(shown(&on_head, [0.2, -0.1, -1.5]).0[2], 1.0);
+        assert!(near(shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0, [0.0, 0.0, 1.0]));
+        assert_eq!(shown(&on_head, [0.2, -0.1, -RETICLE_AT]).0[2], 1.0);
+    }
+
+    /// Side by side, each eye has its half of the screen, of the aspect one picture
+    /// has, and is the neck's eye moved half the eyes' distance towards its side,
+    /// along the head's x however it turns, looking the same way: facing ahead,
+    /// the left eye is left of the head's eye. So a point straight ahead shows
+    /// right of the middle of the left eye's half and left of the right's, more the
+    /// nearer it is: crossed. Nothing is drawn nearer than `NEAR`, from either eye.
+    /// A screen of another size, or glasses with no stereo mode, are one picture.
+    #[test]
+    fn side_by_side_each_eye_sees_from_its_side() {
+        let middle = eye(Quat::IDENTITY);
+        assert!(near(eye_at(Quat::IDENTITY, -0.05), [middle[0] - 0.05, middle[1], middle[2]]));
+        assert_eq!(Scene { stereo: None, ..looking(Quat::IDENTITY) }.eyes(STEREO).len(), 1);
+        assert_eq!(looking(Quat::IDENTITY).eyes([3840, 2160]).len(), 1);
+        let turns = [[0.0; 3], [0.3, -1.1, 0.2], [0.0, FRAC_PI_4, 0.0], [-0.6, 2.5, 0.4], [0.0, 0.0, 0.5]];
+        for orientation in turns.map(Quat::from_rotation_vector) {
+            let eyes = looking(orientation).eyes(STEREO);
+            let [left_eye, right_eye] = &eyes[..] else { panic!("{eyes:?}") };
+            assert_eq!([left_eye.x, left_eye.width, right_eye.x, right_eye.width], [0, 1920, 1920, 1920]);
+            // Each eye, in the world, is where its clip puts the eye's own point,
+            // and it looks along the head's -z.
+            let look = orientation.rotate([0.0, 0.0, -1.0]);
+            for (eye, aside) in [left_eye, right_eye].into_iter().zip(NECK.eyes()) {
+                let at = eye_at(orientation, aside);
+                let ahead = std::array::from_fn(|i| at[i] + look[i]);
+                assert!(near(shown(&eye.world, ahead).0, [0.0, 0.0, NEAR]), "{aside}");
+                let [x, y, _, w] = std::array::from_fn(|row| {
+                    (0..3).map(|i| eye.world[i][row] * at[i]).sum::<f32>() + eye.world[3][row]
+                });
+                assert!([x, y, w].iter().all(|c| c.abs() < 1e-6), "{aside}: {at:?}");
+            }
+            // How far right a point straight ahead of the head's eye, `distance`
+            // away, shows on each half, from its middle.
+            let middle = eye(orientation);
+            let x = |eye: &Eye, distance: f32| {
+                shown(&eye.world, std::array::from_fn(|i| middle[i] + look[i] * distance)).0[0]
+            };
+            let (projection, near_by) = (projection(FOV, ASPECT)[0][0], 1.3);
+            for distance in [near_by, RETICLE_AT] {
+                let expected = projection * NECK.ipd / 2.0 / distance;
+                assert!((x(left_eye, distance) - expected).abs() < 1e-5, "{distance}");
+                assert!((x(right_eye, distance) + expected).abs() < 1e-5, "{distance}");
+            }
+            assert!(x(left_eye, near_by) > x(left_eye, RETICLE_AT) && x(right_eye, near_by) < x(right_eye, RETICLE_AT));
+        }
+    }
+
+    /// Side by side, the reticle shows in each eye's half where the point on the
+    /// look from the head's eye at the reticle's distance does, so the eyes meet on
+    /// it there; still at the nearest depth. Facing a panel's middle, level, that
+    /// point is the panel's middle.
+    #[test]
+    fn side_by_side_the_reticle_meets_on_the_look() {
+        for v in [[0.1, 0.7, 0.0], [0.0, FRAC_PI_4, 0.0], [-0.4, -2.0, 0.1]] {
+            let orientation = Quat::from_rotation_vector(v);
+            let (middle, look) = (eye(orientation), orientation.rotate([0.0, 0.0, -RETICLE_AT]));
+            let on_look = std::array::from_fn(|i| middle[i] + look[i]);
+            for eye in looking(orientation).eyes(STEREO) {
+                let ([x, y, depth], _) = shown(&eye.on_head, [0.0, 0.0, -RETICLE_AT]);
+                let ([look_x, look_y, _], _) = shown(&eye.world, on_look);
+                assert!(near([x, y, depth], [look_x, look_y, 1.0]), "{v:?} {eye:?}");
+                assert!(x.abs() > 1e-3, "{x}");
+                assert_eq!(shown(&eye.on_head, [0.2, -0.1, -RETICLE_AT]).0[2], 1.0);
+            }
+        }
+        for panel in 0..PANELS {
+            let facing = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
+            let middle = on_panel(panel, PANEL_PIXELS.map(|side| side as f32 / 2.0));
+            let from_eye = minus(middle, eye(facing));
+            assert!((dot(from_eye, from_eye).sqrt() - RETICLE_AT).abs() < 1e-5, "{panel}");
+        }
     }
 
     /// The camera is the eye, turned about the neck's pivot: whatever way the head
@@ -436,7 +575,7 @@ pub(crate) mod tests {
     /// a far one.
     #[test]
     fn the_eye_turns_about_the_neck_so_near_things_shift_against_far_ones() {
-        let clip = |orientation| Scene { orientation, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT)[0];
+        let clip = |orientation| one(orientation).world;
         let at = |orientation, point| shown(&clip(orientation), point).0;
         let projection = projection(FOV, ASPECT);
         for v in [[0.0, 0.0, 0.0], [0.0, 0.8, 0.0], [-0.5, 0.0, 0.0], [0.3, -2.0, 0.2], [0.0, 3.1, 0.0]] {
@@ -493,7 +632,7 @@ pub(crate) mod tests {
         let rotation = Quat::from_rotation_vector([0.3, -0.7, 0.2]);
         let (at, size) = ([0.4, -0.2, -2.0], [0.1, 0.5, 2.0]);
         let boxes = [cuboid(at, rotation, size, [255, 51, 0])];
-        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes: vec![&boxes] };
+        let scene = Scene { boxes: vec![&boxes], ..looking(Quat::IDENTITY) };
         let instances: Vec<_> = scene.instances().collect();
         assert_eq!(instances, [Instance { model: boxes[0].model, color: [255, 51, 0, 255] }]);
         for Point { at: point, .. } in CUBE.0 {
@@ -514,7 +653,7 @@ pub(crate) mod tests {
             })
             .collect();
         let boxes = views.iter().map(Vec::as_slice).collect();
-        let scene = Scene { orientation: Quat::IDENTITY, fov: FOV, world: Vec::new(), boxes };
+        let scene = Scene { boxes, ..looking(Quat::IDENTITY) };
         let instances: Vec<_> = scene.instances().collect();
         assert_eq!(instances.len(), MAX_BOXES);
         let drawn = views.iter().flatten().zip(&instances);
@@ -522,16 +661,20 @@ pub(crate) mod tests {
     }
 
     /// The panel `spatial` fits volumes to is where `placed` puts the panel's
-    /// pixels, seen from the ball the eyes turn in.
+    /// pixels, seen from the ball the eyes turn in: each eye is on its sphere, and
+    /// the head's eye within it, however the head turns.
     #[test]
     fn a_panel_for_the_volumes_is_where_its_pixels_are() {
         let point = [100.0, 700.0];
         for n in 0..PANELS {
             let Panel { top_left, across, down, pixel, eye: ball } = panel(n);
             assert_eq!((ball.centre, ball.radius), (PIVOT, NECK.reach()));
-            for v in [[0.0, 3.0, 0.0], [-1.5, 0.0, 0.0], [0.4, 1.0, -0.3]] {
-                let from_pivot = minus(eye(Quat::from_rotation_vector(v)), ball.centre);
-                assert!(dot(from_pivot, from_pivot).sqrt() < ball.radius, "{v:?}");
+            for orientation in [[0.0, 3.0, 0.0], [-1.5, 0.0, 0.0], [0.4, 1.0, -0.3]].map(Quat::from_rotation_vector) {
+                let from_pivot = |at: [f32; 3]| dot(minus(at, ball.centre), minus(at, ball.centre)).sqrt();
+                assert!(from_pivot(eye(orientation)) < ball.radius - 0.004, "{orientation:?}");
+                for aside in NECK.eyes() {
+                    assert!((from_pivot(eye_at(orientation, aside)) - ball.radius).abs() < 1e-6, "{orientation:?}");
+                }
             }
             let at: [f32; 3] =
                 std::array::from_fn(|i| top_left[i] + (point[0] * across[i] + point[1] * down[i]) * pixel);
@@ -629,26 +772,48 @@ pub(crate) mod tests {
     }
 
     /// The reticle covers the gaze: whichever way the head turns, the pixel of the
-    /// gaze shows in the middle of the screen, where the reticle's middle is.
+    /// gaze shows in the middle of the screen, where the reticle's middle is. Side
+    /// by side, each eye sees the reticle's middle within 1.6 pixels of where it
+    /// sees the gaze, anywhere on the panel faced, to its edges and corners, so
+    /// both eyes meet on it there.
     #[test]
     fn the_reticle_covers_the_gaze() {
-        let mut shown_on = 0;
-        for yaw in (-180..180).step_by(5) {
-            for pitch in [-8.0f32, -3.0, 0.0, 6.0] {
+        // Every degree round, and pitched a little; and facing each panel's pixels
+        // from edge to edge, half a pixel within them, its corners too.
+        let round = (-180..180).flat_map(|yaw| {
+            [-9.0f32, -8.0, -3.0, 0.0, 6.0, 9.0].map(|pitch| {
                 let pitch = Quat::from_rotation_vector([pitch.to_radians(), 0.0, 0.0]);
-                let orientation = Quat::from_rotation_vector([0.0, (yaw as f32).to_radians(), 0.0]) * pitch;
-                let [world, on_head] =
-                    Scene { orientation, fov: FOV, world: Vec::new(), boxes: Vec::new() }.clips(ASPECT);
-                let [x, y, _] = shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0;
-                assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
-                let panel = ahead(orientation, 0);
-                let Some(point) = gaze(orientation, panel) else { continue };
-                shown_on += 1;
-                let ([x, y, _], front) = shown(&world, on_panel(panel, point));
-                assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{yaw}° on {panel}: {x} {y}");
+                (Quat::from_rotation_vector([0.0, (yaw as f32).to_radians(), 0.0]) * pitch, None)
+            })
+        });
+        let [width, height] = PANEL_PIXELS.map(|side| side as f32 - 1.0);
+        let across = (0..PANELS).flat_map(|panel| {
+            (0..=16).flat_map(move |i| {
+                (0..=12).map(move |j| {
+                    let point = [0.5 + width * i as f32 / 16.0, 0.5 + height * j as f32 / 12.0];
+                    (facing(on_panel(panel, point)), Some(panel))
+                })
+            })
+        });
+        let (mut shown_on, mut worst) = (0, 0.0f32);
+        for (orientation, panel) in round.chain(across) {
+            let Eye { world, on_head, .. } = one(orientation);
+            let [x, y, _] = shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0;
+            assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
+            let panel = panel.unwrap_or_else(|| ahead(orientation, 0));
+            let Some(point) = gaze(orientation, panel) else { continue };
+            shown_on += 1;
+            let ([x, y, _], front) = shown(&world, on_panel(panel, point));
+            assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{orientation:?} on {panel}: {x} {y}");
+            // Side by side: how far apart each eye sees the two, in its pixels.
+            for eye in looking(orientation).eyes(STEREO) {
+                let ([x, y, _], _) = shown(&eye.on_head, [0.0, 0.0, -RETICLE_AT]);
+                let ([gaze_x, gaze_y, _], _) = shown(&eye.world, on_panel(panel, point));
+                let [across, up] = [(x - gaze_x) * MONO[0] as f32, (y - gaze_y) * MONO[1] as f32].map(|t| t / 2.0);
+                worst = worst.max(across.hypot(up));
             }
         }
-        assert!(shown_on > 100, "{shown_on}");
+        assert!(shown_on > 2500 && worst < 1.6, "{shown_on}, {worst} px");
     }
 
     /// The ring's panels are solid and slightly see-through, the first grey and

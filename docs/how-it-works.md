@@ -105,10 +105,10 @@ get the stop at once, and none is started again.
 
 The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
 panels around the viewer, in the world, showing the apps' views and the lit boxes
-of their volumes, and a round reticle ahead of the eyes, on the head, on the first
-display with a connected connector, seen as the head turns, tracked by the
-glasses' motion sensor. The `shell` distro runs it with `display`, `gpu`,
-`glasses` and `input`, as an optional app, beside the demo app, optional too,
+of their volumes, and a round reticle ahead of the eyes, on the head, as far as the
+panels, on the first display with a connected connector, seen as the head turns,
+tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
+`gpu`, `glasses` and `input`, as an optional app, beside the demo app, optional too,
 whose view it shows, and the stand-in with `power`; `stress` runs it with eight
 stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
 draws with.
@@ -226,12 +226,29 @@ draws with.
   pressing what is focused as Enter does, while a picture shows. The glasses
   report no release, so leaving volume mode by that long press may select once
   first.
-- **One picture:** the glasses' display is kept in one picture to both eyes: a mode
-  they switch to themselves, such as side by side, is set back, at most 3 times a
-  run. Their DisplayPort sink shows a picture again only after a fresh lease and
-  mode set, so the shell exits with `qdos::RESTART` whenever the connector shown
-  changes, as it does when they change mode or are unplugged, and 3 s after their
-  display came back to one picture if it did not change before.
+- **The mode kept:** the glasses' display is kept in their model's stereo mode, if
+  it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
+  side by side at 3840x1080. Any other mode, the one they start in or one they
+  switch to themselves, as at a long press of the rocker's up, is set back, at most
+  3 times a run. Their DisplayPort sink shows a picture again only after a fresh
+  lease and mode set, so the shell exits with `qdos::RESTART` whenever the
+  connector shown changes, as it does when they change mode or are unplugged, and
+  3 s after their display came back to the mode kept if it did not change before.
+  The shell takes the display's mode of the stereo mode's size over the one it
+  prefers, and that one if no CRTC shows the other; glasses given after the
+  display was found start it afresh, to take it. On the A7Z, 3840x1080 at 60 Hz
+  (297 MHz) needs the DisplayPort module that `boards/a7z.toml` packs, its pixel
+  clock raised to 300 MHz from the 154 MHz of DockSeed's release.
+- **Stereo:** on a display of the stereo mode's size, each frame is drawn for
+  each eye on its half, the left eye's on the left, through the model's field of
+  view, from where `NECK.eyes` puts that eye: how far apart the eyes are is the
+  wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
+  frame and drawn for each eye through its own clip. The reticle is as far as the
+  panel faced, so the eyes meet on it where they rest on the panel (`RETICLE_AT`
+  in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
+  and the panel faced are the head's eye's, between the two; the volumes are
+  fitted for wherever either eye may be (`NECK.reach`). A picture of any other
+  size is drawn once, for the head's eye.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss
   or new lease, or no GPU at all ends it with a line that says why, and the system
