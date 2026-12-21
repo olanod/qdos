@@ -522,15 +522,16 @@ pub(crate) mod tests {
     }
 
     /// The panel `spatial` fits volumes to is where `placed` puts the panel's
-    /// pixels, seen from the ball the eye turns on.
+    /// pixels, seen from the ball the eyes turn in.
     #[test]
     fn a_panel_for_the_volumes_is_where_its_pixels_are() {
         let point = [100.0, 700.0];
         for n in 0..PANELS {
             let Panel { top_left, across, down, pixel, eye: ball } = panel(n);
+            assert_eq!((ball.centre, ball.radius), (PIVOT, NECK.reach()));
             for v in [[0.0, 3.0, 0.0], [-1.5, 0.0, 0.0], [0.4, 1.0, -0.3]] {
                 let from_pivot = minus(eye(Quat::from_rotation_vector(v)), ball.centre);
-                assert!((dot(from_pivot, from_pivot).sqrt() - ball.radius).abs() < 1e-6, "{v:?}");
+                assert!(dot(from_pivot, from_pivot).sqrt() < ball.radius, "{v:?}");
             }
             let at: [f32; 3] =
                 std::array::from_fn(|i| top_left[i] + (point[0] * across[i] + point[1] * down[i]) * pixel);

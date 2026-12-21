@@ -122,8 +122,9 @@ pub struct Panel {
     pub eye: Ball,
 }
 
-/// Anywhere within `radius` of `centre`, in metres: where the eye may be as the
-/// head turns about its neck. An eye that does not move has a radius of 0.
+/// Anywhere within `radius` of `centre`, in metres: where the eye, or each of two,
+/// may be as the head turns about its neck. An eye that does not move has a
+/// radius of 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ball {
     pub centre: [f32; 3],

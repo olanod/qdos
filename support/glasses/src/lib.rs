@@ -8,8 +8,8 @@
 //! model is another module and another entry of `MODELS`; [`Fusion`] knows only
 //! samples.
 //!
-//! [`Fusion`] gives the head's orientation, and [`NECK`] where that puts the eye:
-//! the wearer's neck, the same whichever glasses they wear.
+//! [`Fusion`] gives the head's orientation, and [`NECK`] where that puts the eyes:
+//! the wearer's neck and eyes, the same whichever glasses they wear.
 //!
 //! What glasses send, and the descriptors their device gives ([`usb`]), are read by
 //! this crate, held to the rules for untrusted input.
