@@ -151,9 +151,12 @@ install board="qemu-x86" profile="release" distro="dev": (binaries board profile
     cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro distros/{{ distro }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the distro's apps, and the board's companion process and MCU firmware, each if named.
+# Build the daemon for `board` and what else the image carries: the board's module files that are missing, the distro's apps, and the board's companion process and MCU firmware, each if named.
 binaries board="qemu-x86" profile="release" distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
+    for module in ($cfg.module_file? | default {} | values) { \
+        if not ("boards" | path join $module.file | path exists) { just $module.recipe } \
+    }; \
     let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | uniq-by package); \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
     for app in $apps { \
@@ -178,6 +181,36 @@ dtb tree board="a7z":
     mkdir target; \
     ^cpp -nostdinc -I $dts -I $prefixes -undef -D__DTS__ -x assembler-with-cpp -o target/{{ board }}.dts.pre boards/{{ board }}.dts; \
     ^dtc -q -b 0 -p 32768 -i $dts -i $prefixes -o boards/{{ board }}.dtb target/{{ board }}.dts.pre
+
+# DockSeed's own build.sh, in target/a7z/dp-module, a checkout of the commit of the
+# release boards/a7z.toml pins, runs their stages in their build container (podman or
+# docker): fetch and verify kernel.org's tarball, unpack it afresh with their
+# patches, configure as their release r1. Then boards/a7z-dp-pixel-clock.patch, and
+# the one module, with their release name and path maps. Without the kernel built,
+# modpost cannot see the symbols the module takes from it and other modules: they are
+# warnings, and the module names no dependencies, which the kernel's modules.dep
+# gives. The risk: a symbol the kernel lacks too would show only when the module loads.
+# Build target/a7z/sun60i_dp.ko, the A7Z's DisplayPort module boards/a7z.toml takes in place of the release's.
+dp_module:
+    let repo = ("target/a7z/dp-module" | path expand); \
+    let commit = "c4c04908f9eba50aaf8e47ec8c61cf996f976d5f"; \
+    if not ($repo | path exists) { git clone -q https://github.com/DockSeed/a7s-linux-mainline $repo }; \
+    if (git -C $repo status --porcelain --untracked-files=no | is-not-empty) { \
+        error make { msg: $"($repo) has changes to DockSeed's files: undo them, or remove the checkout" } \
+    }; \
+    git -C $repo fetch -q origin $commit; \
+    git -C $repo checkout -q --detach $commit; \
+    hide-env -i A7S_WORK A7S_OUT A7S_CONFIG_FRAGMENT A7S_KERNEL_MIRROR A7S_LOCALVERSION A7S_W1 SOURCE_DATE_EPOCH; \
+    $env.A7S_KERNEL_REVISION = "r1"; \
+    ^$"($repo)/build.sh" fetch verify prepare config; \
+    cp boards/a7z-dp-pixel-clock.patch $"($repo)/work/"; \
+    ^$"($repo)/build.sh" shell patch -d /work/src -p1 --fuzz=0 --batch --forward -i /work/a7z-dp-pixel-clock.patch; \
+    let maps = "-fdebug-prefix-map=/work/src= -fdebug-prefix-map=/work/obj=."; \
+    ^$"($repo)/build.sh" shell make -C /work/src O=/work/obj ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+        LOCALVERSION=-a7s-r1 $"KCFLAGS=($maps)" $"KAFLAGS=($maps)" KBUILD_MODPOST_WARN=1 $"-j(sys cpu | length)" \
+        drivers/gpu/drm/sun4i/sun60i_dp.ko; \
+    cp $"($repo)/work/obj/drivers/gpu/drm/sun4i/sun60i_dp.ko" target/a7z/; \
+    print $"target/a7z/sun60i_dp.ko: SHA-256 (open --raw target/a7z/sun60i_dp.ko | hash sha256)"
 
 # ── Run ──────────────────────────────────────────────────────────
 

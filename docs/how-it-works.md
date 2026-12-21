@@ -255,11 +255,13 @@ A build takes exactly the packages the board's lock file pins by size and SHA-25
 Only `qdboot lock` reads a repository's index, after checking its signature against
 pinned keys: Alpine's in the source, a Debian repository's (Radxa's, for the A7Z's
 U-Boot) in the profile. What a profile fetches by URL, such as the A7Z's kernel
-(DockSeed's mainline release) and GPU firmware, it pins by SHA-256. The initrd holds
-the profile's modules alone, and the files it names, which the kernel's firmware
-loader finds in `/lib/firmware`. For a distro with an app linked against Alpine's
-musl, it holds the `lib/` and `usr/lib/` of the profile's `libraries`: on the A7Z
-Mesa's Vulkan driver and what it links ("The shell").
+(DockSeed's mainline release) and GPU firmware, it pins by SHA-256. A module the
+profile has a file for, built by a `just` recipe and pinned by SHA-256, is packed in
+place of the package's. The initrd holds the profile's modules alone, and the files
+it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
+with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
+profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
+shell").
 
 ## Boot
 

@@ -120,6 +120,25 @@ pub fn unpack(path: &Path, mut file: impl Read) -> io::Result<Vec<u8>> {
     Ok(ko)
 }
 
+/// Fails unless `built`, a module built apart, has the `vermagic` of `ko`, the
+/// package's module it goes in place of: the kernel release and options it is for.
+pub fn same_vermagic(built: &[u8], ko: &[u8]) -> Result<(), String> {
+    match (vermagic(built), vermagic(ko)) {
+        (Some(ours), Some(theirs)) if ours == theirs => Ok(()),
+        (ours, theirs) => {
+            let show = |v: Option<&[u8]>| v.map_or("none".into(), |v| format!("{:?}", String::from_utf8_lossy(v)));
+            Err(format!("its vermagic is {}, the package's module's {}", show(ours), show(theirs)))
+        }
+    }
+}
+
+/// The value of `vermagic=` in a module's `.modinfo`, whose entries each follow a NUL.
+fn vermagic(ko: &[u8]) -> Option<&[u8]> {
+    const KEY: &[u8] = b"\0vermagic=";
+    let at = ko.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
+    ko.get(at..)?.split(|&b| b == 0).next()
+}
+
 /// As the kernel names it: `kernel/drivers/usb/storage/usb-storage.ko.gz` is `usb_storage`.
 fn module_name(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);

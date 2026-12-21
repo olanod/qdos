@@ -5,7 +5,7 @@ use cpio::{
 };
 use qdos::{apps, conduits::encode};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Write},
     iter::{once, successors},
@@ -371,8 +371,9 @@ fn empty(dir: &Path) -> Result<()> {
 /// Packs the board's packages: an Alpine package whole, but for the kernel modules
 /// not selected and its `boot/` files, which go to `out_dir`; of a Debian one or a
 /// tarball only what the image is made of. Two that give the same file of `out_dir`
-/// are an error. The postmarketOS packages go to `out_dir` whole. Then the board's
-/// files.
+/// are an error. A module the board has a file for is packed from that file instead,
+/// which must be built for the same kernel: have the package module's `vermagic`. The
+/// postmarketOS packages go to `out_dir` whole. Then the board's files.
 fn pack_packages(
     board: &Board,
     profile: &Path,
@@ -390,6 +391,9 @@ fn pack_packages(
         true => Ok(()),
         false => Err(io::Error::other(format!("{}: two packages give it", path.display()))),
     };
+    // Each read and checked against its pin before any package is fetched.
+    let module_files = board.module_files.iter().map(|(name, m)| m.read().map(|ko| (&**name, (m, ko))));
+    let mut module_files = module_files.collect::<io::Result<HashMap<_, _>>>()?;
     // Each fetched as its turn comes, so that one is in memory at a time: its name,
     // and whether it is packed whole.
     let alpine = board.packages.iter().map(|p| (&**p, mirror.package(lock, p, ALPINE), true));
@@ -411,7 +415,14 @@ fn pack_packages(
             match (entry, pack) {
                 (_, Pack::Skip) => Ok(()),
                 (apk::Entry::File(file), Pack::Module(name)) => {
-                    let ko = modules::unpack(&path, file)?;
+                    let mut ko = modules::unpack(&path, file)?;
+                    if let Some((module_file, built)) = module_files.remove(name) {
+                        modules::same_vermagic(&built, &ko).map_err(|e| {
+                            let (file, recipe) = (module_file.file.display(), &module_file.recipe);
+                            io::Error::other(format!("{file}: {e}; rebuild it with `just {recipe}` for the profile's kernel"))
+                        })?;
+                        ko = built;
+                    }
                     let path = PathBuf::from(format!("lib/modules/{name}.ko"));
                     output.bytes(&path, &ko)?;
                     stored.insert(name);
@@ -799,52 +810,112 @@ mod tests {
         }
     }
 
+    /// A kernel tarball whose btrfs.ko is `btrfs`.
+    fn kernel_tarball(btrfs: &[u8]) -> Vec<u8> {
+        let dep = b"kernel/fs/btrfs/btrfs.ko:\nkernel/other.ko:\n";
+        let files: [(&str, &[u8]); 5] = [
+            ("k-1/Image", b"kernel"),
+            ("k-1/lib/modules/1/modules.dep", dep),
+            ("k-1/lib/modules/1/kernel/fs/btrfs/btrfs.ko", btrfs),
+            ("k-1/lib/modules/1/kernel/other.ko", b"\x7fELF other"),
+            ("k-1/config", b"CONFIG_BTRFS_FS=m\n"),
+        ];
+        crate::apk::testing::member(&files)
+    }
+
+    /// The `url` and `sha256` lines of a profile that pin `bytes` at `url` of the test
+    /// mirror.
+    fn pin(url: &str, bytes: &[u8]) -> String {
+        format!("url = \"{}{url}\"\nsha256 = \"{}\"\n", crate::lock::testing::PINNED, apk::sha256_hex(bytes))
+    }
+
+    /// A board that loads btrfs, with `rest`.
+    fn board(rest: &str) -> Board {
+        let profile = format!(
+            "arch = \"aarch64\"\nmodules = [\"btrfs\"]\n{rest}\
+             [boot]\nimage = \"a.img\"\nkernel = \"Image\"\ncmdline = \"\"\nfirst_partition = 2048\n"
+        );
+        toml::from_str(&profile).unwrap()
+    }
+
+    /// The initrd's files, each with its contents, and the kernel.
+    type Packed = (Vec<(String, Vec<u8>)>, Vec<u8>);
+
+    /// `board`'s packages packed, in the scratch directory `name`, from a mirror that
+    /// serves `served`.
+    fn pack(name: &str, board: &Board, served: &crate::lock::testing::Files) -> Result<Packed> {
+        use crate::lock::testing::{empty_lock, mirror};
+        let dir = scratch(name);
+        let path = dir.join("initrd.cpio");
+        let mut output = Output::cpio(&path).unwrap();
+        mirror(served.clone(), &dir.join("cache"), |mirror| {
+            pack_packages(board, Path::new("b.toml"), &empty_lock(board), mirror, &mut output, &dir, &mut |_| Ok(()))
+        })?;
+        output.finish()?;
+        let files = entries(&path).into_iter().filter(|(_, _, mode, _)| mode & 0o170000 != 0o040000);
+        Ok((files.map(|(name, _, _, data)| (name, data)).collect(), fs::read(dir.join("Image"))?))
+    }
+
     /// Of a tarball, only the kernel, to the output directory, and the selected
     /// modules, with their order, go into the image; a board's file goes into the
     /// initrd. Two tarballs that give one kernel, and a file at a path the initrd has,
     /// are refused.
     #[test]
     fn a_tarball_and_a_file_are_packed() {
-        use crate::{apk::testing::member, lock::testing::{Files, PINNED, empty_lock, mirror}};
+        use crate::lock::testing::{Files, PINNED};
         const ELF: &[u8] = b"\x7fELF btrfs";
-        let dep = b"kernel/fs/btrfs/btrfs.ko:\nkernel/other.ko:\n";
-        let files: [(&str, &[u8]); 5] = [
-            ("k-1/Image", b"kernel"),
-            ("k-1/lib/modules/1/modules.dep", dep),
-            ("k-1/lib/modules/1/kernel/fs/btrfs/btrfs.ko", ELF),
-            ("k-1/lib/modules/1/kernel/other.ko", b"\x7fELF other"),
-            ("k-1/config", b"CONFIG_BTRFS_FS=m\n"),
-        ];
-        let (tarball, firmware) = (member(&files), b"firmware".to_vec());
-        let pin = |url: &str, bytes: &[u8]| format!("url = \"{PINNED}{url}\"\nsha256 = \"{}\"\n", apk::sha256_hex(bytes));
+        let (tarball, firmware) = (kernel_tarball(ELF), b"firmware".to_vec());
         let profile = |rest: &str| {
-            let profile = format!(
-                "arch = \"aarch64\"\nmodules = [\"btrfs\"]\n[[tarball]]\n{}[[file]]\n{}path = \"lib/firmware/fw.bin\"\n{rest}\
-                 [boot]\nimage = \"a.img\"\nkernel = \"Image\"\ncmdline = \"\"\nfirst_partition = 2048\n",
-                pin("k.tar.gz", &tarball),
-                pin("fw.bin", &firmware),
-            );
-            toml::from_str::<Board>(&profile).unwrap()
+            let (tarball, firmware) = (pin("k.tar.gz", &tarball), pin("fw.bin", &firmware));
+            board(&format!("[[tarball]]\n{tarball}[[file]]\n{firmware}path = \"lib/firmware/fw.bin\"\n{rest}"))
         };
         let served = Files::from([(format!("{PINNED}k.tar.gz"), tarball.clone()), (format!("{PINNED}fw.bin"), firmware.clone())]);
-        let pack = |board: &Board| {
-            let dir = scratch("pack");
-            let path = dir.join("initrd.cpio");
-            let mut output = Output::cpio(&path).unwrap();
-            let packed = mirror(served.clone(), &dir.join("cache"), |mirror| {
-                pack_packages(board, Path::new("b.toml"), &empty_lock(board), mirror, &mut output, &dir, &mut |_| Ok(()))
-            });
-            packed.and_then(|()| Ok(output.finish()?)).map(|()| (entries(&path), fs::read(dir.join("Image")).unwrap()))
-        };
 
-        let (entries, kernel) = pack(&profile("")).unwrap();
-        let files: Vec<_> = entries.iter().filter(|(_, _, mode, _)| mode & 0o170000 != 0o040000).map(|(n, _, _, d)| (n.as_str(), &d[..])).collect();
+        let (files, kernel) = pack("pack", &profile(""), &served).unwrap();
+        let files: Vec<_> = files.iter().map(|(name, data)| (name.as_str(), &data[..])).collect();
         assert_eq!(files, [("lib/modules/btrfs.ko", ELF), ("lib/modules/order", b"btrfs\n"), ("lib/firmware/fw.bin", b"firmware")]);
         assert_eq!(kernel, b"kernel");
 
         let twice = profile(&format!("[[tarball]]\n{}", pin("k.tar.gz", &tarball)));
-        assert_eq!(pack(&twice).err().unwrap().to_string(), "Image: two packages give it");
+        assert_eq!(pack("pack", &twice, &served).err().unwrap().to_string(), "Image: two packages give it");
         let order = profile(&format!("[[file]]\n{}path = \"lib/modules/order\"\n", pin("fw.bin", &firmware)));
-        assert_eq!(pack(&order).err().unwrap().to_string(), "lib/modules/order: the initrd has it already");
+        assert_eq!(pack("pack", &order, &served).err().unwrap().to_string(), "lib/modules/order: the initrd has it already");
+    }
+
+    /// A module file goes in place of the package's module if it matches its pin and
+    /// is built for the same kernel; if not, the error names the file and what to do.
+    #[test]
+    fn a_module_file_takes_the_place_of_the_packages_module() {
+        use crate::lock::testing::{Files, PINNED};
+        const ELF: &[u8] = b"\x7fELF\0license=GPL\0vermagic=1.0-k SMP\0";
+        const BUILT: &[u8] = b"\x7fELF built\0vermagic=1.0-k SMP\0";
+        const OTHER: &[u8] = b"\x7fELF built\0vermagic=1.0-j SMP\0";
+        let tarball = kernel_tarball(ELF);
+        let served = Files::from([(format!("{PINNED}k.tar.gz"), tarball.clone())]);
+        let module_file = |file: &Path, bytes: &[u8]| {
+            let (file, sha256) = (file.display(), apk::sha256_hex(bytes));
+            let module = format!("[module_file.btrfs]\nfile = \"{file}\"\nsha256 = \"{sha256}\"\nrecipe = \"btrfs_ko\"\n");
+            board(&format!("[[tarball]]\n{}{module}", pin("k.tar.gz", &tarball)))
+        };
+        let dir = scratch("module-file");
+        let (built, other, missing) = (dir.join("built.ko"), dir.join("other.ko"), dir.join("missing.ko"));
+        fs::write(&built, BUILT).unwrap();
+        fs::write(&other, OTHER).unwrap();
+
+        let (files, _) = pack("pack-module", &module_file(&built, BUILT), &served).unwrap();
+        let file = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, data)| &data[..]);
+        assert_eq!((file("lib/modules/btrfs.ko"), file("lib/modules/order")), (Some(BUILT), Some(&b"btrfs\n"[..])));
+
+        let wrong_kernel = "its vermagic is \"1.0-j SMP\", the package's module's \"1.0-k SMP\"; \
+                            rebuild it with `just btrfs_ko` for the profile's kernel";
+        for (board, file, hint) in [
+            (module_file(&missing, BUILT), &missing, "; `just btrfs_ko` builds it"),
+            (module_file(&built, OTHER), &built, "; rebuild it with `just btrfs_ko`, or update the pin if the recipe or its inputs changed"),
+            (module_file(&other, OTHER), &other, wrong_kernel),
+        ] {
+            let err = pack("pack-module", &board, &served).err().unwrap().to_string();
+            assert!(err.starts_with(&format!("{}: ", file.display())) && err.ends_with(hint), "{err}");
+        }
     }
 }
+
