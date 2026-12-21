@@ -145,6 +145,13 @@ pub struct ModeInfo {
     name: [u8; 32],
 }
 
+impl ModeInfo {
+    /// Its width and height, in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        [self.hdisplay, self.vdisplay].map(u32::from)
+    }
+}
+
 impl fmt::Display for ModeInfo {
     /// Its size, rate and pixel clock: `1920x1080 at 60 Hz (148.5 MHz)`.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
