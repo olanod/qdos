@@ -200,9 +200,10 @@ draws with.
   whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
-  start the sensor, how to set its display to one picture, and how their reports
-  read (for now the XREAL Air 2 Pro, from the community's reverse engineering); the
-  system announces only the glasses it knows. The kernel has no `hidraw`, so the
+  start the sensor, how to set its display to one picture, its stereo mode if it
+  has one (the report that sets it and its size), and how their reports read (for
+  now the XREAL Air 2 Pro, from the community's reverse engineering); the system
+  announces only the glasses it knows. The kernel has no `hidraw`, so the
   shell reads them through usbfs: transfers kept queued on each interface's
   interrupt endpoint, the reports read as they come, gyroscope and accelerometer
   fused (Mahony's filter, with the gyroscope's bias learnt all along, as it shifts
