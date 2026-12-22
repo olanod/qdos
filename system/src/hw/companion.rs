@@ -117,7 +117,7 @@ async fn supervise(
                 }
             }
         }
-        let wait = backoff.next(started.elapsed());
+        let wait = backoff.next(started.elapsed(), false);
         info!("Companion: starting again in {} s if its device is there", wait.as_secs());
         tokio::select! {
             biased;

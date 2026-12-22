@@ -215,10 +215,11 @@ async fn supervise(app: App, id: u32, shared: Shared, mut stop: oneshot::Receive
         let started = Instant::now();
         let spawned = log_writer(&mut log, name, apps)
             .and_then(|stderr| spawn(&app, id, cgroup(name, apps)?, stderr, essential.clone(), mailboxes.clone()));
-        match spawned {
+        let afresh = match spawned {
             Err(e) => {
                 error!("App {name} did not start: {e}");
                 essential.send_if_modified(|essential| essential.mark_failed(&app));
+                false
             }
             Ok((process, connection)) => {
                 bus.lock().retain(key.clone(), apps::Event::Running(name.clone()));
@@ -262,10 +263,11 @@ async fn supervise(app: App, id: u32, shared: Shared, mut stop: oneshot::Receive
                 }
                 // Dropped here: nothing it started outlives the run, and an OOM kill
                 // of any of it is logged.
+                afresh
             }
-        }
+        };
         bus.lock().retain(key.clone(), apps::Event::Ended(name.clone()));
-        let wait = backoff.next(started.elapsed());
+        let wait = backoff.next(started.elapsed(), afresh);
         info!("App {name}: starting again in {} s", wait.as_secs());
         tokio::select! {
             biased;

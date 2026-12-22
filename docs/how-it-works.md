@@ -88,10 +88,11 @@ commits only once every essential app has said it ("Health and the watchdog").
 The system process is the apps' supervisor. An app that ends, breaks the protocol
 and is killed, or does not start is started again as the companion is: after 1 s,
 doubled after each run shorter than 60 s, up to 32 s. An app that exits with
-`qdos::RESTART` asks to be started afresh: its end is no failure. Each start is
-afresh: a new process in a new cgroup, with a new connection, over which it gets
-the state again after its Hello, and its devices; the last run's cgroup was killed whole and is
-removed first, or the start fails, and its devices were revoked. All its runs write
+`qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
+again after 1 s, however often it asks. Each start is afresh: a new process in a
+new cgroup, with a new connection, over which it gets the state again after its
+Hello, and its devices; the last run's cgroup was killed whole and is removed
+first, or the start fails, and its devices were revoked. All its runs write
 to one pipe, read at its share of the log. Every app is told whether each app runs
 or ended (`apps::Event`), so that a UI can show one that keeps failing. An app's
 end never restarts or powers off the machine: the fix for an app that fails is the

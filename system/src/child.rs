@@ -39,7 +39,9 @@ const ABOVE: RawFd = 10;
 
 /// The wait before a process that ended is started again: from `WAIT`, doubled
 /// after each run shorter than `STABLE`, up to `WAIT_MAX`. A crash loop then costs
-/// a start every half a minute, and a start that fails a line as often.
+/// a start every half a minute, and a start that fails a line as often. A run that
+/// ended by asking to be started afresh waits `WAIT` and doubles nothing, so a
+/// process that always asks costs a start a second.
 const WAIT: Duration = Duration::from_secs(1);
 const WAIT_MAX: Duration = Duration::from_secs(32);
 const STABLE: Duration = Duration::from_secs(60);
@@ -54,11 +56,15 @@ impl Default for Backoff {
 }
 
 impl Backoff {
-    /// The wait after a run of `ran`, which doubles the next; a run of `STABLE` or
-    /// longer starts it over from `WAIT`.
-    pub fn next(&mut self, ran: Duration) -> Duration {
+    /// The wait after a run of `ran`. One that ended as it `asked` to be started afresh
+    /// waits `WAIT` and leaves the next wait as it was; any other doubles it. A run of
+    /// `STABLE` or longer starts the wait over from `WAIT`.
+    pub fn next(&mut self, ran: Duration, asked: bool) -> Duration {
         if ran >= STABLE {
             self.0 = WAIT;
+        }
+        if asked {
+            return WAIT;
         }
         let wait = self.0;
         self.0 = (wait * 2).min(WAIT_MAX);
@@ -282,10 +288,13 @@ mod tests {
     fn the_wait_doubles_to_its_limit_and_starts_over_after_a_stable_run() {
         let mut backoff = Backoff::default();
         let short = Duration::from_millis(10);
-        let waits: Vec<_> = (0..8).map(|_| backoff.next(short).as_secs()).collect();
+        let waits: Vec<_> = (0..8).map(|_| backoff.next(short, false).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 32, 32]);
-        assert_eq!(backoff.next(STABLE), WAIT);
-        assert_eq!(backoff.next(STABLE - short), WAIT * 2);
+        assert_eq!(backoff.next(STABLE, false), WAIT);
+        assert_eq!(backoff.next(STABLE - short, false), WAIT * 2);
+        // Asking waits the least, and keeps what a crash after it waits.
+        assert_eq!([backoff.next(short, true), backoff.next(short, false)], [WAIT, WAIT * 4]);
+        assert_eq!([backoff.next(STABLE, true), backoff.next(short, false)], [WAIT; 2]);
     }
 
     /// Off root, the groups cannot be dropped: the spawn fails before the exec.
