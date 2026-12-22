@@ -130,7 +130,9 @@ draws with.
   (`scene.rs`), in the shape of a signed distance field, one R8 texture uploaded as
   the GPU opens: the atlas of `panels`, whose disc is the reticle's; a solid quad
   samples the disc's middle. The edge fades over about a pixel, so that a stem of
-  text two pixels wide is solid, and quads blend by straight alpha.
+  text two pixels wide is solid, and quads blend by straight alpha. The opaque
+  quads that come first on a panel, such as its background, are drawn before the
+  others by a pipeline that neither samples nor blends, as they cover the most.
 - **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the

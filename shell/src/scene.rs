@@ -37,8 +37,6 @@ const RADIUS: f32 = 2.5;
 const PANEL_PIXELS: [u32; 2] = [(1.2 / PIXEL) as u32, (0.8 / PIXEL) as u32];
 const HALF_WIDTH: f32 = PANEL_PIXELS[0] as f32 * PIXEL / 2.0;
 const HALF_HEIGHT: f32 = PANEL_PIXELS[1] as f32 * PIXEL / 2.0;
-/// The panels' alpha: a little of what is behind them shows through.
-const PANEL_ALPHA: u8 = 204;
 /// A panel's pixel, in metres: about one of the Air 2 Pro's at the ring's distance,
 /// where they show 47 pixels a degree.
 const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
@@ -198,11 +196,15 @@ impl Scene<'_> {
         boxes.map(|&Cuboid { model, rgb: [r, g, b] }| Instance { model, color: [r, g, b, 255] })
     }
 
-    /// The quads a frame draws over the boxes, in parts, in order: the world's,
-    /// drawn through each eye's `world` as the boxes are, then the reticle's on the
-    /// head, through its `on_head`.
-    pub fn layers(&self) -> [Vec<&[Vertex]>; 2] {
-        [self.world.clone(), vec![&RETICLE[..]]]
+    /// The quads a frame draws over the boxes, in parts, in order: the world's
+    /// opaque ones that come first in their part, such as a view's background; the
+    /// world's others, blended over them; then the reticle's. The world's are drawn
+    /// through each eye's `world`, as the boxes are, and the reticle's, on the head,
+    /// through its `on_head`.
+    pub fn layers(&self) -> [Vec<&[Vertex]>; 3] {
+        let opaques = |part: &[Vertex]| 6 * part.chunks(6).take_while(|quad| opaque(quad)).count();
+        let (opaque, blended) = self.world.iter().map(|part| part.split_at(opaques(part))).unzip();
+        [opaque, blended, vec![&RETICLE[..]]]
     }
 
     /// The eyes a screen `size` shows: side by side if it is of the size `stereo`,
@@ -242,9 +244,8 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// The panels, slightly see-through: the first white, the others round the
-    /// hues, each lighter at its top; over each, its label, of the GPU named `gpu`
-    /// on the first.
+    /// The panels, opaque: the first white, the others round the hues, each lighter
+    /// at its top; over each, its label, of the GPU named `gpu` on the first.
     pub fn new(gpu: &str) -> Ring {
         let panels = std::array::from_fn(|panel| {
             let hue = panel as f32 / PANELS as f32;
@@ -252,7 +253,7 @@ impl Ring {
             let color = [color(0.0), color(0.333), color(0.667)];
             let lit = |light: f32| {
                 let [r, g, b] = color.map(|c| unorm(c * light));
-                [r, g, b, PANEL_ALPHA]
+                [r, g, b, u8::MAX]
             };
             let (top_left, across) = frame(panel);
             let (across, down) = (across.map(|a| a * 2.0 * HALF_WIDTH), [0.0, -2.0 * HALF_HEIGHT, 0.0]);
@@ -295,6 +296,12 @@ pub fn placed(panel: usize, quads: impl IntoIterator<Item = Quad>) -> Vec<Vertex
         quad(top_left, across, down, [color; 2], uv)
     });
     placed.flatten().collect()
+}
+
+/// Whether a quad is opaque: solid, sampling where the atlas's field is all
+/// inside, and of colours that are not see-through.
+fn opaque(quad: &[Vertex]) -> bool {
+    quad.iter().all(|vertex| vertex.uv == SOLID[0] && vertex.color[3] == u8::MAX)
 }
 
 /// The panel the head faces, as `orientation` turns it, after `was`: the one
@@ -816,8 +823,8 @@ pub(crate) mod tests {
         assert!(shown_on > 2500 && worst < 1.6, "{shown_on}, {worst} px");
     }
 
-    /// The ring's panels are solid and slightly see-through, the first grey and
-    /// ahead, the next ones an eighth of a turn further left each.
+    /// The ring's panels are solid and opaque, the first grey and ahead, the next
+    /// ones an eighth of a turn further left each.
     #[test]
     fn the_ring_turns_left_around_the_viewer() {
         let ring = Ring::new("A GPU");
@@ -831,9 +838,22 @@ pub(crate) mod tests {
                 let [x, y, z] = vertex.at;
                 let across = (x - centre[0]).hypot(z - centre[2]);
                 assert!((across - HALF_WIDTH).abs() < 1e-5 && y.abs() == HALF_HEIGHT, "{vertex:?}");
-                assert_eq!((vertex.color[3], vertex.uv), (PANEL_ALPHA, SOLID[0]));
+                assert_eq!((vertex.color[3], vertex.uv), (u8::MAX, SOLID[0]));
             }
         }
+    }
+
+    /// Only the opaque quads that come first on a panel are drawn apart, before the
+    /// others: one after a text or a see-through quad may cover it, so it stays in
+    /// its order.
+    #[test]
+    fn a_panel_s_first_opaque_quads_are_drawn_before_the_others() {
+        let quad = |uv, alpha| Quad { rect: [[0.0; 2], [9.0; 2]], uv, color: [0, 0, 0, alpha] };
+        let (solid, text, clear) = (quad(SOLID, 255), quad(DISC, 255), quad(SOLID, 254));
+        let views = [vec![solid, solid, text, solid], vec![clear, solid]].map(|quads| placed(0, quads));
+        let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), ..looking(Quat::IDENTITY) };
+        let [a, b] = &views;
+        assert_eq!(scene.layers(), [vec![&a[..12], &[]], vec![&a[12..], b], vec![&RETICLE[..]]]);
     }
 
     /// Where on `panel` a point is, in its pixels from its top left, and how far in
