@@ -157,10 +157,10 @@ impl Display {
         changes(self.mode.size(), &self.offered, size)
     }
 
-    /// Whether the mode it shows is of the size `mode` names, such as `1920x1080`.
-    pub fn shows(&self, mode: &str) -> bool {
+    /// Whether it shows a mode of the size `name` gives, such as `1920x1080`.
+    pub fn in_mode(&self, name: &str) -> bool {
         let [width, height] = self.mode.size();
-        mode == format!("{width}x{height}")
+        name == format!("{width}x{height}")
     }
 
     /// Draws `scene` into the buffer not shown and commits it, to be shown at the

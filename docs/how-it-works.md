@@ -237,12 +237,13 @@ draws with.
   3 times a run. It is first asked 2 s after they are given: set earlier, they may
   ignore it. Their DisplayPort sink shows a picture again only after a fresh
   lease and mode set, so the shell exits with `qdos::RESTART` when the connector
-  shown prefers another mode than the one shown, and 3 s after their display came
-  back to the mode kept if it did not exit before. While they change mode their
-  connector is disconnected: the shell keeps the lease, draws nothing, and exits
-  once a connector is connected, or after 15 s, as when they are unplugged. With
-  the lease closed the kernel probes the glasses, and may light them, as they
-  change: on the A7Z they then came back late or without stereo.
+  shown changes, and 3 s after their display came back to the mode kept if it did
+  not change before. While they change mode their connector is disconnected: the
+  shell keeps the lease, draws nothing, and exits once a connector is connected, or
+  after 15 s, as when they are unplugged. With the lease closed the kernel probes
+  the glasses, and may light them, as they change: on the A7Z they then came back
+  late or without stereo. Told only that the connector prefers the mode shown, the
+  shell goes on: it often finds the display before the system tells of it.
   The shell takes the display's mode of the stereo mode's size over the one it
   prefers, and that one if no CRTC shows the other; glasses given after the
   display was found start it afresh, to take it. On the A7Z, 3840x1080 at 60 Hz
