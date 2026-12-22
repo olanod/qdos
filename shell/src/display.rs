@@ -157,6 +157,12 @@ impl Display {
         changes(self.mode.size(), &self.offered, size)
     }
 
+    /// Whether the mode it shows is of the size `mode` names, such as `1920x1080`.
+    pub fn shows(&self, mode: &str) -> bool {
+        let [width, height] = self.mode.size();
+        mode == format!("{width}x{height}")
+    }
+
     /// Draws `scene` into the buffer not shown and commits it, to be shown at the
     /// vblank after the GPU drew it; the lease reads a page-flip event then. The
     /// first commit sets the mode too, after one that turns the CRTC off: set again on

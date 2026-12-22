@@ -17,10 +17,10 @@
 //! drawn for each eye, each on its half, while the display shown is of that size;
 //! else once, for the head's eye. Their DisplayPort sink shows a picture
 //! again only after a fresh lease and mode set, so the shell asks to be started
-//! afresh (`qdos::RESTART`) as the connector shown changes, or `SETTLE` after their
-//! display came back to the mode kept, if it did not change before. While their
-//! mode changes, that connector is disconnected: the display is kept, and the shell
-//! asks once a connector is connected, or `AWAY` after.
+//! afresh (`qdos::RESTART`) as the connector shown prefers another mode, or
+//! `SETTLE` after their display came back to the mode kept, if it did not ask
+//! before. While their mode changes, that connector is disconnected: the display is
+//! kept, and the shell asks once a connector is connected, or `AWAY` after.
 
 mod device;
 mod display;
@@ -310,18 +310,21 @@ fn run(connection: OwnedFd) -> Result<End> {
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.
                 Update::Input { info, fd } => keyboards.add(&info, fd),
                 Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),
-                // The link of a connector still connected may have been trained again, or
-                // be about to be; one connected again needs a fresh lease and mode set.
+                // A connector that now prefers another mode needs a fresh lease and mode set,
+                // as does one connected again; the mode shown already may be told late.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
                     Screen::Waiting { look, .. } => *look = Look::Now,
-                    Screen::Shown { display, .. } if display.connector == info.name && info.connected => {
-                        return Ok(End::Afresh(format!("display {} {} changed", display.card, info.name)));
-                    }
-                    Screen::Shown { display, .. } if display.connector == info.name => {
+                    Screen::Shown { display, .. } if display.connector == info.name && !info.connected => {
                         eprintln!("Display {} {} disconnected: kept for its return", display.card, info.name);
                         if let Screen::Shown { display, .. } = mem::replace(&mut screen, Screen::None) {
                             screen = Screen::Away { display, until: Instant::now() + AWAY };
                         }
+                    }
+                    Screen::Shown { display, .. }
+                        if display.connector == info.name
+                            && !info.preferred_mode.as_deref().is_some_and(|mode| display.shows(mode)) =>
+                    {
+                        return Ok(End::Afresh(format!("display {} {} changed", display.card, info.name)));
                     }
                     Screen::Away { display, .. } if info.connected => {
                         return Ok(End::Afresh(format!("display {}: {} connected", display.card, info.name)));
