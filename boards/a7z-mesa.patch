@@ -1,4 +1,4 @@
-Mesa 26.3.2's PowerVR driver checks in every app's fragment shader whether the sample is
+Mesa's PowerVR driver checks in every app's fragment shader whether the sample is
 masked off or discarded. With it the GPU takes each draw for one with holes, and shades
 what is covered. This patch leaves the check out of a draw that writes every attachment
 and reads none, and of one that blends, which the GPU keeps in order. It stays for a

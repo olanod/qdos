@@ -1,6 +1,9 @@
 # Builds Mesa's PowerVR Vulkan driver with a7z-mesa.patch, for aarch64 and the musl of
 # the Alpine release the A7Z takes its libraries from: `just mesa_driver` runs it.
 # Without a window system, as the shell draws on the display itself.
+# To move it: in FROM, the release and its digest (the tag is only a label); in ADD,
+# Mesa's version and its tarball's hash. Then `just mesa_driver`, and pin the hash it
+# prints in a7z.toml. A library added to /sysroot below must be in `libraries` there.
 FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS build
 RUN apk add --no-cache build-base clang lld llvm meson pkgconf bison flex patch glslang \
         py3-mako py3-packaging py3-yaml \
