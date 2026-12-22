@@ -1,8 +1,10 @@
 //! `rusty-drm`: the few DRM mode-setting ioctls qdos calls, by hand, with the
-//! layouts of the kernel's `drm.h` and `drm_mode.h`. No `libdrm`.
+//! layouts of the kernel's `drm.h` and `drm_mode.h`, and a sync file's, of
+//! `sync_file.h`. No `libdrm`.
 //!
 //! The ioctls that fill arrays take two calls: the counts, then the arrays, and
-//! again if a count grew in between.
+//! again if a count grew in between, but for a sync file's fences, which do not
+//! change.
 
 #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -10,6 +12,7 @@ use std::{
     fmt, io,
     os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd},
     path::Path,
+    time::Duration,
 };
 
 use rustix::{
@@ -366,6 +369,28 @@ pub fn flips(mut events: &[u8]) -> usize {
     flips
 }
 
+/// When every fence of `sync_file` had signalled, on the monotonic clock, as the
+/// kernel noted each: none while one has not, or if one failed.
+pub fn signalled_at(sync_file: impl AsFd) -> io::Result<Option<Duration>> {
+    let mut info = SyncFileInfo::default();
+    // SAFETY: no fences asked for, so no pointer: the kernel counts them.
+    unsafe { update::<SYNC_FILE_INFO, _>(sync_file.as_fd(), &mut info)? };
+    let mut fences = vec![FenceInfo::default(); info.num_fences as usize];
+    info.sync_fence_info = fences.as_mut_ptr() as u64;
+    // SAFETY: room for `num_fences` of them; the kernel fails with EINVAL rather
+    // than write more than that.
+    unsafe { update::<SYNC_FILE_INFO, _>(sync_file.as_fd(), &mut info)? };
+    fences.truncate(info.num_fences as usize);
+    Ok(latest(info.status, &fences))
+}
+
+/// When the last of `fences` signalled, if the sync file's `status` is 1: all
+/// signalled, none failed.
+fn latest(status: i32, fences: &[FenceInfo]) -> Option<Duration> {
+    let at = fences.iter().map(|fence| fence.timestamp_ns).max()?;
+    (status == 1).then_some(Duration::from_nanos(at))
+}
+
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     bytes.get(at..at + 4)?.try_into().ok().map(u32::from_ne_bytes)
@@ -376,9 +401,9 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 ///
 /// # Safety
 /// `T` is the struct `OPCODE` takes, and its pointers are valid for its counts.
-unsafe fn update<const OPCODE: Opcode, T>(card: BorrowedFd, value: &mut T) -> io::Result<()> {
+unsafe fn update<const OPCODE: Opcode, T>(file: BorrowedFd, value: &mut T) -> io::Result<()> {
     // SAFETY: as the caller ensures.
-    Ok(unsafe { rustix::ioctl::ioctl(card, Updater::<OPCODE, T>::new(value)) }?)
+    Ok(unsafe { rustix::ioctl::ioctl(file, Updater::<OPCODE, T>::new(value)) }?)
 }
 
 const D: u8 = b'd';
@@ -399,6 +424,7 @@ const OBJ_GETPROPERTIES: Opcode = opcode::read_write::<ObjProperties>(D, 0xB9);
 const ATOMIC: Opcode = opcode::read_write::<Atomic>(D, 0xBC);
 const CREATEPROPBLOB: Opcode = opcode::read_write::<CreateBlob>(D, 0xBD);
 const DESTROYPROPBLOB: Opcode = opcode::read_write::<u32>(D, 0xBE);
+const SYNC_FILE_INFO: Opcode = opcode::read_write::<SyncFileInfo>(b'>', 4);
 
 /// `DRM_CLIENT_CAP_ATOMIC`.
 const CLIENT_CAP_ATOMIC: u64 = 3;
@@ -577,6 +603,29 @@ struct CreateLease {
     fd: u32,
 }
 
+/// `struct sync_file_info`.
+#[repr(C)]
+#[derive(Default)]
+struct SyncFileInfo {
+    name: [u8; 32],
+    status: i32,
+    flags: u32,
+    num_fences: u32,
+    pad: u32,
+    sync_fence_info: u64,
+}
+
+/// `struct sync_fence_info`.
+#[repr(C)]
+#[derive(Clone, Default)]
+struct FenceInfo {
+    obj_name: [u8; 32],
+    driver_name: [u8; 32],
+    status: i32,
+    flags: u32,
+    timestamp_ns: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,6 +658,7 @@ mod tests {
         assert_eq!(ATOMIC, 0xc038_64bc);
         assert_eq!(CREATEPROPBLOB, 0xc010_64bd);
         assert_eq!(DESTROYPROPBLOB, 0xc004_64be);
+        assert_eq!(SYNC_FILE_INFO, 0xc038_3e04);
     }
 
     #[test]
@@ -628,6 +678,20 @@ mod tests {
         assert_eq!(size_of::<ObjProperties>(), 32);
         assert_eq!(size_of::<Atomic>(), 56);
         assert_eq!(size_of::<CreateBlob>(), 16);
+        assert_eq!(size_of::<SyncFileInfo>(), 56);
+        assert_eq!(size_of::<FenceInfo>(), 80);
+    }
+
+    /// A sync file signalled when its last fence did, once all did, none failing.
+    #[test]
+    fn a_sync_file_signalled_with_its_last_fence() {
+        let fence = |timestamp_ns| FenceInfo { timestamp_ns, ..Default::default() };
+        let fences = [fence(3_000_000_007), fence(5_000), fence(4_000_000_000)];
+        assert_eq!(latest(1, &fences), Some(Duration::from_nanos(4_000_000_000)));
+        assert_eq!(latest(1, &fences[1..2]), Some(Duration::from_micros(5)));
+        assert_eq!(latest(0, &fences), None);
+        assert_eq!(latest(-5, &fences), None);
+        assert_eq!(latest(1, &[]), None);
     }
 
     /// A vblank event is 32 bytes: its type, its length, then its payload. A short

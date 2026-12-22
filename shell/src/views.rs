@@ -68,6 +68,7 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
     pipe::{PipeFlags, pipe_with},
+    time::ClockId,
 };
 use s4_conduit::{
     Client, Drawing, Error, Received,
@@ -76,7 +77,7 @@ use s4_conduit::{
 use spatial::{Cuboid, Volumes};
 
 use crate::{
-    cpu,
+    clock,
     keys::{self, Key},
     scene::{self, PANELS, Shown, VIEWPORT, Vertex, placed},
 };
@@ -362,7 +363,7 @@ impl Viewer {
                 self.draw_volumes();
             }
             self.dwelt(&mut client, Instant::now())?;
-            let spent = u64::try_from(cpu().as_nanos()).unwrap_or(u64::MAX);
+            let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
     }

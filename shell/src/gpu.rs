@@ -13,18 +13,20 @@ use std::{
     ffi::CStr,
     io::Cursor,
     mem,
-    os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd},
     path::Path,
     ptr, slice,
+    sync::Once,
     time::Duration,
 };
 
 use ash::{ext, khr, vk};
 use panels::Atlas;
+use rustix::time::ClockId;
 use spatial::Matrix;
 
 use crate::{
-    Result, failed,
+    Result, clock, failed,
     scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Scene, Vertex},
 };
 
@@ -330,9 +332,8 @@ impl Gpu {
     /// Draws `scene` into `target` once its last frame is drawn, waiting at most
     /// `TIMEOUT` for that: of its boxes those `Scene::instances` gives, and of its
     /// quads at most `MAX_VERTICES`' worth, for each of `Scene::eyes` on its part of
-    /// the target. Returns the sync file that signals once this frame is, or none if
-    /// it is already.
-    pub fn draw(&self, target: &mut Target, scene: &Scene) -> Result<Option<OwnedFd>> {
+    /// the target. Returns the frame submitted, or none if it is drawn already.
+    pub fn draw(&self, target: &mut Target, scene: &Scene) -> Result<Option<Frame>> {
         let (device, commands) = (&self.device, target.commands);
         let eyes = scene.eyes([target.extent.width, target.extent.height]);
         // SAFETY: valid handles and structures, as in `open`; the command buffer,
@@ -431,14 +432,43 @@ impl Gpu {
             device.end_command_buffer(commands).map_err(failed("recording a frame"))?;
             let (buffers, shown) = ([commands], [target.shown]);
             let submit = vk::SubmitInfo::default().command_buffers(&buffers).signal_semaphores(&shown);
+            // On the clock the kernel notes a sync file's signal by.
+            let submitted = clock(ClockId::Monotonic);
             device.queue_submit(self.queue, &[submit], target.drawn).map_err(failed("submitting a frame"))?;
             let sync_file = vk::SemaphoreGetFdInfoKHR::default()
                 .semaphore(target.shown)
                 .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
             // It leaves the semaphore unsignalled, for the next frame; -1 if signalled.
             let fd = self.semaphore_fd.get_semaphore_fd(&sync_file).map_err(failed("exporting a frame's sync file"))?;
-            Ok((fd >= 0).then(|| OwnedFd::from_raw_fd(fd)))
+            Ok((fd >= 0).then(|| Frame { submitted, sync_file: OwnedFd::from_raw_fd(fd) }))
         }
+    }
+}
+
+/// A frame submitted to the GPU: when, on the monotonic clock, and the sync file
+/// that signals once it is drawn.
+pub struct Frame {
+    submitted: Duration,
+    sync_file: OwnedFd,
+}
+
+impl Frame {
+    /// How long the GPU took for it, from its submission until its sync file
+    /// signalled, as the kernel noted; none before, or if reading it fails, which
+    /// is logged once.
+    pub fn took(&self) -> Option<Duration> {
+        let at = rusty_drm::signalled_at(&self.sync_file).inspect_err(|e| {
+            static LOGGED: Once = Once::new();
+            LOGGED.call_once(|| eprintln!("The GPU's time a frame is not known: reading a sync file failed: {e}"));
+        });
+        at.ok()?.and_then(|at| at.checked_sub(self.submitted))
+    }
+}
+
+impl AsFd for Frame {
+    /// Its sync file.
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.sync_file.as_fd()
     }
 }
 
@@ -953,13 +983,16 @@ mod tests {
         (target, pixel)
     }
 
-    /// Waits for a frame drawn, by the sync file `Gpu::draw` gave, if any.
-    fn drawn(sync_file: Option<OwnedFd>) {
-        if let Some(drawn) = sync_file {
-            let timeout = Timespec::try_from(TIMEOUT).unwrap();
-            let polled = poll(&mut [PollFd::new(&drawn, PollFlags::IN)], Some(&timeout)).unwrap();
-            assert_eq!(polled, 1, "not drawn in time");
-        }
+    /// Waits for the frame `Gpu::draw` gave, if any, to be drawn, and returns how
+    /// long the GPU took for it: some time, no longer than since it was submitted.
+    fn drawn(frame: Option<Frame>) -> Option<Duration> {
+        let frame = frame?;
+        let timeout = Timespec::try_from(TIMEOUT).unwrap();
+        let polled = poll(&mut [PollFd::new(&frame, PollFlags::IN)], Some(&timeout)).unwrap();
+        assert_eq!(polled, 1, "not drawn in time");
+        let took = frame.took().expect("the GPU's time for the frame");
+        assert!(took > Duration::ZERO && took <= clock(ClockId::Monotonic) - frame.submitted, "{took:?}");
+        Some(took)
     }
 
     /// The host's first card, and its GPU, through the driver in
@@ -1005,7 +1038,8 @@ mod tests {
     /// its edge blended into the panel over about a pixel; and the panel's title,
     /// its d upright and not mirrored. Then turned, then with an app's view, then
     /// with a box before the panel, one behind it, an app's view with a box in its
-    /// volume, and the most boxes a frame draws.
+    /// volume, and the most boxes a frame draws. The GPU's time is known of some
+    /// of these frames.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -1014,8 +1048,11 @@ mod tests {
         let (mut target, pixel) = buffer(&card, &gpu, width, height);
         let ring = Ring::new(&gpu.name);
         let none = Default::default();
+        // The frames the GPU's time is known of.
+        let mut timed = 0;
         let mut draw = |orientation, shown: &Panels, boxes: &[&[Cuboid]]| {
-            drawn(gpu.draw(&mut target, &scene(&ring, orientation, None, shown, boxes)).unwrap());
+            let frame = gpu.draw(&mut target, &scene(&ring, orientation, None, shown, boxes)).unwrap();
+            timed += usize::from(drawn(frame).is_some());
         };
         draw(Quat::IDENTITY, &none, &[]);
         assert!(near(pixel(0, 0), [5, 5, 20]), "background {:?}", pixel(0, 0));
@@ -1234,6 +1271,7 @@ mod tests {
             let expected = if n < VIEW_BOXES { lit } else { without };
             assert!(near(pixel(x, y), expected), "box {n} alone: {:?}, not {expected:?}", pixel(x, y));
         }
+        assert!(timed > 0, "no frame's GPU time was known");
     }
 
     /// The scene seen ahead side by side, a half to each eye, drawn into a buffer
