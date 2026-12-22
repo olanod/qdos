@@ -123,7 +123,9 @@ draws with.
   the only layout its planes read, in memory it can scan out. The GPU imports each
   as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
-  next frame drawn once the last is shown. Each display buffer has a vertex buffer
+  next frame drawn once the last is shown. The first turns the display off, then sets
+  its mode: the kernel starts the link again only as the mode changes, and a link
+  lost meanwhile would stay dark. Each display buffer has a vertex buffer
   of its own, of about 6 MB, which its frame's boxes and then its quads' vertices
   are copied into, once its last frame is drawn: every box and every panel at its
   most.
