@@ -17,9 +17,10 @@
 //! drawn for each eye, each on its half, while the display shown is of that size;
 //! else once, for the head's eye. Their DisplayPort sink shows a picture
 //! again only after a fresh lease and mode set, so the shell asks to be started
-//! afresh (`qdos::RESTART`) as the connector shown changes, which it does as their
-//! mode changes or they are unplugged, or `SETTLE` after their display came back
-//! to the mode kept, if it did not change before.
+//! afresh (`qdos::RESTART`) as the connector shown changes, or `SETTLE` after their
+//! display came back to the mode kept, if it did not change before. While their
+//! mode changes, that connector is disconnected: the display is kept, and the shell
+//! asks once a connector is connected, or `AWAY` after.
 
 mod device;
 mod display;
@@ -31,7 +32,7 @@ mod views;
 use std::{
     env,
     error::Error,
-    fmt,
+    fmt, mem,
     os::fd::{FromRawFd, OwnedFd},
     path::Path,
     process::ExitCode,
@@ -66,6 +67,10 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// the mode kept, when its connector does not say: on the board, a set up afresh
 /// 30 ms after showed nothing.
 const SETTLE: Duration = Duration::from_secs(3);
+/// How long a display whose connector is disconnected is kept: the glasses change
+/// their mode within 11 s on the board, mostly 1.4 s. Then it is set up afresh, as
+/// another connector may be connected, or this one unannounced.
+const AWAY: Duration = Duration::from_secs(15);
 /// The diagonal field of view of a display not known as glasses: a guess.
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
 /// How often the pace of the frames is logged.
@@ -95,6 +100,11 @@ enum Screen {
     Waiting { card: String, lease: OwnedFd, look: Look },
     /// One shown, and when the frame committed last must be shown by.
     Shown { display: Box<Display>, due: Instant },
+    /// One shown whose connector was disconnected, as while the glasses change their
+    /// mode: kept, and left alone, until a connector is connected, or at most `until`.
+    /// With its lease closed, the kernel probes the glasses, and may light them: on
+    /// the board they then came back late, or without their stereo mode.
+    Away { display: Box<Display>, until: Instant },
 }
 
 /// When to look at a display waiting.
@@ -128,12 +138,14 @@ impl Screen {
     }
 
     /// When the loop must look again without an event: when the frame committed
-    /// last must be shown by, or when to look at the lease again.
+    /// last must be shown by, when to look at the lease again, or until when a display
+    /// away is kept.
     fn deadline(&self) -> Option<Instant> {
         match self {
             Screen::None => None,
             Screen::Waiting { look, .. } => look.due(),
             Screen::Shown { due, .. } => Some(*due),
+            Screen::Away { until, .. } => Some(*until),
         }
     }
 }
@@ -260,15 +272,20 @@ fn run(connection: OwnedFd) -> Result<End> {
         }
         while let Some(update) = system.try_next()? {
             match update {
-                // After a `Lagged` the system takes back the lease shown, and gives
+                // After a `Lagged` the system takes back the lease held, and gives
                 // another.
-                Update::Display { info, .. } if screen.display().is_some_and(|display| display.card == info.card) => {
-                    return Err(format!("display {} was given again: the lease shown was taken back", info.card).into());
-                }
-                Update::Display { info, lease } if screen.display().is_none() => {
-                    eprintln!("Display {} given", info.card);
-                    screen = Screen::Waiting { card: info.card, lease, look: Look::Now };
-                }
+                Update::Display { info, lease } => match &screen {
+                    Screen::Shown { display, .. } | Screen::Away { display, .. } => {
+                        if display.card == info.card {
+                            let why = format!("display {} was given again: its lease was taken back", info.card);
+                            return Err(why.into());
+                        }
+                    }
+                    Screen::None | Screen::Waiting { .. } => {
+                        eprintln!("Display {} given", info.card);
+                        screen = Screen::Waiting { card: info.card, lease, look: Look::Now };
+                    }
+                },
                 // New glasses replace those held, which after a `Lagged` were taken back.
                 Update::Glasses { info, fd } => {
                     let model = glasses::model(info.vendor, info.product)
@@ -293,18 +310,26 @@ fn run(connection: OwnedFd) -> Result<End> {
                 // A keyboard given again, after a `Lagged`, replaces the one taken back.
                 Update::Input { info, fd } => keyboards.add(&info, fd),
                 Update::Event(Event::Input(InputEvent::DeviceRemoved(id))) => keyboards.remove(id),
-                // However it changed, its link may have been trained again, or be
-                // about to be.
+                // The link of a connector still connected may have been trained again, or
+                // be about to be; one connected again needs a fresh lease and mode set.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
-                    Screen::Shown { display, .. } if display.connector == info.name => {
-                        let (card, state) = (&display.card, if info.connected { "changed" } else { "disconnected" });
-                        return Ok(End::Afresh(format!("display {card} {} {state}", info.name)));
-                    }
                     Screen::Waiting { look, .. } => *look = Look::Now,
+                    Screen::Shown { display, .. } if display.connector == info.name && info.connected => {
+                        return Ok(End::Afresh(format!("display {} {} changed", display.card, info.name)));
+                    }
+                    Screen::Shown { display, .. } if display.connector == info.name => {
+                        eprintln!("Display {} {} disconnected: kept for its return", display.card, info.name);
+                        if let Screen::Shown { display, .. } = mem::replace(&mut screen, Screen::None) {
+                            screen = Screen::Away { display, until: Instant::now() + AWAY };
+                        }
+                    }
+                    Screen::Away { display, .. } if info.connected => {
+                        return Ok(End::Afresh(format!("display {}: {} connected", display.card, info.name)));
+                    }
                     _ => {}
                 },
                 Update::Event(Event::Display(DisplayEvent::Lost { card })) => match &screen {
-                    Screen::Shown { display, .. } if display.card == card => {
+                    Screen::Shown { display, .. } | Screen::Away { display, .. } if display.card == card => {
                         return Err(format!("display {card} was lost").into());
                     }
                     Screen::Waiting { card: given, .. } if *given == card => screen = Screen::None,
@@ -313,6 +338,12 @@ fn run(connection: OwnedFd) -> Result<End> {
                 Update::Event(Event::System(SystemEvent::Stopping)) => return Ok(End::Stopped),
                 _ => {}
             }
+        }
+        if let Screen::Away { display, until } = &screen
+            && Instant::now() >= *until
+        {
+            let (card, kept) = (&display.card, AWAY.as_secs());
+            return Ok(End::Afresh(format!("display {card}: no connector was connected within {kept} s")));
         }
         // Settled with no change of the connector shown, the glasses' display is set up
         // afresh as well; one not shown yet will be.

@@ -346,7 +346,7 @@ fn what_the_system_leaves_is_killed() {
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_breaks_the_protocol_is_killed() {
     let ended = ["app: App test sent a second Hello", "App test ended: signal 9", AGAIN];
-    app_ends("an_app_that_breaks_the_protocol_is_killed", "second-hello", &ended);
+    app_ends("an_app_that_breaks_the_protocol_is_killed", "second-hello", &ended, AGAIN_IN_2);
 }
 
 /// The stand-in forks a child, then exits once it has the state: the daemon kills
@@ -355,7 +355,7 @@ fn an_app_that_breaks_the_protocol_is_killed() {
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_exits_leaves_the_system_running() {
     let ended = ["app: App test ended: exit code 0", AGAIN];
-    app_ends("an_app_that_exits_leaves_the_system_running", "exit", &ended);
+    app_ends("an_app_that_exits_leaves_the_system_running", "exit", &ended, AGAIN_IN_2);
 }
 
 /// The stand-in forks a child, then exits once it has the state, asking to be
@@ -365,7 +365,7 @@ fn an_app_that_exits_leaves_the_system_running() {
 #[ignore = "boots a VM; run with `just smoke`"]
 fn an_app_that_asks_is_started_afresh() {
     let ended = ["app: App test asked to be started afresh", AGAIN];
-    app_ends("an_app_that_asks_is_started_afresh", "restart", &ended);
+    app_ends("an_app_that_asks_is_started_afresh", "restart", &ended, AGAIN);
 }
 
 /// The stand-in forks a child, then fills memory: past its cgroup's limit the
@@ -376,34 +376,37 @@ fn an_app_that_asks_is_started_afresh() {
 fn an_app_that_runs_out_of_memory_is_killed() {
     let oom = "App test was killed for want of memory: it reached its memory limit";
     let ended = ["App test ended: signal 9", oom, AGAIN];
-    app_ends("an_app_that_runs_out_of_memory_is_killed", "oom", &ended);
+    app_ends("an_app_that_runs_out_of_memory_is_killed", "oom", &ended, AGAIN_IN_2);
 }
 
 /// The daemon's line once the stand-in ended for the first time: it is started
 /// again, and does the same at each run.
 const AGAIN: &str = "app: App test: starting again in 1 s";
+/// And its line once it ended again, unless it asked: the wait doubled.
+const AGAIN_IN_2: &str = "app: App test: starting again in 2 s";
 
 /// Boots with `qd.user-test={word}` and requires the daemon's lines `ended`, in
-/// order, then its second start of the stand-in, which does the same and ends, and
-/// the supervisor's reap of the first run's child before the system stops on
-/// ctrl-alt-del, in the wait before a third start, and nothing left at the stop.
+/// order, then its second start of the stand-in, which does the same and ends with
+/// the daemon's line `again`, and the supervisor's reap of the first run's child
+/// before the system stops on ctrl-alt-del, in the wait before a third start, and
+/// nothing left at the stop.
 /// Each start had a new cgroup. The reap is not ordered against the daemon's lines:
 /// an OOM kill takes the child with the stand-in. Of the stand-in only the child's
 /// pid, printed before its end: what it prints after races its kill.
-fn app_ends(test: &str, word: &str, ended: &[&str]) {
+fn app_ends(test: &str, word: &str, ended: &[&str], again: &str) {
     let mut vm = Vm::boot(test, &format!("qd.user-test={word}"));
-    let (started_again, again_in_2) = (" INFO app: Started app test (pid ", "app: App test: starting again in 2 s");
+    let started_again = " INFO app: Started app test (pid ";
     // Reaped by the supervisor, its parent once the stand-in is gone.
     let reaped = |log: &str| child_reaped(log).is_some_and(|line| log.contains(&line));
     let mut before_stop = String::new();
     if vm.booted() {
-        let again = |log: &str| ended.last().is_some_and(|last| after(log, last, again_in_2));
-        vm.wait_until(USER_TIMEOUT * 2, |log| again(log) && reaped(log));
+        let ended_again = |log: &str| ended.last().is_some_and(|last| after(log, last, again));
+        vm.wait_until(USER_TIMEOUT * 2, |log| ended_again(log) && reaped(log));
         before_stop = vm.log();
         vm.end("ctrl-alt-delete");
     }
     let stopped = ["System shutting down", UNMOUNT_MARKER, POWER_OFF];
-    vm.check_board(BOOT_MARKERS, &[ended, &[started_again, again_in_2], &stopped].concat());
+    vm.check_board(BOOT_MARKERS, &[ended, &[started_again, again], &stopped].concat());
     let log = vm.log();
     let child = child_reaped(&log);
     assert!(reaped(&before_stop), "the stand-in's child ({child:?}) was not killed before the stop");

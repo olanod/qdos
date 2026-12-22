@@ -69,7 +69,8 @@ pub mod tokio;
 
 pub const VERSION: u32 = 6;
 
-/// The exit code of an app that asks to be started afresh: its end is no failure.
+/// The exit code of an app that asks to be started afresh: its end is no failure,
+/// and the wait before its next start does not grow.
 /// It is `EX_TEMPFAIL` of `sysexits.h`, "try again later".
 pub const RESTART: u8 = 75;
 

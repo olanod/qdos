@@ -88,10 +88,11 @@ commits only once every essential app has said it ("Health and the watchdog").
 The system process is the apps' supervisor. An app that ends, breaks the protocol
 and is killed, or does not start is started again as the companion is: after 1 s,
 doubled after each run shorter than 60 s, up to 32 s. An app that exits with
-`qdos::RESTART` asks to be started afresh: its end is no failure. Each start is
-afresh: a new process in a new cgroup, with a new connection, over which it gets
-the state again after its Hello, and its devices; the last run's cgroup was killed whole and is
-removed first, or the start fails, and its devices were revoked. All its runs write
+`qdos::RESTART` asks to be started afresh: its end is no failure, and it is started
+again after 1 s, however often it asks. Each start is afresh: a new process in a
+new cgroup, with a new connection, over which it gets the state again after its
+Hello, and its devices; the last run's cgroup was killed whole and is removed
+first, or the start fails, and its devices were revoked. All its runs write
 to one pipe, read at its share of the log. Every app is told whether each app runs
 or ended (`apps::Event`), so that a UI can show one that keeps failing. An app's
 end never restarts or powers off the machine: the fix for an app that fails is the
@@ -232,10 +233,15 @@ draws with.
   it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
   side by side at 3840x1080. Any other mode, the one they start in or one they
   switch to themselves, as at a long press of the rocker's up, is set back, at most
-  3 times a run. Their DisplayPort sink shows a picture again only after a fresh
-  lease and mode set, so the shell exits with `qdos::RESTART` whenever the
-  connector shown changes, as it does when they change mode or are unplugged, and
-  3 s after their display came back to the mode kept if it did not change before.
+  3 times a run. It is first asked 2 s after they are given: set earlier, they may
+  ignore it. Their DisplayPort sink shows a picture again only after a fresh
+  lease and mode set, so the shell exits with `qdos::RESTART` when the connector
+  shown changes, and 3 s after their display came back to the mode kept if it did
+  not change before. While they change mode their connector is disconnected: the
+  shell keeps the lease, draws nothing, and exits once a connector is connected, or
+  after 15 s, as when they are unplugged. With the lease closed the kernel probes
+  the glasses, and may light them, as they change: on the A7Z they then came back
+  late or without stereo.
   The shell takes the display's mode of the stereo mode's size over the one it
   prefers, and that one if no CRTC shows the other; glasses given after the
   display was found start it afresh, to take it. On the A7Z, 3840x1080 at 60 Hz
@@ -254,8 +260,8 @@ draws with.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss
   or new lease, or no GPU at all ends it with a line that says why, and the system
-  starts it again, as any app. While its display has no connected connector, it
-  looks again every second; a mode it cannot show waits for a connector to change.
+  starts it again, as any app. A display given with no connector connected is looked
+  at again every second; a mode it cannot show waits for a connector to change.
 
 ## The image
 
