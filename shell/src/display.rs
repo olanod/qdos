@@ -10,7 +10,6 @@
 
 use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
-    slice,
     time::Duration,
 };
 
@@ -52,7 +51,7 @@ pub struct Display {
     next: usize,
     /// The frame committed last, unless the GPU had drawn it by then.
     committed: Option<Frame>,
-    /// What turns its CRTC off, before the first commit.
+    /// What a commit before the first sets: the CRTC off.
     off: Change,
     /// What the first commit sets besides the frame: the mode.
     modeset: Option<Vec<Change>>,
@@ -114,13 +113,13 @@ impl Display {
                         set(plane, &at_plane, "CRTC_W", width.into())?,
                         set(plane, &at_plane, "CRTC_H", height.into())?,
                     ];
-                    let off = set(crtc, &at_crtc, "ACTIVE", 0)?;
                     let first = set(plane, &at_plane, "FB_ID", fb.into())?;
                     let tested = [&modeset[..], &[first]].concat();
                     if let Err(e) = rusty_drm::commit(&lease, TEST, &tested) {
                         why = Some(e);
                         continue;
                     }
+                    let off = set(crtc, &at_crtc, "ACTIVE", 0)?;
                     let in_fence = find(&at_plane, "IN_FENCE_FD")?.id;
                     let shown = buffer(&lease, gpu, width, height, dumb, fb)?;
                     let (dumb, fb) = framebuffer(&lease, width, height)?;
@@ -160,15 +159,15 @@ impl Display {
 
     /// Draws `scene` into the buffer not shown and commits it, to be shown at the
     /// vblank after the GPU drew it; the lease reads a page-flip event then. The
-    /// first commit turns the display off, then sets the mode too: the kernel starts
-    /// the link again only as the mode changes, and one lost meanwhile, as by glasses
-    /// unplugged, would stay dark.
+    /// first commit sets the mode too, after one that turns the CRTC off: set again on
+    /// a CRTC left on in it, a mode changes nothing, and a link that failed or was lost
+    /// since, as by glasses unplugged, would stay off.
     pub fn show(&mut self, gpu: &Gpu, scene: &Scene) -> Result<()> {
         let Buffer { fb, target } = &mut self.buffers[self.next];
         let frame = gpu.draw(target, scene)?;
         let mut flags = rusty_drm::NONBLOCK | rusty_drm::PAGE_FLIP_EVENT;
         if self.modeset.is_some() {
-            rusty_drm::commit(&self.lease, rusty_drm::ALLOW_MODESET, slice::from_ref(&self.off))
+            rusty_drm::commit(&self.lease, rusty_drm::ALLOW_MODESET, &[self.off])
                 .map_err(failed("turning the display off"))?;
             flags |= rusty_drm::ALLOW_MODESET;
         }
