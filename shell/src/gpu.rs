@@ -2,12 +2,13 @@
 //! it draws the scene into the display's buffers, imported as linear images, each
 //! with a depth buffer of its own and a vertex buffer of its frame's boxes and quads'
 //! vertices. First the boxes, in one draw, each an instance of the unit cube
-//! uploaded as it opens, opaque and writing depth; then the quads, blended, with
-//! one texture uploaded as it opens, and tested against the boxes' depth but not
-//! writing it, so that a box hides what is behind it and the quads still blend
-//! over each other in their order. Side by side, each eye's half is drawn so in
-//! turn, through its own clip, from the same boxes and vertices, copied once. The
-//! shell's Vulkan calls, all `unsafe`, are here: Vulkan's API is C's.
+//! uploaded as it opens, opaque and writing depth; then the quads, with one texture
+//! uploaded as it opens: the opaque ones that come first on their panels, then the
+//! others, blended. They are tested against the boxes' depth but do not write it, so
+//! that a box hides what is behind it and the quads still go over each other in
+//! their order. Side by side, each eye's half is drawn so in turn, through its own
+//! clip, from the same boxes and vertices, copied once. The shell's Vulkan calls,
+//! all `unsafe`, are here: Vulkan's API is C's.
 
 use std::{
     ffi::CStr,
@@ -82,8 +83,10 @@ pub struct Gpu {
     /// What draws the boxes, and the unit cube's points, then its triangles' indices.
     boxes: Pipeline,
     cube: vk::Buffer,
-    /// What draws the quads, and the texture, as its fragment shader samples it.
-    quads: Pipeline,
+    /// What draws the opaque quads, and the blended ones, whose layouts are alike,
+    /// and the texture, as the blended ones' fragment shader samples it.
+    opaque: Pipeline,
+    blended: Pipeline,
     texture_set: vk::DescriptorSet,
     commands: vk::CommandPool,
     /// As the driver names it.
@@ -199,7 +202,9 @@ impl Gpu {
                         ],
                     },
                 ],
-                solid: true,
+                closed: true,
+                fragment: c"fs_main",
+                blended: false,
             };
             let quads = Draws {
                 shaders: QUAD_SHADERS,
@@ -213,9 +218,13 @@ impl Gpu {
                         (rgba, mem::offset_of!(Vertex, color)),
                     ],
                 }],
-                solid: false,
+                closed: false,
+                fragment: c"fs_main",
+                blended: true,
             };
-            let (boxes, quads) = (pipeline(&device, render_pass, &boxes)?, pipeline(&device, render_pass, &quads)?);
+            let opaque = Draws { fragment: c"fs_opaque", blended: false, ..quads };
+            let made = |draws| pipeline(&device, render_pass, draws);
+            let (boxes, opaque, blended) = (made(&boxes)?, made(&opaque)?, made(&quads)?);
             let (points, triangles) = &*CUBE;
             let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
             let (cube, _, at) = mapped(&device, &memory, size_of_val(points) + size_of_val(triangles), usage)?;
@@ -234,7 +243,8 @@ impl Gpu {
                 render_pass,
                 boxes,
                 cube,
-                quads,
+                opaque,
+                blended,
                 texture_set,
                 commands,
                 name,
@@ -389,7 +399,7 @@ impl Gpu {
             }
             // Then the quads: each layer's after the last's, drawn over them, as many
             // as fit, its parts copied in turn, the vertices' one copy in a frame;
-            // then drawn for each eye, each layer through its clip.
+            // then drawn for each eye, each layer by its pipeline through its clip.
             let mut end = 0;
             let layers = scene.layers().map(|parts| {
                 let first = end;
@@ -400,13 +410,14 @@ impl Gpu {
                 }
                 (first as u32, (end - first) as u32)
             });
-            device.cmd_bind_pipeline(commands, graphics, self.quads.handle);
-            device.cmd_bind_descriptor_sets(commands, graphics, self.quads.layout, 0, &[self.texture_set], &[]);
+            device.cmd_bind_descriptor_sets(commands, graphics, self.blended.layout, 0, &[self.texture_set], &[]);
             device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
             for eye in &eyes {
                 view(eye);
-                for ((first, count), clip) in layers.iter().zip([&eye.world, &eye.on_head]) {
-                    device.cmd_push_constants(commands, self.quads.layout, vertex, 0, bytes(clip));
+                let draws = [(&self.opaque, &eye.world), (&self.blended, &eye.world), (&self.blended, &eye.on_head)];
+                for ((first, count), (pipeline, clip)) in layers.iter().zip(draws) {
+                    device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
+                    device.cmd_push_constants(commands, pipeline.layout, vertex, 0, bytes(clip));
                     device.cmd_draw(commands, *count, 1, *first, 0);
                 }
             }
@@ -842,16 +853,20 @@ unsafe fn render_pass(device: &ash::Device) -> Result<vk::RenderPass> {
 /// What a pipeline draws, and how, its vertex shader's push constants a clip
 /// `Matrix`.
 struct Draws<'a> {
-    /// Its shaders, as the build script compiled them.
+    /// Its shaders, as the build script compiled them, and which of them is its
+    /// fragment shader.
     shaders: &'a [u8],
+    fragment: &'a CStr,
     /// The layouts of its descriptor sets.
     sets: &'a [vk::DescriptorSetLayout],
     /// Its vertex buffers, in order: the vertex shader's inputs, at its locations
     /// from 0 on.
     bindings: &'a [Binding<'a>],
-    /// Opaque and closed: culled where it faces away, and writing its depth. Else
-    /// blended by straight alpha over what is drawn, and only tested against it.
-    solid: bool,
+    /// Closed: culled where it faces away, and writing its depth. Else only tested
+    /// against the depth.
+    closed: bool,
+    /// Blended by straight alpha over what is drawn, rather than drawn opaque.
+    blended: bool,
 }
 
 /// The records of a vertex buffer: their size, whether one is read for each vertex
@@ -868,7 +883,7 @@ struct Binding<'a> {
 /// # Safety
 /// `device` is valid, and `render_pass` and the layouts of `draws` its.
 unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Draws) -> Result<Pipeline> {
-    let &Draws { shaders, sets, bindings: of, solid } = draws;
+    let &Draws { shaders, fragment, sets, bindings: of, closed, blended } = draws;
     let code = ash::util::read_spv(&mut Cursor::new(shaders)).map_err(failed("reading the shaders"))?;
     let vertex = vk::ShaderStageFlags::VERTEX;
     let constants = [vk::PushConstantRange::default().stage_flags(vertex).size(size_of::<Matrix>() as u32)];
@@ -892,7 +907,7 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::FRAGMENT)
                 .module(module)
-                .name(c"fs_main"),
+                .name(fragment),
         ];
         let vertices = vk::PipelineVertexInputStateCreateInfo::default()
             .vertex_binding_descriptions(&bindings)
@@ -903,18 +918,18 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
         // A triangle faces the eye whose corners go counter-clockwise on the screen.
         let raster = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(if solid { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
+            .cull_mode(if closed { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE })
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
         let samples =
             vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(true)
-            .depth_write_enable(solid)
+            .depth_write_enable(closed)
             .depth_compare_op(vk::CompareOp::GREATER);
         // Over what is drawn behind, by the alpha drawn.
         let blend = [vk::PipelineColorBlendAttachmentState::default()
-            .blend_enable(!solid)
+            .blend_enable(blended)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
             .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
             .src_alpha_blend_factor(vk::BlendFactor::ONE)
@@ -1033,13 +1048,11 @@ mod tests {
 
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
     /// the host's first card, read back through its dma-buf: the background in the
-    /// corners, the first panel, grey, in the middle, over which the background
-    /// shows a little, and over it the reticle, a disc drawn from its distance field,
-    /// its edge blended into the panel over about a pixel; and the panel's title,
-    /// its d upright and not mirrored. Then turned, then with an app's view, then
-    /// with a box before the panel, one behind it, an app's view with a box in its
-    /// volume, and the most boxes a frame draws. The GPU's time is known of some
-    /// of these frames.
+    /// corners, the first panel, grey, in the middle, and over it the reticle, a
+    /// about a pixel; and the panel's title, its d upright and not mirrored. Then
+    /// turned, then with an app's view, then with a box before the panel, one behind
+    /// it, an app's view with a box in its volume, and the most boxes a frame draws.
+    /// The GPU's time is known of some of these frames.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
@@ -1058,11 +1071,11 @@ mod tests {
         assert!(near(pixel(0, 0), [5, 5, 20]), "background {:?}", pixel(0, 0));
         assert!(near(pixel(width - 1, height - 1), [5, 5, 20]), "background {:?}", pixel(width - 1, height - 1));
         // The panel reaches 151 pixels down, below its label: grey, darker than at its
-        // top, with a fifth of the background's blue over its red and green.
+        // top.
         let (middle, row) = (width / 2, height / 2);
         let [r, g, b] = pixel(middle, row + 100);
         assert!(
-            r == g && (2..=4).contains(&(i16::from(b) - i16::from(r))) && (110..140).contains(&r),
+            r == g && g == b && (145..165).contains(&r),
             "the first panel {:?}",
             [r, g, b]
         );
@@ -1092,9 +1105,9 @@ mod tests {
         // panel, where the world's clip puts its quad: from its top left (its last
         // corner) to its bottom right (its second).
         let ahead = scene(&ring, Quat::IDENTITY, None, &none, &[]);
-        let ([world, _], eyes) = (ahead.layers(), ahead.eyes([width, height]));
+        let ([world, labels, _], eyes) = (ahead.layers(), ahead.eyes([width, height]));
         let [eye] = &eyes[..] else { panic!("{eyes:?}") };
-        let d = world[0][6..].chunks(6).nth(1).unwrap();
+        let d = labels[0].chunks(6).nth(1).unwrap();
         let screen = |at| screen(eye, height, at);
         let ([left, top], [right, bottom]) = (screen(d[5].at), screen(d[1].at));
         // Its quad set at 1 px an em, the baseline at 0: where a point in ems from
@@ -1188,16 +1201,11 @@ mod tests {
         let seen = faces(&ahead);
         assert_eq!(seen.len(), 3);
         assert!(seen.iter().all(|a| seen.iter().filter(|b| a[0].abs_diff(b[0]) > 20).count() == 2), "{seen:?}");
-        // A box behind the first panel, which blends over its face by the panel's
-        // alpha, as it does over the background beside it.
+        // A box behind the first panel does not show through it.
         let (at, half) = ([-0.5, 0.0, -3.0], 0.15);
         draw(Quat::IDENTITY, &none, &[&[cuboid(at, Quat::IDENTITY, [2.0 * half; 3], rgb)]]);
         let [x, y] = screen([at[0], at[1], at[2] + half]).map(|at| at as u32);
-        let (panel, behind) = (pixel(middle + 100, row).map(f32::from), pixel(x, y).map(f32::from));
-        let through = 1.0 - 204.0 / 255.0;
-        let face = lit(rgb, [0.0, 0.0, 1.0]);
-        let expected: [f32; 3] = std::array::from_fn(|c| panel[c] + through * (face[c] - BACKGROUND[c] * 255.0));
-        assert!(behind.iter().zip(expected).all(|(b, e)| (b - e).abs() <= 3.0), "behind {behind:?}, not {expected:?}");
+        assert_eq!(pixel(x, y), pixel(middle + 100, y), "behind the panel");
         // An app's view with a box in its volume, at rest, turned to show three of
         // its faces: the middle of each is the box's colour as the light shades that
         // face, the view behind it hidden; and every pixel of the box is within the
@@ -1295,7 +1303,7 @@ mod tests {
         };
         draw(&[]);
         let ahead = scene(&ring, Quat::IDENTITY, stereo, &none, &[]);
-        let ([world, _], eyes) = (ahead.layers(), ahead.eyes([width, height]));
+        let ([world, ..], eyes) = (ahead.layers(), ahead.eyes([width, height]));
         let [left_eye, right_eye] = &eyes[..] else { panic!("{eyes:?}") };
         assert_eq!([left_eye.x, left_eye.width, right_eye.x, right_eye.width], [0, 640, 640, 640]);
         let row = height / 2;
@@ -1305,7 +1313,7 @@ mod tests {
             }
         }
         let grey = pixel(320, row + 100);
-        assert!(grey[0] == grey[1] && (110..140).contains(&grey[0]), "the first panel {grey:?}");
+        assert!(grey[0] == grey[2] && (145..165).contains(&grey[0]), "the first panel {grey:?}");
         assert_eq!(pixel(640 + 320, row + 100), grey, "the first panel on the right");
         // On row `y` of `eye`'s half, the first and the last pixel whose colour
         // `is`, if any.

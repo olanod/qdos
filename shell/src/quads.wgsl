@@ -1,6 +1,7 @@
 // What the shell draws: quads, each two triangles of `scene.rs`'s vertices, in the
 // shape the atlas's distance field has where they sample it, blended over what is
-// behind them by their alpha. A solid quad samples where the field is all inside.
+// behind them by their alpha. A solid quad samples where the field is all inside;
+// the opaque ones that come first on a panel are drawn by `fs_opaque`, unsampled.
 // Each draw's `clip` takes its quads' space to clip space.
 
 var<immediate> clip: mat4x4<f32>;
@@ -35,4 +36,10 @@ fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
     let half_pixel = max(0.5 * fwidth(field), 1e-3);
     let inside = smoothstep(0.5 - half_pixel, 0.5 + half_pixel, field);
     return vec4(corner.color.rgb, corner.color.a * inside);
+}
+
+// An opaque quad, solid: its colour, as `fs_main` would blend it, all of it.
+@fragment
+fn fs_opaque(corner: Corner) -> @location(0) vec4<f32> {
+    return corner.color;
 }
