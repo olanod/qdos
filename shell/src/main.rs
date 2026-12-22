@@ -101,7 +101,7 @@ enum Screen {
     /// One shown, and when the frame committed last must be shown by.
     Shown { display: Box<Display>, due: Instant },
     /// One shown whose connector was disconnected, as while the glasses change their
-    /// mode: kept, and left alone, until a connector is connected, or until when.
+    /// mode: kept, and left alone, until a connector is connected, or at most `until`.
     /// With its lease closed, the kernel probes the glasses, and may light them: on
     /// the board they then came back late, or without their stereo mode.
     Away { display: Box<Display>, until: Instant },
@@ -272,7 +272,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         }
         while let Some(update) = system.try_next()? {
             match update {
-                // After a `Lagged` the system takes back the lease shown, and gives
+                // After a `Lagged` the system takes back the lease held, and gives
                 // another.
                 Update::Display { info, lease } => match &screen {
                     Screen::Shown { display, .. } | Screen::Away { display, .. } => {

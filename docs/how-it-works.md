@@ -233,7 +233,8 @@ draws with.
   it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,
   side by side at 3840x1080. Any other mode, the one they start in or one they
   switch to themselves, as at a long press of the rocker's up, is set back, at most
-  3 times a run. Their DisplayPort sink shows a picture again only after a fresh
+  3 times a run. It is first asked 2 s after they are given: set earlier, they may
+  ignore it. Their DisplayPort sink shows a picture again only after a fresh
   lease and mode set, so the shell exits with `qdos::RESTART` when the connector
   shown changes, and 3 s after their display came back to the mode kept if it did
   not change before. While they change mode their connector is disconnected: the
@@ -259,8 +260,8 @@ draws with.
 - **Failures:** each wait for the GPU has a timeout of 2 s, and a frame not shown 5 s
   after its commit counts as a hang. A timeout, a failed call, the display's loss
   or new lease, or no GPU at all ends it with a line that says why, and the system
-  starts it again, as any app. While its display has no connected connector, it
-  looks again every second; a mode it cannot show waits for a connector to change.
+  starts it again, as any app. A display given with no connector connected is looked
+  at again every second; a mode it cannot show waits for a connector to change.
 
 ## The image
 

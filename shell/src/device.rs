@@ -34,6 +34,11 @@ const START: Duration = Duration::from_secs(1);
 /// The longest a command to the controller may take to go, while frames wait: on
 /// the board, one went and was answered within 3 ms.
 const COMMAND: Duration = Duration::from_millis(20);
+/// How long after the glasses are given their display's mode is asked, and so set, and
+/// asked again, while they are there, if the question did not go:
+/// on the board, a mode set 0.2 s after their USB device came was mostly ignored or
+/// taken late, though they said it was set. From 0.5 s after, it was always taken.
+const READY: Duration = Duration::from_secs(2);
 /// The most lines of the controller's messages logged in a second.
 const NOTES: u32 = 4;
 /// The most times a run sets the display back to the mode kept.
@@ -45,6 +50,8 @@ pub struct Device {
     imu: Endpoints,
     controller: Endpoints,
     fusion: Fusion,
+    /// When to ask the display's mode, until it is asked.
+    ask_at: Option<Instant>,
     /// The display's mode, once the glasses said it.
     mode: Option<Mode>,
     /// The times it was set back to the mode kept.
@@ -93,7 +100,7 @@ fn step(was: Option<Mode>, said: Mode, kept: Mode) -> Step {
 
 impl Device {
     /// Starts the motion sensor of the glasses `info`, of `model`, whose device's
-    /// file is `file`, asks their display's mode, and says so.
+    /// file is `file`, and says so. Their display's mode is asked `READY` after.
     pub fn start(info: &GlassesInfo, model: &'static Model, file: OwnedFd) -> Result<Device> {
         let descriptors = rusty_usb::descriptors(&file).map_err(failed("reading the glasses' descriptors"))?;
         let endpoints = |interface, what| {
@@ -105,15 +112,17 @@ impl Device {
         let queues = [(imu.input, SAMPLES), (controller.input, MESSAGES)]
             .map(|(address, transfers)| Queue { address, transfers, length: model.report });
         let reader = Reader::new(file, &queues).map_err(failed("queuing the glasses' transfers"))?;
-        let (fusion, noted) = (Fusion::default(), (Instant::now(), 0));
-        let device = Device { model, reader, imu, controller, fusion, mode: None, set_backs: 0, noted };
+        let (fusion, now) = (Fusion::default(), Instant::now());
+        let (ask_at, noted) = (Some(now + READY), (now, 0));
+        let device = Device { model, reader, imu, controller, fusion, ask_at, mode: None, set_backs: 0, noted };
         rusty_usb::write(&device.reader, device.imu.output, model.start, START)
             .map_err(failed("starting the motion sensor"))?;
-        device.send(model.ask_mode);
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
         Ok(device)
     }
 
+    /// Asks the display's mode once due; the sensor's reports, which come all the time,
+    /// have this called often enough.
     /// Takes in the reports that came: the sensor's into the orientation, and the
     /// controller's as what they tell, answered as the model says, each answer once.
     /// Recenters as the wearer asks, sets the display back to the mode kept, and
@@ -121,6 +130,10 @@ impl Device {
     /// Fails once the device is gone, which `rusty_usb::gone` tells, or a transfer
     /// failed too often.
     pub fn read(&mut self, name: &str) -> io::Result<Told> {
+        if self.ask_at.is_some_and(|at| Instant::now() >= at) {
+            // Again later if it did not go.
+            self.ask_at = (!self.send(self.model.ask_mode)).then(|| Instant::now() + READY);
+        }
         let (mut events, mut answers) = (Vec::new(), Vec::new());
         let Device { model, reader, imu, controller, fusion, .. } = self;
         reader.read(|endpoint, report| {
