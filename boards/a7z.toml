@@ -4,13 +4,16 @@ features = ["distro-linux"]
 # The T4-S3, plugged into the A7Z's USB.
 companion = "303a:1001"
 companion_firmware = { bin = "t4-s3", flash_mib = 16 }
-# The release sets Mesa's version: 3.25's 26.3 draws faster than 3.24's 26.1. After
-# raising it, check that `libraries` is still the driver's closure: nothing else does,
-# and a missing library shows only on the board, as the shell's "no Vulkan driver".
+# The release sets the Mesa that the driver below is built from: 3.25's 26.3 draws
+# faster than 3.24's 26.1. After raising it, rebuild that driver (`library_file`), and
+# check that `libraries` is still the closure of Alpine's own: nothing else does, and
+# a missing library shows only on the board, as the shell's "no Vulkan driver".
 alpine = "v3.25"
 # What its apps linked against Alpine's musl link and load: Mesa's Vulkan driver for
-# the GPU and the closure of its DT_NEEDED, musl among them. Their `lib/` and
-# `usr/lib/` are packed for a distro with such an app.
+# the GPU and the closure of the DT_NEEDED of Alpine's build of it, musl among them.
+# Our build, without a window system, needs none of X11's and Wayland's: they stay for
+# when it is dropped. Their `lib/` and `usr/lib/` are packed for a distro with such an
+# app.
 libraries = [
     "mesa-vulkan-imagination", "musl", "libgcc", "libstdc++", "libdrm", "zlib", "zstd-libs",
     "libxcb", "libx11", "libxshmfence", "libxau", "libxdmcp", "libbsd", "libmd",
@@ -63,6 +66,17 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 file = "../target/a7z/sun60i_dp.ko"
 sha256 = "86c96dbed3ff45ed5226f9fc5e0ea1264179cdc9fdc85642d563b278f47059b0"
 recipe = "dp_module"
+
+# Mesa checks in every fragment shader whether the pixel is discarded, also where
+# nothing can discard it, and the GPU then shades what is covered too. This build,
+# Mesa 26.3.2 with a7z-mesa.patch, checks only where it must: a screen of one colour
+# took 3.7 ms with it in place of 8.4. When `alpine` above is raised or `just lock`
+# moves Mesa, rebuild it (`just mesa_driver`, after setting both versions in
+# a7z-mesa.containerfile), or drop it once Mesa has the change (issue #70).
+[library_file."usr/lib/libvulkan_powervr_mesa.so"]
+file = "../target/a7z/mesa/libvulkan_powervr_mesa.so"
+sha256 = "d45376a6c1ab1287c1c296c203f5ff7c2a0d72d24d0a14cac511d70c60239300"
+recipe = "mesa_driver"
 
 # The GPU's firmware, 1.1.OS@6976702, in Imagination's linux-firmware fork only (the
 # `powervr` branch), and the licence it may be redistributed under.

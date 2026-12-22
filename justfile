@@ -213,6 +213,17 @@ dp_module:
     cp $"($repo)/work/obj/drivers/gpu/drm/sun4i/sun60i_dp.ko" target/a7z/; \
     print $"target/a7z/sun60i_dp.ko: SHA-256 (open --raw target/a7z/sun60i_dp.ko | hash sha256)"
 
+# In a container (podman or docker), which holds all it needs: Mesa's build tools are
+# Python, which stays in there. It builds with Alpine's packages as they are that day,
+# so a later build may give other bytes and need a new pin.
+# Build target/a7z/mesa/libvulkan_powervr_mesa.so, the GPU driver boards/a7z.toml takes in place of Alpine's.
+mesa_driver:
+    let engine = (which podman docker | get 0?.command); \
+    if $engine == null { error make { msg: "mesa_driver needs podman or docker" } }; \
+    ^$engine build -f boards/a7z-mesa.containerfile -o target/a7z/mesa boards; \
+    let driver = "target/a7z/mesa/libvulkan_powervr_mesa.so"; \
+    print $"($driver): SHA-256 (open --raw $driver | hash sha256)"
+
 # ── Run ──────────────────────────────────────────────────────────
 
 # Serial on stdio (ctrl-a x quits), gdb stub on localhost:1234. Arguments go on
