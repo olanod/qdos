@@ -238,7 +238,9 @@ draws with.
   ignore it. Their DisplayPort sink shows a picture again only after a fresh
   lease and mode set, so the shell exits with `qdos::RESTART` when the connector
   shown changes, and 3 s after their display came back to the mode kept if it did
-  not change before. While they change mode their connector is disconnected: the
+  not change before. Word that the connector is connected and prefers a mode of the
+  size shown is no change: the shell often finds the display before the system
+  tells of it. While they change mode their connector is disconnected: the
   shell keeps the lease, draws nothing, and exits once a connector is connected, or
   after 15 s, as when they are unplugged. With the lease closed the kernel probes
   the glasses, and may light them, as they change: on the A7Z they then came back

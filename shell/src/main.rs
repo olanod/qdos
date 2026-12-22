@@ -17,10 +17,11 @@
 //! drawn for each eye, each on its half, while the display shown is of that size;
 //! else once, for the head's eye. Their DisplayPort sink shows a picture
 //! again only after a fresh lease and mode set, so the shell asks to be started
-//! afresh (`qdos::RESTART`) as the connector shown changes, or `SETTLE` after their
-//! display came back to the mode kept, if it did not change before. While their
-//! mode changes, that connector is disconnected: the display is kept, and the shell
-//! asks once a connector is connected, or `AWAY` after.
+//! afresh (`qdos::RESTART`) as the connector shown changes, unless only to prefer a
+//! mode of the size shown, or `SETTLE` after their display came back to the mode
+//! kept, if it did not change before. While their mode changes, that connector is
+//! disconnected: the display is kept, and the shell asks once a connector is
+//! connected, or `AWAY` after.
 
 mod device;
 mod display;
@@ -314,6 +315,12 @@ fn run(connection: OwnedFd) -> Result<End> {
                 // be about to be; one connected again needs a fresh lease and mode set.
                 Update::Event(Event::Display(DisplayEvent::ConnectorChanged(info))) => match &mut screen {
                     Screen::Waiting { look, .. } => *look = Look::Now,
+                    // The shell often finds its display before the system tells of it: word
+                    // that it prefers a mode of the size shown is taken for that, not a change.
+                    Screen::Shown { display, .. }
+                        if display.connector == info.name
+                            && info.connected
+                            && info.preferred_mode.as_deref().is_some_and(|mode| display.in_mode(mode)) => {}
                     Screen::Shown { display, .. } if display.connector == info.name && info.connected => {
                         return Ok(End::Afresh(format!("display {} {} changed", display.card, info.name)));
                     }
