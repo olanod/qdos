@@ -4,10 +4,13 @@ features = ["distro-linux"]
 # The T4-S3, plugged into the A7Z's USB.
 companion = "303a:1001"
 companion_firmware = { bin = "t4-s3", flash_mib = 16 }
+# The release sets Mesa's version: 3.25's 26.3 draws faster than 3.24's 26.1. After
+# raising it, check that `libraries` is still the driver's closure: nothing else does,
+# and a missing library shows only on the board, as the shell's "no Vulkan driver".
+alpine = "v3.25"
 # What its apps linked against Alpine's musl link and load: Mesa's Vulkan driver for
 # the GPU and the closure of its DT_NEEDED, musl among them. Their `lib/` and
 # `usr/lib/` are packed for a distro with such an app.
-alpine = "v3.24"
 libraries = [
     "mesa-vulkan-imagination", "musl", "libgcc", "libstdc++", "libdrm", "zlib", "zstd-libs",
     "libxcb", "libx11", "libxshmfence", "libxau", "libxdmcp", "libbsd", "libmd",
