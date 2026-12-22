@@ -151,13 +151,14 @@ install board="qemu-x86" profile="release" distro="dev": (binaries board profile
     cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro distros/{{ distro }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the board's module files that are missing, the distro's apps, and the board's companion process and MCU firmware, each if named.
+# Build the daemon for `board` and what else the image carries: the board's module and library files that are missing, the distro's apps, and the board's companion process and MCU firmware, each if named.
 binaries board="qemu-x86" profile="release" distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
-    for module in ($cfg.module_file? | default {} | values) { \
-        if not ("boards" | path join $module.file | path exists) { just $module.recipe } \
-    }; \
     let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | uniq-by package); \
+    let library_files = (if ($apps | any {|app| $app.musl? | default false }) { $cfg.library_file? }); \
+    for built in ([$cfg.module_file? $library_files] | compact | each { values } | flatten) { \
+        if not ("boards" | path join $built.file | path exists) { just $built.recipe } \
+    }; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
     for app in $apps { \
         if ($app.musl? | default false) { just build_musl {{ board }} {{ profile }} $app.package } \
@@ -211,6 +212,17 @@ dp_module:
         drivers/gpu/drm/sun4i/sun60i_dp.ko; \
     cp $"($repo)/work/obj/drivers/gpu/drm/sun4i/sun60i_dp.ko" target/a7z/; \
     print $"target/a7z/sun60i_dp.ko: SHA-256 (open --raw target/a7z/sun60i_dp.ko | hash sha256)"
+
+# In a container (podman or docker), which holds all it needs: Mesa's build tools are
+# Python, which stays in there. It builds with Alpine's packages as they are that day,
+# so a later build may give other bytes and need a new pin.
+# Build target/a7z/mesa/libvulkan_powervr_mesa.so, the GPU driver boards/a7z.toml takes in place of Alpine's.
+mesa_driver:
+    let engine = (which podman docker | get 0?.command); \
+    if $engine == null { error make { msg: "mesa_driver needs podman or docker" } }; \
+    ^$engine build -f boards/a7z-mesa.containerfile -o target/a7z/mesa boards; \
+    let driver = "target/a7z/mesa/libvulkan_powervr_mesa.so"; \
+    print $"($driver): SHA-256 (open --raw $driver | hash sha256)"
 
 # ── Run ──────────────────────────────────────────────────────────
 

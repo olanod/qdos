@@ -1,0 +1,200 @@
+Mesa 26.3.2's PowerVR driver checks in every app's fragment shader whether the sample is
+masked off or discarded. With it the GPU takes each draw for one with holes, and shades
+what is covered. This patch leaves the check out of a draw that writes every attachment
+and reads none, and of one that blends, which the GPU keeps in order. It stays for a
+shader that discards, or writes a sample mask, depth or memory, and for a pipeline that
+may have a sample mask, more than one sample or alpha to coverage. A shader that writes
+memory with an early depth test gets one that discards nothing, or a draw above could
+hide it.
+boards/a7z.toml says what this gives and until when.
+
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -122,6 +122,7 @@
+       bool sample_shading;
+       bool sample_locations;
+       bool alpha_to_coverage;
++      bool sample_mask; /** Whether pipeline state may mask samples off. */
+       bool olchk_skip;
+    } uses;
+ 
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1828,7 +1828,7 @@
+ bool pco_nir_lower_images(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+ bool pco_nir_lower_interpolation(nir_shader *shader, pco_fs_data *fs);
+ bool pco_nir_lower_io(nir_shader *shader, pco_data *data);
+-bool pco_nir_lower_sample_mask_out(nir_shader *shader);
++bool pco_nir_lower_sample_mask_out(nir_shader *shader, bool sample_mask);
+ bool pco_nir_lower_shared_io_to_global(nir_shader *shader, unsigned usc_slots);
+ bool pco_nir_lower_subgroups(nir_shader *shader);
+ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -289,7 +289,7 @@
+       }
+    }
+ 
+-   data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
++   data->fs.uses.fbfetch |= nir->info.fs.uses_fbfetch_output;
+    data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
+ 
+    data->fs.uses.sample_shading |= nir->info.fs.uses_sample_shading;
+@@ -1058,7 +1058,7 @@
+    NIR_PASS(_, nir, pco_nir_lower_tex, data, ctx);
+ 
+    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+-      if (!internal)
++      if (!internal && data->fs.uses.alpha_to_coverage)
+          NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
+ 
+       NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
+@@ -1070,7 +1070,10 @@
+       NIR_PASS(_, nir, nir_opt_peephole_select, &peep_opts);
+       NIR_PASS(_, nir, pco_nir_lower_interpolation, &data->fs);
+       if (!internal)
+-         NIR_PASS(_, nir, pco_nir_lower_sample_mask_out);
++         NIR_PASS(_,
++                  nir,
++                  pco_nir_lower_sample_mask_out,
++                  data->fs.uses.sample_mask);
+       NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
+       NIR_PASS(_, nir, nir_lower_is_helper_invocation);
+       NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -499,11 +499,11 @@
+    return true;
+ }
+ 
+-bool pco_nir_lower_sample_mask_out(nir_shader *shader)
++bool pco_nir_lower_sample_mask_out(nir_shader *shader, bool sample_mask)
+ {
+    bool progress = nir_shader_intrinsics_pass(shader, lower_sample_mask_out, nir_metadata_control_flow, NULL);
+-   if (progress)
+-      return true;
++   if (progress || !sample_mask)
++      return progress;
+ 
+    /* If the sample check isn't present, then add one ourselves. */
+    nir_builder b = nir_builder_at(
+@@ -514,7 +514,52 @@
+    return true;
+ }
+ 
+-static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
++/* Whether the shader needs the discard check that ISP feedback, or for early
++ * fragment tests a framebuffer fetch, does. Without it the draw may be opaque,
++ * and what is below an opaque draw isn't shaded: so it must drop no sample, have
++ * no side effects, and write every colour attachment without reading any, unless
++ * it fetches from the framebuffer, which keeps draws in order.
++ */
++static bool needs_discard_check(nir_shader *shader,
++                                const struct pfo_state *state)
++{
++   const pco_fs_data *fs = state->fs;
++
++   nir_foreach_block (block, nir_shader_get_entrypoint(shader)) {
++      nir_foreach_instr (instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++
++         nir_intrinsic_op op = nir_instr_as_intrinsic(instr)->intrinsic;
++         if (op == nir_intrinsic_demote || op == nir_intrinsic_demote_if)
++            return true;
++      }
++   }
++
++   if (shader->info.writes_memory || fs->z_replicate != ~0u ||
++       state->depth_feedback_src)
++      return true;
++
++   if (shader->info.fs.uses_fbfetch_output)
++      return false;
++
++   if (!state->stores.size || state->loads.size)
++      return true;
++
++   uint64_t written = 0;
++   util_dynarray_foreach (&state->stores, nir_intrinsic_instr *, store)
++      written |= BITFIELD64_BIT(nir_intrinsic_io_semantics(*store).location);
++
++   for (unsigned u = 0; u < ARRAY_SIZE(fs->output_formats); ++u) {
++      if (fs->output_formats[u] != PIPE_FORMAT_NONE &&
++          !(written & BITFIELD64_BIT(u)))
++         return true;
++   }
++
++   return false;
++}
++
++static bool lower_isp_fb(nir_builder *b, struct pfo_state *state, bool check)
+ {
+    nir_shader *shader = b->shader;
+    if ((shader->info.writes_memory || state->fs->z_replicate != ~0u) &&
+@@ -553,12 +598,15 @@
+ 
+    nir_def *undef = nir_undef(b, 1, 32);
+ 
+-   nir_def *discard_cond = nir_is_helper_invocation(b, 1);
++   nir_def *discard_cond = check ? nir_is_helper_invocation(b, 1) : NULL;
+ 
+    /* Drop depth writes and discard cond if early fragment tests. */
+    if (shader->info.fs.early_fragment_tests) {
++      /* With side effects the shader must run, so later draws must not hide it:
++       * feedback that discards nothing sees to that.
++       */
+       state->depth_feedback_src = NULL;
+-      discard_cond = NULL;
++      discard_cond = shader->info.writes_memory ? nir_imm_false(b) : NULL;
+    } else if (state->depth_feedback_src) {
+       /* Clamp depth to [0..1] */
+       state->depth_feedback_src = nir_fsat(b, state->depth_feedback_src);
+@@ -833,13 +881,21 @@
+                                           nir_metadata_control_flow,
+                                           &state);
+ 
++   const bool check = needs_discard_check(shader, &state);
++
++   /* Keep the draw in order even if the fetches are optimised out, or there is no
++    * store to add one to.
++    */
++   fs->uses.fbfetch |= shader->info.fs.uses_fbfetch_output ||
++                       (shader->info.fs.early_fragment_tests && check);
++
+    /* TODO: Move this check and others to outside the pass to align with
+     * rest of the codebase.
+     */
+    if (!shader->info.internal)
+-      progress |= lower_isp_fb(&b, &state);
++      progress |= lower_isp_fb(&b, &state, check);
+ 
+-   if (shader->info.fs.early_fragment_tests)
++   if (shader->info.fs.early_fragment_tests && check)
+       progress |= handle_early_frag(shader, &state);
+ 
+    progress |= sink_outputs(shader, &state);
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2717,9 +2717,18 @@
+       pvr_init_fs_blend(data, state->cb);
+       pvr_init_fs_tile_buffers(data);
+ 
+-      data->fs.uses.alpha_to_coverage = false;
+-      if (state->ms)
+-         data->fs.uses.alpha_to_coverage = state->ms->alpha_to_coverage_enable;
++      /* Assume the worst of state that is dynamic or not known yet. */
++      data->fs.uses.alpha_to_coverage =
++         !state->ms ||
++         BITSET_TEST(state->dynamic,
++                     MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE) ||
++         state->ms->alpha_to_coverage_enable;
++      data->fs.uses.sample_mask =
++         !state->ms ||
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) ||
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_MASK) ||
++         state->ms->rasterization_samples != VK_SAMPLE_COUNT_1_BIT ||
++         !(state->ms->sample_mask & 1);
+ 
+       if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
+           (state->cb && state->cb->color_write_enables !=

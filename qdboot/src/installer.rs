@@ -128,18 +128,32 @@ pub fn sysroot(profile: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Unpacks the board's `libraries` into `dir`, emptied first.
+/// Unpacks the board's `libraries` into `dir`, emptied first, as the packages have them:
+/// linking doesn't wait for a library file to be built.
 fn unpack_libraries(board: &Board, lock: &Lock, mirror: &Mirror, dir: &Path) -> Result<()> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(eyre!("{}: {e}", dir.display())),
         _ => {}
     }
-    pack_libraries(board, lock, mirror, &mut Output::Dir(dir.into()), &mut |_| Ok(()))
+    pack_libraries(board, lock, mirror, HashMap::new(), &mut Output::Dir(dir.into()), &mut |_| Ok(()))
+}
+
+/// The board's library files, each checked against its pin, by the path it goes to.
+fn library_files(board: &Board) -> io::Result<HashMap<&Path, Vec<u8>>> {
+    board.library_files.iter().map(|(RelativePath(path), file)| Ok((&**path, file.read()?))).collect()
 }
 
 /// Packs the board's `libraries`, which its apps linked against Alpine's musl link
-/// and load: of each package what is below `lib/` and `usr/lib/`, but dot-files.
-fn pack_libraries(board: &Board, lock: &Lock, mirror: &Mirror, output: &mut Output, report: Report) -> Result<()> {
+/// and load: of each package what is below `lib/` and `usr/lib/`, but dot-files. Each of
+/// `library_files` goes in place of the file a package has at its path.
+fn pack_libraries(
+    board: &Board,
+    lock: &Lock,
+    mirror: &Mirror,
+    mut library_files: HashMap<&Path, Vec<u8>>,
+    output: &mut Output,
+    report: Report,
+) -> Result<()> {
     for name in &board.libraries {
         mirror.package(lock, name, ALPINE)?.process_entries(|path, entry| {
             let hidden = path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
@@ -149,14 +163,20 @@ fn pack_libraries(board: &Board, lock: &Lock, mirror: &Mirror, output: &mut Outp
             match entry {
                 apk::Entry::File(mut file) => {
                     let (mode, size) = (file.header().mode()?, file.size());
-                    output.file(&path, mode, &mut file, size)?;
+                    match library_files.remove(&*path) {
+                        Some(built) => output.file(&path, mode, &mut &built[..], built.len() as u64)?,
+                        None => output.file(&path, mode, &mut file, size)?,
+                    }
                 }
                 apk::Entry::Symlink { target } => output.symlink(&path, &target)?,
             }
             report(Update::File(path))
         })?;
     }
-    Ok(())
+    match library_files.keys().next() {
+        Some(path) => Err(eyre!("{}: no package of `libraries` has this file to replace", path.display())),
+        None => Ok(()),
+    }
 }
 
 /// The files of the MCU firmware the image carries: the merged image at `path`,
@@ -300,7 +320,7 @@ impl Build {
         let mirror = Mirror::default();
         pack_packages(&board, profile, &lock, &mirror, &mut output, out_dir, report)?;
         if distro.app.values().any(|app| app.musl) {
-            pack_libraries(&board, &lock, &mirror, &mut output, report)?;
+            pack_libraries(&board, &lock, &mirror, library_files(&board)?, &mut output, report)?;
         }
         copy_bootloader(&board, &lock, &mirror, out_dir, report)?;
         output.finish()?;
@@ -724,6 +744,37 @@ mod tests {
         found.sort();
         assert_eq!(found, [PathBuf::from("lib/ld-musl-x86_64.so.1"), "usr/lib/libgcc_s.so.1".into()]);
         assert_eq!(fs::read(sysroot.join("usr/lib/libgcc_s.so.1")).unwrap(), b"gcc");
+    }
+
+    /// A library file goes in place of the package's if it matches its pin, and one that no
+    /// package has is refused.
+    #[test]
+    fn a_library_file_takes_the_place_of_the_packages_file() {
+        use crate::{apk::testing::package_of, lock::testing::{Files, lock_of, mirror}};
+        let (bytes, _) = package_of("musl", &[("lib/ld-musl-x86_64.so.1", b"musl"), ("usr/lib/libgpu.so", b"theirs")]);
+        let dir = scratch("library-file");
+        fs::write(dir.join("ours.so"), b"our build").unwrap();
+        let pack = |path: &str, pinned: &[u8]| {
+            let (file, sha256) = (dir.join("ours.so"), apk::sha256_hex(pinned));
+            let board: Board = toml::from_str(&format!(
+                "arch = \"x86_64\"\nalpine = \"v3.24\"\nlibraries = [\"musl\"]\n\
+                 [library_file.\"{path}\"]\nfile = \"{}\"\nsha256 = \"{sha256}\"\nrecipe = \"gpu\"\n",
+                file.display()
+            ))
+            .unwrap();
+            let (lock, url) = lock_of(&board, "musl", &bytes);
+            let mut output = Output::Dir(dir.join("root"));
+            mirror(Files::from([(url, bytes.clone())]), &dir.join("cache"), |mirror| {
+                pack_libraries(&board, &lock, mirror, library_files(&board)?, &mut output, &mut |_| Ok(()))
+            })
+        };
+        pack("usr/lib/libgpu.so", b"our build").unwrap();
+        assert_eq!(fs::read(dir.join("root/usr/lib/libgpu.so")).unwrap(), b"our build");
+        assert_eq!(fs::read(dir.join("root/lib/ld-musl-x86_64.so.1")).unwrap(), b"musl");
+        let err = pack("usr/lib/libother.so", b"our build").unwrap_err().to_string();
+        assert_eq!(err, "usr/lib/libother.so: no package of `libraries` has this file to replace");
+        let err = pack("usr/lib/libgpu.so", b"another").unwrap_err().to_string();
+        assert!(err.contains("; rebuild it with `just gpu`"), "{err}");
     }
 
     /// The files below `dir`.
