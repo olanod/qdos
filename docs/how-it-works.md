@@ -123,10 +123,11 @@ draws with.
   the only layout its planes read, in memory it can scan out. The GPU imports each
   as a dma-buf, draws into it, and hands it back with a sync file, which an atomic
   commit on the lease waits for (`IN_FENCE_FD`): at most one commit a vblank, the
-  next frame drawn once the last is shown. Each display buffer has a vertex buffer
-  of its own, of about 6 MB, which its frame's boxes and then its quads' vertices
-  are copied into, once its last frame is drawn: every box and every panel at its
-  most.
+  next frame drawn once the last is shown. The first sets the mode, after one that
+  turns the display off, so that its link is started even if the display was left on
+  in that mode. Each display buffer has a vertex buffer of its own, of about 6 MB,
+  which its frame's boxes and then its quads' vertices are copied into, once its last
+  frame is drawn: every box and every panel at its most.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`), in the shape of a signed distance field, one R8 texture uploaded as
   the GPU opens: the atlas of `panels`, whose disc is the reticle's; a solid quad
