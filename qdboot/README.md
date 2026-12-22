@@ -82,6 +82,15 @@ recipe = "foo_module"       # the justfile recipe that builds it; `just binaries
                             # runs it when the file is missing
 ```
 
+A file of the `libraries` is replaced the same way, by its path in the initrd:
+
+```toml
+[library_file."usr/lib/libfoo.so"]
+file = "../target/libfoo.so"
+sha256 = "…"
+recipe = "foo_library"
+```
+
 Next to it, `boards/<name>.lock` pins every package to a version, size and
 SHA-256. A build uses exactly what the lock names, from the cache or the
 mirror, and never reads the index. `qdboot lock` is the only command that reads

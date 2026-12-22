@@ -297,7 +297,7 @@ place of the package's. The initrd holds the profile's modules alone, and the fi
 it names, which the kernel's firmware loader finds in `/lib/firmware`. For a distro
 with an app linked against Alpine's musl, it holds the `lib/` and `usr/lib/` of the
 profile's `libraries`: on the A7Z Mesa's Vulkan driver and what it links ("The
-shell").
+shell"). A profile can replace a file of these libraries as it does a module.
 
 ## Boot
 

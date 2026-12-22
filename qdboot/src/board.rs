@@ -59,21 +59,24 @@ pub struct Board {
     /// Modules packed from a file instead of the kernel package's, by name: each one
     /// of `modules`.
     #[serde(default, rename = "module_file", deserialize_with = "module_files")]
-    pub module_files: BTreeMap<Module, ModuleFile>,
+    pub module_files: BTreeMap<Module, BuiltFile>,
+    /// Files packed in place of those the `libraries` have at these paths.
+    #[serde(default, rename = "library_file")]
+    pub library_files: BTreeMap<RelativePath, BuiltFile>,
 }
 
-/// A module built apart, pinned by its hash, by a justfile recipe that `just binaries`
-/// runs when the file is missing.
+/// A file that a justfile recipe builds apart, pinned by its hash: `just binaries` runs
+/// the recipe when the file is missing.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModuleFile {
+pub struct BuiltFile {
     /// Relative to the profile's directory.
     pub file: PathBuf,
     pub sha256: Sha256,
     pub recipe: String,
 }
 
-impl ModuleFile {
+impl BuiltFile {
     /// The file, once checked against its pin.
     pub fn read(&self) -> io::Result<Vec<u8>> {
         self.sha256.read(&self.file).map_err(|e| {
@@ -88,9 +91,9 @@ impl ModuleFile {
 
 /// The `module_file` table, whose names are module names: two that the kernel reads as
 /// one are an error.
-fn module_files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Module, ModuleFile>, D::Error> {
+fn module_files<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<Module, BuiltFile>, D::Error> {
     let mut files = BTreeMap::new();
-    for (name, file) in BTreeMap::<String, ModuleFile>::deserialize(deserializer)? {
+    for (name, file) in BTreeMap::<String, BuiltFile>::deserialize(deserializer)? {
         let module = Module::try_from(name).map_err(de::Error::custom)?;
         if files.contains_key(&module) {
             return Err(de::Error::custom(format!("two module files for {}", &*module)));
@@ -400,7 +403,7 @@ impl Deref for UbootCommand {
 }
 
 /// A path that stays below the directory it is joined to.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(try_from = "PathBuf")]
 pub struct RelativePath(pub PathBuf);
 
@@ -443,8 +446,8 @@ impl Board {
         for dtb in board.boot.iter_mut().flat_map(|b| &mut b.dtb_file) {
             *dtb = dir.join(&*dtb);
         }
-        for module in board.module_files.values_mut() {
-            module.file = normal(&dir.join(&module.file));
+        for built in board.module_files.values_mut().chain(board.library_files.values_mut()) {
+            built.file = normal(&dir.join(&built.file));
         }
         if board.boot.as_ref().is_some_and(|b| b.dtb.is_some() && b.dtb_file.is_some()) {
             return Err(io::Error::other(format!("{}: both a `dtb` and a `dtb_file`", profile.display())));
@@ -651,11 +654,15 @@ mod tests {
         }
     }
 
-    /// A module file is named as the kernel names the module, and found relative to the
-    /// profile, a path without `..` where it can.
+    /// A module file is named as the kernel names the module, a library file by its path in
+    /// the initrd, and each is found relative to the profile, without `..` where it can.
     #[test]
-    fn a_profile_names_its_module_files() {
-        let board = load("module-file", &format!("{LOADS}{}", module_file("usb-storage", "../a/u.ko"))).unwrap();
+    fn a_profile_names_its_module_and_library_files() {
+        let library = module_file("usr/lib/l.so", "../a/l.so").replace("module_file", "library_file");
+        let board = load("module-file", &format!("{LOADS}{}{library}", module_file("usb-storage", "../a/u.ko"))).unwrap();
+        let [(path, library)] = &board.library_files.iter().collect::<Vec<_>>()[..] else { panic!("one library file") };
+        assert_eq!(path.0, Path::new("usr/lib/l.so"));
+        assert!(library.file.ends_with("target/a/l.so"), "{}", library.file.display());
         let [(name, module)] = &board.module_files.iter().collect::<Vec<_>>()[..] else { panic!("one module file") };
         assert_eq!((&***name, &*module.recipe), ("usb_storage", "u_ko"));
         assert!(module.file.ends_with("target/a/u.ko"), "{}", module.file.display());
