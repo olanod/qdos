@@ -36,9 +36,9 @@ fn rotation(random: &mut impl FnMut() -> u64) -> [f64; 4] {
 const RADIUS: f64 = 2.5;
 const PIXELS: [f32; 2] = [1292.0, 861.0];
 const PIXEL: f64 = RADIUS * PI / 180.0 / 47.0;
-/// Where the ring's eye may be: 11 cm about a pivot 7.5 cm below the origin, as
-/// the shell's neck turns it.
-const TURNING: Ball = Ball { centre: [0.0, -0.075, 0.0], radius: 0.11 };
+/// Where the ring's eyes may be: 11.45 cm about a pivot 7.5 cm below the origin,
+/// as the shell's neck turns them.
+const TURNING: Ball = Ball { centre: [0.0, -0.075, 0.0], radius: 0.1145 };
 /// An eye that does not move, at the origin.
 const STILL: Ball = Ball { centre: [0.0; 3], radius: 0.0 };
 
