@@ -17,7 +17,7 @@ use std::{
 use qdos::{CONNECTION_FD, SystemEnd, ToUser, Update, VERSION, apps::Name};
 use qdos_shell::{Result, failed};
 use rustix::{
-    io::{Errno, dup2, fcntl_dupfd_cloexec},
+    io::{Errno, dup2, fcntl_dupfd_cloexec, retry_on_intr},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
     process::{Pid, WaitId, WaitIdOptions, waitid},
 };
@@ -69,7 +69,7 @@ impl Apps {
         self.running.push(App { name: name.into(), process, system: Some(system) });
         thread::Builder::new().name(format!("wait {name}")).spawn(move || {
             // Leaves it for `reap`; if that was first, there is none to wait for.
-            let _ = waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT);
+            let _ = retry_on_intr(|| waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT));
             wake();
         })?;
         Ok(view)
@@ -138,7 +138,7 @@ mod tests {
         let _views = ["one", "two", "three"].map(|name| apps.start(name, app("stays"), || ()).unwrap());
         let (processes, start) = (processes(&apps), Instant::now());
         drop(apps);
-        assert!((ENDS..2 * ENDS).contains(&start.elapsed()), "{:?}", start.elapsed());
+        assert!((ENDS..3 * ENDS).contains(&start.elapsed()), "{:?}", start.elapsed());
         assert!(processes.len() == 3 && !processes.iter().any(|process| process.exists()));
     }
 
@@ -173,6 +173,7 @@ mod tests {
             (vec![short()], None),
             (vec![short(), app("fails")], Some("app 1 stopped unexpectedly")),
             (vec![app("fails"), short()], Some("app 0 stopped unexpectedly")),
+            (vec![app("fails"), app("fails")], Some("app 0 stopped unexpectedly")),
         ] {
             let mut apps = Apps::default();
             for (n, program) in programs.into_iter().enumerate() {

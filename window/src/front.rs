@@ -80,8 +80,9 @@ impl Front {
         self.views.connect(name, view);
     }
 
-    /// Shows a line of `text` ahead, and none of the views from now on.
+    /// Shows a line of `text` ahead, in place of the views, which are let go.
     pub fn say(&mut self, text: &str) {
+        self.views = Views::default();
         self.said = Some((self.look.panel, notice(self.look.panel, text)));
     }
 
@@ -414,13 +415,23 @@ pub(crate) mod tests {
         assert_eq!(draw(&mut front), 1, "as it did not show");
     }
 
-    /// What is said takes the place of all views, and is drawn once.
+    /// With no app, that is drawn once.
+    #[test]
+    fn a_window_with_no_app_rests() {
+        let mut front = Front::new(SIZE, || ());
+        front.frame(|_| Ok(true)).unwrap();
+        assert_eq!(front.due(), None);
+    }
+
+    /// What is said takes the place of all views, which are used no more, and is drawn once.
     #[test]
     fn what_is_said_shows_alone() {
-        let (mut front, woken, _apps, _) = rows(["one", "two"], WIDE);
+        let (mut front, woken, _apps, [pressed, _]) = rows(["one", "two"], WIDE);
         rest(&mut front, &woken);
         front.say("one stopped");
         assert_eq!(draw(&mut front), 1);
+        click(&mut front, WIDE, 0, row(1.0));
+        assert!(pressed.recv_timeout(QUIET).is_err());
         assert_eq!(front.open.iter().filter(|&&open| open).count(), 1);
     }
 

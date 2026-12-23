@@ -8,7 +8,7 @@ mod front;
 mod keys;
 mod look;
 
-use std::{error::Error, process::Command, time::Instant};
+use std::{array, error::Error, process::Command, time::Instant};
 
 use qdos_shell::{Result, failed, gpu};
 use winit::{
@@ -28,6 +28,9 @@ use front::Front;
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
 
+/// The longest side a window may ask for, in the desktop's pixels.
+const MOST: u32 = 8192;
+
 /// How the desktop has the window.
 pub struct Settings {
     pub title: String,
@@ -43,6 +46,13 @@ impl Settings {
     /// Of a size where a panel's text is easy to read, and the least still is.
     pub fn new(title: &str, id: &str) -> Settings {
         Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600] }
+    }
+
+    /// Its `size` and the `least`, as far as a window can have them.
+    fn sizes(&self) -> [LogicalSize<u32>; 2] {
+        let least = self.least.map(|side| side.clamp(1, MOST));
+        let size: [u32; 2] = array::from_fn(|side| self.size[side].clamp(least[side], MOST));
+        [size.into(), least.into()]
     }
 }
 
@@ -65,8 +75,9 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         failed: None,
     };
     for (name, app) in apps {
-        let name = name.as_ref();
-        shell.front.connect(name, shell.apps.start(name, app, wake.clone())?);
+        // It names threads too, which it cannot with a NUL in it.
+        let name = name.as_ref().replace('\0', "");
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or_else(|| shell.apps.went(), Err)
@@ -171,11 +182,13 @@ impl Shell {
 }
 
 impl Open {
-    fn new(Settings { title, id, size, least }: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
-        let [size, least] = [size, least].map(|&size| LogicalSize::<u32>::from(size));
+    fn new(settings: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
+        let [size, least] = settings.sizes();
+        // A NUL in either makes winit panic.
+        let [title, id] = [&settings.title, &settings.id].map(|text| text.replace('\0', ""));
         let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
         // The class on X11 too.
-        let window = window.with_name(id, id);
+        let window = window.with_name(&id, &id);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;
@@ -195,5 +208,22 @@ impl Open {
         let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
         front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever sizes are asked for, a window can have them, and is no smaller than its least.
+    #[test]
+    fn a_window_has_a_size() {
+        for (size, least, has) in [
+            ([1600, 1000], [800, 600], [[1600, 1000], [800, 600]]),
+            ([0, 300], [0, 600], [[1, 600], [1, 600]]),
+            ([u32::MAX, 1000], [0, u32::MAX], [[MOST, MOST], [1, MOST]]),
+        ] {
+            assert_eq!(Settings { size, least, ..Settings::new("", "") }.sizes(), has.map(LogicalSize::from));
+        }
     }
 }
