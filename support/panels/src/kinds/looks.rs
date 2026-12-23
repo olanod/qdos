@@ -30,11 +30,13 @@ pub(super) const WIDE: f32 = 24.0;
 pub(super) const CONTROL_RADIUS: f32 = CONTROL_LINES / 2.0;
 pub(super) const ROW_RADIUS: f32 = 0.4;
 
-/// A control's surface, and that of what is chosen, whatever it is, but for their radii.
+/// A control's surface, that of what is chosen, whatever it is, and that of what asks for
+/// little notice, as one that is disabled; but for their radii.
 pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), radius: 0.0 };
-pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
-/// The surface of what only shows, as a card: quieter, and with a quieter border.
-pub(super) const PLATE: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Raised), radius: 0.0 };
+pub(super) const CHOSEN: Surface = Surface { fill: Some(Role::Chosen), border: Some(Role::Accent), radius: 0.0 };
+pub(super) const QUIET: Surface = Surface { fill: Some(Role::Surface), border: None, radius: 0.0 };
+/// The surface of what only shows, as a card: quiet, and with a quiet border.
+pub(super) const PLATE: Surface = Surface { border: Some(Role::Raised), ..QUIET };
 /// A plate's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
 const PLATE_RADIUS: f32 = 0.6;
 const PLATE_ABOVE: f32 = 0.75;

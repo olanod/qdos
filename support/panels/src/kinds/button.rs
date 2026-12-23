@@ -19,7 +19,7 @@ impl Tree {
         let filled = |fill| Surface { fill: Some(fill), ..Surface::default() };
         let (surface, role) = match node.text("variant") {
             Some("ghost") if disabled => (Surface::default(), Role::Faint),
-            _ if disabled => (filled(Role::Surface), Role::Faint),
+            _ if disabled => (QUIET, Role::Faint),
             _ if selected => (CHOSEN, Role::Text),
             Some("primary") => (filled(Role::Accent), Role::OnAccent),
             Some("danger") => (filled(Role::Danger), Role::OnAccent),
@@ -93,7 +93,7 @@ mod tests {
             (button().variant(ButtonVariant::Primary), &[Role::Accent], Role::OnAccent),
             (button().variant(ButtonVariant::Danger), &[Role::Danger], Role::OnAccent),
             (button().variant(ButtonVariant::Ghost), &[], ghost),
-            (button().variant(ButtonVariant::Primary).selected(true), &[Role::Accent, Role::Raised], Role::Text),
+            (button().variant(ButtonVariant::Primary).selected(true), &[Role::Accent, Role::Chosen], Role::Text),
             (button().variant(ButtonVariant::Primary).disabled(true), &[Role::Surface], Role::Faint),
             (button().variant(ButtonVariant::Ghost).disabled(true), &[], Role::Faint),
         ] {

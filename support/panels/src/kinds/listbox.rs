@@ -33,7 +33,7 @@ impl Tree {
         let selected = list.count("selected") == Some(index);
         let press = Press::item(list.id, "selected", index).selected(selected);
         let (press, chosen, role) = match node.flag("disabled") {
-            Some(true) => (None, Surface { fill: Some(Role::Surface), ..Surface::default() }, Role::Faint),
+            Some(true) => (None, QUIET, Role::Faint),
             _ => (Some(press), CHOSEN, Role::Text),
         };
         let turned = |off, on| Item::turned(off, on, index as f64..=index as f64);
@@ -41,7 +41,7 @@ impl Tree {
         let inside = self.add(row, self.control(node, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, role);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
-        self.add(turned(ROOM, What::Icon(Icon::Check, Role::Accent)), square(em), inside).map(drop)
+        self.add(turned(ROOM, What::Icon(Icon::Check, Role::Text)), square(em), inside).map(drop)
     }
 }
 

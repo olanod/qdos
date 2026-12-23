@@ -11,8 +11,11 @@ pub enum Role {
     Panel,
     /// A surface on a panel that asks for little notice.
     Surface,
-    /// A surface to press, or that is chosen.
+    /// A surface to press.
     Raised,
+    /// The surface of what is chosen: brighter than one to press, as a glance is to tell
+    /// them apart, and less than an accent.
+    Chosen,
     /// The border of what is raised.
     Border,
     /// A line, a track, and a bar where text will be: what is seen though it isn't text.
@@ -23,7 +26,7 @@ pub enum Role {
     Muted,
     /// Text of what is disabled, and small text for the curious.
     Faint,
-    /// What to notice first, and what is chosen.
+    /// What to notice first, and the border of what is chosen.
     Accent,
     /// What destroys.
     Danger,
@@ -40,6 +43,7 @@ impl Role {
             Role::Panel => 0x10201b,
             Role::Surface => 0x182e27,
             Role::Raised => 0x23443a,
+            Role::Chosen => 0x2f6a48,
             Role::Border => 0x558f79,
             Role::Line => 0x3a6a59,
             Role::Text => 0xfffaf1,
@@ -60,10 +64,16 @@ mod tests {
     use super::*;
     use crate::view::testing::contrast;
 
+    /// A glance tells what is chosen from what is to press beside it.
+    #[test]
+    fn what_is_chosen_is_brighter_than_what_is_to_press() {
+        assert!(contrast(Role::Chosen.color(), Role::Raised.color()) >= 1.5);
+    }
+
     /// The focus's ring has a contrast of at least 3 to 1 with what it can be on.
     #[test]
     fn the_focus_is_seen_on_any_surface() {
-        for ground in [Role::Panel, Role::Surface, Role::Raised] {
+        for ground in [Role::Panel, Role::Surface, Role::Raised, Role::Chosen] {
             assert!(contrast(Role::Focus.color(), ground.color()) >= 3.0, "{ground:?}");
         }
     }
