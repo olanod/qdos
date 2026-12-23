@@ -183,8 +183,10 @@ it out, as the VMs have no GPU it draws with.
   add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
   focus has a brass ring within its box. What opens over the rest, as a menu or a
   dialog, stands 40 of the panel's pixels, 37 mm, in front of it, and rises there in
-  150 ms; what is under a dialog is dimmed, and can't be looked at or pressed
-  ([over.rs](../support/panels/src/over.rs)). `just pictures` draws views as PNGs, to look at.
+  150 ms; what is under a dialog is dimmed, and can't be looked at or pressed: the
+  dialog's × stands for S4's backdrop, as a slip of the head beside it is no answer
+  ([over.rs](../support/panels/src/over.rs)). `just pictures` draws views as PNGs, to
+  look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest
   document (one took up to about 65 ms on the A733 when last measured, before

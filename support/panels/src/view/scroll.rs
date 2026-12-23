@@ -133,7 +133,7 @@ impl Layout {
     /// in it has newly selected. Inner scrolls move first, so that an outer one shows the
     /// item as it shows in them. Keeps in `kept` where they are now.
     pub(super) fn offsets(&self, focused: Option<usize>, kept: &mut Kept) -> Vec<f64> {
-        let (mut offsets, mut new) = (vec![0.0; self.items.len()], None);
+        let (mut offsets, mut new) = (vec![0.0; self.items.len()], Vec::new());
         let (mut moved, focus, mut were) =
             (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
         for (scroll, item) in self.items.iter().enumerate().rev() {
@@ -141,8 +141,13 @@ impl Layout {
             if matches!(item.over, Some(Over::Beside(_))) && moved.is_some_and(|at| (scroll..item.end).contains(&at)) {
                 moved = item.parent;
             }
+            // A row in what is over the rest is not in what that is in.
+            if item.over.is_some() {
+                new.retain(|&row| row >= item.end);
+            }
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
-            let inside = [moved, new].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
+            let inside =
+                [moved, new.last().copied()].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
             let shown = inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept));
             let was = were.remove(&node);
             let selected = item.value.and_then(|(_, value)| value).map(|index| index as u64);
@@ -150,7 +155,7 @@ impl Layout {
             let chosen = selected.filter(|_| was.as_ref().is_none_or(|was| was.selected != selected));
             // The user is where the focus is.
             let chosen = chosen.filter(|&index| focus != Some(row(index)));
-            new = chosen.and_then(|index| self.place(row(index))).or(new);
+            new.extend(chosen.and_then(|index| self.place(row(index))));
             let first = || Scrolled { item: item.slice.map_or(0, |all| all.start), ..Scrolled::default() };
             let was = Scrolled { selected, ..was.unwrap_or_else(first) };
             let (offset, scrolled) = self.scrolled(scroll, item, was, shown, chosen);

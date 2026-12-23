@@ -44,6 +44,7 @@ fn views_are_drawn_as_pictures() {
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
         ("dialog", drawn_as(bench(), None)),
+        ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
         ("drawer", drawn_as(tray(), None)),
         ("drawer-aside", aside(drawn_as(tray(), None))),
@@ -153,6 +154,16 @@ fn lazy() -> Node<()> {
     let row = |n| view::row().gap(1.0).button("Open", ()).text(format!("Packet {n} of the seed library")).into();
     let seeds = view::scroll().gap(0.5).virtualize(rows, move |range| range.map(row).collect());
     view::column().padding(1.0).gap(1.0).text("Seeds").child(seeds).into()
+}
+
+/// More in each part of a dialog than it has room for.
+fn terms() -> Node<()> {
+    let title = "Clear the bench before the evening class comes in and needs it? ".repeat(9);
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let footer = days.iter().fold(view::column().gap(0.5), |column, day| column.button(format!("On {day}"), ()));
+    let body = view::text("Its tools go back to the wall, each to its own hook. ".repeat(40));
+    let dialog = view::dialog().header(view::text(title)).body(body).footer(footer);
+    page("Workshop").child(dialog.build()).into()
 }
 
 /// A dialog over buttons and a list.

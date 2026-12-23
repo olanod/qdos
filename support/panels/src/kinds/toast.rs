@@ -66,6 +66,20 @@ mod tests {
         assert_eq!([Key::Enter, Key::Tab, Key::Enter].map(|key| app.key(key)), [Some(3), None, Some(1)]);
     }
 
+    /// However many toasts there are, and before it, a dialog shows, and what is under it can't
+    /// be pressed; the last toasts are left out, and the view says so.
+    #[test]
+    fn many_toasts_leave_a_dialog_its_level() {
+        let ask = || view::dialog().header(view::text("Sow it?")).on_dismiss(30);
+        let toasts = || (1..21).fold(view::column().button("Sow", 0), |page, n| page.child(toast("Watered", n)));
+        let mut app = Used::new(|| toasts().child(ask().build()));
+        let view = app.view();
+        assert!(view.cut() && view.levels().len() == 8);
+        let shown: Vec<_> = view.targets().iter().map(|(_, shown)| shown.is_some()).collect();
+        assert_eq!(shown, [[false].as_slice(), &[true; 7]].concat());
+        assert_eq!(app.key(Key::Enter), Some(30));
+    }
+
     #[test]
     fn a_toast_can_be_read() {
         let toast = view::toast(view::text("Sown")).action(view::button("Undo", ()));

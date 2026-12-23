@@ -1,6 +1,8 @@
 //! `s4.dialog` and `s4.drawer`: over all the rest, in the panel's middle, or along the side
 //! of it that a drawer says: its header beside a × that asks the app to take it away, its
-//! body, which scrolls if there is no room for all of it, and its footer.
+//! body, which scrolls if there is no room for all of it, and its footer. The × and Escape
+//! stand for the backdrop that S4 has one press to dismiss it: a press beside it does nothing,
+//! as a slip of the head is no answer.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, FlexDirection, Overflow, Size, Style};
@@ -8,13 +10,19 @@ use taffy::{AlignItems, Dimension, FlexDirection, Overflow, Size, Style};
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Item, Tree, What},
-    over::Over,
+    layout::{At, Item, Metrics, Tree, What},
+    over::{EDGE, Over},
 };
 
 /// How wide a dialog is, and a drawer at the left or the right, in `ch`, if the panel is.
 const WIDE: f32 = 52.0;
 const DRAWER: f32 = 34.0;
+/// How much of the panel's height is around the three parts of one that is as high as it can
+/// be: the edges, its padding and the gaps, in lines.
+const AROUND: f32 = 2.0 * EDGE + 4.0 * OVER_PADDING;
+/// How much of the rest the header takes at most, and the footer: what is left is the body's.
+const HEADER: f32 = 1.0 / 2.0;
+const FOOTER: f32 = 1.0 / 3.0;
 
 impl Tree {
     pub(super) fn dialog(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -42,15 +50,28 @@ impl Tree {
         let inside = self.add(Item { over: Some(over), ..Item::new(Some(node.id), what) }, style, at)?;
         self.head(node, inside)?;
         self.body(node, inside)?;
-        self.slot(node, "footer", 1.0, Role::Text, inside)
+        if node.child_in("footer").is_none() {
+            return Some(());
+        }
+        let footer = self.share(FOOTER, Style::default(), inside)?;
+        self.slot(node, "footer", 1.0, Role::Text, footer)
+    }
+
+    /// Adds a column set by `style` for the header or the footer, which keeps its height, but
+    /// is cut at its `share` of what there is, for the × and the body to show whatever it holds.
+    fn share(&mut self, share: f32, style: Style, at: At) -> Option<At> {
+        let Metrics { height, line, .. } = self.metrics;
+        let mut style = Style { flex_direction: FlexDirection::Column, flex_shrink: 0.0, ..style };
+        style.max_size.height = Dimension::length((share * (height - AROUND * line)).max(0.0));
+        self.add(Item::new(None, What::Clip), style, at)
     }
 
     /// The header of `node`, and the × that asks the app to take `node` away.
     fn head(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let style = Style { align_items: Some(AlignItems::CENTER), flex_shrink: 0.0, ..Style::default() };
         let head = self.group(style, at)?;
-        let style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
-        let header = self.group(Style { flex_basis: Dimension::length(0.0), ..style }, head)?;
+        let style = Style { flex_basis: Dimension::length(0.0), flex_grow: 1.0, ..Style::default() };
+        let header = self.share(HEADER, style, head)?;
         self.slot(node, "header", HEADING, Role::Text, header)?;
         self.dismiss(node, head)
     }
@@ -69,7 +90,7 @@ impl Tree {
 mod tests {
     use s4_rui::{Dialog, Node, Side, view};
 
-    use crate::{Gaze, Kept, Key, Role, view::testing::*};
+    use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -117,6 +138,7 @@ mod tests {
         let close = app.view().targets()[1].0;
         assert_eq!(app.kept.focus(), Some(close));
         assert_eq!([Key::Enter, Key::Escape].map(|key| app.key(key)), [Some(Did::Close), Some(Did::Close)]);
+        assert_eq!((app.select(None), app.view().levels().len()), (None, 2));
         let keep = whole(around(&app.layout, "Keep").node.unwrap());
         for (key, focus) in [(Key::Tab, keep), (Key::Tab, close), (Key::BackTab, keep), (Key::Down, keep)] {
             assert_eq!((app.key(key), app.kept.focus()), (None, Some(focus)), "{key:?}");
@@ -160,6 +182,33 @@ mod tests {
         assert_in_panel(&app.view());
     }
 
+    /// However much is in the header and the footer, the × is there to press, the body shows
+    /// and scrolls, and the view says that some is cut.
+    #[test]
+    fn a_high_header_leaves_the_rest_its_room() {
+        let title = |length: usize| dialog().header(view::text("a word ".repeat(length / 7)));
+        let row = |n| view::row().button(format!("Tool {n}"), Did::Keep);
+        let footer = || (0..30).fold(view::column(), |column, n| column.child(row(n)));
+        let long = || view::text("One tool after another. ".repeat(60));
+        for (high, cut) in
+            [(title(21), false), (title(600), true), (title(1500), true), (title(1500).footer(footer()), true)]
+        {
+            let root = over(high.body(long()));
+            let document = committed(s4_rui::View::new(root).into_protocol());
+            for viewport in [VIEWPORT, SHELL] {
+                let (layout, mut kept) = (Layout::new(&document, viewport), Kept::default());
+                let view = layout.draw(&mut kept);
+                let targets: Vec<_> = view.targets().iter().filter(|(_, shown)| shown.is_some()).collect();
+                let &[&(close, Some(rect)), (_, Some(_)), ..] = &targets[..] else { panic!("{targets:?}") };
+                assert!(near(rect[1][1] - rect[0][1], 2.0 * layout.line) && kept.focus() == Some(close), "{rect:?}");
+                assert_eq!(view.cut(), cut);
+                let body = layout.items.iter().find(|item| item.what == What::Scroll).unwrap();
+                assert!(viewport == VIEWPORT || body.rect[1][1] - body.rect[0][1] > 2.0 * layout.line);
+                assert!(kept.more(body.node.unwrap(), Way::Down));
+            }
+        }
+    }
+
     /// The gaze finds a target of a dialog where it passes the dialog's plane, nearer than
     /// the panel's, and nothing under it.
     #[test]
@@ -197,7 +246,8 @@ mod tests {
         let mut kept = Kept::default();
         let view = laid_out(&document(view::column().child(nested))).draw(&mut kept);
         assert!(view.cut() && view.levels().len() == 8, "{}", view.levels().len());
-        assert!(kept.focus().is_some());
+        // The one over the others is among them.
+        assert!(kept.focus().is_some() && kept.focus() == view.targets().last().map(|&(target, _)| target));
     }
 
     #[test]

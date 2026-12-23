@@ -179,6 +179,15 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
+        // By more than a pixel, which rounding may take.
+        let past = |item: &&Item| {
+            let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
+            let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
+                return false;
+            };
+            right > to_x + 1.0 || bottom > to_y + 1.0
+        };
+        let cut = cut + items.iter().filter(past).count();
         (Self { items, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
 
@@ -334,6 +343,8 @@ pub(crate) struct Surface {
 pub(crate) enum What {
     /// A box of others, on a surface.
     Box(Surface),
+    /// A box whose children are clipped to it: one that ends past it counts as cut.
+    Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
     /// A volume, whose boxes the shell draws in 3D.
@@ -348,7 +359,7 @@ impl What {
     pub fn text(&self) -> Option<&Text> {
         match self {
             What::Text(text) => Some(text),
-            What::Box(_) | What::Scroll | What::Volume | What::Icon(..) => None,
+            What::Box(_) | What::Clip | What::Scroll | What::Volume | What::Icon(..) => None,
         }
     }
 }
@@ -601,7 +612,7 @@ impl Tree {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, over) = (item.end, item.parent, item.over.is_some());
             let scroll = holds || item.what == What::Scroll;
-            if let (What::Box(_), true, Some(node)) = (&item.what, holds, self.nodes.get_mut(i)) {
+            if let (What::Box(_) | What::Clip, true, Some(node)) = (&item.what, holds, self.nodes.get_mut(i)) {
                 node.style.min_size = Size::from_lengths(0.0, 0.0);
             }
             let Some(parent) = parent else { continue };

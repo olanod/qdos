@@ -190,7 +190,7 @@ impl Pen {
     /// filled with `ground`. None once the view is full.
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
-            What::Scroll | What::Volume => Some(()),
+            What::Clip | What::Scroll | What::Volume => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
             What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: self.color(*role) }),
@@ -407,7 +407,7 @@ struct Drawing<'a> {
 }
 
 impl Drawing<'_> {
-    /// Draws the level `stand`, unless what it is beside does not show.
+    /// Draws the level `stand`, unless what it is beside is not drawn or does not show.
     fn level(&mut self, stand: Stand) {
         let targets = self.view.targets.len();
         self.pen.dimmed = stand.under;
@@ -440,7 +440,7 @@ impl Drawing<'_> {
         let Inside { clip, free, pill, target, .. } = self.on_panel();
         let on_panel = Inside { clip, free, pill, target, ..self.around(item) };
         let Some(Over::Beside(_)) = item.over else { return Some(Inside { up: 0.0, ..on_panel }) };
-        let Inside { up, clip, .. } = self.around(item);
+        let Inside { up, clip, .. } = (*self.inside.get(item.parent?)?)?;
         let beside = moved(self.layout.items.get(item.parent?)?.rect, up);
         let [[_, top], [_, bottom]] = visible(intersect(beside, clip)).map(|_| beside)?;
         let [[_, from], [_, to]] = item.rect;
@@ -529,6 +529,7 @@ impl Drawing<'_> {
                     ground: surface.fill.unwrap_or(ground),
                     ..within
                 },
+                (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 _ => within,
             };
             if let Some(at) = self.inside.get_mut(i) {
@@ -583,7 +584,7 @@ fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
 }
 
 /// `rect`, unless it is empty.
-fn visible(rect: Rect) -> Option<Rect> {
+pub(crate) fn visible(rect: Rect) -> Option<Rect> {
     let [[left, top], [right, bottom]] = rect;
     (left < right && top < bottom).then_some(rect)
 }

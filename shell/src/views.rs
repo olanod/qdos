@@ -1624,7 +1624,15 @@ pub(crate) mod tests {
             (shown.levels[1].solid[0].at[2] - shown.levels[0].solid[0].at[2]) / scene::panel(0).pixel
         };
         let first = raised(&steps);
-        assert!(steps.viewer.rising && first < raise, "{first}");
+        assert!(steps.viewer.rising && first < raise / 2.0, "{first}");
+        // It is nearer than the panel, and the gaze meets it there.
+        let (close, [x, y]) = steps.target(1);
+        for (nearer, on) in [([0.0; 2], None), ([-1.0, 0.0], Some(close))] {
+            let gaze = Gaze { at: [f32::from(x) + raise, y.into()], nearer };
+            steps.viewer.gaze = Some(gaze);
+            assert_eq!(steps.viewer.gazed().filter(|&on| on == close), on);
+        }
+        steps.viewer.gaze = None;
         thread::sleep(RISE);
         steps.viewer.hand_over(false);
         assert!(!steps.viewer.rising && (raised(&steps) - raise).abs() < 0.01, "{}", raised(&steps));
