@@ -203,11 +203,15 @@ pub(crate) mod tests {
         io::{BufRead, BufReader, pipe},
         os::fd::FromRawFd,
         process::Command,
-        sync::mpsc::{Receiver, RecvTimeoutError, channel},
+        sync::{
+            Arc, Mutex,
+            mpsc::{Receiver, RecvTimeoutError, channel},
+        },
         thread,
     };
 
     use qdos::{CONNECTION_FD, System};
+    use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::s4_rui::{self, App, Cx, ListItem, ViewContext, view};
 
     use crate::{apps::Apps, look::tests::seen};
@@ -220,25 +224,25 @@ pub(crate) mod tests {
     /// How long nothing comes from an app at rest: longer than a dwell and what it brings.
     const QUIET: Duration = Duration::from_millis(400);
 
-    /// A list, which says which row is pressed, and has a spinner in its place after the first.
-    struct Rows {
-        waits: bool,
-    }
+    /// A list, which says which row is pressed, and all that were. In its place it has a spinner
+    /// after the first, and after the fourth a switch, which counts as that row.
+    struct Rows(Vec<u64>);
 
     impl App for Rows {
         type Message = u64;
 
         fn view(&self, _: &ViewContext) -> s4_rui::View<u64> {
-            if self.waits {
-                return s4_rui::View::new(view::column().child(view::spinner()));
-            }
             let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
-            s4_rui::View::new(view::list(rows, std::convert::identity).build())
+            s4_rui::View::new(match self.0.last() {
+                Some(0) => view::column().child(view::spinner()).build(),
+                Some(3) => view::column().child(view::switch("Lamp", self.0.len().is_multiple_of(2), |_| 3)).build(),
+                _ => view::list(rows, std::convert::identity).build(),
+            })
         }
 
         fn update(&mut self, row: u64, _: &mut Cx<u64>) {
             println!("pressed {row}");
-            self.waits = row == 0;
+            self.0.push(row);
         }
     }
 
@@ -260,7 +264,7 @@ pub(crate) mod tests {
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
             // Until the window ends its connection, which it may have before this.
             if let Ok(system) = System::connect(connection) {
-                let _ = s4_conduit::serve(system, "shell", Rows { waits: false });
+                let _ = s4_conduit::serve(system, "shell", Rows(Vec::new()));
             }
             if then == "stays" {
                 thread::sleep(Duration::from_secs(3600));
@@ -410,6 +414,59 @@ pub(crate) mod tests {
                 frames = 0;
             }
         }
+    }
+
+    /// What goes over to its place is drawn on the way, and no more once it is there.
+    #[test]
+    fn a_knob_goes_over_and_rests() {
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        click(&mut front, SIZE, 0, row(3.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(3));
+        rest(&mut front, &woken);
+        front.key(Key::Tab);
+        // Again if the machine was too busy to draw it on its way.
+        let goes = (0..10).any(|_| {
+            front.key(Key::Space);
+            assert_eq!(pressed.recv_timeout(SOON), Ok(3));
+            rest(&mut front, &woken) > 10
+        });
+        assert!(goes);
+    }
+
+    /// A view too busy to be told of the pointer is told a little later, though nothing wakes
+    /// the window meanwhile.
+    #[test]
+    fn a_busy_view_is_told_later() {
+        let busy = Arc::new(Mutex::new(()));
+        let (held, gate) = (busy.lock().unwrap(), busy.clone());
+        let mut front = Front::new(SIZE, move || drop(gate.lock()));
+        // No app is at the other end, of which the view's thread is to tell the window: it is
+        // kept there, and takes nothing it is given.
+        let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("gone", view);
+        let start = Instant::now();
+        let mut points = [600.0, 640.0].into_iter().cycle();
+        let mut moved = |front: &mut Front| {
+            front.point(points.next().map(|x| [x, 400.0]));
+            front.due().inspect(|_| front.frame(|_| Ok(true)).unwrap())
+        };
+        while moved(&mut front).is_none_or(|at| at <= Instant::now()) {
+            assert!(start.elapsed() < SOON);
+        }
+        drop(held);
+        draw(&mut front);
+    }
+
+    /// A swipe sideways holds the ring where it is for a while.
+    #[test]
+    fn a_swipe_holds_the_ring() {
+        let (mut front, _, _apps, _) = rows(["rows"], SIZE);
+        let start = Instant::now();
+        front.swipe([300.0, 0.0]);
+        front.frame(|_| Ok(true)).unwrap();
+        assert!(front.due() >= Some(start + HELD));
+        draw(&mut front);
+        assert!(front.look.rests());
     }
 
     /// The pointer beside the panels pulls the ring round, and on a panel does not. Let go of,

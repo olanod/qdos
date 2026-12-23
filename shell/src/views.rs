@@ -1609,7 +1609,7 @@ pub(crate) mod tests {
         // Full, then emptied.
         let tab = Input::Key(Key::Tab);
         while views.views[3].as_ref().unwrap().inputs.give(tab) {}
-        views.gaze(3, ten);
+        assert!(!views.gaze(3, ten));
         let mut waiting = Vec::new();
         while let inputs @ [_, ..] = &three.take().unwrap()[..] {
             waiting.extend_from_slice(inputs);
