@@ -7,8 +7,8 @@ use std::{fs::File, io::BufWriter};
 use glasses::NECK;
 use panels::Key;
 use s4_conduit::{
-    s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
-    s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, Tone, view},
+    s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
+    s4_rui::{ButtonVariant, Id, ListItem, Node, NodeBuilder, Tone, extension, view},
 };
 
 use super::*;
@@ -27,8 +27,8 @@ const SIZE: [u32; 2] = [1388, 1008];
 const ABOVE: f32 = 100.0;
 const BELOW: u32 = 64;
 
-/// One picture a line, by name: its view, and which of the view's targets has the
-/// focus, if any.
+/// One picture a line, by name: its view, which of the view's targets has the focus, if
+/// any, and the keys typed there.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn views_are_drawn_as_pictures() {
@@ -46,6 +46,16 @@ fn views_are_drawn_as_pictures() {
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
         ("form", drawn_as(form(), None)),
+        ("form-typed", typed(order(), None, &ORDER[..5])),
+        ("form-stepped", typed(order(), None, &ORDER)),
+        ("fields", drawn_as(fields(), None)),
+        ("fields-focused", drawn_as(fields(), Some(0))),
+        ("fields-selected", typed(fields(), Some(0), &[Key::Select])),
+        ("fields-typed", typed(fields(), Some(0), &"Robin".chars().map(Key::Char).collect::<Vec<_>>())),
+        ("fields-invalid-typed", typed(fields(), Some(1), &[Key::Backspace])),
+        ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
+        ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
+        ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -161,6 +171,37 @@ fn lazy() -> Node<()> {
     let row = |n| view::row().gap(1.0).button("Open", ()).text(format!("Packet {n} of the seed library")).into();
     let seeds = view::scroll().gap(0.5).virtualize(rows, move |range| range.map(row).collect());
     view::column().padding(1.0).gap(1.0).text("Seeds").child(seeds).into()
+}
+
+/// Fields under labels, and one beside a button.
+fn fields() -> Node<()> {
+    let field = |value: &str| view::field(value, |_| ());
+    let labelled = |label: &str, field: Node<()>| view::form_field(field).label(view::text(label));
+    let invalid = labelled("What you bring", field("Tomatoes, 2019").into()).invalid(true);
+    let long = "The beans are in the jar by the window, and the squash is in a paper bag on the shelf over it";
+    let password = extension::node(Id::root("password"), "s4.field", 1).unwrap();
+    let password = password.prop("type", Value::Text("password".into())).prop("value", Value::Text("beanstalk".into()));
+    let search = view::row().gap(1.0).child(field("").placeholder("Find a seed").grow(1.0));
+    view::column()
+        .padding(1.0)
+        .gap(1.0)
+        .child(labelled("Your name", field("").placeholder("As your neighbours know you").into()))
+        .child(invalid.error(view::text("Seeds of 2019 no longer grow")))
+        .child(labelled("Where it was kept", field(long).width_units(40.0).into()))
+        .child(labelled("Password", password.into()))
+        .child(labelled("Member number", field("2041").disabled(true).into()))
+        .child(search.child(view::button("Search", ())))
+        .into()
+}
+
+/// More fields than show.
+fn long_form() -> Node<()> {
+    let bed = |n| {
+        let field = view::field("", |_| ()).placeholder("How many seeds");
+        view::form_field(field).label(view::text(format!("Bed {n}"))).build()
+    };
+    let beds = (1..=12).fold(view::scroll().gap(1.0), |beds, n| beds.child(bed(n)));
+    view::column().padding(1.0).child(beds).into()
 }
 
 fn toggles() -> Node<()> {
@@ -395,6 +436,20 @@ fn form() -> Node<()> {
         .child(
             field("Name", view::field("Ada Moss", |_| ()).into()).hint(view::text("As it is on your ticket.")).build(),
         )
+        .into()
+}
+
+/// What fills in [`order`]: a name typed in its field, then its slider taken up.
+const ORDER: [Key; 9] =
+    [Key::Tab, Key::Char('P'), Key::Char('e'), Key::Char('a'), Key::Char('s'), Key::Tab, Key::Up, Key::Up, Key::Up];
+
+/// A form with a field and a slider.
+fn order() -> Node<()> {
+    let labelled = |label: &str, control: Node<()>| view::form_field(control).label(view::text(label));
+    page("Order seeds")
+        .child(labelled("Which", view::field("", |_| ()).placeholder("Beans, squash…").into()))
+        .child(labelled("How many packets", view::slider(0.0, 10.0, 2.0, 1.0, |_| ())).hint(view::text("Ten at most.")))
+        .child(view::button("Order", ()).variant(ButtonVariant::Primary))
         .into()
 }
 

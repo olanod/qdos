@@ -59,7 +59,7 @@ impl Tree {
 mod tests {
     use s4_rui::{Tabs, view};
 
-    use crate::view::testing::*;
+    use crate::{Kept, Key, Part, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Tab {
@@ -93,6 +93,21 @@ mod tests {
         assert!(to == end && near(to[0] - from[0], ROW) && near(to[1] - from[1], ROW), "{from:?} {to:?} {end:?}");
         assert_eq!([1, 3].map(|target| app.press(target)), [Some(Tab::Close(0)), Some(Tab::Close(1))]);
         assert_eq!(accented(&app.view()), around(&app.layout, "Parts").rect);
+    }
+
+    /// Closing a tab is asked at once and not kept, as another may be at its index later; the
+    /// tab chosen is kept.
+    #[test]
+    fn a_close_is_not_kept() {
+        let layout =
+            laid_out(&document(view::tabs(vec!["a", "b"], 1, view::text("c"), |_| ()).on_close(|_| ()).build()));
+        let mut kept = Kept::default();
+        let targets = layout.draw(&mut kept).targets().to_vec();
+        for (part, asked) in [(Part::Close(0), true), (Part::Item(0), false)] {
+            kept.focus_on(targets.iter().map(|&(target, _)| target).find(|target| target.part == part));
+            let view = layout.draw(&mut kept);
+            assert_eq!(layout.key(&view, &mut kept, Key::Enter).is_some(), asked, "{part:?}");
+        }
     }
 
     /// Its labels can be read, active or not, and what closes them.

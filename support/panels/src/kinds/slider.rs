@@ -115,14 +115,13 @@ mod tests {
     #[test]
     fn the_keys_reach_every_value() {
         let document = document(view::slider(0.0, 100.0, 63.0, 1.0, |_| ()));
-        let (layout, store) = (laid_out(&document), stored(&document, 1, 0));
+        let layout = laid_out(&document);
         for part in [Part::Less, Part::More] {
             let mut kept = Kept::default();
             let target = Some(Target { node: document.root.id, part });
             let mut sent = |key| {
-                let view = redrawn(&layout, target, &mut kept);
-                let event = layout.key(&view, &mut kept, key).unwrap();
-                kept.sent(&event, 1, &store);
+                kept.focus_on(target);
+                let event = sends(&layout, &mut kept, key, 1).unwrap();
                 assert_eq!(kept.focus(), target);
                 let UiEvent::Action { value, .. } = event else { panic!("{event:?}") };
                 value
@@ -142,7 +141,7 @@ mod tests {
         let (layout, mut kept, view) = shown(more_lines(view::scroll().child(slider), 60));
         let scroll = layout.items[0].node.unwrap();
         kept.focus_on(Some(view.targets()[1].0));
-        assert!(layout.key(&view, &mut kept, Key::Down).is_some());
+        assert!(sends(&layout, &mut kept, Key::Down, 1).is_some());
         assert_eq!(scrolled(&layout, &kept, scroll), 0.0);
         typed(&layout, &mut kept, &[Key::PageDown; 2]);
         let before = scrolled(&layout, &kept, scroll);
