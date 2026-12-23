@@ -20,7 +20,7 @@ impl Tree {
     pub(super) fn progress(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
         let high = HIGH * line;
-        let bar = |fill| Item::new(None, What::Box(Surface { fill: Some(fill), border: None, radius: high }));
+        let bar = |fill| Item::new(None, What::Box(Surface { fill: Some(fill), radius: high, ..Surface::default() }));
         let (share, justify, motion) = match node.number("value") {
             Some(value) => (value.clamp(0.0, 1.0) as f32, JustifyContent::FLEX_START, None),
             None => (UNKNOWN, JustifyContent::CENTER, Some(Motion::Swings)),

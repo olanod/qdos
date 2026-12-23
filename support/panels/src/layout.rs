@@ -395,14 +395,30 @@ impl Text {
 }
 
 /// A rectangle with round corners behind what is in a box: what it is filled with,
-/// or else see-through; its border, if it has one, within it; and its corners'
-/// radius, in pixels, as far as its size allows. What is in it keeps off its corners.
-/// None, by default.
+/// or else see-through; its border, if it has one, within it; its corners' radius, in
+/// pixels, as far as its size allows; and how it stands out of what it is on. What is
+/// in it keeps off its corners. None, by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Surface {
     pub fill: Option<Role>,
     pub border: Option<Role>,
     pub radius: f32,
+    pub stands: Stands,
+}
+
+impl Surface {
+    /// The default, for constants.
+    pub const NONE: Surface = Surface { fill: None, border: None, radius: 0.0, stands: Stands::Flat };
+}
+
+/// How a surface stands out of what it is on (`height.rs`): not, as a plate, or as what is to
+/// press.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Stands {
+    #[default]
+    Flat,
+    Plate,
+    Press,
 }
 
 /// What the user types in: its text in the document, whole, and what shows in place of none;

@@ -22,12 +22,15 @@
 use std::{
     borrow::Cow,
     f32::consts::{PI, TAU},
+    iter,
     sync::{Arc, LazyLock},
     time::Duration,
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Rect, Role, SWAY, SWING, TURN, Uv};
+use panels::{
+    CH, Color, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING, TURN, Uv,
+};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -162,28 +165,43 @@ pub struct Level {
     /// in front of the panel.
     pub moving: Vec<(Moving, Went)>,
     pub rose: Went,
-    /// Where it is on the panel, and how high.
+    /// Which of its quads are on their way to where they stand out, or back.
+    pub rising: Vec<(Raised, Went)>,
+    /// Where it is, and what stands out of it, on the panel, and how high each is.
     pub surfaces: Vec<(Rect, f32)>,
 }
 
 impl Level {
-    /// `level` on `panel`, as far in front of it as its height says, at rest.
+    /// `level` on `panel`, as far in front of it as its height says, at rest. It covers what it
+    /// does in its layout, and so does what stands out of it; but a thing that has the focus
+    /// is seen to come nearer.
     pub fn new(panel: usize, level: &panels::Level) -> Level {
-        let [solid, ink] = [&level.solid, &level.ink].map(|quads| {
+        let [mut solid, mut ink] = [&level.solid, &level.ink].map(|quads| {
             let mut vertices = placed(panel, quads);
             nearer(&mut vertices, panel, level.height);
             vertices
         });
+        for raised in &level.raised {
+            for (vertices, quads) in [(&mut solid, &raised.solid), (&mut ink, &raised.ink)] {
+                if let Some(vertices) = vertices.get_mut(6 * quads.start..6 * quads.end) {
+                    nearer(vertices, panel, raised.rest);
+                    lift(vertices, panel, raised.out - raised.rest, raised.middle);
+                }
+            }
+        }
         let moving = level.moving.iter().map(|moving| (moving.clone(), Went::default())).collect();
         let [[left, top], [right, bottom]] = level.rect;
         let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
-        let surfaces = vec![(level.rect, level.height)];
+        let raised = level.raised.iter().map(|raised| (raised.rect, level.height + raised.height));
+        let surfaces = iter::once((level.rect, level.height)).chain(raised).collect();
         Level { panel, middle, solid, ink, moving, surfaces, ..Level::default() }
     }
 
     /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
     fn moves(&self, time: Duration) -> bool {
-        self.rose.away(time) != 0.0 || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
+        self.rose.away(time) != 0.0
+            || self.rising.iter().any(|(_, went)| went.away(time) != 0.0)
+            || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
     }
 
     /// The vertices of its ink, if `blended`, or else of its solid quads, where they are at
@@ -212,6 +230,16 @@ impl Level {
             rest = end;
         }
         parts.push(Cow::Borrowed(&vertices[rest..]));
+        for (raised, went) in &self.rising {
+            let (away, quads) = (went.away(time), if blended { &raised.ink } else { &raised.solid });
+            if away == 0.0 || quads.is_empty() {
+                continue;
+            }
+            let [start, end] = [quads.start, quads.end].map(|quad| cut(&mut parts, 6 * quad));
+            for part in parts.iter_mut().take(end).skip(start) {
+                lift(part.to_mut(), self.panel, away, raised.middle);
+            }
+        }
         let rises = self.rose.away(time);
         if rises != 0.0 {
             parts.iter_mut().for_each(|part| come(part.to_mut(), self.panel, rises, self.middle));
@@ -223,6 +251,29 @@ impl Level {
 /// Whether what has this `motion`, and `went` over so, is where it rests at `time`.
 fn rests(motion: Motion, went: Went, time: Duration) -> bool {
     matches!(motion, Motion::Goes(_)) && went.away(time) == 0.0
+}
+
+/// Has a part of `parts` begin `at` so many vertices from the first: which.
+fn cut(parts: &mut Vec<Cow<[Vertex]>>, mut at: usize) -> usize {
+    for n in 0..parts.len() {
+        if at == 0 {
+            return n;
+        }
+        if at < parts[n].len() {
+            let rest = match &mut parts[n] {
+                Cow::Borrowed(part) => {
+                    let (before, after) = part.split_at(at);
+                    *part = before;
+                    Cow::Borrowed(after)
+                }
+                Cow::Owned(part) => Cow::Owned(part.split_off(at)),
+            };
+            parts.insert(n + 1, rest);
+            return n + 1;
+        }
+        at -= parts[n].len();
+    }
+    parts.len()
 }
 
 /// Moves `vertices` in front of `panel` to its right by so many of the `pixels` that they cover.
@@ -253,6 +304,15 @@ fn come(vertices: &mut [Vertex], panel: usize, height: f32, middle: [f32; 2]) {
         let far = far(panel, *at);
         let by = higher(far, height) - far;
         *at = std::array::from_fn(|i| at[i] + (middle[i] - eye[i]) * by);
+    }
+}
+
+/// Has `vertices` come so much higher: straight to the eye with their `middle`, if they have one,
+/// or else as what covers what it did.
+fn lift(vertices: &mut [Vertex], panel: usize, height: f32, middle: Option<[f32; 2]>) {
+    match middle {
+        Some(middle) => come(vertices, panel, height, middle),
+        None => nearer(vertices, panel, height),
     }
 }
 
@@ -1210,44 +1270,99 @@ pub(crate) mod tests {
         assert!(fastest.to_degrees() < 5.0, "{}", fastest.to_degrees());
     }
 
+    /// How an eye before the middle of `panel` sees `near`, a quad's vertices, next to `flat`:
+    /// how far its middle is off, in the glasses' pixels, how large it is, and how many of the
+    /// panel's pixels more are between where the two eyes see it.
+    fn beside(panel: usize, flat: &[Vertex], near: &[Vertex]) -> ([f32; 2], f32, f32) {
+        let ahead = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
+        let seen = |eye: &Eye, quad: &[Vertex]| -> ([f32; 2], f32) {
+            let at = |n: usize| [0, 1].map(|i| shown(&eye.world, quad[n].at).0[i] * MONO[i] as f32 / 2.0);
+            let [left, right, opposite] = [0, 1, 2].map(at);
+            ([0, 1].map(|i| (left[i] + opposite[i]) / 2.0), right[0] - left[0])
+        };
+        let [(was, wide), (is, width)] = [flat, near].map(|quad| seen(&one(ahead), quad));
+        let apart = |quad| {
+            let [left, right] = &looking(ahead).eyes(STEREO)[..] else { panic!("not two eyes") };
+            seen(left, quad).0[0] - seen(right, quad).0[0]
+        };
+        let pixel = wide * PIXEL / minus(flat[1].at, flat[0].at).iter().map(|a| a * a).sum::<f32>().sqrt();
+        ([is[0] - was[0], is[1] - was[1]], width / wide, (apart(near) - apart(flat)) / pixel)
+    }
+
+    /// A small quad in the middle of a panel, and near two corners of others.
+    fn quads() -> [(usize, Quad); 3] {
+        [(0, [646.0, 430.0]), (2, [30.0, 40.0]), (5, [1200.0, 800.0])].map(|(panel, [x, y])| {
+            (panel, Quad { rect: [[x, y], [x + 60.0, y + 20.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] })
+        })
+    }
+
     /// What is in front of a panel covers what it does in its layout, for a head that faces the
     /// panel: as many pixels more are between where the two eyes see it as it is high. It rises to
     /// there straight to the eye from the panel, as large as it is, and so ever larger. For a
     /// head that looks at it from elsewhere it is still there but for a few pixels.
     #[test]
     fn what_is_nearer_covers_what_it_did() {
-        // Where each corner is for each of these eyes, in the glasses' pixels.
-        let seen = |orientation, vertices: &[Vertex], stereo: bool| -> Vec<Vec<[f32; 2]>> {
-            let eyes = if stereo { looking(orientation).eyes(STEREO) } else { vec![one(orientation)] };
-            let on = |eye: &Eye, at| std::array::from_fn(|i| shown(&eye.world, at).0[i] * MONO[i] as f32 / 2.0);
-            eyes.iter().map(|eye| vertices.iter().map(|vertex| on(eye, vertex.at)).collect()).collect()
-        };
-        let wide = |at: &[[f32; 2]]| at[1][0] - at[0][0];
-        let middle = |at: &[[f32; 2]]| [0, 1].map(|i| (at[0][i] + at[2][i]) / 2.0);
         let since = Duration::from_secs(9);
-        for (panel, [x, y]) in [(0, [646.0, 430.0]), (2, [30.0, 40.0]), (5, [1200.0, 800.0])] {
-            let ahead = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
-            let quad = Quad { rect: [[x, y], [x + 60.0, y + 20.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] };
-            let flat = placed(panel, &[quad]);
-            for height in [5.0, 10.0] {
-                let mut drawn = panels::Level::default();
-                (drawn.height, drawn.rect, drawn.solid) = (height, quad.rect, vec![quad]);
-                let level = Level { rose: Went { from: -height, since }, ..Level::new(panel, &drawn) };
-                for (after, out) in [(Duration::ZERO, 0.0), (GOES / 2, height * 7.0 / 8.0), (GOES, height)] {
-                    let near = level.parts(false, since + after).concat();
-                    let [was, is] = [&flat, &near].map(|vertices| seen(ahead, vertices, false).remove(0));
-                    let grown = (1.0 + out / EYES) / (1.0 + height / EYES);
-                    assert!((wide(&is) / wide(&was) - grown).abs() < 1e-3, "{panel} {out}: {is:?} {was:?}");
-                    assert!((0..2).all(|i| (middle(&is)[i] - middle(&was)[i]).abs() < 0.05), "{panel} {out}: {is:?}");
-                    let pixel = wide(&was) / 60.0;
-                    let [was, is] = [&flat, &near].map(|vertices| seen(ahead, vertices, true));
-                    let apart = |eyes: &[Vec<[f32; 2]>]| middle(&eyes[0])[0] - middle(&eyes[1])[0];
-                    let nearer = (apart(&is) - apart(&was)) / pixel;
-                    assert!((nearer - out).abs() < 0.02, "{panel}: {nearer} for {out}");
+        for ((panel, quad), height) in quads().into_iter().flat_map(|quad| [(quad, 5.0), (quad, 10.0)]) {
+            let mut drawn = panels::Level::default();
+            (drawn.height, drawn.rect, drawn.solid) = (height, quad.rect, vec![quad]);
+            let level = Level { rose: Went { from: -height, since }, ..Level::new(panel, &drawn) };
+            for (after, out) in [(Duration::ZERO, 0.0), (GOES / 2, height * 7.0 / 8.0), (GOES, height)] {
+                let near = level.parts(false, since + after).concat();
+                let ([x, y], large, nearer) = beside(panel, &placed(panel, &[quad]), &near);
+                assert!(x.hypot(y) < 0.05, "{panel} {out}: {x} {y}");
+                assert!((large - (1.0 + out / EYES) / (1.0 + height / EYES)).abs() < 1e-3, "{panel} {out}: {large}");
+                assert!((nearer - out).abs() < 0.02, "{panel}: {nearer} for {out}");
+            }
+            let turned = facing(on_panel(panel, level.middle));
+            let middle = std::array::from_fn(|i| (level.solid[0].at[i] + level.solid[2].at[i]) / 2.0);
+            let [x, y, _] = shown(&one(turned).world, middle).0;
+            let [x, y] = [x * MONO[0] as f32 / 2.0, y * MONO[1] as f32 / 2.0];
+            assert!(x.hypot(y) < 3.5, "{panel}: {x} {y}");
+        }
+    }
+
+    /// What stands out of its level covers what it does there too, but a thing with the focus is
+    /// larger, as it comes nearer; a row with it is not. On its way only it is copied, with what
+    /// moves in it.
+    #[test]
+    fn what_stands_out_covers_what_it_did() {
+        let since = Duration::from_secs(9);
+        for ((panel, quad), rest) in quads().into_iter().flat_map(|quad| [(quad, 3.0), (quad, 0.0)]) {
+            let beside_it = |x: f32| Quad { rect: quad.rect.map(|[left, top]| [left + x, top]), ..quad };
+            let [[left, top], [right, bottom]] = quad.rect;
+            let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
+            let (solid, ink) = (0..0, 1..4);
+            let (rect, out) = (quad.rect, rest + 2.0);
+            let raised = Raised { solid, ink, rect, height: out, middle, target: None, out, rest };
+            let mut drawn = panels::Level::default();
+            (drawn.height, drawn.raised) = (5.0, vec![raised.clone()]);
+            drawn.ink = [-60.0, 0.0, 0.0, 30.0, 60.0].map(beside_it).to_vec();
+            let goes = Motion::Goes(7);
+            drawn.moving = vec![Moving { solid: 0..0, ink: 3..4, motion: goes, left: 30.0, right: 30.0 }];
+            let mut level = Level::new(panel, &drawn);
+            assert_eq!(level.surfaces[1..], [(rect, 5.0 + out)]);
+            level.moving[0].1 = Went { from: -30.0, since };
+            level.rising = vec![(raised, Went { from: -2.0, since })];
+            for (after, out, copied) in [(Duration::ZERO, rest, 3), (GOES, rest + 2.0, 0)] {
+                let parts = level.parts(true, since + after);
+                let owned = parts.iter().filter(|part| matches!(part, Cow::Owned(_))).map(|part| part.len());
+                assert_eq!(owned.sum::<usize>(), 6 * copied);
+                let ink = parts.concat();
+                for (n, x, out) in [(0, -60.0, 0.0), (1, 0.0, out), (2, 0.0, out), (4, 60.0, 0.0)] {
+                    let near = &ink[6 * n..][..6];
+                    let ([x, y], large, nearer) = beside(panel, &placed(panel, &[beside_it(x)]), near);
+                    let lifted = if out == 0.0 || rest == 0.0 {
+                        1.0
+                    } else {
+                        (1.0 + (5.0 + out) / EYES) / (1.0 + (5.0 + rest) / EYES)
+                    };
+                    assert!(x.hypot(y) < 0.05 && (large - lifted).abs() < 1e-3, "{panel} {n}: {x} {y} {large}");
+                    assert!((nearer - 5.0 - out).abs() < 0.02, "{panel} {n}: {nearer}");
                 }
-                let turned = facing(on_panel(panel, level.middle));
-                let [off, up] = middle(&seen(turned, &level.solid, false)[0]);
-                assert!(off.hypot(up) < 3.5, "{panel}: {off} {up}");
+                let scene =
+                    Scene { world: vec![std::slice::from_ref(&level)], time: since + after, ..looking(Quat::IDENTITY) };
+                assert_eq!(scene.moves(), copied > 0);
             }
         }
     }

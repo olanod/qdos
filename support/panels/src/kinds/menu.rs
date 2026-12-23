@@ -37,7 +37,7 @@ impl Tree {
         let Metrics { ch, line, em, .. } = self.metrics;
         let opener = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::Open)),
-            ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..CONTROL }))
+            ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..BUTTON }))
         };
         let opener = self.add(opener, at.hug(self.control(node.layout, at)), at)?;
         let label = self.text(label, em, Role::Text);

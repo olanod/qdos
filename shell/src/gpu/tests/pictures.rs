@@ -1010,3 +1010,50 @@ fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8;
         (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).flat_map(|(x, y)| pixel(x, y)).collect();
     png.write_header().unwrap().write_image_data(&pixels).unwrap();
 }
+
+/// A page with what stands out, one with the focus: from ahead, and a part of
+/// it as each eye sees it.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn what_stands_out_is_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let shown = drawn_as(library(), Some(2));
+    picture(&card, &gpu, "raised", shown.clone(), SWING.as_secs_f32());
+    eyes(&card, &gpu, "raised-eyes", shown);
+}
+
+/// What to look at things that stand out in: cards, with what is to press on them and beside
+/// them.
+fn library() -> Node<()> {
+    let bed = |name: &'static str, about: &'static str, button: &'static str| {
+        let row = view::row().gap(1.0).child(view::button(button, ()).variant(ButtonVariant::Primary));
+        view::card().header(view::text(name)).body(view::text(about)).footer(row.button("More", ())).build().grow(1.0)
+    };
+    let rows = ["Beans", "Tomatoes", "Squash"].map(ListItem::new).to_vec();
+    page("Seed library")
+        .row(|row| row.gap(1.0).button("New packet", ()).button("Find", ()))
+        .child(view::row().gap(2.0).child(bed("Beans", "Sow them in May, two to a pole.", "Sow")).child(bed(
+            "Tomatoes",
+            "Under glass until the nights are warm.",
+            "Plant out",
+        )))
+        .child(view::card().body(view::list(rows, |_| ()).selected(1).build()).build())
+        .into()
+}
+
+/// Writes a part of what the left eye sees of `shown` on the first panel, ahead, and beside it
+/// what the right eye does, each of the glasses' pixels as three by three.
+fn eyes(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
+    let size = [3840, 1080];
+    let (mut target, pixel) = buffer(card, gpu, size[0], size[1]);
+    let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
+    let scene = Scene::new(SWING, Quat::IDENTITY, glasses::MODELS[0].fov, Some(size), &panels);
+    drawn(gpu.draw(&mut target, &scene).unwrap());
+    // Each eye has the panel that much aside.
+    let ([width, height], [left, top], aside) = ([330, 300], [335, 300], 65);
+    let seen = |x: u32, y: u32| {
+        let (x, y) = (x / 3, y / 3);
+        pixel(left + x % width + x / width * (1920 - aside), top + y)
+    };
+    write(name, [6 * width, 3 * height], seen);
+}

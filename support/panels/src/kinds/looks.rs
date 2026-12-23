@@ -7,7 +7,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercenta
 use super::Props;
 use crate::{
     Icon, Part, Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Item, Metrics, Stands, Surface, Tree, What},
     press::{Does, Press},
 };
 
@@ -39,13 +39,14 @@ pub(super) const BY_LINE: f32 = 0.5;
 pub(super) const CONTROL_RADIUS: f32 = CONTROL_LINES / 2.0;
 pub(super) const ROW_RADIUS: f32 = 0.4;
 
-/// A control's surface, that of what is chosen, whatever it is, and that of what asks for
-/// little notice, as one that is disabled; but for their radii.
-pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), radius: 0.0 };
-pub(super) const CHOSEN: Surface = Surface { fill: Some(Role::Chosen), border: Some(Role::Accent), radius: 0.0 };
-pub(super) const QUIET: Surface = Surface { fill: Some(Role::Surface), border: None, radius: 0.0 };
-/// The surface of what only shows, as a card: quiet, and with a quiet border.
-pub(super) const PLATE: Surface = Surface { border: Some(Role::Raised), ..QUIET };
+/// A control's surface, that of one to press, which stands out, that of what is chosen, whatever
+/// it is, and that of what asks for little notice, as one that is disabled; but for their radii.
+pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), ..Surface::NONE };
+pub(super) const BUTTON: Surface = Surface { stands: Stands::Press, ..CONTROL };
+pub(super) const CHOSEN: Surface = Surface { fill: Some(Role::Chosen), border: Some(Role::Accent), ..Surface::NONE };
+pub(super) const QUIET: Surface = Surface { fill: Some(Role::Surface), ..Surface::NONE };
+/// The surface of what only shows, as a card: quiet, with a quiet border, and a plate.
+pub(super) const PLATE: Surface = Surface { border: Some(Role::Raised), stands: Stands::Plate, ..QUIET };
 /// A plate's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
 const PLATE_RADIUS: f32 = 0.6;
 const PLATE_ABOVE: f32 = 0.75;
@@ -53,12 +54,12 @@ const PLATE_BESIDE: f32 = 1.5;
 
 /// The surface of what opens over the rest, but for its radius; and its radius and what is
 /// around what is in it, in lines, but for lists of rows and what is only read.
-pub(super) const OVER: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Border), radius: 0.0 };
+pub(super) const OVER: Surface = Surface { border: Some(Role::Border), ..QUIET };
 const OVER_RADIUS: f32 = 0.8;
 pub(super) const OVER_PADDING: f32 = 1.0;
 
 /// Nothing, where something may be: its room.
-pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
+pub(super) const ROOM: What = What::Box(Surface::NONE);
 
 impl Tree {
     /// What opens over the rest, but for lists of rows, and its style, with so many lines of
@@ -89,7 +90,7 @@ impl Tree {
         let radius = CONTROL_RADIUS * self.metrics.line;
         let close = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::Dismiss)),
-            ..Item::new(Some(node.id), What::Box(Surface { radius, ..CONTROL }))
+            ..Item::new(Some(node.id), What::Box(Surface { radius, ..BUTTON }))
         };
         self.icon_control(close, Item::new(None, What::Icon(Icon::Cross, Role::Text)), at)
     }

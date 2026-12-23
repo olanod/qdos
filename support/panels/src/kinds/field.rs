@@ -40,6 +40,7 @@ impl Tree {
             fill: Some(if disabled { Role::Surface } else { Role::Panel }),
             border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
             radius: ROW_RADIUS * line,
+            ..Surface::default()
         };
         let mut style = self.control(node.layout, at);
         if holds == Holds::Lines {

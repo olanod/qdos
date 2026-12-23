@@ -52,7 +52,7 @@ impl Tree {
     /// many does not lose the focus.
     fn stepper(&mut self, press: Option<Press>, icon: Icon, end: RangeInclusive<f64>, at: At) -> Option<()> {
         let radius = CONTROL_RADIUS * self.metrics.line;
-        let [surface, spent] = [CONTROL, QUIET].map(|surface| What::Box(Surface { radius, ..surface }));
+        let [surface, spent] = [BUTTON, QUIET].map(|surface| What::Box(Surface { radius, ..surface }));
         let [icon, faint] = [Role::Text, Role::Faint].map(|role| What::Icon(icon, role));
         if press.is_none() {
             return self.icon_control(Item::new(None, spent), Item::new(None, faint), at);

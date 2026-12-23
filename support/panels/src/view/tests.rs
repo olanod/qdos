@@ -73,10 +73,12 @@ fn a_surface_s_quads_are_its_shape() {
             inked: Vec::new(),
             over_ink: false,
             dimmed: false,
+            rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),
         };
-        pen.surface(rect, &Surface { fill: Some(Role::Accent), border, radius }, Role::Panel, false).unwrap();
+        let surface = Surface { fill: Some(Role::Accent), border, radius, ..Surface::default() };
+        pen.surface(rect, &surface, Role::Panel, false).unwrap();
         let [[left, top], [right, bottom]] = rect;
         let area = |[[left, top], [right, bottom]]: Rect| (right - left) * (bottom - top);
         let rim = border.map_or(0.0, |_| 2.0 * (right - left + bottom - top) * (BORDER + LAP));
