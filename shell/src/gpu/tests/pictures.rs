@@ -48,6 +48,8 @@ fn views_are_drawn_as_pictures() {
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
         ("form", drawn_as(form(), None)),
+        ("form-checks", drawn_as(checks(), None)),
+        ("form-checks-focused", drawn_as(checks(), Some(2))),
         ("form-typed", typed(order(), None, &ORDER[..5])),
         ("form-stepped", typed(order(), None, &ORDER)),
         ("fields", drawn_as(fields(), None)),
@@ -492,6 +494,31 @@ fn form() -> Node<()> {
             field("Name", view::field("Ada Moss", |_| ()).into()).hint(view::text("As it is on your ticket.")).build(),
         )
         .into()
+}
+
+/// Checkboxes and a switch with what each is for, one of them invalid, in two columns with no
+/// gap but what is theirs.
+fn checks() -> Node<()> {
+    let field = |control: Node<()>, hint: &str| view::form_field(control).hint(view::text(hint));
+    let check = |name: &str, on, hint: &str| field(view::checkbox(name, on, |_| ()), hint);
+    let column = |fields: [_; 5]| {
+        fields.into_iter().fold(view::column().width_units(0.0).grow(1.0), |column, field| column.child(field))
+    };
+    let kinds = [
+        check("Beans", false, "Sow them after the last frost."),
+        check("Squash", true, "Each plant needs a metre around it, and more water than you think."),
+        check("Peas", true, "They climb, so give them a net."),
+        check("Chard", false, "Cut it again and again until winter."),
+        check("Radishes", true, "Ready in four weeks.").error(view::text("There are none left.")).invalid(true),
+    ];
+    let help = [
+        check("Weekly letter", false, "What to sow now, on Mondays."),
+        field(view::switch("Frost warning", true, |_| ()), "The evening before."),
+        check("Swap seeds", true, "Others see what you have left over."),
+        check("Share a bed", false, "With a neighbour of your choice."),
+        check("Open days", false, "Two in spring and one in autumn."),
+    ];
+    page("Seed library").child(view::row().gap(2.0).child(column(kinds)).child(column(help))).into()
 }
 
 /// What fills in [`order`]: a name typed in its field, then its slider taken up.
