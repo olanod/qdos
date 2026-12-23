@@ -21,12 +21,13 @@ pub use keys::Key;
 pub use layout::{Layout, MAX_QUADS, max_quads};
 pub use press::{Part, Target, Way};
 pub use role::Role;
-pub use view::{Level, View};
+pub use view::{Gaze, Level, View};
 
 mod kept;
 mod keys;
 mod kinds;
 mod layout;
+mod over;
 mod press;
 mod role;
 mod view;

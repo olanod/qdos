@@ -157,12 +157,16 @@ impl Layout {
 
     /// Where `items[item]` shows in the scroll `items[scroll]` before it is
     /// scrolled, with the pills around it of the scrolls between, and without: moved by
-    /// those scrolls, and clipped to them.
+    /// those scrolls, and clipped to them. Not at all if it is over the rest, and so not in
+    /// it.
     fn shown_in(&self, item: usize, scroll: usize, offsets: &[f64], kept: &Kept) -> Option<[Rect; 2]> {
         let mut rects = [self.items.get(item)?.rect; 2];
         let mut at = item;
         while let Some(parent) = self.items.get(at)?.parent.filter(|&parent| parent != scroll) {
             let inner = self.items.get(parent)?;
+            if inner.over.is_some() {
+                return None;
+            }
             if inner.what == What::Scroll {
                 let up = *offsets.get(parent)? as f32;
                 let has = |way| inner.node.is_some_and(|node| kept.has_pill(node, way));
@@ -212,8 +216,10 @@ impl Layout {
     fn rows(&self, scroll: usize, item: &Item) -> Rows {
         let (mut tops, mut end, mut at) = (Vec::new(), f64::from(item.content[0][1]), scroll + 1);
         while let Some(row) = self.items.get(at).filter(|_| at < item.end) {
-            tops.push(f64::from(row.rect[0][1]));
-            end = f64::from(row.rect[1][1]);
+            if row.over.is_none() {
+                tops.push(f64::from(row.rect[0][1]));
+                end = f64::from(row.rect[1][1]);
+            }
             at = row.end.max(at + 1);
         }
         let count = tops.len() as u64;
@@ -242,9 +248,11 @@ impl Layout {
         let [[_, mut bottom], _] = item.rect;
         let mut at = scroll + 1;
         while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
-            let [_, [_, below]] = inside.rect;
-            bottom = bottom.max(below);
-            at = if inside.what == What::Scroll { inside.end.max(at + 1) } else { at + 1 };
+            if inside.over.is_none() {
+                bottom = bottom.max(inside.rect[1][1]);
+            }
+            let whole = inside.what == What::Scroll || inside.over.is_some();
+            at = if whole { inside.end.max(at + 1) } else { at + 1 };
         }
         bottom
     }
@@ -341,7 +349,7 @@ impl Layout {
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
             let drawn = pen
                 .surface(rect, &surface, within.ground, focused)
-                .and_then(|()| pen.mark(Quad { rect: icon_at, uv: icon.uv(), color: role.color() }));
+                .and_then(|()| pen.mark(Quad { rect: icon_at, uv: icon.uv(), color: pen.color(role) }));
             if drawn.is_none() {
                 before.restore(pen, view);
                 return None;

@@ -24,7 +24,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, Role, SOLID, Uv};
+use panels::{CH, Color, DISC, Gaze, LINE_HEIGHT, Quad, Role, SOLID, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -137,9 +137,9 @@ pub struct Level {
 }
 
 impl Level {
-    /// `level` on `panel`, as far in front of it as it is raised.
-    pub fn new(panel: usize, level: &panels::Level) -> Level {
-        let [solid, ink] = [&level.solid, &level.ink].map(|quads| placed(panel, level.raise, quads));
+    /// `level` on `panel`, `raise` of its pixels in front of it.
+    pub fn new(panel: usize, raise: f32, level: &panels::Level) -> Level {
+        let [solid, ink] = [&level.solid, &level.ink].map(|quads| placed(panel, raise, quads));
         Level { solid, ink }
     }
 }
@@ -346,8 +346,9 @@ pub fn ahead(orientation: Quat, was: usize) -> usize {
 
 /// Where the eyes look on `panel`, as `orientation` turns the head, in its pixels
 /// from its top left: the gaze, under the reticle; none if the look misses the
-/// panel.
-pub fn gaze(orientation: Quat, panel: usize) -> Option<[f32; 2]> {
+/// panel. What is raised from the panel is nearer the eye, so the look meets it elsewhere:
+/// as much nearer to straight ahead of the eye as it is nearer.
+pub fn gaze(orientation: Quat, panel: usize) -> Option<Gaze> {
     let (look, eye) = (orientation.rotate([0.0, 0.0, -1.0]), eye(orientation));
     let (top_left, across) = frame(panel);
     // How far the look goes the way to the panel's middle, whose plane is
@@ -356,11 +357,16 @@ pub fn gaze(orientation: Quat, panel: usize) -> Option<[f32; 2]> {
     if towards(look) <= 0.0 {
         return None;
     }
-    let far = (RADIUS - towards(eye)) / towards(look);
-    let off: [f32; 3] = std::array::from_fn(|i| eye[i] + look[i] * far - top_left[i]);
-    let point = [(off[0] * across[0] + off[2] * across[2]) / PIXEL, -off[1] / PIXEL];
-    let within = point.iter().zip(PANEL_PIXELS).all(|(&at, side)| (0.0..side as f32).contains(&at));
-    within.then_some(point)
+    let distance = RADIUS - towards(eye);
+    let on_panel = |at: [f32; 3]| {
+        let off: [f32; 3] = std::array::from_fn(|i| at[i] - top_left[i]);
+        [(off[0] * across[0] + off[2] * across[2]) / PIXEL, -off[1] / PIXEL]
+    };
+    let at = on_panel(std::array::from_fn(|i| eye[i] + look[i] * distance / towards(look)));
+    let ahead = on_panel(eye);
+    let nearer = std::array::from_fn(|i| (ahead[i] - at[i]) * PIXEL / distance);
+    let within = at.iter().zip(PANEL_PIXELS).all(|(&at, side)| (0.0..side as f32).contains(&at));
+    within.then_some(Gaze { at, nearer })
 }
 
 /// The top left of `panel`, and the way across it to its right, a unit.
@@ -779,7 +785,7 @@ pub(crate) mod tests {
         for panel in 0..PANELS {
             let middle = [width / 2.0, height / 2.0];
             let at = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
-            assert!(gaze(at, panel).is_some_and(|point| close(point, middle)), "{panel}: {:?}", gaze(at, panel));
+            assert!(gaze(at, panel).is_some_and(|gaze| close(gaze.at, middle)), "{panel}: {:?}", gaze(at, panel));
             // A quarter turn aside, and behind.
             for other in [2, 4] {
                 assert_eq!(gaze(at, (panel + other) % PANELS), None, "{panel}");
@@ -792,8 +798,14 @@ pub(crate) mod tests {
                 ([width / 2.0, height - 6.0], [width / 2.0, height + 6.0]),
             ];
             for (inside, past) in edges {
-                let point = gaze(facing(on_panel(panel, inside)), panel);
-                assert!(point.is_some_and(|point| close(point, inside)), "{panel}: {inside:?} {point:?}");
+                let orientation = facing(on_panel(panel, inside));
+                let Some(Gaze { at, nearer }) = gaze(orientation, panel) else { panic!("{panel}: {inside:?}") };
+                assert!(close(at, inside), "{panel}: {inside:?} {at:?}");
+                // And on a plane 100 pixels nearer, in the middle of the screen too.
+                let there = std::array::from_fn(|i| at[i] + 100.0 * nearer[i]);
+                let raised = placed(panel, 100.0, &[Quad { rect: [there; 2], uv: SOLID, color: TEXT_COLOR }])[0].at;
+                let ([x, y, _], front) = shown(&one(orientation).world, raised);
+                assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{panel}: {inside:?} {x} {y}");
                 assert_eq!(gaze(facing(on_panel(panel, past)), panel), None, "{panel}: {past:?}");
             }
         }
@@ -829,7 +841,7 @@ pub(crate) mod tests {
             let [x, y, _] = shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0;
             assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
             let panel = panel.unwrap_or_else(|| ahead(orientation, 0));
-            let Some(point) = gaze(orientation, panel) else { continue };
+            let Some(Gaze { at: point, .. }) = gaze(orientation, panel) else { continue };
             shown_on += 1;
             let ([x, y, _], front) = shown(&world, on_panel(panel, point));
             assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{orientation:?} on {panel}: {x} {y}");

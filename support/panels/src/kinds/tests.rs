@@ -33,8 +33,8 @@ fn other_widgets_fall_back_to_a_column() {
     password.props.insert("value".into(), Value::Text("hunter2".into()));
     password.props.insert("type".into(), Value::Text("password".into()));
     let mut root = s4_rui::View::new(
-        view::column()
-            .child(view::menu("Wi-Fi", Vec::new(), |_| ()))
+        view::column::<()>()
+            .field("Buy twine", |_| ())
             .child(view::card().header(view::text("Card")).body(view::text("Body")).build()),
     )
     .into_protocol();
@@ -49,8 +49,8 @@ fn other_widgets_fall_back_to_a_column() {
     assert_eq!(
         texts,
         [
-            ("menu", Role::Faint, SMALL * EM),
-            ("Wi-Fi", Role::Text, EM),
+            ("field", Role::Faint, SMALL * EM),
+            ("Buy twine", Role::Text, EM),
             ("card", Role::Faint, SMALL * EM),
             ("Card", Role::Text, HEADING * EM),
             ("Body", Role::Text, EM),

@@ -51,6 +51,10 @@ pub(crate) enum Does {
     Choose(&'static str),
     /// Turns its node off if it is on, or else on, by [`TOGGLE`].
     Toggle,
+    /// Opens what is over the rest beside it, or closes that: the app isn't told.
+    Open,
+    /// Asks the app to take its node away.
+    Dismiss,
 }
 
 /// The action that turns a node on or off. It says which as a bool, kept as 1 or 0.
@@ -79,6 +83,8 @@ impl Press {
             (Does::Choose(name), Part::Item(index)) => act(name, Value::from(index)),
             (Does::Choose(_), _) => None,
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
+            (Does::Open, _) => None,
+            (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
         }
     }
 }

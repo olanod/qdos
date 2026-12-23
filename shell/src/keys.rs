@@ -2,9 +2,9 @@
 //! as its device's file, read-only. They go to the view on the panel ahead, whose
 //! thread does what they ask (`views`, `panels::Key`).
 //!
-//! Those that move the focus, or scroll, repeat as the kernel repeats them; Enter and
-//! Space press once a press. With Ctrl, Alt or Meta down, no key is one of these, so
-//! Alt+Tab is not Tab.
+//! Those that move the focus, or scroll, repeat as the kernel repeats them; Enter, Space and
+//! Escape do what they do once a press. With Ctrl, Alt or Meta down, no key is one of these,
+//! so Alt+Tab is not Tab.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -111,6 +111,7 @@ impl Keyboard {
             (codes::KEY_PAGEDOWN, _) => Some(Key::PageDown),
             (codes::KEY_ENTER | codes::KEY_KPENTER, KeyState::Pressed) => Some(Key::Enter),
             (codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Space),
+            (codes::KEY_ESC, KeyState::Pressed) => Some(Key::Escape),
             _ => None,
         }
     }
@@ -148,7 +149,12 @@ mod tests {
         let mut keyboard = keyboard();
         let (tab, enter) = (codes::KEY_TAB, codes::KEY_ENTER);
         assert_eq!(typed(&mut keyboard, &[(tab, 1), (tab, 2), (tab, 0)]), [Key::Tab, Key::Tab]);
-        for (code, key) in [(enter, Key::Enter), (codes::KEY_KPENTER, Key::Enter), (codes::KEY_SPACE, Key::Space)] {
+        for (code, key) in [
+            (enter, Key::Enter),
+            (codes::KEY_KPENTER, Key::Enter),
+            (codes::KEY_SPACE, Key::Space),
+            (codes::KEY_ESC, Key::Escape),
+        ] {
             assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key]);
         }
         for (code, key) in [

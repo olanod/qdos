@@ -2,11 +2,11 @@ use s4_protocol::{
     Capabilities, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route, Value,
     Viewport, WidgetInstance, spatial,
 };
-use s4_rui::{Id, ListItem, Node, view};
+use s4_rui::{Id, ListItem, MenuItem, Node, view};
 
 use super::{testing::*, *};
 use crate::{
-    ATLAS, LINE_HEIGHT,
+    ATLAS, Key, LINE_HEIGHT,
     kept::Scrolled,
     layout::{CHARS_PER_CELL, Item, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
     max_quads, wrap,
@@ -69,6 +69,7 @@ fn a_surface_s_quads_are_its_shape() {
             clip: full,
             inked: Vec::new(),
             over_ink: false,
+            dimmed: false,
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),
         };
@@ -762,6 +763,26 @@ fn a_volume_is_a_rect_of_its_size_that_draws_nothing() {
     // The panel, and the glyphs of "top".
     assert_eq!(all(&view).len(), SURFACE + "top".len());
     assert!(!view.cut() && view.targets().is_empty());
+}
+
+/// A volume's boxes may stand further out than a level, so one that any part of a level is
+/// over isn't shown; nor is any under what is over all else.
+#[test]
+fn a_volume_under_a_level_does_not_show() {
+    let row = || {
+        let sized = |n| volume(n).width_units(8.0).height_units(4.0);
+        view::row().child(sized(0)).child(view::text(" ").width_units(20.0)).child(sized(1))
+    };
+    let menu = || view::menu("Tools", vec![MenuItem::item("Plane")], |_| ());
+    let layout = laid_out(&spatial_document(move || view::column().child(menu()).child(row()).into()));
+    let mut kept = Kept::default();
+    let opener = layout.draw(&mut kept).targets()[0].0;
+    let view = redrawn(&layout, Some(opener), &mut kept);
+    assert_eq!(view.volumes().len(), 2);
+    layout.key(&view, &mut kept, Key::Enter);
+    assert_eq!(layout.draw(&mut kept).volumes().iter().map(|(node, _)| *node).collect::<Vec<_>>(), [volume_node(1)]);
+    let layout = laid_out(&spatial_document(move || view::column().child(row()).child(view::dialog().build()).into()));
+    assert!(drawn(&layout, None).volumes().is_empty());
 }
 
 /// A volume that does not show whole has no rect: scrolled out, in part, or wider

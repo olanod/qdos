@@ -7,7 +7,7 @@ use glasses::NECK;
 use panels::Key;
 use s4_conduit::{
     s4_protocol::VirtualizationSpec,
-    s4_rui::{ButtonVariant, ListItem, Node, view},
+    s4_rui::{ButtonVariant, ListItem, MenuItem, Node, view},
 };
 
 use super::*;
@@ -33,6 +33,8 @@ fn views_are_drawn_as_pictures() {
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
+        ("dialog", drawn_as(bench(), None)),
+        ("dialog-aside", aside(drawn_as(bench(), None))),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -40,6 +42,8 @@ fn views_are_drawn_as_pictures() {
         ("list-paged-to-its-end", typed(list(40, 0), Some(40), &[Key::Enter; 6])),
         ("list-waiting", typed(lazy(), None, &[Key::PageDown; 8])),
         ("list-in-a-page", typed(guide(), Some(4), &[Key::Down; 3])),
+        ("menu", typed(seeds(), Some(0), &[Key::Enter, Key::Down])),
+        ("menu-aside", aside(typed(seeds(), Some(0), &[Key::Enter]))),
         ("others", drawn_as(others(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
@@ -116,6 +120,37 @@ fn lazy() -> Node<()> {
     view::column().padding(1.0).gap(1.0).text("Seeds").child(seeds).into()
 }
 
+/// A dialog over buttons and a list.
+fn bench() -> Node<()> {
+    let body = "The six tools on it go back to their drawers. What is drying under the clamps stays where it is, and \
+                shows on the shelf list until someone takes it.";
+    let footer = view::row().gap(1.0).button("Keep them out", ());
+    let footer = footer.child(view::button("Clear it", ()).variant(ButtonVariant::Primary));
+    let ask = view::dialog().header(view::text("Clear the bench?")).body(view::text(body)).footer(footer);
+    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Workshop")).unwrap();
+    let tools = ["Clamps", "Plane", "Chisels", "Marking gauge", "Mallet", "Saw", "Square", "Rasp"].map(ListItem::new);
+    page.child(view::row().gap(1.0).button("Clear the bench…", ()).button("Lend a tool", ()))
+        .child(view::list(tools.to_vec(), |_| ()).selected(2).build())
+        .child(ask.build())
+        .into()
+}
+
+/// A menu over a list.
+fn seeds() -> Node<()> {
+    let export = vec![MenuItem::item("As text"), MenuItem::item("As a table")];
+    let items = vec![
+        MenuItem::item("New packet").shortcut("Ctrl N"),
+        MenuItem::item("Find").shortcut("Ctrl F"),
+        MenuItem::separator(),
+        MenuItem::disabled("Undo").shortcut("Ctrl Z"),
+        MenuItem::submenu("Export", export),
+    ];
+    let packets = ["Broad bean", "Beetroot", "Chard", "Nasturtium", "Borage", "Leek", "Kale", "Sorrel", "Squash"];
+    let bar = view::row().gap(1.0).child(view::menu("Packets", items, |_| ())).button("Sow", ());
+    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Seed library")).unwrap();
+    page.child(bar).child(view::list(packets.map(ListItem::new).to_vec(), |_| ()).build()).into()
+}
+
 fn toggles() -> Node<()> {
     let both = [true, false].map(|on| {
         let state = if on { "on" } else { "off" };
@@ -155,6 +190,20 @@ fn tight() -> Node<()> {
         .child(view::column().child(under(0.0)).child(over("Over, disabled")))
         .child(view::column().child(under(0.75)).child(over("Half over, disabled")))
         .into()
+}
+
+/// `shown` as from 35° to its right, for its levels to be seen apart.
+fn aside(mut shown: Shown) -> Shown {
+    let turn = Quat::from_rotation_vector([0.0, -35f32.to_radians(), 0.0]);
+    let z = panel(0).top_left[2];
+    let mut levels = shown.levels.to_vec();
+    for vertex in levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink)) {
+        let [x, y, far] = vertex.at;
+        let [x, _, out] = turn.rotate([x, 0.0, far - z]);
+        vertex.at = [x, y, z + out];
+    }
+    shown.levels = levels.into();
+    shown
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a

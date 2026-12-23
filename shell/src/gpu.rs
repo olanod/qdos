@@ -1082,11 +1082,7 @@ mod tests {
         // top.
         let (middle, row) = (width / 2, height / 2);
         let [r, g, b] = pixel(middle, row + 100);
-        assert!(
-            r == g && g == b && (145..165).contains(&r),
-            "the first panel {:?}",
-            [r, g, b]
-        );
+        assert!(r == g && g == b && (145..165).contains(&r), "the first panel {:?}", [r, g, b]);
         let beside = pixel(middle + 200, row);
         // The reticle's disc reaches 19 pixels across from the middle, its quad 25.
         // Its colour in the middle; its quad's corner shows the panel, as beside it
@@ -1163,7 +1159,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
-        let levels = view.levels().iter().map(|level| Level::new(0, level)).collect();
+        let levels = view.levels().iter().map(|level| Level::new(0, level.raise, level)).collect();
         shown[0] = Some(Shown { levels, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();

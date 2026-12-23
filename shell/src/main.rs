@@ -256,9 +256,9 @@ fn run(connection: OwnedFd) -> Result<End> {
         // display settles back into the mode kept: the wearer saw nothing to press.
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
         let shows = screen.display().is_some() && settled.is_none();
-        let point = tracked(glasses.as_ref()).filter(|_| shows).and_then(|head| scene::gaze(head, ahead));
-        if let Some(point) = point {
-            (0..told.selects).for_each(|_| views.select(ahead, point));
+        let gaze = tracked(glasses.as_ref()).filter(|_| shows).and_then(|head| scene::gaze(head, ahead));
+        if let Some(gaze) = gaze {
+            (0..told.selects).for_each(|_| views.select(ahead, gaze));
         }
         for key in keyboards.read(typed) {
             views.key(ahead, key);

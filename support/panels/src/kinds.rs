@@ -18,8 +18,10 @@ use looks::{HEADING, SMALL, role};
 use props::Props;
 
 mod button;
+mod dialog;
 mod listbox;
 mod looks;
+mod menu;
 mod props;
 mod toggle;
 
@@ -55,7 +57,7 @@ impl Tree {
             CoreWidget::Rating => self.other(node, at),
             CoreWidget::Select => self.other(node, at),
             CoreWidget::Segmented => self.other(node, at),
-            CoreWidget::Menu => self.other(node, at),
+            CoreWidget::Menu => self.menu(node, at),
             CoreWidget::Pagination => self.other(node, at),
             CoreWidget::Badge => self.other(node, at),
             CoreWidget::Spinner => self.other(node, at),
@@ -66,7 +68,7 @@ impl Tree {
             CoreWidget::Alert => self.other(node, at),
             CoreWidget::StatusBar => self.other(node, at),
             CoreWidget::Separator => self.other(node, at),
-            CoreWidget::Dialog => self.other(node, at),
+            CoreWidget::Dialog => self.dialog(node, at),
             CoreWidget::Drawer => self.other(node, at),
             CoreWidget::Toast => self.other(node, at),
             CoreWidget::Popover => self.other(node, at),
@@ -152,6 +154,11 @@ impl Tree {
             self.part(shown, inside)?;
         }
         self.children(node, inside)
+    }
+
+    /// Adds what is in the slot `name` of `node`, if anything is.
+    fn slot(&mut self, node: &WidgetInstance, name: &str, at: At) -> Option<()> {
+        node.child_in(name).map_or(Some(()), |child| self.node(child, at))
     }
 
     /// Adds what is in `node`, `at` their place. None once the layout is full.

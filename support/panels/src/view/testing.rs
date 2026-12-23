@@ -88,6 +88,33 @@ pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
     (layout, kept, view)
 }
 
+/// An app's view, used by the keys; the app answers nothing.
+pub(crate) struct Used<M> {
+    app: s4_rui::View<M>,
+    pub layout: Layout,
+    pub kept: Kept,
+}
+
+impl<M: Clone + 'static> Used<M> {
+    /// The view of what `root` gives, laid out.
+    pub fn new<N: Into<Node<M>>>(root: impl Fn() -> N) -> Self {
+        let layout = laid_out(&committed(s4_rui::View::new(root()).into_protocol()));
+        Self { app: s4_rui::View::new(root()), layout, kept: Kept::default() }
+    }
+
+    /// It as it shows now.
+    pub fn view(&mut self) -> View {
+        self.layout.draw(&mut self.kept)
+    }
+
+    /// Types `key`: what the app is told, if anything is sent, which it must understand.
+    pub fn key(&mut self, key: Key) -> Option<M> {
+        let view = self.view();
+        let event = self.layout.key(&view, &mut self.kept, key)?;
+        Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
+    }
+}
+
 /// The message the app of `root` gets as the target `n` of it is pressed.
 pub(crate) fn pressed<M: Clone + 'static, N: Into<Node<M>>>(root: impl Fn() -> N, n: usize) -> Option<M> {
     let app = || s4_rui::View::new(root());
@@ -217,9 +244,15 @@ pub(crate) fn assert_document_readable(document: &Document) {
     let layout = Layout::new(document, SHELL);
     let focuses = layout.items.iter().map(Item::target).filter(Option::is_some);
     for focus in [None].into_iter().chain(focuses) {
-        let view = drawn(&layout, focus);
-        assert!(!view.cut());
-        let Level { solid, ink, .. } = level(&view);
+        assert_view_readable(&drawn(&layout, focus));
+    }
+}
+
+/// So can what is in `view`, but for what is dimmed.
+pub(crate) fn assert_view_readable(view: &View) {
+    assert!(!view.cut());
+    let dimmed = |level: &&Level| level.solid[0].color == Role::Panel.dimmed();
+    for Level { solid, ink, hits, .. } in view.levels().iter().skip_while(dimmed) {
         let (corners, marks): (Vec<&Quad>, Vec<&Quad>) = ink.iter().partition(|quad| is_corner(quad));
         assert!(!marks.is_empty());
         for Quad { rect: [[left, top], [right, bottom]], color, .. } in marks {
@@ -229,10 +262,11 @@ pub(crate) fn assert_document_readable(document: &Document) {
             let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));
         }
-        for [[left, top], [right, bottom]] in view.targets().iter().filter_map(|&(_, shown)| shown) {
+        for &([[left, top], [right, bottom]], _) in hits.iter().filter(|(_, target)| target.is_some()) {
             for (x, y) in (0..40).flat_map(|x| (0..12).map(move |y| (x as f32 + 0.5, y as f32 + 0.5))) {
                 let point = [left + (right - left) * x / 40.0, top + (bottom - top) * y / 12.0];
-                assert!(view.target(point).is_some(), "nothing to press at {point:?}");
+                let hit = hits.iter().rfind(|(rect, _)| contains(rect, point));
+                assert!(hit.is_some_and(|(_, target)| target.is_some()), "nothing to press at {point:?}");
             }
         }
     }

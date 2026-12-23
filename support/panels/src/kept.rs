@@ -9,13 +9,13 @@
 //! a row. A value the user gave a node is another thing: it stays no longer than the node
 //! means the same.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem};
 
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
     Part, Target, Way,
-    layout::{Item, Layout, What},
+    layout::{Item, Layout, What, first},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`].
@@ -33,12 +33,17 @@ pub struct Kept {
     lost: bool,
     /// Whether the focus moved since the view was last drawn.
     moved: bool,
+    /// The node beside which the user has something open, as a menu.
+    open: Option<NodeId>,
+    /// What was over all else as last drawn, and the target the focus was on before.
+    over_all: Option<NodeId>,
+    before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
     /// The value the user last gave each node by each of its actions, until the app answers.
     values: BTreeMap<(NodeId, Identifier), (f64, Sent)>,
-    /// Whether one was given, or answered, or a scroll scrolled, since the view was last
-    /// drawn.
+    /// Whether one was given, or answered, or a scroll scrolled, or something opened or
+    /// closed, since the view was last drawn.
     pub(crate) redraw: bool,
 }
 
@@ -165,6 +170,25 @@ impl Kept {
         self.moved || self.redraw
     }
 
+    /// Whether the user has what is beside `node` open; and beside any.
+    pub(crate) fn opened(&self, node: NodeId) -> bool {
+        self.open == Some(node)
+    }
+
+    pub(crate) fn any_opened(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Opens what is beside `node`, if any, and closes what was open: the focus goes back
+    /// from there to what opened it.
+    pub(crate) fn open(&mut self, node: Option<NodeId>) {
+        let was = mem::replace(&mut self.open, node).filter(|&was| node != Some(was));
+        self.redraw |= was.is_some() || node.is_some();
+        if let Some(focus) = self.focus.filter(|focus| was == Some(focus.node)) {
+            self.focus_on(Some(Target { part: Part::Whole, ..focus }));
+        }
+    }
+
     /// The value `item` has, if its node takes one: what the user gave it, until the app
     /// answers, or else what it is in the document, if any.
     pub(crate) fn value(&self, item: &Item) -> Option<Option<f64>> {
@@ -216,19 +240,32 @@ impl Kept {
     }
 
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
-    /// says once it moves it to a node, and else stays on its target while the layout has
-    /// it, and then with the collection it was in ([`Kept::pill_around`]). The app is not
-    /// told of what it asked for, but of what came of it otherwise.
+    /// says once it moves it to a node, and else stays on its target while the user can get
+    /// at it there; and then with the collection it was in ([`Kept::pill_around`]). Once
+    /// something is over all else, the focus goes in it, to the first target, its close; and
+    /// once nothing is, back to where it was. The app is not told of what it asked for, but of
+    /// what came of it otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
         let to = match layout.asked.filter(|_| asks) {
             Some(node) => {
                 (self.told, self.lost) = (Told { node: Some(node), ..Told::default() }, false);
-                layout.entry(node)
+                layout.entry(node, self)
             }
             None => self.focus.filter(|&target| layout.place(target).is_some()).or_else(|| self.pill_around(layout)),
         };
+        let (live, over_all) = (layout.live(self), layout.over_all(self));
+        let here = |target: &Target| live.iter().any(|item| item.is(*target));
+        let mut to = to.filter(here);
+        if over_all != mem::replace(&mut self.over_all, over_all) {
+            let before = self.before.take().or(self.focus);
+            to = to.or_else(|| match over_all {
+                Some(_) => first(live.iter().filter_map(|item| item.press.as_ref())),
+                None => before.filter(here),
+            });
+            self.before = before.filter(|_| over_all.is_some());
+        }
         self.focus_on(to);
     }
 

@@ -13,6 +13,12 @@
 //!   none, on what is alone, and at the end of a group; and Home and End in a list that goes
 //!   on past the rows that are here.
 //! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
+//!   What it opens has the focus then, on its selected target, or else its first; and what
+//!   was open closes.
+//! - **Escape** closes that, or else asks the app to take away what is over the rest.
+//!   Moving the focus out of what is open closes it too.
+//!
+//! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)).
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
@@ -26,7 +32,12 @@ use std::collections::BTreeSet;
 
 use s4_protocol::{NodeId, UiEvent};
 
-use crate::{Kept, Layout, Part, Target, View, Way, layout::Item, press::Press};
+use crate::{
+    Kept, Layout, Part, Target, View, Way,
+    layout::{Item, first},
+    over::Over,
+    press::{Does, Press},
+};
 
 /// How far an arrow scrolls, in lines: about a row.
 const STEP: f32 = 2.0;
@@ -56,6 +67,7 @@ pub enum Key {
     /// Enter, the keypad's too.
     Enter,
     Space,
+    Escape,
 }
 
 impl Layout {
@@ -64,15 +76,25 @@ impl Layout {
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         let focus = kept.focus();
         let (to, scrolls) = match key {
-            Key::Enter | Key::Space => return self.enter(view, kept, focus?),
-            Key::Tab => (self.stop(focus, Way::Down), None),
-            Key::BackTab => (self.stop(focus, Way::Up), None),
-            Key::Left => (self.walk(view, focus, Way::Up), None),
-            Key::Right => (self.walk(view, focus, Way::Down), None),
-            Key::Up => (self.walk(view, focus, Way::Up), Some((Way::Up, By::Step))),
-            Key::Down => (self.walk(view, focus, Way::Down), Some((Way::Down, By::Step))),
-            Key::Home => (self.end(focus, Way::Up), Some((Way::Up, By::End))),
-            Key::End => (self.end(focus, Way::Down), Some((Way::Down, By::End))),
+            Key::Enter | Key::Space => {
+                let focus = focus.filter(|&focus| view.shows(focus))?;
+                let Part::Scroll(way) = focus.part else { return self.enter(kept, focus) };
+                self.scroll(kept, self.items.get(self.place(focus)?)?, way, By::Page);
+                (None, None)
+            }
+            Key::Escape if kept.any_opened() => {
+                kept.open(None);
+                return None;
+            }
+            Key::Escape => return self.presses(kept).iter().rfind(|press| press.does == Does::Dismiss)?.event(None),
+            Key::Tab => (self.stop(kept, Way::Down), None),
+            Key::BackTab => (self.stop(kept, Way::Up), None),
+            Key::Left => (self.walk(view, kept, Way::Up), None),
+            Key::Right => (self.walk(view, kept, Way::Down), None),
+            Key::Up => (self.walk(view, kept, Way::Up), Some((Way::Up, By::Step))),
+            Key::Down => (self.walk(view, kept, Way::Down), Some((Way::Down, By::Step))),
+            Key::Home => (self.end(kept, Way::Up), Some((Way::Up, By::End))),
+            Key::End => (self.end(kept, Way::Down), Some((Way::Down, By::End))),
             Key::PageUp => (focus, Some((Way::Up, By::Page))),
             Key::PageDown => (focus, Some((Way::Down, By::Page))),
         };
@@ -81,32 +103,39 @@ impl Layout {
             self.scroll_around(view, kept, way, by);
         }
         kept.focus_on(to);
+        if !to.is_some_and(|to| kept.opened(to.node)) {
+            kept.open(None);
+        }
         None
     }
 
-    /// Presses `focus`, if it shows in `view`: what to send the app.
-    fn enter(&self, view: &View, kept: &mut Kept, focus: Target) -> Option<UiEvent> {
-        if !view.shows(focus) {
-            return None;
+    /// Presses `focus`, and closes what was open, or opens what it opens: what to send the
+    /// app.
+    fn enter(&self, kept: &mut Kept, focus: Target) -> Option<UiEvent> {
+        let (press, node) = (self.press(focus)?, focus.node);
+        let event = press.event(self.value(node, kept));
+        let opens = press.does == Does::Open && !kept.opened(node);
+        kept.open(opens.then_some(node));
+        if opens {
+            let presses = self.presses(kept).into_iter();
+            let inside = presses.filter(|other| other.target.node == node && other.target != focus);
+            kept.focus_on(first(inside).or(Some(focus)));
         }
-        if let Part::Scroll(way) = focus.part {
-            self.scroll(kept, self.items.get(self.place(focus)?)?, way, By::Page);
-            return None;
-        }
-        self.press(focus)?.event(self.value(focus.node, kept))
+        event
     }
 
     /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that has a
-    /// pill there in `view`; or if none around it has any, the first that has. The focus
-    /// stays.
+    /// pill there in `view`; or if none around it has any, the first that has, but for a
+    /// focus in what is beside something. The focus stays.
     fn scroll_around(&self, view: &View, kept: &mut Kept, way: Way, by: By) {
         let shows =
             |item: &Item, way| item.node.is_some_and(|node| view.shows(Target { node, part: Part::Scroll(way) }));
         let more = |item: &&Item| shows(item, way) && item.node.is_some_and(|node| kept.more(node, way));
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let around = || focus.into_iter().flat_map(|at| self.around(at));
-        let in_one = around().any(|item| [Way::Up, Way::Down].iter().any(|&way| shows(item, way)));
-        let scroll = if in_one { around().find(more) } else { self.items.iter().find(more) };
+        let is_in =
+            |item: &Item| item.over == Some(Over::Beside) || [Way::Up, Way::Down].iter().any(|&way| shows(item, way));
+        let scroll = if around().any(is_in) { around().find(more) } else { self.items.iter().find(more) };
         if let Some(scroll) = scroll {
             self.scroll(kept, scroll, way, by);
         }
@@ -124,40 +153,42 @@ impl Layout {
         }
     }
 
-    /// Where Tab goes from `focus`, `way` down or up: into the next stop, or round to the
+    /// Where Tab goes from the focus, `way` down or up: into the next stop, or round to the
     /// first or the last.
-    fn stop(&self, focus: Option<Target>, way: Way) -> Option<Target> {
+    fn stop(&self, kept: &Kept, way: Way) -> Option<Target> {
         // Each group once, though another may be in it.
         let mut seen = BTreeSet::new();
-        let stops: Vec<NodeId> = self.presses().map(|press| press.group).filter(|&group| seen.insert(group)).collect();
-        let group = focus.map(|target| self.press(target).map_or(target.node, |press| press.group));
+        let groups = self.presses(kept).into_iter().map(|press| press.group);
+        let stops: Vec<NodeId> = groups.filter(|&group| seen.insert(group)).collect();
+        let group = kept.focus().map(|target| self.press(target).map_or(target.node, |press| press.group));
         let at = stops.iter().position(|&stop| Some(stop) == group);
         let last = stops.len().checked_sub(1)?;
         let to = match way {
             Way::Up => at.and_then(|at| at.checked_sub(1)).unwrap_or(last),
             Way::Down => at.filter(|&at| at < last).map_or(0, |at| at + 1),
         };
-        self.entry(*stops.get(to)?)
+        self.entry(*stops.get(to)?, kept)
     }
 
-    /// The targets of the group of `focus`, or those in the scroll whose pill it is.
-    fn group(&self, focus: Option<Target>) -> Vec<Target> {
-        let Some(focus) = focus else { return Vec::new() };
+    /// The targets of the group the focus is in, or those in the scroll whose pill it is on.
+    fn group(&self, kept: &Kept) -> Vec<Target> {
+        let Some(focus) = kept.focus() else { return Vec::new() };
         if let Some(Press { group, .. }) = self.press(focus) {
-            return self.presses().filter(|press| press.group == *group).map(|press| press.target).collect();
+            let presses = self.presses(kept).into_iter();
+            return presses.filter(|press| press.group == *group).map(|press| press.target).collect();
         }
         let scroll = self.place(focus).and_then(|at| self.items.get(at..self.items.get(at)?.end));
         scroll.into_iter().flatten().filter_map(Item::target).collect()
     }
 
-    /// Where an arrow goes `way` from `focus` in its group: to the next one there, or from a
+    /// Where an arrow goes `way` from the focus in its group: to the next one there, or from a
     /// pill, or if it does not show in `view`, to the first that does.
-    fn walk(&self, view: &View, focus: Option<Target>, way: Way) -> Option<Target> {
-        let group = self.group(focus);
-        if matches!(focus?.part, Part::Scroll(_)) || !view.shows(focus?) {
+    fn walk(&self, view: &View, kept: &Kept, way: Way) -> Option<Target> {
+        let (focus, group) = (kept.focus()?, self.group(kept));
+        if matches!(focus.part, Part::Scroll(_)) || !view.shows(focus) {
             return first_shown(view, &group, way);
         }
-        let at = group.iter().position(|&target| Some(target) == focus)?;
+        let at = group.iter().position(|&target| target == focus)?;
         let to = match way {
             Way::Up => at.checked_sub(1)?,
             Way::Down => at + 1,
@@ -165,11 +196,11 @@ impl Layout {
         group.get(to).copied()
     }
 
-    /// The last target that `way` of the group of `focus`, if it does not go on there past
-    /// what is here.
-    fn end(&self, focus: Option<Target>, way: Way) -> Option<Target> {
-        let press = self.press(focus?).filter(|press| !self.is_cut(press.group, way))?;
-        let group = self.group(Some(press.target));
+    /// The last target that `way` of the group the focus is in, if it does not go on there
+    /// past what is here.
+    fn end(&self, kept: &Kept, way: Way) -> Option<Target> {
+        self.press(kept.focus()?).filter(|press| !self.is_cut(press.group, way))?;
+        let group = self.group(kept);
         match way {
             Way::Up => group.first(),
             Way::Down => group.last(),

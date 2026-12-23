@@ -135,9 +135,9 @@ draws with.
   stem of text two pixels wide is solid, and it blends by straight alpha. Solid quads
   are drawn by a pipeline that neither samples nor blends, over ten times as cheap by
   area. A panel's quads are in levels, each on a plane of its own, raised from the
-  panel towards the viewer, its solid quads under its ink; every view has one level
-  for now. A frame draws a level of every panel at once, solid then ink, and the
-  reticle last: three draws an eye.
+  panel towards the viewer, its solid quads under its ink: one, and one more for each
+  thing open over the rest, eight at most. A frame draws a level of every panel at
+  once, solid then ink, and the reticle last: three draws an eye with nothing open.
 - **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the
@@ -180,7 +180,10 @@ draws with.
   quads six times, and says where its targets are
   ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
   add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
-  focus has a brass ring within its box. `just pictures` draws views as PNGs, to look at.
+  focus has a brass ring within its box. What opens over the rest, as a menu or a
+  dialog, stands 40 of the panel's pixels, 37 mm, in front of it, and rises there in
+  150 ms; what is under a dialog is dimmed, and can't be looked at or pressed
+  ([over.rs](../support/panels/src/over.rs)). `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest
   document (one took up to about 65 ms on the A733 when last measured, before
@@ -216,7 +219,8 @@ draws with.
   some around it, and bars show where the rest will be
   ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
   panel under the reticle while glasses track the head, goes to the view too: once it
-  comes on a target anew and rests there 150 ms, it moves the focus there. It presses
+  comes on a target anew and rests there 150 ms, it moves the focus there. It finds
+  what is raised where the look passes its plane. It presses
   only by the glasses' select, and only a target it is on. Held still, it never takes
   the focus, so whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
