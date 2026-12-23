@@ -1,5 +1,5 @@
-//! `s4.avatar`: initials on a disc two lines high, whatever size it is given, in its
-//! tone's colour. Its photo is dropped, as panels draw no pictures yet.
+//! `s4.avatar`: two initials at most on a disc two lines high, whatever size it is given,
+//! ringed in its tone's colour. Its photo is dropped, as panels draw no pictures yet.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, JustifyContent, Size, Style};
@@ -16,7 +16,6 @@ const SIDE: f32 = 2.0;
 impl Tree {
     pub(super) fn avatar(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
-        let (fill, role) = tone(node).map_or((Role::Raised, Role::Text), |(_, tone)| (tone, Role::OnAccent));
         let side = SIDE * line;
         let style = Style {
             size: Size::from_lengths(side, side),
@@ -25,9 +24,11 @@ impl Tree {
             flex_shrink: 0.0,
             ..Style::default()
         };
-        let disc = What::Box(Surface { fill: Some(fill), border: None, radius: side });
+        let border = tone(node).map(|(_, tone)| tone);
+        let disc = What::Box(Surface { fill: Some(Role::Raised), border, radius: side });
         let inside = self.add(Item::new(Some(node.id), disc), style, at)?;
-        let initials = self.text(node.text("initials").unwrap_or_default(), em, role);
+        let initials: String = node.text("initials").unwrap_or_default().chars().take(2).collect();
+        let initials = self.text(&initials, em, Role::Text);
         self.part(initials, inside)
     }
 }
