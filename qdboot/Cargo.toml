@@ -34,7 +34,7 @@ esprom = { path = "../support/esprom" }
 # The grants a distro gives its apps, and the manifest the daemon reads.
 qdos = { path = "../qdos" }
 
-# An app's program built elsewhere is one the board can start.
+# Reads the headers of an app's program built elsewhere, to check that the image can start it.
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 
 # TUI

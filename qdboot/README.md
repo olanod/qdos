@@ -137,9 +137,8 @@ with, and `just build_musl` builds such an app.
 An app built elsewhere names its program's file, `program = "<path>"`, in place of a
 `package`: the path is relative to the profile's directory, the file an ELF program for
 the board's architecture, linked statically, or with `musl = true` against those
-libraries. Its distro can
-be kept elsewhere too, by its path from the repository's root:
-`just install a7z release ../app/distro.toml`.
+libraries. Its distro can be kept elsewhere too, by its path from the repository's
+root: `just install a7z release ../app/distro.toml`.
 
 The licences an app's program must ship with, such as that of a font it draws with,
 are files of this source tree it names in `licences`: the image carries each at

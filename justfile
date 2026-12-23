@@ -147,7 +147,7 @@ stick bundle device size:
 distro_file := 'if ($env.distro | str ends-with ".toml") { $env.distro } else { $"distros/($env.distro).toml" }'
 
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
-# Distros: the profiles in distros/ (dev | shell | stress | bare), or the path of one elsewhere from here, ending in .toml
+# Distros: the profiles in distros/ (dev | shell | stress | bare), or the path of one elsewhere, from the repository's root, ending in .toml
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
 install board="qemu-x86" profile="release" $distro="dev": (binaries board profile distro)

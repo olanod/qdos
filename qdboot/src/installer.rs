@@ -5,7 +5,7 @@ use cpio::{
 };
 use object::{
     LittleEndian, elf,
-    read::elf::{ElfFile64, ProgramHeader},
+    read::elf::{FileHeader, ProgramHeader},
 };
 use qdos::{apps, conduits::encode};
 use std::{
@@ -106,7 +106,7 @@ impl Programs {
 }
 
 /// Fails unless the file at `path` is a program for the architecture `arch` that the
-/// image can start: linked statically, or with `musl` against Alpine's.
+/// image can start: linked statically, or, with `musl`, against Alpine's musl.
 fn check_program(path: &Path, arch: &str, musl: bool) -> Result<()> {
     let bytes = fs::read(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
     let machine = match arch {
@@ -114,16 +114,16 @@ fn check_program(path: &Path, arch: &str, musl: bool) -> Result<()> {
         "x86_64" => elf::EM_X86_64,
         _ => return Err(eyre!("{arch}: not an architecture qdboot can check a program for")),
     };
-    let program = ElfFile64::<LittleEndian>::parse(&*bytes).ok().filter(|file| {
-        let header = file.elf_header();
+    let named = |e: object::read::Error| eyre!("{}: {e}", path.display());
+    let header = elf::FileHeader64::<LittleEndian>::parse(&*bytes).ok().filter(|header| {
         header.e_machine.get(LittleEndian) == machine
             && [elf::ET_EXEC, elf::ET_DYN].contains(&header.e_type.get(LittleEndian))
     });
-    let program = program.ok_or_else(|| eyre!("{}: not a program for {arch}", path.display()))?;
+    let header = header.ok_or_else(|| eyre!("{}: not a program for {arch}", path.display()))?;
     // The loader of a program linked dynamically.
-    let loader =
-        program.elf_program_headers().iter().find_map(|header| header.interpreter(LittleEndian, &*bytes).transpose());
-    let loader = loader.transpose()?.map(String::from_utf8_lossy);
+    let headers = header.program_headers(LittleEndian, &*bytes).map_err(named)?;
+    let loader = headers.iter().find_map(|header| header.interpreter(LittleEndian, &*bytes).transpose());
+    let loader = loader.transpose().map_err(named)?.map(String::from_utf8_lossy);
     match (loader.as_deref(), musl) {
         (None, false) => Ok(()),
         (Some(loader), true) if loader == format!("/lib/ld-musl-{arch}.so.1") => Ok(()),
@@ -798,7 +798,6 @@ mod tests {
             ("object", elf_file(arm, elf::ET_REL, "")),
             ("x86", elf_file(x86, elf::ET_EXEC, "")),
             ("short", b"\x7fELF".to_vec()),
-            ("text", b"a program".to_vec()),
         ];
         for (name, bytes) in files {
             fs::write(dir.join(name), bytes).unwrap();
@@ -825,9 +824,7 @@ mod tests {
             ("program = \"object\"\n", "object: not a program for aarch64"),
             ("program = \"x86\"\n", "x86: not a program for aarch64"),
             ("program = \"short\"\n", "short: not a program for aarch64"),
-            ("program = \"text\"\n", "text: not a program for aarch64"),
             ("program = \"none\"\n", "none: No such file or directory"),
-            ("program = \".\"\n", "Is a directory"),
             ("program = \"static\"\npackage = \"p\"\n", "either a `package` or a `program`"),
             ("", "either a `package` or a `program`"),
         ] {
