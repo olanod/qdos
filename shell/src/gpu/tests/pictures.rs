@@ -7,7 +7,7 @@ use glasses::NECK;
 use panels::Key;
 use s4_conduit::{
     s4_protocol::{CrossAlign, VirtualizationSpec},
-    s4_rui::{ButtonVariant, ListItem, MenuItem, Node, view},
+    s4_rui::{ButtonVariant, ListItem, MenuItem, Node, Side, view},
 };
 
 use super::*;
@@ -35,6 +35,8 @@ fn views_are_drawn_as_pictures() {
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
+        ("drawer", drawn_as(tray(), None)),
+        ("drawer-aside", aside(drawn_as(tray(), None))),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -45,6 +47,8 @@ fn views_are_drawn_as_pictures() {
         ("menu", typed(seeds(), Some(0), &[Key::Enter, Key::Down])),
         ("menu-aside", aside(typed(seeds(), Some(0), &[Key::Enter]))),
         ("others", drawn_as(others(), None)),
+        ("popover", drawn_as(trip(), Some(1))),
+        ("popover-aside", aside(drawn_as(trip(), Some(1)))),
         ("select", typed(sowing(), Some(1), &[Key::Enter, Key::Down])),
         ("select-aside", aside(typed(sowing(), Some(1), &[Key::Enter]))),
         ("text", drawn_as(text(), None)),
@@ -163,6 +167,29 @@ fn sowing() -> Node<()> {
     page.child(select("Seed", &["Chard", "Borage", "Leek"], 0))
         .child(select("Soil", &["Clay", "Loam", "Sand", "Peat"], 1))
         .child(view::row().gap(1.0).button("Sow", ()).button("Keep for spring", ()))
+        .into()
+}
+
+/// A drawer over a list, and a toast.
+fn tray() -> Node<()> {
+    let tools = ["Clamps", "Plane", "Chisels", "Marking gauge", "Mallet"].map(ListItem::new);
+    let body = view::column().gap(1.0).text("Steel, 25 mm wide.").text("Last sharpened in March.");
+    let tray = view::drawer(Side::Right).header(view::text("Chisel")).body(body).footer(view::button("Lend it", ()));
+    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Workshop")).unwrap();
+    page.child(view::list(tools.to_vec(), |_| ()).selected(2).build())
+        .child(tray.build())
+        .child(view::toast(view::text("The clamps are back")).build())
+        .into()
+}
+
+/// A popover, a tooltip and two toasts.
+fn trip() -> Node<()> {
+    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("A trip to the coast")).unwrap();
+    let tides = view::popover(view::button("Tides", ())).content(view::text("Low at 7:40, and at 20:05."));
+    let pack = view::tooltip(view::button("Pack", ())).content(view::text("What is not in the bag yet"));
+    page.child(view::row().gap(36.0).child(tides.build()).child(pack.build()))
+        .child(view::toast(view::text("The train leaves at 9:12 now")).build())
+        .child(view::toast(view::text("Rain gear taken out")).action(view::button("Undo", ())).build())
         .into()
 }
 

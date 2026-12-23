@@ -133,8 +133,9 @@ impl Layout {
         let more = |item: &&Item| shows(item, way) && item.node.is_some_and(|node| kept.more(node, way));
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let around = || focus.into_iter().flat_map(|at| self.around(at));
-        let is_in =
-            |item: &Item| item.over == Some(Over::Beside) || [Way::Up, Way::Down].iter().any(|&way| shows(item, way));
+        let is_in = |item: &Item| {
+            matches!(item.over, Some(Over::Beside(_))) || [Way::Up, Way::Down].iter().any(|&way| shows(item, way))
+        };
         let scroll = if around().any(is_in) { around().find(more) } else { self.items.iter().find(more) };
         if let Some(scroll) = scroll {
             self.scroll(kept, scroll, way, by);

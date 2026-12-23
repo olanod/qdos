@@ -22,8 +22,10 @@ mod dialog;
 mod listbox;
 mod looks;
 mod menu;
+mod popover;
 mod props;
 mod select;
+mod toast;
 mod toggle;
 
 impl Tree {
@@ -70,10 +72,10 @@ impl Tree {
             CoreWidget::StatusBar => self.other(node, at),
             CoreWidget::Separator => self.other(node, at),
             CoreWidget::Dialog => self.dialog(node, at),
-            CoreWidget::Drawer => self.other(node, at),
-            CoreWidget::Toast => self.other(node, at),
-            CoreWidget::Popover => self.other(node, at),
-            CoreWidget::Tooltip => self.other(node, at),
+            CoreWidget::Drawer => self.drawer(node, at),
+            CoreWidget::Toast => self.toast(node, at),
+            CoreWidget::Popover => self.popover(node, at),
+            CoreWidget::Tooltip => self.tooltip(node, at),
             CoreWidget::FormField => self.other(node, at),
             CoreWidget::Accordion => self.other(node, at),
             CoreWidget::Tree => self.other(node, at),

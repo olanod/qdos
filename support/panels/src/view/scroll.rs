@@ -31,6 +31,7 @@ use crate::{
     kept::{Scrolled, Seen},
     kinds::CONTROL_LINES,
     layout::{Item, Layout, Slice, Surface, What},
+    over::Over,
 };
 
 /// How wide and how high a pill is, and how far from the edge of its scroll, in lines; and
@@ -132,8 +133,13 @@ impl Layout {
     /// item as it shows in them. Keeps in `kept` where they are now.
     pub(super) fn offsets(&self, focused: Option<usize>, kept: &mut Kept) -> Vec<f64> {
         let (mut offsets, mut new) = (vec![0.0; self.items.len()], None);
-        let (moved, focus, mut were) = (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
+        let (mut moved, focus, mut were) =
+            (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
         for (scroll, item) in self.items.iter().enumerate().rev() {
+            // What the focus is beside is to show, for what is beside it to.
+            if matches!(item.over, Some(Over::Beside(_))) && moved.is_some_and(|at| (scroll..item.end).contains(&at)) {
+                moved = item.parent;
+            }
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
             let inside = [moved, new].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
             let shown = inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept));

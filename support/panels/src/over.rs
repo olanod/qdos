@@ -4,10 +4,11 @@
 //! What only the user opens, as a menu, is laid out with the rest, closed or not, for it to
 //! open at once, and is not drawn while it is closed.
 //!
-//! Over what is in the panel's middle nothing else can be looked at or pressed, and the
-//! focus stays in it; what is under it is dimmed.
+//! What is under one that is over all else ([`Over::All`]) is dimmed and can't be looked at
+//! or pressed, and the focus goes in that one, and stays there and in what tells the user
+//! something meanwhile ([`Over::Corner`]).
 
-use std::iter;
+use std::{iter, ops::Range};
 
 use s4_protocol::NodeId;
 
@@ -25,12 +26,28 @@ const RAISE: f32 = 40.0;
 const LEVELS: usize = 8;
 
 /// Where an item goes that is over the rest, and when it shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Over {
-    /// In the panel's middle, always, over all that is not in it.
-    Middle,
-    /// Beside the item it is in, while the user has that open.
-    Beside,
+    /// Over all that is not in it, always: how much of the room there is beside it is to its
+    /// left, and of that over and under it, over it.
+    All([f32; 2]),
+    /// In the panel's lower right corner, or the left one if something is over all else at
+    /// the right; always, over the ones there before it and whatever else is over the rest.
+    Corner,
+    /// Beside the item it is in.
+    Beside(While),
+}
+
+/// When what is beside an item shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum While {
+    /// As long as the app has it there.
+    There,
+    /// While the user has the item open.
+    Open,
+    /// While the focus is in the item, with nothing open. It is only to be read: the gaze
+    /// goes through it, nothing in it is pressed, and what is over the rest in it doesn't show.
+    Focused,
 }
 
 /// A level that shows.
@@ -40,8 +57,8 @@ pub(crate) struct Stand {
     pub root: Option<usize>,
     end: usize,
     pub raise: f32,
-    /// Whether it is over all else, or in what is.
-    over_all: bool,
+    /// Which it is over, whatever their order in the tree: those that have less.
+    rank: u8,
     /// Whether it is under a level that is over all else.
     pub under: bool,
 }
@@ -50,28 +67,38 @@ impl Layout {
     /// The levels that show, as `kept` has them open, each after what it is over; the
     /// panel's own first. And whether there are more than a view may have.
     pub(crate) fn stands(&self, kept: &Kept) -> (Vec<Stand>, bool) {
-        let panel = Stand { root: None, end: self.items.len(), raise: 0.0, over_all: false, under: false };
+        let panel = Stand { root: None, end: self.items.len(), raise: 0.0, rank: 0, under: false };
         let (mut stands, mut more, mut at) = (vec![panel], false, 0);
         while let Some(item) = self.items.get(at) {
             let Some(over) = item.over else {
                 at += 1;
                 continue;
             };
-            more |= stands.len() >= LEVELS;
-            if stands.len() >= LEVELS
-                || (over == Over::Beside && !self.parent(at).is_some_and(|node| kept.opened(node)))
-            {
+            let shows = match over {
+                Over::All(_) | Over::Corner | Over::Beside(While::There) => true,
+                Over::Beside(While::Open) => self.parent(at).is_some_and(|node| kept.opened(node)),
+                Over::Beside(While::Focused) => {
+                    let focus = kept.focus().filter(|_| !kept.any_opened()).and_then(|focus| self.place(focus));
+                    focus.is_some_and(|focus| item.parent < Some(focus) && focus < at)
+                }
+            };
+            more |= shows && stands.len() >= LEVELS;
+            if !shows || stands.len() >= LEVELS {
                 at = item.end.max(at + 1);
                 continue;
             }
             // The innermost it is in.
             let on = stands.iter().rfind(|on| at < on.end).unwrap_or(&panel);
-            let over_all = on.over_all || over == Over::Middle;
-            stands.push(Stand { root: Some(at), end: item.end, raise: on.raise + RAISE, over_all, under: false });
-            at += 1;
+            let rank = on.rank.max(match over {
+                Over::Beside(_) => 0,
+                Over::All(_) => 1,
+                Over::Corner => 2,
+            });
+            stands.push(Stand { root: Some(at), end: item.end, raise: on.raise + RAISE, rank, under: false });
+            at = if over == Over::Beside(While::Focused) { item.end.max(at + 1) } else { at + 1 };
         }
-        stands.sort_by_key(|stand| stand.over_all);
-        let is_top = |stand: &Stand| self.root(stand).is_some_and(|item| item.over == Some(Over::Middle));
+        stands.sort_by_key(|stand| stand.rank);
+        let is_top = |stand: &Stand| self.root(stand).is_some_and(|item| matches!(item.over, Some(Over::All(_))));
         // The last such, so that what is over it, or in it, is not under it.
         let top = stands.iter().rposition(is_top).unwrap_or_default();
         stands.iter_mut().take(top).for_each(|stand| stand.under = true);
@@ -95,18 +122,26 @@ impl Layout {
         iter::successors(next(stand.root.unwrap_or_default()), move |&(at, _)| next(at + 1))
     }
 
+    /// Whether what is on `stand` can be looked at and pressed.
+    pub(crate) fn answers(&self, stand: &Stand) -> bool {
+        !stand.under && self.root(stand).is_none_or(|item| item.over != Some(Over::Beside(While::Focused)))
+    }
+
     /// The items the user can get at, in the order of the tree: those on the levels that
-    /// show, but for what is under one.
+    /// show and answer.
     pub(crate) fn live(&self, kept: &Kept) -> Vec<&Item> {
         let stands = self.stands(kept).0;
-        let mut live: Vec<_> = stands.into_iter().filter(|stand| !stand.under).flat_map(|on| self.on(on)).collect();
+        let mut live: Vec<_> =
+            stands.into_iter().filter(|stand| self.answers(stand)).flat_map(|on| self.on(on)).collect();
         live.sort_unstable_by_key(|&(at, _)| at);
         live.into_iter().map(|(_, item)| item).collect()
     }
 
-    /// The node that is over all else, if one is.
-    pub(crate) fn over_all(&self, kept: &Kept) -> Option<NodeId> {
-        self.root(self.stands(kept).0.iter().find(|stand| !stand.under)?)?.node
+    /// The node that is over all else, if one is, and its items, by index.
+    pub(crate) fn over_all(&self, kept: &Kept) -> Option<(NodeId, Range<usize>)> {
+        let stands = self.stands(kept).0;
+        let top = stands.iter().find(|stand| !stand.under)?;
+        Some((self.root(top)?.node?, top.root?..top.end))
     }
 
     /// The node of the item that `items[at]` is in.

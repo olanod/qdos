@@ -31,13 +31,25 @@ pub(super) const ROW_RADIUS: f32 = 0.4;
 pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), radius: 0.0 };
 pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
 
-/// What opens over the rest.
+/// The surface of what opens over the rest, but for its radius; and its radius and what is
+/// around what is in it, in lines, but for lists of rows.
 pub(super) const RAISED: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Border), radius: 0.0 };
+const RAISED_RADIUS: f32 = 0.8;
+const RAISED_PADDING: f32 = 1.0;
 
 /// Nothing, where something may be: its room.
 pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
 
 impl Tree {
+    /// What opens over the rest, but for lists of rows, and its style, with the room around
+    /// what is in it.
+    pub(super) fn raised(&self) -> (What, Style) {
+        let line = self.metrics.line;
+        let padding = LengthPercentage::length(RAISED_PADDING * line);
+        let padding = taffy::Rect { left: padding, right: padding, top: padding, bottom: padding };
+        (What::Box(Surface { radius: RAISED_RADIUS * line, ..RAISED }), Style { padding, ..Style::default() })
+    }
+
     /// The style of `node`, a control: its icons and its text across it, in its middle.
     pub(super) fn control(&self, node: &WidgetInstance, at: At) -> Style {
         let Metrics { ch, line, em, .. } = self.metrics;

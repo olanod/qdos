@@ -31,7 +31,7 @@ use s4_protocol::NodeId;
 
 use crate::{
     Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    layout::{EDGE, Item, Layout, PILL_QUADS, Surface, Text, What},
+    layout::{EDGE, GAP, Item, Layout, PILL_QUADS, Surface, Text, What},
     over::{Over, Stand},
     quads,
 };
@@ -58,8 +58,6 @@ const RING_GAP: f32 = 2.0;
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
-/// How far what opens beside something is from it, in lines.
-const GAP: f32 = 0.5;
 
 /// What a view draws on one plane.
 #[derive(Debug, Default)]
@@ -138,8 +136,8 @@ impl View {
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
-    /// nothing over them, in the order of the tree, and where: for the shell to draw their boxes. One
-    /// that shows in part has none, as one scrolled out; one that is empty, or
+    /// nothing over them, in the order of the tree, and where: for the shell to draw their
+    /// boxes. One that shows in part has none, as one scrolled out; one that is empty, or
     /// that the panel cuts, not a scroll, is left out ([`View::cut`]).
     pub fn volumes(&self) -> &[(NodeId, Rect)] {
         &self.volumes
@@ -420,8 +418,10 @@ impl Drawing<'_> {
         let mut level = mem::take(&mut self.pen.level);
         self.pen.inked.clear();
         if stand.under {
-            level.hits.clear();
             self.view.volumes.clear();
+        }
+        if !self.layout.answers(&stand) {
+            level.hits.clear();
             self.view.targets.iter_mut().skip(targets).for_each(|(_, shown)| *shown = None);
         }
         self.view.levels.push(level);
@@ -432,9 +432,7 @@ impl Drawing<'_> {
     fn place(&self, item: &Item) -> Option<Inside> {
         let Inside { clip, free, pill, target, .. } = self.on_panel();
         let on_panel = Inside { clip, free, pill, target, ..self.around(item) };
-        if item.over != Some(Over::Beside) {
-            return Some(Inside { up: 0.0, ..on_panel });
-        }
+        let Some(Over::Beside(_)) = item.over else { return Some(Inside { up: 0.0, ..on_panel }) };
         let Inside { up, clip, .. } = self.around(item);
         let beside = moved(self.layout.items.get(item.parent?)?.rect, up);
         let [[_, top], [_, bottom]] = visible(intersect(beside, clip)).map(|_| beside)?;

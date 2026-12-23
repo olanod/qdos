@@ -84,9 +84,9 @@ const RELAYOUT: Duration = Duration::from_millis(33);
 /// How long what opens over the rest takes to rise to its level from the panel.
 const RISE: Duration = Duration::from_millis(150);
 /// The least time between two drawings of a view's volumes for their poses, or of its levels
-/// as they rise: at least a vblank, as no frame shows more. The shell's `Client` does not pace the
-/// app's poses, so this bounds the drawings a flooding app makes its view's
-/// thread do.
+/// as they rise: at least a vblank, as no frame shows more. The shell's `Client` does not
+/// pace the app's poses, so this bounds the drawings a flooding app makes its view's thread
+/// do.
 const REDRAW: Duration = Duration::from_millis(17);
 /// The most changes a view's thread takes from its conduit at a time, before it
 /// looks at its input and its timers again: so that an app that floods it with
@@ -343,8 +343,8 @@ impl Viewer {
 
     /// Takes the `inputs` given and what the app sends over `socket`, lays its document out
     /// again once it changed, at most once in `RELAYOUT`, draws its volumes again once poses
-    /// came, and its levels as they rise, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
-    /// inputs end; or fails with why the view ended.
+    /// came, and its levels as they rise, at most once in `REDRAW`, and moves the focus once
+    /// the gaze dwelt, until the inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
         // When the document may be laid out next.

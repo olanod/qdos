@@ -1,11 +1,11 @@
-//! `s4.dialog`: over all the rest, in the panel's middle: its header beside a × that asks
-//! the app to take it away, its body, which scrolls if there is no room for all of it, and
-//! its footer.
+//! `s4.dialog` and `s4.drawer`: over all the rest, in the panel's middle, or along the side
+//! of it that a drawer says: its header beside a × that asks the app to take it away, its
+//! body, which scrolls if there is no room for all of it, and its footer.
 
-use s4_protocol::{LayoutSpec, WidgetInstance};
-use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, Overflow, Size, Style};
+use s4_protocol::WidgetInstance;
+use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
 
-use super::looks::*;
+use super::{Props, looks::*};
 use crate::{
     Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
@@ -13,24 +13,34 @@ use crate::{
     press::{Does, Press},
 };
 
-/// How wide it is, in `ch`, if the panel is; what is around what is in it, in lines; and the
-/// radius of its corners.
+/// How wide a dialog is, and a drawer at the left or the right, in `ch`, if the panel is.
 const WIDE: f32 = 52.0;
-const PADDING: f32 = 1.0;
-const RADIUS: f32 = 0.8;
+const DRAWER: f32 = 34.0;
 
 impl Tree {
     pub(super) fn dialog(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Metrics { ch, line, .. } = self.metrics;
-        let what = What::Box(Surface { radius: RADIUS * line, ..RAISED });
-        let padding = LengthPercentage::length(PADDING * line);
-        let style = Style {
-            size: Size { width: Dimension::length(WIDE * ch), height: Dimension::auto() },
-            padding: taffy::Rect { left: padding, right: padding, top: padding, bottom: padding },
-            gap: Size { width: padding, height: padding },
-            ..self.style(LayoutSpec::default(), at)
+        let width = Dimension::length(WIDE * self.metrics.ch);
+        self.sheet(node, [0.5; 2], Size { width, height: Dimension::auto() }, at)
+    }
+
+    pub(super) fn drawer(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let (width, all) = (Dimension::length(DRAWER * self.metrics.ch), Dimension::percent(1.0));
+        let (up, across) = (Size { width, height: all }, Size { width: all, height: Dimension::auto() });
+        let (place, size) = match node.text("side") {
+            Some("left") => ([0.0, 0.5], up),
+            Some("top") => ([0.5, 0.0], across),
+            Some("bottom") => ([0.5, 1.0], across),
+            _ => ([1.0, 0.5], up),
         };
-        let inside = self.add(Item { over: Some(Over::Middle), ..Item::new(Some(node.id), what) }, style, at)?;
+        self.sheet(node, place, size, at)
+    }
+
+    /// Adds `node` over all the rest, at that `place` ([`Over::All`]), of that `size`.
+    fn sheet(&mut self, node: &WidgetInstance, place: [f32; 2], size: Size<Dimension>, at: At) -> Option<()> {
+        let (raised, style) = self.raised();
+        let gap = Size { width: style.padding.left, height: style.padding.top };
+        let style = Style { flex_direction: FlexDirection::Column, size, gap, ..style };
+        let inside = self.add(Item { over: Some(Over::All(place)), ..Item::new(Some(node.id), raised) }, style, at)?;
         self.head(node, inside)?;
         self.body(node, inside)?;
         self.slot(node, "footer", inside)
@@ -38,12 +48,17 @@ impl Tree {
 
     /// The header of `node`, and the × that asks the app to take `node` away.
     fn head(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Metrics { line, em, .. } = self.metrics;
         let style = Style { align_items: Some(AlignItems::CENTER), flex_shrink: 0.0, ..Style::default() };
         let head = self.add(Item::new(None, ROOM), style, at)?;
         let style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
         let header = self.add(Item::new(None, ROOM), Style { flex_basis: Dimension::length(0.0), ..style }, head)?;
         self.slot(node, "header", header)?;
+        self.dismiss(node, head)
+    }
+
+    /// Adds the × that asks the app to take `node` away.
+    pub(super) fn dismiss(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let Metrics { line, em, .. } = self.metrics;
         let close = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::Dismiss)),
             ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..CONTROL }))
@@ -53,14 +68,14 @@ impl Tree {
             justify_content: Some(JustifyContent::CENTER),
             ..square(CONTROL_LINES * line)
         };
-        let close = self.add(close, style, head)?;
+        let close = self.add(close, style, at)?;
         self.add(Item::new(None, What::Icon(Icon::Cross, Role::Text)), square(em), close).map(drop)
     }
 
     /// The body of `node`, in a scroll, in which a scroll of its own takes the room there is
     /// as elsewhere.
     fn body(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let mut style = Style { flex_direction: FlexDirection::Column, ..Style::default() };
+        let mut style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
         style.overflow.y = Overflow::Hidden;
         let inside = self.add(Item::new(Some(node.id), What::Scroll), style, at)?;
         self.slot(node, "body", inside.unscrolled())
@@ -69,7 +84,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_rui::{Dialog, Node, view};
+    use s4_rui::{Dialog, Node, Side, view};
 
     use super::*;
     use crate::{Gaze, Kept, Key, view::testing::*};
@@ -128,6 +143,25 @@ mod tests {
         let gone = laid_out(&document(view::column().button("Under", ()).text("After")));
         gone.draw(&mut app.kept);
         assert_eq!(app.kept.focus(), Some(under));
+    }
+
+    /// A drawer is along its side of the panel, all of it, its footer at its end; and is over
+    /// the rest as a dialog is.
+    #[test]
+    fn a_drawer_is_along_its_side() {
+        let [left, top, right, bottom] = [Side::Left, Side::Top, Side::Right, Side::Bottom].map(|side| {
+            let drawer = || view::drawer(side).header(view::text("Tools")).on_dismiss(Did::Close);
+            let mut app = Used::new(|| view::column().child(drawer().footer(view::button("Keep", Did::Keep)).build()));
+            assert_eq!(app.key(Key::Escape), Some(Did::Close));
+            let over = app.layout.items.iter().find(|item| item.over.is_some()).unwrap().rect;
+            assert!(near(around(&app.layout, "Keep").rect[1][1], over[1][1] - LINE));
+            over
+        });
+        let [far, low] = [WIDTH - LINE, HEIGHT - LINE];
+        assert!(left[0] == [LINE; 2] && near(left[1][1], low) && left[1][0] < far, "{left:?}");
+        assert!(right[0][1] == LINE && near(right[1][0], far) && near(right[1][1], low), "{right:?}");
+        assert!(top[0] == [LINE; 2] && near(top[1][0], far) && top[1][1] < low, "{top:?}");
+        assert!(bottom[0][0] == LINE && near(bottom[1][0], far) && near(bottom[1][1], low), "{bottom:?}");
     }
 
     /// A body too long for the panel scrolls, with the header and the footer in view.

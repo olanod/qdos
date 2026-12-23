@@ -1,0 +1,148 @@
+//! `s4.popover` and `s4.tooltip`: a trigger, whatever it is, and what the app has under it,
+//! over the rest: a popover's as long as the app has it there, with a × that asks the app to
+//! take it away; and a tooltip's while the focus is on the trigger.
+
+use s4_protocol::{LayoutSpec, WidgetInstance};
+use taffy::{Dimension, JustifyContent, LengthPercentage, Style};
+
+use super::{Props, looks::*};
+use crate::{
+    layout::{At, Item, Tree},
+    over::{Over, While},
+};
+
+/// How wide what is in one is at most, in `ch`.
+const WIDE: f32 = 36.0;
+
+impl Tree {
+    pub(super) fn popover(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let inside = self.beside(node, While::There, at)?;
+        inside.map_or(Some(()), |inside| self.dismiss(node, inside))
+    }
+
+    pub(super) fn tooltip(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        self.beside(node, While::Focused, at).map(drop)
+    }
+
+    /// Adds the trigger of `node`, and beside it its content, if it has any: where more goes,
+    /// after that.
+    fn beside(&mut self, node: &WidgetInstance, shows: While, at: At) -> Option<Option<At>> {
+        let trigger = self.add(Item::new(Some(node.id), ROOM), at.hug(self.style(node.layout, at)), at)?;
+        self.slot(node, "trigger", trigger)?;
+        let Some(content) = node.child_in("content") else { return Some(None) };
+        let (raised, mut style) = self.raised();
+        style.gap.width = LengthPercentage::length(BESIDE * self.metrics.ch);
+        let over = Item { over: Some(Over::Beside(shows)), ..Item::new(Some(node.id), raised) };
+        let inside = self.add(over, style, trigger)?;
+        let mut style = Style {
+            flex_grow: 1.0,
+            justify_content: Some(JustifyContent::CENTER),
+            ..self.style(LayoutSpec::default(), inside)
+        };
+        style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
+        let room = self.add(Item::new(None, ROOM), style, inside)?;
+        self.node(content, room)?;
+        Some(Some(inside))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use s4_rui::{Node, view};
+
+    use super::*;
+    use crate::{Key, view::testing::*};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Did {
+        Open,
+        Mend,
+        Close,
+        Next,
+    }
+
+    fn popover(open: bool) -> Node<Did> {
+        let popover = view::popover(view::button("Handle", Did::Open)).on_dismiss(Did::Close);
+        let content = view::column().text("It is loose.").button("Mend it", Did::Mend);
+        if open { popover.content(content).build() } else { popover.build() }
+    }
+
+    fn page(popover: Node<Did>) -> Node<Did> {
+        view::column().child(popover).button("Next", Did::Next).into()
+    }
+
+    /// A popover's content is under its trigger, over the rest, which can still be pressed;
+    /// Tab goes on into it, Escape and its × dismiss it, and once it is gone, the focus that
+    /// was in it is on the trigger.
+    #[test]
+    fn a_popover_is_over_the_rest_beside_its_trigger() {
+        let mut app = Used::new(|| page(popover(true)));
+        assert_eq!(around(&app.layout, "Next").rect[0][1], ROW, "it takes no room");
+        let view = app.view();
+        assert!(view.levels().len() == 2 && view.targets().iter().all(|(_, shown)| shown.is_some()));
+        assert_in_panel(&view);
+        assert!(rect_of(&app.layout, "It is loose.")[0][1] > ROW);
+        let mut told = |keys: &[Key]| keys.iter().filter_map(|&key| app.key(key)).last();
+        assert_eq!(told(&[Key::Tab, Key::Enter]), Some(Did::Open));
+        assert_eq!(told(&[Key::Tab, Key::Enter]), Some(Did::Mend));
+        assert_eq!(told(&[Key::Tab, Key::Enter]), Some(Did::Close));
+        assert_eq!(told(&[Key::Escape]), Some(Did::Close));
+        let closed = Used::new(|| page(popover(false))).layout;
+        closed.draw(&mut app.kept);
+        assert_eq!(app.kept.focus(), around(&closed, "Handle").target());
+    }
+
+    /// A tooltip shows while the focus is on its trigger, and the gaze goes through it.
+    #[test]
+    fn a_tooltip_shows_with_the_focus() {
+        let tip = || view::tooltip(view::button("Handle", Did::Open)).content(view::text("Ash, 30 cm")).build();
+        let mut app = Used::new(|| page(tip()));
+        let next = around(&app.layout, "Next");
+        let (next, at) = (next.target(), next.rect[0].map(|at| at + LINE));
+        let levels = [Key::Escape, Key::Tab, Key::Tab].map(|key| {
+            app.key(key);
+            let view = app.view();
+            assert_eq!(view.target(at), next);
+            view.levels().len()
+        });
+        assert_eq!(levels, [1, 2, 1]);
+    }
+
+    /// Nothing in a tooltip can be pressed, whatever the app has there: Tab goes on past it.
+    #[test]
+    fn a_tooltip_is_only_read() {
+        let popover = || popover(true);
+        let content = move || view::column().button("In it", Did::Mend).child(popover());
+        let tip = move || view::tooltip(view::button("Handle", Did::Open)).content(content()).build();
+        let mut app = Used::new(move || page(tip()));
+        let next = around(&app.layout, "Next").target();
+        app.key(Key::Tab);
+        let view = app.view();
+        assert_eq!(view.levels().len(), 2);
+        assert_eq!(view.targets().iter().filter(|(_, shown)| shown.is_some()).count(), 2);
+        app.key(Key::Tab);
+        app.view();
+        assert_eq!(app.kept.focus(), next);
+    }
+
+    /// Tab into a popover whose trigger is scrolled away scrolls to it.
+    #[test]
+    fn a_popover_goes_with_its_trigger() {
+        let below = || view::column().build().height_units(20.0);
+        let mut app = Used::new(|| view::scroll().child(popover(true)).child(below()));
+        app.key(Key::End);
+        assert_eq!(app.view().levels().len(), 1);
+        for _ in 0..3 {
+            app.key(Key::Tab);
+        }
+        let view = app.view();
+        assert!(view.levels().len() == 2 && view.shows(app.kept.focus().unwrap()));
+    }
+
+    #[test]
+    fn what_is_beside_can_be_read() {
+        let trigger = || view::button("Handle", ());
+        assert_readable(view::popover(trigger()).content(view::text("It is loose.")).build());
+        assert_readable(view::tooltip(trigger()).content(view::text("Ash, 30 cm")).build());
+    }
+}

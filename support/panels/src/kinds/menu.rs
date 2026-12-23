@@ -9,7 +9,7 @@ use super::{Props, looks::*};
 use crate::{
     Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
-    over::Over,
+    over::{Over, While},
     press::{Does, Press},
 };
 
@@ -51,7 +51,8 @@ impl Tree {
             ..Style::default()
         };
         let what = What::Box(Surface { radius: (PADDING + ROW_RADIUS) * line, ..RAISED });
-        let over = self.add(Item { over: Some(Over::Beside), ..Item::new(Some(node.id), what) }, style, opener)?;
+        let over =
+            self.add(Item { over: Some(Over::Beside(While::Open)), ..Item::new(Some(node.id), what) }, style, opener)?;
         let mut style = Style { flex_direction: FlexDirection::Column, ..Style::default() };
         style.overflow.y = Overflow::Hidden;
         style.min_size.width = Dimension::length(WIDE * ch);

@@ -16,14 +16,16 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 use crate::{
     Part, Target, Way,
     layout::{Item, Layout, What, first},
+    over::Over,
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`].
 #[derive(Debug, Default)]
 pub struct Kept {
     focus: Option<Target>,
-    /// The scroll it was in, if any, as the view was last drawn.
+    /// The scroll it was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
+    beside: Option<NodeId>,
     /// The target the user looks at, if any.
     gazed: Option<Target>,
     /// The node the document last put the focus on, and where the app was last told it is,
@@ -241,10 +243,10 @@ impl Kept {
 
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the user can get
-    /// at it there; and then with the collection it was in ([`Kept::pill_around`]). Once
-    /// something is over all else, the focus goes in it, to the first target, its close; and
-    /// once nothing is, back to where it was. The app is not told of what it asked for, but of
-    /// what came of it otherwise.
+    /// at it there; and then with the collection it was in ([`Kept::pill_around`]), or on
+    /// what opened what it was in. Once something is over all else, the focus goes in it, to
+    /// the first target, its close; and once nothing is, back to where it was. The app is not
+    /// told of what it asked for, but of what came of it otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
@@ -253,15 +255,19 @@ impl Kept {
                 (self.told, self.lost) = (Told { node: Some(node), ..Told::default() }, false);
                 layout.entry(node, self)
             }
-            None => self.focus.filter(|&target| layout.place(target).is_some()).or_else(|| self.pill_around(layout)),
+            None => {
+                let still = self.focus.filter(|&target| layout.place(target).is_some());
+                still.or_else(|| self.pill_around(layout)).or_else(|| self.opener(layout))
+            }
         };
         let (live, over_all) = (layout.live(self), layout.over_all(self));
+        let (over_all, on_it) = over_all.unzip();
         let here = |target: &Target| live.iter().any(|item| item.is(*target));
         let mut to = to.filter(here);
         if over_all != mem::replace(&mut self.over_all, over_all) {
             let before = self.before.take().or(self.focus);
             to = to.or_else(|| match over_all {
-                Some(_) => first(live.iter().filter_map(|item| item.press.as_ref())),
+                Some(_) => first(layout.presses_in(on_it?).filter(|press| here(&press.target))),
                 None => before.filter(here),
             });
             self.before = before.filter(|_| over_all.is_some());
@@ -279,10 +285,22 @@ impl Kept {
         Some(Target { node, part: Part::Scroll(way) })
     }
 
-    /// Takes it that the focus is in the scroll that `layout` has around it, if any.
+    /// What opened what the focus was in, if the focus was in what is beside something and
+    /// `layout` still has that.
+    fn opener(&self, layout: &Layout) -> Option<Target> {
+        let node = self.beside.filter(|_| self.focus.is_some())?;
+        let at = layout.items.iter().position(|item| item.node == Some(node))?;
+        Some(layout.presses_in(at..layout.items.get(at)?.end).next()?.target)
+    }
+
+    /// Takes it that the focus is in the scroll that `layout` has around it, if any, and in
+    /// what is beside something.
     pub(crate) fn drawn(&mut self, layout: &Layout) {
-        let mut around = self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
-        self.around = around.find(|item| item.what == What::Scroll).and_then(|item| item.node);
+        let around = || self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
+        let scroll = around().find(|item| item.what == What::Scroll).and_then(|item| item.node);
+        let over = around().find(|item| item.over.is_some());
+        let beside = over.filter(|over| matches!(over.over, Some(Over::Beside(_)))).and_then(|over| over.parent);
+        (self.around, self.beside) = (scroll, beside.and_then(|at| layout.items.get(at)?.node));
         (self.moved, self.redraw) = (false, false);
     }
 
