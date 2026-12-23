@@ -75,6 +75,9 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   The app's pose flows move the boxes, one for each volume, on the conduit beside
   the documents. A chunk the conduit has no room for is dropped. A pose changes no
   document, so `Client::try_recv` says `Poses`, apart from `Document`.
+- **Links:** the app's side acknowledges a link that is pressed, and does no more yet:
+  only S4's SSH server has routes, where an address such as `s4:/notes` leads, and
+  nothing here opens an address of the web.
 - **Licence:** S4 is AGPL-3.0-or-later. GPLv3 §13 lets qdos combine with it, and a
   program that links it is under the AGPL's §13 as a whole and must ship its text,
   `support/s4-conduit/AGPL-3.0.txt`: the demo app (`demo/`: a count, buttons, a

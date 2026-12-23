@@ -2219,7 +2219,7 @@ pub(crate) mod tests {
         keyed(&mut views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
-    /// The chrome is above its panel: the app's name, then its status after it.
+    /// The chrome is above its panel: the app's name, then its status after it, bright.
     #[test]
     fn the_chrome_is_above_the_panel() {
         let name = chrome("demo", None);
@@ -2230,7 +2230,8 @@ pub(crate) mod tests {
             assert!(*left >= -0.2 * CHROME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
-        assert!(both[name.len()..].iter().all(|quad| quad.rect[0][0] > name_right));
+        let status = &both[name.len()..];
+        assert!(status.iter().all(|quad| quad.rect[0][0] > name_right && quad.color == Role::Text.color()));
     }
 
     /// A demo-like view: a volume of one box, which its pose flow turns a step at

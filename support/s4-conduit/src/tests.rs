@@ -174,6 +174,22 @@ impl App for Disabled {
     }
 }
 
+/// A count with a + button, under a link.
+#[derive(Default)]
+struct Linked(i64);
+
+impl App for Linked {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        View::new(view::column().link("Notes", "s4:/notes").text(format!("count {}", self.0)).button("+", ()))
+    }
+
+    fn update(&mut self, _add: (), _cx: &mut Cx<()>) {
+        self.0 += 1;
+    }
+}
+
 /// A checkbox that stays checked once it is: the app refuses to clear it.
 #[derive(Default)]
 struct Latch(bool);
@@ -430,6 +446,27 @@ fn a_press_at_a_removed_node_or_beside_it_is_dropped() {
     // Now the shell refuses it itself.
     let drawn = client.drawing().unwrap();
     assert!(matches!(client.try_send(UiEvent::Activate { node: hide }, drawn), Err(Error::Stale)));
+}
+
+/// The user presses a link of an app that has no routes: wherever it leads, and
+/// even if that is no address, the app acknowledges it, changes nothing, and
+/// goes on.
+#[test]
+fn a_link_that_leads_nowhere_changes_nothing() {
+    let (mut client, mut server) = connect(Linked::default());
+    hello(&mut client, &mut server);
+    let link = node(&client, "href", "s4:/notes").unwrap();
+    let addresses = ["s4:/notes", "s4:back", "s4:/a/../b", "s4:", "https://example.org/", ""];
+    for value in addresses.map(Value::from).into_iter().chain([Value::Null]) {
+        let name = Identifier::new("s4.link").unwrap();
+        let sequence = send(&mut client, UiEvent::Action { node: link, name, value });
+        turn(&mut server);
+        dropped(&mut client, sequence);
+    }
+    press(&mut client, "+");
+    turn(&mut server);
+    patch(&mut client);
+    assert_eq!(count(&client), 1);
 }
 
 /// The user presses one of several identical delete buttons twice before the
