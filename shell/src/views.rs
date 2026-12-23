@@ -693,8 +693,10 @@ impl Viewer {
     /// keys: whether they did.
     fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant) -> Result<bool, &'static str> {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
-        let key = pad.press(aim);
-        self.does(client, false, |Laid { layout, view, .. }, kept| layout.key(view, kept, key?))?;
+        let keys = pad.press(aim);
+        self.does(client, false, |Laid { layout, view, .. }, kept| {
+            keys.into_iter().filter_map(|key| layout.key(view, kept, key)).last()
+        })?;
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
     }
@@ -713,9 +715,9 @@ impl Viewer {
         Some([[left, top.max(from - FIELD)], [right, bottom.min(to + FIELD)]])
     }
 
-    /// Keeps the keys on the screen up with the view as last drawn; or takes them away once the
-    /// user types no more, or the field has gone, by surprise: a press on its way to a key is not
-    /// for what was under it.
+    /// Keeps the keys on the screen up with the view as last drawn, and with what is typed; or
+    /// takes them away once the user types no more, or the field has gone, by surprise: a press on
+    /// its way to a key is not for what was under it.
     fn keep_pad(&mut self) {
         if self.typed_in().is_none() {
             if self.pad.take().is_some() && self.kept.typing() {
@@ -725,7 +727,7 @@ impl Viewer {
         }
         let line = self.typed_on();
         if let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) {
-            pad.keep_up(&shown.view, line);
+            pad.keep_up(&shown.view, line, self.kept.typed(&shown.layout));
         }
     }
 
@@ -2428,10 +2430,32 @@ pub(crate) mod tests {
 
         steps.press(1);
         steps.tap(&["b", "e", "e"]);
+        assert_eq!(steps.viewer.kept.typed(&steps.viewer.shown.as_ref().unwrap().layout), None);
         assert_eq!(joins.0.lock().unwrap().password, "bee");
         assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
         steps.tap(&["Enter"]);
         assert!(steps.viewer.pad.is_none());
+    }
+
+    /// A word that is pressed completes the one typed, with a space, which goes again at the end;
+    /// the app hears of it once.
+    #[test]
+    fn a_word_completes_what_is_typed() {
+        let names = Names::new(|text| text);
+        let mut steps = Steps::new(names.clone());
+        steps.press(0);
+        steps.tap(&["t", "the"]);
+        assert_eq!(names.got().0, ["t", "the "]);
+        steps.tap(&["Shift", "G", "r", "Group", "Enter"]);
+        assert_eq!(names.got().0.last().unwrap(), "the Group");
+        assert_eq!(names.got().1, ["the Group"]);
+        // Nothing completes what is in the middle of a word.
+        let typed =
+            |steps: &Steps| steps.viewer.kept.typed(&steps.viewer.shown.as_ref().unwrap().layout).map(str::to_owned);
+        steps.keys(&[Key::Char('s')]);
+        assert_eq!(typed(&steps).as_deref(), Some("the Groups"));
+        steps.keys(&[Key::Left]);
+        assert_eq!(typed(&steps), None);
     }
 
     /// A second press of the glasses' button right after the one that ended the typing presses

@@ -3,8 +3,9 @@ name = "qdos-shell"
 version = "0.1.0"
 edition = "2024"
 # Links S4, which is AGPL-3.0-or-later: GPLv3 §13 allows the combination, and the
-# program is under the AGPL's §13 as a whole.
-license = "GPL-3.0-only"
+# program is under the AGPL's §13 as a whole. The words are Android's, under
+# Apache-2.0: whoever ships the shell, or its window, ships words/NOTICE.txt too.
+license = "GPL-3.0-only AND Apache-2.0"
 publish = false
 
 # The shell (docs/how-it-works.md, "The shell"). On the host it builds and tests

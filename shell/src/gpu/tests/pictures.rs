@@ -161,6 +161,7 @@ fn the_keys_come_to_meet_the_look() {
     for (name, field, labels, [left, up]) in [
         ("keys-open", 0, &[][..], [0.0, 4.0]),
         ("keys-from-the-field", 0, &typed, [10.0, 4.0]),
+        ("keys-words", 0, &typed, [0.0, 1.0]),
         ("keys-left", 0, &typed, [4.6, 0.0]),
         ("keys-middle", 0, &typed, [0.0, -1.0]),
         ("keys-right", 0, &typed, [-4.6, -1.0]),

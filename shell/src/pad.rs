@@ -11,10 +11,11 @@
 //! is the key nearest to that, which has the ring, so that none is missed by a little. A press
 //! that misses them all by no more than a key does nothing, nor is it the view's.
 //!
-//! Which key is pressed is never logged. An app may draw keys that look like these, and gains
-//! nothing by it: these type only in its own fields.
+//! Over the keys are words that complete the one typed so far (`words`), but never in a
+//! password. What is typed, and which key is pressed, is never logged. An app may draw keys
+//! that look like these, and gains nothing by it: these type only in its own fields.
 
-use std::time::Duration;
+use std::{mem, time::Duration};
 
 use panels::{Kept, Key, Layout, Quad, Rect, Role, Target, View};
 use rustix::time::ClockId;
@@ -27,18 +28,22 @@ use crate::{
     clock,
     keymap::{Keymap, shifted},
     scene::{Aim, Counter, Level, PAD, VIEWPORT, Went},
+    words,
 };
 
 /// The room for the keys, in pixels.
 const SIZE: [f32; 2] = [PAD.pixel_width as f32, PAD.pixel_height as f32];
-/// How wide a key is that types a character, one that has a name, and Space, and how
+/// How wide a key is that types a character, one that has a name, Space, and a word, and how
 /// far they are apart, in `ch`; and how high a row is, and how far they are apart, in lines.
 const KEY: f64 = 5.0;
 const NAMED: f64 = 7.75;
 const SPACE: f64 = 29.75;
+const WORD: f64 = 17.75;
 const APART: f64 = 0.5;
 const ROW: f64 = 2.0;
 const ROWS_APART: f64 = 0.25;
+/// How many words there are to choose from.
+const WORDS: usize = 3;
 /// How far the surface goes beyond that room, as `panels` draws it, and how far it is from the
 /// field, in pixels.
 const MARGIN: f32 = 24.0;
@@ -55,6 +60,8 @@ const HOLDS: f32 = 12.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
     Types(Key),
+    /// Types the rest of a word, and a space.
+    Completes(&'static str),
     /// Shifts the next character, or not after all.
     Shift,
     /// Shows the digits and signs, or the letters again.
@@ -67,6 +74,9 @@ struct Page {
     keymap: Keymap,
     signs: bool,
     shift: bool,
+    /// The word typed so far, and what is left of those it may be.
+    typed: String,
+    rests: Vec<&'static str>,
     /// Whether something came over the field.
     covered: bool,
     /// How far in front of the panel what they are over is.
@@ -75,6 +85,8 @@ struct Page {
 
 pub struct Pad {
     page: Page,
+    /// Whether what was typed last is the space after a word that was completed.
+    spaced: bool,
     /// Where the room for the keys rests on the panel, its middle.
     middle: [f32; 2],
     /// When they opened.
@@ -96,16 +108,22 @@ impl Pad {
         let mut kept = Kept::default();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field), clock(ClockId::Monotonic));
-        Pad { page, middle, since, aim: None, does, layout, kept, view }
+        Pad { page, spaced: false, middle, since, aim: None, does, layout, kept, view }
     }
 
-    /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows.
-    pub fn keep_up(&mut self, view: &View, field: Option<Rect>) {
+    /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows; and has
+    /// them complete the word that `typed` ends in, if any.
+    pub fn keep_up(&mut self, view: &View, field: Option<Rect>, typed: Option<&str>) {
         if let Some(field) = field.filter(|&field| self.covers(field)) {
             self.middle = beside(field);
         }
         let on = view.levels().last().map_or(0.0, |level| level.height);
-        self.show(Page { covered: field.is_none(), on, ..self.page.clone() });
+        let mut page = Page { covered: field.is_none(), on, ..self.page.clone() };
+        let typed = words::last(typed.unwrap_or_default());
+        if typed != page.typed {
+            (page.typed, page.rests) = (typed.into(), words::rests(typed).take(WORDS).collect());
+        }
+        self.show(page);
     }
 
     /// Shows the keys of `page`, if those are others.
@@ -155,18 +173,35 @@ impl Pad {
         moved
     }
 
-    /// Presses the key the user looks at, if any: the key to give the view, if it types.
-    pub fn press(&mut self, aim: Aim) -> Option<Key> {
+    /// Presses the key the user looks at, if any: the keys to give the view.
+    pub fn press(&mut self, aim: Aim) -> Vec<Key> {
         self.look(Some(aim));
         let on = self.kept.focus().and_then(|on| self.view.targets().iter().position(|&(target, _)| target == on));
-        let does = *self.does.get(on?)?;
+        let Some(&does) = on.and_then(|on| self.does.get(on)) else { return Vec::new() };
+        let mut keys = Vec::new();
+        match does {
+            Does::Types(key) => {
+                // No space is left before a full stop, or at the end.
+                let ends =
+                    matches!(key, Key::Char(c) if !c.is_alphanumeric()) || matches!(key, Key::Enter | Key::Escape);
+                if mem::take(&mut self.spaced) && ends {
+                    keys.push(Key::Backspace);
+                }
+                keys.push(key);
+            }
+            Does::Completes(rest) => {
+                keys.extend(rest.chars().chain([' ']).map(Key::Char));
+                self.spaced = true;
+            }
+            Does::Shift | Does::Turn => {}
+        }
         let shift = match does {
             Does::Shift => !self.page.shift,
             Does::Types(Key::Backspace) => self.page.shift,
             _ => false,
         };
         self.show(Page { shift, signs: self.page.signs != (does == Does::Turn), ..self.page.clone() });
-        if let Does::Types(key) = does { Some(key) } else { None }
+        keys
     }
 
     /// What they look like, on `panel`.
@@ -219,14 +254,21 @@ fn beside([[left, top], [right, bottom]]: Rect) -> [f32; 2] {
 impl Page {
     /// What its keys do, and their layout.
     fn keys(&self) -> (Vec<Does>, Layout) {
-        let &Page { keymap, signs, shift, covered, on } = self;
+        let &Page { keymap, signs, shift, ref typed, ref rests, covered, on } = self;
         let mut does = Vec::new();
         let mut key = |label: &str, what, wide| {
             does.push(what);
             view::button(label, ()).selected(what == Does::Shift && shift).padding_x(0.5).build().width_units(wide)
         };
         let row = || view::row().gap(APART).align(CrossAlign::Center);
-        let over = if covered { row().text("Something came over the field. Done shows it.") } else { row() };
+        let mut over = row();
+        if covered {
+            over = over.text("Something came over the field. Done shows it.");
+        } else {
+            for &rest in rests {
+                over = over.child(key(&[typed, rest].concat(), Does::Completes(rest), WORD));
+            }
+        }
         let mut rows = view::column().gap(ROWS_APART).align(CrossAlign::Center).child(over.build().height_units(ROW));
         for (n, characters) in keymap.page(signs).into_iter().enumerate() {
             let mut keys = row();
@@ -284,6 +326,14 @@ pub(crate) mod tests {
             "Enter" => Does::Types(Key::Enter),
             "Done" => Does::Types(Key::Escape),
             "Space" => Does::Types(Key::Char(' ')),
+            _ if label.chars().count() > 1 => {
+                let mut rests = pad.page.rests.iter();
+                Does::Completes(
+                    rests
+                        .find(|rest| [&pad.page.typed, **rest].concat() == label)
+                        .unwrap_or_else(|| panic!("no {label} of {:?}", pad.page.rests)),
+                )
+            }
             _ => Does::Types(Key::Char(label.chars().next().unwrap())),
         };
         let key = pad.does.iter().position(|&key| key == does).unwrap_or_else(|| panic!("no {label}"));
@@ -330,6 +380,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// The keys stay where they are, whatever is over them: no words, three of the longest, or
+    /// that something is over the field.
+    #[test]
+    fn words_show_whole_over_the_keys() {
+        let mut longest: Vec<_> = words::rests("a").chain(words::rests("i")).chain(words::rests("r")).collect();
+        longest.sort_by_key(|rest| std::cmp::Reverse(rest.len()));
+        let last = |page: &Page| {
+            let (does, layout) = page.keys();
+            let view = layout.draw(&mut Kept::default());
+            assert!(!view.cut(), "{:?}", page.rests);
+            (does.len(), view.targets().last().unwrap().1)
+        };
+        let none = last(&Page::default());
+        for rests in longest.chunks_exact(WORDS) {
+            let page = Page { typed: "r".into(), rests: rests.to_vec(), ..Page::default() };
+            assert_eq!(last(&page), (none.0 + WORDS, none.1));
+        }
+        assert_eq!(last(&Page { covered: true, ..Page::default() }), none);
+    }
+
     /// Wherever the field is, the keys leave it in sight however the head turns, under it if they
     /// can; the look reaches them all on the panel; and they stay, unless the field comes under
     /// them.
@@ -348,7 +418,7 @@ pub(crate) mod tests {
         assert!(pad.middle[1] > 162.0);
         for (now, stays) in [(Some(field(120.0)), false), (None, true), (Some(field(0.0)), true)] {
             let was = pad.middle;
-            pad.keep_up(&View::default(), now);
+            pad.keep_up(&View::default(), now, None);
             assert_eq!((pad.middle == was, pad.page.covered), (stays, now.is_none()));
         }
     }
@@ -375,7 +445,7 @@ pub(crate) mod tests {
                 let mut point = pad.middle;
                 point[i] += out * (Counter::looked(HALF)[i] + far);
                 let aim = level(point);
-                assert_eq!((pad.holds(aim), pad.press(aim)), (holds, None), "{point:?}");
+                assert_eq!((pad.holds(aim), pad.press(aim)), (holds, vec![]), "{point:?}");
                 assert!(pad.page.shift);
             }
         }
@@ -411,7 +481,7 @@ pub(crate) mod tests {
                 };
                 let ink = pad.view.levels()[0].ink.iter().find(|quad| quad.uv == glyph).unwrap();
                 let middle = std::array::from_fn(|i| (ink.rect[0][i] + ink.rect[1][i]) / 2.0);
-                assert_eq!(pad.press(towards(&pad, middle)), Some(Key::Char(c)));
+                assert_eq!(pad.press(towards(&pad, middle)), [Key::Char(c)]);
             }
         }
     }
@@ -436,6 +506,68 @@ pub(crate) mod tests {
         let (on_f, late, on_g, back) = (on(0.0), on(0.55), on(0.8), on(0.45));
         assert!(on_f == late && on_f != on_g && on_g == back);
         pad.look(Some(towards(&pad, [SIZE[0] / 2.0, 20.0])));
-        assert!(pad.kept.focus().is_none(), "over the keys");
+        assert!(pad.kept.focus().is_none(), "no words are there");
+    }
+
+    /// Types `text` on `pad` as few presses as it takes, by `words` too if so, and ends it: what
+    /// was typed, the presses, and how far the head turns between them, in degrees, if the keys
+    /// stood still, and as they come to meet it.
+    fn types(text: &str, words: bool) -> (String, usize, [f32; 2]) {
+        let mut pad = pad(100.0);
+        let (mut typed, mut presses, mut turned, mut last) = (String::new(), 0, [0.0; 2], None);
+        loop {
+            pad.keep_up(&View::default(), Some(field(100.0)), words.then_some(&typed));
+            // What is left, but for a space there is already.
+            let left = text.strip_prefix(typed.trim_end()).unwrap();
+            let left = if typed.ends_with(' ') { left.strip_prefix(' ').unwrap_or(left) } else { left };
+            let ends =
+                |rest: &str| left.strip_prefix(rest).is_some_and(|after| !after.starts_with(char::is_alphanumeric));
+            let saves = |rest: &str| rest.len() > 1 || left[rest.len()..].starts_with(' ');
+            let word = pad
+                .page
+                .rests
+                .iter()
+                .find(|rest| ends(rest) && saves(rest))
+                .map(|rest| [&pad.page.typed, *rest].concat());
+            let label = match (word, left.chars().next()) {
+                (Some(word), _) => word,
+                (None, None) => "Done".into(),
+                (None, Some(' ')) => "Space".into(),
+                (None, Some(c)) if pad.does.contains(&Does::Types(Key::Char(c))) => c.into(),
+                (None, Some(c)) if c.is_uppercase() => "Shift".into(),
+                _ => if pad.page.signs { "abc" } else { "123" }.into(),
+            };
+            let (point, aim) = (middle(&pad, &label), at(&pad, &label));
+            if let Some((was, from)) = last.replace((point, aim.gaze)) {
+                let far = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) / 47.0;
+                turned = [turned[0] + far(was, point), turned[1] + far(from, aim.gaze)];
+            }
+            presses += 1;
+            for key in pad.press(aim) {
+                match key {
+                    Key::Char(c) => typed.push(c),
+                    Key::Backspace => _ = typed.pop(),
+                    _ => return (typed, presses, turned),
+                }
+            }
+        }
+    }
+
+    /// What is typed is the same with words, for no more presses and no more turning; and the
+    /// head turns less than if the keys stood still.
+    #[test]
+    fn words_save_presses_and_turns() {
+        for text in [
+            "Robin",
+            "Rosalind",
+            "greenhouse",
+            "The seeds are in the jar by the window.",
+            "please bring the tomatoes tomorrow morning",
+        ] {
+            let ((plain, presses, turned), (typed, fewer, less)) = (types(text, false), types(text, true));
+            assert_eq!((&plain[..], &typed[..]), (text, text));
+            assert!(fewer <= presses && less[1] <= turned[1], "{text}: {presses} {turned:?}, {fewer} {less:?}");
+            assert!(turned[1] <= turned[0] && less[1] <= less[0], "{text}: {turned:?} {less:?}");
+        }
     }
 }
