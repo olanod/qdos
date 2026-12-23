@@ -250,13 +250,24 @@ impl Client {
         if now.document != drawn.document || now.revision < drawn.revision {
             return Err(Error::Stale);
         }
-        let documents = self.link.state.documents();
-        let generation = |node| documents.generation(node).filter(|&generation| generation <= drawn.revision);
-        let target_generation = target(&event).map(|node| generation(node).ok_or(Error::Stale)).transpose()?;
+        let generation = |node| self.generation(node, drawn).ok_or(Error::Stale);
+        let target_generation = target(&event).map(generation).transpose()?;
         let context = EventContext { document: drawn.document, revision: drawn.revision, target_generation };
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
         let sent = self.send(&Message::Event(Event { sequence, context, event }))?;
         Ok((sent == TrySend::Sent).then_some(sequence))
+    }
+
+    /// Whether `node` changed since it was `drawn`, or has gone. That is for a press that names
+    /// another node, as one that runs a command names the one that declares it.
+    pub fn is_stale(&self, node: NodeId, drawn: Drawing) -> bool {
+        self.generation(node, drawn).is_none()
+    }
+
+    /// The revision that `node` last changed in, if it is as it was `drawn`.
+    fn generation(&self, node: NodeId, drawn: Drawing) -> Option<u64> {
+        let generation = self.link.state.documents().generation(node);
+        generation.filter(|&generation| generation <= drawn.revision)
     }
 
     /// Ends the session with a fatal error that says `why` the shell cannot go on,

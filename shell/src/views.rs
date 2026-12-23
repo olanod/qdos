@@ -641,9 +641,14 @@ impl Viewer {
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
-    /// conduit has room; one that a patch since made stale is dropped. Whether it went.
+    /// conduit has room; one that a patch since made stale is dropped, as is a command whose
+    /// name a patch may have taken from what was pressed. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
+        let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
+        if matches!(event, UiEvent::Invoke { .. }) && self.kept.pressed().is_some_and(stale) {
+            return Ok(false);
+        }
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.kept.sent(&event, sequence, client.documents());
@@ -802,7 +807,7 @@ pub(crate) mod tests {
             Document, NodeId, Route, Value, VirtualizationSpec, WidgetInstance,
             spatial::{Transform, poses::Pose},
         },
-        s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
+        s4_rui::{self, App, Command, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
     };
 
     use crate::scene::{Scene, tests::on};
@@ -1266,6 +1271,52 @@ pub(crate) mod tests {
         steps.keys(&[Key::Enter]);
         steps.settle();
         assert_eq!(*presses.0.lock().unwrap(), 2);
+    }
+
+    /// A button that runs a command, declared by the node that this says, and what a press makes
+    /// of the button: it changes, is disabled, or goes; and how often it was pressed.
+    #[derive(Clone)]
+    struct Runs(&'static str, Presses);
+
+    impl App for Runs {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let (Runs(then, presses), go) = (self, Command::new("go", "Go", ()).unwrap());
+            let pressed = *presses.0.lock().unwrap();
+            let label = if *then == "changed" || *then == "own" { format!("pressed {pressed}") } else { "Go".into() };
+            let button = view::button(label, ()).disabled(*then == "disabled" && pressed > 0);
+            if *then == "own" {
+                return s4_rui::View::new(view::column().child(button.command(go).unwrap().invoke("go").unwrap()));
+            }
+            let page = view::column().command(go).unwrap();
+            let there = *then != "gone" || pressed == 0;
+            s4_rui::View::new(if there { page.child(button.invoke("go").unwrap()) } else { page.text("Gone") })
+        }
+
+        fn update(&mut self, press: (), cx: &mut Cx<()>) {
+            self.1.update(press, cx);
+        }
+    }
+
+    /// Nor does a press run the command that another node declares, once what was pressed has
+    /// changed: it may mean something else by now, or nothing.
+    #[test]
+    fn a_stale_press_runs_no_command() {
+        for then in ["own", "changed", "disabled", "gone"] {
+            let presses = Presses::default();
+            let mut steps = Steps::new(Runs(then, presses.clone()));
+            for _ in 0..2 {
+                steps.keys(&[Key::Tab, Key::Enter]);
+                steps.settle();
+                assert_eq!(*presses.0.lock().unwrap(), 1, "{then}");
+            }
+            steps.lay_out();
+            steps.keys(&[Key::Tab, Key::Enter]);
+            steps.settle();
+            let again = if ["own", "changed"].contains(&then) { 2 } else { 1 };
+            assert_eq!(*presses.0.lock().unwrap(), again, "{then}");
+        }
     }
 
     /// Two buttons, each named by how often it was pressed, and where the app was told the
