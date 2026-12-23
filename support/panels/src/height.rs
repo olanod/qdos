@@ -20,6 +20,8 @@ pub(crate) const LEVEL: f32 = 5.4;
 /// How much further what opens over that is, as a menu in it: in front of all that stands out
 /// there.
 pub(crate) const NEXT: f32 = PRESS + FOCUS + 0.3;
+/// How much further the shell's keys are than what they are over, which is flat then.
+pub(crate) const KEYS: f32 = PLATE + PRESS;
 /// The most at rest, whatever a thing is on.
 pub(crate) const MOST: f32 = 9.5;
 const _: () = assert!(PLATE + PRESS + FOCUS < LEVEL && LEVEL + NEXT < MOST);

@@ -73,6 +73,7 @@ fn a_surface_s_quads_are_its_shape() {
             inked: Vec::new(),
             over_ink: false,
             dimmed: false,
+            caret: None,
             rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),

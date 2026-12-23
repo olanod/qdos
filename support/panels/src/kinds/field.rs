@@ -92,6 +92,8 @@ mod tests {
         let caret = |quad: &&Quad| quad.color == Role::Focus.color() && near(quad.rect[1][1] - quad.rect[0][1], LINE);
         let carets: Vec<_> = level(view).solid.iter().filter(caret).map(|quad| quad.rect).collect();
         assert!(carets.len() <= 1);
+        // It is on the line said to have it.
+        assert_eq!(carets.first().map(|at| [at[0][1], at[1][1]]), view.caret().map(|line| [line[0][1], line[1][1]]));
         carets.first().copied()
     }
 

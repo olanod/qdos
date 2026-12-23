@@ -62,13 +62,24 @@ pub const VIEWPORT: Viewport = Viewport {
     pixel_width: PANEL_PIXELS[0],
     pixel_height: PANEL_PIXELS[1],
 };
+/// What the keys on the screen have of it, for text of the same size.
+pub(crate) const PAD: Viewport = {
+    let (columns, rows) = (55, 11);
+    Viewport {
+        columns,
+        rows,
+        pixel_width: columns * VIEWPORT.pixel_width / VIEWPORT.columns,
+        pixel_height: rows * VIEWPORT.pixel_height / VIEWPORT.rows,
+    }
+};
 /// The most quads a panel shows besides an app's view, for which there are at most
 /// `panels`' most for `VIEWPORT`: the view's chrome.
 pub(crate) const CHROME_QUADS: usize = 512;
-/// The most vertices a frame draws for each eye: what each panel shows, and the
-/// reticle. About 250,000, 6 MB of each display buffer's vertex buffer, which the
-/// eyes share.
-pub(crate) const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + 2);
+/// The most vertices a frame draws for each eye: what each panel shows, the keys on the
+/// screen, which are over the one view typed in, and the reticle. About 265,000, 6.4 MB of
+/// each display buffer's vertex buffer, which the eyes share.
+pub(crate) const MAX_VERTICES: usize =
+    6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + panels::max_quads(PAD) + 2);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();

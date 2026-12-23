@@ -141,7 +141,7 @@ impl Front {
         match self.pointed() {
             Some((panel, gaze)) => {
                 self.look.panel = panel;
-                self.views.select(panel, gaze);
+                self.views.select(panel, gaze, None);
             }
             None => self.grab(),
         }

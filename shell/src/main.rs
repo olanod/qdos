@@ -251,7 +251,7 @@ fn run(connection: OwnedFd) -> Result<End> {
         let gaze = tracked(glasses.as_ref()).filter(|_| shows).and_then(|head| scene::gaze(head, ahead));
         if let Some(gaze) = gaze {
             for _ in 0..told.selects {
-                views.select(ahead, gaze);
+                views.select(ahead, gaze, keyboards.on_screen());
             }
         }
         for (key, repeat) in keyboards.read(typed) {
