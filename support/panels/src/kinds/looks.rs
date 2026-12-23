@@ -59,7 +59,8 @@ impl Tree {
     }
 
     /// Adds a box for `node`, a line high at least, where what is put keeps its own size, at
-    /// its start and in the middle of its height, however its parent stretches it.
+    /// its start and in the middle of its height, however its parent stretches it, and no wider
+    /// than its parent.
     pub(super) fn seat(&mut self, node: &WidgetInstance, at: At) -> Option<At> {
         let mut style = Style {
             flex_direction: FlexDirection::Row,
@@ -67,6 +68,7 @@ impl Tree {
             ..self.style(node.layout, at)
         };
         style.min_size.height = Dimension::length(self.metrics.line);
+        style.max_size.width = Dimension::percent(1.0);
         self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)
     }
 

@@ -15,6 +15,8 @@ pub enum Role {
     Raised,
     /// The border of what is raised.
     Border,
+    /// A line, a track, and a bar where text will be: what is seen though it isn't text.
+    Line,
     /// Text to read.
     Text,
     /// Text beside it that matters less.
@@ -39,6 +41,7 @@ impl Role {
             Role::Surface => 0x182e27,
             Role::Raised => 0x23443a,
             Role::Border => 0x558f79,
+            Role::Line => 0x3a6a59,
             Role::Text => 0xfffaf1,
             Role::Muted => 0xa9bbaf,
             Role::Faint => 0x86998d,

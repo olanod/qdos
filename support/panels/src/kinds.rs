@@ -72,7 +72,7 @@ impl Tree {
             CoreWidget::Chart => self.other(node, at),
             CoreWidget::Alert => self.alert(node, at),
             CoreWidget::StatusBar => self.status_bar(node, at),
-            CoreWidget::Separator => self.line(Some(node.id), at),
+            CoreWidget::Separator => self.line(Some(node.id), node.layout, at),
             CoreWidget::Dialog => self.other(node, at),
             CoreWidget::Drawer => self.other(node, at),
             CoreWidget::Toast => self.other(node, at),
@@ -137,16 +137,18 @@ impl Tree {
         node.child_in(name).map_or(Some(()), |child| self.node(child, at.look(size, role)))
     }
 
-    /// A line across a column, or down a row, as long as there is room: a separator, whose own
-    /// size is dropped, or a part of a widget.
-    fn line(&mut self, node: Option<NodeId>, at: At) -> Option<()> {
+    /// A line across a column, or down a row, as long as there is room if `layout`, a
+    /// separator's, has no size: its padding and its growing are dropped, as they would make
+    /// it thick.
+    fn line(&mut self, node: Option<NodeId>, layout: LayoutSpec, at: At) -> Option<()> {
         let style = Style {
+            size: self.style(layout, at).size,
             min_size: Size::from_lengths(HAIRLINE, HAIRLINE),
             align_self: Some(AlignSelf::STRETCH),
             flex_shrink: 0.0,
             ..Style::default()
         };
-        let line = What::Box(Surface { fill: Some(Role::Raised), ..Surface::default() });
+        let line = What::Box(Surface { fill: Some(Role::Line), ..Surface::default() });
         self.add(Item::new(node, line), style, at).map(drop)
     }
 

@@ -2,7 +2,7 @@
 //! content, and its footer across its bottom. S4 has the navigation of a narrow view in a
 //! drawer; here it always shows.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{LayoutSpec, WidgetInstance};
 use taffy::{Dimension, FlexDirection, LengthPercentage, Size, Style};
 
 use super::{Props, looks::*};
@@ -23,12 +23,12 @@ impl Tree {
         let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
         if node.child_in("header").is_some() {
             self.slot(node, "header", HEADING, Role::Text, inside)?;
-            self.line(None, inside)?;
+            self.line(None, LayoutSpec::default(), inside)?;
         }
         let middle = self.group(Style { flex_grow: 1.0, gap, ..Style::default() }, inside)?;
         if node.child_in("navigation").is_some() {
             self.slot(node, "navigation", 1.0, Role::Text, middle)?;
-            self.line(None, middle)?;
+            self.line(None, LayoutSpec::default(), middle)?;
         }
         let content = Style {
             flex_direction: FlexDirection::Column,
@@ -39,7 +39,7 @@ impl Tree {
         let content = self.group(content, middle)?;
         self.slot(node, "content", 1.0, Role::Text, content)?;
         if node.child_in("footer").is_some() {
-            self.line(None, inside)?;
+            self.line(None, LayoutSpec::default(), inside)?;
             self.slot(node, "footer", SMALL, Role::Muted, inside)?;
         }
         Some(())

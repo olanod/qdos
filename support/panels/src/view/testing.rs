@@ -7,7 +7,7 @@ use s4_protocol::{
 use s4_rui::{Node, Tone};
 
 use super::*;
-use crate::{Key, Part, layout::Item, max_quads};
+use crate::{Icon, Key, Part, layout::Item, max_quads};
 
 /// A panel 40 `ch` across and 12 lines down: a `ch` is 16 pixels, a line 31, and the
 /// body's em 25.
@@ -114,6 +114,31 @@ pub(crate) fn filled(layout: &Layout) -> Vec<Rect> {
     layout.items.iter().filter(filled).map(|item| item.rect).collect()
 }
 
+/// The boxes that are filled with `role`.
+pub(crate) fn filled_with(layout: &Layout, role: Role) -> Vec<Rect> {
+    let filled = |item: &&Item| matches!(item.what, What::Box(Surface { fill, .. }) if fill == Some(role));
+    layout.items.iter().filter(filled).map(|item| item.rect).collect()
+}
+
+/// What shows of an item: a surface, its fill and its border; an icon; or a text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mark<'a> {
+    Surface(Option<Role>, Option<Role>),
+    Icon(Icon, Role),
+    Text(&'a str, Role),
+}
+
+/// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
+pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
+    let marks = layout.items.iter().filter_map(|item| match &item.what {
+        What::Box(Surface { fill: None, border: None, .. }) | What::Scroll | What::Volume => None,
+        What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
+        What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
+        What::Text(text) => Some(Mark::Text(&text.text, text.role)),
+    });
+    marks.collect()
+}
+
 /// The button or the row that the text `value` is in.
 pub(crate) fn around<'a>(layout: &'a Layout, value: &str) -> &'a Item {
     &layout.items[item(layout, value).parent.unwrap()]
@@ -207,7 +232,7 @@ pub(crate) const PILL: usize = 1 + 4;
 pub(crate) const RIM: usize = 2 + 4;
 
 /// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
-/// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
+/// drawn on, and every line and track of 2 to 1, whatever has the focus, and all of it shows. A kind has it hold for its
 /// every state.
 pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
     assert_document_readable(&document(root));
@@ -222,9 +247,16 @@ pub(crate) fn assert_document_readable(document: &Document) {
         let Level { solid, ink, .. } = level(&view);
         let (corners, marks): (Vec<&Quad>, Vec<&Quad>) = ink.iter().partition(|quad| is_corner(quad));
         assert!(!marks.is_empty());
-        for Quad { rect: [[left, top], [right, bottom]], color, .. } in marks {
+        let middle = |[[left, top], [right, bottom]]: Rect| [(left + right) / 2.0, (top + bottom) / 2.0];
+        let line = Role::Line.color();
+        for (n, quad) in solid.iter().enumerate().filter(|(_, quad)| quad.color == line) {
+            let mut under = solid[..n].iter().rev().filter(|quad| quad.color != line);
+            let ground = under.find(|under| contains(&under.rect, middle(quad.rect))).unwrap().color;
+            assert!(contrast(line, ground) >= 2.0, "a line on {ground:?}");
+        }
+        for Quad { rect, color, .. } in marks {
             // In a pill's round end, or else on what is solid.
-            let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+            let middle = middle(*rect);
             let mut under = corners.iter().copied().rev().chain(solid.iter().rev());
             let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));

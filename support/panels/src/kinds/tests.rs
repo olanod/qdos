@@ -74,9 +74,20 @@ fn a_separator_goes_across_a_column_and_down_a_row() {
     let layout = laid_out(&document(view::column().text("Edit").child(view::separator()).child(row)));
     let [_, [cut, bottom]] = rect_of(&layout, "Cut\nCopy");
     assert_eq!(
-        filled(&layout),
+        filled_with(&layout, Role::Line),
         [[[0.0, LINE], [WIDTH, LINE + HAIRLINE]], [[cut, LINE + HAIRLINE], [cut + HAIRLINE, bottom]]]
     );
+    let lines = || view::column::<()>().text("Edit").child(view::separator()).text("Paste");
+    assert_readable(lines().child(view::card().body(lines()).build()));
+}
+
+/// A separator is as long as the app says, if it does, and still a thin line where it grows
+/// or is padded.
+#[test]
+fn a_separator_has_the_app_s_length() {
+    let separator = view::separator().width_units(10.0).padding(1.0).grow(1.0);
+    let layout = laid_out(&document(view::column().text("Edit").child(separator).text("Paste")));
+    assert_eq!(filled_with(&layout, Role::Line), [[[0.0, LINE], [160.0, LINE + HAIRLINE]]]);
 }
 
 /// A spinner is as high as the text beside it, and can be seen.
@@ -87,6 +98,7 @@ fn a_spinner_is_as_high_as_a_line() {
     let spinner = layout.items.iter().find(|item| matches!(item.what, What::Icon(..))).unwrap();
     assert_eq!(spinner.rect, [[0.0; 2], [LINE; 2]]);
     assert_eq!(rect_of(&layout, "Connecting")[0], [LINE, 0.0]);
+    assert_eq!(marks(&layout)[0], Mark::Icon(Icon::CircleOpen, Role::Accent));
     assert_readable(row());
 }
 

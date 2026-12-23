@@ -31,7 +31,7 @@ impl Tree {
             ..Style::default()
         };
         let seat = self.seat(node, at)?;
-        let inside = self.add(bar(Role::Raised), track, seat)?;
+        let inside = self.add(bar(Role::Line), track, seat)?;
         if share == 0.0 {
             return Some(());
         }
@@ -70,6 +70,10 @@ mod tests {
             assert!(filled_from == from && near(filled_to[0], end) && near(filled_to[1], to[1]), "{value}: {filled:?}");
         }
         assert_eq!(bars(Some(0.0)).1, None);
+        let progress = || view::column::<()>().text("Copying").child(view::progress(Some(0.5)));
+        let bar = |role| Mark::Surface(Some(role), None);
+        assert_eq!(marks(&laid_out(&document(progress())))[1..], [bar(Role::Line), bar(Role::Accent)]);
+        assert_readable(progress().child(view::card().body(progress()).build()));
     }
 
     /// With no value, what is filled is at neither end.
