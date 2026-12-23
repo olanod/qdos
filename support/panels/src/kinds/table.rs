@@ -368,7 +368,10 @@ mod tests {
         let view = drawn(&layout, Some(row(list, 39)));
         assert!(!view.cut());
         assert_eq!(rows(&view).last(), Some(&39));
-        assert_eq!(view.target([across(&layout, "Tree")[0], LINE]), Some(Target { node: list, part: Part::Column(0) }));
+        assert_eq!(
+            target_at(&view, [across(&layout, "Tree")[0], LINE]),
+            Some(Target { node: list, part: Part::Column(0) })
+        );
     }
 
     /// Its header, its badges and its rows, chosen or not, can be read.

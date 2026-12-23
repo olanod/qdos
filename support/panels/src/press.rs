@@ -63,6 +63,10 @@ pub(crate) enum Does {
     Choose(&'static str),
     /// Turns its node off if it is on, or else on, by [`TOGGLE`].
     Toggle,
+    /// Opens what is over the rest beside it, or closes that: the app isn't told.
+    Open,
+    /// Asks the app to take its node away.
+    Dismiss,
     /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
     /// down, unless it is at that end.
     Step(Step),
@@ -147,6 +151,8 @@ impl Press {
                 act(step.by, sent).filter(|_| value != Some(to))
             }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
+            (Does::Open, _) => None,
+            (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
             (Does::Follow(href), _) => act("s4.link", Value::Text(href.clone())),
         }
     }

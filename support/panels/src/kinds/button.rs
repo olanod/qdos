@@ -61,8 +61,8 @@ mod tests {
         let node = on.node.unwrap();
         let middle = |[[left, _], [right, _]]: Rect| [(left + right) / 2.0, LINE];
         let view = drawn(&layout, None);
-        assert_eq!(view.target(middle(on.rect)), Some(whole(node)));
-        assert_eq!(view.target(middle(off.rect)), None);
+        assert_eq!(target_at(&view, middle(on.rect)), Some(whole(node)));
+        assert_eq!(target_at(&view, middle(off.rect)), None);
         assert_eq!(view.targets(), [(whole(node), Some(on.rect))]);
         assert_eq!(fills(&view), [Role::Panel, Role::Border, Role::Raised, Role::Surface].map(Role::color));
         let labels = |role: Role| level(&view).ink.iter().filter(|quad| quad.color == role.color()).count();

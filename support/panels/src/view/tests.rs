@@ -2,11 +2,11 @@ use s4_protocol::{
     Capabilities, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route, Value,
     Viewport, WidgetInstance, spatial,
 };
-use s4_rui::{Id, ListItem, Node, view};
+use s4_rui::{Id, ListItem, MenuItem, Node, view};
 
 use super::{testing::*, *};
 use crate::{
-    ATLAS, LINE_HEIGHT,
+    ATLAS, Key, LINE_HEIGHT,
     kept::Scrolled,
     layout::{CHARS_PER_CELL, Item, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
     max_quads, wrap,
@@ -72,6 +72,7 @@ fn a_surface_s_quads_are_its_shape() {
             clip: full,
             inked: Vec::new(),
             over_ink: false,
+            dimmed: false,
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),
         };
@@ -126,8 +127,8 @@ fn a_nearer_level_is_what_is_under_a_point() {
     let hits = vec![([[0.0, 0.0], [90.0, 200.0]], None), ([[10.0, 10.0], [50.0, 40.0]], over)];
     view.levels.push(Level { raise: 40.0, hits, ..Level::default() });
     let y = [ROW / 2.0, 1.5 * ROW];
-    assert_eq!([view.target([20.0, y[0]]), view.target([20.0, y[1]])], [over, None]);
-    assert_eq!([view.target([100.0, y[0]]), view.target([100.0, y[1]])], [under, beside]);
+    assert_eq!([0, 1].map(|n| target_at(&view, [20.0, y[n]])), [over, None]);
+    assert_eq!([0, 1].map(|n| target_at(&view, [100.0, y[n]])), [under, beside]);
 }
 
 /// A disabled button drawn over an enabled one hides it from a point too.
@@ -143,7 +144,7 @@ fn what_covers_a_target_hides_it() {
     let (under, over) = (around(&layout, "Under").rect, around(&layout, "Over").rect);
     assert!(intersect(under, over)[1][1] > intersect(under, over)[0][1], "{under:?} {over:?}");
     let view = drawn(&layout, None);
-    assert_eq!(view.target([10.0, (over[0][1] + under[1][1]) / 2.0]), None);
+    assert_eq!(target_at(&view, [10.0, (over[0][1] + under[1][1]) / 2.0]), None);
     // And in what is drawn: nothing of the first comes after the second's surface.
     let quads = all(&view);
     let last = |role: Role| quads.iter().rposition(|quad| quad.color == role.color()).unwrap();
@@ -236,7 +237,7 @@ fn a_target_under_a_point_held_still_stays() {
     let mut focus = None;
     let mut under = Vec::new();
     for _ in 0..4 {
-        focus = redrawn(&layout, focus, &mut kept).target(gaze);
+        focus = target_at(&redrawn(&layout, focus, &mut kept), gaze);
         under.push(focus);
     }
     assert!(under[0].is_some() && under.iter().all(|target| *target == under[0]), "{under:?}");
@@ -297,9 +298,9 @@ fn a_tall_target_fills_its_scroll() {
     let tall = around(&layout, "Tall").target().unwrap();
     let mut kept = Kept::default();
     let gaze = [EM, HEIGHT - LINE];
-    assert_eq!(layout.draw(&mut kept).target(gaze), Some(tall));
+    assert_eq!(target_at(&layout.draw(&mut kept), gaze), Some(tall));
     let view = redrawn(&layout, Some(tall), &mut kept);
-    assert_eq!([view.target(gaze), view.target([EM, 3.0 * LINE])], [Some(tall); 2]);
+    assert_eq!([gaze, [EM, 3.0 * LINE]].map(|at| target_at(&view, at)), [Some(tall); 2]);
     // Focused again from below it, it stays as it was.
     scroll(&mut kept, layout.items[0].node.unwrap(), 10.0 * LINE);
     let view = redrawn(&layout, None, &mut kept);
@@ -382,7 +383,7 @@ fn the_quads_are_capped() {
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
     assert_eq!(all(&view).len(), SURFACE + shown * (RIM + PILL + label.len()));
-    let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
+    let targets = |y: u32| target_at(&view, [WIDTH / 2.0, y as f32]);
     let mut pressed: Vec<_> = (0..VIEWPORT.pixel_height).filter_map(targets).collect();
     pressed.dedup();
     assert_eq!(pressed.len(), shown);
@@ -456,7 +457,7 @@ fn an_empty_viewport_shows_nothing() {
         Viewport { pixel_height: 0, ..VIEWPORT },
     ] {
         let view = Layout::new(&document, viewport).draw(&mut Kept::default());
-        assert!(all(&view).is_empty() && view.target([0.0, 0.0]).is_none());
+        assert!(all(&view).is_empty() && target_at(&view, [0.0; 2]).is_none());
     }
 }
 
@@ -790,6 +791,58 @@ fn a_volume_is_a_rect_of_its_size_that_draws_nothing() {
     // The panel, and the glyphs of "top".
     assert_eq!(all(&view).len(), SURFACE + "top".len());
     assert!(!view.cut() && view.targets().is_empty());
+}
+
+/// A volume's boxes may stand further out than a level, so one that any part of a level is
+/// over isn't shown; nor is any under what is over all else.
+#[test]
+fn a_volume_under_a_level_does_not_show() {
+    let row = || {
+        let sized = |n| volume(n).width_units(8.0).height_units(4.0);
+        view::row().child(sized(0)).child(view::text(" ").width_units(20.0)).child(sized(1))
+    };
+    let menu = || view::menu("Tools", vec![MenuItem::item("Plane")], |_| ());
+    let layout = laid_out(&spatial_document(move || view::column().child(menu()).child(row()).into()));
+    let mut kept = Kept::default();
+    let opener = layout.draw(&mut kept).targets()[0].0;
+    let view = redrawn(&layout, Some(opener), &mut kept);
+    assert_eq!(view.volumes().len(), 2);
+    layout.key(&view, &mut kept, Key::Enter);
+    assert_eq!(layout.draw(&mut kept).volumes().iter().map(|(node, _)| *node).collect::<Vec<_>>(), [volume_node(1)]);
+    // At the panel's left edge, clear of the dialog, which is over all else.
+    let ask = || view::dialog().header(view::text("Sure?")).build().width_units(12.0);
+    let page = move |asks: bool| {
+        let page = view::column().child(volume(0).width_units(6.0).height_units(2.0));
+        if asks { page.child(ask()) } else { page }.into()
+    };
+    let volumes = [false, true].map(|asks| {
+        let view = drawn(&laid_out(&spatial_document(move || page(asks))), None);
+        (view.levels().len(), view.volumes().len())
+    });
+    assert_eq!(volumes, [(1, 1), (2, 0)]);
+}
+
+/// What opens under a dialog is dimmed as the panel is, and none of it can be pressed.
+#[test]
+fn a_level_under_a_dialog_is_dimmed() {
+    let open = view::popover(view::button("Tools", ())).content(view::button("Plane", ()));
+    let page = view::column().child(open.build()).child(view::dialog().header(view::text("Sure?")).build());
+    let (_, _, view) = shown(page);
+    let [panel, open, over] = view.levels() else { panic!("{:?}", view.levels()) };
+    let bright = |level: &Level| level.ink.iter().map(|quad| luminance(quad.color)).fold(0.0, f32::max);
+    assert!(bright(panel) < 0.1 && bright(open) < 0.1 && bright(over) > 0.9);
+    let shown: Vec<_> = view.targets().iter().map(|(_, shown)| shown.is_some()).collect();
+    assert_eq!(shown, [false, false, false, true]);
+}
+
+/// A list newly shown is scrolled to with its selected row, whatever a select before it has.
+#[test]
+fn a_select_does_not_hide_a_list_s_row() {
+    let select = view::select(["a", "b", "c"], 2, false, |_| ());
+    let page = (0..20).fold(view::scroll().child(select), |page, n| page.text(format!("line {n}")));
+    let (layout, _, view) = shown(page.child(planets(3)));
+    let list = layout.items.iter().rev().find(|item| item.what == What::Scroll).unwrap().node.unwrap();
+    assert!(view.shows(Target { node: list, part: crate::Part::Item(3) }), "{:?}", view.targets());
 }
 
 /// A volume that does not show whole has no rect: scrolled out, in part, or wider

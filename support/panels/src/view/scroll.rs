@@ -32,6 +32,7 @@ use crate::{
     kept::{Scrolled, Seen},
     kinds::CONTROL_LINES,
     layout::{Item, Layout, Slice, Surface, What},
+    over::Over,
 };
 
 /// How wide and how high a pill is, and how far from the edge of its scroll, in lines; and
@@ -132,11 +133,21 @@ impl Layout {
     /// in it has newly selected. Inner scrolls move first, so that an outer one shows the
     /// item as it shows in them. Keeps in `kept` where they are now.
     pub(super) fn offsets(&self, focused: Option<usize>, kept: &mut Kept) -> Vec<f64> {
-        let (mut offsets, mut new) = (vec![0.0; self.items.len()], None);
-        let (moved, focus, mut were) = (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
+        let (mut offsets, mut new) = (vec![0.0; self.items.len()], Vec::new());
+        let (mut moved, focus, mut were) =
+            (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
         for (scroll, item) in self.items.iter().enumerate().rev() {
+            // What the focus is beside is to show, for what is beside it to.
+            if matches!(item.over, Some(Over::Beside(_))) && moved.is_some_and(|at| (scroll..item.end).contains(&at)) {
+                moved = item.parent;
+            }
+            // A row in what is over the rest is not in what that is in.
+            if item.over.is_some() {
+                new.retain(|&row| row >= item.end);
+            }
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
-            let inside = [moved, new].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
+            let inside =
+                [moved, new.last().copied()].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
             let shown = inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept));
             let was = were.remove(&node);
             let selected = item.value.and_then(|(_, value)| value).map(|index| index as u64);
@@ -144,7 +155,7 @@ impl Layout {
             let chosen = selected.filter(|_| was.as_ref().is_none_or(|was| was.selected != selected));
             // The user is where the focus is.
             let chosen = chosen.filter(|&index| focus != Some(row(index)));
-            new = chosen.and_then(|index| self.place(row(index))).or(new);
+            new.extend(chosen.and_then(|index| self.place(row(index))));
             let first = || Scrolled { item: item.slice.map_or(0, |all| all.start), ..Scrolled::default() };
             let was = Scrolled { selected, ..was.unwrap_or_else(first) };
             let (offset, scrolled) = self.scrolled(scroll, item, was, shown, chosen);
@@ -158,12 +169,16 @@ impl Layout {
 
     /// Where `items[item]` shows in the scroll `items[scroll]` before it is
     /// scrolled, with the pills around it of the scrolls between, and without: moved by
-    /// those scrolls, and clipped to them.
+    /// those scrolls, and clipped to them. Not at all if it is over the rest, and so not in
+    /// it.
     fn shown_in(&self, item: usize, scroll: usize, offsets: &[f64], kept: &Kept) -> Option<[Rect; 2]> {
         let mut rects = [self.items.get(item)?.rect; 2];
         let mut at = item;
         while let Some(parent) = self.items.get(at)?.parent.filter(|&parent| parent != scroll) {
             let inner = self.items.get(parent)?;
+            if inner.over.is_some() {
+                return None;
+            }
             if inner.what == What::Scroll {
                 let up = *offsets.get(parent)? as f32;
                 let has = |way| inner.node.is_some_and(|node| kept.has_pill(node, way));
@@ -213,8 +228,10 @@ impl Layout {
     fn rows(&self, scroll: usize, item: &Item) -> Rows {
         let (mut tops, mut end, mut at) = (Vec::new(), f64::from(item.content[0][1]), scroll + 1);
         while let Some(row) = self.items.get(at).filter(|_| at < item.end) {
-            tops.push(f64::from(row.rect[0][1]));
-            end = f64::from(row.rect[1][1]);
+            if row.over.is_none() {
+                tops.push(f64::from(row.rect[0][1]));
+                end = f64::from(row.rect[1][1]);
+            }
             at = row.end.max(at + 1);
         }
         let count = tops.len() as u64;
@@ -243,9 +260,11 @@ impl Layout {
         let [[_, mut bottom], _] = item.rect;
         let mut at = scroll + 1;
         while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
-            let [_, [_, below]] = inside.rect;
-            bottom = bottom.max(below);
-            at = if inside.what == What::Scroll { inside.end.max(at + 1) } else { at + 1 };
+            if inside.over.is_none() {
+                bottom = bottom.max(inside.rect[1][1]);
+            }
+            let whole = inside.what == What::Scroll || inside.over.is_some();
+            at = if whole { inside.end.max(at + 1) } else { at + 1 };
         }
         bottom
     }
@@ -342,7 +361,7 @@ impl Layout {
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
             let drawn = pen
                 .surface(rect, &surface, within.ground, focused)
-                .and_then(|()| pen.mark(Quad { rect: icon_at, uv: icon.uv(), color: role.color() }));
+                .and_then(|()| pen.mark(Quad { rect: icon_at, uv: icon.uv(), color: pen.color(role) }));
             if drawn.is_none() {
                 before.restore(pen, view);
                 return None;

@@ -40,7 +40,7 @@ fn a_pill_scrolls_by_a_page() {
     let (layout, mut kept, view) = shown(lines(30));
     assert_eq!(pills(&view), [(Way::Down, true)]);
     let (target, Some([[left, top], [right, bottom]])) = view.targets()[0] else { panic!("{:?}", view.targets()) };
-    assert_eq!(view.target([(left + right) / 2.0, (top + bottom) / 2.0]), Some(target));
+    assert_eq!(target_at(&view, [(left + right) / 2.0, (top + bottom) / 2.0]), Some(target));
     assert!(near(right - left, PILL_WIDTH * LINE) && bottom < HEIGHT, "{left} {right} {bottom}");
     kept.look_at(Some(target));
     kept.focus_on(Some(target));

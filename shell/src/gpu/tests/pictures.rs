@@ -9,7 +9,8 @@ use panels::Key;
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, Id, ListItem, Node, NodeBuilder, SortDirection, TableCell, TableRow, Tone, extension, view,
+        ButtonVariant, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection, TableCell, TableRow, Tone,
+        extension, view,
     },
 };
 
@@ -47,6 +48,13 @@ fn views_are_drawn_as_pictures() {
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
+        ("dialog", drawn_as(bench(), None)),
+        ("dialog-high", drawn_as(terms(), None)),
+        ("dialog-aside", aside(drawn_as(bench(), None))),
+        ("dialog-field-typed", typed(lend(), Some(1), &"Robin".chars().map(Key::Char).collect::<Vec<_>>())),
+        ("dialog-select-open", typed(lend(), Some(2), &[Key::Enter, Key::Down])),
+        ("drawer", drawn_as(tray(), None)),
+        ("drawer-aside", aside(drawn_as(tray(), None))),
         ("form", drawn_as(form(), None)),
         ("form-typed", typed(order(), None, &ORDER[..5])),
         ("form-stepped", typed(order(), None, &ORDER)),
@@ -67,9 +75,15 @@ fn views_are_drawn_as_pictures() {
         ("list-paged-to-its-end", typed(list(40, 0), Some(40), &[Key::Enter; 6])),
         ("list-waiting", typed(lazy(), None, &[Key::PageDown; 8])),
         ("list-in-a-page", typed(guide(), Some(4), &[Key::Down; 3])),
+        ("menu", typed(seeds(), Some(0), &[Key::Enter, Key::Down])),
+        ("menu-aside", aside(typed(seeds(), Some(0), &[Key::Enter]))),
         ("others", drawn_as(others(), None)),
         ("pagination", drawn_as(pagination(), None)),
         ("pagination-focused", drawn_as(pagination(), Some(9))),
+        ("popover", drawn_as(trip(), Some(1))),
+        ("popover-aside", aside(drawn_as(trip(), Some(1)))),
+        ("select", typed(sowing(), Some(1), &[Key::Enter, Key::Down])),
+        ("select-aside", aside(typed(sowing(), Some(1), &[Key::Enter]))),
         ("progress", drawn_as(progress(), None)),
         ("radio", drawn_as(radio(), None)),
         ("radio-focused", drawn_as(radio(), Some(2))),
@@ -219,6 +233,94 @@ fn lazy() -> Node<()> {
     view::column().padding(1.0).gap(1.0).text("Seeds").child(seeds).into()
 }
 
+/// More in each part of a dialog than it has room for.
+fn terms() -> Node<()> {
+    let title = "Clear the bench before the evening class comes in and needs it? ".repeat(9);
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let footer = days.iter().fold(view::column().gap(0.5), |column, day| column.button(format!("On {day}"), ()));
+    let body = view::text("Its tools go back to the wall, each to its own hook. ".repeat(40));
+    let dialog = view::dialog().header(view::text(title)).body(body).footer(footer);
+    page("Workshop").child(dialog.build()).into()
+}
+
+/// A dialog over buttons and a list.
+fn bench() -> Node<()> {
+    let body = "The six tools on it go back to their drawers. What is drying under the clamps stays where it is, and \
+                shows on the shelf list until someone takes it.";
+    let footer = view::row().gap(1.0).button("Keep them out", ());
+    let footer = footer.child(view::button("Clear it", ()).variant(ButtonVariant::Primary));
+    let ask = view::dialog().header(view::text("Clear the bench?")).body(view::text(body)).footer(footer);
+    let page = page("Workshop");
+    let tools = ["Clamps", "Plane", "Chisels", "Marking gauge", "Mallet", "Saw", "Square", "Rasp"].map(ListItem::new);
+    page.child(view::row().gap(1.0).button("Clear the bench…", ()).button("Lend a tool", ()))
+        .child(view::list(tools.to_vec(), |_| ()).selected(2).build())
+        .child(ask.build())
+        .into()
+}
+
+/// A dialog to fill in.
+fn lend() -> Node<()> {
+    let days = view::select(["A day", "A week", "Until spring"], 1, false, |_| ());
+    let name = view::form_field(view::field("", |_| ()).placeholder("As your neighbours know you"));
+    let body = view::column().gap(1.0).child(name.label(view::text("Your name")));
+    let body = body.child(view::form_field(days).label(view::text("For how long")));
+    let footer = view::button("Lend it", ()).variant(ButtonVariant::Primary);
+    let ask = view::dialog().header(view::text("Lend the plane")).body(body).footer(view::row().child(footer));
+    page("Workshop").child(ask.build()).into()
+}
+
+/// A menu over a list.
+fn seeds() -> Node<()> {
+    let export = vec![MenuItem::item("As text"), MenuItem::item("As a table")];
+    let items = vec![
+        MenuItem::item("New packet").shortcut("Ctrl N"),
+        MenuItem::item("Find").shortcut("Ctrl F"),
+        MenuItem::separator(),
+        MenuItem::disabled("Undo").shortcut("Ctrl Z"),
+        MenuItem::submenu("Export", export),
+    ];
+    let packets = ["Broad bean", "Beetroot", "Chard", "Nasturtium", "Borage", "Leek", "Kale", "Sorrel", "Squash"];
+    let bar = view::row().gap(1.0).child(view::menu("Packets", items, |_| ())).button("Sow", ());
+    let page = page("Seed library");
+    page.child(bar).child(view::list(packets.map(ListItem::new).to_vec(), |_| ()).build()).into()
+}
+
+/// Two selects, and buttons under them.
+fn sowing() -> Node<()> {
+    let select = |name, options: &[&str], index| {
+        let options = options.iter().copied();
+        view::row().gap(1.0).align(CrossAlign::Center).text(name).child(view::select(options, index, false, |_| ()))
+    };
+    let page = page("Sow a packet");
+    page.child(select("Seed", &["Chard", "Borage", "Leek"], 0))
+        .child(select("Soil", &["Clay", "Loam", "Sand", "Peat"], 1))
+        .child(view::row().gap(1.0).button("Sow", ()).button("Keep for spring", ()))
+        .into()
+}
+
+/// A drawer over a list, and a toast.
+fn tray() -> Node<()> {
+    let tools = ["Clamps", "Plane", "Chisels", "Marking gauge", "Mallet"].map(ListItem::new);
+    let body = view::column().gap(1.0).text("Steel, 25 mm wide.").text("Last sharpened in March.");
+    let tray = view::drawer(Side::Right).header(view::text("Chisel")).body(body).footer(view::button("Lend it", ()));
+    let page = page("Workshop");
+    page.child(view::list(tools.to_vec(), |_| ()).selected(2).build())
+        .child(tray.build())
+        .child(view::toast(view::text("The clamps are back")).build())
+        .into()
+}
+
+/// A popover, a tooltip and two toasts.
+fn trip() -> Node<()> {
+    let page = page("A trip to the coast");
+    let tides = view::popover(view::button("Tides", ())).content(view::text("Low at 7:40, and at 20:05."));
+    let pack = view::tooltip(view::button("Pack", ())).content(view::text("What is not in the bag yet"));
+    page.child(view::row().gap(36.0).child(tides.build()).child(pack.build()))
+        .child(view::toast(view::text("The train leaves at 9:12 now")).build())
+        .child(view::toast(view::text("Rain gear taken out")).action(view::button("Undo", ())).build())
+        .into()
+}
+
 /// Fields under labels, and one beside a button.
 fn fields() -> Node<()> {
     let field = |value: &str| view::field(value, |_| ());
@@ -269,8 +371,8 @@ fn others() -> Node<()> {
     view::column()
         .padding(1.0)
         .gap(1.0)
-        .child(view::slider(0.0, 1.0, 0.4, 0.1, |_| ()))
-        .child(view::dialog().header(view::text("A dialog")).body(view::text("What is in it")).build())
+        .child(view::window_controls())
+        .child(view::window_workspace().window(view::window("Beds", view::text("Kale, sown in May"))).build())
         .into()
 }
 
@@ -289,6 +391,20 @@ fn tight() -> Node<()> {
         .child(view::column().child(under(0.0)).child(over("Over, disabled")))
         .child(view::column().child(under(0.75)).child(over("Half over, disabled")))
         .into()
+}
+
+/// `shown` as from 35° to its right, for its levels to be seen apart.
+fn aside(mut shown: Shown) -> Shown {
+    let turn = Quat::from_rotation_vector([0.0, -35f32.to_radians(), 0.0]);
+    let z = panel(0).top_left[2];
+    let mut levels = shown.levels.to_vec();
+    for vertex in levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink)) {
+        let [x, y, far] = vertex.at;
+        let [x, _, out] = turn.rotate([x, 0.0, far - z]);
+        vertex.at = [x, y, z + out];
+    }
+    shown.levels = levels.into();
+    shown
 }
 
 /// A column as an app's page is: a title, and what is under it.
