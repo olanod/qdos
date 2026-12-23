@@ -49,10 +49,16 @@ fn views_are_drawn_as_pictures() {
         ("list-in-a-page", typed(guide(), Some(4), &[Key::Down; 3])),
         ("others", drawn_as(others(), None)),
         ("progress", drawn_as(progress(), None)),
+        ("radio", drawn_as(radio(), None)),
+        ("radio-focused", drawn_as(radio(), Some(2))),
+        ("segmented", drawn_as(segmented(), None)),
+        ("segmented-focused", drawn_as(segmented(), Some(1))),
         ("separators", drawn_as(separators(), None)),
         ("skeletons", drawn_as(skeletons(), None)),
         ("spinners", drawn_as(spinners(), None)),
         ("status-bars", drawn_as(status_bars(), None)),
+        ("tabs", drawn_as(tabs(), None)),
+        ("tabs-focused", drawn_as(tabs(), Some(11))),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
@@ -360,6 +366,52 @@ fn form() -> Node<()> {
         .child(
             field("Name", view::field("Ada Moss", |_| ()).into()).hint(view::text("As it is on your ticket.")).build(),
         )
+        .into()
+}
+
+/// `control` under its name.
+fn named(name: &str, control: impl Into<Node<()>>) -> NodeBuilder<()> {
+    view::column().gap(0.5).text(name).child(control)
+}
+
+fn radio() -> Node<()> {
+    let friends = vec!["Only you", "Your friends", "Anyone with the link, once you have let them in"];
+    let kept = vec!["On this device", "On all your devices"];
+    page("Privacy")
+        .child(named("Who can see your playlists", view::radio(friends, 1, |_| ())))
+        .child(named("Where your music is kept", view::radio(kept, 0, |_| ())))
+        .into()
+}
+
+fn segmented() -> Node<()> {
+    page("Workshop")
+        .child(named("Wood", view::segmented(["Oak", "Pine", "Birch", "Ash"], 1, |_| ())))
+        .child(named("Finish", view::segmented(["Oiled", "Waxed", "Painted"], 0, |_| ())))
+        .child(named("Drill speed", view::segmented(["Slow", "Medium", "Fast"], 2, |_| ())))
+        .row(|row| {
+            let views = view::segmented(["Day", "Week", "Month"], 1, |_| ());
+            row.gap(1.0)
+                .button("Today", ())
+                .child(views)
+                .child(view::button("Book", ()).variant(ButtonVariant::Primary))
+        })
+        .into()
+}
+
+fn tabs() -> Node<()> {
+    let panel = view::column()
+        .gap(1.0)
+        .text("The paint is on the top shelf, and the brushes are in the drawer under it.")
+        .row(|row| row.gap(1.0).button("Chalk white", ()).button("Moss green", ()).button("Brick red", ()));
+    let open = view::tabs(
+        vec!["Packing list", "Tickets.pdf", "Untitled"],
+        1,
+        view::text("Two seats by the window, leaving at 9:40."),
+        |_| (),
+    );
+    page("Workshop")
+        .child(view::tabs(vec!["Plans", "Wood", "Tools", "Paint", "Orders"], 3, panel, |_| ()).build().grow(0.0))
+        .child(open.on_close(|_| ()).build())
         .into()
 }
 

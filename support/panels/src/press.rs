@@ -18,6 +18,8 @@ pub enum Part {
     /// The choice at an index, of all that the node has, as a list's row: an event names
     /// the node, and says the index.
     Item(u64),
+    /// What closes the item at an index.
+    Close(u64),
     /// What scrolls the node, a scroll, that way.
     Scroll(Way),
 }
@@ -47,7 +49,8 @@ pub(crate) struct Press {
 pub(crate) enum Does {
     /// Activates its node.
     Activate,
-    /// Chooses its item, by its node's action of this name, with the item's index.
+    /// Chooses its item, or closes it, by its node's action of this name, with the item's
+    /// index.
     Choose(&'static str),
     /// Turns its node off if it is on, or else on, by [`TOGGLE`].
     Toggle,
@@ -76,7 +79,7 @@ impl Press {
         let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
         match (self.does, part) {
             (Does::Activate, _) => Some(UiEvent::Activate { node }),
-            (Does::Choose(name), Part::Item(index)) => act(name, Value::from(index)),
+            (Does::Choose(name), Part::Item(index) | Part::Close(index)) => act(name, Value::from(index)),
             (Does::Choose(_), _) => None,
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
         }

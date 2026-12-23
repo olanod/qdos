@@ -23,13 +23,17 @@ mod avatar;
 mod badge;
 mod button;
 mod card;
+mod choice;
 mod form_field;
 mod listbox;
 mod looks;
 mod progress;
 mod props;
+mod radio;
+mod segmented;
 mod skeleton;
 mod status_bar;
+mod tabs;
 mod toggle;
 
 /// How wide a separator is, in pixels: as a border.
@@ -62,11 +66,11 @@ impl Tree {
             CoreWidget::Field => self.other(node, at),
             CoreWidget::Checkbox => self.checkbox(node, at),
             CoreWidget::Switch => self.switch(node, at),
-            CoreWidget::Radio => self.other(node, at),
+            CoreWidget::Radio => self.radio(node, at),
             CoreWidget::Slider => self.other(node, at),
             CoreWidget::Rating => self.other(node, at),
             CoreWidget::Select => self.other(node, at),
-            CoreWidget::Segmented => self.other(node, at),
+            CoreWidget::Segmented => self.segmented(node, at),
             CoreWidget::Menu => self.other(node, at),
             CoreWidget::Pagination => self.other(node, at),
             CoreWidget::Badge => self.badge(node, at),
@@ -90,7 +94,7 @@ impl Tree {
             CoreWidget::Steps => self.other(node, at),
             CoreWidget::Card => self.card(node, at),
             CoreWidget::Splitter => self.other(node, at),
-            CoreWidget::Tabs => self.other(node, at),
+            CoreWidget::Tabs => self.tabs(node, at),
             CoreWidget::Table => self.other(node, at),
             CoreWidget::Listbox => self.listbox(node, at),
             CoreWidget::Term => self.other(node, at),

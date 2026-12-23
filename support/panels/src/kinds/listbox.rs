@@ -38,7 +38,7 @@ impl Tree {
         };
         let turned = |off, on| Item::turned(off, on, index as f64..=index as f64);
         let row = Item { node: Some(node.id), press, ..turned(surface(Surface::default()), surface(chosen)) };
-        let inside = self.add(row, self.control(node, at), at)?;
+        let inside = self.add(row, self.control(node.layout, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, role);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
         self.add(turned(ROOM, What::Icon(Icon::Check, Role::Text)), square(em), inside).map(drop)
@@ -51,7 +51,7 @@ mod tests {
     use s4_rui::{ListItem, view};
 
     use super::*;
-    use crate::{Kept, Key, Part, Quad, View, view::testing::*};
+    use crate::{Kept, Key, Part, View, view::testing::*};
 
     /// A list's rows are two lines each, in order; the selected one has a check
     /// at its end, where the others leave room for one; and each row is a target at its
@@ -67,11 +67,11 @@ mod tests {
         }
         let view = drawn(&layout, None);
         assert_in_panel(&view);
-        let checks: Vec<_> = level(&view).ink.iter().filter(|quad| quad.uv == Icon::Check.uv()).collect();
-        let [Quad { rect: [[left, top], [right, bottom]], .. }] = checks[..] else { panic!("{checks:?}") };
+        let checks = icons(&view, Icon::Check);
+        let [[[left, top], [right, bottom]]] = checks[..] else { panic!("{checks:?}") };
         assert!(near(top + bottom, 2.0 * (LINE + 1.5 * ROW)) && near(right - left, EM), "{checks:?}");
         let ends = ["Mercury", "Venus"].map(|name| rect_of(&layout, name)[1][0]);
-        assert!(near(ends[0], ends[1]) && ends[0] < *left && *right < WIDTH, "{ends:?} {checks:?}");
+        assert!(near(ends[0], ends[1]) && ends[0] < left && right < WIDTH, "{ends:?} {checks:?}");
         let list = list_of(&layout);
         assert_eq!(rows(&view), [0, 1, 2]);
         let targets: Vec<_> = view.targets().iter().map(|&(target, _)| target).collect();
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn a_row_sends_its_index() {
         let items = || ["Mercury", "Venus", "Earth"].map(ListItem::new).to_vec();
-        assert_eq!(pressed(|| view::list(items(), std::convert::identity).build(), 2), Some(2));
+        assert_eq!(Used::new(|| view::list(items(), std::convert::identity).build()).press(2), Some(2));
         let mut list = s4_rui::View::new(view::list(items(), |_| ()).build()).into_protocol();
         let (start, total) = (1000, 5000);
         list.children[0].virtualization =
@@ -102,8 +102,7 @@ mod tests {
     fn a_row_is_chosen_as_it_is_pressed() {
         let items = || ["Mercury", "Venus", "Earth"].map(ListItem::new).to_vec();
         let checked = |view: &View| -> Vec<f32> {
-            let checks = level(view).ink.iter().filter(|quad| quad.uv == Icon::Check.uv());
-            checks.map(|quad| (quad.rect[0][1] / ROW).floor()).collect()
+            icons(view, Icon::Check).iter().map(|rect| (rect[0][1] / ROW).floor()).collect()
         };
         for (list, before) in
             [(view::list(items(), |_| ()).selected(1), &[1.0][..]), (view::list(items(), |_| ()), &[])]

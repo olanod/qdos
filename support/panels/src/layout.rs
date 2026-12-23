@@ -188,7 +188,7 @@ impl Layout {
     pub(crate) fn place(&self, target: Target) -> Option<usize> {
         let is = |item: &Item| match target.part {
             Part::Scroll(_) => item.what == What::Scroll && item.node == Some(target.node),
-            Part::Whole | Part::Item(_) => item.target() == Some(target),
+            _ => item.target() == Some(target),
         };
         self.items.iter().position(is)
     }
@@ -286,7 +286,7 @@ impl Text {
     }
 
     /// How wide and how high it is in the width `available`.
-    fn measure(&self, available: AvailableSpace) -> Size<f32> {
+    pub fn measure(&self, available: AvailableSpace) -> Size<f32> {
         let width = match available {
             AvailableSpace::Definite(width) => width.max(0.0),
             AvailableSpace::MinContent => 0.0,
@@ -513,7 +513,7 @@ impl Tree {
         };
         let press = entry.press.map(|press| match press.target.part {
             Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
-            Part::Item(_) | Part::Scroll(_) => press,
+            _ => press,
         });
         self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
         let placed = Placed::with_order(0);

@@ -91,13 +91,34 @@ pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
     (layout, kept, view)
 }
 
-/// The message the app of `root` gets as the target `n` of it is pressed.
-pub(crate) fn pressed<M: Clone + 'static, N: Into<Node<M>>>(root: impl Fn() -> N, n: usize) -> Option<M> {
-    let app = || s4_rui::View::new(root());
-    let (layout, mut kept) = (laid_out(&committed(app().into_protocol())), Kept::default());
-    let (target, _) = layout.draw(&mut kept).targets()[n];
-    let view = redrawn(&layout, Some(target), &mut kept);
-    app().dispatch(layout.key(&view, &mut kept, Key::Enter)?)
+/// An app's view, used as it is on a panel: the app answers nothing.
+pub(crate) struct Used<M> {
+    app: s4_rui::View<M>,
+    pub layout: Layout,
+    kept: Kept,
+}
+
+impl<M: Clone + 'static> Used<M> {
+    /// The view of what `root` gives, laid out.
+    pub fn new<N: Into<Node<M>>>(root: impl Fn() -> N) -> Self {
+        let layout = laid_out(&committed(s4_rui::View::new(root()).into_protocol()));
+        Self { app: s4_rui::View::new(root()), layout, kept: Kept::default() }
+    }
+
+    /// It as it shows now, with no focus.
+    pub fn view(&mut self) -> View {
+        redrawn(&self.layout, None, &mut self.kept)
+    }
+
+    /// Presses its target at `index`, in the order of the tree: what the app is told, if
+    /// anything is sent, which it must understand.
+    pub fn press(&mut self, index: usize) -> Option<M> {
+        let view = self.view();
+        self.kept.focus_on(Some(view.targets()[index].0));
+        let event = self.layout.key(&view, &mut self.kept, Key::Enter)?;
+        self.kept.sent(&event, 1, &DocumentStore::new(Limits::default()));
+        Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
+    }
 }
 
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
@@ -199,6 +220,23 @@ pub(crate) fn fills(view: &View) -> Vec<Color> {
     fills
 }
 
+/// Where `view` shows `icon`.
+pub(crate) fn icons(view: &View, icon: Icon) -> Vec<Rect> {
+    level(view).ink.iter().filter(|quad| is_of(quad, icon.uv())).map(|quad| quad.rect).collect()
+}
+
+/// How many round shapes `view` has of `role`, by their four corners.
+pub(crate) fn discs(view: &View, role: Role) -> usize {
+    level(view).ink.iter().filter(|quad| is_corner(quad) && quad.color == role.color()).count() / 4
+}
+
+/// Where `view` has the accent, all of it: around the one that is chosen, or on what is lit.
+pub(crate) fn accented(view: &View) -> Rect {
+    let accented = all(view).into_iter().filter(|quad| quad.color == Role::Accent.color());
+    let around = |[a, b]: Rect, [c, d]: Rect| [[a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])]];
+    accented.map(|quad| quad.rect).reduce(around).unwrap()
+}
+
 /// Every quad is in the panel, but for those of its own surface, drawn first, which goes
 /// around it, and there are no more than `max_quads`; the solid ones are opaque.
 pub(crate) fn assert_in_panel(view: &View) {
@@ -233,9 +271,14 @@ pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether `quad` is of the atlas's disc, but for rounding: a corner.
+/// Whether `quad` shows what is at `uv` in the atlas, or a part of it, but for rounding.
+fn is_of(quad: &Quad, uv: Rect) -> bool {
+    intersect(quad.uv, inset(uv, -1e-4)) == quad.uv
+}
+
+/// Whether `quad` is of the atlas's disc: a corner.
 pub(crate) fn is_corner(quad: &Quad) -> bool {
-    intersect(quad.uv, inset(ROUND, -1e-4)) == quad.uv
+    is_of(quad, ROUND)
 }
 
 /// The quads of a surface with no border: down its middle and either side, and its

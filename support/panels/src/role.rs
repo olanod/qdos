@@ -11,7 +11,7 @@ pub enum Role {
     Panel,
     /// A surface on a panel that asks for little notice.
     Surface,
-    /// A surface to press.
+    /// A surface to press; and a line between parts.
     Raised,
     /// The surface of what is chosen: brighter than one to press, as a glance is to tell
     /// them apart, and less than an accent.

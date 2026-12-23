@@ -33,7 +33,7 @@ impl Tree {
             (_, None) => None,
         };
         let label = node.text("label").unwrap_or_default();
-        let mut style = self.control(node, at);
+        let mut style = self.control(node.layout, at);
         // The labels of those that expand line up.
         let justify = if chevron.is_some() { JustifyContent::FLEX_START } else { JustifyContent::CENTER };
         style.justify_content = style.justify_content.or(Some(justify));
@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn a_button_sends_its_message() {
-        assert_eq!(pressed(|| view::row().button("One", 1).button("Two", 2), 1), Some(2));
+        assert_eq!(Used::new(|| view::row().button("One", 1).button("Two", 2)).press(1), Some(2));
     }
 
     /// A button's variant, and its being selected, are its surface and its label's colour.
@@ -118,9 +118,8 @@ mod tests {
         let left = |label| rect_of(&layout, label)[0][0];
         assert!(left("Open") > EM && left("Open") == left("Closed") && left("Open") == left("Leaf"));
         let view = drawn(&layout, None);
-        let icons: Vec<_> = [Icon::ChevronDown, Icon::ChevronRight].map(Icon::uv).to_vec();
-        let shown: Vec<_> = level(&view).ink.iter().map(|quad| quad.uv).filter(|uv| icons.contains(uv)).collect();
-        assert_eq!(shown, icons);
+        let rows = |icon| -> Vec<f32> { icons(&view, icon).iter().map(|rect| (rect[0][1] / ROW).floor()).collect() };
+        assert_eq!([Icon::ChevronDown, Icon::ChevronRight].map(rows), [[0.0], [1.0]]);
     }
 
     /// A glyph alone is in a round button.

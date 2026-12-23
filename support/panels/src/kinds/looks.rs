@@ -1,8 +1,8 @@
 //! What the widgets have in common in how they look: sizes, and surfaces. What is chosen
 //! looks the same in every widget, and so does what is to be pressed.
 
-use s4_protocol::{Insets, WidgetInstance};
-use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Size, Style};
+use s4_protocol::{Insets, LayoutSpec, WidgetInstance};
+use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, Size, Style};
 
 use super::Props;
 use crate::{
@@ -20,10 +20,13 @@ pub(super) const SMALL: f32 = 0.85;
 /// `ch`; and what is between an icon and its text, in ems.
 pub(crate) const CONTROL_LINES: f32 = 2.0;
 const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
-const BESIDE: f32 = 2.0;
+pub(super) const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
 /// How wide a bar is with nothing to say so, in `ch`.
 pub(super) const WIDE: f32 = 24.0;
+
+/// What is above and below a line between parts, in lines.
+pub(super) const BY_LINE: f32 = 0.5;
 
 /// The radii of corners, in lines: of a control, which is round at its ends if it is no
 /// higher than one is, and of a row.
@@ -46,14 +49,15 @@ const PLATE_BESIDE: f32 = 1.5;
 pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
 
 impl Tree {
-    /// The style of `node`, a control: its icons and its text across it, in its middle.
-    pub(super) fn control(&self, node: &WidgetInstance, at: At) -> Style {
+    /// The style of a control, its icons and its text across it, in its middle: `layout` is
+    /// its node's, or the default one if it is a part of a widget.
+    pub(super) fn control(&self, layout: LayoutSpec, at: At) -> Style {
         let Metrics { ch, line, em, .. } = self.metrics;
         let mut style = Style {
             flex_direction: FlexDirection::Row,
             align_items: Some(AlignItems::CENTER),
             padding: padding(BESIDE * ch, ABOVE * line),
-            ..self.style(node.layout, at)
+            ..self.style(layout, at)
         };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
         style.min_size.height = Dimension::length(CONTROL_LINES * line);
@@ -91,6 +95,12 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
     }
 
+    /// Adds `item`, a box to press, as wide as a control is high, `icon` in its middle.
+    pub(super) fn icon_control(&mut self, item: Item, icon: Item, at: At) -> Option<()> {
+        let inside = self.add(item, centred(CONTROL_LINES * self.metrics.line), at)?;
+        self.add(icon, square(self.metrics.em), inside).map(drop)
+    }
+
     /// Adds an icon, or its room, `side` pixels a side.
     pub(super) fn icon(&mut self, icon: What, side: f32, at: At) -> Option<()> {
         self.add(Item::new(None, icon), square(side), at).map(drop)
@@ -101,6 +111,11 @@ impl Tree {
 pub(super) fn square(side: f32) -> Style {
     let side = Dimension::length(side);
     Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() }
+}
+
+/// The style of such a box with what is in it in its middle.
+pub(super) fn centred(side: f32) -> Style {
+    Style { align_items: Some(AlignItems::CENTER), justify_content: Some(JustifyContent::CENTER), ..square(side) }
 }
 
 /// What is either side of what is in a box, and above and below it, in pixels.
