@@ -28,19 +28,21 @@
 //! comes of it is sent to the app, bound to the drawing its target came from, if the
 //! conduit has room. A press it has no room for is dropped, and so is one that a patch
 //! since made stale, as are keys before the first layout and keys left when the view is
-//! replaced; where the focus is is told again until it is sent. Keys typed while a layout is
-//! made are taken before it is shown, as the user saw the view.
+//! replaced; where the focus is, and which items of a long collection show, is told again
+//! until it is sent. Keys typed while a layout is made are taken before it is shown, as
+//! the user saw the view.
 //!
 //! The gaze, where the head looks on the panel ahead, if glasses track it, goes to its
 //! view's thread too, once it moved a few pixels, came or left; while too many inputs
 //! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
 //! row, counted from when the thread takes it, it moves the focus there, as a key does,
-//! but never presses: the glasses' select presses what the gaze is on, or else what the
-//! focus is on. Whichever moved the focus last wins: the gaze moves it only once it comes
-//! on a target anew, and a dwell under way ends as the focus moves, by a key or the
-//! document, or a layout puts another target under the gaze. So a gaze held still never
-//! takes the focus: not back from a key, not as the view scrolls under it, and not from
-//! where a layout puts it.
+//! but never presses: the glasses' select does, at the point looked at as it was read, and
+//! nothing if no target is there, nor while the head isn't tracked. What is looked at shows
+//! already, so nothing scrolls under the gaze for the focus. Whichever moved the focus last
+//! wins: the gaze moves it only once it comes on a target anew, and a dwell under way ends
+//! as the focus moves, by a key or the document, or a layout puts another target under the
+//! gaze. So a gaze held still never takes the focus: not back from a key, not as the view
+//! scrolls under it, and not from where a layout puts it.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, and its chrome
 //! says it ended and how, in a few words of the shell's: what an app says is never
@@ -130,8 +132,9 @@ struct AppView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     Key(Key),
-    /// The glasses' select: a press of the target under the gaze, or else of the focused.
-    Select,
+    /// The glasses' select: a press of the target at a point of the view's panel, in its
+    /// whole pixels, if any is there.
+    Select([u16; 2]),
     /// Where the gaze is on the view's panel, in its whole pixels; none once it
     /// left.
     Gaze(Option<[u16; 2]>),
@@ -217,9 +220,10 @@ impl Views {
         self.give(panel, Input::Key(key));
     }
 
-    /// Gives the glasses' select to the view on `panel`, as a key.
-    pub fn select(&self, panel: usize) {
-        self.give(panel, Input::Select);
+    /// Gives the glasses' select to the view on `panel`, with `point` looked at, in the
+    /// panel's pixels. It may be dropped, as a key may.
+    pub fn select(&self, panel: usize, point: [f32; 2]) {
+        self.give(panel, Input::Select(point.map(|at| at as u16)));
     }
 
     fn give(&self, panel: usize, input: Input) {
@@ -274,8 +278,8 @@ struct Viewer {
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
     kept: Kept,
-    /// Where the gaze is on the panel, in its pixels, if it is.
-    gaze: Option<[f32; 2]>,
+    /// Where the gaze is on the panel, in its whole pixels, if it is.
+    gaze: Option<[u16; 2]>,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
@@ -417,6 +421,7 @@ impl Viewer {
         self.input(client, inputs.take()?, Instant::now())?;
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         self.kept.settle(client.documents());
+        self.kept.look_at(gazed);
         let view = layout.draw(&mut self.kept);
         self.shown = Some(Laid { layout, drawing, view });
         if self.kept.focus() != focus || self.gazed() != gazed {
@@ -438,21 +443,15 @@ impl Viewer {
         let mut drawn = false;
         for input in inputs {
             match input {
-                Input::Gaze(point) => {
-                    let gazed = self.gazed();
-                    self.gaze = point.map(|point| point.map(|at| f32::from(at) + 0.5));
-                    let on = self.gazed();
-                    if on != gazed {
-                        self.dwell = on.map(|on| (on, now + DWELL));
-                    }
-                }
+                Input::Gaze(point) => drawn |= self.look(point, now),
                 Input::Key(key) => drawn |= self.key(client, key)?,
-                Input::Select => {
+                Input::Select(point) => {
+                    drawn |= self.look(Some(point), now);
                     if let Some(on) = self.gazed() {
                         self.dwell = None;
                         self.kept.focus_on(Some(on));
+                        drawn |= self.key(client, Key::Enter)?;
                     }
-                    drawn |= self.key(client, Key::Enter)?;
                 }
             }
         }
@@ -462,20 +461,34 @@ impl Viewer {
         Ok(())
     }
 
+    /// Takes the gaze at `point`, if any, by `now`, and dwells on the target it comes on.
+    /// Whether the view is drawn again, without what stays only while it is looked at.
+    fn look(&mut self, point: Option<[u16; 2]>, now: Instant) -> bool {
+        let gazed = self.gazed();
+        self.gaze = point;
+        let on = self.gazed();
+        if on != gazed {
+            self.dwell = on.map(|on| (on, now + DWELL));
+        }
+        self.draw()
+    }
+
     /// Does what `key` asks of the view as last drawn, and draws it again if that changed
     /// it: whether it did.
     fn key(&mut self, client: &mut Client, key: Key) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
-        let focus = self.kept.focus();
+        let (focus, gazed) = (self.kept.focus(), self.gazed());
         if let Some(event) = shown.layout.key(&shown.view, &mut self.kept, key) {
             self.report(client)?;
             self.send(client, event)?;
         }
-        // A key's move holds until the gaze comes on a target anew.
-        if self.kept.focus() != focus {
+        let drawn = self.draw();
+        // What a key moved, the focus or what is under the gaze, stays so until the gaze
+        // comes on a target anew.
+        if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
-        Ok(self.draw())
+        Ok(drawn)
     }
 
     /// Moves the focus to the target the gaze is on, once it rested there for
@@ -492,13 +505,14 @@ impl Viewer {
         }
     }
 
-    /// The target that shows under the gaze, in the view as last drawn.
+    /// The target under the gaze, in the view as last drawn.
     fn gazed(&self) -> Option<Target> {
-        self.shown.as_ref()?.view.target(self.gaze?)
+        self.shown.as_ref()?.view.target(self.gaze?.map(|at| f32::from(at) + 0.5))
     }
 
     /// Draws the view again if what is kept of it changed: whether it did.
     fn draw(&mut self) -> bool {
+        self.kept.look_at(self.gazed());
         let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return false };
         shown.view = shown.layout.draw(&mut self.kept);
         true
@@ -619,12 +633,12 @@ pub(crate) mod tests {
     use super::*;
     use std::ops::ControlFlow;
 
-    use panels::Part;
+    use panels::{Part, Rect, Way};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, NodeId, Route,
+            Document, NodeId, Route, VirtualizationSpec,
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{self, App, Cx, Effect, Id, ListItem, Subscriptions, ViewContext, view},
@@ -792,8 +806,8 @@ pub(crate) mod tests {
         shown.levels[0].ink.ends_with(&placed(panel, 0.0, &chrome(app, status)))
     }
 
-    /// A view with as many quads as there may be, under as long a chrome, is within its
-    /// panel's share of a frame's vertices.
+    /// A view with as many quads as there may be, under as long a chrome, has its panel's
+    /// share of a frame's vertices, but for the 128 quads kept for the pills of scrolls.
     #[test]
     fn a_full_panel_is_within_its_share() {
         let dots = |_| view::column::<()>().text(".".repeat(300)).build().height_units(0.0);
@@ -804,7 +818,7 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), Some(&view), None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        assert_eq!(vertices, (scene::MAX_VERTICES - 6) / PANELS);
+        assert_eq!(vertices + 6 * 128, (scene::MAX_VERTICES - 6) / PANELS);
     }
 
     /// An app's view says it is connecting, on an empty panel, until its first
@@ -1385,28 +1399,61 @@ pub(crate) mod tests {
         assert_eq!(*demo.0.lock().unwrap(), (0, 3));
     }
 
-    /// The glasses' select presses the target under the gaze at once, with no dwell and
-    /// though a key moved the focus since; and what is focused if the gaze is on none.
+    /// The glasses' select presses the target at the point it says at once, with no dwell,
+    /// though the gaze was told elsewhere and a key moved the focus; at a text or a blank
+    /// place, it presses nothing, and the focus stays.
     #[test]
     fn a_select_presses_what_is_looked_at() {
         let demo = Demo::default();
         let mut steps = Steps::new(demo.clone());
-        let ((minus, _), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
-        let select = |steps: &mut Steps| {
-            steps.viewer.input(&mut steps.client, [Input::Select], now).unwrap();
+        let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
+        let select = |steps: &mut Steps, point| {
+            steps.viewer.input(&mut steps.client, [Input::Select(point)], now).unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
         steps.keys(&[Key::Tab]);
         steps.gaze(Some(at_plus), now);
         assert_eq!(steps.viewer.kept.focus(), Some(minus));
-        assert_eq!(select(&mut steps), (Some(plus), 1));
-        steps.keys(&[Key::BackTab]);
-        assert_eq!(steps.viewer.kept.focus(), Some(minus));
-        assert_eq!(select(&mut steps), (Some(plus), 2));
-        steps.keys(&[Key::BackTab]);
+        assert_eq!(select(&mut steps, at_plus), (Some(plus), 1));
+        assert_eq!(select(&mut steps, at_minus), (Some(minus), 0));
+        for nothing in [[5, 5], [1200, at_plus[1]]] {
+            assert_eq!(select(&mut steps, nothing), (Some(minus), 0));
+        }
         steps.gaze(None, now);
-        assert_eq!(select(&mut steps), (Some(minus), 1));
+        assert_eq!(select(&mut steps, at_plus), (Some(plus), 1));
+    }
+
+    /// A select on a row near the end of what shows leaves the list as it is, and one on the
+    /// pill there scrolls it, again and again until its end, and then does nothing while the
+    /// gaze stays.
+    #[test]
+    fn a_select_scrolls_by_a_pill() {
+        let mut steps = Steps::new(Rows);
+        let now = Instant::now();
+        let shown = |steps: &Steps| {
+            let targets = steps.viewer.shown.as_ref().unwrap().view.targets().iter();
+            targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
+        };
+        let mut select = |point| {
+            steps.viewer.input(&mut steps.client, [Input::Select(point)], now).unwrap();
+            steps.settle();
+            shown(&steps)
+        };
+        let middle = |rect: Rect| [0, 1].map(|axis| ((rect[0][axis] + rect[1][axis]) / 2.0) as u16);
+        let first = select([5, 5]);
+        let [.., (row, Some([[left, top], _])), (pill, Some(at_pill))] = first[..] else { panic!("{first:?}") };
+        assert_eq!((row.part, pill.part), (Part::Item(first.len() as u64 - 2), Part::Scroll(Way::Down)));
+        assert_eq!(select([left as u16 + 9, top as u16 + 9]), first);
+        let mut last = first;
+        for _ in 0..6 {
+            let next = select(middle(at_pill));
+            assert!(next.contains(&(pill, Some(at_pill))), "{next:?}");
+            last = next;
+        }
+        assert!(last.iter().any(|(target, _)| target.part == Part::Item(39)));
+        assert_eq!(select(middle(at_pill)), last);
+        assert!(select([5, 5]).iter().all(|(target, _)| *target != pill), "it goes with the gaze");
     }
 
     /// A list of forty rows, more than the panel shows.
@@ -1439,6 +1486,90 @@ pub(crate) mod tests {
         steps.gaze(Some(at), start + 2 * DWELL);
         steps.dwell(start + 10 * DWELL);
         assert_eq!(steps.viewer.kept.focus(), last);
+    }
+
+    /// A key that scrolls a list from under a gaze that is about to have dwelt is not undone
+    /// by that.
+    #[test]
+    fn a_key_that_scrolls_ends_a_dwell() {
+        let mut steps = Steps::new(Rows);
+        let ((_, at), start) = (steps.target(1), Instant::now());
+        steps.gaze(Some(at), start);
+        let row = |steps: &Steps| steps.viewer.gazed();
+        let first = row(&steps);
+        steps.keys(&[Key::PageDown]);
+        let paged = row(&steps);
+        assert_ne!(paged, first);
+        steps.dwell(start + DWELL);
+        assert_eq!((row(&steps), steps.viewer.kept.focus()), (paged, None));
+    }
+
+    /// A list of 300 rows, of which rui sends as many as it is told show, and some around.
+    struct Lazy;
+
+    impl App for Lazy {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let rows = VirtualizationSpec { start: 0, total: 300, exact: true, estimated_item_extent: 1.0, epoch: 0 };
+            let row = |n: u64| view::button_at(Id::root("row").key(n), format!("row {n}"), ()).into();
+            s4_rui::View::new(view::scroll().virtualize(rows, move |range| range.map(row).collect()))
+        }
+
+        fn update(&mut self, _press: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// A list goes on past the rows its app sent first, to its last: the app is told what
+    /// shows, and sends the rows around, each time once; and the focus stays in it.
+    #[test]
+    fn a_list_goes_on_to_its_last_row() {
+        let mut steps = Steps::new(Lazy);
+        // The rows that show, and the first that is here.
+        let rows = |steps: &Steps| {
+            let root = &steps.client.documents().document().unwrap().root;
+            let start = root.virtualization.unwrap().start;
+            let shown = steps.viewer.shown.as_ref().unwrap().view.targets().iter().filter(|(_, shown)| shown.is_some());
+            let row = |node| root.children.iter().position(|row| row.id == node).map(|at| start + at as u64);
+            (shown.filter_map(|(target, _)| row(target.node)).collect::<Vec<_>>(), start)
+        };
+        let (mut slices, mut ends) = (Vec::new(), Vec::new());
+        for key in [Key::Tab].into_iter().chain([Key::PageDown; 40]).chain([Key::Home, Key::End]) {
+            steps.keys(&[key]);
+            steps.settle();
+            steps.lay_out();
+            let (rows, start) = rows(&steps);
+            assert!(rows.len() > 10 && rows.is_sorted_by(|above, row| above + 1 == *row), "{key:?}: {rows:?}");
+            assert!(steps.viewer.kept.focus().is_some(), "{key:?}");
+            slices.push(start);
+            ends.push([rows[0], rows[rows.len() - 1]]);
+        }
+        let [.., [_, paged], [home, _], [_, end]] = ends[..] else { panic!("{ends:?}") };
+        assert_eq!([paged, home, end], [299, 0, 299]);
+        slices.dedup();
+        assert!(slices.len() <= 14, "a slice for each two pages or so: {slices:?}");
+        let acknowledged = steps.acknowledged();
+        for _ in 0..3 {
+            steps.settle();
+            steps.lay_out();
+        }
+        assert_eq!(steps.acknowledged(), acknowledged, "nothing more to tell");
+    }
+
+    /// What shows of a list is told once there is room for it, if there was none.
+    #[test]
+    fn what_shows_is_told_at_last() {
+        let mut steps = Steps::new(Lazy);
+        let drawn = steps.viewer.shown.as_ref().unwrap().drawing;
+        while steps.client.try_send(UiEvent::Focus { node: None }, drawn).unwrap().is_some() {}
+        steps.keys(&[Key::End]);
+        assert!(matches!(steps.viewer.kept.report(), Some(UiEvent::Scrolled { last: 299, .. })));
+        while steps.viewer.kept.report().is_some() {
+            steps.settle();
+            steps.viewer.report(&mut steps.client).unwrap();
+        }
+        while steps.client.documents().document().unwrap().root.virtualization.unwrap().start == 0 {
+            steps.settle();
+        }
     }
 
     /// Buttons a and b, and once one is pressed, a new one before them; all keyed.
@@ -1805,12 +1936,21 @@ pub(crate) mod tests {
     /// The view `root` on the first panel, as a frame shows it, with the focus on the
     /// target `focus`, in their order, if any.
     pub(crate) fn drawn_as(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>) -> Shown {
+        typed(root, focus, &[])
+    }
+
+    /// The same, once `keys` were typed.
+    pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
         let root = Box::new(s4_rui::View::new(root).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let (layout, mut kept) = (Layout::new(&document, VIEWPORT), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
             kept.focus_on(Some(view.targets()[focus].0));
+            view = layout.draw(&mut kept);
+        }
+        for &key in keys {
+            layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
         Shown { levels: levels(0, "app", Some(&view), status(None, Some(view.cut()))).into(), boxes: Arc::default() }

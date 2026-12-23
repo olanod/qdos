@@ -14,52 +14,112 @@ use std::collections::BTreeMap;
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
-    Target,
-    layout::{Item, Layout},
+    Part, Target, Way,
+    layout::{Item, Layout, What},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`].
 #[derive(Debug, Default)]
 pub struct Kept {
     focus: Option<Target>,
+    /// The scroll it was in, if any, as the view was last drawn.
+    around: Option<NodeId>,
+    /// The target the user looks at, if any.
+    gazed: Option<Target>,
     /// The node the document last put the focus on, and where the app was last told it is,
     /// or asked it to be; and whether that may not have reached it.
     asked: Option<NodeId>,
     told: Told,
     lost: bool,
     /// Whether the focus moved since the view was last drawn.
-    pub(crate) moved: bool,
-    /// How far each scroll is scrolled, by node.
+    moved: bool,
+    /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
     /// The value the user last gave each node by each of its actions, until the app answers.
-    values: BTreeMap<(NodeId, Identifier), Given>,
-    /// Whether one was given, or answered, since the view was last drawn.
-    pub(crate) given: bool,
+    values: BTreeMap<(NodeId, Identifier), (f64, Sent)>,
+    /// Whether one was given, or answered, or a scroll scrolled, since the view was last
+    /// drawn.
+    pub(crate) redraw: bool,
 }
 
-/// The node the app was told the focus is on, by which event, and the node's generation
-/// then.
+/// The node the app was told the focus is on, and by what.
 #[derive(Debug, Default)]
 struct Told {
     node: Option<NodeId>,
-    sequence: u64,
-    generation: Option<u64>,
+    by: Sent,
 }
 
-/// A value the user gave a node: sent as which event, and the node's generation then.
-#[derive(Debug)]
-struct Given {
-    value: f64,
+/// An event sent at a node, by its number, and what the node meant then.
+#[derive(Debug, Default)]
+pub(crate) struct Sent {
     sequence: u64,
-    generation: Option<u64>,
+    meant: Option<(u64, u64)>,
 }
 
-/// How far a scroll is scrolled, in pixels, down, and what was last revealed in it, as the
-/// selected row of a list.
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Sent {
+    fn new(sequence: u64, node: Option<NodeId>, documents: &DocumentStore) -> Sent {
+        Sent { sequence, meant: meaning(node, documents) }
+    }
+
+    /// Whether the app had not had it when it sent the newest of `documents`.
+    fn waits(&self, documents: &DocumentStore) -> bool {
+        self.sequence > documents.document().map_or(0, |document| document.input_ack)
+    }
+
+    /// Whether `node`, that it was sent at, means the same in `documents`. The app drops it
+    /// as stale if not.
+    fn holds(&self, node: Option<NodeId>, documents: &DocumentStore) -> bool {
+        self.meant == meaning(node, documents)
+    }
+}
+
+/// What `node` means in `documents`: the document it is of, and its generation there.
+fn meaning(node: Option<NodeId>, documents: &DocumentStore) -> Option<(u64, u64)> {
+    Some((documents.document()?.document, documents.generation(node?)?))
+}
+
+/// Where a scroll is, and what shows in it, as last drawn.
+#[derive(Debug, Default)]
 pub(crate) struct Scrolled {
-    pub offset: f32,
-    pub revealed: Option<Target>,
+    /// Which of what is right in it is at its top, or of its collection, and how many pixels
+    /// of that are past.
+    pub item: u64,
+    pub past: f64,
+    /// The row it has selected, which it showed once it was.
+    pub selected: Option<u64>,
+    /// Whether there is more above, and below.
+    pub more: [bool; 2],
+    /// What the app is to know shows, and what it was told.
+    pub seen: Option<Seen>,
+    pub told: Option<(Seen, Sent)>,
+}
+
+/// The items of a collection that show, the first and the last, and how many lines of the
+/// first are past.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    /// The node its slice is on.
+    pub node: NodeId,
+    pub epoch: u64,
+    pub first: u64,
+    pub last: u64,
+    pub offset: f64,
+}
+
+impl Seen {
+    /// Whether the items are the same.
+    fn is(&self, other: &Seen) -> bool {
+        (self.node, self.epoch, self.first, self.last) == (other.node, other.epoch, other.first, other.last)
+    }
+}
+
+impl Scrolled {
+    /// What the app is to be told of it.
+    fn report(&self) -> Option<UiEvent> {
+        let seen = self.seen.filter(|seen| !self.told.as_ref().is_some_and(|(told, _)| told.is(seen)))?;
+        let Seen { node, epoch, first, last, offset } = seen;
+        Some(UiEvent::Scrolled { node, item: first, offset, follow: false, first, last, epoch })
+    }
 }
 
 impl Kept {
@@ -74,9 +134,35 @@ impl Kept {
         self.focus = to;
     }
 
+    /// Whether the scrolls are to show the focus as the view is drawn: it moved, and not to
+    /// what the user looks at, where another would come under the gaze.
+    pub(crate) fn reveals(&self) -> bool {
+        self.moved && self.focus != self.gazed
+    }
+
+    /// Takes it that the user looks `at` a target, or at none.
+    pub fn look_at(&mut self, at: Option<Target>) {
+        if self.gazed != at {
+            // A pill that goes no further goes once it is not looked at.
+            self.redraw |= self.gazed.is_some_and(|was| self.is_spent(was));
+            self.gazed = at;
+        }
+    }
+
+    /// Whether `target` is a pill that goes no further.
+    fn is_spent(&self, target: Target) -> bool {
+        matches!(target.part, Part::Scroll(way) if !self.more(target.node, way))
+    }
+
+    /// Whether the pill of the scroll `node` that goes `way` shows: if there is more there,
+    /// or while the user looks at it.
+    pub(crate) fn has_pill(&self, node: NodeId, way: Way) -> bool {
+        self.more(node, way) || self.gazed == Some(Target { node, part: Part::Scroll(way) })
+    }
+
     /// Whether anything changed since the view was last drawn.
     pub fn changed(&self) -> bool {
-        self.moved || self.given
+        self.moved || self.redraw
     }
 
     /// The value `item` has, if its node takes one: what the user gave it, until the app
@@ -84,32 +170,55 @@ impl Kept {
     pub(crate) fn value(&self, item: &Item) -> Option<Option<f64>> {
         let ((by, value), node) = (item.value?, item.node?);
         let given = self.values.iter().find(|((at, name), _)| *at == node && name.as_str() == by);
-        Some(given.map(|(_, given)| given.value).or(value))
+        Some(given.map(|(_, &(given, _))| given).or(value))
     }
 
     /// Drops the values the app has answered by now, as `documents` has it: whether it
     /// took one or not is in its document. To be called with the document laid out last, as
     /// one not laid out yet would show the value from before for a moment.
     pub fn settle(&mut self, documents: &DocumentStore) {
-        let answered = documents.document().map_or(0, |document| document.input_ack);
         let count = self.values.len();
-        self.values
-            .retain(|&(node, _), given| given.sequence > answered && given.generation == documents.generation(node));
-        self.given |= self.values.len() != count;
+        self.values.retain(|&(node, _), (_, by)| by.waits(documents) && by.holds(Some(node), documents));
+        self.redraw |= self.values.len() != count;
     }
 
-    /// Takes it that the app's newest document is `documents`'. One that has the node of the
-    /// last report changed, and does not say yet that the app has the report, was sent before
-    /// the app had it: it drops the report then, as stale.
+    /// Whether the scroll `node` has more `way`.
+    pub(crate) fn more(&self, node: NodeId, way: Way) -> bool {
+        let [above, below] = self.scrolls.get(&node).map(|scroll| scroll.more).unwrap_or_default();
+        match way {
+            Way::Up => above,
+            Way::Down => below,
+        }
+    }
+
+    /// Scrolls the scroll `node` that `way`, `by` so many pixels, if it has more there.
+    pub(crate) fn scroll_by(&mut self, node: NodeId, way: Way, by: f64) {
+        if self.more(node, way)
+            && let Some(scroll) = self.scrolls.get_mut(&node)
+        {
+            scroll.past += match way {
+                Way::Up => -by,
+                Way::Down => by,
+            };
+            self.redraw = true;
+        }
+    }
+
+    /// Takes it that the app's newest document is `documents`'. One that has the node of a
+    /// report changed, and does not say yet that the app has the report, was sent before the
+    /// app had it: it drops the report then, as stale.
     pub fn received(&mut self, documents: &DocumentStore) {
-        let answered = documents.document().map_or(0, |document| document.input_ack);
-        let Told { node, sequence, generation } = self.told;
-        self.lost |= sequence > answered && node.and_then(|node| documents.generation(node)) != generation;
+        let lost = |by: &Sent, node| by.waits(documents) && !by.holds(node, documents);
+        self.lost |= lost(&self.told.by, self.told.node);
+        for scroll in self.scrolls.values_mut() {
+            scroll.told.take_if(|(seen, by)| lost(by, Some(seen.node)));
+        }
     }
 
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the layout has
-    /// it. The app is not told of what it asked for, but of what came of it otherwise.
+    /// it, and then with the collection it was in ([`Kept::pill_around`]). The app is not
+    /// told of what it asked for, but of what came of it otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
@@ -118,15 +227,34 @@ impl Kept {
                 (self.told, self.lost) = (Told { node: Some(node), ..Told::default() }, false);
                 layout.entry(node)
             }
-            None => self.focus.filter(|&target| layout.press(target).is_some()),
+            None => self.focus.filter(|&target| layout.place(target).is_some()).or_else(|| self.pill_around(layout)),
         };
         self.focus_on(to);
     }
 
-    /// What the app is to know that it was not told: the node the focus is on.
+    /// The pill of the scroll the focus was in, if it has any and `layout` still has the
+    /// scroll and it is of a collection, whose items come and go: the one down, if there is
+    /// more there.
+    fn pill_around(&self, layout: &Layout) -> Option<Target> {
+        let node = self.around.filter(|_| self.focus.is_some())?;
+        layout.items.iter().find(|item| item.what == What::Scroll && item.node == Some(node))?.slice?;
+        let way = [Way::Down, Way::Up].into_iter().find(|&way| self.more(node, way))?;
+        Some(Target { node, part: Part::Scroll(way) })
+    }
+
+    /// Takes it that the focus is in the scroll that `layout` has around it, if any.
+    pub(crate) fn drawn(&mut self, layout: &Layout) {
+        let mut around = self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
+        self.around = around.find(|item| item.what == What::Scroll).and_then(|item| item.node);
+        (self.moved, self.redraw) = (false, false);
+    }
+
+    /// What the app is to know that it was not told, one thing at a time: the node the
+    /// focus is on, or what shows of a collection it is to send more of.
     pub fn report(&self) -> Option<UiEvent> {
         let node = self.focus.map(|target| target.node);
-        (self.lost || node != self.told.node).then_some(UiEvent::Focus { node })
+        let focus = (self.lost || node != self.told.node).then_some(UiEvent::Focus { node });
+        focus.or_else(|| self.scrolls.values().find_map(Scrolled::report))
     }
 
     /// Takes it that `event` was sent, as the event `sequence`, at a node of `documents`: a
@@ -134,14 +262,19 @@ impl Kept {
     pub fn sent(&mut self, event: &UiEvent, sequence: u64, documents: &DocumentStore) {
         match event {
             UiEvent::Focus { node } => {
-                let generation = node.and_then(|node| documents.generation(node));
-                (self.told, self.lost) = (Told { node: *node, sequence, generation }, false);
+                (self.told, self.lost) = (Told { node: *node, by: Sent::new(sequence, *node, documents) }, false);
             }
             UiEvent::Action { node, name, value } => {
                 let Some(value) = number(value) else { return };
-                let given = Given { value, sequence, generation: documents.generation(*node) };
-                self.values.insert((*node, name.clone()), given);
-                self.given = true;
+                self.values.insert((*node, name.clone()), (value, Sent::new(sequence, Some(*node), documents)));
+                self.redraw = true;
+            }
+            &UiEvent::Scrolled { node, first, last, epoch, offset, .. } => {
+                let told = Seen { node, epoch, first, last, offset };
+                let scroll = self.scrolls.values_mut().find(|scroll| scroll.seen.is_some_and(|seen| seen.node == node));
+                if let Some(scroll) = scroll {
+                    scroll.told = Some((told, Sent::new(sequence, Some(node), documents)));
+                }
             }
             _ => {}
         }
@@ -180,7 +313,7 @@ mod tests {
                 let name = Identifier::new(name).unwrap();
                 kept.sent(&UiEvent::Action { node, name, value: 1u64.into() }, sequence, &stored(&document, 1, 0));
             }
-            kept.given = false;
+            kept.redraw = false;
             kept.settle(&stored(&document, revision, input_ack));
             let shown = ["a", "b"].map(|by| {
                 kept.value(&Item { value: Some((by, None)), ..Item::new(Some(node), What::Scroll) }).unwrap()

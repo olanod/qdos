@@ -14,23 +14,22 @@
 //!
 //! Content is clipped to the panel and to the scrolls it is in, and only what shows
 //! is made. How far each scroll is scrolled is kept from one drawing to the next
-//! ([`Kept`]). When the focus moves, each scroll it is in moves as little as shows it,
-//! the innermost first; when a list's selected row changes, or a scroll first shows, as
-//! little as shows that row. At most [`max_quads`](crate::max_quads) are drawn, covering
-//! at most `MAX_PANELS_INKED` and `MAX_PANELS_FILLED` times the panel's area, and the
-//! work stops there: a text shows as far as it fits, what can be pressed whole or not at
-//! all. Text is walked up to the clip's right, so a drawing walks at most the layout's
-//! text, `MAX_TEXT` bytes. A target shows where it is drawn, and a point finds what
-//! is drawn on top there.
+//! ([`Kept`]), as the user scrolls it and as it moves to show the focus ([`scroll`]). At
+//! most [`max_quads`](crate::max_quads) are drawn, covering at most `MAX_PANELS_INKED` and
+//! `MAX_PANELS_FILLED` times the panel's area, and the work stops there: a text shows as
+//! far as it fits, what can be pressed whole or not at all. Text is walked up to the
+//! clip's right, so a drawing walks at most the layout's text, `MAX_TEXT` bytes. A target
+//! shows where it is drawn, and a point finds what is drawn on top there.
 
-use std::collections::BTreeMap;
+mod scroll;
+
+use std::mem;
 
 use s4_protocol::NodeId;
 
 use crate::{
     Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    kept::Scrolled,
-    layout::{Layout, Surface, Text, What},
+    layout::{Layout, PILL_QUADS, Surface, Text, What},
     quads,
 };
 
@@ -40,6 +39,8 @@ use crate::{
 /// by its background; what is on surfaces in surfaces, a few times.
 const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
+/// How much of each is kept for the pills of scrolls, which may take of the rest too.
+const PANELS_OF_PILLS: f32 = 0.25;
 
 /// The panel's own surface, and how far beyond the panel it goes, so that a view that
 /// leaves no room around its text has it clear of the edge and of the round corners;
@@ -86,9 +87,15 @@ impl View {
         &self.levels
     }
 
-    /// Every target, in the order of the tree, and where it shows, if it does.
+    /// Every target, in the order of the tree, and where it shows, if it does; and after
+    /// all that is in a scroll, the pills it has.
     pub fn targets(&self) -> &[(Target, Option<Rect>)] {
         &self.targets
+    }
+
+    /// Whether `target` shows, in part at least.
+    pub(crate) fn shows(&self, target: Target) -> bool {
+        self.targets.iter().any(|&(at, shown)| at == target && shown.is_some())
     }
 
     /// The target that shows at `point`, in the panel's pixels, if any.
@@ -112,8 +119,7 @@ impl View {
     }
 }
 
-/// A level as it is drawn, clipped to `clip`, and what is left to draw of its view:
-/// quads, and the area of ink and of solid quads, in pixels.
+/// A level as it is drawn, clipped to `clip`, and what is left to draw of its view.
 struct Pen {
     level: Level,
     clip: Rect,
@@ -122,9 +128,32 @@ struct Pen {
     inked: Vec<Rect>,
     /// Whether the surface being drawn is over ink.
     over_ink: bool,
-    quads_left: usize,
-    ink_left: f32,
-    solid_left: f32,
+    left: Left,
+    /// How much of that is to stay: what is kept for the pills of scrolls, for a view that is
+    /// full to scroll all the same.
+    floor: Left,
+}
+
+/// What is left to draw: quads, and the area of ink and of solid quads, in pixels.
+#[derive(Default)]
+struct Left {
+    quads: usize,
+    ink: f32,
+    solid: f32,
+}
+
+impl Left {
+    /// Takes a quad of this area of `ink`, or of what is `solid`, if the `floor` stays; or
+    /// else nothing.
+    fn spend(&mut self, ink: f32, solid: f32, floor: &Left) -> Option<()> {
+        let left = Left { quads: self.quads.checked_sub(1)?, ink: self.ink - ink, solid: self.solid - solid };
+        let stays = left.quads >= floor.quads && left.ink >= floor.ink && left.solid >= floor.solid;
+        if !stays {
+            return None;
+        }
+        *self = left;
+        Some(())
+    }
 }
 
 impl Pen {
@@ -231,7 +260,7 @@ impl Pen {
             return self.mark(quad);
         }
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        spend(&mut self.quads_left, &mut self.solid_left, quad.rect)?;
+        self.left.spend(0.0, area(quad.rect), &self.floor)?;
         self.level.solid.push(quad);
         Some(())
     }
@@ -246,72 +275,107 @@ impl Pen {
     /// quads, or of the area inked.
     fn ink(&mut self, quad: Quad) -> Option<()> {
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        spend(&mut self.quads_left, &mut self.ink_left, quad.rect)?;
+        self.left.spend(area(quad.rect), 0.0, &self.floor)?;
         self.level.ink.push(quad);
         Some(())
     }
 }
 
-/// Takes a quad at `rect` from what is left of quads and of their area, if it fits.
-fn spend(quads: &mut usize, area: &mut f32, [[left, top], [right, bottom]]: Rect) -> Option<()> {
-    *quads = quads.checked_sub(1)?;
-    *area -= (right - left) * (bottom - top);
-    (*area >= 0.0).then_some(())
+fn area([[left, top], [right, bottom]]: Rect) -> f32 {
+    (right - left) * (bottom - top)
 }
 
-/// How the items in an item are drawn: how far up they are moved, their clip,
-/// whether they are in a scroll, what is behind them, the value they go by, if any, and
-/// what one presses there, if anything.
+/// How the items in an item are drawn: how far up they are moved, their clip, whether they
+/// are in a scroll, from where to where down the panel the pills of those around leave free,
+/// how high a pill in there is at most, what is behind them, the value they go by, if any,
+/// and what one presses there, if anything.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
     clip: Rect,
     scrolled: bool,
+    free: [f32; 2],
+    pill: f32,
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
 }
 
-/// How much was drawn before something to press, which is drawn whole or not at all, and
-/// one past the last item in it.
+/// How much was drawn before something to press, which is drawn whole or not at all.
 #[derive(Default)]
 struct Before {
-    end: usize,
     solid: usize,
     ink: usize,
     hits: usize,
     targets: usize,
 }
 
+impl Before {
+    fn now(pen: &Pen, view: &View) -> Before {
+        let Level { solid, ink, hits, .. } = &pen.level;
+        Before { solid: solid.len(), ink: ink.len(), hits: hits.len(), targets: view.targets.len() }
+    }
+
+    /// Takes back what was drawn since: none of its targets show.
+    fn restore(&self, pen: &mut Pen, view: &mut View) {
+        pen.level.solid.truncate(self.solid);
+        pen.level.ink.truncate(self.ink);
+        pen.level.hits.truncate(self.hits);
+        view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
+    }
+}
+
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
-    /// if the layout is a newer one ([`Kept::go_on`]): the scrolls moved to show the focus
-    /// if it moved, or a list's selected row if it is another. Keeps how far they are now.
+    /// if the layout is a newer one, and scrolled to what is to show ([`scroll`]). Keeps how
+    /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
         kept.go_on(self);
         let panel = self.panel;
-        let [[left, top], [right, bottom]] = panel;
-        let area = (right - left) * (bottom - top);
+        let [[_, top], [_, bottom]] = panel;
+        let area = area(panel);
         let around = inset(panel, -MARGIN);
         let mut pen = Pen {
             level: Level::default(),
             clip: around,
             inked: Vec::new(),
             over_ink: false,
-            quads_left: self.max_quads,
-            ink_left: MAX_PANELS_INKED * area,
-            solid_left: MAX_PANELS_FILLED * area,
+            left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
+            floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
         };
         let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
-        let offsets = self.offsets(focused.filter(|_| kept.moved), &mut kept.scrolls);
-        (kept.moved, kept.given) = (false, false);
+        let offsets = self.offsets(focused, kept);
+        kept.drawn(self);
         let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
-        let mut before = Before::default();
+        let (mut before, mut pressed_end) = (Before::default(), 0);
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
-        for (i, item) in self.items.iter().enumerate() {
-            let on_panel =
-                Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None, target: None };
+        let on_panel = Inside {
+            up: 0.0,
+            clip: panel,
+            scrolled: false,
+            free: [top, bottom],
+            pill: f32::INFINITY,
+            ground: Role::Panel,
+            value: None,
+            target: None,
+        };
+        // The scrolls that what is drawn is in, for what goes over all that is in them.
+        let mut open: Vec<usize> = Vec::new();
+        for i in 0..=self.items.len() {
+            let ends = |&mut scroll: &mut usize| self.items.get(scroll).is_none_or(|scroll| scroll.end <= i);
+            while let Some(scroll) = open.pop_if(ends) {
+                let (Some(item), Some(&within)) = (self.items.get(scroll), inside.get(scroll)) else { continue };
+                pen.clip = within.clip;
+                if !full && self.bars(scroll, item, within, &mut pen).is_none() {
+                    (full, view.cut) = (true, true);
+                }
+                let around = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
+                let floor = mem::take(&mut pen.floor);
+                view.cut |= self.pills(item, within, around, &mut pen, &mut view, kept).is_none();
+                pen.floor = floor;
+            }
+            let Some(item) = self.items.get(i) else { break };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
@@ -320,10 +384,8 @@ impl Layout {
             let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            if target.is_some() && i >= before.end {
-                let Level { solid, ink, hits, .. } = &pen.level;
-                let [solid, ink, hits, targets] = [solid.len(), ink.len(), hits.len(), view.targets.len()];
-                before = Before { end: item.end, solid, ink, hits, targets };
+            if target.is_some() && i >= pressed_end {
+                (before, pressed_end) = (Before::now(&pen, &view), item.end);
             }
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
@@ -334,11 +396,8 @@ impl Layout {
                     shown = visible(intersect(rect, clip));
                 } else {
                     (full, view.cut) = (true, true);
-                    if i < before.end {
-                        pen.level.solid.truncate(before.solid);
-                        pen.level.ink.truncate(before.ink);
-                        pen.level.hits.truncate(before.hits);
-                        view.targets.iter_mut().skip(before.targets).for_each(|(_, shown)| *shown = None);
+                    if i < pressed_end {
+                        before.restore(&mut pen, &mut view);
                     }
                 }
             }
@@ -359,8 +418,8 @@ impl Layout {
                     within
                 }
                 (What::Scroll, _) => {
-                    let up = up + offsets.get(i).copied().unwrap_or_default();
-                    Inside { up, clip: intersect(clip, rect), scrolled: true, ..within }
+                    open.push(i);
+                    self.within(item, offsets.get(i).copied().unwrap_or_default() as f32, within, kept)
                 }
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
@@ -373,77 +432,6 @@ impl Layout {
         }
         view.levels.push(pen.level);
         view
-    }
-
-    /// How far each item's scroll is scrolled, by item, from where `scrolls` says;
-    /// moved to show the item `focused` in it, or else what is to be revealed in it if
-    /// that changed. Inner scrolls move first, so that an outer one shows the item
-    /// as it shows in them. Keeps in `scrolls` how far they are now.
-    fn offsets(&self, focused: Option<usize>, scrolls: &mut BTreeMap<NodeId, Scrolled>) -> Vec<f32> {
-        let mut offsets = vec![0.0; self.items.len()];
-        let mut kept = BTreeMap::new();
-        for (scroll, item) in self.items.iter().enumerate().rev() {
-            let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
-            let range = scroll + 1..item.end;
-            let was = scrolls.get(&node).copied();
-            let mut inside = range.clone().zip(self.items.get(range.clone()).unwrap_or_default());
-            let reveal = inside.find(|(_, item)| item.reveal);
-            let revealed = reveal.and_then(|(_, item)| item.target());
-            let new = reveal.filter(|_| was.is_none_or(|was| was.revealed != revealed)).map(|(at, _)| at);
-            let anchor = focused.filter(|item| range.contains(item)).or(new);
-            let shown = anchor.and_then(|anchor| self.shown_in(anchor, scroll, &offsets));
-            let offset = self.scrolled(scroll, was.map_or(0.0, |was| was.offset), shown);
-            if let Some(at) = offsets.get_mut(scroll) {
-                *at = offset;
-            }
-            kept.insert(node, Scrolled { offset, revealed });
-        }
-        *scrolls = kept;
-        offsets
-    }
-
-    /// Where `items[item]` shows in the scroll `items[scroll]` before it is
-    /// scrolled: moved by the scrolls between, and clipped to them.
-    fn shown_in(&self, item: usize, scroll: usize, offsets: &[f32]) -> Option<Rect> {
-        let mut rect = self.items.get(item)?.rect;
-        let mut at = item;
-        while let Some(parent) = self.items.get(at)?.parent.filter(|&parent| parent != scroll) {
-            let inner = self.items.get(parent)?;
-            if inner.what == What::Scroll {
-                rect = intersect(moved(rect, *offsets.get(parent)?), inner.rect);
-            }
-            at = parent;
-        }
-        visible(rect)
-    }
-
-    /// How far the scroll `items[scroll]` is scrolled from `was`: as little as
-    /// shows `shown`, if anything, or as much of it as fits if it is taller than
-    /// the scroll; and within what is in it.
-    fn scrolled(&self, scroll: usize, was: f32, shown: Option<Rect>) -> f32 {
-        let Some(item) = self.items.get(scroll) else { return 0.0 };
-        let [[_, top], [_, bottom]] = item.rect;
-        let height = bottom - top;
-        let mut offset = was;
-        if let Some([[_, from], [_, to]]) = shown {
-            let [bottom_shows, top_shows] = [to - top - height, from - top];
-            offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
-        }
-        offset.min(self.extent(scroll) - top - height).max(0.0)
-    }
-
-    /// The bottom of what is in the scroll `items[scroll]`, but for what is clipped
-    /// inside the scrolls in it.
-    fn extent(&self, scroll: usize) -> f32 {
-        let Some(item) = self.items.get(scroll) else { return 0.0 };
-        let [_, [_, mut bottom]] = item.rect;
-        let mut at = scroll + 1;
-        while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
-            let [_, [_, below]] = inside.rect;
-            bottom = bottom.max(below);
-            at = if inside.what == What::Scroll { inside.end.max(at + 1) } else { at + 1 };
-        }
-        bottom
     }
 }
 

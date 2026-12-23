@@ -6,13 +6,14 @@
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
 //! it has one, and what is in it.
 
-use s4_protocol::{CoreWidget, LayoutSpec, Length, WidgetInstance, spatial};
+use s4_protocol::{CoreWidget, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
 use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
 
 use crate::{
     Icon, Role,
-    layout::{At, Item, Surface, Tree, What},
+    layout::{At, Item, Slice, Surface, Tree, What},
 };
+pub(crate) use looks::CONTROL_LINES;
 use looks::{HEADING, SMALL, shown_as};
 use props::Props;
 
@@ -50,7 +51,11 @@ impl Tree {
             CoreWidget::AppShell => self.app_shell(node, at),
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),
             CoreWidget::Row => self.column(node, FlexDirection::Row, at),
-            CoreWidget::Scroll => self.container(node, What::Scroll, self.scroll(node, at), at),
+            CoreWidget::Scroll => {
+                let scroll = Item { slice: self.slice(node), ..Item::new(Some(node.id), What::Scroll) };
+                let inside = self.add(scroll, self.scroll(node, at), at)?;
+                self.children(node, inside)
+            }
             CoreWidget::Text => self.plain(node, at),
             CoreWidget::Image => self.other(node, at),
             CoreWidget::Button => self.button(node, at),
@@ -97,22 +102,18 @@ impl Tree {
         }
     }
 
-    /// `node`, a box or a scroll set by `style`, and what is in it.
-    fn container(&mut self, node: &WidgetInstance, what: What, style: Style, at: At) -> Option<()> {
-        let inside = self.add(Item::new(Some(node.id), what), style, at)?;
-        self.children(node, inside)
-    }
-
     /// A column, or a row, of what is in `node`.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
         let style = Style { flex_direction: direction, ..self.style(node.layout, at) };
-        self.container(node, What::Box(Surface::default()), style, at)
+        let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
+        self.children(node, inside)
     }
 
-    /// The style of `node`, a scroll, as S4's native client has it: it takes no more than
-    /// its parent gives it, and if it grows with no size of its own, it grows from nothing,
-    /// so as not to push its parent open. What is in it starts at its top, so that all of
-    /// it can be scrolled to. Its `axis`, as all scroll down, and its `follow` are dropped.
+    /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
+    /// than its parent gives it, and if it grows with no size of its own, it grows from
+    /// nothing, so as not to push its parent open. What is in it starts at its top, so that
+    /// all of it can be scrolled to. Its `axis`, as all scroll vertically, and its `follow`
+    /// are dropped.
     fn scroll(&self, node: &WidgetInstance, at: At) -> Style {
         let mut style = Style { justify_content: Some(JustifyContent::FLEX_START), ..self.style(node.layout, at) };
         style.overflow.y = Overflow::Hidden;
@@ -120,6 +121,13 @@ impl Tree {
             style.flex_basis = Dimension::length(0.0);
         }
         style
+    }
+
+    /// What is in `rows` of a collection, if it is of one.
+    fn slice(&self, rows: &WidgetInstance) -> Option<Slice> {
+        let VirtualizationSpec { start, total, estimated_item_extent, epoch, .. } = rows.virtualization?;
+        let height = estimated_item_extent as f32 * self.metrics.line;
+        Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
     /// A text, faint if it is disabled.
