@@ -278,9 +278,10 @@ impl Views {
 
     /// Gives `key` to the view the user is typing in, or else to the one on the panel
     /// `ahead`, if any. If the one they are typing in ended, or its app started again, it is for
-    /// none, and so is each after it, until a select, or an Escape, which does only that; and so
-    /// it is once a key is lost, as when too many inputs wait for a view's thread. The repeat of a
-    /// key `held` may be, unless it types a character or is a Tab.
+    /// none, and so is each after it, until a select, or an Escape, which does only that; not
+    /// Enter, which may be to begin a line. And so it is once a key is lost, as when too many
+    /// inputs wait for a view's thread. The repeat of a key `held` may be, unless it types a
+    /// character or is a Tab.
     pub fn key(&mut self, ahead: usize, key: Key, held: bool) {
         // It ends typing, whatever its thread has yet to take.
         let ends = key == Key::Escape;
@@ -1723,10 +1724,11 @@ pub(crate) mod tests {
     }
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
-    /// it: each text typed, and each submitted. It takes a text as `takes` makes it, and may
-    /// change what its field is for at the first.
+    /// it: each text typed, and each submitted. Its fields are of the type `kind`. It takes a
+    /// text as `takes` makes it, and may change what its field is for at the first.
     #[derive(Clone)]
     struct Names {
+        kind: &'static str,
         got: Arc<Mutex<(Vec<String>, Vec<String>)>>,
         name: String,
         takes: fn(String) -> String,
@@ -1741,7 +1743,7 @@ pub(crate) mod tests {
 
     impl Names {
         fn new(takes: fn(String) -> String) -> Names {
-            Names { got: Arc::default(), name: String::new(), takes, changes: false }
+            Names { kind: "text", got: Arc::default(), name: String::new(), takes, changes: false }
         }
 
         /// The texts typed, and those submitted.
@@ -1757,7 +1759,8 @@ pub(crate) mod tests {
             let text = |text: &str| Value::Text(text.into());
             let field = |id, value| {
                 let field = s4_rui::extension::node(Id::root(id), "s4.field", 1).unwrap();
-                field.prop("value", text(value)).on_input(Got::Typed).on_activate(Got::Submitted)
+                let field = field.prop("type", text(self.kind)).prop("value", text(value));
+                field.on_input(Got::Typed).on_activate(Got::Submitted)
             };
             let changed = self.changes && !self.got().0.is_empty();
             let name = field("name", &self.name).prop("placeholder", text(if changed { "Town" } else { "Name" }));
@@ -1777,7 +1780,7 @@ pub(crate) mod tests {
     }
 
     /// The keys that type `text`.
-    fn typing(text: &str) -> Vec<Key> {
+    pub(crate) fn typing(text: &str) -> Vec<Key> {
         text.chars().map(Key::Char).collect()
     }
 
@@ -2008,7 +2011,13 @@ pub(crate) mod tests {
 
     impl Two {
         fn new() -> Two {
-            let (mut views, apps) = (Views::default(), ["a", "b"].map(|_| Names::new(|text| text)));
+            Two::of(["text"; 2])
+        }
+
+        /// Their fields are of the types `kinds`.
+        fn of(kinds: [&'static str; 2]) -> Two {
+            let mut views = Views::default();
+            let apps = kinds.map(|kind| Names { kind, ..Names::new(|text| text) });
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
             let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
             let mut two = Two { views, servers, apps, field };
@@ -2092,17 +2101,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// In a textarea Enter begins a line, and the keys stay there, however soon and wherever
+    /// the head is, until Escape.
+    #[test]
+    fn a_new_line_ends_no_typing() {
+        let mut two = Two::of(["textarea"; 2]);
+        two.on_fields();
+        two.keys(0, &[Key::Char('a')]);
+        two.keys(1, &[Key::Enter, Key::Char('b'), Key::Enter, Key::Char('c'), Key::Escape]);
+        two.keys(1, &typing("pw"));
+        two.gets(1, "pw", 0);
+        two.gets(0, "a\nb\nc", 0);
+    }
+
     /// Whatever the user does, with no wait and the head turning, no key comes to a view that it
     /// is not for, and each comes to the one it is, in order; but one typed elsewhere right after
-    /// an Enter, here in capitals, may come to none, as each after it until Escape.
+    /// an Enter that submits, here in capitals, may come to none, as each after it until Escape.
+    /// One view has a line, and the other a textarea.
     #[test]
     fn no_key_comes_to_a_view_it_is_not_for() {
         let mut random = 7u32;
         for _ in 0..12 {
-            let mut two = Two::new();
+            let mut two = Two::of(["text", "textarea"]);
             two.on_fields();
             // Where the user types, and what they typed and submitted in each.
-            let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], [0; 2]);
+            let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
             for c in ('a'..='z').cycle().take(60) {
                 random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let (ahead, does) = ((random >> 16) as usize % 2, (random >> 20) % 10);
@@ -2116,11 +2139,16 @@ pub(crate) mod tests {
                         two.keys(ahead, &[Key::Escape]);
                         on = None;
                     }
+                    2 if to == 0 => {
+                        two.keys(ahead, &[Key::Enter]);
+                        two.keys(1, &[Key::Char('C'), Key::Escape]);
+                        submitted += 1;
+                        on = None;
+                    }
                     2 => {
                         two.keys(ahead, &[Key::Enter]);
-                        two.keys(1 - to, &[Key::Char(['B', 'A'][to]), Key::Escape]);
-                        submitted[to] += 1;
-                        on = None;
+                        texts[1].push('\n');
+                        on = Some(1);
                     }
                     _ => {
                         two.keys(ahead, &[Key::Char(c)]);
@@ -2130,11 +2158,9 @@ pub(crate) mod tests {
                 }
             }
             two.taken();
-            for n in [0, 1] {
-                let text = |two: &Two| two.apps[n].got().0.last().cloned().unwrap_or_default();
-                let known = |text: String| text.replace(['A', 'B'][n], "");
-                two.until(|two, _| known(text(two)) == texts[n] && two.apps[n].got().1.len() == submitted[n]);
-            }
+            two.gets(0, &texts[0], submitted);
+            let text = |two: &Two| two.apps[1].got().0.last().map_or(String::new(), |text| text.replace('C', ""));
+            two.until(|two, _| text(two) == texts[1]);
         }
     }
 

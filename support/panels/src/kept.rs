@@ -18,7 +18,7 @@ use crate::{
     layout::{Item, Layout, Version, What, first},
     over::Over,
     press::Does,
-    typing::Typing,
+    typing::{Caret, Typing},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`]. It holds what the user
@@ -173,7 +173,7 @@ impl Kept {
     /// Moves the focus `to` a target, or to none; out of what is open, it closes that.
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
-            (self.focus, self.moved, self.typing.after) = (to, true, 0);
+            (self.focus, self.moved, self.typing.caret) = (to, true, Caret::default());
             if !to.is_some_and(|to| self.holds(to)) {
                 self.open = None;
             }

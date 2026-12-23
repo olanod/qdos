@@ -229,13 +229,13 @@ it out, as the VMs have no GPU it draws with.
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
   turning a switch, shows at once, until the app answers with its own, and so does
   what is typed in a field, which is never logged. While the user types, the keys stay
-  with that view, wherever the head turns, until Enter, Escape or a select elsewhere,
-  or until Tab goes on from a field to what is none, which gives them back to the
-  panel the head faces ([typing.rs](../support/panels/src/typing.rs)). Once a press of
-  a key is lost, as one elsewhere before the view took the Enter, the keys go to no
-  view until a select, or an Escape, which does nothing else then
-  ([views.rs](../shell/src/views.rs)). A dialog that
-  comes meanwhile has the focus only then. A scroll with
+  with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
+  which in a field of several lines begins one instead, or until Tab goes on from a
+  field to what is none; then they are for the panel the head faces again
+  ([typing.rs](../support/panels/src/typing.rs)). Once a press of a key is lost, as one
+  elsewhere before the view took the Enter, the keys go to no view until a select, or
+  an Escape, which does nothing else then ([views.rs](../shell/src/views.rs)). A dialog
+  that comes meanwhile has the focus only then. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
