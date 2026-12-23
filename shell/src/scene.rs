@@ -74,7 +74,8 @@ const STEEP: f32 = 60f32.to_radians();
 /// The quad is 28 of the glasses' pixels across, its ring 19 of them, 0.4°, drawn 2 wide with a
 /// pixel of rim either side: a small letter of body text shows in it.
 const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
-/// How much higher the reticle is than what it is on: a hair, to be over it.
+/// How much higher the reticle is than what it is on, as `panels`' `height.rs` has it: a hair, to
+/// be over it.
 const HAIR: f32 = 0.2;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
