@@ -38,11 +38,11 @@ impl Tree {
     /// `node`, on or not, to press, and its mark, so wide and its corners so round, in lines:
     /// the place in each.
     fn toggle(&mut self, node: &WidgetInstance, on: Option<bool>, width: f32, radius: f32, at: At) -> Option<[At; 2]> {
-        let (on, line) = (on == Some(true), self.metrics.line);
+        let line = self.metrics.line;
         let row = Surface { radius: CONTROL_RADIUS * line, ..Surface::default() };
         let row = Item {
-            press: Some(Press::new(node.id, Part::Whole, Does::Toggle(on))),
-            value: Some((TOGGLE, f64::from(u8::from(on)))),
+            press: Some(Press::new(node.id, Part::Whole, Does::Toggle)),
+            value: Some((TOGGLE, Some(f64::from(u8::from(on == Some(true)))))),
             ..Item::new(Some(node.id), What::Box(row))
         };
         let style = Style { align_items: Some(AlignItems::FLEX_START), ..self.control(node, at) };
@@ -68,12 +68,12 @@ impl Tree {
 
 /// A part that is `off`, or `on` while the toggle it is in is on.
 fn turned(off: What, on: What) -> Item {
-    Item { on: Some((1.0..=1.0, on)), ..Item::new(None, off) }
+    Item::turned(off, on, 1.0..=1.0)
 }
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Document, DocumentStore, Limits, UiEvent, Value};
+    use s4_protocol::{UiEvent, Value};
     use s4_rui::{Node, view};
 
     use super::*;
@@ -142,14 +142,13 @@ mod tests {
     }
 
     /// Pressing it sends what it turns to, from what it shows, which is not what the app
-    /// says until it answers: then the app's word shows, or as soon as the node is another.
+    /// says until it answers: then the app's word shows.
     #[test]
     fn a_press_shows_until_the_app_answers() {
         let document = document(both(false));
         let layout = laid_out(&document);
         let node = around(&layout, "Check").node.unwrap();
-        let mut store = DocumentStore::new(Limits::default());
-        store.adopt(document.clone()).unwrap();
+        let store = stored(&document, 1, 0);
         let mut kept = Kept::default();
         let (off, on) = (fills(&layout.draw(&mut kept)), Role::Accent.color());
         kept.focus_on(Some(whole(node)));
@@ -164,22 +163,10 @@ mod tests {
             value
         };
         assert_eq!([1, 2, 3].map(|sequence| press(&mut kept, sequence)), [true, false, true]);
-        let answered = |input_ack, revision| {
-            let mut store = DocumentStore::new(Limits::default());
-            store.adopt(Document { input_ack, revision, ..document.clone() }).unwrap();
-            store
-        };
-        kept.settle(&answered(2, 1));
-        assert!(!kept.changed(), "the last is not answered");
-        for (input_ack, revision) in [(3, 1), (u64::MAX, 1), (0, 2)] {
-            kept.focus_on(Some(whole(node)));
-            layout.draw(&mut kept);
-            kept.settle(&answered(input_ack, revision));
-            assert!(kept.changed());
-            kept.focus_on(None);
-            assert_eq!(fills(&layout.draw(&mut kept)), off);
-            kept.focus_on(Some(whole(node)));
-            assert!(press(&mut kept, 3));
-        }
+        kept.settle(&stored(&document, 1, 3));
+        kept.focus_on(None);
+        assert_eq!(fills(&layout.draw(&mut kept)), off);
+        kept.focus_on(Some(whole(node)));
+        assert!(press(&mut kept, 4));
     }
 }

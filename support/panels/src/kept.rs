@@ -3,16 +3,20 @@
 //! it, which changes how the layout is drawn, never the layout.
 //!
 //! It is kept by node. A node's id is its place unless its app keys it, so after an item
-//! before it goes, it may name the next one: the focus's ring shows where the focus is. The focus and the scrolls stay all the same while the node's meaning, its
-//! generation, changes, as a button's does when a press changes its label, and a list's
-//! when it gains a row. A value the user gave a node is another thing: it stays no
-//! longer than the node means the same.
+//! before it goes, it may name the next one: the focus's ring shows where the focus is.
+//! The focus and the scrolls stay all the same while the node's meaning, its generation,
+//! changes, as a button's does when a press changes its label, and a list's when it gains
+//! a row. A value the user gave a node is another thing: it stays no longer than the node
+//! means the same.
 
 use std::collections::BTreeMap;
 
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
-use crate::{Target, layout::Layout};
+use crate::{
+    Target,
+    layout::{Item, Layout},
+};
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`].
 #[derive(Debug, Default)]
@@ -27,8 +31,8 @@ pub struct Kept {
     pub(crate) moved: bool,
     /// How far each scroll is scrolled, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
-    /// The value the user last gave each node, until the app answers.
-    values: BTreeMap<NodeId, Given>,
+    /// The value the user last gave each node by each of its actions, until the app answers.
+    values: BTreeMap<(NodeId, Identifier), Given>,
     /// Whether one was given, or answered, since the view was last drawn.
     pub(crate) given: bool,
 }
@@ -42,11 +46,9 @@ struct Told {
     generation: Option<u64>,
 }
 
-/// A value the user gave a node: by which action, sent as which event, and the node's
-/// generation then.
+/// A value the user gave a node: sent as which event, and the node's generation then.
 #[derive(Debug)]
 struct Given {
-    by: Identifier,
     value: f64,
     sequence: u64,
     generation: Option<u64>,
@@ -77,9 +79,12 @@ impl Kept {
         self.moved || self.given
     }
 
-    /// The value the user gave `node` by its action `by`, if the app has not answered.
-    pub(crate) fn value(&self, node: NodeId, by: &str) -> Option<f64> {
-        self.values.get(&node).filter(|given| given.by.as_str() == by).map(|given| given.value)
+    /// The value `item` has, if its node takes one: what the user gave it, until the app
+    /// answers, or else what it is in the document, if any.
+    pub(crate) fn value(&self, item: &Item) -> Option<Option<f64>> {
+        let ((by, value), node) = (item.value?, item.node?);
+        let given = self.values.iter().find(|((at, name), _)| *at == node && name.as_str() == by);
+        Some(given.map(|(_, given)| given.value).or(value))
     }
 
     /// Drops the values the app has answered by now, as `documents` has it: whether it
@@ -88,7 +93,8 @@ impl Kept {
     pub fn settle(&mut self, documents: &DocumentStore) {
         let answered = documents.document().map_or(0, |document| document.input_ack);
         let count = self.values.len();
-        self.values.retain(|&node, given| given.sequence > answered && given.generation == documents.generation(node));
+        self.values
+            .retain(|&(node, _), given| given.sequence > answered && given.generation == documents.generation(node));
         self.given |= self.values.len() != count;
     }
 
@@ -133,8 +139,8 @@ impl Kept {
             }
             UiEvent::Action { node, name, value } => {
                 let Some(value) = number(value) else { return };
-                let given = Given { by: name.clone(), value, sequence, generation: documents.generation(*node) };
-                self.values.insert(*node, given);
+                let given = Given { value, sequence, generation: documents.generation(*node) };
+                self.values.insert((*node, name.clone()), given);
                 self.given = true;
             }
             _ => {}
@@ -158,13 +164,30 @@ mod tests {
     use s4_rui::{ListItem, view};
 
     use super::*;
-    use crate::view::testing::*;
+    use crate::{layout::What, view::testing::*};
 
-    /// `document` as the shell has it, the last event the app had being `input_ack`.
-    fn stored(document: &Document, revision: u64, input_ack: u64) -> DocumentStore {
-        let mut store = DocumentStore::new(Limits::default());
-        store.adopt(Document { revision, input_ack, ..document.clone() }).unwrap();
-        store
+    /// What the user gave a node stays while the app has not had it and the node means the
+    /// same, by each of the node's actions.
+    #[test]
+    fn what_was_given_stays_until_the_app_answers() {
+        let document = document(view::column().child(view::switch("on", false, |_| ())));
+        let node = document.root.children[0].id;
+        for (revision, input_ack, stay) in
+            [(1, 0, [true, true]), (1, 3, [false, true]), (1, 4, [false, false]), (2, 0, [false, false])]
+        {
+            let mut kept = Kept::default();
+            for (name, sequence) in [("a", 3), ("b", 4)] {
+                let name = Identifier::new(name).unwrap();
+                kept.sent(&UiEvent::Action { node, name, value: 1u64.into() }, sequence, &stored(&document, 1, 0));
+            }
+            kept.given = false;
+            kept.settle(&stored(&document, revision, input_ack));
+            let shown = ["a", "b"].map(|by| {
+                kept.value(&Item { value: Some((by, None)), ..Item::new(Some(node), What::Scroll) }).unwrap()
+            });
+            assert_eq!(shown, stay.map(|stays| stays.then_some(1.0)), "{revision} {input_ack}");
+            assert_eq!(kept.changed(), stay != [true, true]);
+        }
     }
 
     /// The app is told of the focus once it is on another node, and until the report is

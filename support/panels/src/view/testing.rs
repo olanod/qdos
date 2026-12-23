@@ -32,6 +32,14 @@ pub(crate) fn committed(root: WidgetInstance) -> Document {
     store.document().unwrap().clone()
 }
 
+/// `document` as the shell has it, of `revision`, the last event the app had being
+/// `input_ack`.
+pub(crate) fn stored(document: &Document, revision: u64, input_ack: u64) -> DocumentStore {
+    let mut store = DocumentStore::new(Limits::default());
+    store.adopt(Document { revision, input_ack, ..document.clone() }).unwrap();
+    store
+}
+
 /// What an app's view of `root` sends.
 pub(crate) fn document(root: impl Into<Node<()>>) -> Document {
     committed(s4_rui::View::new(root).into_protocol())

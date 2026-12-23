@@ -16,35 +16,32 @@ use crate::{
 impl Tree {
     pub(super) fn listbox(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let [rows] = node.children.as_slice() else { return self.other(node, at) };
-        let selected = node.count("selected");
         let start = rows.virtualization.map_or(0, |rows| rows.start);
-        let value = selected.map(|index| ("selected", index as f64));
+        let value = Some(("selected", node.count("selected").map(|index| index as f64)));
         let inside = self.add(Item { value, ..Item::new(Some(node.id), What::Scroll) }, self.scroll(node, at), at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
-        rows.try_for_each(|(row, index)| {
-            let press = Press::item(node.id, "selected", index).selected(selected == Some(index));
-            self.row(row, index as f64, press, inside)
-        })
+        rows.try_for_each(|(row, index)| self.row(node, row, index, inside))
     }
 
-    /// A row of its list, which `press` selects, and which is chosen while the list's value
-    /// is `index`; a scroll reveals the one the app selects. The room for its check is kept
-    /// while it is not, so that a list does not widen as its selection moves.
-    fn row(&mut self, node: &WidgetInstance, index: f64, press: Press, at: At) -> Option<()> {
+    /// The row `node` of `list`, chosen while the list's value is its `index`; a scroll
+    /// reveals the one the app selects. The room for its check is kept while it is not, so
+    /// that a list does not widen as its selection moves.
+    fn row(&mut self, list: &WidgetInstance, node: &WidgetInstance, index: u64, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
+        let selected = list.count("selected") == Some(index);
+        let press = Press::item(list.id, "selected", index).selected(selected);
         let (press, chosen, role) = match node.flag("disabled") {
             Some(true) => (None, Surface { fill: Some(Role::Surface), ..Surface::default() }, Role::Faint),
             _ => (Some(press), CHOSEN, Role::Text),
         };
-        let on = Some((index..=index, surface(chosen)));
-        let reveal = press.as_ref().is_some_and(|press| press.selected);
-        let row = Item { press, reveal, on, ..Item::new(Some(node.id), surface(Surface::default())) };
+        let turned = |off, on| Item::turned(off, on, index as f64..=index as f64);
+        let reveal = selected && press.is_some();
+        let row = Item { node: Some(node.id), press, reveal, ..turned(surface(Surface::default()), surface(chosen)) };
         let inside = self.add(row, self.control(node, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, role);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
-        let check = Some((index..=index, What::Icon(Icon::Check, Role::Accent)));
-        self.add(Item { on: check, ..Item::new(None, ROOM) }, square(em), inside).map(drop)
+        self.add(turned(ROOM, What::Icon(Icon::Check, Role::Accent)), square(em), inside).map(drop)
     }
 }
 
@@ -54,7 +51,7 @@ mod tests {
     use s4_rui::{ListItem, view};
 
     use super::*;
-    use crate::{Kept, Key, Part, Quad, view::testing::*};
+    use crate::{Kept, Key, Part, Quad, View, view::testing::*};
 
     /// A list's rows are two lines each, in order; the selected one has a check
     /// at its end, where the others leave room for one; and each row is a target at its
@@ -99,19 +96,27 @@ mod tests {
         assert_eq!(value, Value::from(1002u64));
     }
 
-    /// A row pressed is the one with the check, until the app answers.
+    /// A row pressed is the one with the check, until the app answers, whether one was
+    /// selected or none; a list with none has no check, though what it is in has a value.
     #[test]
     fn a_row_is_chosen_as_it_is_pressed() {
-        let items = ["Mercury", "Venus", "Earth"].map(ListItem::new).to_vec();
-        let layout = laid_out(&document(view::list(items, |_| ()).selected(1).build()));
-        let mut kept = Kept::default();
-        let view = redrawn(&layout, Some(row(list_of(&layout), 2)), &mut kept);
-        let press = layout.key(&view, &mut kept, Key::Enter).unwrap();
-        kept.sent(&press, 1, &DocumentStore::new(Limits::default()));
-        let view = layout.draw(&mut kept);
-        let checks = level(&view).ink.iter().filter(|quad| quad.uv == Icon::Check.uv());
-        let rows: Vec<_> = checks.map(|quad| (quad.rect[0][1] / ROW).floor()).collect();
-        assert_eq!(rows, [2.0]);
+        let items = || ["Mercury", "Venus", "Earth"].map(ListItem::new).to_vec();
+        let checked = |view: &View| -> Vec<f32> {
+            let checks = level(view).ink.iter().filter(|quad| quad.uv == Icon::Check.uv());
+            checks.map(|quad| (quad.rect[0][1] / ROW).floor()).collect()
+        };
+        for (list, before) in
+            [(view::list(items(), |_| ()).selected(1), &[1.0][..]), (view::list(items(), |_| ()), &[])]
+        {
+            let mut layout = laid_out(&document(view::column().child(list.build())));
+            layout.items[0].value = Some(("around", Some(0.0)));
+            let mut kept = Kept::default();
+            let view = redrawn(&layout, Some(row(list_of(&layout), 2)), &mut kept);
+            assert_eq!(checked(&view), before);
+            let press = layout.key(&view, &mut kept, Key::Enter).unwrap();
+            kept.sent(&press, 1, &DocumentStore::new(Limits::default()));
+            assert_eq!(checked(&layout.draw(&mut kept)), [2.0]);
+        }
     }
 
     /// A row that is disabled is no target, and the ones after it keep their index.

@@ -38,7 +38,7 @@ use taffy::{
     TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{Icon, LINE_HEIGHT, Part, Rect, Role, Target, press::Press, wrap};
+use crate::{Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, press::Press, wrap};
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
 /// four for each node of the largest document an app may send.
@@ -165,6 +165,11 @@ impl Layout {
     /// What pressing `target` does, if it is one of the layout's.
     pub(crate) fn press(&self, target: Target) -> Option<&Press> {
         self.presses().find(|press| press.target == target)
+    }
+
+    /// The value that `node` shows, if any.
+    pub(crate) fn value(&self, node: NodeId, kept: &Kept) -> Option<f64> {
+        self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
     }
 
     /// Where the focus enters `node`, a group or what has targets of its own: its selected
@@ -312,8 +317,9 @@ pub(crate) struct Item {
     pub press: Option<Press>,
     pub reveal: bool,
     /// The value of its node, which the user gives it: by the action of this name, and
-    /// what it is in the document. What is `on` in the item goes by it.
-    pub value: Option<(&'static str, f64)>,
+    /// what it is in the document, if it has one yet. What is `on` in the item goes by it,
+    /// and no more by that of an item around.
+    pub value: Option<(&'static str, Option<f64>)>,
     /// What it is instead, while the value it goes by, as the user last gave it, is one of
     /// these.
     pub on: Option<(RangeInclusive<f64>, What)>,
@@ -344,6 +350,12 @@ impl Item {
             content: empty,
             starved: false,
         }
+    }
+
+    /// Not placed yet, a part of its node: `off`, or `on` while the value it goes by is one
+    /// of `values`.
+    pub fn turned(off: What, on: What, values: RangeInclusive<f64>) -> Self {
+        Item { on: Some((values, on)), ..Item::new(None, off) }
     }
 
     /// The target it is, if any.

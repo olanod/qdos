@@ -44,7 +44,8 @@ impl Layout {
         let to = match key {
             Key::Enter | Key::Space => {
                 let shows = |target| view.targets().iter().any(|&(at, shown)| at == target && shown.is_some());
-                return self.press(focus.filter(|&target| shows(target))?)?.event(kept);
+                let press = self.press(focus.filter(|&target| shows(target))?)?;
+                return press.event(self.value(press.target.node, kept));
             }
             Key::Tab => self.stop(focus, |at, last| at.filter(|&at| at < last).map_or(0, |at| at + 1)),
             Key::BackTab => self.stop(focus, |at, last| at.and_then(|at| at.checked_sub(1)).unwrap_or(last)),

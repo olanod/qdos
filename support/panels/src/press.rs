@@ -4,8 +4,6 @@
 
 use s4_protocol::{Identifier, NodeId, UiEvent, Value};
 
-use crate::Kept;
-
 /// A part of a node, for the gaze or the keys to be on and press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -17,8 +15,8 @@ pub struct Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Whole,
-    /// The one at an index of what the node has the user choose from, all of it, where the
-    /// choices are no nodes an event could name, as a list's rows.
+    /// The choice at an index, of all that the node has, as a list's row: an event names
+    /// the node, and says the index.
     Item(u64),
 }
 
@@ -36,17 +34,17 @@ pub(crate) struct Press {
 }
 
 /// What pressing a target does.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Does {
     /// Activates its node.
     Activate,
-    /// Sends its node's action of this name, with the value.
-    Action(&'static str, Value),
-    /// Turns its node, which is on or not in the document, off or on, by [`TOGGLE`].
-    Toggle(bool),
+    /// Chooses its item, by its node's action of this name, with the item's index.
+    Choose(&'static str),
+    /// Turns its node off if it is on, or else on, by [`TOGGLE`].
+    Toggle,
 }
 
-/// The action of what is on or off, whose value is 1 or 0.
+/// The action that turns a node on or off. It says which as a bool, kept as 1 or 0.
 pub(crate) const TOGGLE: &str = "s4.toggle";
 
 impl Press {
@@ -56,21 +54,22 @@ impl Press {
 
     /// The item at `index` of `node`, whose `action` chooses it by its index.
     pub fn item(node: NodeId, action: &'static str, index: u64) -> Self {
-        Press::new(node, Part::Item(index), Does::Action(action, Value::from(index)))
+        Press::new(node, Part::Item(index), Does::Choose(action))
     }
 
     pub fn selected(self, selected: bool) -> Self {
         Press { selected, ..self }
     }
 
-    /// What pressing it sends the app, its node as `kept` has it.
-    pub fn event(&self, kept: &Kept) -> Option<UiEvent> {
-        let node = self.target.node;
+    /// What pressing it sends the app, while its node shows `value`, if any.
+    pub fn event(&self, value: Option<f64>) -> Option<UiEvent> {
+        let Target { node, part } = self.target;
         let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
-        match &self.does {
-            Does::Activate => Some(UiEvent::Activate { node }),
-            Does::Action(name, value) => act(*name, value.clone()),
-            Does::Toggle(on) => act(TOGGLE, Value::Bool(!kept.value(node, TOGGLE).map_or(*on, |value| value == 1.0))),
+        match (self.does, part) {
+            (Does::Activate, _) => Some(UiEvent::Activate { node }),
+            (Does::Choose(name), Part::Item(index)) => act(name, Value::from(index)),
+            (Does::Choose(_), Part::Whole) => None,
+            (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
         }
     }
 }

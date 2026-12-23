@@ -290,8 +290,7 @@ impl Layout {
             let on_panel = Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
             let Inside { up, clip, scrolled, ground, .. } = within;
-            let value = item.value.map(|(by, value)| item.node.and_then(|node| kept.value(node, by)).unwrap_or(value));
-            let within = Inside { value: value.or(within.value), ..within };
+            let within = Inside { value: kept.value(item).unwrap_or(within.value), ..within };
             let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
