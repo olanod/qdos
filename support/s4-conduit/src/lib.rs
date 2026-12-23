@@ -77,6 +77,28 @@ pub const LIMITS: Limits = Limits {
     max_flow_credit: 0,
 };
 
+/// The command by which the shell asks an app to close, as the user closes its window. An app
+/// that has something to settle with the user first, as a text that is not saved, declares it on
+/// its view's root, enabled, for as long as it has:
+///
+/// ```
+/// use s4_conduit::{CLOSE, s4_rui::{BuildError, Command, View, view}};
+/// # #[derive(Clone)]
+/// # enum Message { Close }
+///
+/// fn page(unsaved: bool) -> Result<View<Message>, BuildError> {
+///     let page = view::column().text("Seeds to buy");
+///     Ok(View::new(if unsaved { page.command(Command::new(CLOSE, "Close", Message::Close)?)? } else { page }))
+/// }
+/// ```
+///
+/// Asked, it shows at once what it asks the user, as in a dialog, and ends itself once that is
+/// settled, or goes on if the user so chooses. If it shows nothing for a second, or the user closes
+/// the window once more, they are told that the next time ends it. Any other app is ended without
+/// being asked: one that doesn't declare it, or that does so elsewhere than on the root or
+/// disabled.
+pub const CLOSE: &str = "close";
+
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";
 

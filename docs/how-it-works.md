@@ -324,8 +324,11 @@ it out, as the VMs have no GPU it draws with.
   that is seen changes or moves. Each app is a process, started with its connection as the
   system does, and a conduit to the shell is all it gets on it
   ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
-  the last ended, the window closes, unless one crashed: then it says which, and stays. The
-  GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
+  the last ended, the window closes, unless one crashed: then it says which, and stays. As
+  the user closes it, an app that has something unsaved is asked to end itself, and may ask
+  the user first ([`CLOSE`](../support/s4-conduit/src/lib.rs)). If it shows nothing for a
+  second, or the user closes the window once more, the title says that the next time ends
+  it. The GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.

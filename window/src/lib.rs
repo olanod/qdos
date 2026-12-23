@@ -57,9 +57,16 @@ impl Settings {
 }
 
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
-/// window until it is closed, which ends them, or all have ended. Should one have crashed, this
-/// then fails, and the window says so once none is left.
+/// window until it is closed, which ends them, or all have ended. Those that have something to
+/// settle with the user first are asked, and end themselves ([`Views::close`]): the window closes
+/// as they do, even if the user went on for a while before. Should one have crashed, this then
+/// fails, and the window says so once none is left.
+///
+/// [`Views::close`]: qdos_shell::views::Views::close
 pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+    // A NUL in either makes winit panic.
+    let [title, id] = [&settings.title, &settings.id].map(|text| text.replace('\0', ""));
+    let settings = Settings { title, id, ..settings };
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
@@ -72,6 +79,8 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         apps: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
+        closing: Vec::new(),
+        says: None,
         failed: None,
     };
     for (name, app) in apps {
@@ -91,6 +100,10 @@ struct Shell {
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
+    /// The apps the window waits for, to close once they have ended.
+    closing: Vec<String>,
+    /// What it says in place of its title.
+    says: Option<String>,
     /// What ended it, if not the user or its apps.
     failed: Option<Box<dyn Error>>,
 }
@@ -117,7 +130,7 @@ impl ApplicationHandler for Shell {
     fn window_event(&mut self, desktop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let (Some(open), front) = (&mut self.open, &mut self.front) else { return };
         match event {
-            WindowEvent::CloseRequested => desktop.exit(),
+            WindowEvent::CloseRequested => self.close(desktop),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = open.draw(front) {
                     self.fail(desktop, e);
@@ -146,26 +159,38 @@ impl ApplicationHandler for Shell {
         }
     }
 
-    /// After whatever happened: closes the window once all apps ended, or says that one crashed;
-    /// and asks for a frame if one is due, but of a window with no size.
+    /// After whatever happened: closes the window once all apps ended, or those it waited for, or
+    /// says that one crashed, or that the next close ends one; and asks for a frame if one is due,
+    /// but of a window with no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
-                Err(e) => self.front.say(&e.to_string()),
+                Err(e) => {
+                    self.closing.clear();
+                    self.front.say(&e.to_string());
+                }
             }
+        }
+        if !self.closing.is_empty() && !self.closing.iter().any(|name| self.apps.runs(name)) {
+            // Another may have something to settle by now.
+            self.close(desktop);
         }
         let Some(Open { window, .. }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         let due = self.front.due().filter(|_| !size.contains(&0));
-        desktop.set_control_flow(match due {
-            Some(at) if at <= Instant::now() => {
-                window.request_redraw();
-                ControlFlow::Wait
-            }
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        });
+        let (now, warns) = (Instant::now(), self.front.warns());
+        if due.is_some_and(|at| at <= now) {
+            window.request_redraw();
+        }
+        let says = warns.filter(|&(_, at)| at <= now);
+        let says = says.map(|(name, _)| format!("{name} is still open: close again to end it"));
+        if self.says != says {
+            window.set_title(says.as_ref().unwrap_or(&self.settings.title));
+            self.says = says;
+        }
+        let next = [due, warns.map(|(_, at)| at)].into_iter().flatten().filter(|&at| at > now).min();
+        desktop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
     /// While the desktop is still connected to, which the window goes from.
@@ -175,6 +200,15 @@ impl ApplicationHandler for Shell {
 }
 
 impl Shell {
+    /// Closes the window, once the apps that have something to settle with the user first have
+    /// ended.
+    fn close(&mut self, desktop: &ActiveEventLoop) {
+        self.closing = self.front.close();
+        if self.closing.is_empty() {
+            desktop.exit();
+        }
+    }
+
     fn fail(&mut self, desktop: &ActiveEventLoop, e: Box<dyn Error>) {
         self.failed = Some(e);
         desktop.exit();
@@ -184,11 +218,10 @@ impl Shell {
 impl Open {
     fn new(settings: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
         let [size, least] = settings.sizes();
-        // A NUL in either makes winit panic.
-        let [title, id] = [&settings.title, &settings.id].map(|text| text.replace('\0', ""));
+        let Settings { title, id, .. } = settings;
         let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
         // The class on X11 too.
-        let window = window.with_name(&id, &id);
+        let window = window.with_name(id, id);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;
