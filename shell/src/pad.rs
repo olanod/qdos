@@ -127,11 +127,12 @@ impl Pad {
         })
     }
 
-    /// Whether the user looks at the keys, or so near them that they may mean one: by how far
+    /// Whether the user looks at a key, or so near the keys that they may mean one: by how far
     /// the look went since it left them, as they go along with it to stay in sight.
-    pub fn holds(&self, Aim { gaze, .. }: Aim) -> bool {
+    pub fn holds(&self, aim: Aim) -> bool {
         let edge = Counter::looked(HALF);
-        (0..2).all(|i| (gaze[i] - self.middle[i]).abs() < edge[i] + AROUND)
+        let near = (0..2).all(|i| (aim.gaze[i] - self.middle[i]).abs() < edge[i] + AROUND);
+        near || self.nearest(aim).is_some()
     }
 
     /// Where the user looks, in the room for the keys, wherever that is by then.
@@ -393,6 +394,28 @@ pub(crate) mod tests {
                 assert!(sees(0, 960.0) && sees(1, 540.0), "{x} {y} {point:?}");
             }
         }
+    }
+
+    /// A look that puts the ring on a key is the keys', past the band's end too, where the head
+    /// without its tremble is to a side of it: a press there is never the view's.
+    #[test]
+    fn a_look_with_the_ring_is_the_keys() {
+        let mut pad = pad(100.0);
+        let ([x, y], end) = (pad.middle, Counter::looked(HALF)[0] + AROUND);
+        let mut past = 0;
+        for lag in [[16.0, 0.0], [-16.0, 0.0], [20.0, 0.0], [14.0, -14.0], [0.0, 45.0]] {
+            for across in (-20..20).flat_map(|off| [-end, end].map(|end| end + 2.0 * off as f32)) {
+                for down in (-200..200).step_by(6).map(|down| down as f32) {
+                    let gaze = [x + across, y + down];
+                    let aim = Aim { gaze, steady: [gaze[0] + lag[0], gaze[1] + lag[1]] };
+                    pad.look(Some(aim));
+                    let ringed = pad.kept.focus().is_some();
+                    assert!(pad.holds(aim) || !ringed, "{aim:?}");
+                    past += usize::from(ringed && across.abs() > end);
+                }
+            }
+        }
+        assert!(past > 0);
     }
 
     /// Each key types what is written on it.
