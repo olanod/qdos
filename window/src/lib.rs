@@ -40,12 +40,14 @@ pub struct Settings {
     /// Its size as it opens, and the least it may have, in the desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
+    /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
+    pub world: bool,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is.
+    /// Of a size where a panel's text is easy to read, and the least still is; with the world.
     pub fn new(title: &str, id: &str) -> Settings {
-        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600] }
+        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600], world: true }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -67,7 +69,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake.clone()),
+        front: Front::new(settings.size, settings.world, wake.clone()),
         settings,
         apps: Apps::default(),
         open: None,
@@ -125,7 +127,7 @@ impl ApplicationHandler for Shell {
             }
             WindowEvent::Resized(size) => front.resize(size.into()),
             // Only on X11. On Wayland, no frame is asked for of a window that is out of sight.
-            WindowEvent::Occluded(hidden) => front.hide(hidden),
+            WindowEvent::Occluded(hidden) => front.hidden(hidden),
             // Of a button let go of elsewhere nothing is told.
             WindowEvent::Focused(false) => front.release(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
@@ -199,7 +201,7 @@ impl Open {
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
             let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
+            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS, settings.world)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })

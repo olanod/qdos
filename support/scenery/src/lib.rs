@@ -31,7 +31,9 @@ pub struct Textures {
 }
 
 impl Textures {
-    /// Computes them, on every core: about a second on a laptop.
+    /// Computes them, on every core: about a second on a laptop. That is with this crate at
+    /// `opt-level = 3`, and over ten times as long at 0 or "z": a program from another workspace
+    /// sets it in a profile of its own, as this one's `Cargo.toml` does.
     pub fn compute() -> Textures {
         Textures {
             tiles: texture([2048, 2048], tiles()),

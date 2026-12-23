@@ -1,3 +1,4 @@
+# A crate of its own, as only a whole crate can be optimised where the rest is not.
 [package]
 name = "scenery"
 version = "0.1.0"

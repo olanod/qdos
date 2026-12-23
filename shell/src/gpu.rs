@@ -224,8 +224,7 @@ impl Gpu {
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
             let commands = device.create_command_pool(&pool, None).map_err(failed("creating the command pool"))?;
             let size = [atlas.width, atlas.height];
-            let picture = Picture { format: ATLAS_FORMAT, size, levels: vec![atlas.texels] };
-            let view = upload(&device, &memory, queue, commands, &picture)?;
+            let view = upload(&device, &memory, queue, commands, ATLAS_FORMAT, size, &[atlas.texels])?;
             let (texture_layout, texture_set) = descriptors(&device, &[view], vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
             let render_pass = render_pass(&device)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
@@ -744,31 +743,26 @@ unsafe fn view(
     unsafe { device.create_image_view(&view, None) }.map_err(failed("creating an image view"))
 }
 
-/// A picture to sample, in `format`: `size` wide and high in the first of its `levels`, each of
-/// which has half the size of the one before.
-struct Picture<'a> {
-    format: vk::Format,
-    size: [u32; 2],
-    levels: Vec<&'a [u8]>,
-}
-
-/// `picture` in an image the fragment shader samples, as a view: copied from a
-/// staging buffer by a command buffer of `pool` on `queue`, waited for.
+/// A picture in an image the fragment shader samples, as a view: in `format`, `size` wide and
+/// high in the first of its `levels`, each of which has half the size of the one before. Copied
+/// from a staging buffer by a command buffer of `pool` on `queue`, waited for.
 ///
 /// # Safety
 /// `device` is valid, `memory` its GPU's, and `queue` and `pool` its.
-unsafe fn upload(
+unsafe fn upload<L: AsRef<[u8]>>(
     device: &ash::Device,
     memory: &vk::PhysicalDeviceMemoryProperties,
     queue: vk::Queue,
     pool: vk::CommandPool,
-    picture: &Picture,
+    format: vk::Format,
+    [width, height]: [u32; 2],
+    levels: &[L],
 ) -> Result<vk::ImageView> {
     use vk::{AccessFlags as Access, ImageLayout as Layout, PipelineStageFlags as Stage};
-    let &Picture { format, size: [width, height], ref levels } = picture;
+    // How many bytes a texel has: but for the atlas, a picture has four channels.
     let texel = if format == ATLAS_FORMAT { 1 } else { 4 };
     let (mut size, mut regions) = (0, Vec::new());
-    for (mip_level, level) in (0..).zip(levels) {
+    for (mip_level, level) in (0..).zip(levels.iter().map(L::as_ref)) {
         let extent = vk::Extent3D { width: width >> mip_level, height: height >> mip_level, depth: 1 };
         if level.is_empty() || level.len() as u64 != u64::from(extent.width) * u64::from(extent.height) * texel {
             let (bytes, vk::Extent3D { width, height, .. }) = (level.len(), extent);
@@ -797,7 +791,7 @@ unsafe fn upload(
         let (image, _) =
             local(device, memory, format, extent, range.level_count, usage).map_err(failed("the texture"))?;
         let (staging, staged, at) = mapped(device, memory, size, vk::BufferUsageFlags::TRANSFER_SRC)?;
-        for (region, level) in regions.iter().zip(levels) {
+        for (region, level) in regions.iter().zip(levels.iter().map(L::as_ref)) {
             slice::from_raw_parts_mut(at.add(region.buffer_offset as usize), level.len()).copy_from_slice(level);
         }
         let commands = vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1);

@@ -13,7 +13,7 @@ use ash::vk;
 use scenery::{HIGHEST, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
-use super::{Binding, Draws, Gpu, Mesh, Picture, Pipeline, bytes, descriptors, mesh, pipeline, upload};
+use super::{Binding, Draws, Gpu, Mesh, Pipeline, bytes, descriptors, mesh, pipeline, upload};
 use crate::{Result, scene::Eye};
 
 const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
@@ -103,9 +103,7 @@ impl Part {
         // SAFETY: valid handles and structures, as in `Gpu::open`.
         unsafe {
             let uploaded = |Texture { size, levels }: &Texture| {
-                let levels = levels.iter().map(Vec::as_slice).collect();
-                let picture = Picture { format: vk::Format::R8G8B8A8_UNORM, size: *size, levels };
-                upload(&gpu.device, &gpu.memory, gpu.queue, gpu.commands, &picture)
+                upload(&gpu.device, &gpu.memory, gpu.queue, gpu.commands, vk::Format::R8G8B8A8_UNORM, *size, levels)
             };
             let views = [uploaded(pictures[0])?, uploaded(pictures[1])?];
             let (layout, pictures) = descriptors(&gpu.device, &views, vk::SamplerAddressMode::REPEAT)?;
@@ -174,6 +172,11 @@ fn grid(across: usize, up: usize) -> Vec<u16> {
 mod tests {
     use super::*;
 
+    /// How many of the leaves' pictures there are to a metre of the floor, and of the clouds' to
+    /// a turn round the sky, as `world.wgsl` has them.
+    const LEAVES: f32 = 0.17;
+    const CLOUDS: f32 = 3.0;
+
     /// What moves goes on as smoothly after a month as at first, and by as little: less than
     /// 5 mm of the floor and a fiftieth of a degree of the sky from a window's picture to its next.
     #[test]
@@ -182,9 +185,9 @@ mod tests {
         for start in [Duration::ZERO, Duration::from_secs(30 * 24 * 3600)] {
             for nth in 0..200 {
                 let [now, next] = [nth, nth + 1].map(|nth| told(&eye, start + nth * Duration::from_millis(100)));
-                let sways = [0, 1].map(|way| (next.sway[way] - now.sway[way]).abs() / 0.17);
+                let sways = [0, 1].map(|way| (next.sway[way] - now.sway[way]).abs() / LEAVES);
                 assert!(sways.iter().all(|&by| by < 0.005) && sways != [0.0; 2], "{sways:?} m");
-                let drifts = (next.drift - now.drift).rem_euclid(1.0) / 3.0 * 360.0;
+                let drifts = (next.drift - now.drift).rem_euclid(1.0) / CLOUDS * 360.0;
                 assert!(drifts > 0.0 && drifts < 0.02, "{drifts}°");
             }
         }

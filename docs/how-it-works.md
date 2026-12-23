@@ -321,13 +321,13 @@ it out, as the VMs have no GPU it draws with.
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
   into a field nor out of one: that takes a click or a key. Behind the panels is a world of a
-  floor and a sky ([world.rs](../shell/src/gpu/world.rs)), drawn first and without depth, so
-  that it hides nothing; names and notices are on plates, to be read before it. Its four
-  pictures, 31 MB with their smaller levels, are computed as the window opens, on
-  threads of their own ([lib.rs](../support/scenery/src/lib.rs)); a plain colour shows until
-  then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
-  pictures a second for them, and none while it is out of sight. Each app is a process, started with its connection as the
-  system does, and a conduit to the shell is all it gets on it
+  floor and a sky ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say
+  there is none. It is drawn first and without depth, so that it hides nothing. Its four
+  pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
+  of their own ([scenery](../support/scenery/src/lib.rs)); a plain colour shows until then.
+  Its clouds and the shade on its floor move, slowly: at rest the window draws ten pictures
+  a second for them, and none while it is out of sight. Each app is a process, started with
+  its connection as the system does, and a conduit to the shell is all it gets on it
   ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
   the last ended, the window closes, unless one crashed: then it says which, and stays. The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain

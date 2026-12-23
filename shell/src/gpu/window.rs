@@ -37,15 +37,16 @@ pub struct Window {
     /// semaphore for the next image, as which that is is known only once it is asked for.
     images: Vec<(Target, vk::Semaphore)>,
     next: vk::Semaphore,
-    /// The world behind the scenes, or its pictures as they are made: until then the scene's
-    /// background shows.
+    /// The world behind the scenes, or its pictures as they are computed: until then, and if it
+    /// has none, the scene's background shows.
     world: Option<World>,
     textures: Option<JoinHandle<Textures>>,
 }
 
 impl Window {
     /// The window whose surface `surface` makes, of an instance of Vulkan with the
-    /// `extensions` it needs, on the first GPU that shows in it, with `atlas` for the quads.
+    /// `extensions` it needs, on the first GPU that shows in it, with `atlas` for the quads,
+    /// and with a `world` behind the scenes or none.
     /// As with [`Gpu::open`], little is destroyed: what a new size replaces and, as this is
     /// dropped, what is of the window; and the loader that `entry` is of is never unloaded.
     ///
@@ -56,6 +57,7 @@ impl Window {
         extensions: &[*const c_char],
         surface: impl FnOnce(&ash::Entry, &ash::Instance) -> ash::prelude::VkResult<vk::SurfaceKHR>,
         atlas: &Atlas,
+        world: bool,
     ) -> Result<Window> {
         let app = vk::ApplicationInfo::default().application_name(c"qdos").api_version(vk::API_VERSION_1_2);
         let info = vk::InstanceCreateInfo::default().application_info(&app).enabled_extension_names(extensions);
@@ -95,7 +97,7 @@ impl Window {
                 images: Vec::new(),
                 next,
                 world: None,
-                textures: Some(thread::spawn(Textures::compute)),
+                textures: world.then(|| thread::spawn(Textures::compute)),
             })
         }
     }
@@ -105,13 +107,17 @@ impl Window {
         &self.gpu.name
     }
 
-    /// Draws `scene`, the world behind it, into the window, now of `size`, for its next refresh,
+    /// Draws `scene`, the world, if any, behind it, into the window, now of `size`, for its next refresh,
     /// and calls `shows` just before the desktop is given it. False if it did not show, as in a
     /// window that is minimised: whoever draws only what changed is to draw it again.
     pub fn draw(&mut self, size: [u32; 2], scene: &Scene, mut shows: impl FnMut()) -> Result<bool> {
         if let Some(textures) = self.textures.take_if(|textures| textures.is_finished()) {
-            let textures = textures.join().map_err(|_| "making the world's pictures failed")?;
-            self.world = Some(World::new(&self.gpu, &textures)?);
+            let textures = textures.join().map_err(|_| "computing its pictures failed".into());
+            // It is only a backdrop: the window goes on without.
+            match textures.and_then(|textures| World::new(&self.gpu, &textures)) {
+                Ok(world) => self.world = Some(world),
+                Err(e) => eprintln!("no world behind the panels: {e}"),
+            }
         }
         // Once more if the window changed since the swapchain was made.
         for _ in 0..2 {
@@ -279,7 +285,7 @@ mod tests {
             let surface = |entry: &ash::Entry, instance: &ash::Instance| {
                 ext::headless_surface::Instance::new(entry, instance).create_headless_surface(&Default::default(), None)
             };
-            Window::open(ash::Entry::load().unwrap(), &names, surface, &panels::ATLAS).unwrap()
+            Window::open(ash::Entry::load().unwrap(), &names, surface, &panels::ATLAS, false).unwrap()
         };
         let nothing = [const { None }; PANELS];
         let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, 1.0, None, &nothing);
