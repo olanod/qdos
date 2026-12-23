@@ -161,8 +161,10 @@ mod tests {
         assert!((a[1] - b[1] - 2.0 * (d[1] - b[1])).abs() < 0.1);
         let [[from, _], _] = lines(&view, Role::Text)[..] else { panic!("{view:?}") };
         assert!(near(from[0], a[0]) && (from[1] - d[1]).abs() < 0.1);
-        let grid = solid(&view, Role::Line);
-        assert!((2..=4).contains(&grid.len()) && grid.iter().any(|line| line[1][1] < b[1]));
+        let grid = solid(&view, Role::Raised);
+        let [zero] = solid(&view, Role::Line)[..] else { panic!("{view:?}") };
+        assert!((1..4).contains(&grid.len()) && grid.iter().any(|line| line[1][1] < b[1]));
+        assert!(zero[0][1] > a[1] && grid.iter().all(|line| line[1][1] < zero[0][1]));
 
         let steep: Vec<f32> = (0..60).map(|n| (n * 7 % 11) as f32).collect();
         let (_, _, view) = shown(chart(ChartKind::Line, &[&steep]));
@@ -221,7 +223,7 @@ mod tests {
         assert!(rect_of(&layout, "Under them")[1][1] <= HEIGHT);
         let narrow = |width| {
             let chart = chart(ChartKind::Line, &[&[1e6, 5e5]]).width_units(width);
-            solid(&shown(view::column().align(CrossAlign::Start).child(chart)).2, Role::Line).len()
+            solid(&shown(view::column().align(CrossAlign::Start).child(chart)).2, Role::Raised).len()
         };
         assert!(narrow(8.0) == 0 && narrow(30.0) > 0);
     }
@@ -301,5 +303,21 @@ mod tests {
             assert_readable(view::chart(kind, TONES.map(series).to_vec()));
         }
         assert_readable(view::card().body(view::chart(ChartKind::Line, vec![series(Tone::Warn)])).build());
+    }
+
+    /// A line that lies on one of the grid is still seen, whatever its tone.
+    #[test]
+    fn a_line_is_seen_on_the_grid() {
+        for tone in TONES {
+            let series = ChartSeries::new("Bed", vec![1.0, 2.0, 2.0, 3.0]).tone(tone);
+            let (_, _, view) = shown(view::chart(ChartKind::Line, vec![series]));
+            let flat = |quad: &&Quad| quad.slant == [0.0; 2] && quad.rect[1][0] - quad.rect[0][0] > 100.0;
+            let line = level(&view).ink.iter().find(flat).unwrap();
+            let y = (line.rect[0][1] + line.rect[1][1]) / 2.0;
+            let grid = level(&view).solid.iter().rfind(|quad| (quad.rect[0][1]..quad.rect[1][1]).contains(&y));
+            let ground = grid.unwrap().color;
+            assert_ne!(ground, Role::Panel.color());
+            assert!(contrast(line.color, ground) >= 3.0, "{tone:?} on {ground:?}");
+        }
     }
 }

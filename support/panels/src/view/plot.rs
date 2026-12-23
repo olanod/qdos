@@ -162,12 +162,12 @@ impl Pen {
                 self.label(text, plot.size, [x, if value < 0.0 { end } else { end - line }], Role::Text)?;
             }
         }
-        self.rule([left, right], zero, Role::Border)
+        self.rule([left, right], zero, Role::Line)
     }
 
     /// Draws `plot`'s grid in `rect`, as far as there is room: lines at round values, from
-    /// below its lowest to above its highest, each with its label at its left. The scale to
-    /// draw it by.
+    /// below its lowest to above its highest, each with its label at its left. They are faint,
+    /// but for zero's, so that the values are what is seen. The scale to draw it by.
     fn grid(&mut self, plot: &Plot, rect: Rect) -> Option<Scale> {
         let ([[left, top], [right, bottom]], line) = (rect, LINE_HEIGHT * plot.size);
         let [low, high] = range(plot);
@@ -189,7 +189,7 @@ impl Pen {
         let scale = Scale { rect, low: first * step, high: last * step };
         for (value, label) in labels {
             let y = scale.y(value);
-            self.rule([from, right], y, if value == 0.0 { Role::Border } else { Role::Line })?;
+            self.rule([from, right], y, if value == 0.0 { Role::Line } else { Role::Raised })?;
             self.label(&label, plot.size, [left + widest - width(&label), y - line / 2.0], Role::Muted)?;
         }
         Some(scale)
