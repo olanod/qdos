@@ -8,6 +8,7 @@ pub mod keymap;
 mod pad;
 pub mod scene;
 pub mod views;
+mod words;
 
 use std::{error::Error, fmt, time::Duration};
 

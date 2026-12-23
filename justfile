@@ -99,6 +99,22 @@ test:
     cargo clippy -p bench -- -D warnings
     cargo clippy -p app --all-targets -- -D warnings
 
+# Android's list says of a word how often it is used, from 0 to 255, and flags those that are
+# offensive, abbreviated, technical and so on, which are left out; and so are those of a letter or
+# with other than ASCII letters and apostrophes, and the `unwanted`. Of the others these are all that
+# are used as often as 104 or more, about 10,000. The site gives a file in Base64. It needs gzip.
+# Make shell/words/en.txt, the words the shell completes, from the en_US list of Android's LatinIME.
+words:
+    let repo = "https://android.googlesource.com/platform/packages/inputmethods/LatinIME"; \
+    let commit = "127336e9f29d69607eab55982324b210279ae8c5"; \
+    let sha256 = "0f78dd455b532be169a23f233227b811fabced4b5bd7fc9c40cc05839793bcbd"; \
+    let list = (http get --raw $"($repo)/+/($commit)/dictionaries/en_US_wordlist.combined.gz?format=TEXT" | decode base64); \
+    if ($list | hash sha256) != $sha256 { error make { msg: $"the list's SHA-256 is not ($sha256)" } }; \
+    let unwanted = [Hitler Nazi]; \
+    let word = "^ word=(?<word>[A-Za-z][A-Za-z']+),f=(?<often>[0-9]+),flags=(australian|hand-added)?,originalFreq=[0-9]+(,whitelist=.*)?$"; \
+    $list | ^gzip -dc | lines | parse -r $word | update often { into int } | where often >= 104 and word not-in $unwanted \
+        | sort-by {|it| 0 - $it.often } | uniq-by --ignore-case word | each {|it| $"($it.word)\n" } | str join | save -f shell/words/en.txt
+
 # ── Companion firmware ───────────────────────────────────────────
 
 fw := "firmware/target/xtensa-esp32s3-none-elf/release"
