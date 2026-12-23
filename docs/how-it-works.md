@@ -46,14 +46,26 @@ ends ("Health and the watchdog").
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
   their USB device that holds their model's interfaces, claimed from their drivers
-  (what else the file may do: `system/src/app/glasses.rs`). The events of the
-  system, storage, the network and the apps reach every app. Of `display`, `input`,
-  `gpu` and `glasses` there is one holder at most:
+  (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
+  `speaker`, the sound streams, described below. The events of the
+  system, storage, the network and the apps reach every app. Each grant but `power`
+  has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
   its master, and the glasses' file loses their interfaces and the right to claim
   one.
+- `microphone` gives an app the streams of every sound card that record, and `speaker`
+  those that play. Each comes as its ALSA PCM file, which the app sets up, and its event
+  names the glasses it is part of: an app that wants one stream takes theirs first. A
+  stream that another process has open as it comes is not announced, and the log says
+  so. No app gets a card's controls, which reach all its streams: volume and switches
+  are the system's, which leaves them as the card has them for now. A sound stream is
+  not taken back: the kernel ends its copies only with the card, and opens most, USB's
+  among them, only once at a time. So the system keeps the one open file as long as the
+  stream is there, and a holder that passes a copy on trusts the other app with it for
+  good: if the holder then starts again, the stream is busy, and comes to it only once
+  its card comes anew.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -236,10 +248,11 @@ it out, as the VMs have no GPU it draws with.
   with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
   which in a field of several lines begins one instead, or until Tab goes on from a
   field to what is none; then they are for the panel the head faces again
-  ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
-  select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
-  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
-  first layout, one for which there is no room, or any with the head turned from the last
+  ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
+  Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
+  select, or an Escape, which does nothing else then; and the line above the view ahead
+  says so. Lost is one that comes with no view there or before its first layout, once the
+  field typed in has gone, with no room for it, or with the head turned from the last
   view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
   focus only once the gaze or Tab puts it there. A scroll with
