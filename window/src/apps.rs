@@ -26,7 +26,7 @@ use rustix::{
     process::{Pid, WaitId, WaitIdOptions, waitid},
 };
 
-use crate::requests::{self, PEACE};
+use crate::requests;
 
 /// How long the apps have to end, all together, once their connections are closed.
 const ENDS: Duration = Duration::from_secs(1);
@@ -78,9 +78,7 @@ impl Apps {
         self.running.push(App { name: name.into(), process, system: Arc::clone(&system), faced: Arc::clone(&faced) });
         let asks = name.to_string();
         thread::Builder::new().name(format!("asks {name}")).spawn(move || {
-            requests::answer(&asks, &system, &faced, PEACE, |title, endings, wanted| {
-                portal::choose(title, endings, wanted)
-            })
+            requests::answer(&asks, &system, &faced, |title, endings, wanted| portal::choose(title, endings, wanted))
         })?;
         thread::Builder::new().name(format!("wait {name}")).spawn(move || {
             // Leaves it for `reap`; if that was first, there is none to wait for.
