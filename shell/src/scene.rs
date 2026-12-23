@@ -11,8 +11,9 @@
 //! It shows boxes, drawn lit by `boxes.wgsl`, and quads, built here and drawn by
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
-//! boxes of its volumes in front of it, or else nothing at all; and a round reticle on
-//! the head, which turns with it and shows over everything. Distances are in metres.
+//! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
+//! and a round reticle on the head, which turns with it and shows over everything.
+//! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
 //! seen from; `spatial` fits the boxes for wherever either eye may be.
@@ -139,8 +140,8 @@ impl Level {
     }
 }
 
-/// What a panel shows of an app's view, placed in the world: its levels, the nearest
-/// the viewer last, and the boxes of its volumes.
+/// What a panel shows, an app's view or a line of the shell's own, placed in the world:
+/// its levels, the nearest the viewer last, and the boxes of the view's volumes.
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub levels: Arc<[Level]>,
@@ -177,7 +178,7 @@ pub struct Scene<'a> {
     /// The size of a screen side by side, a half to each eye, if any: a screen of
     /// another size is one picture to both.
     pub stereo: Option<[u32; 2]>,
-    /// What each panel with a view shows.
+    /// What each panel that shows anything does.
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,

@@ -1,5 +1,6 @@
 //! Pictures of views, drawn on a panel as the glasses show it, a pixel of the panel to
-//! a pixel, for someone to look at: `pictures/<name>.png` in the target folder.
+//! a pixel, and of all that the wearer sees, for someone to look at:
+//! `pictures/<name>.png` in the target folder.
 
 use std::{fs::File, io::BufWriter};
 
@@ -9,7 +10,10 @@ use s4_conduit::s4_rui::{ButtonVariant, ListItem, Node, view};
 use super::*;
 use crate::{
     scene::panel,
-    views::tests::{at_rest, drawn_as},
+    views::{
+        Views,
+        tests::{at_rest, drawn_as},
+    },
 };
 
 /// A picture's size: the panel, what is above it, and a margin around both.
@@ -43,6 +47,20 @@ fn views_are_drawn_as_pictures() {
     for (name, shown) in views {
         picture(&card, &gpu, name, shown);
     }
+    let mut a_view = Panels::default();
+    a_view[0] = Some(drawn_as(buttons(), None));
+    for (name, panels) in [("seen-nothing", Views::default().shown()), ("seen-buttons", a_view)] {
+        seen(&card, &gpu, name, &panels);
+    }
+}
+
+/// Writes what an eye of a wearer who faces the first panel sees of `panels` as the
+/// picture `name`.
+fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, panels: &Panels) {
+    let [width, height] = [1920, 1080];
+    let (mut target, pixel) = buffer(card, gpu, width, height);
+    drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, panels, &[])).unwrap());
+    write(name, [width, height], pixel);
 }
 
 fn text() -> Node<()> {
@@ -157,6 +175,11 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
         boxes: vec![&boxes],
     };
     drawn(gpu.draw(&mut target, &scene).unwrap());
+    write(name, SIZE, pixel);
+}
+
+/// Writes the picture `name`, of this size and these pixels.
+fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();

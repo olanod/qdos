@@ -185,8 +185,11 @@ it out, as the VMs have no GPU it draws with.
   document (one took up to about 65 ms on the A733 when last measured, before
   widgets had surfaces, which are more to lay out), and hands the frames
   the view placed in the world. Chrome above each panel has the app's name as the
-  distro has it, and says "connecting…", "content left out", or "ended" and why,
-  in the shell's words.
+  distro has it, and says "content left out", or "ended" and why, in the shell's
+  words. Until its view's first layout a panel has one quiet line, that the app is
+  starting, or that it stopped before it showed anything. A panel with no view is
+  empty; with no view at all, the first says "Nothing is open yet", as the shell is
+  not told which apps will have one, and cannot tell a late one from none.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's

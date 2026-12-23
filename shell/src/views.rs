@@ -3,7 +3,10 @@
 //! conduit from an app replaces its view, on its panel. An app with no panel free
 //! takes one whose view ended, or else gets none: its conduit is closed. Above
 //! each view is chrome: the app's name, as the system named it, never as the app
-//! says, and how its view is if not plainly shown.
+//! says, and how its view is if not plainly shown. Until an
+//! app's first document is laid out, its panel has only a line that says it is
+//! starting, or that it stopped before it showed anything. A panel with no view shows
+//! nothing, but for the first while there is no view at all: that nothing is open.
 //!
 //! Each view has a thread of its own, apart from the frames, so that an app that
 //! sends much costs its own thread alone. It waits on the app's conduit, takes in
@@ -42,8 +45,8 @@
 //! takes the focus: not back from a key, not as the view scrolls under it, and not from
 //! where a layout puts it.
 //!
-//! A view whose conduit closes or fails stays as it was last drawn, and its chrome
-//! says it ended and how, in a few words of the shell's: what an app says is never
+//! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
+//! chrome says it ended and how, in a few words of the shell's: what an app says is never
 //! logged. A panic ends the shell, as the release profile aborts; what parses and
 //! lays out what apps send, `s4-conduit` and `panels`, may not panic.
 
@@ -94,9 +97,13 @@ const GAZE_MOVES: u16 = 4;
 const NAME: f32 = 32.0;
 const STATUS: f32 = 24.0;
 const ABOVE: f32 = 72.0;
+/// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
+/// is, clear of the reticle of a head that faces it.
+const NOTICE: f32 = 28.0;
+const CLEAR: f32 = 40.0;
 
-/// What a view's thread hands over: the newest levels it made and boxes it drew,
-/// and whether the view ended.
+/// What a view's thread hands over: the newest levels it made and boxes it drew, or a
+/// notice before it made any, and whether the view ended.
 struct Handover {
     shown: Shown,
     ended: bool,
@@ -203,7 +210,7 @@ impl Views {
         });
         match spawned {
             Ok(inputs) => {
-                eprintln!("App {app}: its view shows in slot {}", panel + 1);
+                eprintln!("App {app}: its view has slot {}", panel + 1);
                 self.views[panel] =
                     Some(AppView { app: app.into(), shared, inputs, told: None, spent: Duration::ZERO });
             }
@@ -247,10 +254,14 @@ impl Views {
         }
     }
 
-    /// What each panel shows of its app, if it has one: the newest its view's
-    /// thread handed over, placed in the world.
+    /// What each panel shows, placed in the world: the newest its view's thread handed
+    /// over, if it has a view; and with no view at all, on the first, that there is none.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
-        self.views.each_ref().map(|view| view.as_ref().map(|view| lock(&view.shared).shown.clone()))
+        let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
+        if shown.iter().all(Option::is_none) {
+            shown[0] = Some(notice(0, "Nothing is open yet"));
+        }
+        shown
     }
 
     /// Each view's app, and the CPU time its thread took since the last call, or
@@ -280,9 +291,9 @@ struct Viewer {
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
     /// The view's volumes, and whether its chrome says content was left out, as
-    /// last handed over once laid out.
+    /// last handed over.
     volumes: Volumes,
-    cut: Option<bool>,
+    cut: bool,
     /// Whether the document changed since it was last laid out; whether poses came
     /// since the volumes were last drawn, and when they may be drawn next.
     changed: bool,
@@ -301,19 +312,17 @@ struct Laid {
 impl Viewer {
     /// The view of `app` on `panel`, connecting.
     fn new(panel: usize, app: &str) -> Viewer {
-        let levels = levels(panel, app, None, status(None, None)).into();
-        let handover = Handover { shown: Shown { levels, boxes: Arc::default() }, ended: false };
-        let shared = Arc::new(Shared { handover: Mutex::new(handover), cpu: AtomicU64::new(0) });
+        let handover = Handover { shown: notice(panel, &format!("{app} is starting…")), ended: false };
         Viewer {
             panel,
             app: app.into(),
-            shared,
+            shared: Arc::new(Shared { handover: Mutex::new(handover), cpu: AtomicU64::new(0) }),
             shown: None,
             kept: Kept::default(),
             gaze: None,
             dwell: None,
             volumes: Volumes::default(),
-            cut: None,
+            cut: false,
             changed: false,
             posed: false,
             next_draw: Instant::now(),
@@ -523,15 +532,19 @@ impl Viewer {
         }
     }
 
-    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on
-    /// it.
+    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
+    /// notice, if it ended before it was drawn.
     fn hand_over(&mut self, ended: Option<&str>) {
         let drawn = self.volumes_drawn();
-        let view = self.shown.as_ref().map(|shown| &shown.view);
         let cut = self.left_out(&drawn);
-        let levels = levels(self.panel, &self.app, view, status(ended, cut)).into();
+        let shown = match &self.shown {
+            Some(Laid { view, .. }) => Shown {
+                levels: levels(self.panel, &self.app, view, status(ended, cut)).into(),
+                boxes: drawn.boxes.into(),
+            },
+            None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
+        };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
-        let shown = Shown { levels, boxes: drawn.boxes.into() };
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended: ended.is_some() });
         // Freed once the lock is not held.
         drop(last);
@@ -559,9 +572,9 @@ impl Viewer {
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
-    /// its volumes `drawn`; none before it is laid out.
-    fn left_out(&self, drawn: &spatial::Drawn) -> Option<bool> {
-        self.shown.as_ref().map(|shown| shown.view.cut() || drawn.cut)
+    /// its volumes `drawn`.
+    fn left_out(&self, drawn: &spatial::Drawn) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.view.cut() || drawn.cut)
     }
 }
 
@@ -569,26 +582,31 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What `panel` shows of `app`'s view, placed in the world: `view`, or else an
-/// empty panel, and on its first level the chrome above it, saying `status`.
-fn levels(panel: usize, app: &str, view: Option<&View>, status: Option<String>) -> Vec<Level> {
-    let placed_on = |view: &View| -> Vec<_> { view.levels().iter().map(|level| Level::new(panel, level)).collect() };
-    let empty = || placed_on(&Layout::empty(VIEWPORT).draw(&mut Kept::default()));
-    let mut levels = view.map_or_else(empty, placed_on);
+/// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
+/// chrome above it, saying `status`.
+fn levels(panel: usize, app: &str, view: &View, status: Option<String>) -> Vec<Level> {
+    let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, level)).collect();
     if let Some(first) = levels.first_mut() {
         first.ink.extend(placed(panel, 0.0, &chrome(app, status.as_deref())));
     }
     levels
 }
 
-/// How a view is, `ended` if it did, and once drawn, whether content was left out
-/// of it, unless plainly shown.
-fn status(ended: Option<&str>, cut: Option<bool>) -> Option<String> {
-    match (ended, cut) {
-        (Some(why), _) => Some(format!("ended: {why}")),
-        (None, None) => Some("connecting…".into()),
-        (None, Some(cut)) => cut.then(|| "content left out".into()),
-    }
+/// How a view is, `ended` if it did, or else whether content was left out of it, unless
+/// plainly shown.
+fn status(ended: Option<&str>, cut: bool) -> Option<String> {
+    ended.map(|why| format!("ended: {why}")).or_else(|| cut.then(|| "content left out".into()))
+}
+
+/// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
+/// across and `CLEAR` above it; `CHROME_QUADS` at most.
+fn notice(panel: usize, text: &str) -> Shown {
+    let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+    let left = (width - panels::measure(text) * NOTICE) / 2.0;
+    let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
+    let line: Vec<_> = panels::quads(text, NOTICE, [left, top], Role::Muted.color()).take(CHROME_QUADS).collect();
+    let level = Level { solid: Vec::new(), ink: placed(panel, 0.0, &line) };
+    Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
 /// The chrome above a panel, in its pixels: the name of its `app`, then, smaller
@@ -783,6 +801,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// Whether panel `panel` shows the notice `text`, and nothing else.
+    fn notes(shown: &Frame, panel: usize, text: &str) -> bool {
+        levels_on(shown, panel) == Some(&notice(panel, text).levels[..])
+    }
+
     /// Whether panel `panel` shows `app`'s view, its chrome saying `status`.
     fn says(shown: &Frame, panel: usize, app: &str, status: Option<&str>) -> bool {
         shown[panel].as_ref().is_some_and(|shown| chrome_is(shown, panel, app, status))
@@ -801,26 +824,57 @@ pub(crate) mod tests {
         let root = Box::new(s4_rui::View::new(root).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let view = Layout::new(&document, VIEWPORT).draw(&mut Kept::default());
-        let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), Some(&view), None);
+        let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
         assert_eq!(vertices, (scene::MAX_VERTICES - 6) / PANELS);
     }
 
-    /// An app's view says it is connecting, on an empty panel, until its first
-    /// layout is made; then it shows, on the same background, under its app's name.
+    /// With no view at all, the first panel says that nothing is open. A view speaks for
+    /// itself in its own place, whatever the others show: that its app is starting, until it
+    /// is laid out, as when a new conduit replaces it, or that it stopped before.
+    #[test]
+    fn a_view_says_how_it_is_until_it_shows() {
+        let mut views = Views::default();
+        let shown = views.shown();
+        assert!(notes(&shown, 0, "Nothing is open yet") && shown[1..].iter().all(Option::is_none));
+        let late = connect(&mut views, "late", Counter::default());
+        let mut demo = connect(&mut views, "demo", Counter::default());
+        let shown = views.shown();
+        assert!(notes(&shown, 0, "late is starting…") && notes(&shown, 1, "demo is starting…"));
+        let shown = until(&views, &mut [&mut demo], |shown| says(shown, 1, "demo", None));
+        assert!(notes(&shown, 0, "late is starting…") && shown[2..].iter().all(Option::is_none));
+        drop(late);
+        let shown = until(&views, &mut [], |shown| notes(shown, 0, "late stopped before it showed anything"));
+        assert!(says(&shown, 1, "demo", None));
+        let _new = connect(&mut views, "demo", Counter::default());
+        assert!(notes(&views.shown(), 1, "demo is starting…"));
+    }
+
+    /// A notice is on its panel, above its middle and clear of the reticle there.
+    #[test]
+    fn a_notice_is_clear_of_the_reticle() {
+        let Shown { levels, boxes } = notice(0, "player stopped before it showed anything");
+        assert!(boxes.is_empty() && !levels[0].ink.is_empty());
+        for vertex in &levels[0].ink {
+            let [x, y, _] = vertex.at;
+            assert!(x.abs() < 0.6 && (0.02..0.4).contains(&y), "{vertex:?}");
+        }
+    }
+
+    /// An app's view shows on its panel once its first layout is made, under its app's
+    /// name, and alone.
     #[test]
     fn an_app_s_view_shows_on_its_panel() {
         let mut views = Views::default();
         let mut server = connect(&mut views, "demo", Counter::default());
-        let shown = views.shown();
-        assert_eq!(levels_on(&shown, 0), Some(&levels(0, "demo", None, Some("connecting…".into()))[..]));
-        assert!(shown[1..].iter().all(Option::is_none));
         let shown = until(&views, &mut [&mut server], |shown| says(shown, 0, "demo", None));
+        assert!(shown[1..].iter().all(Option::is_none));
         // The panel's corners, the count's glyphs, and the button's, with its border,
         // and its label.
         let [shown] = levels_on(&shown, 0).unwrap() else { panic!("{shown:?}") };
-        let [empty] = &levels(0, "demo", None, None)[..] else { panic!("more than a level") };
+        let empty = Layout::empty(VIEWPORT).draw(&mut Kept::default());
+        let [empty] = &levels(0, "demo", &empty, None)[..] else { panic!("more than a level") };
         assert_eq!(shown.ink.len(), 6 * (4 + 6 + 2 * 4 + 1 + chrome("demo", None).len()));
         assert!(shown.solid.len() > empty.solid.len() && shown.solid.starts_with(&empty.solid));
     }
@@ -846,13 +900,13 @@ pub(crate) mod tests {
         assert_eq!(apps(&views), expected);
         assert_eq!(rustix::io::read(&view, &mut [0; 16]).unwrap(), 0, "the conduit is closed");
         drop(servers.remove(3));
-        until(&views, &mut [], |shown| says(shown, 3, "app-3", Some("ended: closed")));
+        until(&views, &mut [], |shown| notes(shown, 3, "app-3 stopped before it showed anything"));
         let _late = connect(&mut views, "late", Counter::default());
         assert_eq!(views.views[3].as_ref().map(|view| view.app.as_str()), Some("late"));
     }
 
     /// A view with text left out says so; one whose app closed its conduit stays
-    /// as last drawn, and says it ended; so does one whose conduit is none.
+    /// as last drawn, and says it ended.
     #[test]
     fn the_chrome_says_how_a_view_is() {
         let mut views = Views::default();
@@ -867,9 +921,6 @@ pub(crate) mod tests {
         let shown = until(&views, &mut [], |shown| says(shown, 1, "closing", Some("ended: closed")));
         let [ended] = levels_on(&shown, 1).unwrap() else { panic!("{shown:?}") };
         assert!(ended.solid == view.solid && ended.ink.starts_with(ink));
-        views.connect("stream", pair(SocketType::STREAM).0);
-        let ended = Some("ended: the conduit failed".into());
-        until(&views, &mut [], |shown| levels_on(shown, 2) == Some(&levels(2, "stream", None, ended.clone())[..]));
     }
 
     /// While an app sends a document a millisecond, its view is laid out at most
@@ -880,7 +931,7 @@ pub(crate) mod tests {
         let root = Box::new(s4_rui::View::<()>::new(view::text(format!("ticks {TICKS}"))).into_protocol());
         let last = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let layout = Layout::new(&last, VIEWPORT);
-        let last = levels(0, "ticker", Some(&layout.draw(&mut Kept::default())), None);
+        let last = levels(0, "ticker", &layout.draw(&mut Kept::default()), None);
         let (start, mut views) = (Instant::now(), Views::default());
         let mut server = connect(&mut views, "ticker", Ticker::default());
         let (mut seen, mut handovers) = (views.shown()[0].clone(), 0);
@@ -1813,7 +1864,7 @@ pub(crate) mod tests {
             kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
-        Shown { levels: levels(0, "app", Some(&view), status(None, Some(view.cut()))).into(), boxes: Arc::default() }
+        Shown { levels: levels(0, "app", &view, status(None, view.cut())).into(), boxes: Arc::default() }
     }
 
     /// The demo-like view on the first panel, laid out, its box at rest, and the
