@@ -5133,7 +5133,6 @@ Iran
 Louisiana
 Mississippi
 Montreal
-Nazi
 O'Brien
 Oklahoma
 Ottoman
@@ -7532,7 +7531,6 @@ Denver
 Eddie
 Harold
 Harrison
-Hitler
 Hugh
 Iraqi
 Mac

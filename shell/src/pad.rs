@@ -542,7 +542,9 @@ pub(crate) mod tests {
                 let far = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) / 47.0;
                 turned = [turned[0] + far(was, point), turned[1] + far(from, aim.gaze)];
             }
+            // No character takes more than the signs, itself, and the letters again.
             presses += 1;
+            assert!(presses <= 3 * text.len() + 1, "{text}: {typed}");
             for key in pad.press(aim) {
                 match key {
                     Key::Char(c) => typed.push(c),
