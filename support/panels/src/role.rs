@@ -1,7 +1,6 @@
 //! The colours of what the shell draws, by what they are for. A layout names a [`Role`],
-//! and a quad has its colour: deep pine greens, leaf green, brass and warm white, as
-//! Virto's site has them. Dark, as the glasses add their light to the room's: a bright
-//! panel would glare.
+//! and a quad has its colour: deep pine greens, leaf green, brass and warm white. Dark,
+//! as the glasses add their light to the room's: a bright panel would glare.
 
 use crate::Color;
 

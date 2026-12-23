@@ -1,5 +1,5 @@
-//! Distro profiles, `distros/<name>.toml`: which apps an image runs and what each
-//! may use. An image is a board and a distro.
+//! Distro profiles, `distros/<name>.toml` or a file kept elsewhere: which apps an image
+//! runs and what each may use. An image is a board and a distro.
 
 use crate::{apk::Name, board::RelativePath};
 use qdos::apps::{self, Grant};
@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// A distro profile. A key it does not know is an error, as in a board profile.
@@ -22,8 +22,12 @@ pub struct Distro {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
-    /// The cargo package of its program, packed at `/apps/<name>`.
-    pub package: Name,
+    /// The cargo package of its program, packed at `/apps/<name>`. It has this or
+    /// `program`, not both.
+    pub package: Option<Name>,
+    /// The file of its program, built elsewhere: relative to the profile's directory as
+    /// written, joined to it by `load`.
+    pub program: Option<PathBuf>,
     pub grants: BTreeSet<Grant>,
     /// A trial waits for the app unless it is optional: it commits only once the app
     /// is ready, and rolls back if the app fails before. Not optional unless said so.
@@ -47,7 +51,11 @@ impl Distro {
     pub fn load(profile: &Path) -> io::Result<Distro> {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
-        Distro::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))
+        let mut distro = Distro::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
+        for program in distro.app.values_mut().flat_map(|app| &mut app.program) {
+            *program = profile.with_file_name(&*program);
+        }
+        Ok(distro)
     }
 
     /// Refused if its manifest would be one the daemon does not run.
@@ -134,7 +142,6 @@ mod tests {
             (app("a", "") + "conduits = [\"a\"]\n", "app a names a conduit to itself"),
             (app("a", "") + "conduits = [\"b\"]\n", "app a names a conduit to b, which is no app"),
             (app("a", "") + "conduits = [\"B\"]\n", "\"B\" is not an app name"),
-            ("[app.a]\ngrants = []\n".into(), "missing field `package`"),
             ("user = \"qdos-user-test\"\n".into(), "unknown field `user`"),
         ];
         for (text, error) in refused {

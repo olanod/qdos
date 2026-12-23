@@ -68,9 +68,6 @@ pub struct Level {
     /// What is under a point, in painter's order: targets, and the surfaces that
     /// cover them.
     hits: Vec<(Rect, Option<Target>)>,
-    /// Where ink is: a rectangle for each text, and for each other quad. A surface over
-    /// any is ink too, as that ink would show over it.
-    inked: Vec<Rect>,
 }
 
 /// A layout drawn.
@@ -120,6 +117,9 @@ impl View {
 struct Pen {
     level: Level,
     clip: Rect,
+    /// Where ink is: a rectangle for each text, and for each other quad. A surface over
+    /// any is ink too, as that ink would show over it.
+    inked: Vec<Rect>,
     /// Whether the surface being drawn is over ink.
     over_ink: bool,
     quads_left: usize,
@@ -146,9 +146,13 @@ impl Pen {
         let &Surface { fill, border, radius } = surface;
         let ring = |role| focused.then_some(role);
         let fill = fill.or(border.map(|_| ground));
+        // Most boxes only hold others: these need not look for ink under them.
+        if fill.is_none() && !focused {
+            return Some(());
+        }
         let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), (border, BORDER), (fill, 0.0)];
-        let meets = |ink: &Rect| visible(intersect(inset(*ink, LAP), rect)).is_some();
-        self.over_ink = self.level.inked.iter().any(meets);
+        let shown = intersect(rect, self.clip);
+        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
         let mut within = 0.0;
         for (role, width) in coats.into_iter().filter_map(|(role, width)| Some((role?, width))) {
             self.round(inset(rect, within), radius - within, role)?;
@@ -186,8 +190,7 @@ impl Pen {
     fn text(&mut self, text: &Text, [left, top]: [f32; 2]) -> Option<()> {
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
-        let [right, bottom] = [left + text.widest, top + text.lines.len() as f32 * line_height];
-        self.level.inked.push(intersect([[left, top], [right, bottom]], self.clip));
+        let before = self.level.ink.len();
         // The first line in the clip; `as` takes what is not a number to 0.
         let first = ((clip_top - top) / line_height).floor().max(0.0) as usize;
         for (line, at) in (first..).map_while(|line| text.line(line).map(|at| (line, at))) {
@@ -199,6 +202,11 @@ impl Pen {
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }
+        }
+        // A text of spaces covers nothing.
+        if self.level.ink.len() > before {
+            let end = [left + text.widest, top + text.lines.len() as f32 * line_height];
+            self.inked.push(intersect([[left, top], end], self.clip));
         }
         Some(())
     }
@@ -218,7 +226,7 @@ impl Pen {
 
     /// Adds `quad` to the ink, and where it is.
     fn mark(&mut self, quad: Quad) -> Option<()> {
-        self.level.inked.push(intersect(quad.rect, self.clip));
+        self.inked.extend(visible(intersect(quad.rect, self.clip)));
         self.ink(quad)
     }
 
@@ -274,6 +282,7 @@ impl Layout {
         let mut pen = Pen {
             level: Level::default(),
             clip: around,
+            inked: Vec::new(),
             over_ink: false,
             quads_left: self.max_quads,
             ink_left: MAX_PANELS_INKED * area,
@@ -318,7 +327,8 @@ impl Layout {
                 }
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
-            if let Some(rect) = shown.filter(|_| target.is_some() || covers) {
+            let holds = target.is_some() || covers;
+            if let Some(rect) = shown.filter(|_| holds) {
                 pen.level.hits.push((rect, target));
             }
             view.targets.extend(target.map(|target| (target, shown)));
@@ -336,9 +346,9 @@ impl Layout {
                     let up = up + offsets.get(i).copied().unwrap_or_default();
                     Inside { up, clip: intersect(clip, rect), scrolled: true, ..within }
                 }
-                // What is in something to press is not drawn beside it.
+                // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
-                    clip: if target.is_some() { intersect(clip, rect) } else { clip },
+                    clip: if holds { intersect(clip, rect) } else { clip },
                     ground: surface.fill.unwrap_or(ground),
                     ..within
                 },

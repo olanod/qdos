@@ -147,24 +147,27 @@ stick bundle device size:
 
 # ── Install (build + pack initrd) ───────────────────────────────
 
+# The file of the recipe's `$distro`: from its environment, as a path may hold any character.
+distro_file := 'if ($env.distro | str ends-with ".toml") { $env.distro } else { $"distros/($env.distro).toml" }'
+
 # Boards: the profiles in boards/ (qemu-x86 | qemu-aarch64 | qemu-x86-mcu | rpi-zero2w | librem5 | a7z)
-# Distros: the profiles in distros/ (dev | shell | stress | bare)
+# Distros: the profiles in distros/ (dev | shell | stress | bare), or the path of one elsewhere, from the repository's root, ending in .toml
 # The image takes bundles signed with the development key, keys/dev.key (not in git).
 # Build what the image of `board` and `distro` carries and pack it into an image at out/.
-install board="qemu-x86" profile="release" distro="dev": (binaries board profile distro)
-    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro distros/{{ distro }}.toml --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
+install board="qemu-x86" profile="release" $distro="dev": (binaries board profile distro)
+    cargo run -p qdboot --release -- build --board boards/{{ board }}.toml --distro ({{ distro_file }}) --cargo-profile {{ profile }} --bundle-pub keys/dev.pub
 
 # `qdboot build` packs them, and so does `cargo run -p qdboot`, which guides.
-# Build the daemon for `board` and what else the image carries: the board's module and library files that are missing, the distro's apps, and the board's companion process and MCU firmware, each if named.
-binaries board="qemu-x86" profile="release" distro="dev":
+# Build the daemon for `board` and what else the image carries: the board's module and library files that are missing, the distro's apps, except those with a `program`, and the board's companion process and MCU firmware, each if named.
+binaries board="qemu-x86" profile="release" $distro="dev":
     let cfg = (open boards/{{ board }}.toml); \
-    let apps = ((open distros/{{ distro }}.toml).app? | default {} | values | uniq-by package); \
+    let apps = ((open ({{ distro_file }})).app? | default {} | values); \
     let library_files = (if ($apps | any {|app| $app.musl? | default false }) { $cfg.library_file? }); \
     for built in ([$cfg.module_file? $library_files] | compact | each { values } | flatten) { \
         if not ("boards" | path join $built.file | path exists) { just $built.recipe } \
     }; \
     just build $cfg.rust_target ($cfg.features | str join ",") {{ profile }}; \
-    for app in $apps { \
+    for app in ($apps | where package? != null | uniq-by package) { \
         if ($app.musl? | default false) { just build_musl {{ board }} {{ profile }} $app.package } \
         else { just build $cfg.rust_target "" {{ profile }} $app.package } \
     }; \
