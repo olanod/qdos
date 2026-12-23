@@ -99,7 +99,7 @@ mod tests {
     use s4_rui::{ChartKind, ChartSeries, Node, Tone, view};
 
     use super::*;
-    use crate::{Color, Layout, Quad, ROUND, Rect, View, view::testing::*};
+    use crate::{Color, Layout, Level, Quad, ROUND, Rect, View, view::testing::*};
 
     fn chart(kind: ChartKind, series: &[&[f32]]) -> Node<()> {
         let series = (0..).zip(series).map(|(n, points)| ChartSeries::new(format!("Bed {n}"), points.to_vec()));
@@ -112,10 +112,10 @@ mod tests {
         quads.map(|quad| quad.rect).collect()
     }
 
-    /// The lines between points in `view`: the colour of each, and where it starts and ends,
+    /// The lines between points on `level`: the colour of each, and where it starts and ends,
     /// from left to right.
-    fn strokes(view: &View) -> impl Iterator<Item = (Color, [[f32; 2]; 2])> {
-        level(view).ink.iter().filter_map(|&Quad { rect, slant: [right_by, down_by], uv: [from, to], color }| {
+    fn strokes(level: &Level) -> impl Iterator<Item = (Color, [[f32; 2]; 2])> {
+        level.ink.iter().filter_map(|&Quad { rect, slant: [right_by, down_by], uv: [from, to], color }| {
             let [[left, top], [right, bottom]] = rect;
             let [middle_x, middle_y] = [(left + right) / 2.0, (top + bottom) / 2.0];
             // Only a line is a single column of the atlas, or a single row.
@@ -130,7 +130,7 @@ mod tests {
     }
 
     fn lines(view: &View, role: Role) -> Vec<[[f32; 2]; 2]> {
-        strokes(view).filter(|&(color, _)| color == role.color()).map(|(_, ends)| ends).collect()
+        strokes(level(view)).filter(|&(color, _)| color == role.color()).map(|(_, ends)| ends).collect()
     }
 
     /// Bars stand on zero, or hang from it, each as long as its value; and each says it where
@@ -259,6 +259,30 @@ mod tests {
         assert_eq!([solid_bars(3.0), solid_bars(0.0)], [1, 0]);
     }
 
+    /// The pill of a scroll hides what of a chart is under it: it is ink too then.
+    #[test]
+    fn a_pill_is_over_a_chart() {
+        let high = chart(ChartKind::Line, &[&[1.0, 3.0, 2.0]]).height_units(20.0);
+        let (_, _, view) = shown(view::scroll().child(high));
+        let pill = |quad: &Quad| quad.color == Role::Border.color();
+        assert!(level(&view).ink.iter().any(pill) && !level(&view).solid.iter().any(pill));
+    }
+
+    /// Under a dialog all of a chart is dimmed, and in one it is as bright as on the panel.
+    #[test]
+    fn a_chart_under_a_dialog_is_dimmed() {
+        let lines = || chart(ChartKind::Line, &[&[1.0, 3.0, 2.0], &[2.0, 1.0, 9.0], &[4.0, 4.0, 5.0]]);
+        let page = || view::column().child(lines()).child(chart(ChartKind::Bar, &[&[1.0, 2.0]]));
+        let colors = |level: &Level| level.solid.iter().chain(&level.ink).map(|quad| quad.color).collect::<Vec<_>>();
+        let (_, _, alone) = shown(page());
+        let (_, _, view) = shown(page().child(view::dialog().body(lines()).build()));
+        let [under, dialog] = view.levels() else { panic!("{view:?}") };
+        let dimmed: Vec<_> = colors(level(&alone)).into_iter().map(|[r, g, b, a]| [r / 3, g / 3, b / 3, a]).collect();
+        assert_eq!(colors(under), dimmed);
+        let of = |level| strokes(level).map(|(color, _)| color).collect::<Vec<_>>();
+        assert!(of(dialog).len() == 6 && of(dialog) == of(level(&alone)));
+    }
+
     /// Whatever its values, and however little room it has, a chart is drawn whole, and within
     /// that room, scrolled or not.
     #[test]
@@ -333,7 +357,7 @@ mod tests {
         for tone in TONES {
             let series = ChartSeries::new("Bed", vec![1.0, 2.0, 2.0, 3.0]).tone(tone);
             let (_, _, view) = shown(view::chart(ChartKind::Line, vec![series]));
-            let (color, [[_, y], _]) = strokes(&view).find(|(_, [from, to])| from[1] == to[1]).unwrap();
+            let (color, [[_, y], _]) = strokes(level(&view)).find(|(_, [from, to])| from[1] == to[1]).unwrap();
             let grid = level(&view).solid.iter().rfind(|quad| (quad.rect[0][1]..quad.rect[1][1]).contains(&y));
             let ground = grid.unwrap().color;
             assert_ne!(ground, Role::Panel.color());

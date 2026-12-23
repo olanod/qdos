@@ -49,6 +49,7 @@ fn views_are_drawn_as_pictures() {
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
         ("chart-bars", drawn_as(bars(), None)),
+        ("chart-dialog", drawn_as(harvest(), None)),
         ("chart-lines", drawn_as(lines(), None)),
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
@@ -560,6 +561,13 @@ fn lines() -> Node<()> {
                 .child(line(vec![ChartSeries::new("Today", vec![21.0])])),
         )
         .into()
+}
+
+/// Bars in a dialog over lines.
+fn harvest() -> Node<()> {
+    let kilos = ChartSeries::new("Beans, in kg", vec![1.5, 4.0, 6.25, 3.0]);
+    let ask = view::dialog().header(view::text("The harvest")).body(view::chart(ChartKind::Bar, vec![kilos]));
+    view::column().child(lines()).child(ask.build()).into()
 }
 
 /// As many series as S4 has room for, each of its own mark and colour as far as there are.
