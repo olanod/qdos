@@ -2726,11 +2726,9 @@ dependencies = [
  "ash-window",
  "glasses",
  "panels",
- "png",
  "qdos",
  "qdos-shell",
  "rustix 1.1.4",
- "rusty-drm",
  "s4-conduit",
  "winit",
 ]

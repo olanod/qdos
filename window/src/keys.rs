@@ -56,6 +56,7 @@ mod tests {
         }
         assert_eq!(keys(&Pressed::Dead(Some('´')), None, none, false), []);
         assert_eq!(keys(&Pressed::Named(NamedKey::F1), None, none, false), []);
+        assert_eq!(typed("\u{8}a\u{7f}", none), [Key::Char('a')], "no control characters");
     }
 
     /// A key held presses once, and moves on, or types, as it repeats.

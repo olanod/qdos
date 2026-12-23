@@ -1,15 +1,15 @@
 //! The shell in a window of a desktop, for its apps to be used there: the views, the panels
 //! and the GPU's work are the glasses' own (`qdos_shell`), and the mouse and the keyboard
-//! stand for the gaze, the select and the keys. It is not finished: no text is composed, as
-//! for Chinese, nothing is copied, a drag selects or slides nothing, and an app is told
-//! nothing of the system.
+//! stand for the gaze, the select and the keys. It composes no text, as for Chinese, copies
+//! nothing, and a drag selects or slides nothing; an app is told nothing of the system; and
+//! on a desktop that leaves the title bar to the window, as GNOME, it has none.
 
+mod apps;
 mod front;
-mod host;
 mod keys;
 mod look;
 
-use std::{error::Error, mem, process::Command};
+use std::{error::Error, process::Command};
 
 use qdos_shell::{Result, failed, gpu};
 use winit::{
@@ -22,6 +22,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+use apps::Apps;
 use front::Front;
 
 /// The window's size as it opens, and the least, where a panel's text is still easy to read.
@@ -30,17 +31,30 @@ const LEAST: LogicalSize<u32> = LogicalSize::new(800, 600);
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
 
-/// Runs `apps`, and shows their views in a window until it is closed, which ends them.
+/// Runs `apps`, and shows their views, each named as its program is, in a window until it is
+/// closed, which ends them.
 pub fn run(apps: Vec<Command>) -> Result<()> {
-    let mut desktop = Desktop { apps, shown: None, held: ModifiersState::empty(), failed: None };
-    EventLoop::new()?.run_app(&mut desktop)?;
-    desktop.failed.map_or(Ok(()), Err)
+    let events = EventLoop::new()?;
+    let mut shell = Shell {
+        front: Front::new(SIZE.into()),
+        apps: Apps::default(),
+        open: None,
+        held: ModifiersState::empty(),
+        failed: None,
+    };
+    for app in apps {
+        let name = app.get_program().to_string_lossy().rsplit('/').next().unwrap_or_default().to_string();
+        shell.front.connect(&name, shell.apps.start(&name, app)?);
+    }
+    events.run_app(&mut shell)?;
+    shell.failed.map_or(Ok(()), Err)
 }
 
-/// The apps to start and, once the desktop lets it open, the window that shows them.
-struct Desktop {
-    apps: Vec<Command>,
-    shown: Option<Shown>,
+/// The shell, and its window once the desktop lets it open.
+struct Shell {
+    front: Front,
+    apps: Apps,
+    open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
     /// What ended it, if not the user.
@@ -48,35 +62,40 @@ struct Desktop {
 }
 
 /// The window. What draws into it goes before it does.
-struct Shown {
-    front: Front,
+struct Open {
     gpu: gpu::window::Window,
     window: Window,
 }
 
-impl ApplicationHandler for Desktop {
+impl ApplicationHandler for Shell {
     fn resumed(&mut self, desktop: &ActiveEventLoop) {
-        if self.shown.is_none() {
-            match Shown::open(desktop, mem::take(&mut self.apps)) {
-                Ok(shown) => self.shown = Some(shown),
+        if self.open.is_none() {
+            match Open::new(desktop) {
+                Ok(open) => {
+                    self.front.resize(open.window.inner_size().into());
+                    open.window.request_redraw();
+                    self.open = Some(open);
+                }
                 Err(e) => self.fail(desktop, e),
             }
         }
     }
 
     fn window_event(&mut self, desktop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(Shown { front, window, .. }) = &mut self.shown else { return };
+        let (Some(open), front) = (&mut self.open, &mut self.front) else { return };
         match event {
             WindowEvent::CloseRequested => desktop.exit(),
             WindowEvent::RedrawRequested => {
-                if let Some(Err(e)) = self.shown.as_mut().map(Shown::draw) {
+                if let Err(e) = open.draw(front) {
                     self.fail(desktop, e);
                 }
             }
             WindowEvent::Resized(size) => {
                 front.resize(size.into());
-                window.request_redraw();
+                open.window.request_redraw();
             }
+            // Of a button let go of elsewhere nothing is told.
+            WindowEvent::Focused(false) => front.release(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
@@ -85,32 +104,37 @@ impl ApplicationHandler for Desktop {
             }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),
-            WindowEvent::MouseInput { state: ElementState::Released, .. } => front.release(),
-            WindowEvent::MouseInput { button: MouseButton::Left, .. } => front.press(false),
-            WindowEvent::MouseInput { button: MouseButton::Right, .. } => front.press(true),
-            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, down), .. } => {
-                front.swipe([0.0, front.lines(NOTCH * down)]);
-            }
+            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                (MouseButton::Left, ElementState::Pressed) => front.press(),
+                (MouseButton::Right, ElementState::Pressed) => front.grab(),
+                (MouseButton::Left | MouseButton::Right, ElementState::Released) => front.release(),
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, up), .. } => front.wheel(-NOTCH * up),
             WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(by), .. } => front.swipe(by.into()),
             _ => {}
         }
     }
 
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        self.apps.reap();
+    }
+
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.shown = None;
+        self.open = None;
     }
 }
 
-impl Desktop {
+impl Shell {
     fn fail(&mut self, desktop: &ActiveEventLoop, e: Box<dyn Error>) {
         self.failed = Some(e);
         desktop.exit();
     }
 }
 
-impl Shown {
-    fn open(desktop: &ActiveEventLoop, apps: Vec<Command>) -> Result<Shown> {
+impl Open {
+    fn new(desktop: &ActiveEventLoop) -> Result<Open> {
         let window = Window::default_attributes().with_title("qdos").with_inner_size(SIZE).with_min_inner_size(LEAST);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
@@ -123,20 +147,18 @@ impl Shown {
             gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
-        let front = Front::new(apps, window.inner_size().into())?;
-        window.request_redraw();
-        Ok(Shown { front, gpu, window })
+        Ok(Open { gpu, window })
     }
 
-    /// Draws a frame, and asks for the next, but of a window that has no size.
-    fn draw(&mut self) -> Result<()> {
+    /// Draws what `front` shows, and asks for the next frame, but of a window that has no size.
+    fn draw(&mut self, front: &mut Front) -> Result<()> {
         let PhysicalSize { width, height } = self.window.inner_size();
         let size = [width, height];
         if size.contains(&0) {
             return Ok(());
         }
         // Told of no frame that does not show, or the desktop would never ask for the next.
-        self.front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))?;
+        front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))?;
         self.window.request_redraw();
         Ok(())
     }

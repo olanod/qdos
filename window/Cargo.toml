@@ -19,7 +19,4 @@ rustix = { workspace = true, features = ["net", "time"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 
 [dev-dependencies]
-png = "0.18"
-rustix = { workspace = true, features = ["mm"] }
-rusty-drm = { path = "../support/rusty-drm" }
 s4-conduit = { path = "../support/s4-conduit" }

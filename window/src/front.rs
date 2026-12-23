@@ -5,19 +5,19 @@
 
 use std::{
     mem,
-    process::Command,
+    os::fd::OwnedFd,
     time::{Duration, Instant},
 };
 
 use panels::{Gaze, Key};
 use qdos_shell::{
-    Result, clock,
+    clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
     views::Views,
 };
 use rustix::time::ClockId;
 
-use crate::{host::Host, look::Look};
+use crate::look::Look;
 
 /// The colour behind the panels: of an overcast sky, dark enough for the shell's lines beside
 /// them, which are light.
@@ -27,7 +27,6 @@ const HELD: Duration = Duration::from_millis(150);
 
 pub struct Front {
     views: Views,
-    _hosts: Vec<Host>,
     look: Look,
     /// The panels that show anything.
     open: [bool; PANELS],
@@ -43,18 +42,24 @@ pub struct Front {
 }
 
 impl Front {
-    /// The views of `apps`, started, each named as its program is, in a window of `size`.
-    pub fn new(apps: Vec<Command>, size: [u32; 2]) -> Result<Front> {
-        let (mut views, mut hosts) = (Views::default(), Vec::new());
-        for app in apps {
-            let name = app.get_program().to_string_lossy().rsplit('/').next().unwrap_or_default().to_string();
-            let (host, view) = Host::start(app)?;
-            views.connect(&name, view);
-            hosts.push(host);
+    /// A window of `size`, with no views yet.
+    pub fn new(size: [u32; 2]) -> Front {
+        let now = Instant::now();
+        Front {
+            views: Views::for_pointer(),
+            look: Look::new(size),
+            open: [false; PANELS],
+            pointer: None,
+            pulls: false,
+            held: now,
+            turned: 0.0,
+            last: now,
         }
-        let (look, now) = (Look::new(size), Instant::now());
-        let (open, pointer) = ([false; PANELS], None);
-        Ok(Front { views, _hosts: hosts, look, open, pointer, pulls: false, held: now, turned: 0.0, last: now })
+    }
+
+    /// Shows the view of the app `name`, over its conduit `view`.
+    pub fn connect(&mut self, name: &str, view: OwnedFd) {
+        self.views.connect(name, view);
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {
@@ -69,23 +74,33 @@ impl Front {
         self.pointer = at;
     }
 
-    /// The pointer's button went down: its first, or the `other` one.
-    pub fn press(&mut self, other: bool) {
-        match self.pointed().filter(|_| !other) {
+    /// The pointer's button went down.
+    pub fn press(&mut self) {
+        match self.pointed() {
             Some((panel, gaze)) => {
                 self.look.panel = panel;
                 self.views.select(panel, gaze);
             }
-            None => self.pulls = true,
+            None => self.grab(),
         }
+    }
+
+    /// The pointer pulls the ring, wherever it is, until the `release`.
+    pub fn grab(&mut self) {
+        self.pulls = true;
     }
 
     pub fn release(&mut self) {
         self.pulls = false;
     }
 
-    /// The wheel turned, or fingers swiped, for what is under the pointer to move by so many
-    /// of the window's pixels right and down.
+    /// The wheel turned by so many lines of a panel's text, down or, if negative, up.
+    pub fn wheel(&mut self, lines: f32) {
+        self.turned += f64::from(lines * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32);
+    }
+
+    /// Fingers swiped, for what is under the pointer to move by so many of the window's pixels
+    /// right and down.
     pub fn swipe(&mut self, [right, down]: [f32; 2]) {
         // One way at a time, as fingers never go quite straight.
         if right.abs() <= down.abs() {
@@ -94,11 +109,6 @@ impl Front {
             self.look.pull(right * self.look.grain(), self.open);
             self.held = Instant::now() + HELD;
         }
-    }
-
-    /// How many of the window's pixels so many lines of a panel's text are.
-    pub fn lines(&self, lines: f32) -> f32 {
-        lines * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32 / self.look.grain()
     }
 
     pub fn key(&mut self, key: Key) {
@@ -137,29 +147,28 @@ impl Front {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::{
-        env, fs,
-        io::{BufRead, BufReader, BufWriter},
-        os::fd::{FromRawFd, OwnedFd},
-        path::Path,
-        process::Stdio,
-        ptr,
-        sync::mpsc::{Receiver, channel},
+        env,
+        io::{BufRead, BufReader, pipe},
+        os::fd::FromRawFd,
+        process::Command,
+        sync::mpsc::{Receiver, RecvTimeoutError, channel},
         thread,
     };
 
     use qdos::{CONNECTION_FD, System};
-    use qdos_shell::gpu::Gpu;
-    use rustix::mm::{MapFlags, ProtFlags, mmap};
+    use qdos_shell::scene::Level;
     use s4_conduit::s4_rui::{self, App, Cx, ListItem, ViewContext, view};
 
-    use crate::look::tests::seen;
+    use crate::{apps::Apps, look::tests::seen};
 
+    /// The size of a window that shows one panel, and of one that shows those beside it too.
     const SIZE: [u32; 2] = [1280, 800];
+    const WIDE: [u32; 2] = [3200, 800];
     /// The longest an app takes to start, or to answer.
-    const SOON: Duration = Duration::from_secs(20);
+    pub const SOON: Duration = Duration::from_secs(20);
 
     /// A list, which says which row is pressed.
     struct Rows;
@@ -177,52 +186,71 @@ mod tests {
         }
     }
 
-    /// Whether this process is that app, which it is as `rows` starts it.
+    /// Set if this process is that app, to what it does as its connection ends.
     const IS_APP: &str = "QDOS_WINDOW_TEST_APP";
 
+    /// This program as the app, which then `ends`, or `stays`.
+    pub fn app(then: &str) -> Command {
+        let mut app = Command::new(env::current_exe().unwrap());
+        app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, then);
+        app
+    }
+
+    /// No test, but the app, as `app` starts it.
     #[test]
     fn an_app() {
-        if env::var_os(IS_APP).is_some() {
-            // SAFETY: `Host` starts it with its connection there.
+        if let Some(then) = env::var_os(IS_APP) {
+            // SAFETY: `Apps` starts it with its connection there.
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
-            // Until the window ends its connection.
-            let _ = s4_conduit::serve(System::connect(connection).unwrap(), "shell", Rows);
+            // Until the window ends its connection, which it may have before this.
+            if let Ok(system) = System::connect(connection) {
+                let _ = s4_conduit::serve(system, "shell", Rows);
+            }
+            if then == "stays" {
+                thread::sleep(Duration::from_secs(3600));
+            }
         }
     }
 
-    /// The app in a window, once it shows, and the rows that it says are pressed.
-    fn rows() -> (Front, Receiver<u64>) {
-        let mut app = Command::new(env::current_exe().unwrap());
-        app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, "").stdout(Stdio::piped());
-        let mut front = Front::new(vec![app], SIZE).unwrap();
-        let said = BufReader::new(front._hosts[0].process.stdout.take().unwrap());
-        let (tell, told) = channel();
-        thread::spawn(move || {
-            for line in said.lines().map_while(std::result::Result::ok) {
-                if let Some((_, row)) = line.split_once("pressed ") {
-                    let _ = tell.send(row.parse().unwrap());
+    /// As many of the app as there are `names`, in a window of `size`, once they show; and the
+    /// rows that each says are pressed.
+    fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Apps, [Receiver<u64>; N]) {
+        let (mut front, mut apps) = (Front::new(size), Apps::default());
+        let told = names.map(|name| {
+            let (said, stdout) = pipe().unwrap();
+            let mut app = app("ends");
+            app.stdout(stdout);
+            front.connect(name, apps.start(name, app).unwrap());
+            let (tell, told) = channel();
+            thread::spawn(move || {
+                for line in BufReader::new(said).lines().map_while(std::result::Result::ok) {
+                    if let Some((_, row)) = line.split_once("pressed ") {
+                        let _ = tell.send(row.parse().unwrap());
+                    }
                 }
-            }
+            });
+            told
         });
-        wait_for(&mut front);
-        (front, told)
-    }
-
-    /// Waits until an app's view shows, and not only that it starts.
-    fn wait_for(front: &mut Front) {
         let start = Instant::now();
-        while !front.frame(|scene| scene.world.iter().any(|levels| levels.iter().any(|level| !level.solid.is_empty())))
-        {
-            assert!(start.elapsed() < SOON, "it does not show");
+        // Those that only start have no surface yet.
+        let shows = |levels: &&&[Level]| levels.iter().any(|level| !level.solid.is_empty());
+        while front.frame(|scene| scene.world.iter().filter(shows).count()) < N {
+            assert!(start.elapsed() < SOON, "they do not show");
             thread::sleep(Duration::from_millis(5));
         }
+        (front, apps, told)
     }
 
-    /// Presses what is at `at` on the first panel.
-    fn click(front: &mut Front, at: [f32; 2]) {
-        front.point(Some(seen(&front.look, SIZE, 0, at)));
+    /// How far down the panel the middle of the `nth` row that shows is.
+    fn row(nth: f32) -> [f32; 2] {
+        [200.0, (2.0 * nth + 1.0) * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32]
+    }
+
+    /// Presses what is at `at` on `panel`, in a window of `size`.
+    fn click(front: &mut Front, size: [u32; 2], panel: usize, at: [f32; 2]) {
+        front.point(Some(seen(&front.look, size, panel, at)));
         front.frame(|_| ());
-        front.press(false);
+        front.press();
         front.release();
     }
 
@@ -231,30 +259,50 @@ mod tests {
     /// ends with the window.
     #[test]
     fn an_app_is_used_by_mouse_and_keys() {
-        let (mut front, pressed) = rows();
-        let line = VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32;
-        let second = [200.0, 3.0 * line];
-        click(&mut front, second);
+        let (mut front, apps, [pressed]) = rows(["rows"], SIZE);
+        click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(1));
         // Six rows, of two lines each.
-        front.swipe([0.0, -front.lines(12.0)]);
-        click(&mut front, second);
+        front.wheel(12.0);
+        click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
         front.key(Key::Down);
         front.key(Key::Enter);
         assert_eq!(pressed.recv_timeout(SOON), Ok(8));
-        drop(front);
-        assert!(pressed.recv_timeout(SOON).is_err(), "it ended");
+        drop((front, apps));
+        assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
+    }
+
+    /// Of two apps, a click on either is for that one, which turns to be ahead, and so are the
+    /// keys from then on.
+    #[test]
+    fn the_app_clicked_has_the_keys() {
+        let (mut front, _apps, pressed) = rows(["one", "two"], WIDE);
+        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        for (app, panel) in [(0, 0), (1, beside), (0, 0)] {
+            click(&mut front, WIDE, panel, row(1.0));
+            assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
+            for (key, row) in [(Key::Down, 2), (Key::Up, 1)] {
+                front.key(key);
+                front.key(Key::Enter);
+                assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
+            }
+            front.last -= Duration::from_secs(5);
+            front.frame(|_| ());
+            let [x, _] = seen(&front.look, WIDE, panel, [VIEWPORT.pixel_width as f32 / 2.0, 0.0]);
+            assert!((x - WIDE[0] as f32 / 2.0).abs() < 1.0, "{app}: {x}");
+        }
+        assert!(pressed.iter().all(|pressed| pressed.try_recv().is_err()));
     }
 
     /// The pointer beside the panels pulls the ring round, and on a panel does not. Let go of,
     /// it comes back to the one that shows.
     #[test]
     fn a_drag_pulls_the_ring() {
-        let (mut front, _) = rows();
+        let (mut front, _apps, _) = rows(["rows"], SIZE);
         for (from, pulls) in [([640.0, 400.0], false), ([2.0, 2.0], true)] {
             front.point(Some(from));
-            front.press(false);
+            front.press();
             front.point(Some([from[0] + 300.0, from[1]]));
             front.frame(|_| ());
             let [_, _, z] = front.look.orientation().rotate([0.0, 0.0, -1.0]);
@@ -264,38 +312,5 @@ mod tests {
         front.last -= Duration::from_secs(5);
         front.frame(|_| ());
         assert!(front.look.orientation().rotate([0.0, 0.0, -1.0])[2] < -0.9999);
-    }
-
-    /// The app whose program is in `QDOS_APP`, in windows of some sizes, for someone to look
-    /// at: `pictures/window-<width>.png` in the target folder.
-    #[test]
-    #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER, and an app's program in QDOS_APP"]
-    fn a_window_is_drawn_as_pictures() {
-        let [driver, app] = ["QDOS_VULKAN_DRIVER", "QDOS_APP"].map(|name| env::var_os(name).expect(name));
-        let cards = fs::read_dir("/dev/dri").unwrap().flatten().map(|entry| entry.path());
-        let card = cards.filter(|path| path.to_string_lossy().starts_with("/dev/dri/card")).min().expect("a card");
-        let (card, gpu) = (rusty_drm::open(card).unwrap(), Gpu::open(Path::new(&driver), &panels::ATLAS).unwrap());
-        let mut front = Front::new(vec![Command::new(app)], SIZE).unwrap();
-        wait_for(&mut front);
-        for [width, height] in [SIZE, [800, 600], [1920, 1080]] {
-            front.resize([width, height]);
-            let dumb = rusty_drm::create_dumb(&card, width, height).unwrap();
-            let dmabuf = rusty_drm::export(&card, dumb.handle).unwrap();
-            let (size, pitch) = (dumb.size as usize, dumb.pitch);
-            // SAFETY: a shared mapping of the buffer, never unmapped.
-            let map = unsafe { mmap(ptr::null_mut(), size, ProtFlags::READ, MapFlags::SHARED, &dmabuf, 0) }.unwrap();
-            let mut target = gpu.target(dmabuf, dumb.size, width, height, pitch).unwrap();
-            front.frame(|scene| gpu.draw(&mut target, scene)).unwrap();
-            thread::sleep(Duration::from_millis(200));
-            let rows = (0..height).flat_map(|y| (0..width).map(move |x| (y * pitch + x * 4) as usize));
-            // SAFETY: within the mapping, the GPU done with it.
-            let rgb = rows.flat_map(|at| [2, 1, 0].map(|c| unsafe { map.cast::<u8>().add(at + c).read_volatile() }));
-            let pictures = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
-            fs::create_dir_all(&pictures).unwrap();
-            let file = fs::File::create(pictures.join(format!("window-{width}.png"))).unwrap();
-            let mut png = png::Encoder::new(BufWriter::new(file), width, height);
-            png.set_color(png::ColorType::Rgb);
-            png.write_header().unwrap().write_image_data(&rgb.collect::<Vec<_>>()).unwrap();
-        }
     }
 }
