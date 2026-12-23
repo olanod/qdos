@@ -192,7 +192,11 @@ pub(crate) const PILL: usize = 1 + 4;
 /// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
 /// every state.
 pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
-    let layout = Layout::new(&document(root), SHELL);
+    assert_document_readable(&document(root));
+}
+
+pub(crate) fn assert_document_readable(document: &Document) {
+    let layout = Layout::new(document, SHELL);
     let focuses = layout.items.iter().map(Item::target).filter(Option::is_some);
     for focus in [None].into_iter().chain(focuses) {
         let view = drawn(&layout, focus);

@@ -1,5 +1,6 @@
 //! `s4.listbox`: a scroll of its rows, which are texts, numbered from where its
-//! collection starts. The selected one is chosen, with a check at its end.
+//! collection starts. The selected one is chosen, with a check at its end; one disabled is
+//! dimmed, and is not pressed.
 //! The height of the collection's own scroll is dropped.
 
 use s4_protocol::WidgetInstance;
@@ -27,16 +28,20 @@ impl Tree {
     }
 
     /// A row of its list, which `press` selects, and which is chosen while the list's value
-    /// is `index`; a scroll reveals the one the app selects. The room for its check is kept while it is not, so that a list does
-    /// not widen as its selection moves.
+    /// is `index`; a scroll reveals the one the app selects. The room for its check is kept
+    /// while it is not, so that a list does not widen as its selection moves.
     fn row(&mut self, node: &WidgetInstance, index: f64, press: Press, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
-        let on = Some((index..=index, surface(CHOSEN)));
-        let what = surface(Surface::default());
-        let row = Item { reveal: press.selected, press: Some(press), on, ..Item::new(Some(node.id), what) };
+        let (press, chosen, role) = match node.flag("disabled") {
+            Some(true) => (None, Surface { fill: Some(Role::Surface), ..Surface::default() }, Role::Faint),
+            _ => (Some(press), CHOSEN, Role::Text),
+        };
+        let on = Some((index..=index, surface(chosen)));
+        let reveal = press.as_ref().is_some_and(|press| press.selected);
+        let row = Item { press, reveal, on, ..Item::new(Some(node.id), surface(Surface::default())) };
         let inside = self.add(row, self.control(node, at), at)?;
-        let text = self.text(node.text("text").unwrap_or_default(), em, Role::Text);
+        let text = self.text(node.text("text").unwrap_or_default(), em, role);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
         let check = Some((index..=index, What::Icon(Icon::Check, Role::Accent)));
         self.add(Item { on: check, ..Item::new(None, ROOM) }, square(em), inside).map(drop)
@@ -109,9 +114,29 @@ mod tests {
         assert_eq!(rows, [2.0]);
     }
 
-    /// Its rows can be read, chosen or not.
+    /// A row that is disabled is no target, and the ones after it keep their index.
+    #[test]
+    fn a_disabled_row_is_no_target() {
+        let list = with_disabled(1);
+        let id = list.id;
+        let view = drawn(&laid_out(&committed(list)), None);
+        assert_eq!(view.targets().iter().map(|&(target, _)| target).collect::<Vec<_>>(), [row(id, 0), row(id, 2)]);
+        assert_eq!(rows(&view), [0, 2]);
+        assert_eq!(level(&view).ink.iter().filter(|quad| quad.color == Role::Faint.color()).count(), 1);
+    }
+
+    /// Rows a, b and c, the first selected, and the one at `at` disabled.
+    fn with_disabled(at: usize) -> WidgetInstance {
+        let list = view::list(["a", "b", "c"].map(ListItem::new).to_vec(), |_| ()).selected(0).build();
+        let mut list = s4_rui::View::new(list).into_protocol();
+        list.children[0].children[at].props.insert("disabled".into(), Value::Bool(true));
+        list
+    }
+
+    /// Its rows can be read, chosen or not, disabled or not.
     #[test]
     fn a_list_can_be_read() {
-        assert_readable(view::list(["a", "b"].map(ListItem::new).to_vec(), |_| ()).selected(0).build());
+        assert_document_readable(&committed(with_disabled(0)));
+        assert_document_readable(&committed(with_disabled(1)));
     }
 }
