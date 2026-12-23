@@ -40,12 +40,14 @@ pub struct Settings {
     /// Its size as it opens, and the least it may have, in the desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
+    /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
+    pub world: bool,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is.
+    /// Of a size where a panel's text is easy to read, and the least still is; with the world.
     pub fn new(title: &str, id: &str) -> Settings {
-        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600] }
+        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600], world: true }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -124,6 +126,9 @@ impl ApplicationHandler for Shell {
                 }
             }
             WindowEvent::Resized(size) => front.resize(size.into()),
+            // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
+            // is out of sight.
+            WindowEvent::Occluded(hidden) => front.hidden(hidden),
             // Of a button let go of elsewhere nothing is told.
             WindowEvent::Focused(false) => front.release(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
@@ -147,7 +152,7 @@ impl ApplicationHandler for Shell {
     }
 
     /// After whatever happened: closes the window once all apps ended, or says that one crashed;
-    /// and asks for a frame if one is due, but of a window with no size.
+    /// and asks for a frame if one is due, but of a window that is minimised or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         if self.apps.reap() {
             match self.apps.went() {
@@ -155,9 +160,11 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
-        let Some(Open { window, .. }) = &self.open else { return };
+        let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
-        let due = self.front.due().filter(|_| !size.contains(&0));
+        // X11 doesn't say that a window is hidden as it is minimised.
+        let unseen = size.contains(&0) || window.is_minimized() == Some(true);
+        let due = self.front.due(gpu.has_world()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
                 window.request_redraw();
@@ -197,7 +204,7 @@ impl Open {
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
             let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
+            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS, settings.world)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })
