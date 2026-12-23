@@ -57,8 +57,8 @@
 //! the user types there. So no view gets a key that was not for it, but a key may be lost: any
 //! that the user presses with the head turned to another view before the last took all it was
 //! given, unless they are typing there; one for which there is no room, as may be a select; one
-//! that comes before its view's first layout; and one that no view is there for, as one ended or
-//! has yet to come.
+//! that comes before its view's first layout; one that is typed on once its field has gone; and
+//! one that no view is there for, as one ended or has yet to come.
 //!
 //! What follows a key that is lost, as a password after a Tab, would go in the wrong field. So
 //! from then on the keys are for no view, until a select, or an Escape, which does only that.
@@ -653,16 +653,19 @@ impl Viewer {
         for input in inputs {
             match input {
                 Input::Gaze(gaze) => drawn |= self.look(gaze, now),
-                Input::Key { key, faced, .. }
-                    if !self.lost && self.shown.is_some() && (faced || self.kept.typing()) =>
-                {
+                Input::Key { key, faced, .. } if !self.lost && self.takes_keys() && (faced || self.kept.typing()) => {
                     let elsewhere = !faced && key != Key::Escape;
                     drawn |=
                         self.does(client, elsewhere, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
+                    if !repeat {
+                        // In a field that has gone.
+                        self.kept.set_typing(false);
+                    }
                     self.taken(self.lost);
+                    drawn |= self.draw();
                 }
                 Input::Select(gaze) => {
                     drawn |= self.look(Some(gaze), now);
@@ -709,6 +712,13 @@ impl Viewer {
             self.dwell = on.map(|on| (on, now + DWELL));
         }
         self.draw()
+    }
+
+    /// Whether there is anything here for a key: the view shows, and what the user is typing in, if
+    /// they are, is still there.
+    fn takes_keys(&self) -> bool {
+        let is_field = |Laid { layout, .. }: &Laid| self.kept.focus().is_some_and(|focus| layout.is_field(focus));
+        self.shown.as_ref().is_some_and(|shown| !self.kept.typing() || is_field(shown))
     }
 
     /// Takes it that a key or a select was taken, once whether the next are for the view alone is
@@ -2768,6 +2778,56 @@ pub(crate) mod tests {
         while !inputs.take().unwrap().is_empty() {}
         assert!(views.gaze(0, None));
         assert_eq!(inputs.take().unwrap(), [Input::KeysOut(true)]);
+    }
+
+    /// A field for a PIN, which goes once anything is typed in it, and one for a name: the texts
+    /// typed in either.
+    #[derive(Clone, Default)]
+    struct Goes([Arc<Mutex<Vec<String>>>; 2]);
+
+    impl App for Goes {
+        type Message = (usize, String);
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<(usize, String)> {
+            let text = |text: &str| Value::Text(text.into());
+            let field = |id, n| {
+                let field = s4_rui::extension::node(Id::root(id), "s4.field", 1).unwrap();
+                field.prop("type", text("text")).prop("value", text("")).on_input(move |text| (n, text))
+            };
+            let pin = self.0[0].lock().unwrap().is_empty().then(|| field("pin", 0));
+            let page = pin.into_iter().fold(view::column(), |page, pin| page.child(pin));
+            s4_rui::View::new(page.child(field("name", 1)))
+        }
+
+        fn update(&mut self, (n, text): (usize, String), _cx: &mut Cx<(usize, String)>) {
+            self.0[n].lock().unwrap().push(text);
+        }
+    }
+
+    /// Once the field typed in has gone, what is typed on is for none, whether it types or is a
+    /// Tab, and so is what follows, until Escape; which ends the typing at once if nothing was.
+    #[test]
+    fn a_key_for_a_field_that_has_gone_is_lost() {
+        for on in [&[][..], &[Key::Char('2')], &[Key::Tab], &[Key::Enter]] {
+            let app = Goes::default();
+            let mut steps = Steps::new(app.clone());
+            steps.keys(&[Key::Tab, Key::Char('1')]);
+            steps.settle();
+            steps.lay_out();
+            let held = Input::Key { key: Key::Backspace, faced: true, repeat: true };
+            steps.viewer.input(&mut steps.client, [held], Instant::now()).unwrap();
+            assert!(!steps.viewer.lost && steps.viewer.kept.typing());
+            steps.keys(on);
+            assert!(!steps.viewer.kept.changed(), "it is drawn as it is");
+            if !on.is_empty() {
+                steps.keys(&[Key::Tab, Key::Char('3')]);
+                assert!(steps.viewer.shared.ignores.load(Ordering::Relaxed), "{on:?}");
+            }
+            steps.keys(&[Key::Escape, Key::Tab]);
+            steps.keys(&typing("ok"));
+            steps.settle();
+            assert_eq!(app.0.map(|texts| texts.lock().unwrap().clone()), [vec!["1"], vec!["o", "ok"]], "{on:?}");
+        }
     }
 
     /// A shell that waits is woken as a view begins to ignore keys, and as it ends.

@@ -235,16 +235,16 @@ it out, as the VMs have no GPU it draws with.
   ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
   select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
   the head turned elsewhere, or once a press of a key is lost: one with no view there, one
-  that comes before the app's first layout, one for which there is no room, or any with
-  the head turned from the last view before that took all it was given, unless the user
-  types there. Once a key went nowhere so, the panel that was ahead says it, and what
-  ends it, whatever else it shows
+  that comes before the app's first layout, one typed on once its field has gone, one for
+  which there is no room, or any with the head turned from the last view before that took
+  all it was given, unless the user types there. Once a key went nowhere so, the panel
+  that was ahead says it, and what ends it, whatever else it shows
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
-  focus only once the gaze or Tab puts it there. A scroll with
-  more to show has a pill to press at that edge, a page at a time, as PageUp and
-  PageDown do; of a long collection the app sends the part it is told shows, with
-  some around it, and bars show where the rest will be
-  ([scroll.rs](../support/panels/src/view/scroll.rs)). The gaze, the point of that
+  focus only once the gaze or Tab puts it there. A scroll with more to show
+  has a pill to press at that edge, a page at a time, as PageUp and PageDown do; of a
+  long collection the app sends the part it is told shows, with some around it, and bars
+  show where the rest will be ([scroll.rs](../support/panels/src/view/scroll.rs)). The
+  gaze, the point of that
   panel under the reticle while glasses track the head, goes to the view too: once it
   comes on a target anew and rests there 150 ms, it moves the focus there. It finds
   what is raised where the look passes its plane. It presses only by the glasses'
