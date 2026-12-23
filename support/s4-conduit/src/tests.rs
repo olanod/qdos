@@ -236,14 +236,29 @@ impl App for Latch {
     }
 }
 
+/// How many columns and lines its view has.
+struct Size;
+
+impl App for Size {
+    type Message = ();
+
+    fn view(&self, context: &ViewContext) -> View<()> {
+        View::new(view::text(format!("{} by {}", context.columns(), context.rows())))
+    }
+
+    fn update(&mut self, _none: (), _cx: &mut Cx<()>) {}
+}
+
 /// Two connected ends of a conduit.
 fn pair() -> (OwnedFd, OwnedFd) {
     socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
 }
 
+const VIEWPORT: Viewport = Viewport { columns: 40, rows: 12, pixel_width: 640, pixel_height: 372 };
+
 /// A shell over `socket`, its hello sent.
 fn shell(socket: OwnedFd) -> Client {
-    Client::connect(socket, Viewport { columns: 40, rows: 12, pixel_width: 640, pixel_height: 372 }).unwrap()
+    Client::connect(socket, VIEWPORT).unwrap()
 }
 
 /// A shell and an app's view, connected, the shell's hello sent.
@@ -407,6 +422,28 @@ fn an_event_with_no_room_is_not_sent() {
     turn(&mut server);
     assert_eq!(client.try_recv().unwrap(), None);
     assert_eq!(client.acknowledged(), full + 1);
+}
+
+/// The app's view goes by the size it was last told, once it has sent a document, and with room for
+/// that.
+#[test]
+fn an_app_is_told_a_new_size_of_its_view() {
+    let (mut client, mut server) = connect(Size);
+    let small = Viewport { columns: 20, rows: 30, ..VIEWPORT };
+    assert!(!client.resize(small).unwrap(), "no document to tell it of");
+    hello(&mut client, &mut server);
+    assert!(node(&client, "text", "40 by 12").is_some());
+    assert!(client.resize(small).unwrap());
+    turn(&mut server);
+    assert_eq!(patch(&mut client).input_ack, 1);
+    assert!(node(&client, "text", "20 by 30").is_some());
+
+    let told = (0..).take_while(|_| client.resize(VIEWPORT).unwrap()).count();
+    for _ in 0..told {
+        turn(&mut server);
+        client.try_recv().unwrap();
+    }
+    assert!(node(&client, "text", "40 by 12").is_some());
 }
 
 /// The shell reduces one change a call, a document or a patch with operations,
