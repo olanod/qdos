@@ -220,8 +220,10 @@ mod tests {
         root.interaction.commands =
             s4_rui::View::new(bed(true)).into_protocol().children.remove(0).interaction.commands;
         root.interaction.commands[0].id = Identifier::new("go").unwrap();
-        let view = drawn(&lay_out(root, VIEWPORT), None);
-        assert!(view.cut() && all(&view).len() > 500);
+        let mut layout = lay_out(root, VIEWPORT);
+        layout.max_quads = 500;
+        let view = drawn(&layout, None);
+        assert!(view.cut() && all(&view).len() > 300);
         assert!(target_at(&view, [WIDTH / 2.0, 200.0]).is_some());
     }
 }

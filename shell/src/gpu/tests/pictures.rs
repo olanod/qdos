@@ -116,6 +116,7 @@ fn views_are_drawn_as_pictures() {
         ("tabs-focused", drawn_as(tabs(), Some(11))),
         ("text", drawn_as(text(), None)),
         ("text-aligned", drawn_as(aligned_text(), None)),
+        ("text-long-words", drawn_as(long_words(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
         ("toggles-checkbox-focused", drawn_as(toggles(), Some(0))),
@@ -214,6 +215,20 @@ fn aligned_text() -> Node<()> {
     page("Three beds")
         .child(row)
         .child(view::text("Seeds for next year\nare on the shelf").align(CrossAlign::Center))
+        .into()
+}
+
+/// Words wider than the card, the row and the column of a table that they are in.
+fn long_words() -> Node<()> {
+    let address = "https://example.org/library/seeds/beans/climbing/sown-in-may/along-the-wall";
+    let card = |name, text| {
+        let card = view::card().header(view::text(name)).body(view::text(text)).build();
+        card.grow(1.0).width_units(20.0)
+    };
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    page("Seeds")
+        .row(|row| row.gap(1.0).child(card("Address", address)).child(card("Fingerprint", hash)))
+        .row(|row| row.gap(1.0).text("Beans").text(format!("{address}/{hash}")).text("Harvested in September"))
         .into()
 }
 

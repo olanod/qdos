@@ -451,9 +451,11 @@ fn what_is_chosen_goes_over_under_the_labels() {
 fn the_quads_are_capped() {
     let most = 2 * 40 * 12 + 64;
     assert_eq!(max_quads(VIEWPORT), most + PILL_QUADS);
-    let layout = laid_out(&document((0..12).fold(view::column(), |column, _| column.text("i".repeat(200)))));
+    let mut layout = laid_out(&document((0..12).fold(view::column(), |column, _| column.text("i".repeat(200)))));
+    assert_eq!(layout.max_quads, max_quads(VIEWPORT));
+    layout.max_quads = 500 + PILL_QUADS;
     let view = drawn(&layout, None);
-    assert_eq!(all(&view).len(), most);
+    assert_eq!(all(&view).len(), 500);
     assert!(view.cut());
     assert_in_panel(&view);
 

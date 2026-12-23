@@ -52,7 +52,7 @@ use crate::{
     cut, measure,
     over::{EDGE, Over},
     press::{Does, Press},
-    wrap,
+    widest_word, wrap,
 };
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
@@ -77,6 +77,8 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
+/// The widest a word is, in ems, for which a text asks for room enough not to break it.
+const LONG_WORD: f32 = 12.0;
 
 /// An app's document laid out in a panel, once for each revision of it, to be
 /// drawn ([`Layout::draw`]).
@@ -360,7 +362,7 @@ impl Text {
     pub fn measure(&self, available: AvailableSpace) -> Size<f32> {
         let width = match available {
             AvailableSpace::Definite(width) => width.max(0.0),
-            AvailableSpace::MinContent => 0.0,
+            AvailableSpace::MinContent => widest_word(&self.text).min(LONG_WORD) * self.size,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
         if self.one_line {

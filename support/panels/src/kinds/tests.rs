@@ -94,6 +94,32 @@ fn aligned_lines_are_drawn_over() {
     assert!(solid(CrossAlign::Center) < solid(CrossAlign::Start));
 }
 
+/// A word breaks where it is wider than its box, and in a row it leaves room for the words
+/// beside it, which stay whole; all of each is drawn, within its box.
+#[test]
+fn a_word_wider_than_its_box_is_broken() {
+    let word = "https://example.org/seeds/".repeat(8);
+    let lines = |name: &str, layout: &crate::Layout| {
+        let [from, to] = rect_of(layout, name);
+        assert!(from[0] >= 0.0 && to[0] <= WIDTH + 0.01, "{name}: {from:?} {to:?}");
+        ((to[1] - from[1]) / (crate::LINE_HEIGHT * EM)).round()
+    };
+    let glyphs = |layout: &crate::Layout| {
+        let view = drawn(layout, None);
+        assert!(!view.cut());
+        assert_in_panel(&view);
+        all(&view).len() - SURFACE
+    };
+    let layout = laid_out(&document(view::column().text(word.clone())));
+    assert!(lines(&word, &layout) > 1.0);
+    assert_eq!(glyphs(&layout), word.len());
+    let row = view::row().align(CrossAlign::Start).text("Packing").text(word.clone()).text("Harvest");
+    let layout = laid_out(&document(row));
+    assert_eq!(["Packing", "Harvest"].map(|name| lines(name, &layout)), [1.0; 2]);
+    assert!(lines(&word, &layout) > 1.0);
+    assert_eq!(glyphs(&layout), word.len() + 14);
+}
+
 /// Where the glyph of H ends in the atlas.
 fn h_uv() -> f32 {
     crate::quads("H", 1.0, [0.0; 2], [0; 4]).next().unwrap().uv[1][0]
