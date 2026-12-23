@@ -8,7 +8,7 @@ use glasses::NECK;
 use panels::Key;
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
-    s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, Tone, view},
+    s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, SortDirection, TableCell, TableRow, Tone, view},
 };
 
 use super::*;
@@ -69,6 +69,11 @@ fn views_are_drawn_as_pictures() {
         ("spinners", drawn_as(spinners(), None)),
         ("splitter", drawn_as(splitter(), None)),
         ("status-bars", drawn_as(status_bars(), None)),
+        ("table", drawn_as(table(2, vec![]), None)),
+        ("table-focused", drawn_as(table(0, vec![]), Some(1))),
+        ("table-scrolled", drawn_as(table(30, vec![]), Some(30))),
+        ("table-shares", drawn_as(table(2, vec![3.0, 1.0, 1.0, 2.0]), Some(5))),
+        ("table-wide", drawn_as(wide_table(), None)),
         ("tabs", drawn_as(tabs(), None)),
         ("tabs-focused", drawn_as(tabs(), Some(11))),
         ("text", drawn_as(text(), None)),
@@ -98,6 +103,43 @@ fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, panels: &Panels) {
     let (mut target, pixel) = buffer(card, gpu, width, height);
     drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, panels, &[])).unwrap());
     write(name, [width, height], pixel);
+}
+
+/// The hours of a workshop: `more` rows after the first, and columns by `shares`, or as wide
+/// as what is in them.
+fn table(more: u64, shares: Vec<f64>) -> Node<()> {
+    let row = |name: &str, place: &str, hours: &str, (state, tone): (&str, _)| {
+        TableRow::new(vec![
+            TableCell::text(name),
+            TableCell::text(place),
+            TableCell::text(hours),
+            TableCell::badge(state, tone),
+        ])
+    };
+    let (done, going) = (("Done", Tone::Success), ("Under way", Tone::Info));
+    let mut rows = vec![
+        row("Bookshelf", "Library", "12.5", done),
+        row("Garden bench, with a back and room for four", "Garden", "31", going),
+        row("Lamp", "Hall", "2.25", ("Waits for wood", Tone::Warn)),
+        row("Picture frames", "Hall", "4", done),
+    ];
+    rows.extend((0..more).map(|n| row(&format!("Drawer {n}"), "Kitchen", "1.5", ("Planned", Tone::Neutral))));
+    let table = view::table(vec!["Work", "Place", "Hours", "State"], rows, |_| (), |_| ());
+    let table = table.selected(1).sort(1, SortDirection::Asc).col_widths(shares);
+    page("Workshop").child(table.build()).text("Under it").into()
+}
+
+/// As many columns as a panel has room for, and long words in them.
+fn wide_table() -> Node<()> {
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let cols: Vec<_> = ["Plant"].into_iter().chain(days).chain(["Notes"]).collect();
+    let row = |plant: &str, note: &str| {
+        let water = days.iter().enumerate().map(|(n, _)| if n % 3 == 0 { "0.5 l" } else { "—" });
+        TableRow::new([plant].into_iter().chain(water).chain([note]).map(TableCell::text).collect())
+    };
+    let rows =
+        vec![row("Basil", "By the window, and never in the cold"), row("Tomatoes", "Tie them up"), row("Mint", "")];
+    page("Watering").child(view::table(cols, rows, |_| (), |_| ()).build()).into()
 }
 
 fn text() -> Node<()> {

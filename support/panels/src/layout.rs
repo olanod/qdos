@@ -6,7 +6,8 @@
 //!
 //! Text is cut, in the tree's order, to what a panel could show: each text to a
 //! few times the viewport's cells, and all of them to [`MAX_TEXT`] bytes. A text
-//! cut ends with `…`, and [`Layout::cut`] counts them.
+//! cut ends with `…`, and [`Layout::cut`] counts them; but not a text of one line that
+//! ends so where there is no room for all of it.
 //!
 //! The tree is ours, laid out through taffy's traits, so that its work is bounded.
 //! Taffy lays a node out again for each size it is asked about that it has not
@@ -41,7 +42,7 @@ use taffy::{
     TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, press::Press, wrap};
+use crate::{CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure, press::Press, wrap};
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
 /// four for each node of the largest document an app may send.
@@ -58,8 +59,6 @@ pub(crate) const MAX_MEASURED: usize = 1 << 20;
 /// keeps for each cell of the viewport, more than a panel shows.
 pub(crate) const MAX_TEXT: usize = MAX_MEASURED / 16;
 pub(crate) const CHARS_PER_CELL: usize = 4;
-/// What ends a text that was cut.
-const CUT: &str = "…";
 /// The most units a length, a gap or a padding has, more than a panel holds, and
 /// the largest growth; and the most pixels a panel or a text has either way.
 const MAX_UNITS: f32 = 4096.0;
@@ -130,6 +129,7 @@ impl Layout {
             group: None,
             size: 1.0,
             role: Role::Text,
+            one_line: false,
         };
         tree.node(&document.root, root);
         tree.close();
@@ -166,6 +166,15 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
+        // By more than a pixel, which rounding may take.
+        let past = |item: &&Item| {
+            let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
+            let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
+                return false;
+            };
+            right > to_x + 1.0 || bottom > to_y + 1.0
+        };
+        let cut = cut + items.iter().filter(past).count();
         (Self { items, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
 
@@ -199,10 +208,14 @@ impl Layout {
     }
 
     /// Where the focus enters `node`, a group or what has targets of its own: its selected
-    /// target, or else its first, if any.
+    /// target, or else its first, if any. A node is a group before it is one with targets: so a
+    /// table is entered at its rows, and its headers, targets of its own in another group, not.
     pub(crate) fn entry(&self, node: NodeId) -> Option<Target> {
-        let presses = || self.presses().filter(|press| press.group == node || press.target.node == node);
-        Some(presses().find(|press| press.selected).or_else(|| presses().next())?.target)
+        let enter = |of: fn(&Press) -> NodeId| {
+            let presses = || self.presses().filter(|press| of(press) == node);
+            presses().find(|press| press.selected).or_else(|| presses().next())
+        };
+        Some(enter(|press| press.group).or_else(|| enter(|press| press.target.node))?.target)
     }
 }
 
@@ -253,6 +266,8 @@ pub(crate) struct Text {
     pub text: String,
     pub size: f32,
     pub role: Role,
+    /// Whether it is one line, which ends with [`CUT`] where there is no room for all of it.
+    pub one_line: bool,
     /// Its lines, by where they are in it, and the widest, in pixels.
     pub lines: Vec<Range<usize>>,
     pub widest: f32,
@@ -260,7 +275,7 @@ pub(crate) struct Text {
 
 impl Text {
     fn new(text: String, size: f32, role: Role) -> Self {
-        Text { text, size, role, lines: Vec::new(), widest: 0.0 }
+        Text { text, size, role, one_line: false, lines: Vec::new(), widest: 0.0 }
     }
 
     /// The height of one of its lines, in pixels.
@@ -273,10 +288,18 @@ impl Text {
         self.lines.get(line).and_then(|range| self.text.get(range.clone()))
     }
 
-    /// Wraps it to `width` pixels, as it shows.
+    /// Wraps it to `width` pixels, as it shows; or if it is one line, cuts it there, which is
+    /// not counted.
     fn wrap(&mut self, width: f32) {
+        let mut width = (width + SLACK) / self.size;
+        if self.one_line {
+            if let Some(kept) = cut(&self.text, width) {
+                self.text = [kept, CUT].concat();
+            }
+            width = f32::INFINITY;
+        }
         let start = self.text.as_ptr().addr();
-        let lines = wrap(&self.text, (width + SLACK) / self.size);
+        let lines = wrap(&self.text, width);
         let (lines, widest) = lines.fold((Vec::new(), 0.0f32), |(mut lines, widest), line| {
             let from = line.text.as_ptr().addr().saturating_sub(start);
             lines.push(from..from.saturating_add(line.text.len()));
@@ -292,6 +315,10 @@ impl Text {
             AvailableSpace::MinContent => 0.0,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
+        if self.one_line {
+            let whole = (measure(&self.text) * self.size).min(MAX_PIXELS);
+            return Size { width: whole.min(width), height: self.line_height() };
+        }
         let lines = wrap(&self.text, (width + SLACK) / self.size);
         let (lines, widest) = lines.fold((0, 0.0f32), |(lines, widest), line| (lines + 1, widest.max(line.width)));
         let [width, height] = [widest * self.size, lines as f32 * self.line_height()].map(|t| t.min(MAX_PIXELS));
@@ -315,6 +342,8 @@ pub(crate) struct Surface {
 pub(crate) enum What {
     /// A box of others, on a surface.
     Box(Surface),
+    /// A box whose children are clipped to it: one that ends past it counts as cut.
+    Clip,
     /// A box whose children are clipped to it and scrolled.
     Scroll,
     /// A volume, whose boxes the shell draws in 3D.
@@ -329,7 +358,7 @@ impl What {
     pub fn text(&self) -> Option<&Text> {
         match self {
             What::Text(text) => Some(text),
-            What::Box(_) | What::Scroll | What::Volume | What::Icon(..) => None,
+            What::Box(_) | What::Clip | What::Scroll | What::Volume | What::Icon(..) => None,
         }
     }
 }
@@ -421,6 +450,8 @@ pub(crate) struct At {
     /// In ems of the body's.
     pub size: f32,
     pub role: Role,
+    /// Whether each text there is one line, cut where there is no room for all of it.
+    one_line: bool,
 }
 
 impl At {
@@ -458,6 +489,11 @@ impl At {
     /// The same place, where text, however deep in what is put there, is of `size` and `role`.
     pub fn look(self, size: f32, role: Role) -> Self {
         At { size, role, ..self }
+    }
+
+    /// The same place, where each text, however deep in what is put there, is one line.
+    pub fn one_line(self) -> Self {
+        At { one_line: true, ..self }
     }
 }
 
@@ -506,7 +542,7 @@ impl Tree {
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where
     /// what is in it goes. None if the layout is full.
-    pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<At> {
+    pub fn add(&mut self, mut entry: Item, style: Style, at: At) -> Option<At> {
         let item = self.items.len();
         if item >= MAX_ITEMS {
             self.cut += 1;
@@ -520,6 +556,9 @@ impl Tree {
             aligned: style.align_items.is_some(),
             ..at
         };
+        if let What::Text(text) = &mut entry.what {
+            text.one_line = at.one_line;
+        }
         let press = entry.press.map(|press| match press.target.part {
             Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
             _ => press,
@@ -555,7 +594,7 @@ impl Tree {
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
             let (end, parent, scroll) = (item.end, item.parent, holds || item.what == What::Scroll);
-            if let (What::Box(_), true, Some(node)) = (&item.what, holds, self.nodes.get_mut(i)) {
+            if let (What::Box(_) | What::Clip, true, Some(node)) = (&item.what, holds, self.nodes.get_mut(i)) {
                 node.style.min_size = Size::from_lengths(0.0, 0.0);
             }
             let Some(parent) = parent else { continue };

@@ -41,6 +41,7 @@ mod splitter;
 mod status_bar;
 mod stepper;
 mod steps;
+mod table;
 mod tabs;
 mod toggle;
 
@@ -103,7 +104,7 @@ impl Tree {
             CoreWidget::Card => self.card(node, at),
             CoreWidget::Splitter => self.splitter(node, at),
             CoreWidget::Tabs => self.tabs(node, at),
-            CoreWidget::Table => self.other(node, at),
+            CoreWidget::Table => self.table(node, at),
             CoreWidget::Listbox => self.listbox(node, at),
             CoreWidget::Term => self.other(node, at),
             CoreWidget::WindowWorkspace => self.other(node, at),

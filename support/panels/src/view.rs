@@ -161,7 +161,7 @@ impl Pen {
     /// filled with `ground`. None once the view is full.
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
-            What::Scroll | What::Volume => Some(()),
+            What::Clip | What::Scroll | What::Volume => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
             What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: role.color() }),
@@ -421,6 +421,7 @@ impl Layout {
                     open.push(i);
                     self.within(item, offsets.get(i).copied().unwrap_or_default() as f32, within, kept)
                 }
+                (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
                     clip: if holds { intersect(clip, rect) } else { clip },

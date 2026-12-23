@@ -3,7 +3,7 @@
 //! dimmed, and is not pressed.
 //! The height of the collection's own scroll is dropped.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{LayoutSpec, WidgetInstance};
 use taffy::{JustifyContent, Style};
 
 use super::{Props, looks::*};
@@ -12,6 +12,9 @@ use crate::{
     layout::{At, Item, Surface, Tree, What},
     press::Press,
 };
+
+/// How what is in a row shares the room left: its check is at its end.
+pub(super) const SPREAD: Option<JustifyContent> = Some(JustifyContent::SPACE_BETWEEN);
 
 impl Tree {
     pub(super) fn listbox(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
@@ -42,8 +45,13 @@ impl Tree {
             // The room for its check is kept while it is not chosen, so that a list does not
             // widen as its selection moves.
             let check = Item::turned(ROOM, What::Icon(Icon::Check, Role::Text), index as f64..=index as f64);
-            self.add(check, square(self.metrics.em), inside).map(drop)
+            self.row_end(check, inside)
         })
+    }
+
+    /// Adds a row's `check`, or its room, after all that is in the row.
+    pub(super) fn row_end(&mut self, check: Item, at: At) -> Option<()> {
+        self.add(check, square(self.metrics.em), at).map(drop)
     }
 
     /// The row `node` of `list`, chosen while the list's value is its `index`; a scroll
@@ -59,7 +67,9 @@ impl Tree {
         };
         let row = Item::turned(surface(Surface::default()), surface(chosen), index as f64..=index as f64);
         let row = Item { node: Some(node.id), press, ..row };
-        let style = Style { justify_content: Some(JustifyContent::SPACE_BETWEEN), ..self.control(node.layout, at) };
+        // A table's row, one of cells, is laid out by its columns alone, so that they line up.
+        let layout = if node.children.is_empty() { node.layout } else { LayoutSpec::default() };
+        let style = Style { justify_content: SPREAD, ..self.control(layout, at) };
         Some(self.add(row, style, at)?.look(1.0, role))
     }
 }

@@ -20,6 +20,8 @@ pub enum Part {
     /// The choice at an index, of all that the node has, as a list's row: an event names
     /// the node, and says the index.
     Item(u64),
+    /// The header of the column at an index, of a table.
+    Column(u64),
     /// What closes the item at an index.
     Close(u64),
     /// What takes the node's value down, or back.
@@ -43,7 +45,8 @@ pub(crate) struct Press {
     pub target: Target,
     /// What Tab stops at, once for all its targets, and the arrows walk in: the innermost
     /// of what S4 calls a composite that the target is in, as a tree's buttons are; or else
-    /// its own node, as always for an item, whose node is a group whatever it is in.
+    /// its own node, as always for an item, whose node is a group whatever it is in. A
+    /// table's headers are one beside its rows.
     pub group: NodeId,
     /// Whether it is the chosen one of its group, where Tab enters it.
     pub selected: bool,
@@ -55,8 +58,8 @@ pub(crate) struct Press {
 pub(crate) enum Does {
     /// Activates its node.
     Activate,
-    /// Chooses its item, or closes it, by its node's action of this name, with the item's
-    /// index.
+    /// Chooses its item or its column, or closes the item, by its node's action of this name,
+    /// with the index.
     Choose(&'static str),
     /// Turns its node off if it is on, or else on, by [`TOGGLE`].
     Toggle,
@@ -132,7 +135,9 @@ impl Press {
         let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
         match (self.does, part) {
             (Does::Activate, _) => Some(UiEvent::Activate { node }),
-            (Does::Choose(name), Part::Item(index) | Part::Close(index)) => act(name, Value::from(index)),
+            (Does::Choose(name), Part::Item(index) | Part::Column(index) | Part::Close(index)) => {
+                act(name, Value::from(index))
+            }
             (Does::Choose(_), _) => None,
             (Does::Step(step), part) => {
                 let to = step.after(value?, part == Part::More);
