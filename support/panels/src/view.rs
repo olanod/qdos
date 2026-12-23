@@ -202,7 +202,9 @@ impl Pen {
             What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
-            What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: self.color(*role) }),
+            What::Icon(icon, role) => {
+                self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
+            }
         }
     }
 
@@ -298,7 +300,7 @@ impl Pen {
         }
         for (y, [from_y, to_y]) in [(from_y, [top, from_y + LAP]), (to_y, [to_y - LAP, bottom])] {
             for (x, [from_x, to_x]) in [from_x, to_x].into_iter().zip(sides) {
-                let disc = Quad { rect: inset([[x, y]; 2], -radius), uv: ROUND, color };
+                let disc = Quad { rect: inset([[x, y]; 2], -radius), slant: [0.0; 2], uv: ROUND, color };
                 if let Some(corner) = clipped(disc, [[from_x, from_y], [to_x, to_y]]) {
                     self.mark(corner)?;
                 }
@@ -336,7 +338,7 @@ impl Pen {
     /// Adds a solid quad, `rect` of `color`, as much of it as shows; or as ink, over ink.
     /// None once the view is full: of quads, or of the area they fill.
     fn solid(&mut self, rect: Rect, color: Color) -> Option<()> {
-        let quad = Quad { rect, uv: SOLID, color };
+        let quad = Quad { rect, slant: [0.0; 2], uv: SOLID, color };
         if self.over_ink {
             return self.mark(quad);
         }
@@ -631,7 +633,7 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of
 /// it is in the clip. One that isn't cut stays as it is, with no rounding.
 fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
-    let Quad { rect, uv, color } = quad;
+    let Quad { rect, slant, uv, color } = quad;
     let cut = visible(intersect(rect, clip))?;
     if cut == rect {
         return Some(quad);
@@ -639,7 +641,7 @@ fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
     let ([[left, top], [right, bottom]], [[u, v], [to_u, to_v]]) = (rect, uv);
     let at =
         |[x, y]: [f32; 2]| [u + (to_u - u) * (x - left) / (right - left), v + (to_v - v) * (y - top) / (bottom - top)];
-    Some(Quad { rect: cut, uv: cut.map(at), color })
+    Some(Quad { rect: cut, slant, uv: cut.map(at), color })
 }
 
 /// `rect`, unless it is empty.

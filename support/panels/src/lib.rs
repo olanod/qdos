@@ -71,10 +71,13 @@ pub struct Atlas {
 pub static ATLAS: Atlas =
     Atlas { width: font::WIDTH, height: font::HEIGHT, texels: include_bytes!(concat!(env!("OUT_DIR"), "/atlas.r8")) };
 
-/// One quad to draw: a rectangle of the panel in the shape the atlas has in `uv`.
+/// One quad to draw: a rectangle of the panel in the shape the atlas has in `uv`. One that
+/// slants has its bottom `slant[0]` further right than its top, and its right side
+/// `slant[1]` further down than its left, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,
+    pub slant: [f32; 2],
     pub uv: Uv,
     pub color: Color,
 }
@@ -189,6 +192,7 @@ pub fn quads(line: &str, size: f32, at: [f32; 2], color: Color) -> impl Iterator
         pen += advance * size;
         shape.map(|Shape { rect, uv }| Quad {
             rect: rect.map(|[ex, ey]| [x + ex * size, baseline + ey * size]),
+            slant: [0.0; 2],
             uv,
             color,
         })
@@ -422,7 +426,8 @@ mod tests {
         let (mut pen, space) = (10.0, glyph(' ').advance * SIZE);
         for (quad, c) in quads.iter().zip(['H', 'i', 'y']) {
             let Shape { rect, uv } = glyph(c).shape.unwrap();
-            assert_eq!(quad, &Quad { rect: rect.map(|[x, y]| [pen + x * SIZE, baseline + y * SIZE]), uv, color });
+            let rect = rect.map(|[x, y]| [pen + x * SIZE, baseline + y * SIZE]);
+            assert_eq!(quad, &Quad { rect, slant: [0.0; 2], uv, color });
             pen += glyph(c).advance * SIZE + if c == 'i' { space } else { 0.0 };
         }
         // H's cap is at the cap height above the baseline, y's tail below it; the
