@@ -8,7 +8,7 @@ mod front;
 mod keys;
 mod look;
 
-use std::{error::Error, path::Path, process::Command, time::Instant};
+use std::{error::Error, process::Command, time::Instant};
 
 use qdos_shell::{Result, failed, gpu};
 use winit::{
@@ -17,6 +17,7 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
+    platform::wayland::WindowAttributesExtWayland,
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
 };
@@ -24,15 +25,30 @@ use winit::{
 use apps::Apps;
 use front::Front;
 
-/// The window's size as it opens, and the least, where a panel's text is still easy to read.
-const SIZE: LogicalSize<u32> = LogicalSize::new(1280, 800);
-const LEAST: LogicalSize<u32> = LogicalSize::new(800, 600);
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
 
-/// Runs `apps`, and shows their views, each named as its program is, in a window until it is
-/// closed, which ends them.
-pub fn run(apps: Vec<Command>) -> Result<()> {
+/// How the desktop has the window.
+pub struct Settings {
+    pub title: String,
+    /// The name of the program's `.desktop` file, without that ending: the desktop has the
+    /// window's icon from there, and groups its windows by it.
+    pub id: String,
+    /// Its size as it opens, and the least it may have, in the desktop's own pixels.
+    pub size: [u32; 2],
+    pub least: [u32; 2],
+}
+
+impl Default for Settings {
+    /// Of a size where a panel's text is easy to read, and the least still is.
+    fn default() -> Settings {
+        Settings { title: "qdos".into(), id: "qdos".into(), size: [1280, 800], least: [800, 600] }
+    }
+}
+
+/// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
+/// window until it is closed, which ends them.
+pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl Into<String>, Command)>) -> Result<()> {
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
@@ -40,14 +56,15 @@ pub fn run(apps: Vec<Command>) -> Result<()> {
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(SIZE.into(), wake),
+        front: Front::new(settings.size, wake),
+        settings,
         apps: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
         failed: None,
     };
-    for app in apps {
-        let name = Path::new(app.get_program()).file_name().unwrap_or_default().to_string_lossy().into_owned();
+    for (name, app) in apps {
+        let name = name.into();
         shell.front.connect(&name, shell.apps.start(&name, app)?);
     }
     events.run_app(&mut shell)?;
@@ -56,6 +73,7 @@ pub fn run(apps: Vec<Command>) -> Result<()> {
 
 /// The shell, and its window once the desktop lets it open.
 struct Shell {
+    settings: Settings,
     front: Front,
     apps: Apps,
     open: Option<Open>,
@@ -74,7 +92,7 @@ struct Open {
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, desktop: &ActiveEventLoop) {
         if self.open.is_none() {
-            match Open::new(desktop) {
+            match Open::new(&self.settings, desktop) {
                 Ok(open) => {
                     self.front.resize(open.window.inner_size().into());
                     self.open = Some(open);
@@ -146,8 +164,11 @@ impl Shell {
 }
 
 impl Open {
-    fn new(desktop: &ActiveEventLoop) -> Result<Open> {
-        let window = Window::default_attributes().with_title("qdos").with_inner_size(SIZE).with_min_inner_size(LEAST);
+    fn new(Settings { title, id, size, least }: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
+        let [size, least] = [size, least].map(|&size| LogicalSize::<u32>::from(size));
+        let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
+        // On X11 too.
+        let window = window.with_name(id, id);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;

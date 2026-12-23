@@ -1,16 +1,23 @@
 use std::{
     env,
+    path::Path,
     process::{Command, ExitCode},
 };
 
-/// Shows the views of the apps whose programs it is given in a window.
+use qdos_window::Settings;
+
+/// Shows the views of the apps whose programs it is given in a window, each named as its
+/// program is.
 fn main() -> ExitCode {
-    let apps: Vec<_> = env::args_os().skip(1).map(Command::new).collect();
+    let programs = env::args_os().skip(1);
+    let apps: Vec<_> = programs
+        .map(|app| (Path::new(&app).file_name().unwrap_or(&app).to_string_lossy().into_owned(), Command::new(&app)))
+        .collect();
     if apps.is_empty() {
         eprintln!("Usage: qdos-window <an app's program>…");
         return ExitCode::FAILURE;
     }
-    match qdos_window::run(apps) {
+    match qdos_window::run(Settings::default(), apps) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
