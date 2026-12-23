@@ -200,16 +200,19 @@ it out, as the VMs have no GPU it draws with.
   may, is one target around those in it
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
-  with the focus has a brass ring within its box. What opens over the rest, as a menu
-  or a dialog, stands in front of it, 5.4 of the panel's pixels between where the two eyes see
-  it, and is drawn as much smaller as it is nearer, so it covers what it is laid out over;
-  what is under a dialog is dimmed, and can't be looked at or pressed: the dialog's ×
-  stands for S4's backdrop, as a slip of the head beside it is no answer
+  with the focus has a brass ring within its box. What is a thing of its own, as a card or
+  what is to press on its own surface, stands out of the panel towards the viewer, and with
+  the focus it comes nearer ([raised.rs](../support/panels/src/view/raised.rs)). What opens
+  over the rest, as a menu or a dialog, stands further in front. How far each
+  is, is in [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its
+  panel, a dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it
+  is laid out over. What is under a dialog is dimmed, and can't be looked at or pressed: the
+  dialog's × stands for S4's backdrop, as a slip of the head beside it is no answer
   ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
   for it: each frame copies those where they are by then, a spinner turned or a switch's
   knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
-  over to a place, as a knob, the pill of the tab chosen or a dialog that rises, is there in
+  over to a place, as a knob, the pill of the tab chosen or what comes nearer, is there in
   130 ms. At most 64 things of a view move, and none once its app has stopped.
   `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the

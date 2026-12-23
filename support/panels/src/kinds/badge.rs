@@ -36,7 +36,7 @@ impl Tree {
             ..Style::default()
         };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
-        let pill = What::Box(Surface { radius: line, ..PLATE });
+        let pill = What::Box(Surface { radius: line, border: Some(Role::Raised), ..QUIET });
         let inside = self.add(Item::new(None, pill), style, seat)?;
         let tone = tone(node);
         if let Some((icon, role)) = tone {

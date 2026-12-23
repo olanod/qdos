@@ -15,7 +15,7 @@ impl Tree {
     pub(super) fn button(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
         let (disabled, selected) = (self.is_disabled(node), node.flag("selected") == Some(true));
-        let filled = |fill| Surface { fill: Some(fill), ..Surface::default() };
+        let filled = |fill| Surface { fill: Some(fill), border: None, ..BUTTON };
         let (surface, role) = match node.text("variant") {
             Some("ghost") if disabled => (Surface::default(), Role::Faint),
             _ if disabled => (QUIET, Role::Faint),
@@ -23,7 +23,7 @@ impl Tree {
             Some("primary") => (filled(Role::Accent), Role::OnAccent),
             Some("danger") => (filled(Role::Danger), Role::OnAccent),
             Some("ghost") => (Surface::default(), Role::Accent),
-            _ => (CONTROL, Role::Text),
+            _ => (BUTTON, Role::Text),
         };
         let chevron = chevron(node, role);
         let label = node.text("label").unwrap_or_default();

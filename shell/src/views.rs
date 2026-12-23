@@ -465,11 +465,18 @@ struct Viewer {
     next_draw: Instant,
 }
 
-/// How far in front of the panel a level is, or from the left what goes over in a node; and
-/// how it came there.
+/// What has a place: the level of a node, what goes over in one, and what is to press.
+#[derive(Clone, Copy, PartialEq)]
+enum Of {
+    Level(NodeId),
+    Going(NodeId),
+    Press(Target),
+}
+
+/// How far in front of the panel a level is, how far from the left what goes over in a node,
+/// or how far out of its level what is to press; and how it came there.
 struct Place {
-    /// The node, and whether it is its level.
-    of: (NodeId, bool),
+    of: Of,
     at: f32,
     went: Went,
 }
@@ -906,14 +913,20 @@ fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec
         went
     };
     for (level, on) in levels.iter_mut().zip(view.levels()) {
-        level.rose = on.node.map_or(level.rose, |node| came((node, true), on.height, -on.height, f32::INFINITY));
+        level.rose = on.node.map_or(level.rose, |node| came(Of::Level(node), on.height, -on.height, f32::INFINITY));
         for (moving, goes) in &mut level.moving {
             if let Motion::Goes(node) = moving.motion {
                 // Nothing cuts it, so it sets out in its box: to the left it does anyway, as no
                 // place is left of a box.
-                *goes = came((node, false), moving.left, 0.0, moving.right);
+                *goes = came(Of::Going(node), moving.left, 0.0, moving.right);
             }
         }
+        // What has the focus comes nearer from where it rests.
+        let rising = on.raised.iter().filter_map(|raised| {
+            let went = came(Of::Press(raised.target?), raised.out, raised.rest - raised.out, f32::INFINITY);
+            (went.away(now) != 0.0).then(|| (raised.clone(), went))
+        });
+        level.rising = rising.collect();
     }
     there
 }
@@ -3743,6 +3756,25 @@ pub(crate) mod tests {
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
         go(&mut levels, &view, &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
+    }
+
+    /// What the focus leaves goes back as what it comes to rises, and no more is on its way.
+    #[test]
+    fn the_focus_has_things_rise() {
+        let root = view::column::<()>().button("Sow", ()).button("Find", ()).button("Lend", ());
+        let (layout, mut kept) = (laid_out(s4_rui::View::new(root).into_protocol()), Kept::default());
+        let (mut places, mut view) = (Vec::new(), layout.draw(&mut kept));
+        let mut after = |key, now| {
+            layout.key(&view, &mut kept, key);
+            view = layout.draw(&mut kept);
+            let (mut levels, now) = (levels(0, "app", &view, None), Duration::from_millis(now));
+            places = go(&mut levels, &view, &places, now);
+            levels[0].rising.iter().map(|(raised, went)| (raised.out, went.away(now))).collect::<Vec<_>>()
+        };
+        let [(high, lift)] = after(Key::Tab, 1000)[..] else { panic!() };
+        assert!(high > -lift && lift < 0.0, "{high} {lift}");
+        assert_eq!(after(Key::Tab, 2000), [(high + lift, -lift), (high, lift)]);
+        assert_eq!(after(Key::Char('x'), 3000), []);
     }
 
     /// A view on the first panel whose app stopped, as a frame shows it.

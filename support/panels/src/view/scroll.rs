@@ -28,7 +28,7 @@ use std::mem;
 
 use s4_protocol::NodeId;
 
-use super::{Before, Inside, Pen, View, inset, intersect, moved, visible};
+use super::{Before, Inside, Pen, View, inset, intersect, moved, raised, visible};
 use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Quad, Rect, Role, Target, Way,
     kept::{Scrolled, Seen},
@@ -328,7 +328,8 @@ impl Layout {
             let share = BAR_WIDTHS.get(nth.rem_euclid(BAR_WIDTHS.len() as i64) as usize).copied().unwrap_or_default();
             let top = (top + above - up) as f32;
             let bar = [[left, top], [left + share * room, top + high]];
-            pen.surface(bar, &Surface { fill: Some(Role::Line), border: None, radius: high }, within.ground, false)?;
+            let surface = Surface { fill: Some(Role::Line), radius: high, ..Surface::default() };
+            pen.surface(bar, &surface, within.ground, false)?;
         }
         Some(())
     }
@@ -359,11 +360,16 @@ impl Layout {
             // Dimmed as a disabled button is.
             let (fill, border, role) =
                 if more { (Role::Raised, Some(Role::Border), Role::Text) } else { (Role::Surface, None, Role::Faint) };
-            let surface = Surface { fill: Some(fill), border, radius: high };
+            let surface = Surface { fill: Some(fill), border, radius: high, ..Surface::default() };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
-            let drawn = pen.surface(rect, &surface, within.ground, focused).and_then(|()| {
-                pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })
-            });
+            let mut draw = || {
+                let raised = pen.rise(raised::pill(rect, target, around, focused));
+                pen.surface(rect, &surface, within.ground, focused)?;
+                pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
+                pen.risen(raised);
+                Some(())
+            };
+            let drawn = draw();
             if drawn.is_none() {
                 before.restore(pen, view);
                 return None;
