@@ -2,7 +2,7 @@
 //! kind's tests start with its texts and icons being readable ([`assert_readable`]).
 
 use s4_protocol::{
-    Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, Value, Viewport, WidgetInstance,
+    Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, UiEvent, Value, Viewport, WidgetInstance,
 };
 use s4_rui::{Node, view};
 
@@ -111,8 +111,24 @@ impl<M: Clone + 'static> Used<M> {
     pub fn key(&mut self, key: Key) -> Option<M> {
         let view = self.view();
         let event = self.layout.key(&view, &mut self.kept, key)?;
+        self.told(event)
+    }
+
+    /// Presses what is `on` a target, or on nothing: what the app is told, as by a key.
+    pub fn select(&mut self, on: Option<Target>) -> Option<M> {
+        let view = self.view();
+        let event = self.layout.select(&view, &mut self.kept, on)?;
+        self.told(event)
+    }
+
+    fn told(&self, event: UiEvent) -> Option<M> {
         Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
     }
+}
+
+/// The target that who looks straight at `at` sees there in `view`, if any.
+pub(crate) fn target_at(view: &View, at: [f32; 2]) -> Option<Target> {
+    view.target(Gaze { at, nearer: [0.0; 2] })
 }
 
 /// The message the app of `root` gets as the target `n` of it is pressed.
@@ -162,7 +178,7 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
 /// The rows of the view that show at their start, in part at least, from the top down.
 pub(crate) fn rows(view: &View) -> Vec<u64> {
     let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
-        .filter_map(|y| match view.target([EM, y as f32 + 0.5]) {
+        .filter_map(|y| match target_at(view, [EM, y as f32 + 0.5]) {
             Some(Target { part: Part::Item(index), .. }) => Some(index),
             _ => None,
         })

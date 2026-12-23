@@ -22,7 +22,6 @@ impl Tree {
 mod tests {
     use s4_rui::{Node, view};
 
-    use super::*;
     use crate::{Icon, Key, Part, view::testing::*};
 
     fn soils(index: u32) -> Node<u32> {
@@ -43,7 +42,7 @@ mod tests {
         assert!(chosen.part == Part::Item(4) && view.shows(chosen));
         let checks: Vec<_> = view.levels()[1].ink.iter().filter(|quad| quad.uv == Icon::Check.uv()).collect();
         let [check] = checks[..] else { panic!("{checks:?}") };
-        assert_eq!(view.target([check.rect[0][0] - LINE, check.rect[0][1]]), Some(chosen));
+        assert_eq!(target_at(&view, [check.rect[0][0] - LINE, check.rect[0][1]]), Some(chosen));
         app.key(Key::Up);
         assert_eq!(app.key(Key::Enter), Some(3));
         assert_eq!((app.view().levels().len(), app.kept.focus().unwrap().part), (1, Part::Whole));

@@ -31,8 +31,8 @@ use s4_protocol::NodeId;
 
 use crate::{
     Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    layout::{EDGE, GAP, Item, Layout, PILL_QUADS, Surface, Text, What},
-    over::{Over, Stand},
+    layout::{Item, Layout, PILL_QUADS, Surface, Text, What},
+    over::{EDGE, GAP, Over, Stand},
     quads,
 };
 
@@ -92,13 +92,6 @@ impl Gaze {
     }
 }
 
-/// A look straight on the panel.
-impl From<[f32; 2]> for Gaze {
-    fn from(at: [f32; 2]) -> Self {
-        Gaze { at, nearer: [0.0; 2] }
-    }
-}
-
 /// A layout drawn.
 #[derive(Debug, Default)]
 pub struct View {
@@ -128,8 +121,7 @@ impl View {
     }
 
     /// The target that shows where `gaze` looks, if any.
-    pub fn target(&self, gaze: impl Into<Gaze>) -> Option<Target> {
-        let gaze = gaze.into();
+    pub fn target(&self, gaze: Gaze) -> Option<Target> {
         let mut levels = self.levels.iter().rev().map(|level| (&level.hits, gaze.on(level.raise)));
         let hit = levels.find_map(|(hits, point)| hits.iter().rfind(|(rect, _)| contains(rect, point)));
         hit.and_then(|&(_, target)| target)
@@ -405,22 +397,22 @@ impl Drawing<'_> {
         let targets = self.view.targets.len();
         self.pen.dimmed = stand.under;
         self.pen.level.raise = stand.raise;
-        if let (Some(at), Some(item)) = (stand.root, self.layout.root(&stand)) {
+        let mut placed = None;
+        if let Some((at, item)) = stand.root.and_then(|at| Some((at, self.layout.items.get(at)?))) {
             let Some(place) = self.place(item) else { return };
             self.pen.level.node = item.node;
             // Its boxes may stand further out than the level.
             let shows = moved(inset(item.rect, -stand.raise), place.up);
             self.view.volumes.retain(|&(_, volume)| visible(intersect(volume, shows)).is_none());
-            self.items(stand, Some((at, place)));
-        } else {
-            self.items(stand, None);
+            placed = Some((at, place));
         }
+        self.items(stand, placed);
         let mut level = mem::take(&mut self.pen.level);
         self.pen.inked.clear();
         if stand.under {
             self.view.volumes.clear();
         }
-        if !self.layout.answers(&stand) {
+        if !stand.answers() {
             level.hits.clear();
             self.view.targets.iter_mut().skip(targets).for_each(|(_, shown)| *shown = None);
         }
@@ -428,7 +420,7 @@ impl Drawing<'_> {
     }
 
     /// How `item`, which is over the rest, is drawn: beside what it is in, where that
-    /// shows, if it does, under it if there is room, or else over it, or else where there is.
+    /// shows, if it does, under it if there is room, or else above it, or else where there is.
     fn place(&self, item: &Item) -> Option<Inside> {
         let Inside { clip, free, pill, target, .. } = self.on_panel();
         let on_panel = Inside { clip, free, pill, target, ..self.around(item) };
@@ -441,7 +433,7 @@ impl Drawing<'_> {
         let (gap, high) = (GAP * self.layout.line, to - from);
         let y = match [bottom + gap, top - gap - high] {
             [under, _] if under + high <= most => under,
-            [_, over] if over >= least => over,
+            [_, above] if above >= least => above,
             _ => most - high,
         };
         Some(Inside { up: from - y, ..on_panel })

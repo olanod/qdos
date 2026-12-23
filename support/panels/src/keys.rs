@@ -13,10 +13,14 @@
 //!   none, on what is alone, and at the end of a group; and Home and End in a list that goes
 //!   on past the rows that are here.
 //! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
-//!   What it opens has the focus then, on its selected target, or else its first; and what
-//!   was open closes.
-//! - **Escape** closes that, or else asks the app to take away what is over the rest.
-//!   Moving the focus out of what is open closes it too.
+//! - **Escape** closes what is open, or else asks the app to take away the dialog, the drawer
+//!   or the popover that the focus is in, or if it is in none, the last there is.
+//!
+//! A press on a menu or a select opens it, and the focus goes in it, to its selected target,
+//! or else its first. While it is open, a press on what is in it does what that does and
+//! closes it; one anywhere else only closes it, whatever is there; and the gaze that rests
+//! elsewhere leaves the focus in it. Escape closes it too, and so do a key that moves the
+//! focus out of it, and a dialog that comes over it.
 //!
 //! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)).
 //!
@@ -83,10 +87,10 @@ impl Layout {
                 (None, None)
             }
             Key::Escape if kept.any_opened() => {
-                kept.open(None);
+                kept.close();
                 return None;
             }
-            Key::Escape => return self.presses(kept).iter().rfind(|press| press.does == Does::Dismiss)?.event(None),
+            Key::Escape => return self.dismissed(kept)?.event(None),
             Key::Tab => (self.stop(kept, Way::Down), None),
             Key::BackTab => (self.stop(kept, Way::Up), None),
             Key::Left => (self.walk(view, kept, Way::Up), None),
@@ -103,10 +107,27 @@ impl Layout {
             self.scroll_around(view, kept, way, by);
         }
         kept.focus_on(to);
-        if !to.is_some_and(|to| kept.opened(to.node)) {
-            kept.open(None);
-        }
         None
+    }
+
+    /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
+    /// layout: the focus of `kept` goes there. Or if something is open and that is not in it,
+    /// only closes it. What to send the app.
+    pub fn select(&self, view: &View, kept: &mut Kept, on: Option<Target>) -> Option<UiEvent> {
+        if kept.any_opened() && !on.is_some_and(|on| kept.holds(on)) {
+            kept.close();
+            return None;
+        }
+        kept.focus_on(Some(on?));
+        self.key(view, kept, Key::Enter)
+    }
+
+    /// What asks the app to take away what the focus is in, or else the last that can be.
+    fn dismissed(&self, kept: &Kept) -> Option<&Press> {
+        let mut can = self.presses(kept).into_iter().filter(|press| press.does == Does::Dismiss);
+        let focus = kept.focus().and_then(|focus| self.place(focus));
+        let mut around = focus.into_iter().flat_map(|at| self.around(at)).filter_map(|item| item.node);
+        around.find_map(|node| can.clone().find(|press| press.target.node == node)).or_else(|| can.next_back())
     }
 
     /// Presses `focus`, and closes what was open, or opens what it opens: what to send the
@@ -114,12 +135,12 @@ impl Layout {
     fn enter(&self, kept: &mut Kept, focus: Target) -> Option<UiEvent> {
         let (press, node) = (self.press(focus)?, focus.node);
         let event = press.event(self.value(node, kept));
-        let opens = press.does == Does::Open && !kept.opened(node);
-        kept.open(opens.then_some(node));
-        if opens {
-            let presses = self.presses(kept).into_iter();
-            let inside = presses.filter(|other| other.target.node == node && other.target != focus);
-            kept.focus_on(first(inside).or(Some(focus)));
+        if press.does == Does::Open && !kept.opened(node) {
+            kept.open(node);
+            let inside = first(self.presses(kept).into_iter().filter(|press| kept.holds(press.target)));
+            kept.focus_on(inside.or(Some(focus)));
+        } else {
+            kept.close();
         }
         event
     }
@@ -171,12 +192,14 @@ impl Layout {
         self.entry(*stops.get(to)?, kept)
     }
 
-    /// The targets of the group the focus is in, or those in the scroll whose pill it is on.
+    /// The targets of the group the focus is in, but not what opened it if it is open; or
+    /// those in the scroll whose pill it is on.
     fn group(&self, kept: &Kept) -> Vec<Target> {
         let Some(focus) = kept.focus() else { return Vec::new() };
         if let Some(Press { group, .. }) = self.press(focus) {
             let presses = self.presses(kept).into_iter();
-            return presses.filter(|press| press.group == *group).map(|press| press.target).collect();
+            let targets = presses.filter(|press| press.group == *group).map(|press| press.target);
+            return targets.filter(|&target| kept.holds(target) == kept.holds(focus)).collect();
         }
         let scroll = self.place(focus).and_then(|at| self.items.get(at..self.items.get(at)?.end));
         scroll.into_iter().flatten().filter_map(Item::target).collect()

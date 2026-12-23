@@ -112,8 +112,8 @@ fn a_nearer_level_is_what_is_under_a_point() {
     let hits = vec![([[0.0, 0.0], [90.0, 200.0]], None), ([[10.0, 10.0], [50.0, 40.0]], over)];
     view.levels.push(Level { raise: 40.0, hits, ..Level::default() });
     let y = [ROW / 2.0, 1.5 * ROW];
-    assert_eq!([view.target([20.0, y[0]]), view.target([20.0, y[1]])], [over, None]);
-    assert_eq!([view.target([100.0, y[0]]), view.target([100.0, y[1]])], [under, beside]);
+    assert_eq!([0, 1].map(|n| target_at(&view, [20.0, y[n]])), [over, None]);
+    assert_eq!([0, 1].map(|n| target_at(&view, [100.0, y[n]])), [under, beside]);
 }
 
 /// A disabled button drawn over an enabled one hides it from a point too.
@@ -129,7 +129,7 @@ fn what_covers_a_target_hides_it() {
     let (under, over) = (around(&layout, "Under").rect, around(&layout, "Over").rect);
     assert!(intersect(under, over)[1][1] > intersect(under, over)[0][1], "{under:?} {over:?}");
     let view = drawn(&layout, None);
-    assert_eq!(view.target([10.0, (over[0][1] + under[1][1]) / 2.0]), None);
+    assert_eq!(target_at(&view, [10.0, (over[0][1] + under[1][1]) / 2.0]), None);
     // And in what is drawn: nothing of the first comes after the second's surface.
     let quads = all(&view);
     let last = |role: Role| quads.iter().rposition(|quad| quad.color == role.color()).unwrap();
@@ -222,7 +222,7 @@ fn a_target_under_a_point_held_still_stays() {
     let mut focus = None;
     let mut under = Vec::new();
     for _ in 0..4 {
-        focus = redrawn(&layout, focus, &mut kept).target(gaze);
+        focus = target_at(&redrawn(&layout, focus, &mut kept), gaze);
         under.push(focus);
     }
     assert!(under[0].is_some() && under.iter().all(|target| *target == under[0]), "{under:?}");
@@ -283,9 +283,9 @@ fn a_tall_target_fills_its_scroll() {
     let tall = around(&layout, "Tall").target().unwrap();
     let mut kept = Kept::default();
     let gaze = [EM, HEIGHT - LINE];
-    assert_eq!(layout.draw(&mut kept).target(gaze), Some(tall));
+    assert_eq!(target_at(&layout.draw(&mut kept), gaze), Some(tall));
     let view = redrawn(&layout, Some(tall), &mut kept);
-    assert_eq!([view.target(gaze), view.target([EM, 3.0 * LINE])], [Some(tall); 2]);
+    assert_eq!([gaze, [EM, 3.0 * LINE]].map(|at| target_at(&view, at)), [Some(tall); 2]);
     // Focused again from below it, it stays as it was.
     scroll(&mut kept, layout.items[0].node.unwrap(), 10.0 * LINE);
     let view = redrawn(&layout, None, &mut kept);
@@ -355,7 +355,7 @@ fn the_quads_are_capped() {
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
     assert_eq!(all(&view).len(), SURFACE + shown * (2 * PILL + label.len()));
-    let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
+    let targets = |y: u32| target_at(&view, [WIDTH / 2.0, y as f32]);
     let mut pressed: Vec<_> = (0..VIEWPORT.pixel_height).filter_map(targets).collect();
     pressed.dedup();
     assert_eq!(pressed.len(), shown);
@@ -429,7 +429,7 @@ fn an_empty_viewport_shows_nothing() {
         Viewport { pixel_height: 0, ..VIEWPORT },
     ] {
         let view = Layout::new(&document, viewport).draw(&mut Kept::default());
-        assert!(all(&view).is_empty() && view.target([0.0, 0.0]).is_none());
+        assert!(all(&view).is_empty() && target_at(&view, [0.0; 2]).is_none());
     }
 }
 

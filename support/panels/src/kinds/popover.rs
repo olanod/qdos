@@ -16,23 +16,23 @@ const WIDE: f32 = 36.0;
 
 impl Tree {
     pub(super) fn popover(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let inside = self.beside(node, While::There, at)?;
-        inside.map_or(Some(()), |inside| self.dismiss(node, inside))
+        self.beside(node, While::There, at)
     }
 
     pub(super) fn tooltip(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        self.beside(node, While::Focused, at).map(drop)
+        self.beside(node, While::Focused, at)
     }
 
-    /// Adds the trigger of `node`, and beside it its content, if it has any: where more goes,
-    /// after that.
-    fn beside(&mut self, node: &WidgetInstance, shows: While, at: At) -> Option<Option<At>> {
+    /// Adds the trigger of `node`, and beside it its content, if it has any, with a × after
+    /// it, or if it is only read, with less around it.
+    fn beside(&mut self, node: &WidgetInstance, shows: While, at: At) -> Option<()> {
         let trigger = self.add(Item::new(Some(node.id), ROOM), at.hug(self.style(node.layout, at)), at)?;
         self.slot(node, "trigger", trigger)?;
-        let Some(content) = node.child_in("content") else { return Some(None) };
-        let (raised, mut style) = self.raised();
+        let Some(content) = node.child_in("content") else { return Some(()) };
+        let is_read = shows == While::Focused;
+        let (what, mut style) = self.over(if is_read { OVER_PADDING / 2.0 } else { OVER_PADDING });
         style.gap.width = LengthPercentage::length(BESIDE * self.metrics.ch);
-        let over = Item { over: Some(Over::Beside(shows)), ..Item::new(Some(node.id), raised) };
+        let over = Item { over: Some(Over::Beside(shows)), ..Item::new(Some(node.id), what) };
         let inside = self.add(over, style, trigger)?;
         let mut style = Style {
             flex_grow: 1.0,
@@ -42,7 +42,7 @@ impl Tree {
         style.max_size.width = Dimension::length(WIDE * self.metrics.ch);
         let room = self.add(Item::new(None, ROOM), style, inside)?;
         self.node(content, room)?;
-        Some(Some(inside))
+        if is_read { Some(()) } else { self.dismiss(node, inside) }
     }
 }
 
@@ -50,7 +50,6 @@ impl Tree {
 mod tests {
     use s4_rui::{Node, view};
 
-    use super::*;
     use crate::{Key, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +91,21 @@ mod tests {
         assert_eq!(app.kept.focus(), around(&closed, "Handle").target());
     }
 
+    /// Escape dismisses the popover that the focus is in, or on the trigger of, or else the
+    /// last.
+    #[test]
+    fn escape_dismisses_what_the_focus_is_in() {
+        let popover = |n: u32| {
+            let content = view::button(format!("In {n}"), 9);
+            view::popover(view::button(format!("Open {n}"), 9)).content(content).on_dismiss(n).build()
+        };
+        let mut app = Used::new(|| view::column().child(popover(1)).child(popover(2)).button("Next", 9));
+        for (on, dismissed) in [("In 1", 1), ("In 2", 2), ("Open 1", 1), ("Next", 2)] {
+            app.kept.focus_on(around(&app.layout, on).target());
+            assert_eq!(app.key(Key::Escape), Some(dismissed), "{on}");
+        }
+    }
+
     /// A tooltip shows while the focus is on its trigger, and the gaze goes through it.
     #[test]
     fn a_tooltip_shows_with_the_focus() {
@@ -102,7 +116,7 @@ mod tests {
         let levels = [Key::Escape, Key::Tab, Key::Tab].map(|key| {
             app.key(key);
             let view = app.view();
-            assert_eq!(view.target(at), next);
+            assert_eq!(target_at(&view, at), next);
             view.levels().len()
         });
         assert_eq!(levels, [1, 2, 1]);

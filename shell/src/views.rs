@@ -453,14 +453,14 @@ impl Viewer {
         for input in inputs {
             match input {
                 Input::Gaze(gaze) => drawn |= self.look(gaze, now),
-                Input::Key(key) => drawn |= self.key(client, key)?,
+                Input::Key(key) => {
+                    drawn |= self.does(client, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
+                }
                 Input::Select(gaze) => {
                     drawn |= self.look(Some(gaze), now);
-                    if let Some(on) = self.gazed() {
-                        self.dwell = None;
-                        self.kept.focus_on(Some(on));
-                        drawn |= self.key(client, Key::Enter)?;
-                    }
+                    self.dwell = None;
+                    let on = self.gazed();
+                    drawn |= self.does(client, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
                 }
             }
         }
@@ -482,17 +482,21 @@ impl Viewer {
         self.draw()
     }
 
-    /// Does what `key` asks of the view as last drawn, and draws it again if that changed
-    /// it: whether it did.
-    fn key(&mut self, client: &mut Client, key: Key) -> Result<bool, &'static str> {
+    /// Does what the user `asks` of the view as last drawn, which gives what to send, and
+    /// draws it again if that changed it: whether it did.
+    fn does(
+        &mut self,
+        client: &mut Client,
+        asks: impl FnOnce(&Laid, &mut Kept) -> Option<UiEvent>,
+    ) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
         let (focus, gazed) = (self.kept.focus(), self.gazed());
-        if let Some(event) = shown.layout.key(&shown.view, &mut self.kept, key) {
+        if let Some(event) = asks(shown, &mut self.kept) {
             self.report(client)?;
             self.send(client, event)?;
         }
         let drawn = self.draw();
-        // What a key moved, the focus or what is under the gaze, stays so until the gaze
+        // What that moved, the focus or what is under the gaze, stays so until the gaze
         // comes on a target anew.
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
@@ -507,7 +511,7 @@ impl Viewer {
             && now >= at
         {
             self.dwell = None;
-            self.kept.focus_on(Some(on));
+            self.kept.rest_on(on);
             if self.draw() {
                 self.hand_over(None);
             }
@@ -665,7 +669,7 @@ pub(crate) mod tests {
             Document, NodeId, Route, VirtualizationSpec,
             spatial::{Transform, poses::Pose},
         },
-        s4_rui::{self, App, Cx, Effect, Id, ListItem, Subscriptions, ViewContext, view},
+        s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
     };
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -1006,8 +1010,13 @@ pub(crate) mod tests {
 
         /// Gives the view the gaze at `point`, by `now`.
         fn gaze(&mut self, point: Option<[u16; 2]>, now: Instant) {
-            let gaze = point.map(|point| point.map(f32::from).into());
-            self.viewer.input(&mut self.client, [Input::Gaze(gaze)], now).unwrap();
+            self.viewer.input(&mut self.client, [Input::Gaze(point.map(straight))], now).unwrap();
+        }
+
+        /// Presses the glasses' select with the gaze at `point`.
+        fn select(&mut self, point: [u16; 2]) {
+            self.viewer.input(&mut self.client, [Input::Select(straight(point))], Instant::now()).unwrap();
+            self.viewer.report(&mut self.client).unwrap();
         }
 
         /// Lets the gaze dwell until `now`.
@@ -1336,7 +1345,7 @@ pub(crate) mod tests {
         });
         views.gaze(2, None);
         assert_eq!(two.take().unwrap(), []);
-        let at = |point: [f32; 2]| Some(Gaze::from(point));
+        let at = |at: [f32; 2]| Some(Gaze { at, nearer: [0.0; 2] });
         for point in [[100.0, 200.0], [103.9, 197.5], [97.0, 203.0], [104.0, 200.0]] {
             views.gaze(2, at(point));
         }
@@ -1431,7 +1440,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(demo.clone());
         let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
         let select = |steps: &mut Steps, point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(point.map(f32::from).into())], now).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(straight(point))], now).unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
@@ -1459,7 +1468,7 @@ pub(crate) mod tests {
             targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
         };
         let mut select = |point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(point.map(f32::from).into())], now).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(straight(point))], now).unwrap();
             steps.settle();
             shown(&steps)
         };
@@ -1572,6 +1581,50 @@ pub(crate) mod tests {
         steps.lay_out();
         assert_eq!(steps.viewer.shown.as_ref().unwrap().view.levels().len(), 1);
         assert_eq!(steps.viewer.kept.focus(), clear);
+    }
+
+    /// A gaze straight at `point`.
+    fn straight(point: [u16; 2]) -> Gaze {
+        Gaze { at: point.map(f32::from), nearer: [0.0; 2] }
+    }
+
+    /// A menu beside a button, and how often that was pressed.
+    #[derive(Default)]
+    struct Tools(Presses);
+
+    impl App for Tools {
+        type Message = u32;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<u32> {
+            let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| 0);
+            s4_rui::View::new(view::row().gap(20.0).child(menu).button("Sharpen", 1))
+        }
+
+        fn update(&mut self, more: u32, _cx: &mut Cx<u32>) {
+            *self.0.0.lock().unwrap() += more;
+        }
+    }
+
+    /// While a menu is open, the gaze that rests out of it leaves the focus in it, and a press
+    /// there only closes it: the next one presses what is there.
+    #[test]
+    fn a_menu_closes_by_a_press_elsewhere() {
+        let presses = Presses::default();
+        let mut steps = Steps::new(Tools(presses.clone()));
+        let ([(menu, at_menu), (_, at_button)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
+        let levels = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels().len();
+        steps.select(at_menu);
+        assert_eq!(levels(&steps), 2);
+        let (item, _) = steps.target(2);
+        steps.gaze(Some(at_button), start);
+        steps.dwell(start + DWELL);
+        assert_eq!((levels(&steps), steps.viewer.kept.focus()), (2, Some(item)));
+        for pressed in [0, 1] {
+            steps.select(at_button);
+            steps.settle();
+            assert_eq!((levels(&steps), *presses.0.lock().unwrap()), (1, pressed));
+            assert_eq!(steps.viewer.kept.focus() == Some(menu), pressed == 0);
+        }
     }
 
     /// A list of 300 rows, of which rui sends as many as it is told show, and some around.
@@ -1748,7 +1801,7 @@ pub(crate) mod tests {
         let (mut views, demo) = (Views::default(), Demo::default());
         let mut server = shown(&mut views, &demo);
         let drawn = views.shown()[0].clone().unwrap();
-        views.gaze(0, Some(at.map(f32::from).into()));
+        views.gaze(0, Some(straight(at)));
         until(&views, &mut [&mut server], |shown| {
             shown[0].as_ref().is_some_and(|now| !Arc::ptr_eq(&now.levels, &drawn.levels))
         });

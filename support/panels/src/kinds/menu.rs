@@ -50,7 +50,7 @@ impl Tree {
             padding: taffy::Rect { left: padding, right: padding, top: padding, bottom: padding },
             ..Style::default()
         };
-        let what = What::Box(Surface { radius: (PADDING + ROW_RADIUS) * line, ..RAISED });
+        let what = What::Box(Surface { radius: (PADDING + ROW_RADIUS) * line, ..OVER });
         let over =
             self.add(Item { over: Some(Over::Beside(While::Open)), ..Item::new(Some(node.id), what) }, style, opener)?;
         let mut style = Style { flex_direction: FlexDirection::Column, ..Style::default() };
@@ -91,14 +91,14 @@ impl Tree {
     ) -> Option<()> {
         let Metrics { ch, line, em, .. } = self.metrics;
         let heads = item.child_in("submenu").is_some();
-        let role = if heads { Role::Muted } else { role(item) };
+        let (size, role) = if heads { (SMALL * em, Role::Muted) } else { (em, role(item)) };
         let press = (!heads && item.flag("disabled") != Some(true)).then(|| Press::item(menu.id, "select", index));
         let row = What::Box(Surface { radius: ROW_RADIUS * line, ..Surface::default() });
         let mut style = self.control(item, at);
         style.padding.left = LengthPercentage::length((BESIDE + indent) * ch);
         style.gap.width = LengthPercentage::length(BESIDE * ch);
         let row = self.add(Item { press, ..Item::new(Some(item.id), row) }, style, at)?;
-        let label = self.text(item.text("text").unwrap_or_default(), em, role);
+        let label = self.text(item.text("text").unwrap_or_default(), size, role);
         self.add(Item::new(None, label), Style { flex_grow: 1.0, ..Style::default() }, row)?;
         let Some(shortcut) = item.child_in("shortcut") else { return Some(()) };
         let keys = self.text(shortcut.text("text").unwrap_or_default(), SMALL * em, Role::Faint);
@@ -124,7 +124,7 @@ mod tests {
     use s4_rui::{MenuItem, Node, view};
 
     use super::*;
-    use crate::{Key, view::testing::*};
+    use crate::{Kept, Key, view::testing::*};
 
     fn menu() -> Node<u32> {
         let export = vec![MenuItem::item("Text"), MenuItem::disabled("Print"), MenuItem::item("Table")];
@@ -159,7 +159,7 @@ mod tests {
         let first = view.targets()[2].1.unwrap();
         let middle = [first[0][0] + EM, (first[0][1] + first[1][1]) / 2.0];
         assert!(middle[1] > ROW && middle[1] < 2.0 * ROW + LINE, "over the button: {first:?}");
-        assert_eq!(view.target(middle).map(|target| target.part), Some(items[0]));
+        assert_eq!(target_at(&view, middle).map(|target| target.part), Some(items[0]));
         assert_in_panel(&view);
     }
 
@@ -177,6 +177,49 @@ mod tests {
             assert_eq!(app.key(Key::Enter), Some(index));
             assert_eq!(app.kept.focus().map(|target| target.part), Some(Part::Whole));
             assert_eq!(app.view().levels().len(), 1, "closed");
+        }
+    }
+
+    /// While a menu is open, the arrows, Home and End stay in it; the gaze that rests out of it
+    /// leaves the focus there; and a press on its button, on what is beside it or on nothing
+    /// only closes it.
+    #[test]
+    fn a_press_elsewhere_only_closes_a_menu() {
+        let mut app = Used::new(|| view::column().child(menu()).child(view::button("Under", 9)));
+        let [opener, under] = [0, 1].map(|n| app.view().targets()[n].0);
+        for on in [None, Some(opener), Some(under)] {
+            assert_eq!(app.select(Some(opener)), None);
+            app.key(Key::Up);
+            app.key(Key::Home);
+            on.into_iter().for_each(|on| app.kept.rest_on(on));
+            assert_eq!((app.view().levels().len(), app.kept.focus()), (2, Some(row(opener.node, 0))));
+            app.kept.rest_on(row(opener.node, 3));
+            assert_eq!(app.kept.focus(), Some(row(opener.node, 3)));
+            assert_eq!((app.select(on), app.view().levels().len()), (None, 1), "{on:?}");
+            assert_eq!(app.kept.focus(), Some(opener));
+        }
+        assert_eq!(app.select(Some(under)), Some(9));
+        app.select(Some(opener));
+        assert_eq!(app.select(Some(row(opener.node, 3))), Some(3));
+    }
+
+    /// A dialog that comes over an open menu closes it, and once the dialog is gone, the focus
+    /// is on the menu's button; and a menu that is gone is not open.
+    #[test]
+    fn a_dialog_closes_a_menu() {
+        let page = || view::column().child(view::menu("Seeds", vec![MenuItem::item("Sow")], |_| ()));
+        let [alone, asks, gone] =
+            [page(), page().child(view::dialog().build()), view::column()].map(|root| laid_out(&document(root)));
+        let mut kept = Kept::default();
+        for next in [&asks, &gone] {
+            typed(&alone, &mut kept, &[Key::Tab, Key::Enter]);
+            assert!(kept.any_opened());
+            next.draw(&mut kept);
+            assert!(!kept.any_opened());
+            let view = alone.draw(&mut kept);
+            assert_eq!(view.levels().len(), 1);
+            assert_eq!(kept.focus().is_some(), std::ptr::eq(next, &asks));
+            kept.focus_on(None);
         }
     }
 

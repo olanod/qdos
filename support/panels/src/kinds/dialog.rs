@@ -3,14 +3,12 @@
 //! body, which scrolls if there is no room for all of it, and its footer.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
+use taffy::{AlignItems, Dimension, FlexDirection, Overflow, Size, Style};
 
 use super::{Props, looks::*};
 use crate::{
-    Icon, Part, Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Item, Tree, What},
     over::Over,
-    press::{Does, Press},
 };
 
 /// How wide a dialog is, and a drawer at the left or the right, in `ch`, if the panel is.
@@ -20,27 +18,27 @@ const DRAWER: f32 = 34.0;
 impl Tree {
     pub(super) fn dialog(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let width = Dimension::length(WIDE * self.metrics.ch);
-        self.sheet(node, [0.5; 2], Size { width, height: Dimension::auto() }, at)
+        self.sheet(node, Over::All { left: 0.5, above: 0.5 }, Size { width, height: Dimension::auto() }, at)
     }
 
     pub(super) fn drawer(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let (width, all) = (Dimension::length(DRAWER * self.metrics.ch), Dimension::percent(1.0));
         let (up, across) = (Size { width, height: all }, Size { width: all, height: Dimension::auto() });
-        let (place, size) = match node.text("side") {
-            Some("left") => ([0.0, 0.5], up),
-            Some("top") => ([0.5, 0.0], across),
-            Some("bottom") => ([0.5, 1.0], across),
-            _ => ([1.0, 0.5], up),
+        let (left, above, size) = match node.text("side") {
+            Some("left") => (0.0, 0.5, up),
+            Some("top") => (0.5, 0.0, across),
+            Some("bottom") => (0.5, 1.0, across),
+            _ => (1.0, 0.5, up),
         };
-        self.sheet(node, place, size, at)
+        self.sheet(node, Over::All { left, above }, size, at)
     }
 
-    /// Adds `node` over all the rest, at that `place` ([`Over::All`]), of that `size`.
-    fn sheet(&mut self, node: &WidgetInstance, place: [f32; 2], size: Size<Dimension>, at: At) -> Option<()> {
-        let (raised, style) = self.raised();
+    /// Adds `node`, `over` all the rest, of that `size`.
+    fn sheet(&mut self, node: &WidgetInstance, over: Over, size: Size<Dimension>, at: At) -> Option<()> {
+        let (what, style) = self.over(OVER_PADDING);
         let gap = Size { width: style.padding.left, height: style.padding.top };
         let style = Style { flex_direction: FlexDirection::Column, size, gap, ..style };
-        let inside = self.add(Item { over: Some(Over::All(place)), ..Item::new(Some(node.id), raised) }, style, at)?;
+        let inside = self.add(Item { over: Some(over), ..Item::new(Some(node.id), what) }, style, at)?;
         self.head(node, inside)?;
         self.body(node, inside)?;
         self.slot(node, "footer", inside)
@@ -54,22 +52,6 @@ impl Tree {
         let header = self.add(Item::new(None, ROOM), Style { flex_basis: Dimension::length(0.0), ..style }, head)?;
         self.slot(node, "header", header)?;
         self.dismiss(node, head)
-    }
-
-    /// Adds the × that asks the app to take `node` away.
-    pub(super) fn dismiss(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Metrics { line, em, .. } = self.metrics;
-        let close = Item {
-            press: Some(Press::new(node.id, Part::Whole, Does::Dismiss)),
-            ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..CONTROL }))
-        };
-        let style = Style {
-            align_items: Some(AlignItems::CENTER),
-            justify_content: Some(JustifyContent::CENTER),
-            ..square(CONTROL_LINES * line)
-        };
-        let close = self.add(close, style, at)?;
-        self.add(Item::new(None, What::Icon(Icon::Cross, Role::Text)), square(em), close).map(drop)
     }
 
     /// The body of `node`, in a scroll, in which a scroll of its own takes the room there is
@@ -86,8 +68,7 @@ impl Tree {
 mod tests {
     use s4_rui::{Dialog, Node, Side, view};
 
-    use super::*;
-    use crate::{Gaze, Kept, Key, view::testing::*};
+    use crate::{Gaze, Kept, Key, Role, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -121,7 +102,7 @@ mod tests {
         assert!(under.raise < over.raise && bright(&over.ink) > 0.9);
         let shown: Vec<_> = view.targets().iter().map(|(_, shown)| shown.is_some()).collect();
         assert_eq!(shown, [false, true, true]);
-        assert_eq!(view.target(around(&app.layout, "Under").rect[0].map(|at| at + LINE)), None);
+        assert_eq!(target_at(&view, around(&app.layout, "Under").rect[0].map(|at| at + LINE)), None);
         assert_in_panel(&view);
     }
 
@@ -189,11 +170,11 @@ mod tests {
         let nearer = [0.2, -0.1];
         // Inside its left on its plane, and so left of it on the panel's.
         let at = [left + 2.0 - raise * nearer[0], top + LINE - raise * nearer[1]];
-        assert_eq!((view.target(Gaze { at, nearer }), view.target(at)), (Some(keep), None));
+        assert_eq!((view.target(Gaze { at, nearer }), target_at(&view, at)), (Some(keep), None));
         // Left of it on its plane, and so in it on the panel's.
         let nearer = [-0.2, 0.0];
         let at = [left + 2.0, top + LINE];
-        assert_eq!((view.target(Gaze { at, nearer }), view.target(at)), (None, Some(keep)));
+        assert_eq!((view.target(Gaze { at, nearer }), target_at(&view, at)), (None, Some(keep)));
     }
 
     /// The last of two dialogs is the one the user is in, and the other is under it.

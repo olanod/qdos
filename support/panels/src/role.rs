@@ -51,8 +51,8 @@ impl Role {
         [r, g, b, u8::MAX]
     }
 
-    /// Its colour under what is over all else, a third as bright: it is still there, and
-    /// asks for no notice.
+    /// Its colour under what is over all else, each byte a third of what it is: it is still
+    /// there, and asks for no notice.
     pub fn dimmed(self) -> Color {
         let [r, g, b, a] = self.color();
         let [r, g, b] = [r, g, b].map(|c| c / 3);

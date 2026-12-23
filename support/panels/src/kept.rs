@@ -35,7 +35,7 @@ pub struct Kept {
     lost: bool,
     /// Whether the focus moved since the view was last drawn.
     moved: bool,
-    /// The node beside which the user has something open, as a menu.
+    /// The node beside which the user has something open, as a menu, for the focus to be in.
     open: Option<NodeId>,
     /// What was over all else as last drawn, and the target the focus was on before.
     over_all: Option<NodeId>,
@@ -135,10 +135,21 @@ impl Kept {
         self.focus
     }
 
-    /// Moves the focus `to` a target, or to none.
+    /// Moves the focus `to` a target, or to none; out of what is open, it closes that.
     pub fn focus_on(&mut self, to: Option<Target>) {
-        self.moved |= self.focus != to;
-        self.focus = to;
+        if self.focus != to {
+            (self.focus, self.moved) = (to, true);
+            if !to.is_some_and(|to| self.holds(to)) {
+                self.open = None;
+            }
+        }
+    }
+
+    /// Moves the focus to the target the gaze rests `on`, unless that is out of what is open.
+    pub fn rest_on(&mut self, on: Target) {
+        if self.open.is_none() || self.holds(on) {
+            self.focus_on(Some(on));
+        }
     }
 
     /// Whether the scrolls are to show the focus as the view is drawn: it moved, and not to
@@ -181,13 +192,24 @@ impl Kept {
         self.open.is_some()
     }
 
-    /// Opens what is beside `node`, if any, and closes what was open: the focus goes back
-    /// from there to what opened it.
-    pub(crate) fn open(&mut self, node: Option<NodeId>) {
-        let was = mem::replace(&mut self.open, node).filter(|&was| node != Some(was));
-        self.redraw |= was.is_some() || node.is_some();
-        if let Some(focus) = self.focus.filter(|focus| was == Some(focus.node)) {
-            self.focus_on(Some(Target { part: Part::Whole, ..focus }));
+    /// Whether `target` is in what is open: a part of the node that opened it, but not the
+    /// whole, which is what is pressed to open it.
+    pub(crate) fn holds(&self, target: Target) -> bool {
+        self.opened(target.node) && target.part != Part::Whole
+    }
+
+    /// Opens what is beside `node`, and closes what was open.
+    pub(crate) fn open(&mut self, node: NodeId) {
+        self.close();
+        (self.open, self.redraw) = (Some(node), true);
+    }
+
+    /// Closes what is open, if anything: the focus goes back from there to what opened it.
+    pub(crate) fn close(&mut self) {
+        let Some(node) = self.open.take() else { return };
+        self.redraw = true;
+        if self.focus.is_some_and(|focus| focus.node == node) {
+            self.focus_on(Some(Target { node, part: Part::Whole }));
         }
     }
 
@@ -244,10 +266,17 @@ impl Kept {
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the user can get
     /// at it there; and then with the collection it was in ([`Kept::pill_around`]), or on
-    /// what opened what it was in. Once something is over all else, the focus goes in it, to
-    /// the first target, its close; and once nothing is, back to where it was. The app is not
-    /// told of what it asked for, but of what came of it otherwise.
+    /// what opened what it was in. Once something is over all else, what was open closes, and
+    /// the focus goes in that, to the first target, its close; and once nothing is, back to
+    /// where it was. The app is not told of what it asked for, but of what came of it
+    /// otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
+        let stands = layout.stands(self).0;
+        let (over_all, on_it) = layout.over_all(&stands).unzip();
+        let changes = over_all != mem::replace(&mut self.over_all, over_all);
+        if changes {
+            self.close();
+        }
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
         let to = match layout.asked.filter(|_| asks) {
@@ -260,11 +289,10 @@ impl Kept {
                 still.or_else(|| self.pill_around(layout)).or_else(|| self.opener(layout))
             }
         };
-        let (live, over_all) = (layout.live(self), layout.over_all(self));
-        let (over_all, on_it) = over_all.unzip();
+        let live = layout.live(&stands);
         let here = |target: &Target| live.iter().any(|item| item.is(*target));
         let mut to = to.filter(here);
-        if over_all != mem::replace(&mut self.over_all, over_all) {
+        if changes {
             let before = self.before.take().or(self.focus);
             to = to.or_else(|| match over_all {
                 Some(_) => first(layout.presses_in(on_it?).filter(|press| here(&press.target))),

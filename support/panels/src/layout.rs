@@ -44,7 +44,12 @@ use taffy::{
     TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, over::Over, press::Press, wrap};
+use crate::{
+    Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
+    over::{EDGE, Over},
+    press::Press,
+    wrap,
+};
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
 /// four for each node of the largest document an app may send.
@@ -70,10 +75,6 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
-/// How far from the panel's edges what opens over the rest keeps, at least, and how far
-/// what opens beside something is from it, in lines.
-pub(crate) const EDGE: f32 = 1.0;
-pub(crate) const GAP: f32 = 0.5;
 
 /// An app's document laid out in a panel, once for each revision of it, to be
 /// drawn ([`Layout::draw`]).
@@ -147,9 +148,7 @@ impl Layout {
         // Each item is placed in its parent, which is before it, and its text
         // wrapped to its box. One starved, or in one, is an empty box at its
         // parent's corner.
-        let edge = EDGE * metrics.line;
-        let left_corner = items.iter().any(|item| matches!(item.over, Some(Over::All([left, _])) if left > 0.5));
-        let mut corner = metrics.height - edge;
+        let mut corner = metrics.height - EDGE * metrics.line;
         for (i, Node { placed, starved, .. }) in nodes.iter().enumerate() {
             let parent = items.get(i).and_then(|item| item.parent).and_then(|parent| items.get(parent));
             let (around, parent_starved) =
@@ -157,20 +156,7 @@ impl Layout {
             let Some(item) = items.get_mut(i) else { break };
             item.starved = *starved || parent_starved;
             let Size { width, height } = placed.size;
-            // The most that leave `EDGE` around it.
-            let [right, bottom] = [metrics.width - width - edge, corner - height];
-            let [x, y] = match item.over {
-                None => around[0],
-                Some(Over::All([left, over])) => {
-                    [edge + left * (right - edge), edge + over * (metrics.height - height - 2.0 * edge)]
-                }
-                Some(Over::Corner) => {
-                    corner = bottom - GAP * metrics.line;
-                    [if left_corner { edge } else { right }, bottom.max(edge)]
-                }
-                // Under it, unless there is no room there as it shows.
-                Some(Over::Beside(_)) => [around[0][0].min(right).max(edge), around[1][1]],
-            };
+            let [x, y] = item.over.map_or(around[0], |over| over.place(placed.size, around, &mut corner, &metrics));
             if item.starved {
                 (item.rect, item.content) = ([[x, y]; 2], [[x, y]; 2]);
                 continue;
@@ -191,7 +177,7 @@ impl Layout {
 
     /// What the user can press, as `kept` has what opens open, in the order of the tree.
     pub(crate) fn presses(&self, kept: &Kept) -> Vec<&Press> {
-        self.live(kept).into_iter().filter_map(|item| item.press.as_ref()).collect()
+        self.live(&self.stands(kept).0).into_iter().filter_map(|item| item.press.as_ref()).collect()
     }
 
     /// What there is to press in `items`, by index, whether the user can get at it or not.
