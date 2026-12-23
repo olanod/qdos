@@ -136,6 +136,14 @@ impl Layout {
                 kept.set_typing(false);
                 return None;
             }
+            // In a field that something came over, Tab only ends the typing, as Escape does: the
+            // focus goes in that as it is drawn.
+            Key::Tab | Key::BackTab
+                if kept.typing() && !self.presses(kept).iter().any(|press| Some(press.target) == focus) =>
+            {
+                kept.set_typing(false);
+                return None;
+            }
             Key::Escape if kept.any_opened() => {
                 kept.close();
                 return None;

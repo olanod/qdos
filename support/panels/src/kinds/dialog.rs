@@ -91,7 +91,7 @@ mod tests {
     use s4_protocol::UiEvent;
     use s4_rui::{Dialog, Node, Side, view};
 
-    use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, view::testing::*};
+    use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, press::Does, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -151,18 +151,18 @@ mod tests {
     }
 
     /// A dialog that comes as the user types gets none of it: the letters go on in their field,
-    /// under it. Escape, Enter or Tab ends the typing alone, and the focus is in the dialog
-    /// then; and once the dialog is gone, back in the field.
+    /// under it. Escape, Enter or Tab, either way, ends the typing alone, and the focus is on
+    /// the dialog's × then, whatever else is in it; and once the dialog is gone, back in the
+    /// field.
     #[test]
     fn a_dialog_waits_until_the_typing_ends() {
-        let page = |asks: bool| {
-            let page = view::column().child(view::field("", |_| Did::Under));
-            laid_out(&committed(
-                s4_rui::View::new(if asks { page.child(dialog().build()) } else { page }).into_protocol(),
-            ))
-        };
-        for ends in [Key::Escape, Key::Enter, Key::Tab] {
-            let (before, asks, mut kept) = (page(false), page(true), Kept::default());
+        let page = || view::column().child(view::field("", |_| Did::Under));
+        let laid_out = |page| laid_out(&committed(s4_rui::View::new(page).into_protocol()));
+        let dialogs = [dialog, || dialog().header(view::field("", |_| Did::Keep))];
+        let ends = [Key::Escape, Key::Enter, Key::Tab, Key::BackTab];
+        for (dialog, ends) in dialogs.iter().flat_map(|dialog| ends.map(|key| (dialog, key))) {
+            let (before, asks) = (laid_out(page()), laid_out(page().child(dialog().build())));
+            let mut kept = Kept::default();
             let field = before.draw(&mut kept).targets()[0].0;
             kept.focus_on(Some(field));
             sends(&before, &mut kept, Key::Char('R'), 1);
@@ -171,8 +171,10 @@ mod tests {
             }
             assert_eq!((kept.focus(), kept.text(field.node, "")), (Some(field), "Robin "));
             assert_eq!(sends(&asks, &mut kept, ends, 1), None);
-            let close = asks.draw(&mut kept).targets()[1].0;
-            assert_eq!((kept.typing(), kept.focus()), (false, Some(close)));
+            asks.draw(&mut kept);
+            let mut presses = asks.items.iter().filter_map(|item| item.press.as_ref());
+            let close = presses.find(|press| press.does == Does::Dismiss).unwrap().target;
+            assert_eq!((kept.typing(), kept.focus()), (false, Some(close)), "{ends:?}");
             assert!(matches!(sends(&asks, &mut kept, Key::Escape, 1), Some(UiEvent::Action { .. })));
             before.draw(&mut kept);
             assert_eq!(kept.focus(), Some(field));

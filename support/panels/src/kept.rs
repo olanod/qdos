@@ -17,6 +17,7 @@ use crate::{
     Part, Target, Way,
     layout::{Item, Layout, Version, What, first},
     over::Over,
+    press::Does,
     typing::Typing,
 };
 
@@ -179,6 +180,14 @@ impl Kept {
         }
     }
 
+    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing, or has
+    /// something open that it is not in.
+    pub fn rest_on(&mut self, target: Target) {
+        if !self.typing.on && (!self.any_opened() || self.holds(target)) {
+            self.focus_on(Some(target));
+        }
+    }
+
     /// Whether the scrolls are to show the focus as the view is drawn: it moved, and not to
     /// what the user looks at, where another would come under the gaze; or they type in it.
     pub(crate) fn reveals(&self) -> bool {
@@ -310,16 +319,17 @@ impl Kept {
     /// says once it moves it to a node, and else stays on its target while the user can get
     /// at it there; and then with the collection it was in ([`Kept::pill_around`]), or on
     /// what opened what it was in. Once something is over all else, what was open closes, and
-    /// the focus goes in that, to the first target, its close; and once nothing is, back to
-    /// where it was. The app is not told of what it asked for, but of what came of it
+    /// the focus goes in that, to its close, or else its first target; and once nothing is,
+    /// back to where it was. The app is not told of what it asked for, but of what came of it
     /// otherwise. While the user is typing no app moves the focus, by asking, by another
     /// document, by what goes or by what comes over the rest: what they type there shows and
     /// goes nowhere else, and the focus goes in what came over once they are done.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let stands = layout.stands(self).0;
         let (over_all, on_it) = layout.over_all(&stands).unzip();
-        let changes = !self.typing.on && over_all != mem::replace(&mut self.over_all, over_all);
+        let changes = !self.typing.on && self.over_all != over_all;
         if changes {
+            self.over_all = over_all;
             self.close();
         }
         let asks = layout.asked.is_some() && layout.asked != self.asked;
@@ -330,7 +340,8 @@ impl Kept {
         let other = mem::replace(&mut self.document, layout.version.document) != layout.version.document;
         let still = self.focus.filter(|&target| layout.place(target).is_some());
         if self.typing.on {
-            // As they are done, the focus may already have gone in what came over.
+            // `self.over_all` stays as it was, for the change to be seen once they are done; the
+            // focus may already have gone in what came over then.
             self.before = over_all.or(self.over_all).and(self.before.or(self.focus));
             return self.focus_on(still.filter(|_| !other));
         }
@@ -344,7 +355,11 @@ impl Kept {
         if changes {
             let before = self.before.take().or(self.focus);
             to = to.or_else(|| match over_all {
-                Some(_) => first(layout.presses_in(on_it?).filter(|press| here(&press.target))),
+                Some(node) => {
+                    let inside = layout.presses_in(on_it?).filter(|press| here(&press.target));
+                    let close = inside.clone().find(|press| press.does == Does::Dismiss && press.target.node == node);
+                    close.map(|press| press.target).or_else(|| first(inside))
+                }
                 None => before.filter(here),
             });
             self.before = before.filter(|_| over_all.is_some());
