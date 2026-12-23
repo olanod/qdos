@@ -31,7 +31,7 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
+    CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
     layout::{Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     measure,
     over::{EDGE, GAP, Over, Stand},
@@ -89,6 +89,8 @@ pub struct Level {
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
+    /// Where scrolls show that a wheel may turn, each after the one it is in.
+    scrolls: Vec<(Rect, NodeId)>,
 }
 
 /// Quads of a level that move together, by index: solid ones, and ink. They move in the box
@@ -154,6 +156,20 @@ impl View {
         let mut levels = self.levels.iter().rev().map(|level| (&level.hits, gaze.on(level.raise)));
         let hit = levels.find_map(|(hits, point)| hits.iter().rfind(|(rect, _)| contains(rect, point)));
         hit.and_then(|&(_, target)| target)
+    }
+
+    /// Scrolls the innermost scroll where `gaze` looks that has more that way, `by` so many
+    /// pixels: down, or up if negative, as a mouse's wheel does. The focus stays. None
+    /// scrolls that is under an open menu, popover or dialog.
+    pub fn scroll(&self, kept: &mut Kept, gaze: Gaze, by: f64) {
+        let way = if by < 0.0 { Way::Up } else { Way::Down };
+        let scroll = self.levels.iter().rev().find_map(|level| {
+            let at = gaze.on(level.raise);
+            level.scrolls.iter().rfind(|(rect, node)| contains(rect, at) && kept.more(*node, way))
+        });
+        if let Some(&(_, node)) = scroll {
+            kept.scroll_by(node, way, by.abs());
+        }
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
@@ -521,7 +537,11 @@ impl Drawing<'_> {
         }
         if !stand.answers() {
             level.hits.clear();
+            level.scrolls.clear();
             self.view.targets.iter_mut().skip(targets).for_each(|(_, shown)| *shown = None);
+        } else if matches!(stand.over, Some(Over::Beside(_))) {
+            // It would stay open, unseen, once what it is beside is scrolled away.
+            self.view.levels.iter_mut().for_each(|under| under.scrolls.clear());
         }
         self.view.levels.push(level);
     }
@@ -625,7 +645,9 @@ impl Drawing<'_> {
                 (What::Scroll, _) => {
                     open.push(i);
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
-                    self.layout.within(item, offset, within, self.kept)
+                    let inside = self.layout.within(item, offset, within, self.kept);
+                    self.pen.level.scrolls.extend(visible(inside.clip).zip(item.node));
+                    inside
                 }
                 (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 // What is on a surface, or in something to press, is not drawn beside it.
