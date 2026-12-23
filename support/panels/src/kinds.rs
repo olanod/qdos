@@ -17,6 +17,7 @@ use looks::{HEADING, SMALL, TITLE, shown_as};
 use props::Props;
 
 mod alert;
+mod app_shell;
 mod avatar;
 mod badge;
 mod button;
@@ -45,7 +46,7 @@ impl Tree {
             return if volume { self.volume(node, at) } else { self.other(node, at) };
         };
         match kind {
-            CoreWidget::AppShell => self.other(node, at),
+            CoreWidget::AppShell => self.app_shell(node, at),
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),
             CoreWidget::Row => self.column(node, FlexDirection::Row, at),
             CoreWidget::Scroll => self.container(node, What::Scroll, self.scroll(node, at), at),

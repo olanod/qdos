@@ -30,6 +30,7 @@ fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
         ("alerts", drawn_as(alerts(), None)),
+        ("app-shell", drawn_as(app(), None)),
         ("avatars", drawn_as(avatars(), None)),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
@@ -296,6 +297,28 @@ fn status_bars() -> Node<()> {
         .child(bar().build())
         .child(view::status_bar().end(view::text("14:32")).build())
         .into()
+}
+
+fn app() -> Node<()> {
+    let ghost = |name| view::button(name, ()).variant(ButtonVariant::Ghost);
+    let places = ["Log", "Tools", "Materials", "Plans"];
+    let navigation = places
+        .into_iter()
+        .fold(view::column().gap(0.25), |column, name| column.child(ghost(name).selected(name == "Log")));
+    let header = view::row()
+        .align(CrossAlign::Center)
+        .justify(MainAlign::SpaceBetween)
+        .child_in("header", view::text("Workshop"))
+        .unwrap()
+        .row(|row| {
+            row.gap(1.0).child(ghost("Guide")).child(view::button("Finish", ()).variant(ButtonVariant::Primary))
+        });
+    let log = view::card().header(view::text("Workshop log")).body(view::text("Two shelves were built on Monday."));
+    let wood = view::alert(view::text("Wood is due on Thursday.")).tone(Tone::Info);
+    let content = view::column().gap(0.75).child(log.build()).child(wood.build());
+    let navigation = navigation.navigation_region("Places").unwrap().navigation_home().unwrap();
+    let footer = view::status_bar().start(view::text("Copying files")).end(view::text("Saved locally"));
+    view::app_shell(content).header(header).navigation(navigation).footer(footer.build()).build()
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a
