@@ -4,7 +4,7 @@
 use rustix::{
     fd::AsFd,
     io,
-    ioctl::{self, NoArg, Opcode, Updater, opcode},
+    ioctl::{self, NoArg, Updater, opcode},
 };
 
 #[cfg(target_endian = "big")]
@@ -33,7 +33,7 @@ macro_rules! updates {
 bare! {
     prepare: opcode::none(b'A', 0x40),
     start: opcode::none(b'A', 0x42),
-    drop: opcode::none(b'A', 0x43),
+    stop: opcode::none(b'A', 0x43),
     drain: opcode::none(b'A', 0x44),
 }
 
@@ -41,17 +41,6 @@ updates! {
     hw_refine: HwParams = opcode::read_write::<HwParams>(b'A', 0x10),
     hw_params: HwParams = opcode::read_write::<HwParams>(b'A', 0x11),
     sw_params: SwParams = opcode::read_write::<SwParams>(b'A', 0x13),
-    elem_info: ElemInfo = opcode::read_write::<ElemInfo>(b'U', 0x11),
-    elem_read: ElemValue = opcode::read_write::<ElemValue>(b'U', 0x12),
-    elem_write: ElemValue = opcode::read_write::<ElemValue>(b'U', 0x13),
-}
-
-/// # Safety
-/// `ids` may be written for `space` ids.
-pub unsafe fn elem_list(file: &impl AsFd, list: &mut ElemList) -> io::Result<()> {
-    const CALL: Opcode = opcode::read_write::<ElemList>(b'U', 0x10);
-    // SAFETY: the call takes an `ElemList`, and the caller vouches for its ids.
-    unsafe { ioctl::ioctl(file, Updater::<CALL, ElemList>::new(list)) }
 }
 
 /// `struct snd_mask`: a set of numbers below 256.
@@ -199,105 +188,13 @@ pub struct SwParams {
 /// by side.
 pub const RW_INTERLEAVED: u32 = 3;
 
-/// `struct snd_ctl_elem_id`.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct ElemId {
-    _numid: u32,
-    pub iface: i32,
-    _device: u32,
-    _subdevice: u32,
-    name: [u8; 44],
-    _index: u32,
-}
-
-impl ElemId {
-    pub const NONE: ElemId = ElemId { _numid: 0, iface: 0, _device: 0, _subdevice: 0, name: [0; 44], _index: 0 };
-
-    /// Its name, up to the first NUL; empty if it is not UTF-8.
-    pub fn name(&self) -> &str {
-        let name = self.name.split(|&b| b == 0).next().unwrap_or_default();
-        str::from_utf8(name).unwrap_or_default()
-    }
-}
-
-/// `SNDRV_CTL_ELEM_IFACE_MIXER`: a volume, a switch or a choice, where others tell of
-/// jacks and the places of channels.
-pub const IFACE_MIXER: i32 = 2;
-
-/// `struct snd_ctl_elem_list`.
-#[repr(C)]
-pub struct ElemList {
-    pub offset: u32,
-    /// How many `ids` has room for, how many the kernel wrote, and how many there are.
-    pub space: u32,
-    pub used: u32,
-    pub count: u32,
-    pub ids: *mut ElemId,
-    pub _reserved: [u8; 50],
-}
-
-pub const TYPE_BOOLEAN: i32 = 1;
-pub const TYPE_INTEGER: i32 = 2;
-
-/// `struct snd_ctl_elem_info`, with the range of an integer's of its union.
-#[repr(C)]
-pub struct ElemInfo {
-    pub id: ElemId,
-    pub kind: i32,
-    _access: u32,
-    /// How many values it has, one for each channel.
-    pub count: u32,
-    _owner: i32,
-    pub min: i64,
-    pub max: i64,
-    _value: [u64; 14],
-    _reserved: [u8; 64],
-}
-
-impl ElemInfo {
-    pub fn of(id: ElemId) -> ElemInfo {
-        ElemInfo { id, kind: 0, _access: 0, count: 0, _owner: 0, min: 0, max: 0, _value: [0; 14], _reserved: [0; 64] }
-    }
-}
-
-/// `struct snd_ctl_elem_value`, with the integers of its union, which a boolean has too.
-#[repr(C)]
-pub struct ElemValue {
-    pub id: ElemId,
-    _indirect: u32,
-    pub values: [i64; 128],
-    _reserved: [u8; 128],
-}
-
-impl ElemValue {
-    pub fn of(id: ElemId) -> ElemValue {
-        ElemValue { id, _indirect: 0, values: [0; 128], _reserved: [0; 128] }
-    }
-}
-
 // The sizes that the calls' numbers hold.
 const _: () = assert!(size_of::<HwParams>() == 608);
 const _: () = assert!(size_of::<SwParams>() == 136);
-const _: () = assert!(size_of::<ElemList>() == 80);
-const _: () = assert!(size_of::<ElemInfo>() == 272);
-const _: () = assert!(size_of::<ElemValue>() == 1224);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_name_ends_at_its_nul_or_its_end() {
-        let mut id = ElemId::NONE;
-        assert_eq!(id.name(), "");
-        id.name[..4].copy_from_slice(b"Mic\0");
-        assert_eq!(id.name(), "Mic");
-        id.name = [b'x'; 44];
-        assert_eq!(id.name().len(), 44);
-        id.name = [0xff; 44];
-        assert_eq!(id.name(), "");
-    }
 
     #[test]
     fn a_mask_has_what_it_was_made_of() {

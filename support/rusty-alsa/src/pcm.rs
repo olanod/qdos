@@ -8,33 +8,13 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::{AsFd, BorrowedFd, OwnedFd},
     fs::{OFlags, fcntl_setfl},
-    io::{self, Errno},
+    io::{self, Errno, fcntl_dupfd_cloexec},
 };
 
 use crate::{
     Error, Result,
     sys::{self, HwParams, Interval, Mask, SwParams},
 };
-
-/// The format of a sample, by its kernel's number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Format {
-    S8 = 0,
-    U8 = 1,
-    S16Le = 2,
-    S32Le = 10,
-    FloatLe = 14,
-    /// 24 bits in three bytes.
-    S24_3Le = 32,
-}
-
-const FORMATS: [Format; 6] =
-    [Format::S16Le, Format::S24_3Le, Format::S32Le, Format::FloatLe, Format::U8, Format::S8];
-
-/// The rates, in Hz, that [`takes`] asks a stream about.
-const RATES: [u32; 11] =
-    [8_000, 11_025, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000];
 
 mod sealed {
     pub trait Sealed {}
@@ -45,15 +25,34 @@ pub trait Sample: sealed::Sealed + Copy {
     const FORMAT: Format;
 }
 
-macro_rules! samples {
-    ($($sample:ty: $format:ident),*) => {
+macro_rules! formats {
+    ($($(#[$doc:meta])* $format:ident = $number:literal: $sample:ty,)*) => {
+        /// The format of a sample, by its kernel's number.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u32)]
+        pub enum Format {
+            $($(#[$doc])* $format = $number,)*
+        }
+
+        const FORMATS: &[Format] = &[$(Format::$format),*];
+
         $(impl sealed::Sealed for $sample {}
         impl Sample for $sample {
             const FORMAT: Format = Format::$format;
         })*
     };
 }
-samples!(i8: S8, u8: U8, i16: S16Le, [u8; 3]: S24_3Le, i32: S32Le, f32: FloatLe);
+
+formats! {
+    S16Le = 2: i16,
+    /// 24 bits in three bytes.
+    S24_3Le = 32: [u8; 3],
+    S32Le = 10: i32,
+}
+
+/// The rates, in Hz, that [`takes`] asks a stream about.
+const RATES: [u32; 11] =
+    [8_000, 11_025, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000];
 
 fn bytes<S: Sample>(samples: &[S]) -> &[u8] {
     // SAFETY: a sample has no padding, so all its bytes are set.
@@ -72,9 +71,11 @@ pub struct Config {
     pub rate: u32,
     pub channels: u32,
     pub format: Format,
-    /// The stream moves in periods of this at least: a [`Capture::wait`] ends with one.
+    /// The stream moves in periods of this at least: a wait ends with one, and a player
+    /// starts once it was written two.
     pub period: Duration,
-    /// The stream holds this at most: how late a reader or a writer may be.
+    /// The stream holds this at most: how late a reader or a writer may be. A sound is
+    /// heard after all that was written before it, so this much later at most.
     pub buffer: Duration,
 }
 
@@ -151,7 +152,7 @@ fn takes_within(hw: &HwParams, refine: &impl Fn(&mut HwParams) -> io::Result<()>
         refine(&mut hw).is_ok()
     };
     Takes {
-        formats: FORMATS.into_iter().filter(|&format| hw.format.has(format as u32)).collect(),
+        formats: FORMATS.iter().copied().filter(|&format| hw.format.has(format as u32)).collect(),
         channels: hw.channels.min..=hw.channels.max,
         rates: RATES.into_iter().filter(rate).collect(),
     }
@@ -191,12 +192,13 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(file: OwnedFd, config: &Config) -> Result<Stream> {
+    fn open(file: &impl AsFd, config: &Config) -> Result<Stream> {
+        let file = fcntl_dupfd_cloexec(file, 0)?;
         fcntl_setfl(&file, OFlags::NONBLOCK)?;
         // It may still run as another left it. One never set up has nothing to stop.
-        match sys::drop(&file) {
+        match sys::stop(&file) {
             Err(Errno::BADFD) => {}
-            dropped => dropped?,
+            stopped => stopped?,
         }
         let mut hw = agreed(config, refine(&file))?;
         sys::hw_params(&file, &mut hw)?;
@@ -231,12 +233,12 @@ macro_rules! common {
     ($($way:ident),*) => {
         $(impl $way {
             /// The frames in a period.
-            pub fn period(&self) -> usize {
+            pub fn period_frames(&self) -> usize {
                 self.0.period
             }
 
-            /// The frames the stream holds at most.
-            pub fn buffer(&self) -> usize {
+            /// The frames that the stream holds at most.
+            pub fn buffer_frames(&self) -> usize {
                 self.0.buffer
             }
         }
@@ -250,16 +252,22 @@ macro_rules! common {
 }
 common!(Playback, Capture);
 
-/// A stream that plays. It starts by itself, once its buffer is full.
+/// A stream that plays. It starts by itself, once two periods were written, or at a
+/// [`Playback::drain`]. Dropped, it ends at once if no copy of its file is open, or else
+/// once it has played what was written.
 #[derive(Debug)]
 pub struct Playback(Stream);
 
 impl Playback {
-    /// Sets the stream `file` up as `config` says.
-    pub fn open(file: OwnedFd, config: Config) -> Result<Playback> {
-        let stream = Stream::open(file, &config)?;
+    /// Sets the stream `file` up as `config` says, through a copy of it. What any other
+    /// copy of it does ends.
+    pub fn open(file: &impl AsFd, config: &Config) -> Result<Playback> {
+        let stream = Stream::open(file, config)?;
         let mut sw = SwParams::default();
-        (sw.avail_min, sw.start_threshold, sw.stop_threshold) = (stream.period, stream.buffer, stream.buffer);
+        sw.avail_min = stream.period;
+        // With one period, it would run out before a writer that waits for room is back.
+        sw.start_threshold = (2 * stream.period).min(stream.buffer);
+        sw.stop_threshold = stream.buffer;
         sys::sw_params(&stream.file, &mut sw)?;
         sys::prepare(&stream.file)?;
         Ok(Playback(stream))
@@ -272,43 +280,63 @@ impl Playback {
         Ok(io::write(&self.0.file, bytes(samples))? / frame)
     }
 
+    /// Writes all of `samples`, waiting for room up to `timeout` each time; past it, with
+    /// [`Error::WouldBlock`], a part may be written. If the player ran out before or
+    /// meanwhile, as between two sentences, it goes on.
+    pub fn write_all<S: Sample>(&mut self, mut samples: &[S], timeout: Duration) -> Result<()> {
+        while !samples.is_empty() {
+            match self.write(samples) {
+                Ok(frames) => samples = samples.get(frames * self.0.channels..).unwrap_or_default(),
+                Err(Error::WouldBlock) if self.wait(timeout)? => {}
+                Err(Error::Xrun) => self.recover()?,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Waits until there is room for a period, or the stream failed, as the next write
     /// tells; false if neither came in time.
     pub fn wait(&self, timeout: Duration) -> Result<bool> {
         self.0.wait(PollFlags::OUT, timeout)
     }
 
-    /// Plays all that was written, however little, and returns once it was heard. The
-    /// next write begins afresh.
-    pub fn drain(&mut self) -> Result<()> {
-        // Of a file that does not block the kernel would only begin it.
-        fcntl_setfl(&self.0.file, OFlags::empty())?;
-        let drained = sys::drain(&self.0.file);
-        fcntl_setfl(&self.0.file, OFlags::NONBLOCK)?;
-        drained?;
-        self.recover()
+    /// Plays all that was written, however little, and returns once it was heard: the
+    /// next write begins afresh. If that takes longer than `timeout`, which may be none,
+    /// it plays on, and this is [`Error::WouldBlock`]: drain again to wait on.
+    pub fn drain(&mut self, timeout: Duration) -> Result<()> {
+        // Of a file that does not block the kernel only begins it, and says so. A stream
+        // that drains is never ready; one that is done, or failed, always is.
+        match sys::drain(&self.0.file) {
+            Err(Errno::AGAIN) => {}
+            drained => drained?,
+        }
+        if self.wait(timeout)? { self.recover() } else { Err(Error::WouldBlock) }
     }
 
     /// Ends the sound at once. The next write begins afresh.
     pub fn stop(&mut self) -> Result<()> {
-        sys::drop(&self.0.file)?;
+        sys::stop(&self.0.file)?;
         self.recover()
     }
 
-    /// After [`Error::Xrun`] or [`Error::Suspended`]: the next write begins afresh.
+    /// After [`Error::Xrun`], it ran out, or [`Error::Suspended`]: the next write begins
+    /// afresh.
     pub fn recover(&mut self) -> Result<()> {
         Ok(sys::prepare(&self.0.file)?)
     }
 }
 
-/// A stream that records, from [`Capture::start`] to [`Capture::stop`].
+/// A stream that records, from [`Capture::start`] to [`Capture::stop`]. Dropped without a
+/// stop, it ends at once if no copy of its file is open, or else once its buffer is full.
 #[derive(Debug)]
 pub struct Capture(Stream);
 
 impl Capture {
-    /// Sets the stream `file` up as `config` says. It does not record yet.
-    pub fn open(file: OwnedFd, config: Config) -> Result<Capture> {
-        Stream::open(file, &config).map(Capture)
+    /// Sets the stream `file` up as `config` says, through a copy of it. What any other
+    /// copy of it does ends. It does not record yet.
+    pub fn open(file: &impl AsFd, config: &Config) -> Result<Capture> {
+        Stream::open(file, config).map(Capture)
     }
 
     /// Begins to record.
@@ -332,10 +360,11 @@ impl Capture {
 
     /// Ends the recording, and drops what was not read.
     pub fn stop(&mut self) -> Result<()> {
-        Ok(sys::drop(&self.0.file)?)
+        Ok(sys::stop(&self.0.file)?)
     }
 
-    /// After [`Error::Xrun`] or [`Error::Suspended`]: records again, from now.
+    /// After [`Error::Xrun`], it was read too late, or [`Error::Suspended`]: records
+    /// again, from now.
     pub fn recover(&mut self) -> Result<()> {
         self.start()
     }
@@ -356,6 +385,8 @@ mod tests {
         let mut playback = Playback(stream(2, Format::S16Le));
         assert_eq!(playback.write(&[0i16; 3]), Err(Error::InvalidParam));
         assert_eq!(playback.write(&[0i16; 4]), Ok(2));
+        assert_eq!(playback.write_all(&[0i16; 3], Duration::ZERO), Err(Error::InvalidParam));
+        assert_eq!(playback.write_all(&[0i16; 4], Duration::ZERO), Ok(()));
         let mut capture = Capture(stream(2, Format::S16Le));
         assert_eq!(capture.read(&mut [0i16; 3]), Err(Error::InvalidParam));
         assert_eq!(capture.read(&mut [0i16; 4]), Ok(2));
@@ -366,7 +397,7 @@ mod tests {
     fn samples_of_another_format_are_refused() {
         let mut playback = Playback(stream(1, Format::S32Le));
         assert_eq!(playback.write(&[0i16; 4]), Err(Error::WrongType));
-        assert_eq!(playback.write(&[0f32; 4]), Err(Error::WrongType));
+        assert_eq!(playback.write(&[[0u8; 3]; 4]), Err(Error::WrongType));
         let mut capture = Capture(stream(1, Format::S32Le));
         assert_eq!(capture.read(&mut [0i16; 4]), Err(Error::WrongType));
         assert_eq!(capture.read(&mut [0i32; 4]), Ok(4));
@@ -394,7 +425,7 @@ mod tests {
             Err(Error::Refused { part, takes: Takes { formats: vec![Format::S16Le], channels, rates: rates.to_vec() } })
         };
         assert_eq!(config(16_000, 1, Format::S16Le), Ok(()));
-        assert_eq!(config(48_000, 1, Format::FloatLe), refused(Part::Format, 1..=2, &[16_000, 48_000]));
+        assert_eq!(config(48_000, 1, Format::S32Le), refused(Part::Format, 1..=2, &[16_000, 48_000]));
         assert_eq!(config(48_000, 4, Format::S16Le), refused(Part::Channels, 1..=2, &[16_000, 48_000]));
         assert_eq!(config(48_000, 0, Format::S16Le), refused(Part::Channels, 1..=2, &[16_000, 48_000]));
         assert_eq!(config(16_000, 2, Format::S16Le), refused(Part::Rate, 2..=2, &[48_000]));
