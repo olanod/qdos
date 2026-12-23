@@ -95,9 +95,9 @@ impl Front {
     }
 
     /// The user closes the window: whether it may, as no app that `runs`, by its name, has something
-    /// to settle with them. Else it turns to one that is asked to (`Views::close`).
+    /// to settle with them. Else it turns to one to wait for (`Views::close`).
     pub fn close(&mut self, runs: impl Fn(&str) -> bool) -> bool {
-        let waits = self.views.close(runs);
+        let waits = self.views.close(self.look.panel, runs);
         self.turns_to(&waits)
     }
 
@@ -288,7 +288,7 @@ pub(crate) mod tests {
 
     /// A list, which says which row is pressed, and all that were. In its place it has a spinner
     /// after the first, and after the fourth a switch, which counts as that row. After the sixth it
-    /// has something to settle before it is closed, and being asked to counts as the seventh.
+    /// has something to settle before it is closed, for good, and being asked to counts as the seventh.
     struct Rows(Vec<u64>);
 
     impl App for Rows {
@@ -299,7 +299,9 @@ pub(crate) mod tests {
             s4_rui::View::new(match self.0.last() {
                 Some(0) => view::column().child(view::spinner()).build(),
                 Some(3) => view::column().child(view::switch("Lamp", self.0.len().is_multiple_of(2), |_| 3)).build(),
-                Some(5) => view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build(),
+                Some(5 | 6) => {
+                    view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build()
+                }
                 _ => view::list(rows, std::convert::identity).build(),
             })
         }
@@ -459,6 +461,27 @@ pub(crate) mod tests {
         rest(&mut front, &woken);
         assert_eq!(pressed.recv_timeout(SOON), Ok(6));
         assert!(!front.settled(|_| true) && front.settled(|_| false));
+    }
+
+    /// Of two apps with something to settle, in a window that shows one, each is ended only by a
+    /// close after its own warning was there to read.
+    #[test]
+    fn an_app_out_of_sight_is_not_ended_unwarned() {
+        let (mut front, woken, _apps, _) = rows(["one", "two"], SIZE);
+        let aside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        for panel in [aside, 0] {
+            front.look.panel = panel;
+            draw(&mut front);
+            click(&mut front, SIZE, panel, row(5.0));
+            rest(&mut front, &woken);
+        }
+        let closes = [(); 4].map(|()| {
+            thread::sleep(Duration::from_secs(1));
+            let ends = front.close(|_| true);
+            rest(&mut front, &woken);
+            (front.look.panel, ends)
+        });
+        assert_eq!(closes, [(0, false), (0, false), (aside, false), (aside, true)]);
     }
 
     /// Nothing is drawn of an app at rest, nor for a pointer that changes nothing. What it

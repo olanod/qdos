@@ -100,8 +100,8 @@ pub const LIMITS: Limits = Limits {
 /// Asked, the app asks the user, as in a dialog, or saves by itself, and then ends itself by
 /// `Cx::exit`; or it goes on, if the user so chooses. It keeps the command until it has settled all,
 /// though its dialog is open, and may be asked again meanwhile, which then changes nothing. The user
-/// can end it all the same, by closing the window a third time, as its view then says they can. An
-/// app is ended without being asked if it doesn't declare the command, or does so disabled or
+/// can end it all the same, by closing the window again once its view says that this ends it. An app
+/// is ended without being asked if it doesn't declare the command, or does so disabled or
 /// elsewhere than on the root.
 pub const CLOSE: &str = "app.close";
 
