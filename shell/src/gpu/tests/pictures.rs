@@ -6,7 +6,7 @@ use std::{fs::File, io::BufWriter};
 use glasses::NECK;
 use panels::Key;
 use s4_conduit::{
-    s4_protocol::VirtualizationSpec,
+    s4_protocol::{CrossAlign, VirtualizationSpec},
     s4_rui::{ButtonVariant, ListItem, MenuItem, Node, view},
 };
 
@@ -45,6 +45,8 @@ fn views_are_drawn_as_pictures() {
         ("menu", typed(seeds(), Some(0), &[Key::Enter, Key::Down])),
         ("menu-aside", aside(typed(seeds(), Some(0), &[Key::Enter]))),
         ("others", drawn_as(others(), None)),
+        ("select", typed(sowing(), Some(1), &[Key::Enter, Key::Down])),
+        ("select-aside", aside(typed(sowing(), Some(1), &[Key::Enter]))),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
@@ -149,6 +151,19 @@ fn seeds() -> Node<()> {
     let bar = view::row().gap(1.0).child(view::menu("Packets", items, |_| ())).button("Sow", ());
     let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Seed library")).unwrap();
     page.child(bar).child(view::list(packets.map(ListItem::new).to_vec(), |_| ()).build()).into()
+}
+
+/// Two selects, and buttons under them.
+fn sowing() -> Node<()> {
+    let select = |name, options: &[&str], index| {
+        let options = options.iter().copied();
+        view::row().gap(1.0).align(CrossAlign::Center).text(name).child(view::select(options, index, false, |_| ()))
+    };
+    let page = view::column().padding(1.0).gap(1.0).child_in("header", view::text("Sow a packet")).unwrap();
+    page.child(select("Seed", &["Chard", "Borage", "Leek"], 0))
+        .child(select("Soil", &["Clay", "Loam", "Sand", "Peat"], 1))
+        .child(view::row().gap(1.0).button("Sow", ()).button("Keep for spring", ()))
+        .into()
 }
 
 fn toggles() -> Node<()> {

@@ -22,13 +22,19 @@ const RULE: f32 = 2.0;
 
 impl Tree {
     pub(super) fn menu(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let rows = self.opener(node, node.text("label").unwrap_or_default(), at)?;
+        let rows = self.opener(node, node.text("label").unwrap_or_default(), None, at)?;
         self.menu_items(node, node, &mut 0, 0.0, rows)
     }
 
-    /// Adds a control that shows `label` and opens rows beside it: where they go, in a
-    /// scroll.
-    pub(super) fn opener(&mut self, node: &WidgetInstance, label: &str, at: At) -> Option<At> {
+    /// Adds a control that shows `label` and opens rows beside it, chosen by `value` if they
+    /// are: where they go, in a scroll.
+    pub(super) fn opener(
+        &mut self,
+        node: &WidgetInstance,
+        label: &str,
+        value: Option<(&'static str, Option<f64>)>,
+        at: At,
+    ) -> Option<At> {
         let Metrics { ch, line, em, .. } = self.metrics;
         let opener = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::Open)),
@@ -49,7 +55,7 @@ impl Tree {
         let mut style = Style { flex_direction: FlexDirection::Column, ..Style::default() };
         style.overflow.y = Overflow::Hidden;
         style.min_size.width = Dimension::length(WIDE * ch);
-        self.add(Item::new(Some(node.id), What::Scroll), style, over)
+        self.add(Item { value, ..Item::new(Some(node.id), What::Scroll) }, style, over)
     }
 
     /// Adds the items in `items`, the menu itself or a submenu, `indent` further in. `next`

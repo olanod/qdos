@@ -21,17 +21,24 @@ impl Tree {
         let list = Item { value, slice: self.slice(rows), ..Item::new(Some(node.id), What::Scroll) };
         let inside = self.add(list, self.scroll(node, at), at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
-        rows.try_for_each(|(row, index)| self.row(node, row, index, inside))
+        rows.try_for_each(|(row, index)| self.row(node, "selected", row, index, inside))
     }
 
-    /// The row `node` of `list`, chosen while the list's value is its `index`; a scroll
-    /// reveals the one the app selects. The room for its check is kept while it is not, so
-    /// that a list does not widen as its selection moves.
-    fn row(&mut self, list: &WidgetInstance, node: &WidgetInstance, index: u64, at: At) -> Option<()> {
+    /// The row `node` of `list`, whose value, by the name `by`, is the `index` of the one
+    /// that is chosen; a scroll reveals the one the app selects. The room for its check is
+    /// kept while it is not, so that a list does not widen as its selection moves.
+    pub(super) fn row(
+        &mut self,
+        list: &WidgetInstance,
+        by: &'static str,
+        node: &WidgetInstance,
+        index: u64,
+        at: At,
+    ) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
-        let selected = list.count("selected") == Some(index);
-        let press = Press::item(list.id, "selected", index).selected(selected);
+        let selected = list.count(by) == Some(index);
+        let press = Press::item(list.id, by, index).selected(selected);
         let (press, chosen, role) = match node.flag("disabled") {
             Some(true) => (None, Surface { fill: Some(Role::Surface), ..Surface::default() }, Role::Faint),
             _ => (Some(press), CHOSEN, Role::Text),

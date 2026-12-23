@@ -23,6 +23,7 @@ mod listbox;
 mod looks;
 mod menu;
 mod props;
+mod select;
 mod toggle;
 
 impl Tree {
@@ -55,7 +56,7 @@ impl Tree {
             CoreWidget::Radio => self.other(node, at),
             CoreWidget::Slider => self.other(node, at),
             CoreWidget::Rating => self.other(node, at),
-            CoreWidget::Select => self.other(node, at),
+            CoreWidget::Select => self.select(node, at),
             CoreWidget::Segmented => self.other(node, at),
             CoreWidget::Menu => self.menu(node, at),
             CoreWidget::Pagination => self.other(node, at),
