@@ -9,7 +9,12 @@ use std::collections::BTreeMap;
 
 use s4_protocol::NodeId;
 
-use crate::{Kept, Key, kept::Given, layout::Version};
+use crate::{
+    Kept, Key,
+    kept::Given,
+    layout::{Field, Holds, Version},
+    lines,
+};
 
 /// The most bytes a user types in a field. S4 bounds only a message, 64 KiB over a conduit,
 /// which the app's whole document is to fit, the text in it.
@@ -20,15 +25,25 @@ pub(crate) const MAX_TYPED: usize = 4096;
 pub(crate) struct Typing {
     /// The text of each field typed in.
     pub texts: BTreeMap<NodeId, Given<String>>,
-    /// How many bytes of its text are after the caret, in the field with the focus: so it
-    /// stays at the end of a text that the app changes.
-    pub after: usize,
+    /// Where the caret is, in the field with the focus.
+    pub caret: Caret,
     /// Whether the user is typing: from a select of a field, or the first key that types or
-    /// moves the caret there, until Escape, Enter, a key or a select that takes the focus to
-    /// what is no field, or a select in another view. Nothing else ends it, as they may not
-    /// have seen it: until then the keys are for this view, wherever the head turns, and for
-    /// none if the field or the app has gone, and neither the gaze nor the app moves the focus.
+    /// moves the caret there, until Escape, Enter where it begins no line, a key or a select
+    /// that takes the focus to what is no field, or a select in another view. Nothing else ends
+    /// it, as they may not have seen it: until then the keys are for this view, wherever the head
+    /// turns, and neither the gaze nor the app moves the focus. If the field or the app has gone
+    /// the keys are for none, and Enter ends nothing, as it may be to begin a line.
     pub on: bool,
+}
+
+/// A caret in a text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Caret {
+    /// How many bytes of the text are after it: so it stays at the end of one that the app
+    /// changes.
+    pub after: usize,
+    /// How far along the lines ↑ and ↓ keep it, in ems, once one of them moved it.
+    pub along: Option<f32>,
 }
 
 impl Kept {
@@ -52,18 +67,23 @@ impl Kept {
 
     /// How many bytes of its text are after the caret of `node`, if the user is typing there.
     pub(crate) fn caret(&self, node: NodeId) -> Option<usize> {
-        self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.after)
+        self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.caret.after)
     }
 
-    /// Types `key` in the field `node`, which has the focus and is `value` in the document
-    /// `typed_in`: whether it is a key that types.
-    pub(crate) fn type_key(&mut self, node: NodeId, value: &str, typed_in: Version, key: Key) -> bool {
-        let was = self.text(node, value);
-        let Some((text, after)) = edited(was, self.typing.after, key) else { return false };
+    /// Types `key` in `field`, the node `node`, which has the focus, in the document
+    /// `typed_in`: whether it is a key that types there. ↑ and ↓ do once the user is typing,
+    /// and else go past it.
+    pub(crate) fn type_key(&mut self, node: NodeId, field: &Field, typed_in: Version, key: Key) -> bool {
+        if matches!(key, Key::Up | Key::Down) && !self.typing.on {
+            return false;
+        }
+        let was = self.text(node, &field.value);
+        let width = (field.holds == Holds::Lines).then_some(field.width);
+        let Some((text, caret)) = edited(was, self.typing.caret, width, key) else { return false };
         if text != was {
             self.typing.texts.insert(node, Given::new(text, typed_in));
         }
-        (self.typing.after, self.typing.on, self.moved) = (after, true, true);
+        (self.typing.caret, self.typing.on, self.moved) = (caret, true, true);
         true
     }
 }
@@ -74,10 +94,11 @@ pub(crate) fn caret(text: &str, after: usize) -> usize {
     text.floor_char_boundary(text.len().saturating_sub(after))
 }
 
-/// `text` once `key` is typed at its caret, before its last `after` bytes, and how many are
-/// after it then; none if it is not a key that types.
-fn edited(text: &str, after: usize, key: Key) -> Option<(String, usize)> {
-    let (before, rest) = text.split_at_checked(caret(text, after))?;
+/// `text` once `key` is typed at the caret `from`, and where the caret is then; none if it is
+/// not a key that types. If it holds lines, they are `width` ems wide.
+fn edited(text: &str, from: Caret, width: Option<f32>, key: Key) -> Option<(String, Caret)> {
+    let at = caret(text, from.after);
+    let (before, rest) = text.split_at_checked(at)?;
     let but_last = before.char_indices().next_back().map_or("", |(last, _)| before.get(..last).unwrap_or_default());
     let mut but_first = rest.chars();
     but_first.next();
@@ -86,17 +107,23 @@ fn edited(text: &str, after: usize, key: Key) -> Option<(String, usize)> {
         let room = text.len() + c.len_utf8() <= MAX_TYPED;
         (if room { [before, c.encode_utf8(&mut [0; 4]), rest].concat() } else { text.into() }, rest.len())
     };
-    Some(match key {
-        Key::Char(c) => typed(c),
-        Key::Space => typed(' '),
-        Key::Backspace => ([but_last, rest].concat(), rest.len()),
-        Key::Delete => ([before, but_first].concat(), but_first.len()),
-        Key::Left => (text.into(), text.len() - but_last.len()),
-        Key::Right => (text.into(), but_first.len()),
-        Key::Home => (text.into(), text.len()),
-        Key::End => (text.into(), 0),
+    let (text, after) = match (key, width) {
+        (Key::Up | Key::Down | Key::Home | Key::End, Some(width)) => {
+            let (at, along) = lines::moved(text, width, at, from.along, key)?;
+            return Some((text.into(), Caret { after: text.len() - at, along }));
+        }
+        (Key::Enter, Some(_)) => typed('\n'),
+        (Key::Char(c), _) => typed(c),
+        (Key::Space, _) => typed(' '),
+        (Key::Backspace, _) => ([but_last, rest].concat(), rest.len()),
+        (Key::Delete, _) => ([before, but_first].concat(), but_first.len()),
+        (Key::Left, _) => (text.into(), text.len() - but_last.len()),
+        (Key::Right, _) => (text.into(), but_first.len()),
+        (Key::Home, _) => (text.into(), text.len()),
+        (Key::End, _) => (text.into(), 0),
         _ => return None,
-    })
+    };
+    Some((text, Caret { after, along: None }))
 }
 
 #[cfg(test)]
@@ -105,8 +132,13 @@ mod tests {
 
     /// `keys` typed in `text`, from its end; `|` is where the caret is then.
     fn typed(text: &str, keys: &[Key]) -> String {
-        let (text, after) =
-            keys.iter().fold((text.to_string(), 0), |(text, after), &key| edited(&text, after, key).unwrap());
+        typed_in(text, None, keys)
+    }
+
+    /// `keys` typed in `text`, in lines of a `width` if it is given.
+    fn typed_in(text: &str, width: Option<f32>, keys: &[Key]) -> String {
+        let step = |(text, caret): (String, _), &key| edited(&text, caret, width, key).unwrap();
+        let (text, Caret { after, .. }) = keys.iter().fold((text.into(), Caret::default()), step);
         let (before, rest) = text.split_at(caret(&text, after));
         format!("{before}|{rest}")
     }
@@ -129,7 +161,22 @@ mod tests {
             assert_eq!(typed("né€", keys), text, "{keys:?}");
         }
         for key in [Key::Tab, Key::BackTab, Key::Up, Key::Down, Key::Enter, Key::Escape, Key::Select] {
-            assert_eq!(edited("né€", 0, key), None);
+            assert_eq!(edited("né€", Caret::default(), None, key), None);
+        }
+    }
+
+    /// ↑ and ↓ keep to where the caret was along the lines only until another key types or moves
+    /// it.
+    #[test]
+    fn a_line_is_gone_along_from_where_the_caret_is() {
+        use Key::{Backspace, Char, Left, Up};
+        for (keys, text) in [
+            (&[Up, Up][..], "mmmmmm|\nm\nmmmmmm"),
+            (&[Up, Char('m'), Up], "mm|mmmm\nmm\nmmmmmm"),
+            (&[Up, Left, Up], "|mmmmmm\nm\nmmmmmm"),
+            (&[Up, Backspace, Up], "|mmmmmm\n\nmmmmmm"),
+        ] {
+            assert_eq!(typed_in("mmmmmm\nm\nmmmmmm", Some(9.0), keys), text, "{keys:?}");
         }
     }
 

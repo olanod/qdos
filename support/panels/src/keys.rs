@@ -18,7 +18,8 @@
 //!   ← and →, Home and End ([`typing`](crate::typing)). Enter submits it, if it shows, and
 //!   Escape leaves what was typed as it is. Until when they are typed there: `Typing::on`. ↑,
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
-//!   field again.
+//!   field again. In one of several lines Enter begins a line, and while the user types there
+//!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
 //! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
 //!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
 //!   there is.
@@ -30,7 +31,8 @@
 //! focus out of it, and a dialog that comes over it.
 //!
 //! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)), but
-//! for those typed in a field that it came over: they go on there until the user is done.
+//! for those typed in a field that it came over: they go on there until the user is done, by
+//! Escape, Tab, or Enter where it begins no line, none of which does more there.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
@@ -89,6 +91,18 @@ pub enum Key {
     Select,
 }
 
+impl Key {
+    /// What it is each time it repeats, while it is held: Enter and Escape count once a press,
+    /// and Space types then, and presses nothing again.
+    pub fn repeated(self) -> Option<Key> {
+        match self {
+            Key::Enter | Key::Escape => None,
+            Key::Space => Some(Key::Char(' ')),
+            key => Some(key),
+        }
+    }
+}
+
 impl Layout {
     /// Does what `key` asks of `view`, drawn of this layout: moves the focus of `kept`, or
     /// presses the target it is on, if it shows. What to send the app, once it has all that
@@ -103,23 +117,31 @@ impl Layout {
                 kept.set_typing(true);
                 return None;
             }
-            (Some((node, field)), _) if kept.type_key(node, &field.value, self.version, key) => return None,
-            // Those are for no other than a field.
+            (Some((node, field)), _) if kept.type_key(node, field, self.version, key) => return None,
+            // In a field that something came over, these only end the typing, as Escape does: the
+            // focus goes in that as it is drawn.
+            (Some(_), Key::Enter) | (_, Key::Tab | Key::BackTab)
+                if kept.typing() && !self.presses(kept).iter().any(|press| Some(press.target) == focus) =>
+            {
+                kept.set_typing(false);
+                return None;
+            }
+            // Those are for no other than a field, and once it has gone for none. Enter ends
+            // nothing then: it may be to begin a line, which is not to go elsewhere.
             (
                 None,
                 Key::Char(_)
                 | Key::Space
                 | Key::Backspace
                 | Key::Delete
+                | Key::Up
+                | Key::Down
                 | Key::Left
                 | Key::Right
                 | Key::Home
                 | Key::End
                 | Key::Enter,
-            ) if kept.typing() => {
-                kept.set_typing(key != Key::Enter);
-                return None;
-            }
+            ) if kept.typing() => return None,
             _ => {}
         }
         if let Some(press) = shown.and_then(|target| self.press(target)?.by(key)) {
@@ -133,14 +155,6 @@ impl Layout {
                 return None;
             }
             Key::Escape if kept.typing() => {
-                kept.set_typing(false);
-                return None;
-            }
-            // In a field that something came over, Tab only ends the typing, as Escape does: the
-            // focus goes in that as it is drawn.
-            Key::Tab | Key::BackTab
-                if kept.typing() && !self.presses(kept).iter().any(|press| Some(press.target) == focus) =>
-            {
                 kept.set_typing(false);
                 return None;
             }
