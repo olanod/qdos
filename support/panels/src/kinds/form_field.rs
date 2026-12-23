@@ -22,13 +22,14 @@ impl Tree {
         self.slot(node, "label", 1.0, Role::Text, inside)?;
         self.slot(node, "control", 1.0, Role::Text, inside)?;
         self.slot(node, "hint", SMALL, Role::Muted, inside)?;
-        if node.flag("invalid") != Some(true) {
+        let error = node.child_in("error").is_some_and(|error| error.text("text") != Some(""));
+        if !error || node.flag("invalid") != Some(true) {
             return self.slot(node, "error", SMALL, Role::Muted, inside);
         }
         let mut style = Style { align_items: Some(AlignItems::FLEX_START), ..Style::default() };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
         let row = self.group(style, inside)?;
-        self.icon(What::Icon(Icon::CircleCross, Role::Danger), SMALL * line, row)?;
+        self.icon(What::Icon(Icon::CircleCross, Role::Danger), em, row)?;
         self.slot(node, "error", SMALL, Role::Danger, row)
     }
 }
@@ -61,5 +62,15 @@ mod tests {
             assert_eq!(layout.items.iter().any(|item| matches!(item.what, What::Icon(..))), invalid);
         }
         assert_readable(view::column().child(field(false)).child(field(true)));
+    }
+
+    /// An invalid field with nothing to say of its error shows no icon alone.
+    #[test]
+    fn a_field_s_error_has_its_icon_only_with_its_text() {
+        let field = || view::form_field::<()>(view::text("Harbour hotel")).invalid(true);
+        for field in [field(), field().error(view::text(""))] {
+            let layout = laid_out(&document(view::column().child(field.build())));
+            assert!(!layout.items.iter().any(|item| matches!(item.what, What::Icon(..))));
+        }
     }
 }
