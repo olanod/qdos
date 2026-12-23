@@ -66,3 +66,18 @@ fn text_can_be_read() {
     let card = view::card().header(view::text("Card")).body(view::text("Body"));
     assert_readable(view::column().text("text").child(card.build()));
 }
+
+/// A separator is a thin line across a column, and down a row, whatever is beside it.
+#[test]
+fn a_separator_goes_across_a_column_and_down_a_row() {
+    let row = view::row().button("Cut", ()).child(view::separator()).button("Paste", ());
+    let layout = laid_out(&document(view::column().text("Edit").child(view::separator()).child(row)));
+    let lines: Vec<_> = layout
+        .items
+        .iter()
+        .filter(|item| item.what == What::Box(Surface { fill: Some(Role::Raised), ..Surface::default() }))
+        .map(|item| item.rect)
+        .collect();
+    let [_, [cut, bottom]] = around(&layout, "Cut").rect;
+    assert_eq!(lines, [[[0.0, LINE], [WIDTH, LINE + HAIRLINE]], [[cut, LINE + HAIRLINE], [cut + HAIRLINE, bottom]]]);
+}

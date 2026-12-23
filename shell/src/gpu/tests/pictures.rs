@@ -4,7 +4,7 @@
 use std::{fs::File, io::BufWriter};
 
 use glasses::NECK;
-use s4_conduit::s4_rui::{ButtonVariant, ListItem, Node, view};
+use s4_conduit::s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, view};
 
 use super::*;
 use crate::{
@@ -33,6 +33,7 @@ fn views_are_drawn_as_pictures() {
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
         ("others", drawn_as(others(), None)),
+        ("separators", drawn_as(separators(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
@@ -129,6 +130,22 @@ fn tight() -> Node<()> {
         .child(button("Settings a b c", 7.0))
         .child(view::column().child(under(0.0)).child(over("Over, disabled")))
         .child(view::column().child(under(0.75)).child(over("Half over, disabled")))
+        .into()
+}
+
+/// A column as an app's page is: a title, and what is under it.
+fn page(title: &str) -> NodeBuilder<()> {
+    view::column().padding(1.0).gap(1.0).child_in("header", view::text(title)).unwrap()
+}
+
+fn separators() -> Node<()> {
+    let tools = view::row().gap(1.0).button("Undo", ()).button("Redo", ()).child(view::separator()).button("Share", ());
+    page("Workshop log")
+        .text("Two shelves were built on Monday, and the first coat of paint is dry.")
+        .child(view::separator())
+        .text("Wood is due on Thursday: there is nothing to buy before then.")
+        .child(view::separator())
+        .child(tools)
         .into()
 }
 

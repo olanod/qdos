@@ -6,8 +6,8 @@
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
 //! it has one, and what is in it.
 
-use s4_protocol::{CoreWidget, LayoutSpec, Length, WidgetInstance, spatial};
-use taffy::{Dimension, FlexDirection, JustifyContent, Overflow, Style};
+use s4_protocol::{CoreWidget, LayoutSpec, Length, NodeId, WidgetInstance, spatial};
+use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
 
 use crate::{
     Role,
@@ -21,6 +21,9 @@ mod listbox;
 mod looks;
 mod props;
 mod toggle;
+
+/// How wide a separator is, in pixels: as a border.
+const HAIRLINE: f32 = 2.0;
 
 impl Tree {
     /// Adds `node`, `at` its place, and what is in it, unless it is too deep. None once the
@@ -60,7 +63,7 @@ impl Tree {
             CoreWidget::Chart => self.other(node, at),
             CoreWidget::Alert => self.other(node, at),
             CoreWidget::StatusBar => self.other(node, at),
-            CoreWidget::Separator => self.other(node, at),
+            CoreWidget::Separator => self.line(Some(node.id), at),
             CoreWidget::Dialog => self.other(node, at),
             CoreWidget::Drawer => self.other(node, at),
             CoreWidget::Toast => self.other(node, at),
@@ -119,6 +122,19 @@ impl Tree {
         let size = if heading { HEADING * self.metrics.em } else { self.metrics.em };
         let text = self.text(node.text("text").unwrap_or_default(), size, role(node));
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
+    }
+
+    /// A line across a column, or down a row, as long as there is room: a separator, whose own
+    /// size is dropped, or a part of a widget.
+    fn line(&mut self, node: Option<NodeId>, at: At) -> Option<()> {
+        let style = Style {
+            min_size: Size::from_lengths(HAIRLINE, HAIRLINE),
+            align_self: Some(AlignSelf::STRETCH),
+            flex_shrink: 0.0,
+            ..Style::default()
+        };
+        let line = What::Box(Surface { fill: Some(Role::Raised), ..Surface::default() });
+        self.add(Item::new(node, line), style, at).map(drop)
     }
 
     /// A volume, which keeps its size where there is no room.
