@@ -25,6 +25,11 @@ pub(super) const ICON_GAP: f32 = 0.35;
 /// How wide a bar is with nothing to say so, in `ch`.
 pub(super) const WIDE: f32 = 24.0;
 
+/// What is either side of the text of a control that is one of many in a row, in `ch`; and
+/// what is between two of them, for the focus's ring around one to keep off the next.
+pub(super) const NARROW_BESIDE: f32 = 0.75;
+pub(super) const APART: f32 = 0.5;
+
 /// What is above and below a line between parts, in lines.
 pub(super) const BY_LINE: f32 = 0.5;
 

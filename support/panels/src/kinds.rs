@@ -27,12 +27,16 @@ mod choice;
 mod form_field;
 mod listbox;
 mod looks;
+mod pagination;
 mod progress;
 mod props;
 mod radio;
+mod rating;
 mod segmented;
 mod skeleton;
+mod slider;
 mod status_bar;
+mod stepper;
 mod tabs;
 mod toggle;
 
@@ -67,12 +71,12 @@ impl Tree {
             CoreWidget::Checkbox => self.checkbox(node, at),
             CoreWidget::Switch => self.switch(node, at),
             CoreWidget::Radio => self.radio(node, at),
-            CoreWidget::Slider => self.other(node, at),
-            CoreWidget::Rating => self.other(node, at),
+            CoreWidget::Slider => self.slider(node, at),
+            CoreWidget::Rating => self.rating(node, at),
             CoreWidget::Select => self.other(node, at),
             CoreWidget::Segmented => self.segmented(node, at),
             CoreWidget::Menu => self.other(node, at),
-            CoreWidget::Pagination => self.other(node, at),
+            CoreWidget::Pagination => self.pagination(node, at),
             CoreWidget::Badge => self.badge(node, at),
             CoreWidget::Spinner => self.spinner(node, at),
             CoreWidget::Progress => self.progress(node, at),

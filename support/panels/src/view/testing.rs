@@ -91,18 +91,21 @@ pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
     (layout, kept, view)
 }
 
-/// An app's view, used as it is on a panel: the app answers nothing.
+/// An app's view, used as it is on a panel: the app answers nothing, but to [`Used::refuse`].
 pub(crate) struct Used<M> {
     app: s4_rui::View<M>,
+    document: Document,
     pub layout: Layout,
     kept: Kept,
+    sent: u64,
 }
 
 impl<M: Clone + 'static> Used<M> {
     /// The view of what `root` gives, laid out.
     pub fn new<N: Into<Node<M>>>(root: impl Fn() -> N) -> Self {
-        let layout = laid_out(&committed(s4_rui::View::new(root()).into_protocol()));
-        Self { app: s4_rui::View::new(root()), layout, kept: Kept::default() }
+        let document = committed(s4_rui::View::new(root()).into_protocol());
+        let layout = laid_out(&document);
+        Self { app: s4_rui::View::new(root()), document, layout, kept: Kept::default(), sent: 0 }
     }
 
     /// It as it shows now, with no focus.
@@ -116,8 +119,14 @@ impl<M: Clone + 'static> Used<M> {
         let view = self.view();
         self.kept.focus_on(Some(view.targets()[index].0));
         let event = self.layout.key(&view, &mut self.kept, Key::Enter)?;
-        self.kept.sent(&event, 1, &DocumentStore::new(Limits::default()));
+        self.sent += 1;
+        self.kept.sent(&event, self.sent, &stored(&self.document, 1, 0));
         Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
+    }
+
+    /// The app has had the first `events` that were sent, and takes none of them.
+    pub fn refuse(&mut self, events: u64) {
+        self.kept.settle(&stored(&self.document, 1, events));
     }
 }
 
@@ -172,6 +181,11 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
 
 /// A plate, as [`marks`] has it.
 pub(crate) const A_PLATE: Mark = Mark::Surface(Some(Role::Surface), Some(Role::Raised));
+
+/// All the texts of `layout`, in the order of the tree.
+pub(crate) fn texts(layout: &Layout) -> Vec<&str> {
+    layout.items.iter().filter_map(|item| Some(item.what.text()?.text.as_str())).collect()
+}
 
 /// The button or the row that the text `value` is in.
 pub(crate) fn around<'a>(layout: &'a Layout, value: &str) -> &'a Item {

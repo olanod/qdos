@@ -48,13 +48,18 @@ fn views_are_drawn_as_pictures() {
         ("list-waiting", typed(lazy(), None, &[Key::PageDown; 8])),
         ("list-in-a-page", typed(guide(), Some(4), &[Key::Down; 3])),
         ("others", drawn_as(others(), None)),
+        ("pagination", drawn_as(pagination(), None)),
+        ("pagination-focused", drawn_as(pagination(), Some(9))),
         ("progress", drawn_as(progress(), None)),
         ("radio", drawn_as(radio(), None)),
         ("radio-focused", drawn_as(radio(), Some(2))),
+        ("rating", drawn_as(rating(), None)),
         ("segmented", drawn_as(segmented(), None)),
         ("segmented-focused", drawn_as(segmented(), Some(1))),
         ("separators", drawn_as(separators(), None)),
         ("skeletons", drawn_as(skeletons(), None)),
+        ("sliders", drawn_as(sliders(), None)),
+        ("sliders-focused", drawn_as(sliders(), Some(3))),
         ("spinners", drawn_as(spinners(), None)),
         ("status-bars", drawn_as(status_bars(), None)),
         ("tabs", drawn_as(tabs(), None)),
@@ -395,6 +400,37 @@ fn segmented() -> Node<()> {
                 .child(views)
                 .child(view::button("Book", ()).variant(ButtonVariant::Primary))
         })
+        .into()
+}
+
+fn sliders() -> Node<()> {
+    let slider = |name: &'static str, shown: &'static str, slider| {
+        let names = view::row().gap(2.0).text(name).child_in("value", view::text(shown)).unwrap();
+        view::column().gap(0.5).child(names).child(slider)
+    };
+    page("Sound and light")
+        .child(slider("Volume", "63%", view::slider(0.0, 100.0, 63.0, 1.0, |_| ())))
+        .child(slider("Brightness", "5 of 8", view::slider(1.0, 8.0, 5.0, 1.0, |_| ())))
+        .child(slider("Balance", "In the middle", view::slider(-1.0, 1.0, 0.0, 0.0, |_| ())))
+        .child(slider("Bass", "Off", view::slider(0.0, 1.0, 0.0, 0.1, |_| ())))
+        .into()
+}
+
+fn rating() -> Node<()> {
+    page("How was your trip?")
+        .child(named("The hotel", view::rating(5, 4, |_| ())))
+        .child(named("The food", view::rating(5, 0, |_| ())))
+        .child(named("The way there", view::rating(10, 10, |_| ())))
+        .row(|row| row.gap(1.0).child(view::button("Send", ()).variant(ButtonVariant::Primary)).button("Not now", ()))
+        .into()
+}
+
+fn pagination() -> Node<()> {
+    page("Seed library")
+        .child(named("Beans", view::pagination(4, 0, |_| ())))
+        .child(named("Tomatoes", view::pagination(20, 1, |_| ())))
+        .child(named("Flowers", view::pagination(248, 117, |_| ())))
+        .child(named("Trees", view::pagination(20, 19, |_| ())))
         .into()
 }
 

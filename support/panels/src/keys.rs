@@ -13,6 +13,7 @@
 //!   none, on what is alone, and at the end of a group; and Home and End in a list that goes
 //!   on past the rows that are here.
 //! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
+//! - **↑ and ↓** on a slider's − or + neither walk nor scroll, but take its value up and down.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
@@ -63,8 +64,15 @@ impl Layout {
     /// presses the target it is on, if it shows. What to send the app.
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         let focus = kept.focus();
+        let shown = focus.filter(|&target| view.shows(target));
+        if let Some(press) = shown.and_then(|target| self.press(target)?.by(key)) {
+            return press.event(self.value(press.target.node, kept));
+        }
         let (to, scrolls) = match key {
-            Key::Enter | Key::Space => return self.enter(view, kept, focus?),
+            Key::Enter | Key::Space => {
+                self.turn_page(kept, shown?);
+                return None;
+            }
             Key::Tab => (self.stop(focus, Way::Down), None),
             Key::BackTab => (self.stop(focus, Way::Up), None),
             Key::Left => (self.walk(view, focus, Way::Up), None),
@@ -84,16 +92,13 @@ impl Layout {
         None
     }
 
-    /// Presses `focus`, if it shows in `view`: what to send the app.
-    fn enter(&self, view: &View, kept: &mut Kept, focus: Target) -> Option<UiEvent> {
-        if !view.shows(focus) {
-            return None;
+    /// Scrolls a page, if `target` is a scroll's pill.
+    fn turn_page(&self, kept: &mut Kept, target: Target) {
+        if let Part::Scroll(way) = target.part
+            && let Some(scroll) = self.place(target).and_then(|at| self.items.get(at))
+        {
+            self.scroll(kept, scroll, way, By::Page);
         }
-        if let Part::Scroll(way) = focus.part {
-            self.scroll(kept, self.items.get(self.place(focus)?)?, way, By::Page);
-            return None;
-        }
-        self.press(focus)?.event(self.value(focus.node, kept))
     }
 
     /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that has a
