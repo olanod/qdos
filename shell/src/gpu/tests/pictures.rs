@@ -7,10 +7,10 @@ use std::{fs::File, io::BufWriter};
 use glasses::NECK;
 use panels::{Key, SWING};
 use s4_conduit::{
-    s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
+    s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Command, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection,
-        TableCell, TableRow, Tone, extension, view,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Side,
+        SortDirection, TableCell, TableRow, Tone, view,
     },
 };
 
@@ -383,8 +383,6 @@ fn fields() -> Node<()> {
     let labelled = |label: &str, field: Node<()>| view::form_field(field).label(view::text(label));
     let invalid = labelled("What you bring", field("Tomatoes, 2019").into()).invalid(true);
     let long = "The beans are in the jar by the window, and the squash is in a paper bag on the shelf over it";
-    let password = extension::node(Id::root("password"), "s4.field", 1).unwrap();
-    let password = password.prop("type", Value::Text("password".into())).prop("value", Value::Text("beanstalk".into()));
     let search = view::row().gap(1.0).child(field("").placeholder("Find a seed").grow(1.0));
     view::column()
         .padding(1.0)
@@ -392,7 +390,7 @@ fn fields() -> Node<()> {
         .child(labelled("Your name", field("").placeholder("As your neighbours know you").into()))
         .child(invalid.error(view::text("Seeds of 2019 no longer grow")))
         .child(labelled("Where it was kept", field(long).width_units(40.0).into()))
-        .child(labelled("Password", password.into()))
+        .child(labelled("Password", field("beanstalk").password().into()))
         .child(labelled("Member number", field("2041").disabled(true).into()))
         .child(search.child(view::button("Search", ())))
         .into()
@@ -400,19 +398,16 @@ fn fields() -> Node<()> {
 
 /// Fields of several lines: one with room, one with more in it than shows, and one empty.
 fn notes() -> Node<()> {
-    let area = |id: &str, value: &str| {
-        let area = extension::node(Id::root(id), "s4.field", 1).unwrap().prop("type", Value::Text("textarea".into()));
-        area.prop("value", Value::Text(value.into()))
-    };
-    let labelled = |label: &str, field: NodeBuilder<()>| view::form_field(field).label(view::text(label));
+    let area = |value: &str| view::field(value, |_| ()).multiline();
+    let labelled = |label: &str, field: Field<()>| view::form_field(field).label(view::text(label));
     let long = "Sow the beans once the last frost is over, a hand apart and two fingers deep, in rows that \
                 run north to south, so that all of them have the sun.\nWater them in the morning, at the root \
                 and not on the leaves, and less after rain, or the snails come for what is left of them by the \
                 next day.\nKeep some for next year.";
-    let empty = area("else", "").prop("placeholder", Value::Text("Anything your neighbours should know".into()));
+    let empty = area("").placeholder("Anything your neighbours should know");
     page("Garden notes")
-        .child(labelled("This week", area("week", "Turn the compost.\nMend the fence by the gate.")))
-        .child(labelled("Beans", area("beans", long)))
+        .child(labelled("This week", area("Turn the compost.\nMend the fence by the gate.")))
+        .child(labelled("Beans", area(long)))
         .child(labelled("Anything else", empty))
         .into()
 }

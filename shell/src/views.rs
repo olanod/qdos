@@ -731,7 +731,7 @@ impl Viewer {
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
     /// conduit has room; one that a patch since made stale is dropped, and so is a
-    /// command if what was pressed to run it has changed since. Whether it went.
+    /// command if what was pressed to run it may be another by now. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
         let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
@@ -902,10 +902,13 @@ pub(crate) mod tests {
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, NodeId, Route, Value, VirtualizationSpec, WidgetInstance,
+            Document, NodeId, Route, VirtualizationSpec, WidgetInstance,
             spatial::{Transform, poses::Pose},
         },
-        s4_rui::{self, App, Command, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
+        s4_rui::{
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
+            view,
+        },
     };
 
     use crate::scene::{Scene, tests::on};
@@ -1435,6 +1438,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// Names in rows, each with a button that takes it away, all of these alike. Each says
+    /// which to take by its place; or, if they `run`, names the command of its place, which the
+    /// page declares.
+    #[derive(Clone)]
+    struct Taken {
+        run: bool,
+        names: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl App for Taken {
+        type Message = usize;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
+            let id = |place| format!("take-{place}");
+            let row = |(place, &name)| {
+                let take = view::button("Take", place);
+                let take = if self.run { take.invoke(&id(place)).unwrap() } else { take };
+                view::row().text(name).child(take)
+            };
+            let rows = self.names.lock().unwrap().iter().enumerate().map(row).fold(view::column(), NodeBuilder::child);
+            let take =
+                |page: NodeBuilder<_>, place| page.command(Command::new(&id(place), "Take", place).unwrap()).unwrap();
+            s4_rui::View::new((0..10).fold(view::column(), take).child(rows))
+        }
+
+        fn update(&mut self, place: usize, _cx: &mut Cx<usize>) {
+            self.names.lock().unwrap().remove(place);
+        }
+    }
+
+    /// Nor is a press on what is as it was, but may be in the place of another by now: the one
+    /// taken is the one that the user saw beside the button.
+    #[test]
+    fn a_press_on_a_row_that_moved_takes_no_other() {
+        for run in [false, true] {
+            let names = Arc::new(Mutex::new(vec!["Beans", "Peas", "Kale"]));
+            let mut steps = Steps::new(Taken { run, names: names.clone() });
+            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Enter]] {
+                steps.keys(keys);
+                steps.settle();
+                assert_eq!(*names.lock().unwrap(), ["Peas", "Kale"], "{run}");
+            }
+            assert!(steps.viewer.changed);
+            steps.lay_out();
+            steps.keys(&[Key::Enter]);
+            steps.settle();
+            assert_eq!(*names.lock().unwrap(), ["Kale"], "{run}");
+        }
+    }
+
     /// Two buttons, each named by how often it was pressed, and where the app was told the
     /// focus is, as the tests see it.
     #[derive(Clone, Default)]
@@ -1853,11 +1906,11 @@ pub(crate) mod tests {
     }
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
-    /// it: each text typed, and each submitted. Its fields are of the type `kind`. It takes a
+    /// it: each text typed, and each submitted. Its fields are as `kind` makes them. It takes a
     /// text as `takes` makes it, and may change what its field is for at the first.
     #[derive(Clone)]
     struct Names {
-        kind: &'static str,
+        kind: fn(Field<Got>) -> Field<Got>,
         got: Arc<Mutex<(Vec<String>, Vec<String>)>>,
         name: String,
         takes: fn(String) -> String,
@@ -1874,7 +1927,7 @@ pub(crate) mod tests {
 
     impl Names {
         fn new(takes: fn(String) -> String) -> Names {
-            Names { kind: "text", got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
+            Names { kind: |field| field, got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
         }
 
         /// The texts typed, and those submitted.
@@ -1887,14 +1940,12 @@ pub(crate) mod tests {
         type Message = Got;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Got> {
-            let text = |text: &str| Value::Text(text.into());
-            let field = |id, value| {
-                let field = s4_rui::extension::node(Id::root(id), "s4.field", 1).unwrap();
-                let field = field.prop("type", text(self.kind)).prop("value", text(value));
-                field.on_input(Got::Typed).on_activate(Got::Submitted)
+            let field = |id, value: &str| {
+                let field = view::field(value, Got::Typed).on_submit(Got::Submitted).with_id(Id::root(id));
+                (self.kind)(field)
             };
             let changed = self.changes && !self.got().0.is_empty();
-            let name = field("name", &self.name).prop("placeholder", text(if changed { "Town" } else { "Name" }));
+            let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
             s4_rui::View::new(view::column().child(name).button("Next", Got::Submitted).child(field("last", "")))
         }
 
@@ -1980,8 +2031,7 @@ pub(crate) mod tests {
         assert_eq!(names.got().0.last().unwrap(), "ADA!b");
     }
 
-    /// An app need not take a field's Enter, nor what is typed in it: the view goes on, and a
-    /// text not taken gives way to the app's.
+    /// An app need not take a field's Enter: the view goes on.
     #[test]
     fn a_field_need_not_be_submitted() {
         struct Plain(Arc<Mutex<Vec<String>>>);
@@ -1989,10 +2039,8 @@ pub(crate) mod tests {
             type Message = String;
 
             fn view(&self, _context: &ViewContext) -> s4_rui::View<String> {
-                let bare = s4_rui::extension::node(Id::root("bare"), "s4.field", 1).unwrap();
                 let text = self.0.lock().unwrap().last().cloned().unwrap_or_default();
-                let bare = bare.prop("value", Value::Text("".into()));
-                s4_rui::View::new(view::column().child(view::field(text, |text| text)).child(bare))
+                s4_rui::View::new(view::column().child(view::field(text, |text| text)))
             }
 
             fn update(&mut self, text: String, _cx: &mut Cx<String>) {
@@ -2001,15 +2049,15 @@ pub(crate) mod tests {
         }
         let got = Arc::default();
         let mut steps = Steps::new(Plain(Arc::clone(&got)));
-        for keys in [&[Key::Tab, Key::Char('A')][..], &[Key::Enter], &[Key::Char('d')], &[Key::Tab, Key::Char('x')]] {
+        for keys in [&[Key::Tab, Key::Char('A')][..], &[Key::Enter], &[Key::Char('d')]] {
             steps.keys(keys);
             steps.settle();
             steps.lay_out();
         }
-        steps.keys(&[Key::Enter, Key::BackTab, Key::Char('a')]);
+        steps.keys(&[Key::Enter, Key::Char('a')]);
         steps.settle();
         assert_eq!(*got.lock().unwrap(), ["A", "Ad", "Ada"]);
-        assert!(shows(&steps, "Ada") && !shows(&steps, "x"));
+        assert!(shows(&steps, "Ada"));
     }
 
     /// What there was no room to send is sent once there is, as it is then, and is not
@@ -2183,11 +2231,11 @@ pub(crate) mod tests {
 
     impl Two {
         fn new() -> Two {
-            Two::of(Views::default(), ["text"; 2])
+            Two::of(Views::default(), [|field| field; 2])
         }
 
-        /// In `views`, their fields of the types `kinds`.
-        fn of(mut views: Views, kinds: [&'static str; 2]) -> Two {
+        /// In `views`, their fields as `kinds` make them.
+        fn of(mut views: Views, kinds: [fn(Field<Got>) -> Field<Got>; 2]) -> Two {
             let apps = kinds.map(|kind| Names { kind, ..Names::new(|text| text) });
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
             let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
@@ -2235,7 +2283,7 @@ pub(crate) mod tests {
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_window(|| ()), ["text"; 2]);
+        let mut two = Two::of(Views::for_window(|| ()), [|field| field; 2]);
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);
@@ -2290,7 +2338,7 @@ pub(crate) mod tests {
     /// the head is, until Escape.
     #[test]
     fn a_new_line_ends_no_typing() {
-        let mut two = Two::of(Views::default(), ["textarea"; 2]);
+        let mut two = Two::of(Views::default(), [Field::multiline; 2]);
         two.on_fields();
         two.keys(0, &[Key::Char('a')]);
         two.keys(1, &[Key::Enter, Key::Char('b'), Key::Enter, Key::Char('c'), Key::Escape]);
@@ -2307,7 +2355,7 @@ pub(crate) mod tests {
     fn no_key_comes_to_a_view_it_is_not_for() {
         let mut random = 7u32;
         for _ in 0..12 {
-            let mut two = Two::of(Views::default(), ["text", "textarea"]);
+            let mut two = Two::of(Views::default(), [|field| field, Field::multiline]);
             two.on_fields();
             // Where the user types, and what they typed and submitted in each.
             let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
