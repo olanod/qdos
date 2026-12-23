@@ -1,17 +1,24 @@
 //! An app with a view for the shell to show: a title, a count with − and +
 //! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
 //! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
-//! before its window is closed over one.
+//! before its window is closed over one. It asks the user for a text file, and says how long
+//! that is.
 
 use std::{
     f64::consts::TAU,
+    fs::File,
     os::fd::{FromRawFd, OwnedFd},
+    sync::Arc,
     time::Instant,
 };
 
-use qdos::{CONNECTION_FD, System};
+use qdos::{
+    CONNECTION_FD, System,
+    files::{Chosen, Endings, NoFile},
+};
 use s4_conduit::{
-    CLOSE,
+    CLOSE, Error, Files, Host,
+    s4_protocol::CrossAlign,
     s4_rui::{
         App, Command, Cx, Effect, EffectOutput, Id, ListItem, Subscriptions, View, ViewContext,
         spatial::{self, Transform},
@@ -47,6 +54,10 @@ struct Demo {
     at: i8,
     flowing: bool,
     start: Instant,
+    /// What it asks for a file by, whether the user is choosing one, and what it says of the last.
+    files: Files,
+    opens: bool,
+    file: String,
 }
 
 #[derive(Clone)]
@@ -56,6 +67,8 @@ enum Msg {
     Move(i8),
     Flowing(bool),
     Turn,
+    Open,
+    Opened(Result<Arc<Chosen>, NoFile>),
     Close,
     Stay,
     End,
@@ -85,7 +98,8 @@ impl App for Demo {
                 let list = view::list(items, Msg::Select).selected(self.selected).build();
                 row.child(list).column(|column| column.child(volume).child(moves))
             })
-            .text(format!("Selected: {selected}"));
+            .text(format!("Selected: {selected}"))
+            .row(|row| row.gap(1.0).align(CrossAlign::Center).button("Open a text file…", Msg::Open).text(&self.file));
         if self.count == 0 {
             return View::new(page);
         }
@@ -113,6 +127,25 @@ impl App for Demo {
                 cx.skip_redraw();
             }
             Msg::Flowing(flowing) => self.flowing = flowing,
+            // The user is choosing already.
+            Msg::Open if self.opens => {}
+            Msg::Open => {
+                self.opens = true;
+                let endings = Endings::new(["txt", "md"]).expect("valid endings");
+                cx.effect(self.files.choose("open", endings, Msg::Opened));
+            }
+            Msg::Opened(opened) => {
+                self.opens = false;
+                self.file = match opened {
+                    Ok(chosen) => match chosen.fd.try_clone().and_then(|fd| File::from(fd).metadata()) {
+                        Ok(file) => format!("{}: {} bytes", &*chosen.name, file.len()),
+                        Err(e) => e.to_string(),
+                    },
+                    Err(NoFile::Cancelled) => return,
+                    Err(NoFile::Unreadable) => "This can't be read".into(),
+                    Err(NoFile::Elsewhere | NoFile::NoPicker) => "No file can be opened here".into(),
+                };
+            }
             Msg::Close => self.asks = true,
             Msg::Stay => self.asks = false,
             Msg::End => cx.exit(),
@@ -139,11 +172,17 @@ impl App for Demo {
 }
 
 fn main() {
-    // SAFETY: the system starts each app with its connection at CONNECTION_FD.
-    let system = System::connect(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) });
-    let demo = Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start: Instant::now() };
-    if let Err(e) = system.map_err(Into::into).and_then(|system| s4_conduit::serve(system, "shell", demo)) {
+    if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
     }
+}
+
+fn run() -> Result<(), Error> {
+    // SAFETY: the system starts each app with its connection at CONNECTION_FD.
+    let system = System::connect(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) })?;
+    let host = Host::new(system)?;
+    let (files, opens, file) = (host.files(), false, String::new());
+    let start = Instant::now();
+    host.serve("shell", Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start, files, opens, file })
 }

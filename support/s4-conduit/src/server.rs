@@ -2,11 +2,17 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    mem,
     ops::ControlFlow,
     os::fd::{AsFd, BorrowedFd, OwnedFd},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use qdos::{
+    Reply, Request, System,
+    files::{Chosen, Endings, NoFile},
+};
 use s4_protocol::{
     Capabilities, ClientHello, Close, EncodeError, FlowAccept, FlowData, FlowId, FlowOffer, FlowSpec, Grants,
     Identifier, LaneOffer, Message, Observe, Peer, Phase, ServerHello, StateError, Value, spatial,
@@ -16,7 +22,7 @@ use s4_rui::{
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{CONTROL_LANE, Error, LIMITS, Link, WOKEN, extension};
+use crate::{CONTROL_LANE, Error, Files, LIMITS, Link, WOKEN, extension};
 
 /// The app's identity in S4, which only remembered grants use: the shell grants
 /// none, and names a panel by its conduit's app.
@@ -49,9 +55,22 @@ pub struct Server {
     /// The last flow id of this session, which counts them up from 1.
     last_flow: FlowId,
     /// When the app's next timer is due.
-    wake: Option<Instant>,
+    due: Option<Instant>,
     /// Whether the app is to look at what came from elsewhere.
     looks: bool,
+    /// What the app asks for files by, if a host runs it, and those it waits for.
+    files: Option<Files>,
+    asked: BTreeMap<EffectKey, Asked>,
+}
+
+/// A file that the app asked for by an effect, which has not ended yet.
+enum Asked {
+    /// The system is yet to be asked.
+    Due(Endings),
+    /// By the request of this id.
+    Sent(u32),
+    /// The app is yet to get it.
+    Answered(Result<Chosen, NoFile>),
 }
 
 /// A flow, which holds a place among the session's open flows until it closes or
@@ -76,9 +95,37 @@ impl Server {
             link: Link::new(socket, Peer::Server)?,
             flows: BTreeMap::new(),
             last_flow: 0,
-            wake: None,
+            due: None,
             looks: false,
+            files: None,
+            asked: BTreeMap::new(),
         })
+    }
+
+    /// Has it run the effects of `files` too, which it is to [`ask`](Server::ask) the system for.
+    pub(crate) fn with(self, files: Files) -> Self {
+        Server { files: Some(files), ..self }
+    }
+
+    /// Asks the `system` for the files that the app newly wants.
+    pub(crate) fn ask(&mut self, system: &System) -> Result<(), Error> {
+        for asked in self.asked.values_mut() {
+            if let Asked::Due(endings) = asked {
+                *asked = Asked::Sent(system.request(Request::File(mem::take(endings)))?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the system's `reply` to the request `id`, for the app to get once the shell sees the
+    /// view. A file that it doesn't want any more is closed.
+    pub(crate) fn replied(&mut self, id: u32, reply: Reply) {
+        if let Some(asked) = self.asked.values_mut().find(|asked| matches!(asked, Asked::Sent(sent) if *sent == id)) {
+            *asked = Asked::Answered(match reply {
+                Reply::File(file) => file,
+                Reply::Ok | Reply::Refused => Err(NoFile::NoPicker),
+            });
+        }
     }
 
     /// Serves the view over the conduit `socket` in place of the last, in a new
@@ -95,11 +142,16 @@ impl Server {
     }
 
     /// How long until a turn is due though the shell sends nothing: for the app's next timer, or
-    /// for it to look. Only while the shell sees the view.
+    /// for it to look, or to get a file. Only while the shell sees the view.
     pub fn timeout(&self) -> Option<Duration> {
         let now = Instant::now();
-        let due = if self.looks { Some(now) } else { self.wake };
+        let due = if self.looks || self.chosen().is_some() { Some(now) } else { self.due };
         Some(due.filter(|_| self.is_seen())?.saturating_duration_since(now))
+    }
+
+    /// The effect that is to end next with a file, or without one.
+    fn chosen(&self) -> Option<&EffectKey> {
+        self.asked.iter().find_map(|(key, asked)| matches!(asked, Asked::Answered(_)).then_some(key))
     }
 
     fn is_seen(&self) -> bool {
@@ -107,8 +159,8 @@ impl Server {
     }
 
     /// Runs the app's timers if they are due, or else takes the next message from
-    /// the shell if one is there, or else has the app look if it is to, and sends what
-    /// the app makes of it: breaks once the app exits. A turn takes one message, so S4
+    /// the shell if one is there, or else has the app look if it is to, or get a file, and sends
+    /// what the app makes of it: breaks once the app exits. A turn takes one message, so S4
     /// checks each event against all that the app sent for those before it.
     ///
     /// A stale event is dropped and acknowledged with a patch. A press or a
@@ -125,8 +177,8 @@ impl Server {
     /// only this session. Any other error ends the view, such as a fatal error
     /// from the shell, or a document over its limits, which the shell is told of.
     pub fn turn(&mut self) -> Result<ControlFlow<()>, Error> {
-        let turn = if self.is_seen() && self.wake.is_some_and(|wake| wake <= Instant::now()) {
-            self.wake = None;
+        let turn = if self.is_seen() && self.due.is_some_and(|due| due <= Instant::now()) {
+            self.due = None;
             self.session.tick().map_err(Error::Session).and_then(|turn| self.finish(turn))
         } else {
             match self.link.try_recv() {
@@ -139,11 +191,26 @@ impl Server {
                     let turn = self.session.deliver_subscription(WOKEN, SubscriptionEvent::Tick);
                     turn.map_err(Error::Session).and_then(|turn| self.finish(turn))
                 }
+                Ok(None) if self.is_seen() => self.give(),
                 Ok(Some(_) | None) => Ok(ControlFlow::Continue(())),
                 Err(e) => Err(e),
             }
         };
         turn.map_err(|e| self.link.end(e))
+    }
+
+    /// Ends an effect with the file that came for it, or without one, if any did.
+    fn give(&mut self) -> Result<ControlFlow<()>, Error> {
+        let key = self.chosen().cloned();
+        let asked = key.as_ref().and_then(|key| self.asked.remove(key));
+        let (Some(files), Some(key), Some(Asked::Answered(file))) = (&self.files, key, asked) else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        files.answer(Some(file.map(Arc::new)));
+        let turn = self.session.complete_effect(&key, EffectOutput::HostService(Ok(Value::Null)));
+        // Still there if the effect had ended already.
+        files.answer(None);
+        self.finish(turn.map_err(Error::Session)?)
     }
 
     fn answer(&mut self, message: Message) -> Result<ControlFlow<()>, Error> {
@@ -207,7 +274,7 @@ impl Server {
         for _ in 0..TURNS {
             let Some(turn) = turns.pop_front() else { break };
             if let Some(wait) = turn.wake_ms {
-                self.wake = Instant::now().checked_add(Duration::from_millis(wait.into()));
+                self.due = Instant::now().checked_add(Duration::from_millis(wait.into()));
             }
             if let Some(message) = turn.message {
                 if let (Message::Patch(_), Some(document)) = (&message, self.session.document()) {
@@ -240,6 +307,12 @@ impl Server {
             {
                 self.offer(key, spec, parameters)
             }
+            // A new session starts those again that have not ended.
+            HostCommand::StartEffect { key, request: request @ EffectRequest::HostService { .. } } => {
+                let endings = self.files.as_ref().and_then(|files| files.asked(request)).ok_or(Error::Effect)?;
+                self.asked.entry(key).or_insert(Asked::Due(endings));
+                Ok(None)
+            }
             HostCommand::SendFlow { flow, bytes } => {
                 if let Some(Flow::Open(next)) = self.flows.get_mut(&flow) {
                     let sequence = *next;
@@ -258,6 +331,7 @@ impl Server {
                 Ok(None)
             }
             HostCommand::CancelEffect { key } => {
+                self.asked.remove(&key);
                 for flow in self.flows.values_mut() {
                     if matches!(flow, Flow::Offered(offered) if *offered == key) {
                         *flow = Flow::Cancelled;
