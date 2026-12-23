@@ -1808,6 +1808,29 @@ pub(crate) mod tests {
         assert_eq!(names.got().1, ["Ada"]);
     }
 
+    /// A value given while there was no room is sent once the app made some, though it says
+    /// that it had what came before.
+    #[test]
+    fn a_value_is_sent_at_last() {
+        let demo = Demo::default();
+        let mut steps = Steps::new(demo.clone());
+        steps.keys(&[Key::Tab, Key::Tab, Key::Tab, Key::Down]);
+        steps.settle();
+        let drawn = steps.viewer.shown.as_ref().unwrap().drawing;
+        let mut waiting = 0;
+        while steps.client.try_send(UiEvent::Focus { node: None }, drawn).unwrap().is_some() {
+            waiting += 1;
+        }
+        steps.keys(&[Key::Enter]);
+        assert!(steps.viewer.kept.is_due());
+        // The app takes one at a turn.
+        for _ in 0..=waiting {
+            steps.settle();
+            steps.viewer.report(&mut steps.client).unwrap();
+        }
+        assert_eq!(demo.0.lock().unwrap().1, 1);
+    }
+
     /// What is typed for a field is never sent to what takes its place: a field that asks for
     /// something else shows its own text.
     #[test]
