@@ -60,10 +60,11 @@ impl Tree {
                 return self.node(part, inside);
             }
         };
-        // Its own size is the scroll's.
+        // Its own size is the scroll's, as far as there is room.
         let at = at.zoned(part);
         let own = self.style(part.layout, at);
-        let inside = self.add(scroll, Style { size: own.size, ..style }, at)?;
+        let max_size = Size { width: Dimension::auto(), height: Dimension::percent(1.0) };
+        let inside = self.add(scroll, Style { size: own.size, max_size, ..style }, at)?;
         let fills = Style { flex_direction, flex_grow: 1.0, size: Size::auto(), ..own };
         self.container(part, What::Box(Surface::default()), fills, inside)
     }
@@ -76,15 +77,20 @@ mod tests {
     use super::*;
     use crate::{Layout, Rect, view::testing::*};
 
+    /// An app with so many `places`, and `content`.
+    fn shell(places: usize, content: impl Into<Node<()>>) -> Node<()> {
+        let places = (0..places).fold(view::column(), |column, n| column.button(format!("Bed {n}"), ()));
+        view::app_shell(content)
+            .header(view::text("Garden"))
+            .navigation(places.navigation_region("Places").unwrap().navigation_home().unwrap())
+            .footer(view::text("Saved"))
+            .build()
+    }
+
     /// An app with more places than there is room for, and `content`: its layout, and where
     /// its scrolls are.
     fn page(content: impl Into<Node<()>>) -> (Layout, Vec<Rect>) {
-        let places = (0..20).fold(view::column(), |column, n| column.button(format!("Bed {n}"), ()));
-        let shell = view::app_shell(content)
-            .header(view::text("Garden"))
-            .navigation(places.navigation_region("Places").unwrap().navigation_home().unwrap())
-            .footer(view::text("Saved"));
-        let layout = laid_out(&document(shell.build()));
+        let layout = laid_out(&document(shell(20, content)));
         let scrolls = layout.items.iter().filter(|item| item.what == What::Scroll).map(|item| item.rect).collect();
         (layout, scrolls)
     }
@@ -120,6 +126,30 @@ mod tests {
             let view = drawn(&layout, last);
             assert!(view.targets().iter().any(|&(target, shown)| Some(target) == last && shown.is_some()));
         }
+    }
+
+    /// Content higher than its room, by the app's word, scrolls to its last button, above the
+    /// footer.
+    #[test]
+    fn an_app_s_content_is_no_higher_than_its_room() {
+        let content =
+            (0..12).fold(view::column().height_units(24.0), |column, n| column.button(format!("Row {n}"), ()));
+        let (layout, scrolls) = page(content);
+        let [_, line] = filled_with(&layout, Role::Line)[1..] else { panic!("{:?}", layout.items) };
+        assert!(scrolls[1][1][1] < line[0][1], "{scrolls:?} {line:?}");
+        let last = around(&layout, "Row 11").target();
+        let view = drawn(&layout, last);
+        assert!(view.targets().iter().any(|&(target, shown)| Some(target) == last && shown.is_some()));
+    }
+
+    /// An app's header is a heading, and its footer small and quieter, and all can be read.
+    #[test]
+    fn an_app_s_frame_can_be_read() {
+        let (layout, _) = page(view::text("Water the beds"));
+        let look = |value| item(&layout, value).what.text().map(|text| (text.size, text.role));
+        let expected = [Some((HEADING * EM, Role::Text)), Some((EM, Role::Text)), Some((SMALL * EM, Role::Muted))];
+        assert_eq!(["Garden", "Water the beds", "Saved"].map(look), expected);
+        assert_readable(shell(3, view::text("Water the beds")));
     }
 
     /// What is in an app's content may fill what is left of the panel, and be at its end.
