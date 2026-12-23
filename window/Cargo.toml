@@ -11,6 +11,9 @@ publish = false
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
 ash-window = "0.13"
+# Cargo.lock keeps its smithay-clipboard at 0.7.2, whose Wayland toolkit is winit's, 0.19: from
+# 0.7.3 on it brings a second one. Until winit has 0.20.
+copypasta = "0.10"
 glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 portal = { path = "../support/portal" }

@@ -17,7 +17,7 @@ use panels::{Gaze, Key};
 use qdos_shell::{
     Result, clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
-    views::{Views, notice},
+    views::{Clipboard, Views, notice},
 };
 use rustix::time::ClockId;
 
@@ -66,10 +66,10 @@ struct Drawn {
 
 impl Front {
     /// A window of `size`, with no views yet. Each calls `wake`, from a thread of its own, once
-    /// a frame may be due for it.
-    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static) -> Front {
+    /// a frame may be due for it. They copy to the `clipboard` and paste from it.
+    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Front {
         Front {
-            views: Views::for_window(wake),
+            views: Views::for_window(wake, clipboard),
             said: None,
             look: Look::new(size),
             open: [false; PANELS],
@@ -255,6 +255,17 @@ pub(crate) mod tests {
     /// How long nothing comes from an app at rest: longer than a dwell and what it brings.
     const QUIET: Duration = Duration::from_millis(400);
 
+    /// A clipboard with nothing in it.
+    struct Empty;
+
+    impl Clipboard for Empty {
+        fn copy(&self, _: String) {}
+
+        fn paste(&self) -> Option<String> {
+            None
+        }
+    }
+
     /// A list, which says which row is pressed, and all that were. In its place it has a spinner
     /// after the first, and after the fourth a switch, which counts as that row.
     struct Rows(Vec<u64>);
@@ -313,7 +324,7 @@ pub(crate) mod tests {
         let wake = move || {
             let _ = wake.send(());
         };
-        let (mut front, mut apps) = (Front::new(size, wake.clone()), Apps::default());
+        let (mut front, mut apps) = (Front::new(size, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
             let mut app = app("ends");
@@ -453,7 +464,7 @@ pub(crate) mod tests {
     /// With no app, that is drawn once.
     #[test]
     fn a_window_with_no_app_rests() {
-        let mut front = Front::new(SIZE, || ());
+        let mut front = Front::new(SIZE, || (), Empty);
         front.frame(|_| Ok(true)).unwrap();
         assert_eq!(front.due(false), None);
     }
@@ -519,7 +530,7 @@ pub(crate) mod tests {
     fn a_busy_view_is_told_later() {
         let busy = Arc::new(Mutex::new(()));
         let (held, gate) = (busy.lock().unwrap(), busy.clone());
-        let mut front = Front::new(SIZE, move || drop(gate.lock()));
+        let mut front = Front::new(SIZE, move || drop(gate.lock()), Empty);
         // No app is at the other end, of which the view's thread is to tell the window: it is
         // kept there, and takes nothing it is given.
         let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();

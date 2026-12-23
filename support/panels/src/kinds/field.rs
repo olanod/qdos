@@ -247,6 +247,58 @@ mod tests {
         assert_eq!([lines("", 1.0), lines(&many, 1.0), lines(&many, 9.0)], [3.0, 3.0, 8.0]);
     }
 
+    /// A pasted text goes in at the caret, all at once: a line break in it submits nothing, and
+    /// is a space where there is one line.
+    #[test]
+    fn a_paste_is_one_text() {
+        let one = || field("one two");
+        for (field, value) in [(one(), "onea b cd two"), (one().multiline(), "onea\nb\ncd two")] {
+            let (layout, mut kept) = typing(view::column().child(field));
+            let view = typed(&layout, &mut kept, &[Key::Left; 4]);
+            layout.paste(&view, &mut kept, || Some("a\r\nb\rc\u{1b}d".into()));
+            assert!(kept.typing());
+            let node = kept.focus().unwrap().node;
+            assert_eq!(kept.report(), Some(UiEvent::Input { node, value: value.into() }));
+        }
+    }
+
+    /// With nothing in it a paste leaves what is selected; and none is asked for with no field to
+    /// take it.
+    #[test]
+    fn a_paste_of_nothing_changes_nothing() {
+        let (layout, mut kept) = typing(view::column().child(field("peas")).button("Sow", ()));
+        let view = typed(&layout, &mut kept, &[Key::All]);
+        for nothing in [None, Some(""), Some("\u{1b}")] {
+            layout.paste(&view, &mut kept, || nothing.map(String::from));
+            assert_eq!(layout.copied(&kept), Some("peas"));
+        }
+        let view = typed(&layout, &mut kept, &[Key::Tab]);
+        layout.paste(&view, &mut kept, || panic!("a button takes no text"));
+    }
+
+    /// All of a text that is selected shows so, on each of its lines, and may be copied, but for
+    /// a password; until a select, or Escape.
+    #[test]
+    fn what_is_selected_may_be_copied() {
+        let chosen = |view: &View| level(view).solid.iter().filter(|quad| quad.color == Role::Chosen.color()).count();
+        let text = "Beans\nPeas";
+        for (field, lines, copied) in
+            [(field(text), 1, Some(text)), (field(text).multiline(), 2, Some(text)), (field(text).password(), 1, None)]
+        {
+            let (layout, mut kept) = typing(view::column().child(field));
+            for ends in [Key::Select, Key::Escape] {
+                assert_eq!(layout.copied(&kept), None);
+                assert_eq!(chosen(&typed(&layout, &mut kept, &[Key::All])), lines);
+                assert_eq!(layout.copied(&kept), copied);
+                assert_eq!(chosen(&typed(&layout, &mut kept, &[ends])), 0);
+            }
+            assert_eq!(layout.copied(&kept), None);
+        }
+        let (layout, mut kept) = typing(view::column().child(field("")));
+        typed(&layout, &mut kept, &[Key::All]);
+        assert_eq!(layout.copied(&kept), None, "nothing to copy");
+    }
+
     /// A password is a dot for each character, whether the app has it or not, and whether it
     /// can be typed in; but what it is for, while it is empty, is said in letters.
     #[test]
@@ -320,45 +372,25 @@ mod tests {
         assert_eq!(kept.text(kept.focus().unwrap().node, ""), "Dills");
     }
 
-    /// Keys that edit a field that has gone are for none: they neither press nor leave what has
-    /// the focus then, nor end typing, Enter neither, as what comes after it is for none too.
+    /// A field typed in is there under a dialog too, and has gone once a button is in its place.
     #[test]
-    fn a_key_for_a_field_that_has_gone_presses_nothing() {
-        let (_, mut kept) = typing(view::column().child(field("")));
-        let (buttons, _, view) = shown(view::column().button("Next", ()).button("Last", ()));
-        kept.focus_on(Some(view.targets()[0].0));
-        let focus = kept.focus();
-        use Key::{Backspace, Char, End, Enter, Escape, Home, Left, Right, Space};
-        for key in [Space, Char('x'), Backspace, Left, Right, Home, End, Enter, Escape] {
-            let sent = buttons.key(&view, &mut kept, key);
-            assert_eq!((sent, kept.typing(), kept.focus()), (None, key != Escape, focus), "{key:?}");
-        }
-        assert!(buttons.key(&view, &mut kept, Key::Enter).is_some());
-    }
-
-    /// ↑ and ↓ for a field that has gone, from under a dialog too, or that is an item of a tree now,
-    /// put the focus on nothing that the next Enter would press.
-    #[test]
-    fn an_arrow_for_a_field_that_has_gone_moves_no_focus() {
-        let tree = ["Peas", "Dill", "Moss"].map(|name| view::tree_item(name, ()));
-        let tree = tree.into_iter().fold(view::tree(), |tree, item| tree.node(item));
-        let tree = laid_out(&document(view::column().child(tree.build())));
-        // In the middle, for both to have somewhere to go.
-        let item = tree.presses(&Kept::default())[1].target;
-        let mut page = document(view::column().child(field("Beans").multiline()));
-        page.root.children[0].id = item.node;
-        let dialog = view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();
-        let dialog = laid_out(&document(view::column().button("Next", ()).child(dialog)));
-        for (after, focus) in [(dialog, None), (tree, Some(item))] {
-            for arrow in [Key::Up, Key::Down] {
-                let mut kept = Kept::default();
-                laid_out(&page).draw(&mut kept);
-                kept.focus_on(Some(item));
-                kept.set_typing(true);
-                let view = after.draw(&mut kept);
-                assert_eq!([arrow, Key::Enter].map(|key| after.key(&view, &mut kept, key)), [None, None]);
-                assert_eq!((kept.typing(), kept.focus()), (true, focus), "{arrow:?}");
-            }
+    fn a_field_typed_in_may_go() {
+        let dialog = || view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();
+        let typed_in = document(view::column().child(field("")));
+        for (page, gone) in [
+            (view::column().child(field("")).child(dialog()), false),
+            (view::column().child(dialog()), true),
+            (view::column().button("Next", ()), true),
+        ] {
+            let mut page = document(page);
+            page.root.children[0].id = typed_in.root.children[0].id;
+            let (page, mut kept) = (laid_out(&page), Kept::default());
+            let first = laid_out(&typed_in).draw(&mut kept).targets()[0].0;
+            kept.focus_on(Some(first));
+            assert!(!page.field_gone(&kept), "none is typed in");
+            kept.set_typing(true);
+            page.draw(&mut kept);
+            assert_eq!(page.field_gone(&kept), gone);
         }
     }
 

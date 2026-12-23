@@ -252,10 +252,11 @@ it out, as the VMs have no GPU it draws with.
   with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
   which in a field of several lines begins one instead, or until Tab goes on from a
   field to what is none; then they are for the panel the head faces again
-  ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
-  select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
-  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
-  first layout, one for which there is no room, or any with the head turned from the last
+  ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
+  Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
+  select, or an Escape, which does nothing else then; and the line above the view ahead
+  says so. Lost is one that comes with no view there or before its first layout, once the
+  field typed in has gone, with no room for it, or with the head turned from the last
   view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
   focus only once the gaze or Tab puts it there. A scroll with
@@ -350,13 +351,17 @@ it out, as the VMs have no GPU it draws with.
   on it ([apps.rs](../window/src/apps.rs)), but for the files it asks for; but it is not
   confined, as it runs as the user. The user chooses such a file in the desktop's own dialog,
   which names the app: the desktop's portal opens it over the session's bus
-  ([portal](../support/portal/src/lib.rs)). An app is `Refused` one unless its view is
-  ahead, in a window in front; it has one dialog at a time, and no next one for 3 s after the user
-  cancelled. The window opens the file itself.
-  Without a portal the answer is `NoPicker`. Once the last ended, the window closes, unless
-  one crashed: then it says which, and stays. The GPU is reached through the desktop's Vulkan
-  loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
+  ([portal](../support/portal/src/lib.rs)). An app is `Refused` one unless its view is ahead,
+  in a window in front; it has one dialog at a time, and no next one for 3 s after the user
+  cancelled. The window opens the file itself. Without a portal the answer is `NoPicker`. Once
+  the last app ended, the window closes, unless one crashed: then it says which, and stays. The
+  GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
+  ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
+  ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
+  text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
+  is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
+  neither does so with a password; Ctrl+V pastes
+  ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.
 
