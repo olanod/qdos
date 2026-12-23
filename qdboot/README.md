@@ -134,8 +134,13 @@ board's architecture, linked dynamically against the musl of the board's
 `qdboot sysroot --board <profile>` unpacks them into `target/sysroot/<board>` to link
 with, and `just build_musl` builds such an app.
 
+An app built elsewhere names its program's file, `program = "<path>"`, in place of a
+`package`: the path is relative to the profile's directory, the file an ELF program for
+the board's architecture, with `musl = true` if it loads those libraries. Its distro can
+be kept elsewhere too: `just install a7z release ../app/distro.toml`.
+
 The licences an app's program must ship with, such as that of a font it draws with,
-are files of the source tree it names in `licences`: the image carries each at
+are files of this source tree it names in `licences`: the image carries each at
 `/usr/share/licenses/<name>/`, by its file name.
 
 `dev` runs the development stand-in `qdos-user-test` as the essential app `test`;

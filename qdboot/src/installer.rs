@@ -40,8 +40,8 @@ const FIRMWARE_DIR: &str = "firmware/target/xtensa-esp32s3-none-elf/release";
 
 /// What an image carries that `just binaries` builds, where it leaves them, from the
 /// repository's root: the daemon at `/init`, then each app the distro names at
-/// `/apps/<name>`, and the companion process at `/companion` and the merged image of
-/// the MCU's firmware if the board does.
+/// `/apps/<name>`, but for one built elsewhere, and the companion process at
+/// `/companion` and the merged image of the MCU's firmware if the board does.
 pub struct Programs {
     pub init: PathBuf,
     /// Each with its path in the image.
@@ -52,18 +52,23 @@ pub struct Programs {
 
 impl Programs {
     /// Those of `board` and `distro`, built with cargo's `profile`; an app with
-    /// `musl` for the board's musl target.
+    /// `musl` for the board's musl target. Fails unless a program built elsewhere is
+    /// there, for the board.
     pub fn of(board: &Board, distro: &Distro, profile: &str) -> Result<Programs> {
         let target = board.rust_target.as_ref().ok_or_else(|| eyre!("no `rust_target` to build for"))?;
         let in_target = |target: &str, package: &str| Path::new("target").join(target).join(profile).join(package);
         let built = |package: &str| in_target(target, package);
         let dir = apps::DIR.trim_start_matches('/');
         let app = |(name, app): (&apps::Name, &distro::App)| {
-            let path = match app.musl {
-                false => built(&app.package),
-                true => in_target(&musl_target(board).map_err(|e| eyre!("app {name}: {e}"))?, &app.package),
+            let path = || {
+                let target: &str = if app.musl { &musl_target(board)? } else { target };
+                match (&app.package, &app.program) {
+                    (Some(package), None) => Ok(in_target(target, package)),
+                    (None, Some(program)) => check_program(program, &board.arch).map(|()| program.clone()),
+                    _ => Err(eyre!("it needs either a `package` or a `program`")),
+                }
             };
-            Ok((format!("{dir}/{name}"), path))
+            Ok((format!("{dir}/{name}"), path().map_err(|e| eyre!("app {name}: {e}"))?))
         };
         Ok(Programs {
             init: built("qdos-system"),
@@ -92,6 +97,24 @@ impl Programs {
             true => Ok(()),
             false => Err(eyre!("not built yet: {}; `just binaries {board} {profile} {distro}` builds them", missing.join(", "))),
         }
+    }
+}
+
+/// Fails unless the file at `path` is an ELF program for the architecture `arch`, a
+/// board's.
+fn check_program(path: &Path, arch: &str) -> Result<()> {
+    let mut header = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(20).read_to_end(&mut header));
+    read.map_err(|e| eyre!("{}: {e}", path.display()))?;
+    // The header's `e_machine`, its last field here.
+    let machine = match arch {
+        "aarch64" => 183_u16,
+        "x86_64" => 62,
+        _ => return Err(eyre!("{arch}: not an architecture qdboot can check a program for")),
+    };
+    match header.starts_with(b"\x7fELF") && header.ends_with(&machine.to_le_bytes()) {
+        true => Ok(()),
+        false => Err(eyre!("{}: not a program for {arch}", path.display())),
     }
 }
 
@@ -264,10 +287,10 @@ impl Build {
         // The device names itself as its profile is named.
         let name = profile_name(profile)?;
         let lock = Lock::load(profile, &board)?;
-        let (distro_name, distro) = (profile_name(distro)?, Distro::load(distro)?);
-        let built =
-            Programs::of(&board, &distro, &self.cargo_profile).map_err(|e| eyre!("{}: {e}", profile.display()))?;
-        built.check(name, &self.cargo_profile, distro_name)?;
+        let (distro_profile, distro) = (distro.display(), Distro::load(distro)?);
+        let built = Programs::of(&board, &distro, &self.cargo_profile)
+            .map_err(|e| eyre!("{} with {distro_profile}: {e}", profile.display()))?;
+        built.check(name, &self.cargo_profile, &distro_profile.to_string())?;
         let firmware = match (&board.companion_firmware, &built.firmware) {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
@@ -361,7 +384,7 @@ impl Build {
     }
 }
 
-/// The name of a board or distro: its profile's, less `.toml`.
+/// The name of a board: its profile's, less `.toml`.
 fn profile_name(profile: &Path) -> Result<&str> {
     let name = profile.file_stem().and_then(|s| s.to_str());
     name.ok_or_else(|| eyre!("{}: no name", profile.display()))
@@ -715,6 +738,34 @@ mod tests {
         assert_eq!(apps, [("apps/shell".into(), "target/aarch64-unknown-linux-musl/release/qdos-shell".into())]);
         let err = Programs::of(&board, &shell, "release").err().unwrap().to_string();
         assert_eq!(err, "app shell: linked against Alpine's musl, which the board's libraries lack");
+    }
+
+    /// A program built elsewhere is packed from its file, beside the distro's profile, if it
+    /// is one for the board.
+    #[test]
+    fn a_program_built_elsewhere_is_where_the_distro_says() {
+        let dir = scratch("program");
+        let elf = |machine: u8| [&b"\x7fELF\x02\x01\x01"[..], &[0; 9], &[3, 0, machine, 0], &[0; 44]].concat();
+        for (name, bytes) in [("arm", elf(183)), ("x86", elf(62)), ("text", b"a program".to_vec())] {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        let board: Board = toml::from_str("arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\n").unwrap();
+        let apps = |keys: &str| {
+            let profile = dir.join("distro.toml");
+            fs::write(&profile, format!("[app.ui]\ngrants = []\n{keys}")).unwrap();
+            Programs::of(&board, &Distro::load(&profile).unwrap(), "release").map(|programs| programs.apps)
+        };
+        assert_eq!(apps("program = \"arm\"\n").unwrap(), [("apps/ui".into(), dir.join("arm"))]);
+        for (keys, error) in [
+            ("program = \"x86\"\n", "x86: not a program for aarch64"),
+            ("program = \"text\"\n", "text: not a program for aarch64"),
+            ("program = \"none\"\n", "none: No such file or directory (os error 2)"),
+            ("program = \"arm\"\npackage = \"p\"\n", "app ui: it needs either a `package` or a `program`"),
+            ("", "app ui: it needs either a `package` or a `program`"),
+        ] {
+            let e = apps(keys).unwrap_err().to_string();
+            assert!(e.starts_with("app ui: ") && e.ends_with(error), "{keys}: {e}");
+        }
     }
 
     /// Of a library, only what is below `lib/` and `usr/lib/` is unpacked, but
