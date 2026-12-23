@@ -17,7 +17,7 @@ pub(super) const SMALL: f32 = 0.85;
 /// How high a control is, at least, in lines: a head points coarsely. What is above and
 /// below its text, so that one line of text is in its middle; what is either side, in
 /// `ch`; and what is between an icon and its text, in ems.
-pub(super) const CONTROL_LINES: f32 = 2.0;
+pub(crate) const CONTROL_LINES: f32 = 2.0;
 const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
 const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;

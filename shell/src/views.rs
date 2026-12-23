@@ -37,11 +37,11 @@
 //! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
 //! row, counted from when the thread takes it, it moves the focus there, as a key does,
 //! but never presses: the glasses' select does, at the point looked at as it was read, and
-//! nothing if no target is there. Whichever moved the focus last wins: the gaze moves it only once it comes
-//! on a target anew, and a dwell under way ends as the focus moves, by a key or the
-//! document, or a layout puts another target under the gaze. So a gaze held still never
-//! takes the focus: not back from a key, not as the view scrolls under it, and not from
-//! where a layout puts it.
+//! nothing if no target is there. Whichever moved the focus last wins: the gaze moves it
+//! only once it comes on a target anew, and a dwell under way ends as the focus moves, by a
+//! key or the document, or a layout puts another target under the gaze. So a gaze held
+//! still never takes the focus: not back from a key, not as the view scrolls under it, and
+//! not from where a layout puts it.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, and its chrome
 //! says it ended and how, in a few words of the shell's: what an app says is never
@@ -219,8 +219,8 @@ impl Views {
         self.give(panel, Input::Key(key));
     }
 
-    /// Gives the glasses' select to the view on `panel`, as a key: with `point` looked at,
-    /// in the panel's pixels.
+    /// Gives the glasses' select to the view on `panel`, with `point` looked at, in the
+    /// panel's pixels. It may be dropped, as a key may.
     pub fn select(&self, panel: usize, point: [f32; 2]) {
         self.give(panel, Input::Select(point.map(|at| at as u16)));
     }
@@ -495,12 +495,12 @@ impl Viewer {
         }
     }
 
-    /// The target that shows at `point`, and the one under the gaze, in the view as last
-    /// drawn.
+    /// The target that shows at `point` in the view as last drawn.
     fn at(&self, point: [u16; 2]) -> Option<Target> {
         self.shown.as_ref()?.view.target(point.map(|at| f32::from(at) + 0.5))
     }
 
+    /// The target under the gaze.
     fn gazed(&self) -> Option<Target> {
         self.at(self.gaze?)
     }
@@ -1471,22 +1471,25 @@ pub(crate) mod tests {
     fn a_list_goes_on_to_its_last_row() {
         let mut steps = Steps::new(Lazy);
         let here = |steps: &Steps| {
-            let start = steps.client.documents().document().unwrap().root.virtualization.unwrap().start;
+            let root = &steps.client.documents().document().unwrap().root;
+            let start = root.virtualization.unwrap().start;
             let targets = steps.viewer.shown.as_ref().unwrap().view.targets();
-            (start, targets.iter().filter(|(_, shown)| shown.is_some()).count())
+            let shown = targets.iter().filter(|(_, shown)| shown.is_some()).count();
+            (start..start + root.children.len() as u64, shown)
         };
-        let mut starts = Vec::new();
+        let mut slices = Vec::new();
         for key in [Key::PageDown; 40].into_iter().chain([Key::Home, Key::End]) {
             steps.keys(&[key]);
             steps.settle();
             steps.lay_out();
-            let (start, shown) = here(&steps);
-            assert!(shown > 10, "{key:?}: {shown} rows from {start}");
-            starts.push(start);
+            let (rows, shown) = here(&steps);
+            assert!(shown > 10, "{key:?}: {shown} rows of {rows:?}");
+            slices.push(rows);
         }
-        assert_eq!(starts[starts.len() - 3..], [236, 0, 236]);
-        starts.dedup();
-        assert!(starts.len() <= 14, "a slice for each two pages or so: {starts:?}");
+        let [.., paged, home, end] = &slices[..] else { panic!("{slices:?}") };
+        assert_eq!((paged.end, home.start, end.end), (300, 0, 300));
+        slices.dedup();
+        assert!(slices.len() <= 14, "a slice for each two pages or so: {slices:?}");
         let acknowledged = steps.acknowledged();
         for _ in 0..3 {
             steps.settle();

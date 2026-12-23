@@ -171,9 +171,9 @@ impl Layout {
 
     /// The index of the item that is `target`, or that is the scroll it scrolls.
     pub(crate) fn place(&self, target: Target) -> Option<usize> {
-        let is = |item: &Item| match target.part.scrolls() {
-            true => item.what == What::Scroll && item.node == Some(target.node),
-            false => item.target() == Some(target),
+        let is = |item: &Item| match target.part {
+            Part::Scroll(_) => item.what == What::Scroll && item.node == Some(target.node),
+            Part::Whole | Part::Item(_) => item.target() == Some(target),
         };
         self.items.iter().position(is)
     }
@@ -487,7 +487,7 @@ impl Tree {
         };
         let press = entry.press.map(|press| match press.target.part {
             Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
-            Part::Item(_) | Part::Up | Part::Down => press,
+            Part::Item(_) | Part::Scroll(_) => press,
         });
         self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
         let placed = Placed::with_order(0);

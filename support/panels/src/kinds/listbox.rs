@@ -18,7 +18,8 @@ impl Tree {
         let [rows] = node.children.as_slice() else { return self.other(node, at) };
         let start = rows.virtualization.map_or(0, |rows| rows.start);
         let value = Some(("selected", node.count("selected").map(|index| index as f64)));
-        let inside = self.scroll(node, rows, value, at)?;
+        let list = Item { value, slice: self.slice(rows), ..Item::new(Some(node.id), What::Scroll) };
+        let inside = self.add(list, self.scroll(node, at), at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
         rows.try_for_each(|(row, index)| self.row(node, row, index, inside))
     }

@@ -4,10 +4,12 @@
 //!   list's rows or a tree's buttons, or one alone, as a button; it is entered at its
 //!   selected target, or else its first.
 //! - **The arrows** walk the targets of the focus's group, ↓ and → to the next, ↑ and ←
-//!   to the previous, stopping at the ends, where Home and End go.
+//!   to the previous, stopping at the ends, where Home and End go. From a target that was
+//!   scrolled away, they go to the first of the group that shows, or the last.
 //! - **PageUp and PageDown** scroll the innermost scroll around the focus that has more
-//!   there, or with none around it, the first in the view that has. The focus stays.
-//! - **With no focus**, or on a pill that scrolls, ↑, ↓, Home and End scroll too.
+//!   there, or with none around it, the first in the view that has. The focus stays. So do
+//!   ↑, ↓, Home and End, a step or to the end, where they leave the focus as it was: with
+//!   none, on what is alone, and at the end of a group.
 //! - **Enter or Space** presses the focused target, if it shows.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
@@ -21,13 +23,21 @@ use std::{collections::BTreeSet, iter};
 use s4_protocol::{NodeId, UiEvent};
 
 use crate::{
-    Kept, Layout, Part, Target, View,
+    Kept, Layout, Part, Target, View, Way,
     layout::{Item, What},
     press::Press,
 };
 
 /// How far an arrow scrolls, in lines: about a row.
 const STEP: f32 = 2.0;
+
+/// How far a key scrolls.
+#[derive(Clone, Copy)]
+enum By {
+    Step,
+    Page,
+    End,
+}
 
 /// A key, as a keyboard's layout reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,50 +63,60 @@ impl Layout {
     /// presses the target it is on, if it shows. What to send the app.
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         let focus = kept.focus();
-        // A pill is alone, so that the keys that walk a group scroll there.
-        let pill = focus.filter(|target| target.part.scrolls());
-        let alone = focus.is_none() || pill.is_some();
-        let step = Some(f64::from(STEP * self.line));
-        let to = match key {
-            Key::PageUp => self.scroll(kept, Part::Up, None),
-            Key::PageDown => self.scroll(kept, Part::Down, None),
-            Key::Up if alone => self.scroll(kept, Part::Up, step),
-            Key::Down if alone => self.scroll(kept, Part::Down, step),
-            Key::Home if alone => self.scroll(kept, Part::Up, Some(f64::INFINITY)),
-            Key::End if alone => self.scroll(kept, Part::Down, Some(f64::INFINITY)),
-            Key::Enter | Key::Space if pill.is_some() => {
-                kept.scroll(pill?, None);
-                focus
-            }
-            Key::Enter | Key::Space => {
-                let shows = |target| view.targets().iter().any(|&(at, shown)| at == target && shown.is_some());
-                let press = self.press(focus.filter(|&target| shows(target))?)?;
-                return press.event(self.value(press.target.node, kept));
-            }
-            Key::Tab => self.stop(focus, |at, last| at.filter(|&at| at < last).map_or(0, |at| at + 1)),
-            Key::BackTab => self.stop(focus, |at, last| at.and_then(|at| at.checked_sub(1)).unwrap_or(last)),
-            Key::Down | Key::Right => self.walk(focus, |at| at + 1),
-            Key::Up | Key::Left => self.walk(focus, |at| at.saturating_sub(1)),
-            Key::Home => self.walk(focus, |_| 0),
-            Key::End => self.walk(focus, |_| usize::MAX),
+        let (to, scrolls) = match key {
+            Key::Enter | Key::Space => return self.enter(view, kept, focus?),
+            Key::Tab => (self.stop(focus, |at, last| at.filter(|&at| at < last).map_or(0, |at| at + 1)), None),
+            Key::BackTab => (self.stop(focus, |at, last| at.and_then(|at| at.checked_sub(1)).unwrap_or(last)), None),
+            Key::Left => (self.walk(view, focus, Way::Up), None),
+            Key::Right => (self.walk(view, focus, Way::Down), None),
+            Key::Up => (self.walk(view, focus, Way::Up), Some((Way::Up, By::Step))),
+            Key::Down => (self.walk(view, focus, Way::Down), Some((Way::Down, By::Step))),
+            Key::Home => (self.group(focus).first().copied(), Some((Way::Up, By::End))),
+            Key::End => (self.group(focus).last().copied(), Some((Way::Down, By::End))),
+            Key::PageUp => (focus, Some((Way::Up, By::Page))),
+            Key::PageDown => (focus, Some((Way::Down, By::Page))),
         };
+        let to = to.or(focus);
+        if let Some((way, by)) = scrolls.filter(|_| to == focus) {
+            self.scroll_around(kept, way, by);
+        }
         kept.focus_on(to);
         None
     }
 
-    /// Scrolls `way`, `by` so many pixels or else a page, the innermost scroll around the
-    /// focus that has more there; or if there is none around it, the first that has. The
-    /// focus stays.
-    fn scroll(&self, kept: &mut Kept, way: Part, by: Option<f64>) -> Option<Target> {
-        let more = |item: &Item| Some(Target { node: item.node?, part: way }).filter(|&pill| kept.more(pill));
+    /// Presses `focus`, if it shows in `view`: what to send the app.
+    fn enter(&self, view: &View, kept: &mut Kept, focus: Target) -> Option<UiEvent> {
+        if !view.shows(focus) {
+            return None;
+        }
+        if let Part::Scroll(way) = focus.part {
+            self.scroll(kept, self.items.get(self.place(focus)?)?, way, By::Page);
+            return None;
+        }
+        self.press(focus)?.event(self.value(focus.node, kept))
+    }
+
+    /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that has
+    /// more there; or if there is none around it, the first that has. The focus stays.
+    fn scroll_around(&self, kept: &mut Kept, way: Way, by: By) {
+        let more = |item: &&Item| item.what == What::Scroll && item.node.is_some_and(|node| kept.more(node, way));
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let around = iter::successors(focus, |&at| self.items.get(at)?.parent).filter_map(|at| self.items.get(at));
         let mut around = around.filter(|item| item.what == What::Scroll).peekable();
-        let pill = if around.peek().is_some() { around.find_map(more) } else { self.items.iter().find_map(more) };
-        if let Some(pill) = pill {
-            kept.scroll(pill, by);
+        let scroll = if around.peek().is_some() { around.find(more) } else { self.items.iter().find(more) };
+        if let Some(scroll) = scroll {
+            self.scroll(kept, scroll, way, by);
         }
-        kept.focus()
+    }
+
+    /// Scrolls `scroll` that `way`, as far as `by` says, if it has more there.
+    fn scroll(&self, kept: &mut Kept, scroll: &Item, way: Way, by: By) {
+        let by = match by {
+            By::Step => f64::from(STEP * self.line),
+            By::Page => self.page(scroll.rect),
+            By::End => f64::MAX,
+        };
+        scroll.node.into_iter().for_each(|node| kept.scroll_by(node, way, by));
     }
 
     /// Where Tab goes from `focus`: into the stop at `to`, of the place of the stop it is
@@ -110,14 +130,30 @@ impl Layout {
         self.entry(*stops.get(to(at, stops.len().checked_sub(1)?))?)
     }
 
-    /// Where an arrow goes from `focus`: `to` a place among its group's targets, of its own
-    /// there, or the last.
-    fn walk(&self, focus: Option<Target>, to: impl Fn(usize) -> usize) -> Option<Target> {
-        let Some(Press { group, .. }) = self.press(focus?) else { return focus };
-        let targets: Vec<Target> =
-            self.presses().filter(|press| press.group == *group).map(|press| press.target).collect();
-        let at = targets.iter().position(|&target| Some(target) == focus)?;
-        targets.get(to(at)).or(targets.last()).copied()
+    /// The targets of the group of `focus`.
+    fn group(&self, focus: Option<Target>) -> Vec<Target> {
+        let Some(Press { group, .. }) = focus.and_then(|focus| self.press(focus)) else { return Vec::new() };
+        self.presses().filter(|press| press.group == *group).map(|press| press.target).collect()
+    }
+
+    /// Where an arrow goes `way` from `focus` in its group: to the next one there, or if it
+    /// does not show in `view`, to the first that does.
+    fn walk(&self, view: &View, focus: Option<Target>, way: Way) -> Option<Target> {
+        let group = self.group(focus);
+        if focus.is_some_and(|focus| view.shows(focus)) {
+            let at = group.iter().position(|&target| Some(target) == focus)?;
+            let to = match way {
+                Way::Up => at.checked_sub(1)?,
+                Way::Down => at + 1,
+            };
+            return group.get(to).copied();
+        }
+        let mut shown = view.targets().iter().filter(|(target, shown)| shown.is_some() && group.contains(target));
+        let to = match way {
+            Way::Up => shown.next_back(),
+            Way::Down => shown.next(),
+        };
+        Some(to?.0)
     }
 }
 
@@ -136,7 +172,7 @@ mod tests {
     /// Tab and Shift+Tab go round the stops: a button is one, and so is a list, or a tree,
     /// whose buttons are nodes of their own, entered at its selected row or button, or
     /// else its first. The arrows, Home and End walk the rows, or the tree's buttons,
-    /// stopping at the ends, and do nothing on a button or with no focus.
+    /// stopping at the ends, and leave the focus on a button, or nowhere.
     #[test]
     fn the_focus_moves_among_stops_and_in_them() {
         let one = view::tree_item("one", ()).expanded(true).children([view::tree_item("one a", ())]);
@@ -144,7 +180,7 @@ mod tests {
         let root = view::column().button("first", ()).child(list(3).selected(1).build()).child(list(2).build());
         let (layout, mut kept, view) = shown(root.child(tree.build()).button("last", ()));
         let targets: Vec<Target> =
-            view.targets().iter().map(|&(target, _)| target).filter(|at| !at.part.scrolls()).collect();
+            view.targets().iter().map(|&(target, _)| target).filter(|at| !matches!(at.part, Part::Scroll(_))).collect();
         assert!(targets[6..9].iter().all(|target| target.part == Part::Whole), "{targets:?}");
         // Each target at its place: the button, lists of 3 and 2, the tree of 3, the button.
         let moves = [
@@ -173,7 +209,7 @@ mod tests {
         ];
         for (from, key, to) in moves {
             let [from, to] = [from, to].map(|at| at.map(|at: usize| targets[at]));
-            kept.focus_on(from);
+            let view = redrawn(&layout, from, &mut kept);
             assert_eq!(layout.key(&view, &mut kept, key), None);
             assert_eq!(kept.focus(), to, "{from:?} {key:?}");
         }
@@ -231,5 +267,62 @@ mod tests {
         }
         kept.focus_on(Some(last.0));
         assert_eq!((last.1, layout.key(&view, &mut kept, Key::Enter)), (None, None), "it does not show");
+    }
+
+    /// PageUp and PageDown scroll the innermost scroll around the focus that has more that
+    /// way, and leave the focus; with no focus, or one in no scroll, the first in the view.
+    /// So do the arrows, Home and End where they leave the focus.
+    #[test]
+    fn keys_scroll() {
+        let rows = (0..30).map(|row| ListItem::new(format!("row {row}"))).collect();
+        let list = view::list(rows, |_| ()).build().height_units(6.0);
+        let outer = more_lines(view::scroll().child(list), 30).height_units(6.0);
+        let root = view::column().child(lines(9).height_units(4.0)).child(outer);
+        let (layout, mut kept, _) = shown(root.button("Beside", ()));
+        let scrolls: Vec<_> = layout.items.iter().filter(|item| item.what == What::Scroll).collect();
+        let [texts, outer, list] = [0, 1, 2].map(|n| scrolls[n].node.unwrap());
+        let beside = around(&layout, "Beside").target();
+        let mut typed = |focus, keys: &[Key]| {
+            let mut view = redrawn(&layout, focus, &mut kept);
+            for &key in keys {
+                assert_eq!(layout.key(&view, &mut kept, key), None);
+                view = layout.draw(&mut kept);
+            }
+            assert_eq!(kept.focus(), focus);
+            [texts, outer, list].map(|scroll| scrolled(&layout, &kept, scroll).round())
+        };
+        assert_eq!(typed(None, &[Key::Down]), [2.0, 0.0, 0.0]);
+        assert_eq!(typed(beside, &[Key::PageDown; 5]), [5.0, 4.0, 0.0], "the texts to their end, then the next");
+        assert_eq!(typed(beside, &[Key::PageUp; 9]), [0.0; 3]);
+        let row = Some(row(list, 0));
+        let [texts, outer, of_list] = typed(row, &[Key::PageDown]);
+        assert!([texts, outer] == [0.0; 2] && of_list > 0.0, "{outer} {of_list}");
+        let [.., of_list] = typed(row, &[Key::PageDown; 60]);
+        assert_eq!(of_list, 54.0, "to its end, before the outer one goes on");
+        assert_eq!(typed(None, &[Key::End; 2]), [5.0, 30.0, 54.0]);
+        assert_eq!(typed(None, &[Key::Home; 3]), [0.0; 3]);
+        assert_eq!(typed(beside, &[Key::Down, Key::Down, Key::Up]), [2.0, 0.0, 0.0]);
+    }
+
+    /// Where the focused row was scrolled away, an arrow goes to the first of the rows that
+    /// show, or to the last; and past the last row, the scroll around the list goes on.
+    #[test]
+    fn an_arrow_goes_on_from_what_shows() {
+        let items = (0..30).map(|row| ListItem::new(format!("row {row}"))).collect();
+        let (layout, mut kept, _) = shown(more_lines(view::scroll().child(view::list(items, |_| ()).build()), 30));
+        let list = list_of(&layout);
+        for (key, at) in [(Key::Down, 0), (Key::Up, 1)] {
+            let mut view = redrawn(&layout, Some(row(list, 0)), &mut kept);
+            for key in [Key::PageDown, Key::PageDown] {
+                layout.key(&view, &mut kept, key);
+                view = layout.draw(&mut kept);
+            }
+            let seen = rows(&view);
+            layout.key(&view, &mut kept, key);
+            assert_eq!(kept.focus(), Some(row(list, [seen[0], seen[seen.len() - 1]][at])), "{seen:?}");
+        }
+        let view = redrawn(&layout, Some(row(list, 29)), &mut kept);
+        assert_eq!((layout.key(&view, &mut kept, Key::Down), kept.focus()), (None, Some(row(list, 29))));
+        assert!(rows(&layout.draw(&mut kept))[0] > rows(&view)[0]);
     }
 }

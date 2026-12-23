@@ -4,7 +4,7 @@
 use s4_protocol::{
     Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, Value, Viewport, WidgetInstance,
 };
-use s4_rui::Node;
+use s4_rui::{Node, view};
 
 use super::*;
 use crate::{Key, Part, layout::Item, max_quads};
@@ -226,4 +226,23 @@ pub(crate) fn assert_document_readable(document: &Document) {
             }
         }
     }
+}
+
+/// `count` lines of text at the end of `scroll`.
+pub(crate) fn more_lines(scroll: s4_rui::NodeBuilder<()>, count: u32) -> s4_rui::NodeBuilder<()> {
+    (0..count).fold(scroll, |scroll, n| scroll.text(format!("line {n}")))
+}
+
+/// A scroll of `count` lines of text.
+pub(crate) fn lines(count: u32) -> s4_rui::NodeBuilder<()> {
+    more_lines(view::scroll(), count)
+}
+
+/// How many lines the scroll `node`, which has all there is of what is in it, is scrolled.
+pub(crate) fn scrolled(layout: &Layout, kept: &Kept, node: NodeId) -> f32 {
+    let is = |item: &Item| item.what == What::Scroll && item.node == Some(node);
+    let (at, scroll) = (layout.items.iter().position(is).unwrap(), &kept.scrolls[&node]);
+    let mut inside = layout.items.iter().filter(|item| item.parent == Some(at));
+    let first = inside.nth(scroll.item as usize).unwrap().rect[0][1] - layout.items[at].content[0][1];
+    (first + scroll.past as f32) / LINE
 }

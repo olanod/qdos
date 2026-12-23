@@ -25,7 +25,6 @@ mod scroll;
 
 use s4_protocol::NodeId;
 
-use self::scroll::Open;
 use crate::{
     Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
     layout::{Layout, Surface, Text, What},
@@ -84,9 +83,14 @@ impl View {
         &self.levels
     }
 
-    /// Every target, in the order of the tree, and where it shows, if it does.
+    /// Every target, in the order of the tree, and where it shows, if it does; and after
+    /// all that is in a scroll, the pills it has.
     pub fn targets(&self) -> &[(Target, Option<Rect>)] {
         &self.targets
+    }
+
+    pub(crate) fn shows(&self, target: Target) -> bool {
+        self.targets.iter().any(|&(at, shown)| at == target && shown.is_some())
     }
 
     /// The target that shows at `point`, in the panel's pixels, if any.
@@ -258,11 +262,9 @@ struct Inside {
     target: Option<Target>,
 }
 
-/// How much was drawn before something to press, which is drawn whole or not at all, and
-/// one past the last item in it.
+/// How much was drawn before something to press, which is drawn whole or not at all.
 #[derive(Default)]
 struct Before {
-    end: usize,
     solid: usize,
     ink: usize,
     hits: usize,
@@ -270,9 +272,9 @@ struct Before {
 }
 
 impl Before {
-    fn now(end: usize, pen: &Pen, view: &View) -> Before {
+    fn now(pen: &Pen, view: &View) -> Before {
         let Level { solid, ink, hits, .. } = &pen.level;
-        Before { end, solid: solid.len(), ink: ink.len(), hits: hits.len(), targets: view.targets.len() }
+        Before { solid: solid.len(), ink: ink.len(), hits: hits.len(), targets: view.targets.len() }
     }
 
     /// Takes back what was drawn since: none of its targets show.
@@ -286,8 +288,8 @@ impl Before {
 
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
-    /// if the layout is a newer one: the scrolls moved to show the focus
-    /// if it moved, or a list's selected row if it is another. Keeps how far they are now.
+    /// if the layout is a newer one: the scrolls moved to show the focus if it moved, or a
+    /// list's selected row if it is another. Keeps how far they are now.
     pub fn draw(&self, kept: &mut Kept) -> View {
         kept.go_on(self);
         let panel = self.panel;
@@ -306,14 +308,17 @@ impl Layout {
         let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
         let offsets = self.offsets(focused.filter(|_| kept.moved), &mut kept.scrolls);
-        (kept.moved, kept.turned) = (false, false);
+        (kept.moved, kept.redraw) = (false, false);
         let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
-        let mut before = Before::default();
+        let (mut before, mut pressed_end) = (Before::default(), 0);
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
-        let mut open: Vec<Open> = Vec::new();
+        // The scrolls that what is drawn is in, for what goes over all that is in them.
+        let mut open: Vec<usize> = Vec::new();
         for i in 0..=self.items.len() {
-            while let Some(scroll) = open.pop_if(|scroll| scroll.end <= i) {
-                if !full && self.close(&scroll, &mut pen, &mut view, kept).is_none() {
+            let ends = |&mut scroll: &mut usize| self.items.get(scroll).is_none_or(|scroll| scroll.end <= i);
+            while let Some(scroll) = open.pop_if(ends) {
+                let Some(within) = inside.get(scroll).filter(|_| !full) else { continue };
+                if self.close(scroll, within, &mut pen, &mut view, kept).is_none() {
                     (full, view.cut) = (true, true);
                 }
             }
@@ -328,8 +333,9 @@ impl Layout {
             let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            if target.is_some() && i >= before.end {
-                before = Before::now(item.end, &pen, &view);
+            let target = item.target();
+            if target.is_some() && i >= pressed_end {
+                (before, pressed_end) = (Before::now(&pen, &view), item.end);
             }
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
@@ -340,7 +346,7 @@ impl Layout {
                     shown = visible(intersect(rect, clip));
                 } else {
                     (full, view.cut) = (true, true);
-                    if i < before.end {
+                    if i < pressed_end {
                         before.restore(&mut pen, &mut view);
                     }
                 }
@@ -362,10 +368,9 @@ impl Layout {
                     within
                 }
                 (What::Scroll, _) => {
-                    let clip = intersect(clip, rect);
+                    open.push(i);
                     let up = up + offsets.get(i).copied().unwrap_or_default() as f32;
-                    open.push(Open { scroll: i, end: item.end, shows: clip, up, ground });
-                    Inside { up, clip, scrolled: true, ..within }
+                    Inside { up, clip: intersect(clip, rect), scrolled: true, ..within }
                 }
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {

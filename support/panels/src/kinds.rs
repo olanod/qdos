@@ -13,6 +13,7 @@ use crate::{
     Role,
     layout::{At, Item, Slice, Surface, Tree, What},
 };
+pub(crate) use looks::CONTROL_LINES;
 use looks::{HEADING, SMALL, role};
 use props::Props;
 
@@ -39,7 +40,8 @@ impl Tree {
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),
             CoreWidget::Row => self.column(node, FlexDirection::Row, at),
             CoreWidget::Scroll => {
-                let inside = self.scroll(node, node, None, at)?;
+                let scroll = Item { slice: self.slice(node), ..Item::new(Some(node.id), What::Scroll) };
+                let inside = self.add(scroll, self.scroll(node, at), at)?;
                 self.children(node, inside)
             }
             CoreWidget::Text => self.plain(node, at),
@@ -95,30 +97,25 @@ impl Tree {
         self.children(node, inside)
     }
 
-    /// Adds `node`, a scroll of what is in `rows`, itself or what it has its rows in, by
-    /// the `value` it has: where they go. It is set as S4's native client sets it: it takes
-    /// no more than its parent gives it, and if it grows with no size of its own, it grows
-    /// from nothing, so as not to push its parent open. What is in it starts at its top, so
-    /// that all of it can be scrolled to. Its `axis`, as all scroll down, and its `follow`
+    /// The style of `node`, a scroll, set as S4's native client sets it: it takes no more
+    /// than its parent gives it, and if it grows with no size of its own, it grows from
+    /// nothing, so as not to push its parent open. What is in it starts at its top, so that
+    /// all of it can be scrolled to. Its `axis`, as all scroll vertically, and its `follow`
     /// are dropped.
-    fn scroll(
-        &mut self,
-        node: &WidgetInstance,
-        rows: &WidgetInstance,
-        value: Option<(&'static str, Option<f64>)>,
-        at: At,
-    ) -> Option<At> {
+    fn scroll(&self, node: &WidgetInstance, at: At) -> Style {
         let mut style = Style { justify_content: Some(JustifyContent::FLEX_START), ..self.style(node.layout, at) };
         style.overflow.y = Overflow::Hidden;
         if node.layout.grow.get() > 0.0 && node.layout.width == Length::Auto && node.layout.height == Length::Auto {
             style.flex_basis = Dimension::length(0.0);
         }
-        let slice =
-            rows.virtualization.map(|VirtualizationSpec { start, total, estimated_item_extent, epoch, .. }| {
-                let height = estimated_item_extent as f32 * self.metrics.line;
-                Slice { node: rows.id, epoch, start, total, height }
-            });
-        self.add(Item { slice, value, ..Item::new(Some(node.id), What::Scroll) }, style, at)
+        style
+    }
+
+    /// What is in `rows` of a collection, if it is of one.
+    fn slice(&self, rows: &WidgetInstance) -> Option<Slice> {
+        let VirtualizationSpec { start, total, estimated_item_extent, epoch, .. } = rows.virtualization?;
+        let height = estimated_item_extent as f32 * self.metrics.line;
+        Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
     /// A text, a heading if it is a header or a title.

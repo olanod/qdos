@@ -18,16 +18,14 @@ pub enum Part {
     /// The choice at an index, of all that the node has, as a list's row: an event names
     /// the node, and says the index.
     Item(u64),
-    /// What scrolls the node, a scroll, up or down.
-    Up,
-    Down,
+    /// What scrolls the node, a scroll, that way.
+    Scroll(Way),
 }
 
-impl Part {
-    /// Whether it scrolls its node, rather than being pressed for the app.
-    pub(crate) fn scrolls(self) -> bool {
-        matches!(self, Part::Up | Part::Down)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Up,
+    Down,
 }
 
 /// A target of the layout.

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
-    Part, Target,
+    Target, Way,
     layout::{Item, Layout},
 };
 
@@ -35,7 +35,7 @@ pub struct Kept {
     values: BTreeMap<(NodeId, Identifier), (f64, Sent)>,
     /// Whether one was given, or answered, or a scroll scrolled, since the view was last
     /// drawn.
-    pub(crate) turned: bool,
+    pub(crate) redraw: bool,
 }
 
 /// The node the app was told the focus is on, and by what.
@@ -77,15 +77,14 @@ fn meaning(node: Option<NodeId>, documents: &DocumentStore) -> Option<(u64, u64)
 /// Where a scroll is, and what shows in it, as last drawn.
 #[derive(Debug, Default)]
 pub(crate) struct Scrolled {
-    /// The item at its top, if it is of a collection, and else 0, and how many pixels of it
-    /// are past, or of all that is in it.
+    /// Which of what is right in it is at its top, or of its collection, and how many pixels
+    /// of that are past.
     pub item: u64,
     pub past: f64,
     /// The row it has selected, which it showed once it was.
     pub selected: Option<u64>,
-    /// Whether there is more above, and below, and how many pixels a page is.
+    /// Whether there is more above, and below.
     pub more: [bool; 2],
-    pub page: f64,
     /// What the app is to know shows, and what it was told.
     pub seen: Option<Seen>,
     pub told: Option<(Seen, Sent)>,
@@ -100,7 +99,7 @@ pub(crate) struct Seen {
     pub epoch: u64,
     pub first: u64,
     pub last: u64,
-    pub past: f64,
+    pub offset: f64,
 }
 
 impl Seen {
@@ -114,8 +113,8 @@ impl Scrolled {
     /// What the app is to be told of it.
     fn report(&self) -> Option<UiEvent> {
         let seen = self.seen.filter(|seen| !self.told.as_ref().is_some_and(|(told, _)| told.is(seen)))?;
-        let Seen { node, epoch, first, last, past } = seen;
-        Some(UiEvent::Scrolled { node, item: first, offset: past, follow: false, first, last, epoch })
+        let Seen { node, epoch, first, last, offset } = seen;
+        Some(UiEvent::Scrolled { node, item: first, offset, follow: false, first, last, epoch })
     }
 }
 
@@ -133,7 +132,7 @@ impl Kept {
 
     /// Whether anything changed since the view was last drawn.
     pub fn changed(&self) -> bool {
-        self.moved || self.turned
+        self.moved || self.redraw
     }
 
     /// The value `item` has, if its node takes one: what the user gave it, until the app
@@ -150,28 +149,28 @@ impl Kept {
     pub fn settle(&mut self, documents: &DocumentStore) {
         let count = self.values.len();
         self.values.retain(|&(node, _), (_, by)| by.waits(documents) && by.holds(Some(node), documents));
-        self.turned |= self.values.len() != count;
+        self.redraw |= self.values.len() != count;
     }
 
-    /// Whether the scroll that `pill` scrolls has more that way.
-    pub(crate) fn more(&self, pill: Target) -> bool {
-        let [above, below] = self.scrolls.get(&pill.node).map(|scroll| scroll.more).unwrap_or_default();
-        match pill.part {
-            Part::Up => above,
-            Part::Down => below,
-            Part::Whole | Part::Item(_) => false,
+    /// Whether the scroll `node` has more `way`.
+    pub(crate) fn more(&self, node: NodeId, way: Way) -> bool {
+        let [above, below] = self.scrolls.get(&node).map(|scroll| scroll.more).unwrap_or_default();
+        match way {
+            Way::Up => above,
+            Way::Down => below,
         }
     }
 
-    /// Scrolls the scroll that `pill` scrolls `by` so many pixels that way, or else a page,
-    /// if it has more there.
-    pub(crate) fn scroll(&mut self, pill: Target, by: Option<f64>) {
-        if self.more(pill)
-            && let Some(scroll) = self.scrolls.get_mut(&pill.node)
+    /// Scrolls the scroll `node` that `way`, `by` so many pixels, if it has more there.
+    pub(crate) fn scroll_by(&mut self, node: NodeId, way: Way, by: f64) {
+        if self.more(node, way)
+            && let Some(scroll) = self.scrolls.get_mut(&node)
         {
-            let by = by.unwrap_or(scroll.page);
-            scroll.past += if pill.part == Part::Up { -by } else { by };
-            self.turned = true;
+            scroll.past += match way {
+                Way::Up => -by,
+                Way::Down => by,
+            };
+            self.redraw = true;
         }
     }
 
@@ -220,10 +219,10 @@ impl Kept {
             UiEvent::Action { node, name, value } => {
                 let Some(value) = number(value) else { return };
                 self.values.insert((*node, name.clone()), (value, Sent::new(sequence, Some(*node), documents)));
-                self.turned = true;
+                self.redraw = true;
             }
-            &UiEvent::Scrolled { node, first, last, epoch, offset: past, .. } => {
-                let told = Seen { node, epoch, first, last, past };
+            &UiEvent::Scrolled { node, first, last, epoch, offset, .. } => {
+                let told = Seen { node, epoch, first, last, offset };
                 let scroll = self.scrolls.values_mut().find(|scroll| scroll.seen.is_some_and(|seen| seen.node == node));
                 if let Some(scroll) = scroll {
                     scroll.told = Some((told, Sent::new(sequence, Some(node), documents)));
@@ -266,7 +265,7 @@ mod tests {
                 let name = Identifier::new(name).unwrap();
                 kept.sent(&UiEvent::Action { node, name, value: 1u64.into() }, sequence, &stored(&document, 1, 0));
             }
-            kept.turned = false;
+            kept.redraw = false;
             kept.settle(&stored(&document, revision, input_ack));
             let shown = ["a", "b"].map(|by| {
                 kept.value(&Item { value: Some((by, None)), ..Item::new(Some(node), What::Scroll) }).unwrap()

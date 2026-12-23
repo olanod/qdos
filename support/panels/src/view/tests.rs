@@ -205,11 +205,11 @@ fn a_tall_list_scrolls_to_its_focus() {
         };
         let row = |index| Some(row(list, index));
         // Ten lines of list, five rows: the selected row is its last clear of what scrolls it.
-        assert_eq!(shown(None), (46..=51).collect::<Vec<_>>());
-        assert_eq!(shown(row(80)), (76..=81).collect::<Vec<_>>());
-        assert_eq!(shown(row(78)), (76..=81).collect::<Vec<_>>());
-        assert_eq!(shown(row(3)), (2..=7).collect::<Vec<_>>());
-        assert_eq!(shown(None), (2..=7).collect::<Vec<_>>());
+        assert_eq!(shown(None), (47..=52).collect::<Vec<_>>());
+        assert_eq!(shown(row(80)), (77..=82).collect::<Vec<_>>());
+        assert_eq!(shown(row(79)), (77..=82).collect::<Vec<_>>());
+        assert_eq!(shown(row(3)), (1..=6).collect::<Vec<_>>());
+        assert_eq!(shown(None), (1..=6).collect::<Vec<_>>());
     }
 }
 
@@ -268,14 +268,14 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
         };
         let layout = laid_out(&document(lead(5).child(inner).text("end")));
         let view = drawn(&layout, around(&layout, "Deep").target());
-        let deep = view.targets().iter().find(|(target, _)| !target.part.scrolls());
+        let deep = view.targets().iter().find(|(target, _)| !matches!(target.part, crate::Part::Scroll(_)));
         let Some((_, Some([[_, top], [_, bottom]]))) = deep else { panic!("{:?}", view.targets()) };
         assert!(0.0 <= *top && *bottom <= HEIGHT && near(bottom - top, ROW), "{top} {bottom}");
     }
 }
 
-/// A target taller than its scroll, focused, moves it as little as fills it but for
-/// its pills: it /// stays under a point held still.
+/// A target taller than its scroll, focused, moves it as little as fills it but for its
+/// pills: it stays under a point held still.
 #[test]
 fn a_tall_target_fills_its_scroll() {
     let tall = view::button("Tall", ()).build().height_units(30.0);
@@ -285,7 +285,7 @@ fn a_tall_target_fills_its_scroll() {
     let gaze = [EM, HEIGHT - LINE];
     assert_eq!(layout.draw(&mut kept).target(gaze), Some(tall));
     let view = redrawn(&layout, Some(tall), &mut kept);
-    assert_eq!([view.target(gaze), view.target([EM, 2.0 * LINE])], [Some(tall); 2]);
+    assert_eq!([view.target(gaze), view.target([EM, 3.0 * LINE])], [Some(tall); 2]);
     // Focused again from below it, it stays as it was.
     scroll(&mut kept, layout.items[0].node.unwrap(), 10.0 * LINE);
     let view = redrawn(&layout, None, &mut kept);
@@ -301,14 +301,14 @@ fn scrolls_move_when_the_focus_or_the_selection_does() {
     let mut kept = Kept::default();
     let view = redrawn(&layout, Some(row(list, 50)), &mut kept);
     // The user scrolls down 3 rows, then past the end.
-    assert_eq!(rows(&view), (46..=51).collect::<Vec<_>>());
+    assert_eq!(rows(&view), (46..=52).collect::<Vec<_>>());
     scroll(&mut kept, list, 3.0 * ROW);
-    assert_eq!(rows(&layout.draw(&mut kept)), (49..=54).collect::<Vec<_>>());
+    assert_eq!(rows(&layout.draw(&mut kept)), (49..=55).collect::<Vec<_>>());
     scroll(&mut kept, list, 1e9);
     assert_eq!(rows(&layout.draw(&mut kept)), (94..=99).collect::<Vec<_>>());
     // The app selects row 5.
     let layout = laid_out(&document(view::column().text("Title").child(planets(5))));
-    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), (4..=9).collect::<Vec<_>>());
+    assert_eq!(rows(&redrawn(&layout, None, &mut kept)), (3..=9).collect::<Vec<_>>());
 }
 
 /// A scroll's content starts at its top, whatever it justifies, so that all of

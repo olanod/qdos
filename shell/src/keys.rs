@@ -2,8 +2,9 @@
 //! as its device's file, read-only. They go to the view on the panel ahead, whose
 //! thread does what they ask (`views`, `panels::Key`).
 //!
-//! Those that move the focus, or scroll, repeat as the kernel repeats them; Enter and Space press once
-//! a press. With Ctrl, Alt or Meta down, no key is one of these, so Alt+Tab is not Tab.
+//! Those that move the focus, or scroll, repeat as the kernel repeats them; Enter and
+//! Space press once a press. With Ctrl, Alt or Meta down, no key is one of these, so
+//! Alt+Tab is not Tab.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
