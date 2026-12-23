@@ -110,7 +110,7 @@ get the stop at once, and none is started again.
 The shell (`shell/`, #41) is the app that draws with the GPU: a ring of panels
 around the viewer, in the world, each showing an app's view and the lit boxes of its
 volumes, with nothing where there is no view; and a small reticle ahead of the eyes,
-on the head, as far as the panels. It draws on the first display with a connected
+on the head. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
 beside the demo app, optional too, whose view it shows, and the stand-in with
@@ -304,9 +304,9 @@ it out, as the VMs have no GPU it draws with.
   each eye on its half, the left eye's on the left, through the model's field of
   view, from where `NECK.eyes` puts that eye: how far apart the eyes are is the
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
-  frame and drawn for each eye through its own clip. The reticle is as far as the
-  panel faced, so the eyes meet on it where they rest on the panel (`FAR`
-  in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
+  frame and drawn for each eye through its own clip. The reticle
+  moves over what the look is on, a hair in front of it, so the eyes meet on both at once
+  (`Reticle` in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other
   size is drawn once, for the head's eye.

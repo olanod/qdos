@@ -181,7 +181,7 @@ impl Front {
         self.turning = turns.then_some(now);
         let seen = self.seen();
         let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
-        let scene = Scene { background: SKY, reticle: false, ..scene };
+        let scene = Scene { background: SKY, reticle: None, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
         self.drawn = shown.then_some(Drawn { look: self.look, seen, moves });

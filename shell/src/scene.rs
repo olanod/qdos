@@ -12,7 +12,8 @@
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
-//! and a small reticle on the head, which turns with it and shows over everything.
+//! and a small reticle on the head, which turns with it, as far as what it is on, and shows
+//! over everything.
 //! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
@@ -26,7 +27,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Role, SWAY, SWING, TURN, Uv};
+use panels::{CH, Color, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Rect, Role, SWAY, SWING, TURN, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -69,11 +70,12 @@ pub(crate) const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
 const STEEP: f32 = 60f32.to_radians();
-/// Half the side of the reticle's quad. It is `FAR` ahead of the eyes, so that two eyes see it as
-/// one where they look at the panel: in its middle exactly, and anywhere on it within 1.6 pixels,
-/// the most at its top corners. Its quad is 28 of the glasses' pixels across, its ring 19 of them,
-/// 0.4°, drawn 2 wide with a pixel of rim either side: a small letter of body text shows in it.
+/// Half the side of the reticle's quad where it is `FAR`; elsewhere it is made to look as large.
+/// The quad is 28 of the glasses' pixels across, its ring 19 of them, 0.4°, drawn 2 wide with a
+/// pixel of rim either side: a small letter of body text shows in it.
 const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
+/// How much higher the reticle is than what it is on: a hair, to be over it.
+const HAIR: f32 = 0.2;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
@@ -160,6 +162,8 @@ pub struct Level {
     /// in front of the panel.
     pub moving: Vec<(Moving, Went)>,
     pub rose: Went,
+    /// Where it is on the panel, and how high.
+    pub surfaces: Vec<(Rect, f32)>,
 }
 
 impl Level {
@@ -173,7 +177,8 @@ impl Level {
         let moving = level.moving.iter().map(|moving| (moving.clone(), Went::default())).collect();
         let [[left, top], [right, bottom]] = level.rect;
         let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
-        Level { panel, middle, solid, ink, moving, rose: Went::default() }
+        let surfaces = vec![(level.rect, level.height)];
+        Level { panel, middle, solid, ink, moving, surfaces, ..Level::default() }
     }
 
     /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
@@ -295,6 +300,16 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// How far in front of its panel what shows is that the user looks `at`, in pixels between the
+    /// eyes.
+    fn height(&self, at: [f32; 2]) -> f32 {
+        let on = |[from, to]: Rect| (0..2).all(|i| (from[i]..to[i]).contains(&at[i]));
+        let nearest = |level: &Level| {
+            level.surfaces.iter().filter(|(rect, _)| on(*rect)).map(|&(_, height)| height).reduce(f32::max)
+        };
+        self.levels.iter().rev().find_map(nearest).unwrap_or(0.0)
+    }
+
     /// Whether it is `other`, and not another handed over since.
     pub fn is(&self, other: &Shown) -> bool {
         Arc::ptr_eq(&self.levels, &other.levels) && Arc::ptr_eq(&self.boxes, &other.boxes)
@@ -337,9 +352,46 @@ pub struct Scene<'a> {
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,
-    /// The colour behind it all, and whether the reticle shows ahead.
+    /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
     pub background: [f32; 4],
-    pub reticle: bool,
+    pub reticle: Option<f32>,
+}
+
+/// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
+/// see it as one with that. It glides from one to the next, for users saw one that jumps, or is
+/// at another depth than what it is on, as beside the page, not as moving over it. Over no panel
+/// it stays as far as it was.
+pub struct Reticle {
+    /// The panel it is on, and how far in front of that.
+    on: Option<(usize, f32)>,
+    /// How far ahead of the eyes it is, in metres, and how it came there.
+    far: f32,
+    went: Went,
+}
+
+impl Default for Reticle {
+    fn default() -> Reticle {
+        Reticle { on: None, far: FAR, went: Went::default() }
+    }
+}
+
+impl Reticle {
+    /// How far ahead of the eyes it is in `scene`, whose head has `panel` ahead, of those `shown`.
+    pub fn at(&mut self, scene: &Scene, panel: usize, shown: &[Option<Shown>; PANELS]) -> f32 {
+        let looks = shown.get(panel).and_then(Option::as_ref).zip(gaze(scene.orientation, panel));
+        let on = looks.map(|(shown, at)| (panel, shown.height(at) + HAIR));
+        if let Some((panel, height)) = on {
+            // From the eye along the look, to the plane that is so high over the panel.
+            let there = higher(1.0, height) - far(panel, eye(scene.orientation));
+            let there = there * FAR / towards(panel, scene.orientation.rotate([0.0, 0.0, -1.0]));
+            if self.on != on {
+                self.went = Went { from: self.far - there, since: scene.time };
+            }
+            self.far = there + self.went.away(scene.time);
+        }
+        self.on = on;
+        self.far
+    }
 }
 
 /// The reticle, a ring ahead of the eyes to look through, over its rim, which is dark for
@@ -353,7 +405,7 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 impl<'a> Scene<'a> {
     /// The scene of what is `shown` on each panel at `time`, seen as `orientation` turns the
     /// head, through `fov`, by both eyes side by side on a screen of the size `stereo`, if
-    /// any: over the dark of glasses, with the reticle.
+    /// any: over the dark of glasses, with the reticle as far as a panel faced.
     pub fn new(
         time: Duration,
         orientation: Quat,
@@ -362,7 +414,7 @@ impl<'a> Scene<'a> {
         shown: &'a [Option<Shown>; PANELS],
     ) -> Scene<'a> {
         let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
-        Scene { time, orientation, fov, stereo, world, boxes, background: DARK, reticle: true }
+        Scene { time, orientation, fov, stereo, world, boxes, background: DARK, reticle: Some(FAR) }
     }
 }
 
@@ -393,8 +445,11 @@ impl Scene<'_> {
                 runs.push(Run { blended, on_head: false, parts });
             }
         }
-        if self.reticle {
-            runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
+        if let Some(ahead) = self.reticle {
+            // As large to the eye, however far.
+            let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
+            let parts = vec![RETICLE.iter().map(placed).collect()];
+            runs.push(Run { blended: true, on_head: true, parts });
         }
         runs
     }
@@ -925,9 +980,9 @@ pub(crate) mod tests {
 
     /// The reticle covers the gaze: whichever way the head turns, the pixel of the
     /// gaze shows in the middle of the screen, where the reticle's middle is. Side
-    /// by side, each eye sees the reticle's middle within 1.6 pixels of where it
-    /// sees the gaze, anywhere on the panel faced, to its edges and corners, so
-    /// both eyes meet on it there.
+    /// by side, both eyes meet on it as far as they do on what is there, or a hair
+    /// before that, anywhere on the panel faced, to its edges and corners, however far
+    /// in front of the panel that is.
     #[test]
     fn the_reticle_covers_the_gaze() {
         // Every degree round, and pitched a little; and facing each panel's pixels
@@ -950,22 +1005,99 @@ pub(crate) mod tests {
         let (mut shown_on, mut worst) = (0, 0.0f32);
         for (orientation, panel) in round.chain(across) {
             let Eye { world, on_head, .. } = one(orientation);
-            let [x, y, _] = shown(&on_head, [0.0, 0.0, -FAR]).0;
-            assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
             let panel = panel.unwrap_or_else(|| ahead(orientation, 0));
             let Some(point) = gaze(orientation, panel) else { continue };
             shown_on += 1;
             let ([x, y, _], front) = shown(&world, on_panel(panel, point));
             assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{orientation:?} on {panel}: {x} {y}");
-            // Side by side: how far apart each eye sees the two, in its pixels.
-            for eye in looking(orientation).eyes(STEREO) {
-                let ([x, y, _], _) = shown(&eye.on_head, [0.0, 0.0, -FAR]);
-                let ([gaze_x, gaze_y, _], _) = shown(&eye.world, on_panel(panel, point));
-                let [across, up] = [(x - gaze_x) * MONO[0] as f32, (y - gaze_y) * MONO[1] as f32].map(|t| t / 2.0);
-                worst = worst.max(across.hypot(up));
+            for height in [0.0, 1.0, 3.0, 5.0, 10.0] {
+                let ahead = settled(&mut Reticle::default(), orientation, panel, &over(panel, vec![(WHOLE, height)]));
+                let [x, y, _] = shown(&on_head, [0.0, 0.0, -ahead]).0;
+                assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
+                // How much further right the left eye sees something than the right one, in the
+                // glasses' pixels.
+                let eyes = looking(orientation).eyes(STEREO);
+                let [left, right] = &eyes[..] else { panic!("not two eyes") };
+                let apart = |clip: &dyn Fn(&Eye) -> Matrix, at| {
+                    (shown(&clip(left), at).0[0] - shown(&clip(right), at).0[0]) * MONO[0] as f32 / 2.0
+                };
+                let mut on = placed(panel, &[Quad { rect: [point; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] }]);
+                nearer(&mut on, panel, height);
+                let before = apart(&|eye| eye.on_head, [0.0, 0.0, -ahead]) - apart(&|eye| eye.world, on[0].at);
+                worst = worst.max((before - HAIR).abs());
             }
         }
-        assert!(shown_on > 2500 && worst < 1.6, "{shown_on}, {worst} px");
+        assert!(shown_on > 2500 && worst < 0.05, "{shown_on}, {worst} px");
+    }
+
+    /// All of a panel.
+    const WHOLE: Rect = [[0.0; 2], [PANEL_PIXELS[0] as f32, PANEL_PIXELS[1] as f32]];
+
+    /// What shows on `panel` alone: these surfaces, and nothing on them.
+    fn over(panel: usize, surfaces: Vec<(Rect, f32)>) -> [Option<Shown>; PANELS] {
+        let mut shown: [Option<Shown>; PANELS] = Default::default();
+        let level = Level { panel, surfaces, ..Level::default() };
+        shown[panel] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+        shown
+    }
+
+    /// How far ahead `reticle` is once it is where it goes.
+    fn settled(reticle: &mut Reticle, orientation: Quat, panel: usize, on: &[Option<Shown>; PANELS]) -> f32 {
+        let mut ahead = |time| reticle.at(&Scene { time, ..looking(orientation) }, panel, on);
+        ahead(Duration::ZERO);
+        ahead(GOES)
+    }
+
+    /// The reticle goes over to what the look comes on, from as far as it was, and is all but
+    /// there in 100 ms; over no panel it stays. It is on the nearest there: what stands out of
+    /// what it is on, the first of the levels.
+    #[test]
+    fn the_reticle_moves_over_what_is_under_it() {
+        let point = |x| facing(on_panel(0, [x, 400.0]));
+        let card = [[600.0, 300.0], [900.0, 500.0]];
+        let button = [[700.0, 350.0], [800.0, 450.0]];
+        let shown = over(0, vec![(WHOLE, 0.0), (card, 2.0), (button, 3.0)]);
+        let far = |x, height| settled(&mut Reticle::default(), point(x), 0, &over(0, vec![(WHOLE, height)]));
+        let (mut reticle, mut now) = (Reticle::default(), Duration::ZERO);
+        let mut ahead = |orientation, after| {
+            now += Duration::from_millis(after);
+            reticle.at(&Scene { time: now, ..looking(orientation) }, 0, &shown)
+        };
+        ahead(point(500.0), 0);
+        let mut was = ahead(point(500.0), 200);
+        assert!((was - far(500.0, 0.0)).abs() < 1e-5);
+        for (x, height) in [(601.0, 2.0), (701.0, 3.0), (799.0, 3.0), (850.0, 2.0), (950.0, 0.0)] {
+            let (there, first) = (far(x, height), ahead(point(x), 200));
+            // Along what it is on it goes with the look.
+            let from = if x == 799.0 { there } else { was };
+            assert!((first - from).abs() < 1e-5, "{x}: {first}, not {from}");
+            assert!((ahead(point(x), 100) - there).abs() <= 0.02 * (first - there).abs() + 1e-5, "{x}");
+            was = ahead(point(x), 100);
+            assert!((was - there).abs() < 1e-5, "{x}: {was}, not {there}");
+        }
+        assert_eq!([0, 500].map(|after| ahead(point(-50.0), after)), [was; 2]);
+        assert!((ahead(point(601.0), 0) - was).abs() < 1e-5);
+        // A level over it hides what stands out nearer under that.
+        let mut two = over(0, vec![(WHOLE, 0.0), (button, 9.0)]);
+        let dialog = Level { surfaces: vec![(card, 5.0)], ..Level::default() };
+        let levels = &mut two[0].as_mut().unwrap().levels;
+        *levels = levels.iter().cloned().chain([dialog]).collect();
+        assert!((settled(&mut Reticle::default(), point(750.0), 0, &two) - far(750.0, 5.0)).abs() < 1e-5);
+    }
+
+    /// However far the reticle is, each eye sees it as large.
+    #[test]
+    fn the_reticle_looks_as_large_however_far() {
+        let sides = [2.2, FAR, 2.6].map(|far| {
+            let scene = Scene { reticle: Some(far), ..looking(Quat::IDENTITY) };
+            let reticle = scene.runs().pop().unwrap().parts.concat();
+            let side = |eye: &Eye| {
+                let [left, right] = [0, 1].map(|corner| shown(&eye.on_head, reticle[corner].at).0[0]);
+                right - left
+            };
+            scene.eyes(STEREO).iter().map(side).collect::<Vec<_>>()
+        });
+        assert!(sides.concat().iter().all(|side| (side - sides[1][0]).abs() < 1e-5), "{sides:?}");
     }
 
     /// The reticle is the ring over its rim, 28 of the glasses' pixels a side at 47 a degree,
@@ -1017,7 +1149,12 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(shown, expected);
         // A knob that is where it went is copied no more.
-        assert!(runs.iter().flat_map(|run| &run.parts).all(|part| matches!(part, Cow::Borrowed(_))));
+        assert!(
+            runs.iter()
+                .filter(|run| !run.on_head)
+                .flat_map(|run| &run.parts)
+                .all(|part| matches!(part, Cow::Borrowed(_)))
+        );
     }
 
     /// What moves is where it is by the time, on any panel, among what stands still: an icon
