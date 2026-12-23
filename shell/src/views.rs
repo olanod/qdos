@@ -1485,6 +1485,8 @@ pub(crate) mod tests {
             starts.push(start);
         }
         assert_eq!(starts[starts.len() - 3..], [236, 0, 236]);
+        starts.dedup();
+        assert!(starts.len() <= 14, "a slice for each two pages or so: {starts:?}");
         let acknowledged = steps.acknowledged();
         for _ in 0..3 {
             steps.settle();

@@ -286,7 +286,7 @@ impl Before {
 
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
-    /// if the layout is a newer one ([`Kept::go_on`]): the scrolls moved to show the focus
+    /// if the layout is a newer one: the scrolls moved to show the focus
     /// if it moved, or a list's selected row if it is another. Keeps how far they are now.
     pub fn draw(&self, kept: &mut Kept) -> View {
         kept.go_on(self);

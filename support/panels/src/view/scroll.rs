@@ -11,10 +11,11 @@
 //!
 //! Of a collection's items, the document may have only a [`Slice`]. It scrolls as if all
 //! were here, each as high as those that are on average, with bars where the others will
-//! be; and it stays at the item it is at as the slice moves. Once fewer items are here
-//! before or after those that show than show, the app is told which do ([`Kept::report`]),
-//! for it to send a slice around them. It is told of the same ones once, whatever it sends,
-//! so that a slice does not bring a report, and that a slice, for ever.
+//! be; and it stays at the item it is at as the slice moves. Once the items here before or
+//! after those that show are fewer than half as many, the app is told which show
+//! ([`Kept::report`]), for it to send a slice around them: before the user is past them, and
+//! not at each page. It is told of the same ones once, whatever it sends, so that a slice
+//! does not bring a report, and that a slice, for ever.
 
 use std::collections::BTreeMap;
 
@@ -94,12 +95,12 @@ impl Rows {
         index.min(self.slice.total.saturating_sub(1))
     }
 
-    /// Whether fewer items than show, the `first` to the `last`, are here before them, or
-    /// after them, and there are more.
+    /// Whether fewer items than half of those that show, the `first` to the `last`, are here
+    /// before them, or after them, and there are more.
     fn end_near(&self, first: u64, last: u64) -> bool {
-        let shown = last.saturating_sub(first).saturating_add(1);
-        let before = self.slice.start > 0 && first < self.slice.start.saturating_add(shown);
-        before || (self.next() < self.slice.total && last.saturating_add(shown) >= self.next())
+        let half = last.saturating_sub(first).saturating_add(1).div_ceil(2);
+        let before = self.slice.start > 0 && first < self.slice.start.saturating_add(half);
+        before || (self.next() < self.slice.total && last.saturating_add(half) >= self.next())
     }
 
     /// The tops of the items that are not here and show in `from..to`, a `line` apart at
