@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(view.target(middle(on.rect)), Some(whole(node)));
         assert_eq!(view.target(middle(off.rect)), None);
         assert_eq!(view.targets(), [(whole(node), Some(on.rect))]);
-        assert_eq!(fills(&view), [Role::Panel, Role::Border, Role::Raised, Role::Surface].map(Role::color));
+        assert_eq!(fills(&view), [Role::Panel, Role::Muted, Role::Raised, Role::Surface].map(Role::color));
         let labels = |role: Role| level(&view).ink.iter().filter(|quad| quad.color == role.color()).count();
         assert_eq!((labels(Role::Text), labels(Role::Faint)), (2 + 1, 3));
     }
@@ -80,8 +80,8 @@ mod tests {
         let button = || view::button("Go", ());
         let ghost = Role::Accent;
         for (button, surface, label) in [
-            (button(), &[Role::Border, Role::Raised][..], Role::Text),
-            (button().variant(ButtonVariant::Secondary), &[Role::Border, Role::Raised], Role::Text),
+            (button(), &[Role::Muted, Role::Raised][..], Role::Text),
+            (button().variant(ButtonVariant::Secondary), &[Role::Muted, Role::Raised], Role::Text),
             (button().variant(ButtonVariant::Primary), &[Role::Accent], Role::OnAccent),
             (button().variant(ButtonVariant::Danger), &[Role::Danger], Role::OnAccent),
             (button().variant(ButtonVariant::Ghost), &[], ghost),

@@ -240,6 +240,14 @@ impl Level {
             for part in parts.iter_mut().take(end).skip(start) {
                 lift(part.to_mut(), self.panel, away, raised.middle);
             }
+            if blended {
+                // As much of its shade as it stands out.
+                let shaded = cut(&mut parts, 6 * (quads.start + raised.shade));
+                let share = ((raised.out + away) / raised.out).clamp(0.0, 1.0);
+                for Vertex { color, .. } in parts.iter_mut().take(shaded).skip(start).flat_map(|part| part.to_mut()) {
+                    color[3] = (f32::from(color[3]) * share) as u8;
+                }
+            }
         }
         let rises = self.rose.away(time);
         if rises != 0.0 {
@@ -1327,7 +1335,7 @@ pub(crate) mod tests {
 
     /// What stands out of its level covers what it does there too, but a thing with the focus is
     /// larger, as it comes nearer; a row with it is not. On its way only it is copied, with what
-    /// moves in it.
+    /// moves in it, and its shade is as strong as it stands out.
     #[test]
     fn what_stands_out_covers_what_it_did() {
         let since = Duration::from_secs(9);
@@ -1337,7 +1345,7 @@ pub(crate) mod tests {
             let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
             let (solid, ink) = (0..0, 1..4);
             let (rect, out) = (quad.rect, rest + 2.0);
-            let raised = Raised { solid, ink, rect, height: out, middle, target: None, out, rest };
+            let raised = Raised { solid, ink, rect, height: out, shade: 1, middle, target: None, out, rest };
             let mut drawn = panels::Level::default();
             (drawn.height, drawn.raised) = (5.0, vec![raised.clone()]);
             drawn.ink = [-60.0, 0.0, 0.0, 30.0, 60.0].map(beside_it).to_vec();
@@ -1348,11 +1356,14 @@ pub(crate) mod tests {
             level.moving[0].1 = Went { from: -30.0, since };
             level.rising = vec![(raised, Went { from: -2.0, since })];
             for (after, out, copied) in [(Duration::ZERO, rest, 3), (GOES, rest + 2.0, 0)] {
+                let shade = (255.0 * out / (rest + 2.0)).round() as u8;
                 let parts = level.parts(true, since + after);
                 let owned = parts.iter().filter(|part| matches!(part, Cow::Owned(_))).map(|part| part.len());
                 assert_eq!(owned.sum::<usize>(), 6 * copied);
                 let ink = parts.concat();
-                for (n, x, out) in [(0, -60.0, 0.0), (1, 0.0, out), (2, 0.0, out), (4, 60.0, 0.0)] {
+                for (n, x, out, alpha) in
+                    [(0, -60.0, 0.0, 255), (1, 0.0, out, shade), (2, 0.0, out, 255), (4, 60.0, 0.0, 255)]
+                {
                     let near = &ink[6 * n..][..6];
                     let ([x, y], large, nearer) = beside(panel, &placed(panel, &[beside_it(x)]), near);
                     let lifted = if out == 0.0 || rest == 0.0 {
@@ -1361,7 +1372,7 @@ pub(crate) mod tests {
                         (1.0 + (5.0 + out) / EYES) / (1.0 + (5.0 + rest) / EYES)
                     };
                     assert!(x.hypot(y) < 0.05 && (large - lifted).abs() < 1e-3, "{panel} {n}: {x} {y} {large}");
-                    assert!((nearer - 5.0 - out).abs() < 0.02, "{panel} {n}: {nearer}");
+                    assert!((nearer - 5.0 - out).abs() < 0.02 && near[0].color[3] == alpha, "{panel} {n}: {nearer}");
                 }
                 let scene =
                     Scene { world: vec![std::slice::from_ref(&level)], time: since + after, ..looking(Quat::IDENTITY) };

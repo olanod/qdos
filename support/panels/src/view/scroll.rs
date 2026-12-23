@@ -359,11 +359,11 @@ impl Layout {
             let before = Before::now(pen, view);
             // Dimmed as a disabled button is.
             let (fill, border, role) =
-                if more { (Role::Raised, Some(Role::Border), Role::Text) } else { (Role::Surface, None, Role::Faint) };
+                if more { (Role::Raised, Some(Role::Muted), Role::Text) } else { (Role::Surface, None, Role::Faint) };
             let surface = Surface { fill: Some(fill), border, radius: high, ..Surface::default() };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
             let mut draw = || {
-                let raised = pen.rise(raised::pill(rect, target, around, focused));
+                let raised = pen.rise(raised::pill(rect, target, around, focused), Some((rect, high)));
                 pen.surface(rect, &surface, within.ground, focused)?;
                 pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
                 pen.risen(raised);

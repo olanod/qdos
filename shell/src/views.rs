@@ -1260,12 +1260,12 @@ pub(crate) mod tests {
         let mut server = connect(&mut views, "demo", Counter::default());
         let shown = until(&views, &mut [&mut server], |shown| says(shown, 0, "demo", None));
         assert!(shown[1..].iter().all(Option::is_none));
-        // The panel's corners, the count's glyphs, and the button's, with its border,
-        // and its label.
+        // The panel's corners, the count's glyphs, and the button's, with its border, its
+        // shade and its label.
         let [shown] = levels_on(&shown, 0).unwrap() else { panic!("{shown:?}") };
         let empty = Layout::empty(VIEWPORT).draw(&mut Kept::default());
         let [empty] = &levels(0, "demo", &empty, None)[..] else { panic!("more than a level") };
-        assert_eq!(shown.ink.len(), 6 * (4 + 6 + 2 * 4 + 1 + chrome("demo", None).len()));
+        assert_eq!(shown.ink.len(), 6 * (4 + 6 + 2 * 4 + 6 + 1 + chrome("demo", None).len()));
         assert!(shown.solid.len() > empty.solid.len() && shown.solid.starts_with(&empty.solid));
     }
 

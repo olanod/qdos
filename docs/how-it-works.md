@@ -201,12 +201,13 @@ it out, as the VMs have no GPU it draws with.
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
   with the focus has a brass ring within its box. What is a thing of its own, as a card or
-  what is to press on its own surface, stands out of the panel towards the viewer, and with
-  the focus it comes nearer ([raised.rs](../support/panels/src/view/raised.rs)). What opens
-  over the rest, as a menu or a dialog, stands further in front. How far each
-  is, is in [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its
-  panel, a dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it
-  is laid out over. What is under a dialog is dimmed, and can't be looked at or pressed: the
+  what is to press on its own surface, stands out of the panel towards the viewer, with a
+  weak shade around it and an edge that catches the light, and with the focus it comes nearer
+  ([raised.rs](../support/panels/src/view/raised.rs)). What opens over the rest, as a menu or a
+  dialog, stands further in front. How far each is, is in
+  [height.rs](../support/panels/src/height.rs): a card is some 6 cm in front of its panel, a
+  dialog some 18; each is drawn as much smaller as it is nearer, so it covers what it is laid
+  out over. What is under a dialog is dimmed, and can't be looked at or pressed: the
   dialog's × stands for S4's backdrop, as a slip of the head beside it is no answer
   ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again

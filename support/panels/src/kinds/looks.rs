@@ -42,11 +42,11 @@ pub(super) const ROW_RADIUS: f32 = 0.4;
 /// A control's surface, that of one to press, which stands out, that of what is chosen, whatever
 /// it is, and that of what asks for little notice, as one that is disabled; but for their radii.
 pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), ..Surface::NONE };
-pub(super) const BUTTON: Surface = Surface { stands: Stands::Press, ..CONTROL };
+pub(super) const BUTTON: Surface = Surface { border: Some(Role::Muted), stands: Stands::Press, ..CONTROL };
 pub(super) const CHOSEN: Surface = Surface { fill: Some(Role::Chosen), border: Some(Role::Accent), ..Surface::NONE };
 pub(super) const QUIET: Surface = Surface { fill: Some(Role::Surface), ..Surface::NONE };
-/// The surface of what only shows, as a card: quiet, with a quiet border, and a plate.
-pub(super) const PLATE: Surface = Surface { border: Some(Role::Raised), stands: Stands::Plate, ..QUIET };
+/// The surface of what only shows, as a card: quiet, and a plate.
+pub(super) const PLATE: Surface = Surface { border: Some(Role::Border), stands: Stands::Plate, ..QUIET };
 /// A plate's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
 const PLATE_RADIUS: f32 = 0.6;
 const PLATE_ABOVE: f32 = 0.75;
