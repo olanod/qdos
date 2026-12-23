@@ -22,30 +22,13 @@ impl SndMask {
         }
     }
 
-    pub fn set(&mut self, bit: u32) {
-        let idx = (bit / 32) as usize;
-        assert!(idx < 8, "SndMask bit index out of range (max 255)");
-        self.bits[idx] |= 1 << (bit % 32);
-    }
-
-    pub fn clear(&mut self, bit: u32) {
-        let idx = (bit / 32) as usize;
-        assert!(idx < 8, "SndMask bit index out of range (max 255)");
-        self.bits[idx] &= !(1 << (bit % 32));
-    }
-
-    pub fn test(&self, bit: u32) -> bool {
-        let idx = (bit / 32) as usize;
-        if idx >= 8 {
-            return false;
+    /// `bit` alone. One past 255 gives an empty mask, which the kernel refuses.
+    pub fn only(bit: u32) -> Self {
+        let mut mask = Self::zero();
+        if let Some(word) = mask.bits.get_mut((bit / 32) as usize) {
+            *word = 1 << (bit % 32);
         }
-        self.bits[idx] & (1 << (bit % 32)) != 0
-    }
-
-    /// Set exactly one bit, clear all others.
-    pub fn set_only(&mut self, bit: u32) {
-        self.bits = [0; 8];
-        self.set(bit);
+        mask
     }
 }
 
@@ -190,41 +173,19 @@ pub struct SndXferi {
     pub frames: usize,  // snd_pcm_uframes_t
 }
 
-/// `struct snd_pcm_sync_ptr` — flat representation with proper padding.
-///
-/// The kernel struct has two 64-byte unions (status + control).
-/// We represent them as raw byte arrays and provide typed accessors
-/// to avoid alignment UB from pointer casts.
+/// `struct snd_pcm_sync_ptr`, with each of its two 64-byte unions, status and control,
+/// as the fields read here and the rest as padding.
+#[derive(Default)]
 #[repr(C)]
 pub struct SndPcmSyncPtr {
     pub flags: u32,
     pub _pad: u32,
-    pub s: [u8; 64], // union { snd_pcm_mmap_status; reserved[64] }
-    pub c: [u8; 64], // union { snd_pcm_mmap_control; reserved[64] }
-}
-
-impl SndPcmSyncPtr {
-    pub fn zeroed() -> Self {
-        Self {
-            flags: 0,
-            _pad: 0,
-            s: [0; 64],
-            c: [0; 64],
-        }
-    }
-
-    /// Hardware pointer from the status union (offset 8: after state + pad1).
-    pub fn hw_ptr(&self) -> usize {
-        let start = 8;
-        let end = start + core::mem::size_of::<usize>();
-        usize::from_ne_bytes(self.s[start..end].try_into().unwrap())
-    }
-
-    /// Application pointer from the control union (offset 0).
-    pub fn appl_ptr(&self) -> usize {
-        let end = core::mem::size_of::<usize>();
-        usize::from_ne_bytes(self.c[..end].try_into().unwrap())
-    }
+    pub state: i32,
+    pub _pad1: i32,
+    pub hw_ptr: usize, // snd_pcm_uframes_t
+    pub _status: [u64; 6],
+    pub appl_ptr: usize, // snd_pcm_uframes_t
+    pub _control: [u64; 7],
 }
 
 // -- Format constants matching SNDRV_PCM_FORMAT_* --
@@ -250,3 +211,5 @@ pub const ACCESS_RW_NONINTERLEAVED: u32 = 4;
 
 // Compile-time size checks
 const _: () = assert!(core::mem::size_of::<SndPcmSyncPtr>() == 136);
+const _: () = assert!(core::mem::offset_of!(SndPcmSyncPtr, hw_ptr) == 8 + 8);
+const _: () = assert!(core::mem::offset_of!(SndPcmSyncPtr, appl_ptr) == 8 + 64);

@@ -68,7 +68,7 @@ impl<'a> Element<'a> {
 
     pub fn get_bool(&self, channel: u32) -> Result<bool> {
         self.check_channel(channel)?;
-        Ok(self.read_value()?.get_integer(channel) != 0)
+        Ok(self.read_value()?.get_integer(channel)? != 0)
     }
 
     pub fn set_bool(&self, channel: u32, on: bool) -> Result<()> {
@@ -80,7 +80,7 @@ impl<'a> Element<'a> {
 
     pub fn get_int(&self, channel: u32) -> Result<i64> {
         self.check_channel(channel)?;
-        Ok(self.read_value()?.get_integer(channel))
+        self.read_value()?.get_integer(channel)
     }
 
     pub fn set_int(&self, channel: u32, val: i64) -> Result<()> {
@@ -92,7 +92,7 @@ impl<'a> Element<'a> {
     pub fn set_all_int(&self, val: i64) -> Result<()> {
         let mut ev = self.read_value()?;
         for ch in 0..self.count {
-            ev.set_integer(ch, val);
+            ev.set_integer(ch, val)?;
         }
         self.write_value(&mut ev)
     }
@@ -108,19 +108,15 @@ impl<'a> Element<'a> {
 
     fn pct_to_val(&self, pct: u32) -> Result<i64> {
         let (min, max) = self.int_range()?;
-        let pct = pct.min(100) as i64;
-        Ok(min + (max - min) * pct / 100)
+        Ok(from_percent(min, max, pct))
     }
 
     /// Get value as percentage (0–100). Only valid for integer types.
     pub fn get_percent(&self, channel: u32) -> Result<u32> {
         self.check_channel(channel)?;
         let (min, max) = self.int_range()?;
-        let val = self.read_value()?.get_integer(channel);
-        if max == min {
-            return Ok(0);
-        }
-        Ok(((val - min) * 100 / (max - min)) as u32)
+        let val = self.read_value()?.get_integer(channel)?;
+        Ok(to_percent(min, max, val))
     }
 
     /// Set value as percentage (0–100). Only valid for integer types.
@@ -139,14 +135,14 @@ impl<'a> Element<'a> {
     /// Get current enum item index at channel.
     pub fn get_enum(&self, channel: u32) -> Result<u32> {
         self.check_channel(channel)?;
-        Ok(self.read_value()?.get_enum(channel))
+        self.read_value()?.get_enum(channel)
     }
 
     /// Set enum item index at channel.
     pub fn set_enum(&self, channel: u32, item: u32) -> Result<()> {
         self.check_channel(channel)?;
         let mut ev = self.read_value()?;
-        ev.set_enum(channel, item);
+        ev.set_enum(channel, item)?;
         self.write_value(&mut ev)
     }
 
@@ -176,7 +172,45 @@ impl<'a> Element<'a> {
 
     fn write_single(&self, channel: u32, val: i64) -> Result<()> {
         let mut ev = self.read_value()?;
-        ev.set_integer(channel, val);
+        ev.set_integer(channel, val)?;
         self.write_value(&mut ev)
+    }
+}
+
+// A device states its elements' ranges and values, which may be any: a range upside
+// down is taken as empty, and a value outside as at its end.
+
+/// The value at `pct` of 100 from `min` to `max`.
+fn from_percent(min: i64, max: i64, pct: u32) -> i64 {
+    let range = (i128::from(max) - i128::from(min)).max(0);
+    let val = i128::from(min) + range * i128::from(pct.min(100)) / 100;
+    val.try_into().unwrap_or(max)
+}
+
+/// How far `val` is from `min` to `max`, of 100.
+fn to_percent(min: i64, max: i64, val: i64) -> u32 {
+    let range = i128::from(max) - i128::from(min);
+    let above = i128::from(val) - i128::from(min);
+    let pct = (above * 100).checked_div(range.max(0)).unwrap_or(0);
+    pct.clamp(0, 100) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_percent, to_percent};
+
+    #[test]
+    fn percent_of_any_range() {
+        assert_eq!(from_percent(0, 100, 75), 75);
+        assert_eq!(from_percent(-10, 10, 200), 10);
+        assert_eq!(from_percent(i64::MIN, i64::MAX, 100), i64::MAX);
+        assert_eq!(from_percent(5, -5, 50), 5);
+
+        assert_eq!(to_percent(0, 40, 10), 25);
+        assert_eq!(to_percent(i64::MIN, i64::MAX, i64::MAX), 100);
+        assert_eq!(to_percent(0, 10, -3), 0);
+        assert_eq!(to_percent(0, 10, 30), 100);
+        assert_eq!(to_percent(5, 5, 5), 0);
+        assert_eq!(to_percent(5, -5, 0), 0);
     }
 }

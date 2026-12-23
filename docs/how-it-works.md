@@ -183,10 +183,12 @@ it out, as the VMs have no GPU it draws with.
   and one not drawn as itself yet as its kind's name and its text. It draws them as
   quads clipped to the panel, what is blended at most twice its area and the solid
   quads six times, and says where its targets are
-  ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
-  add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
-  focus has a brass ring within its box. What opens over the rest, as a menu or a
-  dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
+  ([view.rs](../support/panels/src/view.rs)). A node that names a command, as a card
+  may, is one target around those in it
+  ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
+  glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
+  with the focus has a brass ring within its box. What opens over the rest, as a menu
+  or a dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
   is dimmed, and can't be looked at or pressed: the dialog's × stands for S4's backdrop,
   as a slip of the head beside it is no answer ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
@@ -202,7 +204,8 @@ it out, as the VMs have no GPU it draws with.
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, muted, and after it, bright, "content left out", or "stopped" once its
   view ended; why is in the log. Until its view's first layout a panel has one quiet
-  line, that the app is starting, or that it stopped before it showed anything. A panel
+  line, that the app is starting, or that it stopped before it showed anything. Both are
+  on plates of the panels' colour, to be read whatever is behind them. A panel
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
@@ -229,10 +232,16 @@ it out, as the VMs have no GPU it draws with.
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
   turning a switch, shows at once, until the app answers with its own, and so does
   what is typed in a field, which is never logged. While the user types, the keys stay
-  with that view, wherever the head turns, until Enter, Escape or a select elsewhere,
-  or until Tab goes on from a field to what is none, which gives them back to the
-  panel the head faces ([typing.rs](../support/panels/src/typing.rs)). A dialog that
-  comes meanwhile has the focus only then. A scroll with
+  with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
+  which in a field of several lines begins one instead, or until Tab goes on from a
+  field to what is none; then they are for the panel the head faces again
+  ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
+  select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
+  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
+  first layout, one for which there is no room, or any with the head turned from the last
+  view before that took all it was given, unless the user types there
+  ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
+  focus only once the gaze or Tab puts it there. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be

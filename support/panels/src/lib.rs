@@ -23,10 +23,12 @@ pub use press::{Part, Target, Way};
 pub use role::Role;
 pub use view::{Gaze, Level, Moving, View};
 
+mod commands;
 mod kept;
 mod keys;
 mod kinds;
 mod layout;
+mod lines;
 mod over;
 mod press;
 mod role;
@@ -119,20 +121,26 @@ pub fn measure(line: &str) -> f32 {
 }
 
 /// `text` in lines at most `width` ems wide: broken at each newline, and between
-/// words where the next would not fit. A word wider than a line is a line of its
-/// own, wider. Lines keep the spaces between their words, but none at their ends;
-/// a no-break space does not break.
+/// words where the next would not fit. A word wider than a line starts one, and is
+/// broken wherever the line is full, a character at least on each. Lines keep the
+/// spaces between their words, but none at their ends; a no-break space does not break.
 pub fn wrap(text: &str, width: f32) -> impl Iterator<Item = Line<'_>> {
     text.split('\n').flat_map(move |paragraph| {
         let part = |start: usize, end: usize| paragraph.get(start..end).unwrap_or_default();
         let mut words = words(paragraph).peekable();
         // An empty paragraph is an empty line.
         let mut empty = words.peek().is_none();
+        // What is left of a word that was broken.
+        let mut left = None;
         iter::from_fn(move || {
-            let Some((start, mut end)) = words.next() else {
+            let Some((start, mut end)) = left.take().or_else(|| words.next()) else {
                 return std::mem::take(&mut empty).then_some(Line { text: "", width: 0.0 });
             };
-            let mut wide = measure(part(start, end));
+            let (fits, mut wide) = fit(part(start, end), width);
+            if start + fits < end {
+                left = Some((start + fits, end));
+                return Some(Line { text: part(start, start + fits), width: wide });
+            }
             // The spaces before the next word, and the word, while they fit.
             while let Some((next, wider)) = words
                 .peek()
@@ -145,6 +153,25 @@ pub fn wrap(text: &str, width: f32) -> impl Iterator<Item = Line<'_>> {
             Some(Line { text: part(start, end), width: wide })
         })
     })
+}
+
+/// How much of `word`, in bytes, is on a line `width` ems wide, its first character at
+/// least, and how wide that is.
+fn fit(word: &str, width: f32) -> (usize, f32) {
+    let mut wide = 0.0;
+    for (at, c) in word.char_indices() {
+        let wider = wide + glyph(c).advance;
+        if at > 0 && wider > width {
+            return (at, wide);
+        }
+        wide = wider;
+    }
+    (word.len(), wide)
+}
+
+/// How wide the widest word of `text` is, in ems.
+fn widest_word(text: &str) -> f32 {
+    text.split(breaks).map(measure).fold(0.0, f32::max)
 }
 
 /// What ends a text that was cut.
@@ -182,8 +209,8 @@ fn words(paragraph: &str) -> impl Iterator<Item = (usize, usize)> {
     })
 }
 
-/// The quads of a plate of `color` at `rect`, its corners round by `radius`, at most half its
-/// height or width.
+/// The quads of a plate of `color` at `rect`, for [`quads`] of a text to be read on, its corners
+/// round by `radius`, at most half its height or width. They cover each other: `color` is opaque.
 pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) -> [Quad; 6] {
     let quad = |rect, uv| Quad { rect, slant: [0.0; 2], uv, color };
     let corner = |x: f32, y: f32| quad([[x, y], [x + 2.0 * radius, y + 2.0 * radius]], ROUND);
@@ -224,6 +251,7 @@ mod flatten;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::testing::near;
 
     const SIZE: f32 = 24.0;
 
@@ -423,13 +451,30 @@ mod tests {
         assert_eq!(lines("aa\n\nbb cc\n", 1e6), ["aa", "", "bb cc", ""]);
         assert_eq!(lines("", 1e6), [""]);
         assert_eq!(lines("   ", 1e6), [""]);
-        // A word wider than a line is a line of its own.
-        assert_eq!(lines("a wonderful day", measure("a day")), ["a", "wonderful", "day"]);
         // No-break spaces hold, other spaces break.
-        assert_eq!(lines("10\u{A0}km a\u{2003}b\tc", 0.0), ["10\u{A0}km", "a", "b", "c"]);
+        assert_eq!(lines("10\u{A0}km a\u{2003}b\tc", measure("10\u{A0}km")), ["10\u{A0}km", "a\u{2003}b", "c"]);
+        assert_eq!(lines("10\u{A0}km a", measure("10\u{A0}km") - 1e-4), ["10\u{A0}k", "m a"]);
         for line in wrap("the quick brown fox\njumps", 5.0) {
             assert!((line.width - measure(line.text)).abs() < 1e-5, "{line:?}");
         }
+    }
+
+    /// A word wider than a line starts one and is broken where that is full, and what is left
+    /// of it is a word like the others; however narrow the line, each has a character.
+    #[test]
+    fn a_word_wider_than_a_line_is_broken() {
+        let lines = |text, width| wrap(text, width).map(|line| line.text).collect::<Vec<_>>();
+        assert_eq!(lines("a wonderful day", measure("wond")), ["a", "wond", "erful", "day"]);
+        assert_eq!(lines("a mmmmmm b", measure("mmmm")), ["a", "mmmm", "mm b"]);
+        assert_eq!(lines("mmmm\nmm", measure("mmm")), ["mmm", "m", "mm"]);
+        for width in [0.0, -1.0] {
+            assert_eq!(lines("né€ x", width), ["n", "é", "€", "x"]);
+        }
+        let word = "https://example.org/".repeat(50);
+        let broken: Vec<_> = wrap(&word, 7.0).collect();
+        assert_eq!(broken.iter().map(|line| line.text).collect::<String>(), word);
+        assert!(broken.iter().all(|line| line.width <= 7.0 && near(line.width, measure(line.text))));
+        assert_eq!(widest_word("a wonderful\u{2003}day"), measure("wonderful"));
     }
 
     /// A line's quads follow the pen from its box's top left, each its glyph's
@@ -485,7 +530,7 @@ mod tests {
             }
         }
         let long = "word ".repeat(20_000) + &"x".repeat(20_000);
-        assert!(wrap(&long, 10.0).all(|line| line.width <= 10.0 || !line.text.contains(' ')));
+        assert!(wrap(&long, 10.0).all(|line| line.width <= 10.0));
         quads(&long, SIZE, [0.0; 2], [255; 4]).for_each(drop);
     }
 }
