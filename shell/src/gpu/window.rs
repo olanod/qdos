@@ -86,9 +86,9 @@ impl Window {
     }
 
     /// Draws `scene` into the window, now of `size`, for its next refresh, and calls `shows`
-    /// just before the desktop is given it. False, with no such call, if it can't show now, as
-    /// one that is minimised: a frame later may.
-    pub fn draw(&mut self, size: [u32; 2], scene: &Scene, shows: impl FnOnce()) -> Result<bool> {
+    /// just before the desktop is given it. False if it did not show, as in a window that is
+    /// minimised: whoever draws only what changed is to draw it again.
+    pub fn draw(&mut self, size: [u32; 2], scene: &Scene, mut shows: impl FnMut()) -> Result<bool> {
         // Once more if the window changed since the swapchain was made.
         for _ in 0..2 {
             if self.size != Some(size) && !self.resize(size)? {
@@ -126,7 +126,12 @@ impl Window {
             };
             match shown {
                 Ok(false) => {}
-                Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => self.size = None,
+                Ok(true) => self.size = None,
+                // The desktop did not take it.
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                    self.size = None;
+                    continue;
+                }
                 Err(e) => return Err(failed("showing a frame")(e)),
             }
             return Ok(true);
