@@ -36,15 +36,18 @@ mod font {
     include!(concat!(env!("OUT_DIR"), "/font.rs"));
 }
 
+/// The middle of the atlas's disc, where the field is all inside, for solid quads: its
+/// texels' neighbours are inside too.
+pub use font::SOLID;
 /// The font's metrics, in ems: how far its ascender reaches above the baseline,
 /// the height of a line, and the width of `0`.
 pub use font::{ASCENDER, CH, LINE_HEIGHT};
-/// The atlas's disc, for round marks, and its middle, where the field is all inside,
-/// for solid quads: its texels' neighbours are inside too.
-pub use font::{DISC, SOLID};
-/// The disc without the field around it, whose quarters are a surface's corners;
-/// and the icons, each a square an em a side (`build.rs`).
+/// The disc, whose quarters are a surface's corners; and the icons, each a square an em a
+/// side (`build.rs`).
 use font::{Icon, ROUND};
+/// The reticle: a ring, and its rim, a wider ring to draw under it, three quarters of its
+/// square across.
+pub use font::{RIM, RING};
 
 /// A rectangle of the atlas, from its top left to its bottom right, each from (0,
 /// 0), the atlas's top left, to (1, 1), its bottom right.
@@ -62,7 +65,7 @@ pub struct Atlas {
     pub texels: &'static [u8],
 }
 
-/// The glyphs' atlas, with the icons and a disc.
+/// The glyphs' atlas, with the icons, a disc and the reticle's ring.
 pub static ATLAS: Atlas =
     Atlas { width: font::WIDTH, height: font::HEIGHT, texels: include_bytes!(concat!(env!("OUT_DIR"), "/atlas.r8")) };
 
@@ -304,22 +307,25 @@ mod tests {
         }
     }
 
-    /// `SOLID` is between four texels all inside, each with its neighbours inside;
-    /// `DISC` is a disc's field, outside in its corners.
+    /// `SOLID` is between four texels all inside, each with its neighbours inside; `ROUND`
+    /// is the disc around it. The ring is open in its middle, and its rim wider on both
+    /// sides.
     #[test]
-    fn the_solid_texel_is_inside_and_the_disc_round() {
+    fn the_solid_texel_is_inside_and_the_round_marks_round() {
         let at = |[u, v]: [f32; 2]| [u * ATLAS.width as f32, v * ATLAS.height as f32].map(|t| t.round() as usize);
         assert_eq!(SOLID[0], SOLID[1]);
         let [x, y] = at(SOLID[0]);
         assert!((x - 2..x + 2).all(|x| (y - 2..y + 2).all(|y| texel(x, y) == 255)));
-        let ([left, top], [right, bottom]) = (at(DISC[0]), at(DISC[1]));
-        assert_eq!([right - left, bottom - top], [64, 64]);
-        assert_eq!([(left + right) / 2, (top + bottom) / 2], [x, y]);
-        for (x, y) in [(left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1)] {
-            assert_eq!(texel(x, y), 0);
-        }
-        assert!(texel(x + 23, y) > 128 && texel(x + 24, y) < 128);
         assert_eq!([at(ROUND[0]), at(ROUND[1])], [[x - 24, y - 24], [x + 24, y + 24]]);
+        assert!(texel(x + 23, y) > 128 && texel(x + 24, y) < 128 && texel(x + 23, y + 23) == 0);
+        let inside = |uv: Uv| {
+            let ([left, top], [right, bottom]) = (at(uv[0]), at(uv[1]));
+            assert_eq!([right - left, bottom - top], [64, 64]);
+            let [x, y] = [left + 32, top + 32];
+            assert!((left..right).all(|x| texel(x, top) == 0) && texel(x, y) == 0);
+            (0..32).filter(|far| texel(x + far, y) > 128 && texel(x, y - 1 - far) > 128).collect::<Vec<_>>()
+        };
+        assert_eq!([inside(RING), inside(RIM)], [Vec::from_iter(17..=21), Vec::from_iter(15..=23)]);
     }
 
     /// An icon is its strokes: a chevron down is inside at its ends and its tip, and

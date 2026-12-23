@@ -106,7 +106,7 @@ get the stop at once, and none is started again.
 
 The shell (`shell/`, #41) is the app that draws with the GPU: a ring of panels
 around the viewer, in the world, each showing an app's view and the lit boxes of its
-volumes, with nothing where there is no view; and a round reticle ahead of the eyes,
+volumes, with nothing where there is no view; and a small reticle ahead of the eyes,
 on the head, as far as the panels. It draws on the first display with a connected
 connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
 distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
@@ -130,14 +130,15 @@ it out, as the VMs have no GPU it draws with.
   frame is drawn: every box and every panel at its most.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
-  texture uploaded as the GPU opens: the atlas of `panels`, whose disc is the
-  reticle's and every round corner's. Its edge fades over about a pixel, so that a
-  stem of text two pixels wide is solid, and it blends by straight alpha. Solid quads
-  are drawn by a pipeline that neither samples nor blends, over ten times as cheap by
-  area. A panel's quads are in levels, each on a plane of its own, raised from the
-  panel towards the viewer, its solid quads under its ink; every view has one level
-  for now. A frame draws a level of every panel at once, solid then ink, and the
-  reticle last: three draws an eye.
+  texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
+  round corner's. Its edge fades over about a pixel, so that a stem of text two pixels
+  wide is solid, and it blends by straight alpha. Solid quads are drawn by a pipeline
+  that neither samples nor blends, over ten times as cheap by area. A panel's quads
+  are in levels, each on a plane of its own, raised from the panel towards the viewer,
+  its solid quads under its ink; every view has one level for now. A frame draws a
+  level of every panel at once, solid then ink, and the reticle last: three draws an
+  eye. The reticle is a brass ring from the atlas, 0.4° across, for a small letter to
+  show in it, over a dark rim, to be seen on what is bright.
 - **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the

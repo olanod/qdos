@@ -5,15 +5,15 @@
 //! Each glyph's outline is flattened into straight segments (`build/flatten.rs`).
 //! Each texel of its cell holds the exact distance from its centre to the nearest
 //! segment, inside where the outline winds around the centre (nonzero). An icon is
-//! its strokes, inside where near enough to one. The cells, and a disc whose middle
-//! is all inside, are packed on shelves.
+//! its strokes, inside where near enough to one. The cells, a disc whose middle is
+//! all inside and the reticle's ring are packed on shelves.
 
 #[path = "build/flatten.rs"]
 mod flatten;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, iter,
+    env, fs,
     path::Path,
 };
 
@@ -40,6 +40,10 @@ const WIDTH: usize = 1024;
 /// The disc's radius, in its cell of `DISC_CELL` texels a side.
 const DISC: f32 = 24.0;
 const DISC_CELL: usize = 64;
+/// The reticle's ring and its rim, each a stroke along the same circle in a cell like the
+/// disc's: how wide each stroke is. The rim's reaches as far out as the disc does.
+const RING: f32 = 4.5;
+const RIM: f32 = 9.0;
 /// The icons: the name of each, and its strokes, each a line through points of a
 /// square `GRID` a side, y down, and `STROKE` wide, about a stem of the font, with
 /// round ends and corners. One more is a line here, by name.
@@ -110,10 +114,12 @@ fn main() {
         }
     };
 
-    // The disc first, then the icons, then each glyph once, as its characters point at it.
-    let disc = Cell { width: DISC_CELL, height: DISC_CELL, texels: disc(), at: [0.0; 2] };
+    // The round marks first, then the icons, then each glyph once, as its characters point
+    // at it.
+    let circle = |stroke: f32| round(|far| stroke / 2.0 - (far - (DISC - RIM / 2.0)).abs());
+    let mut cells = vec![round(|far| DISC - far), circle(RING), circle(RIM)];
+    cells.extend(ICONS.iter().map(|(_, strokes)| icon(strokes)));
     let (mut of_glyph, mut glyphs) = (BTreeMap::new(), Vec::new());
-    let mut cells: Vec<Cell> = iter::once(disc).chain(ICONS.iter().map(|(_, strokes)| icon(strokes))).collect();
     for c in charset {
         let Some((advance, id)) = shown(c) else { continue };
         let cell = id.and_then(|id| {
@@ -136,6 +142,7 @@ fn main() {
         }
     }
 
+    let [disc, ring, rim, icons @ ..] = &places[..] else { panic!("the round marks") };
     // A rectangle of the atlas, from (0, 0) to (1, 1).
     let uv = |[x, y]: [usize; 2], [w, h]: [usize; 2]| {
         let (width, height) = (WIDTH as f32, height as f32);
@@ -151,7 +158,7 @@ fn main() {
         format!("Glyph {{ c: {c:?}, advance: {advance:?}, shape: {shape} }}")
     };
     // An icon's square, an em a side, without the cell's padding.
-    let uvs: String = (ICONS.iter().zip(&places[1..]))
+    let uvs: String = (ICONS.iter().zip(icons))
         .map(|((name, _), at)| (name, uv(at.map(|at| at + PAD as usize), [EM as usize; 2])))
         .map(|(name, uv)| format!("            Icon::{name} => {uv:?},\n"))
         .collect();
@@ -164,7 +171,8 @@ fn main() {
          pub const ASCENDER: f32 = {ascender:?};\n\
          pub const LINE_HEIGHT: f32 = {line_height:?};\n\
          pub const CH: f32 = {ch:?};\n\
-         pub const DISC: Uv = {disc:?};\n\
+         pub const RING: Uv = {ring:?};\n\
+         pub const RIM: Uv = {rim:?};\n\
          pub const ROUND: Uv = {round:?};\n\
          pub const SOLID: Uv = {solid:?};\n\
          #[derive(Clone, Copy, Debug, PartialEq, Eq)]\n\
@@ -175,9 +183,10 @@ fn main() {
         ascender = f32::from(face.ascender()) / units,
         line_height = f32::from(face.ascender() - face.descender() + face.line_gap()) / units,
         ch = width('0'),
-        disc = uv(places[0], [DISC_CELL; 2]),
-        round = uv(places[0].map(|at| at + DISC_CELL / 2 - DISC as usize), [2 * DISC as usize; 2]),
-        solid = uv(places[0].map(|at| at + DISC_CELL / 2), [0; 2]),
+        ring = uv(*ring, [DISC_CELL; 2]),
+        rim = uv(*rim, [DISC_CELL; 2]),
+        round = uv(disc.map(|at| at + DISC_CELL / 2 - DISC as usize), [2 * DISC as usize; 2]),
+        solid = uv(disc.map(|at| at + DISC_CELL / 2), [0; 2]),
         names = ICONS.iter().map(|&(name, _)| name).collect::<Vec<_>>().join(", "),
         replacement = glyph(replacement),
         count = glyphs.len(),
@@ -229,14 +238,15 @@ fn distance(p: Point, [a, b]: [Point; 2]) -> f32 {
     (ap[0] - t * ab[0]).hypot(ap[1] - t * ab[1])
 }
 
-/// A disc of radius `DISC` in the middle of its cell.
-fn disc() -> Vec<u8> {
+/// The distance field of a round mark, in the middle of a cell `DISC_CELL` a side:
+/// `inside` says how far inside it a point is, by how far from the middle.
+fn round(inside: impl Fn(f32) -> f32) -> Cell {
     let middle = DISC_CELL as f32 / 2.0;
     let texels = (0..DISC_CELL * DISC_CELL).map(|texel| {
-        let (x, y) = ((texel % DISC_CELL) as f32 + 0.5 - middle, (texel / DISC_CELL) as f32 + 0.5 - middle);
-        unorm(0.5 + (DISC - (x * x + y * y).sqrt()) / (2.0 * SPREAD))
+        let [x, y] = [texel % DISC_CELL, texel / DISC_CELL].map(|at| at as f32 + 0.5 - middle);
+        unorm(0.5 + inside(x.hypot(y)) / (2.0 * SPREAD))
     });
-    texels.collect()
+    Cell { width: DISC_CELL, height: DISC_CELL, texels: texels.collect(), at: [0.0; 2] }
 }
 
 /// Where each cell goes in an atlas `WIDTH` wide, on shelves from the top, the

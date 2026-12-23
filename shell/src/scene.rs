@@ -12,7 +12,7 @@
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
-//! and a round reticle on the head, which turns with it and shows over everything.
+//! and a small reticle on the head, which turns with it and shows over everything.
 //! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
@@ -24,7 +24,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, Role, Uv};
+use panels::{CH, Color, LINE_HEIGHT, Quad, RIM, RING, Role, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -57,7 +57,7 @@ pub const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, and the
 /// reticle. About 250,000, 6 MB of each display buffer's vertex buffer, which the
 /// eyes share.
-pub const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + 1);
+pub const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + 2);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
@@ -66,10 +66,10 @@ const STEEP: f32 = 60f32.to_radians();
 /// as far as the panel faced is from the head's eye facing its
 /// middle, 2.42 m, so that two eyes see it as one where they look at the panel:
 /// in its middle exactly, and anywhere on it within 1.6 pixels, the most at its
-/// top corners. Its quad is 3° across, and its disc three quarters as wide: 5 cm
-/// in radius.
+/// top corners. Its quad is 28 of the glasses' pixels across, its ring 19 of them, 0.4°,
+/// drawn 2 wide with a pixel of rim either side: a small letter of body text shows in it.
 const RETICLE_AT: f32 = RADIUS + NECK.to_eye[2];
-const RETICLE_HALF_SIDE: f32 = RETICLE_AT / 37.5;
+const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * RETICLE_AT / RADIUS;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
@@ -184,10 +184,12 @@ pub struct Scene<'a> {
     pub boxes: Vec<&'a [Cuboid]>,
 }
 
-/// The reticle, the atlas's disc, ahead of the eyes.
-static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
+/// The reticle, a ring ahead of the eyes to look through, over its rim, which is dark for
+/// the ring to show on what is bright.
+static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
+    let top_left = [-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT];
     let (across, down) = ([2.0 * RETICLE_HALF_SIDE, 0.0, 0.0], [0.0, -2.0 * RETICLE_HALF_SIDE, 0.0]);
-    quad([-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT], across, down, Role::Focus.color(), DISC)
+    [(Role::Panel, RIM), (Role::Focus, RING)].map(|(role, uv)| quad(top_left, across, down, role.color(), uv)).concat()
 });
 
 impl<'a> Scene<'a> {
@@ -780,13 +782,30 @@ pub(crate) mod tests {
         assert!(shown_on > 2500 && worst < 1.6, "{shown_on}, {worst} px");
     }
 
+    /// The reticle is the ring over its rim, 28 of the glasses' pixels a side at 47 a degree,
+    /// ahead of the eyes, as far as the middle of the panel faced.
+    #[test]
+    fn the_reticle_is_a_ring_over_its_rim_ahead_of_the_eyes() {
+        assert_eq!(RETICLE.len(), 12);
+        for (mark, (role, uv)) in RETICLE.chunks(6).zip([(Role::Panel, RIM), (Role::Focus, RING)]) {
+            for vertex in mark {
+                let [x, y, z] = vertex.at;
+                assert_eq!([x.abs(), y.abs(), z], [RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT]);
+                assert_eq!(vertex.uv, [uv[usize::from(x > 0.0)][0], uv[usize::from(y < 0.0)][1]]);
+                assert_eq!(vertex.color, role.color());
+            }
+        }
+        let side = 2.0 * (RETICLE_HALF_SIDE / RETICLE_AT).atan().to_degrees() * 47.0;
+        assert!((side - 28.0).abs() < 0.1 && (RETICLE_AT - 2.42).abs() < 0.01, "{side} at {RETICLE_AT}");
+    }
+
     /// A frame draws level by level, of each the solid quads of every panel, then
     /// their ink, whichever panels have it; and the reticle last, on the head.
     #[test]
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let quads =
             |panel, raise, uv| placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], uv, color: [255; 4] }]);
-        let level = |panel, raise| Level { solid: quads(panel, raise, SOLID), ink: quads(panel, raise, DISC) };
+        let level = |panel, raise| Level { solid: quads(panel, raise, SOLID), ink: quads(panel, raise, RING) };
         let views = [vec![level(0, 0.0), level(0, 40.0)], vec![level(3, 0.0)]];
         let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), ..looking(Quat::IDENTITY) };
         let [a, b] = &views;
@@ -851,15 +870,5 @@ pub(crate) mod tests {
         assert_eq!([columns, rows, pixel_width, pixel_height], [83, 28, 1292, 861]);
         let em = pixel_height as f32 / rows as f32 / LINE_HEIGHT;
         assert!((BODY..BODY * 1.05).contains(&em), "{em}");
-    }
-
-    /// The reticle is the atlas's disc, ahead of the eyes.
-    #[test]
-    fn the_reticle_is_the_disc_ahead_of_the_eyes() {
-        for Vertex { at: [x, y, z], uv, color } in *RETICLE {
-            assert_eq!([x.abs(), y.abs(), z], [RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT]);
-            assert_eq!(uv, [DISC[usize::from(x > 0.0)][0], DISC[usize::from(y < 0.0)][1]]);
-            assert_eq!(color, Role::Focus.color());
-        }
     }
 }

@@ -827,7 +827,7 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        assert_eq!(vertices, (scene::MAX_VERTICES - 6) / PANELS);
+        assert_eq!(vertices, (scene::MAX_VERTICES - 12) / PANELS);
     }
 
     /// With no view at all, the first panel says that nothing is open. A view speaks for
