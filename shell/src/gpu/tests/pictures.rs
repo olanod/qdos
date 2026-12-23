@@ -9,8 +9,8 @@ use panels::Key;
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection, TableCell, TableRow, Tone,
-        extension, view,
+        ButtonVariant, ChartKind, ChartSeries, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection,
+        TableCell, TableRow, Tone, extension, view,
     },
 };
 
@@ -48,6 +48,11 @@ fn views_are_drawn_as_pictures() {
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
+        ("chart-bars", drawn_as(bars(), None)),
+        ("chart-dialog", drawn_as(harvest(), None)),
+        ("chart-lines", drawn_as(lines(), None)),
+        ("chart-series", drawn_as(many_series(), None)),
+        ("chart-small", drawn_as(small_charts(), None)),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
@@ -533,6 +538,74 @@ fn cards() -> Node<()> {
         })
         .row(|row| row.gap(1.0).child(download.build().grow(1.0)).child(loading.build().grow(1.0)))
         .into()
+}
+
+/// Bars with their values, bars below zero, and more than there is room for the values of.
+fn bars() -> Node<()> {
+    let bar = |label: &str, points| view::chart(ChartKind::Bar, vec![ChartSeries::new(label, points)]);
+    let rain = [12.0, 0.0, 3.5, 20.0, 8.25, 1.0, 0.5];
+    let level = [2.0, 4.5, 1.0, -1.5, -3.0, -0.5, 2.5];
+    let steps = (0..60).map(|day| (day * day * 37 % 9000) as f32 + 1500.0);
+    page("The week")
+        .child(view::row().gap(4.0).child(bar("Rain, in mm", rain.into())).child(bar("Frost, in °C", level.into())))
+        .child(bar("Steps a day", steps.collect()))
+        .into()
+}
+
+/// Lines with a mark for each point, a line of many points, and one of one.
+fn lines() -> Node<()> {
+    let line = |series| view::chart(ChartKind::Line, series);
+    let bed = |name: &str, points: [f32; 8], tone| ChartSeries::new(name, points.into()).tone(tone);
+    let beds = vec![
+        bed("By the wall", [18.5, 19.0, 21.0, 24.5, 26.0, 25.0, 22.0, 20.0], Tone::Neutral),
+        bed("In the open", [12.0, 11.5, 15.0, 19.0, 22.5, 21.0, 17.0, 13.5], Tone::Neutral),
+    ];
+    let load = (0..2000).map(|n| 40.0 + 25.0 * (n as f32 / 150.0).sin() + (n * n % 17) as f32);
+    page("Warmth")
+        .child(line(beds))
+        .child(
+            view::row()
+                .gap(4.0)
+                .child(line(vec![ChartSeries::new("Load", load.collect())]))
+                .child(line(vec![ChartSeries::new("Today", vec![21.0])])),
+        )
+        .into()
+}
+
+/// Bars in a dialog over lines.
+fn harvest() -> Node<()> {
+    let kilos = ChartSeries::new("Beans, in kg", vec![1.5, 4.0, 6.25, 3.0]);
+    let ask = view::dialog().header(view::text("The harvest")).body(view::chart(ChartKind::Bar, vec![kilos]));
+    view::column().child(lines()).child(ask.build()).into()
+}
+
+/// As many series as S4 has room for, each of its own mark and colour as far as there are.
+fn many_series() -> Node<()> {
+    let series = (0..16).map(|nth| {
+        let points = (0..80).map(|n| nth as f32 * 3.0 + 4.0 * (n as f32 / 9.0 + nth as f32).sin());
+        ChartSeries::new(format!("Shelf {}", nth + 1), points.collect())
+    });
+    page("Sixteen").child(view::chart(ChartKind::Line, series.collect()).grow(1.0)).into()
+}
+
+/// Sparklines in a list of what they are of, and charts in small cards.
+fn small_charts() -> Node<()> {
+    let points =
+        |n: usize| (0..24).map(|x| ((x * n) as f32 / 5.0).sin() * n as f32 + x as f32 / 4.0).collect::<Vec<_>>();
+    let spark = |name: &str, n, now: &str| {
+        let spark = view::chart(ChartKind::Sparkline, vec![ChartSeries::new(name, points(n))]);
+        view::row().gap(2.0).align(CrossAlign::Center).text(name).child(spark).text(now)
+    };
+    let small = |kind, points, lines| {
+        let chart = view::chart(kind, vec![ChartSeries::new("Water", points)]).height_units(lines);
+        view::card().body(chart).build().grow(1.0)
+    };
+    let cards = view::row()
+        .gap(1.0)
+        .child(small(ChartKind::Line, points(3), 5.0))
+        .child(small(ChartKind::Bar, vec![3.0, 5.0, 4.0], 5.0))
+        .child(small(ChartKind::Bar, points(2), 3.0));
+    page("Small").child(spark("Moisture", 1, "42 %")).child(spark("Light", 4, "310 lx")).child(cards).into()
 }
 
 fn alerts() -> Node<()> {

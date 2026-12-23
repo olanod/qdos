@@ -365,10 +365,11 @@ pub fn placed(panel: usize, raise: f32, quads: &[Quad]) -> Vec<Vertex> {
     let ([x, y, z], across) = frame(panel);
     // The way out of the panel, to the viewer: across it, turned a quarter.
     let [x, z] = [x - across[2] * raise * PIXEL, z + across[0] * raise * PIXEL];
-    let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], uv, color }| {
+    let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], slant, uv, color }| {
         let top_left = [x + left * PIXEL * across[0], y - top * PIXEL, z + left * PIXEL * across[2]];
-        let (across, down) = (across.map(|a| a * (right - left) * PIXEL), [0.0, (top - bottom) * PIXEL, 0.0]);
-        quad(top_left, across, down, color, uv)
+        let [mut right, mut down] = [right - left, slant[0]].map(|by| across.map(|a| a * by * PIXEL));
+        (right[1], down[1]) = (right[1] - slant[1] * PIXEL, (top - bottom) * PIXEL);
+        quad(top_left, right, down, color, uv)
     });
     placed.collect()
 }
@@ -787,7 +788,8 @@ pub(crate) mod tests {
 
     /// Where `placed` puts `point`, in the pixels of `panel`, in the world.
     fn on_panel(panel: usize, point: [f32; 2]) -> [f32; 3] {
-        placed(panel, 0.0, &[Quad { rect: [point, point.map(|c| c + 1.0)], uv: SOLID, color: [0; 4] }])[5].at
+        let rect = [point, point.map(|c| c + 1.0)];
+        placed(panel, 0.0, &[Quad { rect, slant: [0.0; 2], uv: SOLID, color: [0; 4] }])[5].at
     }
 
     /// The upright head, turned and pitched, whose look from the eye goes through
@@ -829,7 +831,8 @@ pub(crate) mod tests {
                 assert!(close(at, inside), "{panel}: {inside:?} {at:?}");
                 // And on a plane 100 pixels nearer, in the middle of the screen too.
                 let there = std::array::from_fn(|i| at[i] + 100.0 * nearer[i]);
-                let raised = placed(panel, 100.0, &[Quad { rect: [there; 2], uv: SOLID, color: [0; 4] }])[0].at;
+                let raised =
+                    placed(panel, 100.0, &[Quad { rect: [there; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] }])[0].at;
                 let ([x, y, _], front) = shown(&one(orientation).world, raised);
                 assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{panel}: {inside:?} {x} {y}");
                 assert_eq!(gaze(facing(on_panel(panel, past)), panel), None, "{panel}: {past:?}");
@@ -905,8 +908,9 @@ pub(crate) mod tests {
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let time = Duration::from_secs(9);
         let knob = Moving { solid: 0..1, ink: 0..1, motion: Motion::Goes(7), left: 5.0 };
-        let quads =
-            |panel, raise, uv| placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], uv, color: [255; 4] }]);
+        let quads = |panel, raise, uv| {
+            placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], slant: [0.0; 2], uv, color: [255; 4] }])
+        };
         let level = |panel, raise| Level {
             panel,
             solid: quads(panel, raise, SOLID),
@@ -941,6 +945,7 @@ pub(crate) mod tests {
     fn quads_move_by_the_time() {
         let quads = [0.0, 100.0, 200.0, 300.0, 400.0].map(|x| Quad {
             rect: [[x, 50.0], [x + 20.0, 70.0]],
+            slant: [0.0; 2],
             uv: RING,
             color: [255; 4],
         });
@@ -979,11 +984,23 @@ pub(crate) mod tests {
     #[test]
     fn a_raised_level_is_in_front_of_its_panel() {
         let point = [100.0, 700.0];
-        let quad = Quad { rect: [point, [200.0, 800.0]], uv: SOLID, color: [255; 4] };
+        let quad = Quad { rect: [point, [200.0, 800.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] };
         for panel in 0..PANELS {
             let [x, y, depth] = on(panel, placed(panel, 40.0, &[quad])[5].at);
             assert!((x - point[0]).abs() < 0.01 && (y - point[1]).abs() < 0.01, "{panel}: {x} {y}");
             assert!((depth - 40.0 * PIXEL).abs() < 1e-5, "{panel}: {depth}");
+        }
+    }
+
+    /// A quad that slants has its corners where its slant says, its top left at its
+    /// rectangle's.
+    #[test]
+    fn a_quad_slants() {
+        let quad = Quad { rect: [[10.0, 20.0], [30.0, 25.0]], slant: [2.0, -8.0], uv: SOLID, color: [0; 4] };
+        let vertices = placed(3, 0.0, &[quad]);
+        let corners = [5, 2, 1, 0].map(|corner| on(3, vertices[corner].at));
+        for ([x, y, _], [at_x, at_y]) in corners.iter().zip([[10.0, 20.0], [30.0, 12.0], [32.0, 17.0], [12.0, 25.0]]) {
+            assert!((x - at_x).abs() < 0.01 && (y - at_y).abs() < 0.01, "{corners:?}");
         }
     }
 
@@ -1002,7 +1019,7 @@ pub(crate) mod tests {
         let reticle = |scene: &Scene| scene.runs().iter().all(|run| run.on_head);
         let mut shown: [Option<Shown>; PANELS] = Default::default();
         assert!(reticle(&Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown)));
-        let quad = |rect| Quad { rect, uv: SOLID, color: [1, 2, 3, 4] };
+        let quad = |rect| Quad { rect, slant: [0.0; 2], uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
         let level = Level { panel: 2, solid: placed(2, 0.0, &quads), ..Level::default() };
         shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });

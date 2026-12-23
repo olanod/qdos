@@ -359,9 +359,9 @@ impl Layout {
                 if more { (Role::Raised, Some(Role::Border), Role::Text) } else { (Role::Surface, None, Role::Faint) };
             let surface = Surface { fill: Some(fill), border, radius: high };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
-            let drawn = pen
-                .surface(rect, &surface, within.ground, focused)
-                .and_then(|()| pen.mark(Quad { rect: icon_at, uv: icon.uv(), color: pen.color(role) }));
+            let drawn = pen.surface(rect, &surface, within.ground, focused).and_then(|()| {
+                pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })
+            });
             if drawn.is_none() {
                 before.restore(pen, view);
                 return None;
