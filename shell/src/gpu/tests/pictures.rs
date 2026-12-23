@@ -29,6 +29,7 @@ const BELOW: u32 = 64;
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
+        ("alerts", drawn_as(alerts(), None)),
         ("avatars", drawn_as(avatars(), None)),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
@@ -247,6 +248,42 @@ fn cards() -> Node<()> {
                 .child(folder("Tool shelf", "Who has which tool, and until when", view::badge("New", Tone::Neutral)))
         })
         .row(|row| row.gap(1.0).child(download.build().grow(1.0)).child(loading.build().grow(1.0)))
+        .into()
+}
+
+fn alerts() -> Node<()> {
+    let alert = |tone, title: &'static str, body: &'static str| {
+        view::alert(view::text(body)).title(view::text(title)).tone(tone)
+    };
+    let actions =
+        view::row().gap(1.0).button("Later", ()).child(view::button("Restart", ()).variant(ButtonVariant::Primary));
+    page("Home")
+        .child(alert(Tone::Success, "Saved", "The trip is on all your devices.").build())
+        .child(
+            alert(Tone::Info, "An update is ready", "It takes a minute, and nothing you have open is lost.")
+                .actions(actions)
+                .build(),
+        )
+        .child(
+            alert(
+                Tone::Warn,
+                "The battery is at 8%",
+                "At this pace it lasts another 20 minutes. The music stops first, then the screen dims, and what you \
+                 are working on is saved before it goes dark.",
+            )
+            .build(),
+        )
+        .child(
+            alert(Tone::Danger, "The water pump has stopped", "No water has flowed since 06:40.")
+                .actions(view::button("Look", ()))
+                .build(),
+        )
+        .child(
+            view::alert(view::text("The garage door is open."))
+                .tone(Tone::Warn)
+                .actions(view::button("Close it", ()))
+                .build(),
+        )
         .into()
 }
 
