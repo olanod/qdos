@@ -43,7 +43,8 @@ struct App {
     name: String,
     process: Child,
     system: Arc<SystemEnd>,
-    seen: Arc<AtomicBool>,
+    /// Whether the user faces it.
+    faced: Arc<AtomicBool>,
 }
 
 impl Apps {
@@ -73,11 +74,11 @@ impl Apps {
         let process = unsafe { app.pre_exec(connect) }.spawn();
         let process = process.map_err(|e| format!("starting {}: {e}", app.get_program().display()))?;
         let id = Pid::from_child(&process);
-        let seen = Arc::default();
-        self.running.push(App { name: name.into(), process, system: Arc::clone(&system), seen: Arc::clone(&seen) });
+        let faced = Arc::default();
+        self.running.push(App { name: name.into(), process, system: Arc::clone(&system), faced: Arc::clone(&faced) });
         let asks = name.to_string();
         thread::Builder::new().name(format!("asks {name}")).spawn(move || {
-            requests::answer(&asks, &system, &seen, |title, endings, wanted| portal::choose(title, endings, wanted))
+            requests::answer(&asks, &system, &faced, |title, endings, wanted| portal::choose(title, endings, wanted))
         })?;
         thread::Builder::new().name(format!("wait {name}")).spawn(move || {
             // Leaves it for `reap`; if that was first, there is none to wait for.
@@ -87,9 +88,9 @@ impl Apps {
         Ok(view)
     }
 
-    /// Says which apps the user sees now: those that the window shows as it is in front.
-    pub fn see(&self, seen: impl Fn(&str) -> bool) {
-        self.running.iter().for_each(|app| app.seen.store(seen(&app.name), Ordering::Relaxed));
+    /// Says which app the user faces now, if any, by its name.
+    pub fn face(&self, faced: impl Fn(&str) -> bool) {
+        self.running.iter().for_each(|app| app.faced.store(faced(&app.name), Ordering::Relaxed));
     }
 
     /// Lets go of those that ended, noting a crash: whether the last just did.

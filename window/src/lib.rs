@@ -169,7 +169,7 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
-        self.apps.see(|app| self.focused && self.front.sees(app));
+        self.apps.face(|app| self.focused && self.front.faces(app));
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.

@@ -6,6 +6,8 @@ use std::{
     os::fd::AsFd,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
 };
 
 use portal::Result;
@@ -19,12 +21,17 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
+/// How long the user has peace from an app once they chose no file for it, to leave it if it asks
+/// again and again.
+const PEACE: Duration = Duration::from_secs(3);
+
 /// Answers the app `name`, one request after another, until its connection `system` ends. Only
-/// an app that is `seen` gets to ask the user, whom `choose` asks as [`portal::choose`] does.
+/// while the user faces it, as `faced` says, may it ask them, whom `choose` asks as
+/// [`portal::choose`] does.
 pub fn answer(
     name: &str,
     system: &SystemEnd,
-    seen: &AtomicBool,
+    faced: &AtomicBool,
     choose: impl Fn(&str, &Endings, &dyn Fn() -> bool) -> Result<Option<PathBuf>>,
 ) {
     loop {
@@ -40,7 +47,7 @@ pub fn answer(
             }
         };
         let reply = match request {
-            Request::File(endings) if seen.load(Ordering::Relaxed) => {
+            Request::File(endings) if faced.load(Ordering::Relaxed) => {
                 match choose(&format!("A file for {name}"), &endings, &|| !ended(system)) {
                     Ok(Some(path)) => file(&path).unwrap_or_else(|e| {
                         eprintln!("The file chosen for {name} can't be read: {e}");
@@ -55,8 +62,12 @@ pub fn answer(
             }
             Request::File(_) | Request::Power(_) => Reply::Refused,
         };
+        let cancelled = matches!(reply, Reply::Cancelled);
         if system.send(&ToUser::Update(Update::Reply { id, reply })).is_err() {
             return;
+        }
+        if cancelled {
+            thread::sleep(PEACE);
         }
     }
 }
@@ -82,7 +93,7 @@ fn file(path: &Path) -> Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, env, fs, io::Read, process, thread};
+    use std::{cell::Cell, env, fs, io::Read, process, time::Instant};
 
     use qdos::{AppEnd, Power};
     use rustix::{
@@ -94,12 +105,12 @@ mod tests {
     /// What the app is told of its `request`, as `choose` is what the user does.
     fn told(
         request: Request,
-        seen: bool,
+        faced: bool,
         choose: impl Fn(&str, &Endings, &dyn Fn() -> bool) -> Result<Option<PathBuf>> + Send,
     ) -> Reply {
         let (app, system) = AppEnd::pair().unwrap();
         thread::scope(|scope| {
-            scope.spawn(move || answer("notes", &system, &AtomicBool::new(seen), choose));
+            scope.spawn(move || answer("notes", &system, &AtomicBool::new(faced), choose));
             app.send(&FromUser::Request { id: 7, request }).unwrap();
             let ToUser::Update(Update::Reply { id: 7, reply }) = app.recv().unwrap() else { panic!("another answer") };
             drop(app);
@@ -164,12 +175,28 @@ mod tests {
         assert!(matches!(told(text(), true, |_, _, _| Err("no portal".into())), Reply::NoPicker));
     }
 
-    /// The user is not asked for an app they don't see; nor does an app end the machine.
+    /// The user is not asked for an app they don't face; nor does an app end the machine.
     #[test]
     fn what_is_not_the_apps_to_ask_is_refused() {
-        for (request, seen) in [(text(), false), (Request::Power(Power::Shutdown), true)] {
-            assert!(matches!(told(request, seen, |_, _, _| panic!("the user is asked")), Reply::Refused));
+        for (request, faced) in [(text(), false), (Request::Power(Power::Shutdown), true)] {
+            assert!(matches!(told(request, faced, |_, _, _| panic!("the user is asked")), Reply::Refused));
         }
+    }
+
+    /// The user who chose no file is not asked for the next one at once, though the app does so.
+    #[test]
+    fn an_app_asks_again_only_after_a_while() {
+        let (app, system) = AppEnd::pair().unwrap();
+        (0..2).for_each(|id| app.send(&FromUser::Request { id, request: text() }).unwrap());
+        let (app, asked) = (Cell::new(Some(app)), Cell::new(None));
+        answer("notes", &system, &AtomicBool::new(true), |_, _, _| {
+            if let Some(last) = asked.replace(Some(Instant::now())) {
+                assert!(last.elapsed() >= PEACE);
+                app.take();
+            }
+            Ok(None)
+        });
+        assert!(app.take().is_none(), "it was asked twice");
     }
 
     /// An app that sends what is no message has its connection closed, rather than wait for good.
@@ -190,7 +217,11 @@ mod tests {
         answer("notes", &system, &AtomicBool::new(true), |_, _, wanted| {
             assert!(wanted());
             app.take();
-            assert!(!wanted());
+            // Until they start, the processes of other tests may have its connection too.
+            let until = Instant::now() + Duration::from_secs(5);
+            while wanted() {
+                assert!(Instant::now() < until);
+            }
             Err("no longer wanted".into())
         });
     }

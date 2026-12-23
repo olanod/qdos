@@ -196,7 +196,7 @@ pub enum Update {
 pub enum Reply {
     Ok,
     /// Not taken. For `Power`: the app was not granted it, another request is pending, or the
-    /// system is stopping. For a file: the app was not in the user's sight.
+    /// system is stopping. For a file: the user was not in the app.
     Refused,
     /// The file that the user chose, to read.
     File {

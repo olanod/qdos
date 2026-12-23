@@ -88,9 +88,9 @@ impl Front {
         self.views.connect(name, view);
     }
 
-    /// Whether any of the view of the app `name` is in sight.
-    pub fn sees(&self, name: &str) -> bool {
-        self.said.is_none() && self.views.panel(name).is_some_and(|panel| self.look.sees(panel))
+    /// Whether the view of the app `name` is the one ahead, which has the keys.
+    pub fn faces(&self, name: &str) -> bool {
+        self.said.is_none() && self.views.panel(name) == Some(self.look.panel)
     }
 
     /// Shows a line of `text` ahead, in place of the views, which are let go.
@@ -458,15 +458,13 @@ pub(crate) mod tests {
         assert_eq!(front.due(false), None);
     }
 
-    /// An app is seen while any of its view is in sight, and nothing is said in place of it.
+    /// The user faces one app, though another is in sight, and none once a line is in its place.
     #[test]
-    fn an_app_beside_the_window_is_not_seen() {
-        for (size, both) in [(SIZE, false), (WIDE, true)] {
-            let (mut front, _, _apps, _) = rows(["one", "two"], size);
-            assert_eq!(["one", "two", "three"].map(|app| front.sees(app)), [true, both, false]);
-            front.say("one stopped");
-            assert!(!front.sees("one"));
-        }
+    fn the_app_ahead_is_faced() {
+        let (mut front, _, _apps, _) = rows(["one", "two"], WIDE);
+        assert_eq!(["one", "two", "three"].map(|app| front.faces(app)), [true, false, false]);
+        front.say("one stopped");
+        assert!(!front.faces("one"));
     }
 
     /// What is said takes the place of all views, which are used no more, and is drawn once.
