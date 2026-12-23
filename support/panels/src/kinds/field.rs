@@ -29,16 +29,18 @@ impl Tree {
             _ => Holds::Line,
         };
         let Metrics { ch, line, em, .. } = self.metrics;
-        let disabled = node.flag("disabled") == Some(true);
+        let text = node.text("value").unwrap_or_default();
+        let [value, placeholder] = [text, node.text("placeholder").unwrap_or_default()].map(|text| self.bounded(text));
+        // One cut, or too long, is not typed in: the app would be sent it without its end.
+        if value != text || text.len() > MAX_TYPED {
+            self.disable(node);
+        }
+        let disabled = self.is_disabled(node);
         let surface = Surface {
             fill: Some(if disabled { Role::Surface } else { Role::Panel }),
             border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
             radius: ROW_RADIUS * line,
         };
-        let text = node.text("value").unwrap_or_default();
-        let [value, placeholder] = [text, node.text("placeholder").unwrap_or_default()].map(|text| self.bounded(text));
-        // One cut, or too long, is not typed in: the app would be sent it without its end.
-        let takes_keys = !disabled && value == text && text.len() <= MAX_TYPED;
         let mut style = self.control(node.layout, at);
         if holds == Holds::Lines {
             style.align_items = Some(AlignItems::STRETCH);
@@ -47,13 +49,13 @@ impl Tree {
         let inset = LengthPercentage::length(INSET * ch);
         (style.padding.left, style.padding.right) = (inset, inset);
         let row = Item {
-            press: takes_keys.then_some(Press::new(node.id, Part::Whole, Does::Activate)),
+            press: Some(Press::new(node.id, Part::Whole, Does::Activate)),
             ..Item::new(Some(node.id), What::Box(surface))
         };
         let inside = self.add(row, style, at)?;
         let mut style = Style { flex_grow: 1.0, flex_basis: Dimension::length(WIDE * ch), ..Style::default() };
         style.min_size.height = Dimension::length(line);
-        let role = shown_as(node, Role::Text);
+        let role = if disabled { Role::Faint } else { Role::Text };
         let field = What::Field(Field { value, placeholder, size: em, role, holds, width: 0.0 });
         self.add(Item::new(Some(node.id), field), style, inside).map(drop)
     }
@@ -62,15 +64,13 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use s4_protocol::{Document, UiEvent, Value};
-    use s4_rui::{Id, Node, extension, view};
+    use s4_rui::{Command, Field, Node, view};
 
     use super::*;
     use crate::{Color, Kept, Key, Layout, Quad, Rect, Target, View, Way, view::testing::*};
 
-    /// A field of the type `kind`, with no placeholder.
-    fn field(kind: &str, value: &str) -> Node<()> {
-        let field = extension::node(Id::root("field"), "s4.field", 1).unwrap();
-        field.prop("type", Value::Text(kind.into())).prop("value", Value::Text(value.into())).into()
+    fn field(value: &str) -> Field<()> {
+        view::field(value, |_| ())
     }
 
     /// `root` with the first field in it selected, for the user to type in: its layout, and
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn a_long_text_follows_the_caret() {
         let text = "a long list of seeds to sow before the last frost is over, and after it";
-        let (layout, mut kept) = typing(view::column().child(field("text", text)));
+        let (layout, mut kept) = typing(view::column().child(field(text)));
         let [[left, _], [right, _]] = rects(&layout)[1];
         let mut last = f32::MAX;
         for key in [Key::End].into_iter().chain([Key::Left; 80]) {
@@ -146,7 +146,7 @@ mod tests {
     /// scrolls the view.
     #[test]
     fn a_textarea_has_lines() {
-        let (layout, mut kept) = typing(more_lines(view::scroll().child(field("textarea", "Beans")), 40));
+        let (layout, mut kept) = typing(more_lines(view::scroll().child(field("Beans").multiline()), 40));
         let ([[left, top], _], scroll) = (rects(&layout)[0], layout.items[0].node.unwrap());
         let mut at = |keys: &[Key]| {
             let [from, _] = caret(&typed(&layout, &mut kept, keys)).unwrap();
@@ -171,7 +171,7 @@ mod tests {
     /// Escape or Tab, which end the typing alone.
     #[test]
     fn a_textarea_under_a_dialog_still_has_lines() {
-        let page = || view::column().child(field("textarea", "Beans\nPeas"));
+        let page = || view::column().child(field("Beans\nPeas").multiline());
         let dialog = view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();
         let asks = laid_out(&document(page().child(dialog)));
         use Key::{BackTab, Char, Down, Enter, Escape, Home, Tab, Up};
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn a_long_textarea_follows_the_caret() {
         let long = "Sow after the last frost. ".repeat(20) + &"x".repeat(200) + &" ".repeat(99) + "\n\nWater them.";
-        let (layout, mut kept) = typing(view::column().child(field("textarea", &long)));
+        let (layout, mut kept) = typing(view::column().child(field(&long).multiline()));
         let [[[_, top], _], around] = rects(&layout);
         let cut = crate::quads("…", EM, [0.0; 2], Role::Text.color()).next().unwrap();
         let mut on = Vec::new();
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn a_textarea_higher_than_its_scroll_shows_the_caret() {
         for lines in [2, 60] {
-            let tall = field("textarea", &"Beans\n".repeat(lines)).height_units(30.0);
+            let tall = field(&"Beans\n".repeat(lines)).multiline().height_units(30.0);
             let form = view::column().text("Notes").child(tall).text("Kept until spring");
             let (layout, mut kept) = typing(view::scroll().child(form).build().height_units(8.0));
             let scroll = layout.items.iter().find(|item| matches!(item.what, What::Scroll)).unwrap().rect;
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn a_textarea_is_as_high_whatever_is_in_it() {
         let lines = |text: &str, units| {
-            let field = field("textarea", text).height_units(units);
+            let field = field(text).multiline().height_units(units);
             let [[_, top], [_, bottom]] = rects(&laid_out(&document(view::column().child(field))))[0];
             ((bottom - top) / LINE).round()
         };
@@ -251,34 +251,44 @@ mod tests {
     /// can be typed in; but what it is for, while it is empty, is said in letters.
     #[test]
     fn a_password_shows_only_dots() {
-        let (layout, mut kept) = typing(view::column().child(field("password", "né€")));
+        let (layout, mut kept) = typing(view::column().child(field("né€").password()));
         let view = typed(&layout, &mut kept, &[Key::Left, Key::Char('x')]);
         let dots = glyphs(&view, Role::Text);
         let dot = crate::quads("•", EM, [0.0; 2], Role::Text.color()).next().unwrap();
         assert!(dots.len() == 4 && dots.iter().all(|quad| quad.uv[1] == dot.uv[1]), "{dots:?}");
         let node = kept.focus().unwrap().node;
         assert_eq!(kept.report(), Some(UiEvent::Input { node, value: "néx€".into() }));
-        let mut empty = document(field("password", ""));
+        let mut empty = document(field("").password());
         empty.root.props.insert("placeholder".into(), Value::Text("PIN".into()));
         let hint = glyphs(&drawn(&laid_out(&empty), None), Role::Muted);
         assert!(hint.len() == 3 && hint.iter().all(|quad| quad.uv != dot.uv), "{hint:?}");
         let long = "p".repeat(MAX_TYPED + 1);
-        let mut disabled = s4_rui::View::new(field("password", "né€")).into_protocol();
+        let mut disabled = s4_rui::View::new(field("né€").password()).into_protocol();
         disabled.props.insert("disabled".into(), Value::Bool(true));
-        for (document, role) in [(document(field("password", &long)), Role::Text), (committed(disabled), Role::Faint)] {
-            let shown = glyphs(&drawn(&laid_out(&document), None), role);
-            let cut = crate::quads("…", EM, [0.0; 2], role.color()).next().unwrap();
+        for document in [document(field(&long).password()), committed(disabled)] {
+            let shown = glyphs(&drawn(&laid_out(&document), None), Role::Faint);
+            let cut = crate::quads("…", EM, [0.0; 2], Role::Faint.color()).next().unwrap();
             assert!(shown.len() > 2 && shown.iter().all(|quad| quad.uv[1] == dot.uv[1] || quad.uv == cut.uv));
         }
     }
 
-    /// One disabled, or with a text too long to be sent back whole, is not typed in.
+    /// One disabled, or with a text too long to be sent back whole, is not typed in, and looks so,
+    /// whatever command it names.
     #[test]
     fn a_field_is_typed_in_only_whole() {
-        let targets =
-            |field| Layout::new(&document(view::column().child(field)), SHELL).presses(&Kept::default()).len();
-        assert_eq!(targets(view::field("on", |_| ()).disabled(true).into()), 0);
-        assert_eq!([0, 1].map(|more| targets(field("text", &"x".repeat(MAX_TYPED + more)))), [1, 0]);
+        let typed_in = |field: Node<()>| {
+            let page = view::column().command(Command::new("go", "Go", ()).unwrap()).unwrap();
+            let layout = Layout::new(&document(page.child(field)), SHELL);
+            let dims =
+                layout.items.iter().any(|item| matches!(&item.what, What::Field(field) if field.role == Role::Faint));
+            let targets = layout.presses(&Kept::default()).len();
+            assert_eq!(targets, usize::from(!dims));
+            targets == 1
+        };
+        let long = |more| Node::from(field(&"x".repeat(MAX_TYPED + more)));
+        assert!(!typed_in(view::field("on", |_| ()).disabled(true).into()));
+        assert_eq!([0, 1].map(|more| typed_in(long(more))), [true, false]);
+        assert_eq!([0, 1].map(|more| typed_in(long(more).invoke("go").unwrap())), [true, false]);
     }
 
     /// Typing goes on from field to field, and ends as `Typing::on` says.
@@ -304,7 +314,7 @@ mod tests {
     #[test]
     fn the_caret_starts_at_the_end_of_each_field() {
         let last = view::field("Dill", |_| ());
-        let (layout, mut kept) = typing(view::column().child(field("text", "Beans")).child(last));
+        let (layout, mut kept) = typing(view::column().child(field("Beans")).child(last));
         typed(&layout, &mut kept, &[Key::Home, Key::Tab]);
         layout.key(&layout.draw(&mut kept), &mut kept, Key::Char('s'));
         assert_eq!(kept.text(kept.focus().unwrap().node, ""), "Dills");
@@ -314,7 +324,7 @@ mod tests {
     /// the focus then, nor end typing, Enter neither, as what comes after it is for none too.
     #[test]
     fn a_key_for_a_field_that_has_gone_presses_nothing() {
-        let (_, mut kept) = typing(view::column().child(field("text", "")));
+        let (_, mut kept) = typing(view::column().child(field("")));
         let (buttons, _, view) = shown(view::column().button("Next", ()).button("Last", ()));
         kept.focus_on(Some(view.targets()[0].0));
         let focus = kept.focus();
@@ -335,7 +345,7 @@ mod tests {
         let tree = laid_out(&document(view::column().child(tree.build())));
         // In the middle, for both to have somewhere to go.
         let item = tree.presses(&Kept::default())[1].target;
-        let mut page = document(view::column().child(field("textarea", "Beans")));
+        let mut page = document(view::column().child(field("Beans").multiline()));
         page.root.children[0].id = item.node;
         let dialog = view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();
         let dialog = laid_out(&document(view::column().button("Next", ()).child(dialog)));
@@ -357,27 +367,27 @@ mod tests {
     /// what comes next is for none; and it is told where the focus is instead.
     #[test]
     fn only_the_user_moves_the_focus_while_typing() {
-        let form = |kind| {
+        let form = || {
             let nickname = view::field("", |_| ()).placeholder("Nickname");
-            document(view::column().child(field(kind, "")).child(nickname))
+            document(view::column().child(field("").password()).child(nickname))
         };
-        let nickname = form("password").root.children[1].id;
+        let nickname = form().root.children[1].id;
         for typing in [true, false] {
             let mut kept = Kept::default();
-            let first = laid_out(&form("password"));
+            let first = laid_out(&form());
             let password = first.draw(&mut kept).targets()[0].0;
             kept.focus_on(Some(password));
             sends(&first, &mut kept, Key::Char('h'), 1);
             kept.set_typing(typing);
-            let asking = laid_out(&Document { focus: Some(nickname), revision: 2, ..form("password") });
+            let asking = laid_out(&Document { focus: Some(nickname), revision: 2, ..form() });
             asking.draw(&mut kept);
             let focus = if typing { password } else { whole(nickname) };
             assert_eq!(kept.focus(), Some(focus));
             assert_eq!(kept.report(), typing.then_some(UiEvent::Focus { node: Some(password.node) }));
         }
-        let (layout, mut kept) = typing(view::column().child(field("password", "")));
+        let (layout, mut kept) = typing(view::column().child(field("").password()));
         typed(&layout, &mut kept, &"hunter".chars().map(Key::Char).collect::<Vec<_>>());
-        let other = Document { document: 2, ..document(view::column().child(field("text", ""))) };
+        let other = Document { document: 2, ..document(view::column().child(field(""))) };
         kept.settle(&stored(&other, 1, 0));
         let view = typed(&laid_out(&other), &mut kept, &[Key::Char('2')]);
         assert!(glyphs(&view, Role::Text).is_empty() && kept.typing());
@@ -389,7 +399,7 @@ mod tests {
     /// but Enter then submits nothing, as the field does not show.
     #[test]
     fn a_field_typed_in_shows_clear_of_the_pills() {
-        let page = more_lines(view::scroll(), 14).child(field("text", ""));
+        let page = more_lines(view::scroll(), 14).child(field(""));
         let (layout, mut kept, view) = shown(more_lines(page, 40));
         let (target, _) = view.targets()[0];
         let scroll = layout.items[0].node.unwrap();
@@ -422,7 +432,7 @@ mod tests {
     #[test]
     fn a_field_looks_as_it_is() {
         let looks = |field: Node<()>| -> Vec<Color> { fills(&drawn(&laid_out(&document(field)), None)) };
-        let form = |invalid| view::form_field(field("text", "Ada")).invalid(invalid).build();
+        let form = |invalid| view::form_field(field("Ada")).invalid(invalid).build();
         for (field, roles) in [
             (form(false), &[Role::Panel, Role::Border, Role::Panel][..]),
             (form(true), &[Role::Panel, Role::Danger, Role::Panel]),
@@ -441,6 +451,6 @@ mod tests {
         assert_readable(view::column().child(named("")).child(named("Ada")).child(named("Ada").disabled(true)));
         assert_readable(view::column().child(named("").disabled(true)));
         assert_readable(view::card().body(named("")).build());
-        assert_readable(view::column().child(field("textarea", "Ada\nMoss")));
+        assert_readable(view::column().child(field("Ada\nMoss").multiline()));
     }
 }

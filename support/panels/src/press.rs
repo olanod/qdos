@@ -28,6 +28,8 @@ pub enum Part {
     Less,
     /// What takes it up, or on.
     More,
+    /// All of it but the targets in it, as a card that runs a command.
+    Around,
     /// What scrolls the node, a scroll, that way.
     Scroll(Way),
 }
@@ -70,6 +72,8 @@ pub(crate) enum Does {
     /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
     /// down, unless it is at that end.
     Step(Step),
+    /// Runs the command of this id that the node `by` declares.
+    Run { by: NodeId, command: Identifier },
     /// Follows its node's link, to this address.
     Follow(String),
 }
@@ -153,6 +157,7 @@ impl Press {
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
             (Does::Open, _) => None,
             (Does::Dismiss, _) => act("s4.dismiss", Value::Null),
+            (Does::Run { by, command }, _) => Some(UiEvent::Invoke { node: *by, command: command.clone() }),
             (Does::Follow(href), _) => act("s4.link", Value::Text(href.clone())),
         }
     }
