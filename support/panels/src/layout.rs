@@ -16,8 +16,9 @@
 //! for a node, which also bounds what it keeps, so that no one node takes all of
 //! the layout's; and [`LAYOUTS_PER_ITEM`] for each item in all, within
 //! [`TREE_LAYOUTS`], so that a revision costs a few frames at most on the board.
-//! At most [`MAX_MEASURED`] bytes of text are wrapped. A node asked for more is starved: it and what is in it show
-//! nothing, and a view drawn of the layout says that content was left out.
+//! At most [`MAX_MEASURED`] bytes of text are wrapped. A node asked for more is starved:
+//! it and what is in it show nothing, and a view drawn of the layout says that content
+//! was left out.
 //!
 //! A `spatial.volume` is a box of its width and height, which S4 checked are units
 //! or a fraction, and which it keeps where there is no room: it does not shrink.
@@ -434,10 +435,10 @@ impl Tree {
     }
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where
-    /// what is in it goes. None if the layout is full, or as deep as it may be.
+    /// what is in it goes. None if the layout is full.
     pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<At> {
         let item = self.items.len();
-        if item >= MAX_ITEMS || at.depth > MAX_DEPTH {
+        if item >= MAX_ITEMS {
             self.cut += 1;
             return None;
         }
@@ -464,6 +465,13 @@ impl Tree {
             parent.children.push(taffy::NodeId::from(item));
         }
         Some(inside)
+    }
+
+    /// Whether a node `at` its place is too deep to be added, with all that is in it.
+    pub fn too_deep(&mut self, at: At) -> bool {
+        let deep = at.depth > MAX_DEPTH;
+        self.cut += usize::from(deep);
+        deep
     }
 
     /// Ends each item after the last in it, once all are added. A box with a scroll in
@@ -583,27 +591,30 @@ struct Answer {
 }
 
 impl Answer {
-    /// Whether it answers `input` too: a text, which `wraps`, is as high as its width
-    /// makes it, whatever height there is.
-    fn answers(&self, input: &LayoutInput, wraps: bool) -> bool {
+    /// Whether it answers `input` too. A `text`, of this style, is as high as its width
+    /// makes it, whatever height there is, unless it has a size of its own; and one that
+    /// measured no wider in less room may have been cut in more lines than fit that width.
+    fn answers(&self, input: &LayoutInput, text: Option<&Style>) -> bool {
         let (known, available, size) = (input.known_dimensions, input.available_space, self.output.size);
-        (known.width == self.known.width || known.width == Some(size.width))
+        let any_height = text.is_some_and(|style| style.size == Size::auto());
+        let whole = text.is_none() || self.available.width == AvailableSpace::MaxContent;
+        (known.width == self.known.width || whole && known.width == Some(size.width))
             && (known.height == self.known.height || known.height == Some(size.height))
             && (known.width.is_some() || self.available.width.is_roughly_equal(available.width))
-            && (wraps || known.height.is_some() || self.available.height.is_roughly_equal(available.height))
+            && (any_height || known.height.is_some() || self.available.height.is_roughly_equal(available.height))
     }
 }
 
 impl Cache {
-    fn get(&self, input: &LayoutInput, wraps: bool) -> Option<LayoutOutput> {
+    fn get(&self, input: &LayoutInput, text: Option<&Style>) -> Option<LayoutOutput> {
         match input.run_mode {
             RunMode::PerformLayout => {
-                self.placed.filter(|answer| answer.answers(input, wraps)).map(|answer| answer.output)
+                self.placed.filter(|answer| answer.answers(input, text)).map(|answer| answer.output)
             }
             RunMode::ComputeSize => self
                 .sizes
                 .iter()
-                .find(|answer| answer.answers(input, wraps))
+                .find(|answer| answer.answers(input, text))
                 .map(|answer| LayoutOutput::from_outer_size(answer.output.size)),
             RunMode::PerformHiddenLayout => None,
         }
@@ -664,7 +675,8 @@ impl LayoutPartialTree for Tree {
 
 impl CacheTree for Tree {
     fn cache_get(&self, node: taffy::NodeId, inputs: &LayoutInput) -> Option<LayoutOutput> {
-        self.get(node)?.cache.get(inputs, self.text_of(node).is_some())
+        let Node { cache, style, .. } = self.get(node)?;
+        cache.get(inputs, self.text_of(node).map(|_| style))
     }
 
     fn cache_store(&mut self, node: taffy::NodeId, inputs: &LayoutInput, output: LayoutOutput) {

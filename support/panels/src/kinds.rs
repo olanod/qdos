@@ -23,8 +23,12 @@ mod props;
 mod toggle;
 
 impl Tree {
-    /// Adds `node`, `at` its place, and what is in it. None once past the limits.
+    /// Adds `node`, `at` its place, and what is in it, unless it is too deep. None once the
+    /// layout is full.
     pub fn node(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        if self.too_deep(at) {
+            return Some(());
+        }
         let at = at.zoned(node);
         let Some(kind) = CoreWidget::from_type(&node.kind) else {
             let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
@@ -142,7 +146,7 @@ impl Tree {
         self.children(node, inside)
     }
 
-    /// Adds what is in `node`, `at` their place. None once past the limits.
+    /// Adds what is in `node`, `at` their place. None once the layout is full.
     fn children(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         node.children.iter().try_for_each(|child| self.node(child, at))
     }

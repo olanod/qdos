@@ -161,7 +161,8 @@ draws with.
   reaching 6 texels either side of an edge, for Latin-1, the font's General
   Punctuation, every space, a few symbols such as −, ≤ and €, and U+FFFD, the
   font's box, which any other character shows (it has no arrows and no check
-  mark); and with them the icons, from strokes written there. A character is a glyph, with no kerning or shaping. Text is measured and
+  mark); and with them the icons, from strokes written there. A character is a
+  glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
   on the glasses. A panel with no app's view has a label: qdos and the GPU's name
@@ -174,14 +175,16 @@ draws with.
   beyond it. `panels::Layout` lays the app's document out once a revision, by taffy's
   flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
   each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
-  and one not drawn as itself yet as its kind's name and its text. It draws them as quads clipped to the panel, the ink at most
-  three times its area and the solid quads six, and says where its targets are
+  and one not drawn as itself yet as its kind's name and its text. It draws them as
+  quads clipped to the panel, what is blended at most twice its area and the solid
+  quads six times, and says where its targets are
   ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
   add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
   focus has a brass ring within its box. `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest
-  document (a layout takes up to about 65 ms on the A733), and hands the frames
+  document (one took up to about 65 ms on the A733 when last measured, before
+  widgets had surfaces, which are more to lay out), and hands the frames
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, and says "connecting…", "content left out", or "ended" and why,
   in the shell's words.

@@ -128,18 +128,19 @@ pub(crate) fn fills(view: &View) -> Vec<Color> {
     fills
 }
 
-/// Every quad is in the panel, or its own surface's, around it, and there are no more
-/// than `max_quads`; the solid ones are opaque, and only those.
+/// Every quad is in the panel, but for those of its own surface, drawn first, which goes
+/// around it, and there are no more than `max_quads`; the solid ones are opaque.
 pub(crate) fn assert_in_panel(view: &View) {
     assert!(all(view).len() <= max_quads(VIEWPORT));
-    for Level { solid, ink, .. } in view.levels() {
+    for (nth, Level { solid, ink, .. }) in view.levels().iter().enumerate() {
         assert!(solid.iter().all(|quad| quad.uv == [SOLID[0]; 2] && quad.color[3] == u8::MAX));
-        assert!(ink.iter().all(|quad| quad.uv[0] != quad.uv[1]));
-    }
-    for Quad { rect, color, .. } in all(view) {
-        let around = if color == Role::Panel.color() { MARGIN } else { 0.0 };
-        assert!(visible(rect).is_some(), "{rect:?}");
-        assert_eq!(intersect(rect, inset([[0.0; 2], [WIDTH, HEIGHT]], -around)), rect);
+        for (quads, own) in [(solid, 3), (ink, 4)] {
+            for (n, &Quad { rect, .. }) in quads.iter().enumerate() {
+                let around = if nth == 0 && n < own { MARGIN } else { 0.0 };
+                assert!(visible(rect).is_some(), "{rect:?}");
+                assert_eq!(intersect(rect, inset([[0.0; 2], [WIDTH, HEIGHT]], -around)), rect);
+            }
+        }
     }
 }
 
@@ -170,6 +171,7 @@ pub(crate) fn is_corner(quad: &Quad) -> bool {
 /// corners; and of a pill, which has no sides.
 pub(crate) const SURFACE: usize = 3 + 4;
 pub(crate) const PILL: usize = 1 + 4;
+
 /// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
 /// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
 /// every state.
