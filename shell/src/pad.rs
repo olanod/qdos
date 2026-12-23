@@ -327,6 +327,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// While something is over the field they say so, and what shows it, in a line that fits.
+    #[test]
+    fn what_came_over_the_field_is_told() {
+        let line = "Something came over the field. Done shows it.";
+        let line: Vec<_> = panels::quads(line, 1.0, [0.0; 2], Role::Text.color()).map(|quad| quad.uv).collect();
+        let mut pad = pad(100.0);
+        for shown in [Some(field(100.0)), None, Some(field(100.0))] {
+            pad.keep_up(&View::default(), shown);
+            let ink: Vec<_> = pad.view.levels()[0].ink.iter().map(|quad| quad.uv).collect();
+            let told = ink.windows(line.len()).any(|ink| ink == line);
+            assert_eq!((told, pad.view.cut()), (shown.is_none(), false));
+        }
+    }
+
     /// They are in front of what they are over, but no nearer than is pleasant.
     #[test]
     fn the_keys_are_in_front_but_not_too_near() {
