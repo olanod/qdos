@@ -96,24 +96,27 @@ impl Front {
 
     /// The user closes the window: whether it may, as no app that `runs`, by its name, has something
     /// to settle with them. Else it turns to one to wait for (`Views::close`).
-    pub fn close(&mut self, runs: impl Fn(&str) -> bool) -> bool {
-        let waits = self.views.close(self.look.panel, runs);
-        self.turns_to(&waits)
+    pub fn close(&mut self, now: Instant, runs: impl Fn(&str) -> bool) -> bool {
+        let waits = self.views.close(self.look.panel, now, runs);
+        self.turns_to(&waits);
+        waits.is_empty()
     }
 
-    /// Whether the window closes by itself, as the apps it waited for have ended.
-    pub fn settled(&mut self, runs: impl Fn(&str) -> bool) -> bool {
-        self.views.settled(runs).is_some_and(|waits| self.turns_to(&waits))
+    /// Whether the window closes by itself, as the apps it waited for have ended. If others are to
+    /// be waited for now, it turns to one.
+    pub fn settled(&mut self, now: Instant, runs: impl Fn(&str) -> bool) -> bool {
+        let Some(waits) = self.views.settled(now, runs) else { return false };
+        self.turns_to(&waits);
+        waits.is_empty()
     }
 
-    /// Turns to one of the panels it `waits` for, unless that ahead is: whether it waits for none.
-    fn turns_to(&mut self, waits: &[usize]) -> bool {
-        if let Some(&first) = waits.first()
-            && !waits.contains(&self.look.panel)
+    /// Turns to the first of these `panels`, if there are any, unless one of them is ahead.
+    fn turns_to(&mut self, panels: &[usize]) {
+        if let Some(&first) = panels.first()
+            && !panels.contains(&self.look.panel)
         {
             self.look.panel = first;
         }
-        waits.is_empty()
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {
@@ -450,17 +453,20 @@ pub(crate) mod tests {
     #[test]
     fn the_app_asked_to_close_is_seen() {
         let (mut front, woken, _apps, [_, pressed]) = rows(["one", "two"], WIDE);
-        assert!(front.close(|_| true));
+        let now = Instant::now();
+        assert!(front.close(now, |_| true), "no app has anything to settle");
         let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
         click(&mut front, WIDE, beside, row(5.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(5));
         click(&mut front, WIDE, 0, row(1.0));
         rest(&mut front, &woken);
-        assert_eq!((front.look.panel, front.close(|_| true)), (0, false));
+        assert_eq!(front.look.panel, 0);
+        assert!(!front.close(now, |_| true));
         assert_eq!(front.look.panel, beside);
         rest(&mut front, &woken);
         assert_eq!(pressed.recv_timeout(SOON), Ok(6));
-        assert!(!front.settled(|_| true) && front.settled(|_| false));
+        assert!(!front.settled(now, |_| true), "the app still runs");
+        assert!(front.settled(now, |_| false));
     }
 
     /// Of two apps with something to settle, in a window that shows one, each is ended only by a
@@ -475,9 +481,9 @@ pub(crate) mod tests {
             click(&mut front, SIZE, panel, row(5.0));
             rest(&mut front, &woken);
         }
-        let closes = [(); 4].map(|()| {
-            thread::sleep(Duration::from_secs(1));
-            let ends = front.close(|_| true);
+        let now = Instant::now();
+        let closes = [0, 1, 2, 3].map(|seconds| {
+            let ends = front.close(now + Duration::from_secs(seconds), |_| true);
             rest(&mut front, &woken);
             (front.look.panel, ends)
         });

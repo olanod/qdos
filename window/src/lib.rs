@@ -125,7 +125,12 @@ impl ApplicationHandler for Shell {
     fn window_event(&mut self, desktop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let (Some(open), front) = (&mut self.open, &mut self.front) else { return };
         match event {
-            WindowEvent::CloseRequested if front.close(|app| self.apps.runs(app)) => desktop.exit(),
+            WindowEvent::CloseRequested => {
+                let closes = front.close(Instant::now(), |app| self.apps.runs(app));
+                if closes {
+                    desktop.exit();
+                }
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = open.draw(front) {
                     self.fail(desktop, e);
@@ -167,7 +172,7 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
-        if self.apps.went().is_ok() && self.front.settled(|app| self.apps.runs(app)) {
+        if self.apps.went().is_ok() && self.front.settled(Instant::now(), |app| self.apps.runs(app)) {
             return desktop.exit();
         }
         let Some(Open { gpu, window }) = &self.open else { return };

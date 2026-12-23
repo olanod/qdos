@@ -102,7 +102,7 @@ pub const LIMITS: Limits = Limits {
 /// though its dialog is open, and may be asked again meanwhile, which then changes nothing. The user
 /// can end it all the same, by closing the window again once its view says that this ends it. An app
 /// is ended without being asked if it doesn't declare the command, or does so disabled or
-/// elsewhere than on the root.
+/// elsewhere than on the root. The demo app (`demo/src/main.rs`) asks so, in a dialog.
 pub const CLOSE: &str = "app.close";
 
 /// The lane of every flow: the conduit's datagrams, beside the documents.
