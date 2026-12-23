@@ -73,6 +73,7 @@ fn views_are_drawn_as_pictures() {
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
         ("notes", drawn_as(notes(), None)),
+        ("notes-all", typed(notes(), Some(0), &[Key::All])),
         (
             "notes-typed",
             typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),

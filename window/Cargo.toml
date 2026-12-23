@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
 ash-window = "0.13"
+copypasta = "0.10"
 glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 qdos = { path = "../qdos" }

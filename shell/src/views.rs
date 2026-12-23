@@ -165,9 +165,18 @@ pub struct Views {
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A desktop's clipboard. A view's thread asks for it, and waits, so that the keys after a paste
+/// come after it.
+pub trait Clipboard: Send + Sync {
+    fn copy(&self, text: String);
+    /// The text there, if any comes soon.
+    fn paste(&self) -> Option<String>;
+}
 
 /// An app's view, kept by its thread.
 struct AppView {
@@ -266,9 +275,10 @@ impl Views {
     /// None yet, for a window. A pointer stands for the gaze there: where it rests, the focus
     /// goes neither into a field nor out of one, so that what is typed goes where a click or a
     /// key put it. And each view calls `wake` once what it shows changed, from a thread of its
-    /// own.
-    pub fn for_window(wake: impl Fn() + Send + Sync + 'static) -> Views {
-        Views { pointer: true, wake: Some(Arc::new(wake)), ..Views::default() }
+    /// own. What is copied and pasted goes by the `clipboard`.
+    pub fn for_window(wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Views {
+        let (wake, clipboard) = (Some(Arc::new(wake) as Wake), Some(Arc::new(clipboard) as Arc<dyn Clipboard>));
+        Views { pointer: true, wake, clipboard, ..Views::default() }
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -283,7 +293,8 @@ impl Views {
             eprintln!("App {app}: no panel is free for its view");
             return;
         };
-        let viewer = Viewer { pointer: self.pointer, wake: self.wake.clone(), ..Viewer::new(panel, app) };
+        let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
+        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -406,6 +417,7 @@ struct Viewer {
     /// As of the `Views`.
     pointer: bool,
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
@@ -462,6 +474,7 @@ impl Viewer {
             }),
             pointer: false,
             wake: None,
+            clipboard: None,
             shown: None,
             kept: Kept::default(),
             lost: false,
@@ -603,8 +616,20 @@ impl Viewer {
                     if !self.lost && self.shown.is_some() && (faced || self.kept.typing()) =>
                 {
                     let elsewhere = !faced && key != Key::Escape;
-                    drawn |=
-                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
+                    let clipboard = self.clipboard.clone();
+                    drawn |= self.does(client, elsewhere, |Laid { layout, view, .. }, kept| {
+                        match (key, clipboard) {
+                            (Key::Copy | Key::Cut, Some(clipboard)) => {
+                                clipboard.copy(layout.selected(kept)?.into());
+                                if key == Key::Cut {
+                                    return layout.key(view, kept, Key::Delete);
+                                }
+                            }
+                            (Key::Paste, Some(clipboard)) => layout.paste(view, kept, &clipboard.paste()?),
+                            _ => return layout.key(view, kept, key),
+                        }
+                        None
+                    })?;
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
@@ -2174,7 +2199,7 @@ pub(crate) mod tests {
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_window(|| ()), ["text"; 2]);
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), ["text"; 2]);
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);
@@ -2182,6 +2207,34 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab]);
         two.keys(0, &typing("b"));
         two.gets(0, "b", 0);
+    }
+
+    /// A clipboard with a text in it.
+    #[derive(Default)]
+    struct Board(Mutex<String>);
+
+    impl Clipboard for Board {
+        fn copy(&self, text: String) {
+            *self.0.lock().unwrap() = text;
+        }
+
+        fn paste(&self) -> Option<String> {
+            Some(self.0.lock().unwrap().clone())
+        }
+    }
+
+    /// In a window what is typed is cut and copied, and pasted in another view, in order with the
+    /// keys around it; but not a password, which stays as it is.
+    #[test]
+    fn a_window_s_fields_share_a_clipboard() {
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), ["text", "password"]);
+        two.on_fields();
+        two.keys(0, &typing("seed"));
+        two.keys(0, &[Key::All, Key::Cut, Key::Char('x'), Key::Paste, Key::Char('y'), Key::Paste]);
+        two.gets(0, "xseedyseed", 0);
+        two.keys(0, &[Key::Escape]);
+        two.keys(1, &[Key::Paste, Key::Char('s'), Key::All, Key::Copy, Key::Cut, Key::Right, Key::Paste]);
+        two.gets(1, "seedsseed", 0);
     }
 
     /// The keys go to the view the user types in, wherever the head turns at once, from one of

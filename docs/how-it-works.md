@@ -323,7 +323,9 @@ it out, as the VMs have no GPU it draws with.
   ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
   the last ended, the window closes, unless one crashed: then it says which, and stays. The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
+  ([window.rs](../shell/src/gpu/window.rs)). In a field Ctrl+A selects all of the
+  text, and Ctrl+C, X and V copy, cut and paste by the desktop's clipboard, but copy no
+  password ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.
 

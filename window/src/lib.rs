@@ -4,6 +4,7 @@
 //! docs/how-it-works.md, "In a window".
 
 mod apps;
+mod clipboard;
 mod front;
 mod keys;
 mod look;
@@ -23,6 +24,7 @@ use winit::{
 };
 
 use apps::Apps;
+use clipboard::Clipboard;
 use front::Front;
 
 /// How many lines of text a notch of a wheel scrolls.
@@ -67,7 +69,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake.clone()),
+        front: Front::new(settings.size, wake.clone(), Clipboard::new(events.owned_display_handle())?),
         settings,
         apps: Apps::default(),
         open: None,

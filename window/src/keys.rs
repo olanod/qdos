@@ -4,9 +4,19 @@ use panels::Key;
 use winit::keyboard::{Key as Pressed, ModifiersState, NamedKey};
 
 /// What a press of `key`, which typed `text`, is with `held` down; or a repeat of one, as
-/// `repeat` says. As with qdos's own keyboards, with Ctrl, Alt or the logo key held none is
-/// for the views.
+/// `repeat` says. With Ctrl held a few are, for a field's text. As with qdos's own keyboards, no
+/// other is for the views with Ctrl, Alt or the logo key held.
 pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: bool) -> Vec<Key> {
+    if let (ModifiersState::CONTROL, Pressed::Character(letter)) = (held, key) {
+        let key = match letter.to_lowercase().as_str() {
+            "a" => Key::All,
+            "c" => Key::Copy,
+            "x" => Key::Cut,
+            "v" => Key::Paste,
+            _ => return Vec::new(),
+        };
+        return vec![key];
+    }
     if held.intersects(ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SUPER) {
         return Vec::new();
     }
@@ -56,6 +66,19 @@ mod tests {
         assert_eq!(keys(&Pressed::Dead(Some('´')), None, none, false), []);
         assert_eq!(keys(&Pressed::Named(NamedKey::F1), None, none, false), []);
         assert_eq!(typed("\u{8}a\u{7f}", none), [Key::Char('a')], "no control characters");
+    }
+
+    /// Ctrl's keys for a text are those of the letters typed, with caps lock too, and with no
+    /// other key held.
+    #[test]
+    fn ctrl_copies_and_pastes() {
+        let ctrl = ModifiersState::CONTROL;
+        let press = |letter: &str, held| keys(&Pressed::Character(letter.into()), None, held, false);
+        let all = ["a", "c", "x", "V"].map(|letter| press(letter, ctrl));
+        assert_eq!(all.concat(), [Key::All, Key::Copy, Key::Cut, Key::Paste]);
+        for held in [ModifiersState::ALT, ModifiersState::SHIFT, ModifiersState::SUPER] {
+            assert_eq!(press("v", ctrl | held), []);
+        }
     }
 
     /// A key held presses once, and moves on, or types, as it repeats.
