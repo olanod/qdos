@@ -333,23 +333,39 @@ fn a_wheel_scrolls_what_is_under_it() {
     assert_eq!(turned([-LINE; 2], 2.0), [0.0, 3.0], "beside the panel");
 }
 
-/// Nothing scrolls under an open menu, nor anywhere beside a dialog.
+/// With a menu or a dialog open, nothing under it scrolls, on it or beside it: the menu's
+/// button would go, and leave it open unseen.
 #[test]
-fn a_wheel_scrolls_nothing_under_what_is_over_it() {
+fn a_wheel_scrolls_nothing_under_what_is_open() {
     let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| ());
     let dialog = view::dialog::<()>().header(view::text("Sure?")).build();
     for (over, keys) in [(menu, &[Key::Tab, Key::Enter][..]), (dialog, &[])] {
         let layout = laid_out(&document(view::column().child(over).child(lines(30))));
         let mut kept = Kept::default();
         let view = typed(&layout, &mut kept, keys);
-        assert_eq!(view.levels().len(), 2);
-        // On the menu's item, which has the focus, or in the panel's corner.
-        let on = view.targets().iter().find(|(at, _)| Some(*at) == kept.focus()).and_then(|(_, shown)| *shown);
-        let at = on.map_or([LINE; 2], |[[x, y], _]| [x + LINE, y + LINE]);
-        view.scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, 40.0);
+        let level = &view.levels()[1];
+        let ([[left, top], _], raise) = (level.hits[0].0, level.raise);
+        for at in [[left + 1.0, top + 1.0], [WIDTH / 2.0, HEIGHT - LINE]] {
+            view.scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, 40.0);
+        }
         let scroll = layout.items.iter().rfind(|item| item.what == What::Scroll).unwrap();
-        assert_eq!(scrolled(&layout, &kept, scroll.node.unwrap()), 0.0, "{at:?}");
+        assert_eq!(scrolled(&layout, &kept, scroll.node.unwrap()), 0.0, "{raise}");
     }
+}
+
+/// A tooltip is only read: a wheel over it scrolls what is under it, not what is in it.
+#[test]
+fn a_wheel_scrolls_through_a_tooltip() {
+    let tip = view::tooltip(view::button("Handle", ())).content(lines(10).height_units(4.0)).build();
+    let layout = laid_out(&document(more_lines(view::scroll().child(tip), 30)));
+    let mut kept = Kept::default();
+    let view = typed(&layout, &mut kept, &[Key::Tab]);
+    let [[x, y], _] = view.levels()[1].solid[0].rect;
+    view.scroll(&mut kept, Gaze { at: [x + LINE, y + LINE], nearer: [0.0; 2] }, LINE.into());
+    layout.draw(&mut kept);
+    let scrolls = layout.items.iter().filter(|item| item.what == What::Scroll);
+    let offsets: Vec<_> = scrolls.map(|item| scrolled(&layout, &kept, item.node.unwrap()).round()).collect();
+    assert_eq!(offsets, [1.0, 0.0]);
 }
 
 /// A view that is full scrolls all the same, so that what was left out can be seen.

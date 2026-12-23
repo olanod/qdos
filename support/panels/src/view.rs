@@ -89,7 +89,7 @@ pub struct Level {
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
-    /// Where scrolls show, each after the one it is in.
+    /// Where scrolls show that a wheel may turn, each after the one it is in.
     scrolls: Vec<(Rect, NodeId)>,
 }
 
@@ -158,19 +158,17 @@ impl View {
         hit.and_then(|&(_, target)| target)
     }
 
-    /// Scrolls `by` so many pixels, down or, if negative, up, the innermost scroll where `gaze`
-    /// looks that has more there: as a mouse's wheel does. The focus stays.
+    /// Scrolls the innermost scroll where `gaze` looks that has more that way, `by` so many
+    /// pixels: down, or up if negative, as a mouse's wheel does. The focus stays. None
+    /// scrolls that is under an open menu, popover or dialog.
     pub fn scroll(&self, kept: &mut Kept, gaze: Gaze, by: f64) {
         let way = if by < 0.0 { Way::Up } else { Way::Down };
         let scroll = self.levels.iter().rev().find_map(|level| {
-            let on = |rect| contains(rect, gaze.on(level.raise));
-            let scroll = level.scrolls.iter().rfind(|(rect, node)| on(rect) && kept.more(*node, way));
-            // Not one under what is over it there.
-            let covers = level.hits.iter().any(|(rect, _)| on(rect));
-            (scroll.is_some() || covers).then_some(scroll)
+            let at = gaze.on(level.raise);
+            level.scrolls.iter().rfind(|(rect, node)| contains(rect, at) && kept.more(*node, way))
         });
-        if let Some((_, node)) = scroll.flatten() {
-            kept.scroll_by(*node, way, by.abs());
+        if let Some(&(_, node)) = scroll {
+            kept.scroll_by(node, way, by.abs());
         }
     }
 
@@ -541,6 +539,9 @@ impl Drawing<'_> {
             level.hits.clear();
             level.scrolls.clear();
             self.view.targets.iter_mut().skip(targets).for_each(|(_, shown)| *shown = None);
+        } else if matches!(stand.over, Some(Over::Beside(_))) {
+            // It would stay open, unseen, once what it is beside is scrolled away.
+            self.view.levels.iter_mut().for_each(|under| under.scrolls.clear());
         }
         self.view.levels.push(level);
     }
