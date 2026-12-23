@@ -1,0 +1,180 @@
+//! What the crate's tests share: documents laid out and drawn, and what is in them. A
+//! kind's tests start with its texts and icons being readable ([`assert_readable`]).
+
+use s4_protocol::{
+    Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, Value, Viewport, WidgetInstance,
+};
+use s4_rui::Node;
+
+use super::*;
+use crate::max_quads;
+
+/// A panel 40 `ch` across and 12 lines down: a `ch` is 16 pixels, a line 31, and the
+/// body's em 25.
+pub(crate) const VIEWPORT: Viewport = Viewport { columns: 40, rows: 12, pixel_width: 640, pixel_height: 372 };
+pub(crate) const WIDTH: f32 = VIEWPORT.pixel_width as f32;
+pub(crate) const HEIGHT: f32 = VIEWPORT.pixel_height as f32;
+pub(crate) const EM: f32 = 25.0;
+pub(crate) const LINE: f32 = 31.0;
+/// How high a button and a list's row are.
+pub(crate) const ROW: f32 = 2.0 * LINE;
+
+/// The shell's panel: 1.2 m by 0.8 m at 2.5 m, at 47 pixels a degree, its body
+/// text 24 pixels to an em.
+pub(crate) const SHELL: Viewport = Viewport { columns: 83, rows: 28, pixel_width: 1292, pixel_height: 861 };
+
+/// `root`, as the shell keeps it: committed by S4 under the shell's limits.
+pub(crate) fn committed(root: WidgetInstance) -> Document {
+    let document =
+        Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root: Box::new(root), focus: None };
+    let mut store = DocumentStore::new(Limits { max_nodes: 4096, max_depth: 32, ..Limits::default() });
+    store.adopt(document).unwrap();
+    store.document().unwrap().clone()
+}
+
+/// What an app's view of `root` sends.
+pub(crate) fn document(root: impl Into<Node<()>>) -> Document {
+    committed(s4_rui::View::new(root).into_protocol())
+}
+
+pub(crate) fn kind(id: &str) -> TypeRef {
+    TypeRef::new(Identifier::new(id).unwrap(), 1).unwrap()
+}
+
+pub(crate) fn text(id: NodeId, value: &str) -> WidgetInstance {
+    let mut node = WidgetInstance::leaf(id, kind("s4.text"));
+    node.props.insert("text".into(), Value::Text(value.into()));
+    node
+}
+
+/// `document` laid out in `VIEWPORT`.
+pub(crate) fn laid_out(document: &Document) -> Layout {
+    Layout::new(document, VIEWPORT)
+}
+
+/// `layout` drawn with `focus`, for the first time.
+pub(crate) fn drawn(layout: &Layout, focus: Option<Target>) -> View {
+    layout.draw(focus, &mut Scrolls::default())
+}
+
+/// The item showing the text `value`.
+pub(crate) fn item<'a>(layout: &'a Layout, value: &str) -> &'a Item {
+    layout.items.iter().find(|item| item.what.text().is_some_and(|text| text.text == value)).unwrap()
+}
+
+pub(crate) fn rect_of(layout: &Layout, value: &str) -> Rect {
+    item(layout, value).rect
+}
+
+/// The button or the row that the text `value` is in.
+pub(crate) fn around<'a>(layout: &'a Layout, value: &str) -> &'a Item {
+    &layout.items[item(layout, value).parent.unwrap()]
+}
+
+/// The list the first row in `layout` is of.
+pub(crate) fn list_of(layout: &Layout) -> NodeId {
+    layout
+        .items
+        .iter()
+        .find_map(|item| match item.target {
+            Some(Target::Row { list, .. }) => Some(list),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The rows of the view that show, in part at least, from the top down.
+pub(crate) fn rows(view: &View) -> Vec<u64> {
+    let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
+        .filter_map(|y| match view.target([WIDTH / 2.0, y as f32 + 0.5]) {
+            Some(Target::Row { index, .. }) => Some(index),
+            _ => None,
+        })
+        .collect();
+    rows.dedup();
+    rows
+}
+
+/// The one level of `view`.
+pub(crate) fn level(view: &View) -> &Level {
+    let [level] = view.levels() else { panic!("{:?}", view.levels()) };
+    level
+}
+
+/// All the quads of `view`, as they are drawn over each other.
+pub(crate) fn all(view: &View) -> Vec<Quad> {
+    view.levels().iter().flat_map(|Level { solid, ink, .. }| solid.iter().chain(ink).copied()).collect()
+}
+
+/// The colours of `view`'s surfaces, each over the last.
+pub(crate) fn fills(view: &View) -> Vec<Color> {
+    let mut fills: Vec<_> = level(view).solid.iter().map(|quad| quad.color).collect();
+    fills.dedup();
+    fills
+}
+
+/// Every quad is in the panel, but for those of its own surface, drawn first, which goes
+/// around it, and there are no more than `max_quads`; the solid ones are opaque.
+pub(crate) fn assert_in_panel(view: &View) {
+    assert!(all(view).len() <= max_quads(VIEWPORT));
+    for (nth, Level { solid, ink, .. }) in view.levels().iter().enumerate() {
+        assert!(solid.iter().all(|quad| quad.uv == [SOLID[0]; 2] && quad.color[3] == u8::MAX));
+        for (quads, own) in [(solid, 3), (ink, 4)] {
+            for (n, &Quad { rect, .. }) in quads.iter().enumerate() {
+                let around = if nth == 0 && n < own { MARGIN } else { 0.0 };
+                assert!(visible(rect).is_some(), "{rect:?}");
+                assert_eq!(intersect(rect, inset([[0.0; 2], [WIDTH, HEIGHT]], -around)), rect);
+            }
+        }
+    }
+}
+
+pub(crate) fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// How bright `color` is, as WCAG has it.
+pub(crate) fn luminance([r, g, b, _]: Color) -> f32 {
+    let linear = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
+    let [a, b] = [a, b].map(luminance);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Whether `quad` is of the atlas's disc: a corner.
+pub(crate) fn is_corner(quad: &Quad) -> bool {
+    intersect(quad.uv, ROUND) == quad.uv
+}
+
+/// The quads of a surface with no border: down its middle and either side, and its
+/// corners; and of a pill, which has no sides.
+pub(crate) const SURFACE: usize = 3 + 4;
+pub(crate) const PILL: usize = 1 + 4;
+
+/// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
+/// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
+/// every state.
+pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
+    let layout = Layout::new(&document(root), SHELL);
+    let focuses = layout.items.iter().map(|item| item.target).filter(Option::is_some);
+    for focus in [None].into_iter().chain(focuses) {
+        let view = drawn(&layout, focus);
+        assert!(!view.cut());
+        let Level { solid, ink, .. } = level(&view);
+        let (corners, marks): (Vec<&Quad>, Vec<&Quad>) = ink.iter().partition(|quad| is_corner(quad));
+        assert!(!marks.is_empty());
+        for Quad { rect: [[left, top], [right, bottom]], color, .. } in marks {
+            // In a pill's round end, or else on what is solid.
+            let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+            let mut under = corners.iter().copied().rev().chain(solid.iter().rev());
+            let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
+            assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));
+        }
+    }
+}

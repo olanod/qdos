@@ -1,17 +1,19 @@
-//! Bakes the font into `OUT_DIR/atlas.r8`, a signed distance field of one channel,
-//! and `OUT_DIR/font.rs`, its glyphs and metrics, which `lib.rs` includes.
+//! Bakes the font and the icons into `OUT_DIR/atlas.r8`, a signed distance field of
+//! one channel, and `OUT_DIR/font.rs`, the glyphs, the metrics and the icons' names,
+//! which `lib.rs` includes.
 //!
 //! Each glyph's outline is flattened into straight segments (`build/flatten.rs`).
 //! Each texel of its cell holds the exact distance from its centre to the nearest
-//! segment, inside where the outline winds around the centre (nonzero). The cells,
-//! and a disc whose middle is all inside, are packed on shelves.
+//! segment, inside where the outline winds around the centre (nonzero). An icon is
+//! its strokes, inside where near enough to one. The cells, and a disc whose middle
+//! is all inside, are packed on shelves.
 
 #[path = "build/flatten.rs"]
 mod flatten;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    env, fs, iter,
     path::Path,
 };
 
@@ -38,6 +40,16 @@ const WIDTH: usize = 1024;
 /// The disc's radius, in its cell of `DISC_CELL` texels a side.
 const DISC: f32 = 24.0;
 const DISC_CELL: usize = 64;
+/// The icons: the name of each, and its strokes, each a line through points of a
+/// square `GRID` a side, y down, and `STROKE` wide, about a stem of the font, with
+/// round ends and corners. One more is a line here, by name.
+const ICONS: &[(&str, &[&[Point]])] = &[
+    ("Check", &[&[[5.0, 12.5], [9.75, 17.25], [19.0, 7.0]]]),
+    ("ChevronDown", &[&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]]]),
+    ("ChevronRight", &[&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]]]),
+];
+const GRID: f32 = 24.0;
+const STROKE: f32 = 2.0;
 
 /// A shape's distance field, and where its top left is from the pen on the
 /// baseline, in texels, y down.
@@ -98,9 +110,10 @@ fn main() {
         }
     };
 
-    // The disc first, then each glyph once, as its characters point at it.
+    // The disc first, then the icons, then each glyph once, as its characters point at it.
     let disc = Cell { width: DISC_CELL, height: DISC_CELL, texels: disc(), at: [0.0; 2] };
-    let (mut cells, mut of_glyph, mut glyphs) = (vec![disc], BTreeMap::new(), Vec::new());
+    let (mut of_glyph, mut glyphs) = (BTreeMap::new(), Vec::new());
+    let mut cells: Vec<Cell> = iter::once(disc).chain(ICONS.iter().map(|(_, strokes)| icon(strokes))).collect();
     for c in charset {
         let Some((advance, id)) = shown(c) else { continue };
         let cell = id.and_then(|id| {
@@ -137,6 +150,11 @@ fn main() {
         });
         format!("Glyph {{ c: {c:?}, advance: {advance:?}, shape: {shape} }}")
     };
+    // An icon's square, an em a side, without the cell's padding.
+    let uvs: String = (ICONS.iter().zip(&places[1..]))
+        .map(|((name, _), at)| (name, uv(at.map(|at| at + PAD as usize), [EM as usize; 2])))
+        .map(|(name, uv)| format!("            Icon::{name} => {uv:?},\n"))
+        .collect();
     let replacement = glyphs.iter().find(|(c, ..)| *c == '\u{FFFD}').expect("U+FFFD");
     let table: String = glyphs.iter().map(|entry| format!("    {},\n", glyph(entry))).collect();
     let font = format!(
@@ -147,14 +165,20 @@ fn main() {
          pub const LINE_HEIGHT: f32 = {line_height:?};\n\
          pub const CH: f32 = {ch:?};\n\
          pub const DISC: Uv = {disc:?};\n\
+         pub const ROUND: Uv = {round:?};\n\
          pub const SOLID: Uv = {solid:?};\n\
+         #[derive(Clone, Copy, Debug, PartialEq, Eq)]\n\
+         pub enum Icon {{ {names} }}\n\
+         impl Icon {{\n    pub fn uv(self) -> Uv {{\n        match self {{\n{uvs}        }}\n    }}\n}}\n\
          pub const REPLACEMENT: Glyph = {replacement};\n\
          pub static GLYPHS: [Glyph; {count}] = [\n{table}];\n",
         ascender = f32::from(face.ascender()) / units,
         line_height = f32::from(face.ascender() - face.descender() + face.line_gap()) / units,
         ch = width('0'),
         disc = uv(places[0], [DISC_CELL; 2]),
+        round = uv(places[0].map(|at| at + DISC_CELL / 2 - DISC as usize), [2 * DISC as usize; 2]),
         solid = uv(places[0].map(|at| at + DISC_CELL / 2), [0; 2]),
+        names = ICONS.iter().map(|&(name, _)| name).collect::<Vec<_>>().join(", "),
         replacement = glyph(replacement),
         count = glyphs.len(),
     );
@@ -174,19 +198,35 @@ fn field(segments: &[[Point; 2]]) -> Cell {
         let p = [low[0] + (texel % width) as f32 + 0.5, low[1] + (texel / width) as f32 + 0.5];
         let (mut nearest, mut winding) = (f32::MAX, 0);
         for &[a, b] in segments {
-            let (ab, ap) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
-            let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1])).clamp(0.0, 1.0);
-            let off = [ap[0] - t * ab[0], ap[1] - t * ab[1]];
-            nearest = nearest.min(off[0] * off[0] + off[1] * off[1]);
+            nearest = nearest.min(distance(p, [a, b]));
             // Crossing the ray from p to the right, down or up.
-            if (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) / ab[1] * ab[0] > p[0] {
+            if (a[1] > p[1]) != (b[1] > p[1]) && a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) > p[0] {
                 winding += if b[1] > a[1] { 1 } else { -1 };
             }
         }
-        let distance = if winding == 0 { -nearest.sqrt() } else { nearest.sqrt() };
-        unorm(0.5 + distance / (2.0 * SPREAD))
+        let inside = if winding == 0 { -nearest } else { nearest };
+        unorm(0.5 + inside / (2.0 * SPREAD))
     });
     Cell { width, height, texels: texels.collect(), at: low }
+}
+
+/// The distance field of an icon of `strokes`, an em a side, in a cell padded all round.
+fn icon(strokes: &[&[Point]]) -> Cell {
+    let (side, texel) = ((EM + 2.0 * PAD) as usize, EM / GRID);
+    let texels = (0..side * side).map(|at| {
+        let p = [at % side, at / side].map(|at| (at as f32 + 0.5 - PAD) / texel);
+        let segments = strokes.iter().flat_map(|stroke| stroke.windows(2));
+        let nearest = segments.map(|ends| distance(p, [ends[0], ends[1]])).fold(f32::MAX, f32::min);
+        unorm(0.5 + (STROKE / 2.0 - nearest) * texel / (2.0 * SPREAD))
+    });
+    Cell { width: side, height: side, texels: texels.collect(), at: [0.0; 2] }
+}
+
+/// How far `p` is from the segment from `a` to `b`.
+fn distance(p: Point, [a, b]: [Point; 2]) -> f32 {
+    let (ab, ap) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+    let t = ((ap[0] * ab[0] + ap[1] * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1])).clamp(0.0, 1.0);
+    (ap[0] - t * ab[0]).hypot(ap[1] - t * ab[1])
 }
 
 /// A disc of radius `DISC` in the middle of its cell.

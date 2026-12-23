@@ -2,52 +2,58 @@
 //! scrolls show. The shell draws a layout again when it, the focus or a scroll
 //! changes.
 //!
-//! Drawn as themselves: `s4.column`, `s4.row`, `s4.text`, `s4.button`, `s4.scroll` (a
-//! column clipped to its box) and `s4.listbox`, a list of rows with a mark on the
-//! selected one. Any other widget is a column of its kind, faint, its text, if it has
-//! one, and what is in it. Text is plain: a link is not followable, and a heading is
-//! an `s4.text` in a `header` or `title` slot, set larger. A button's variant, and
-//! whether it is selected or expanded, are not shown. A `spatial.volume` draws
-//! nothing here: its rect is where the shell draws its boxes, in 3D, if all of it
-//! shows ([`View::volumes`]).
+//! What each kind of widget is made of is in [`kinds`](crate::kinds); here are only
+//! surfaces, texts and icons. A `spatial.volume` draws nothing: its rect is where the
+//! shell draws its boxes, in 3D, if all of it shows ([`View::volumes`]).
+//!
+//! A view is drawn in levels, each on a plane of its own. A level's solid quads are
+//! drawn first, then its ink over them all: texts, icons and round corners, which the
+//! GPU samples and blends, at over ten times the cost of a solid quad. So a surface
+//! over ink, as where one overlaps another, is all ink too, to hide it: what is in a
+//! surface keeps clear of its corners, to be cheap.
 //!
 //! Content is clipped to the panel and to the scrolls it is in, and only what shows
 //! is made. The shell keeps from one drawing to the next how far each scroll is
 //! scrolled ([`Scrolls`]), which the user may change. When the focus changes, each
 //! scroll it is in moves as little as shows it, the innermost first; when a list's
 //! selected row changes, or a scroll first shows, as little as shows that row. At
-//! most [`max_quads`] are drawn, in painter's order, covering at most
-//! `MAX_PANELS_FILLED` times the panel's area, and the work stops there: a text
-//! shows as far as it fits, a button or a row whole or not at all. Text is walked
-//! up to the clip's right, so a drawing walks at most the layout's text,
-//! `MAX_TEXT` bytes. A target shows where it is drawn, and a point finds what is
-//! drawn on top there.
+//! most [`max_quads`](crate::max_quads) are drawn, covering at most
+//! `MAX_PANELS_INKED` and `MAX_PANELS_FILLED` times the panel's area, and the work
+//! stops there: a text shows as far as it fits, what can be pressed whole or not at
+//! all. Text is walked up to the clip's right, so a drawing walks at most the layout's
+//! text, `MAX_TEXT` bytes. A target shows where it is drawn, and a point finds what
+//! is drawn on top there.
 
 use std::collections::BTreeMap;
 
 use s4_protocol::NodeId;
 
 use crate::{
-    Color, DISC, Quad, Rect, SOLID,
-    layout::{Item, Layout, TEXT, Target, Text, What},
+    Color, Quad, ROUND, Rect, Role, SOLID,
+    layout::{Item, Layout, Surface, Target, Text, What},
     quads,
 };
 
-/// How many times its panel's area a view's quads cover at most, in all, so that
-/// a hostile document cannot have the GPU fill the panel hundreds of times. A
-/// panel full of text and buttons, one focused, covers it less than twice: its
-/// background, the glyphs' quads, larger than their cells, and the buttons' boxes.
+/// How many times its panel's area a view's ink and its solid quads cover at most,
+/// each in all, so that a hostile document cannot have the GPU fill the panel
+/// hundreds of times. A panel full of text is inked less than once, and filled once
+/// by its background; what is on surfaces in surfaces, a few times.
+const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
 
-/// A panel's background, dim, as the glasses add light.
-pub const PANEL: Color = [24, 26, 32, 255];
-/// The colours of buttons, and of focus, the reticle's yellow.
-const BUTTON: Color = [64, 70, 86, 255];
-const DISABLED: Color = [36, 38, 44, 255];
-const FOCUS: Color = [255, 217, 51, 255];
-/// How wide the focus's outline is, in pixels, and the selected mark, in ems.
-const OUTLINE: f32 = 2.0;
-const MARK: f32 = 0.4;
+/// The panel's own surface, and how far beyond the panel it goes, so that a view that
+/// leaves no room around its text has it clear of the edge and of the round corners;
+/// how wide borders are, and the focus's ring and the gap in it; all in pixels. The
+/// ring is within its target's box, whose own surface is drawn smaller for it, so that
+/// neither the layout nor what is around it changes.
+const PANEL: Surface = Surface { fill: Some(Role::Panel), border: None, radius: 24.0 };
+const MARGIN: f32 = 24.0;
+const BORDER: f32 = 2.0;
+const RING: f32 = 3.0;
+const RING_GAP: f32 = 2.0;
+/// How far the parts of a surface go over each other, in pixels, so that rounding
+/// leaves no seam between them.
+const LAP: f32 = 1.0;
 
 /// What the shell keeps from one drawing of a panel to the next: how far each of
 /// its scrolls is scrolled, and the row of a list selected in it, by node; and the
@@ -75,18 +81,27 @@ impl Scrolls {
     }
 }
 
+/// What a view draws on one plane.
+#[derive(Debug, Default)]
+pub struct Level {
+    /// How far the plane is in front of the panel's, towards the viewer, in the
+    /// panel's pixels.
+    pub raise: f32,
+    /// Its opaque quads, all sampling the atlas at [`SOLID`], in painter's order; and
+    /// those drawn over them all, blended, in painter's order, some of them opaque.
+    pub solid: Vec<Quad>,
+    pub ink: Vec<Quad>,
+    /// What is under a point, in painter's order: targets, and the surfaces that
+    /// cover them.
+    hits: Vec<(Rect, Option<Target>)>,
+}
+
 /// A layout drawn.
 #[derive(Debug, Default)]
 pub struct View {
-    quads: Vec<Quad>,
-    /// What is left to draw: quads, and their area in pixels.
-    quads_left: usize,
-    area_left: f32,
+    levels: Vec<Level>,
     /// Every target, in the order of the tree, and where it shows, if it does.
     targets: Vec<(Target, Option<Rect>)>,
-    /// What is under a point, in painter's order: targets, and the disabled
-    /// buttons that cover them.
-    hits: Vec<(Rect, Option<Target>)>,
     /// The scrolls that show, and where.
     scrolls: Vec<(NodeId, Rect)>,
     /// The volumes that show whole, and where.
@@ -95,9 +110,9 @@ pub struct View {
 }
 
 impl View {
-    /// The quads, in the panel's pixels, in painter's order.
-    pub fn quads(&self) -> &[Quad] {
-        &self.quads
+    /// What it draws, the level nearest the viewer last.
+    pub fn levels(&self) -> &[Level] {
+        &self.levels
     }
 
     /// Every target, in the order of the tree, and where it shows, if it does: for
@@ -108,7 +123,8 @@ impl View {
 
     /// The target that shows at `point`, in the panel's pixels, if any.
     pub fn target(&self, point: [f32; 2]) -> Option<Target> {
-        self.hits.iter().rev().find(|(rect, _)| contains(rect, point)).and_then(|&(_, target)| target)
+        let mut hits = self.levels.iter().rev().flat_map(|level| level.hits.iter().rev());
+        hits.find(|(rect, _)| contains(rect, point)).and_then(|&(_, target)| target)
     }
 
     /// The scrolls that show, in the order of the tree, and where: for a user to
@@ -125,49 +141,92 @@ impl View {
         &self.volumes
     }
 
-    /// Whether anything was left out: a text cut, an item starved in the layout,
-    /// or what did not fit in [`max_quads`] or `MAX_PANELS_FILLED`. The chrome may
-    /// say so.
+    /// Whether anything was left out: a text cut, an item starved in the layout, or
+    /// what was past the bounds of what is drawn. The chrome may say so.
     pub fn cut(&self) -> bool {
         self.cut
     }
+}
 
-    /// Draws `item`, its box at `rect` and inside its padding `content`, clipped to
-    /// `clip`. None once the view is full.
-    fn draw(&mut self, item: &Item, rect: Rect, content: Rect, clip: Rect, focused: bool) -> Option<()> {
-        let [[left, _], _] = rect;
-        let [[content_left, content_top], [_, content_bottom]] = content;
+/// A level as it is drawn, clipped to `clip`, and what is left to draw of its view:
+/// quads, and the area of ink and of solid quads, in pixels.
+struct Pen {
+    level: Level,
+    clip: Rect,
+    /// Where ink is: a rectangle for each text, and for each other quad. A surface over
+    /// any is ink too, as that ink would show over it.
+    inked: Vec<Rect>,
+    /// Whether the surface being drawn is over ink.
+    over_ink: bool,
+    quads_left: usize,
+    ink_left: f32,
+    solid_left: f32,
+}
+
+impl Pen {
+    /// Draws `item`, its box at `rect` and inside its padding `content`, on what is
+    /// filled with `ground`. None once the view is full.
+    fn draw(&mut self, item: &Item, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match &item.what {
-            What::Box | What::Scroll | What::Volume => {}
-            What::Text(text) => self.text(text, content[0], clip)?,
-            What::Button { label, enabled } => {
-                self.outlined(rect, if *enabled { BUTTON } else { DISABLED }, focused, clip)?;
-                let lines = label.lines.len() as f32;
-                let label_top = (content_top + content_bottom - lines * label.line_height()) / 2.0;
-                self.text(label, [content_left, label_top], clip)?;
-            }
-            What::Row { text, selected, .. } => {
-                if focused {
-                    self.outlined(rect, PANEL, true, clip)?;
+            What::Scroll | What::Volume => Some(()),
+            What::Box(surface) => self.surface(rect, surface, ground, focused),
+            What::Text(text) => self.text(text, content[0]),
+            What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: role.color() }),
+        }
+    }
+
+    /// Draws `surface` at `rect`: its coats, each over the last and as far within it
+    /// as that one is to show. If `focused`, the focus's ring is the first, whatever
+    /// else it has.
+    fn surface(&mut self, rect: Rect, surface: &Surface, ground: Role, focused: bool) -> Option<()> {
+        let &Surface { fill, border, radius } = surface;
+        let ring = |role| focused.then_some(role);
+        let fill = fill.or(border.map(|_| ground));
+        // Most boxes only hold others: these need not look for ink under them.
+        if fill.is_none() && !focused {
+            return Some(());
+        }
+        let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), (border, BORDER), (fill, 0.0)];
+        let shown = intersect(rect, self.clip);
+        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
+        let mut within = 0.0;
+        for (role, width) in coats.into_iter().filter_map(|(role, width)| Some((role?, width))) {
+            self.round(inset(rect, within), radius - within, role)?;
+            within += width;
+        }
+        Some(())
+    }
+
+    /// Fills `rect`, its corners round by `radius`, or as far as its size allows: down
+    /// its middle, either side between the corners, and the corners, quarters of the
+    /// atlas's disc.
+    fn round(&mut self, rect: Rect, radius: f32, role: Role) -> Option<()> {
+        let ([[left, top], [right, bottom]], color) = (rect, role.color());
+        let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0);
+        let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
+        let sides = [[left, from_x + LAP], [to_x - LAP, right]];
+        self.solid([[from_x, top], [to_x, bottom]], color)?;
+        // The corners lap over all there is between them if it is that little.
+        for [from, to] in sides.into_iter().filter(|_| to_y - from_y > LAP) {
+            self.solid([[from, from_y], [to, to_y]], color)?;
+        }
+        for (y, [from_y, to_y]) in [(from_y, [top, from_y + LAP]), (to_y, [to_y - LAP, bottom])] {
+            for (x, [from_x, to_x]) in [from_x, to_x].into_iter().zip(sides) {
+                let disc = Quad { rect: inset([[x, y]; 2], -radius), uv: ROUND, color };
+                if let Some(corner) = clipped(disc, [[from_x, from_y], [to_x, to_y]]) {
+                    self.mark(corner)?;
                 }
-                if *selected {
-                    let [x, y] = [(left + content_left) / 2.0, content_top + text.line_height() / 2.0];
-                    let radius = MARK * text.size / 2.0;
-                    let mark = [[x - radius, y - radius], [x + radius, y + radius]];
-                    self.push(Quad { rect: mark, uv: DISC, color: TEXT }, clip)?;
-                }
-                self.text(text, content[0], clip)?;
             }
         }
         Some(())
     }
 
-    /// Draws `text`'s lines from `[left, top]`, clipped to `clip`: only the lines
-    /// and glyphs in the clip are made, walked up to its right. None once the view
-    /// is full.
-    fn text(&mut self, text: &Text, [left, top]: [f32; 2], clip: Rect) -> Option<()> {
-        let [[_, clip_top], [clip_right, clip_bottom]] = clip;
+    /// Draws `text`'s lines from `[left, top]`: only the lines and glyphs in the clip
+    /// are made, walked up to its right. None once the view is full.
+    fn text(&mut self, text: &Text, [left, top]: [f32; 2]) -> Option<()> {
+        let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
+        let before = self.level.ink.len();
         // The first line in the clip; `as` takes what is not a number to 0.
         let first = ((clip_top - top) / line_height).floor().max(0.0) as usize;
         for (line, at) in (first..).map_while(|line| text.line(line).map(|at| (line, at))) {
@@ -175,41 +234,74 @@ impl View {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [left, line_top], text.color);
+            let glyphs = quads(at, text.size, [left, line_top], text.role.color());
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
-                self.push(glyph, clip)?;
+                self.ink(glyph)?;
             }
         }
+        // A text of spaces covers nothing.
+        if self.level.ink.len() > before {
+            let end = [left + text.widest, top + text.lines.len() as f32 * line_height];
+            self.inked.push(intersect([[left, top], end], self.clip));
+        }
         Some(())
     }
 
-    /// Draws `rect` filled, and if `focused`, in the focus's outline.
-    fn outlined(&mut self, rect: Rect, fill: Color, focused: bool, clip: Rect) -> Option<()> {
-        if !focused {
-            return self.solid(rect, fill, clip);
+    /// Adds a solid quad, `rect` of `color`, as much of it as shows; or as ink, over ink.
+    /// None once the view is full: of quads, or of the area they fill.
+    fn solid(&mut self, rect: Rect, color: Color) -> Option<()> {
+        let quad = Quad { rect, uv: SOLID, color };
+        if self.over_ink {
+            return self.mark(quad);
         }
-        self.solid(rect, FOCUS, clip)?;
-        let [[left, top], [right, bottom]] = rect;
-        self.solid([[left + OUTLINE, top + OUTLINE], [right - OUTLINE, bottom - OUTLINE]], fill, clip)
-    }
-
-    fn solid(&mut self, rect: Rect, color: Color, clip: Rect) -> Option<()> {
-        self.push(Quad { rect, uv: SOLID, color }, clip)
-    }
-
-    /// Adds `quad` clipped to `clip`, if any of it shows. None once the view is
-    /// full: of quads, or of the area they cover.
-    fn push(&mut self, quad: Quad, clip: Rect) -> Option<()> {
-        let Some(quad) = clipped(quad, clip) else { return Some(()) };
-        let [[left, top], [right, bottom]] = quad.rect;
-        self.quads_left = self.quads_left.checked_sub(1)?;
-        self.area_left -= (right - left) * (bottom - top);
-        if self.area_left < 0.0 {
-            return None;
-        }
-        self.quads.push(quad);
+        let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
+        spend(&mut self.quads_left, &mut self.solid_left, quad.rect)?;
+        self.level.solid.push(quad);
         Some(())
     }
+
+    /// Adds `quad` to the ink, and where it is.
+    fn mark(&mut self, quad: Quad) -> Option<()> {
+        self.inked.extend(visible(intersect(quad.rect, self.clip)));
+        self.ink(quad)
+    }
+
+    /// Adds `quad` to the ink, as much of it as shows. None once the view is full: of
+    /// quads, or of the area inked.
+    fn ink(&mut self, quad: Quad) -> Option<()> {
+        let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
+        spend(&mut self.quads_left, &mut self.ink_left, quad.rect)?;
+        self.level.ink.push(quad);
+        Some(())
+    }
+}
+
+/// Takes a quad at `rect` from what is left of quads and of their area, if it fits.
+fn spend(quads: &mut usize, area: &mut f32, [[left, top], [right, bottom]]: Rect) -> Option<()> {
+    *quads = quads.checked_sub(1)?;
+    *area -= (right - left) * (bottom - top);
+    (*area >= 0.0).then_some(())
+}
+
+/// How the items in an item are drawn: how far up they are moved, their clip,
+/// whether they are in a scroll, and what is behind them.
+#[derive(Clone, Copy)]
+struct Inside {
+    up: f32,
+    clip: Rect,
+    scrolled: bool,
+    ground: Role,
+}
+
+/// Something to press, drawn whole or not at all: one past the last item in it, and
+/// how much was drawn before it.
+#[derive(Default)]
+struct Whole {
+    end: usize,
+    solid: usize,
+    ink: usize,
+    hits: usize,
+    targets: usize,
 }
 
 impl Layout {
@@ -219,43 +311,57 @@ impl Layout {
     pub fn draw(&self, focus: Option<Target>, scrolls: &mut Scrolls) -> View {
         let panel = self.panel;
         let [[left, top], [right, bottom]] = panel;
-        let mut view = View {
+        let area = (right - left) * (bottom - top);
+        let around = inset(panel, -MARGIN);
+        let mut pen = Pen {
+            level: Level::default(),
+            clip: around,
+            inked: Vec::new(),
+            over_ink: false,
             quads_left: self.max_quads,
-            area_left: MAX_PANELS_FILLED * (right - left) * (bottom - top),
-            cut: self.cut > 0 || self.starved > 0,
-            ..View::default()
+            ink_left: MAX_PANELS_INKED * area,
+            solid_left: MAX_PANELS_FILLED * area,
         };
-        let focused = focus.and_then(|focus| self.items.iter().position(|item| Target::of(item) == Some(focus)));
+        let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
+        let focused = focus.and_then(|focus| self.items.iter().position(|item| item.target == Some(focus)));
         let offsets = self.offsets(focused.filter(|_| scrolls.focus != focus), scrolls);
         scrolls.focus = focus;
-        let mut full = visible(panel).is_none() || view.solid(panel, PANEL, panel).is_none();
-        // How far up each item's children are moved, the clip they are in, and
-        // whether in a scroll.
-        let mut inside: Vec<(f32, Rect, bool)> = Vec::with_capacity(self.items.len());
+        let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
+        let mut whole = Whole::default();
+        let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
-            let (up, clip, scrolled) =
-                item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or((0.0, panel, false));
+            let on_panel = Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel };
+            let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
+            let Inside { up, clip, scrolled, ground } = within;
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            let target = Target::of(item);
+            if item.target.is_some() && i >= whole.end {
+                let Level { solid, ink, hits, .. } = &pen.level;
+                let [solid, ink, hits, targets] = [solid.len(), ink.len(), hits.len(), view.targets.len()];
+                whole = Whole { end: item.end, solid, ink, hits, targets };
+            }
             let mut shown = None;
-            if !item.starved && visible(intersect(ink(item, rect, content), clip)).is_some() {
-                let drawn_to = view.quads.len();
+            if !item.starved && visible(intersect(reach(item, rect, content), clip)).is_some() {
+                pen.clip = clip;
                 if full {
                     view.cut = true;
-                } else if view.draw(item, rect, content, clip, focused == Some(i)).is_some() {
+                } else if pen.draw(item, rect, content, ground, focused == Some(i)).is_some() {
                     shown = visible(intersect(rect, clip));
                 } else {
-                    // A text shows as far as it fits; a button or a row whole.
-                    if !matches!(item.what, What::Text(_)) {
-                        view.quads.truncate(drawn_to);
-                    }
                     (full, view.cut) = (true, true);
+                    if i < whole.end {
+                        pen.level.solid.truncate(whole.solid);
+                        pen.level.ink.truncate(whole.ink);
+                        pen.level.hits.truncate(whole.hits);
+                        view.targets.iter_mut().skip(whole.targets).for_each(|(_, shown)| *shown = None);
+                    }
                 }
             }
-            if let Some(rect) = shown.filter(|_| target.is_some() || matches!(item.what, What::Button { .. })) {
-                view.hits.push((rect, target));
+            let covers = matches!(item.what, What::Box(surface) if surface.fill.or(surface.border).is_some());
+            let holds = item.target.is_some() || covers;
+            if let Some(rect) = shown.filter(|_| holds) {
+                pen.level.hits.push((rect, item.target));
             }
-            if let Some(target) = target {
+            if let Some(target) = item.target {
                 view.targets.push((target, shown));
             }
             inside.push(match (&item.what, item.node) {
@@ -266,17 +372,25 @@ impl Layout {
                         // Cut by the panel rather than scrolled, or empty.
                         view.cut = true;
                     }
-                    (up, clip, scrolled)
+                    within
                 }
                 (What::Scroll, Some(node)) => {
                     if let Some(rect) = visible(intersect(rect, clip)).filter(|_| !item.starved) {
                         view.scrolls.push((node, rect));
                     }
-                    (up + offsets.get(i).copied().unwrap_or_default(), intersect(clip, rect), true)
+                    let up = up + offsets.get(i).copied().unwrap_or_default();
+                    Inside { up, clip: intersect(clip, rect), scrolled: true, ground }
                 }
-                _ => (up, clip, scrolled),
+                // What is on a surface, or in something to press, is not drawn beside it.
+                (What::Box(surface), _) => Inside {
+                    clip: if holds { intersect(clip, rect) } else { clip },
+                    ground: surface.fill.unwrap_or(ground),
+                    ..within
+                },
+                _ => within,
             });
         }
+        view.levels.push(pen.level);
         view
     }
 
@@ -292,8 +406,8 @@ impl Layout {
             let range = scroll + 1..item.end;
             let was = scrolls.scrolls.get(&node).copied();
             let mut rows = self.items.get(range.clone()).unwrap_or_default().iter().enumerate();
-            let row = rows.find_map(|(i, item)| match item.what {
-                What::Row { index, selected: true, .. } => Some((range.start + i, index)),
+            let row = rows.find_map(|(i, item)| match item.target {
+                Some(Target::Row { index, .. }) if item.selected => Some((range.start + i, index)),
                 _ => None,
             });
             let changed = |(_, index): &(usize, u64)| was.is_none_or(|was| was.selected != Some(*index));
@@ -356,7 +470,7 @@ impl Layout {
 
 /// Where `item`, its box at `rect` and inside its padding `content`, may draw: its
 /// box, and its text, which may go beyond it, with an em around for its glyphs.
-fn ink(item: &Item, rect: Rect, content: Rect) -> Rect {
+fn reach(item: &Item, rect: Rect, content: Rect) -> Rect {
     let Some(text) = item.what.text() else { return rect };
     let ([[left, top], [right, bottom]], [[from_x, from_y], _]) = (rect, content);
     let height = text.lines.len() as f32 * text.line_height();
@@ -388,10 +502,17 @@ fn intersect([[left, top], [right, bottom]]: Rect, [[clip_left, clip_top], [clip
     [[left.max(clip_left), top.max(clip_top)], [right.min(clip_right), bottom.min(clip_bottom)]]
 }
 
+/// `rect` with each side `by` nearer its middle.
+fn inset([[left, top], [right, bottom]]: Rect, by: f32) -> Rect {
+    [[left + by, top + by], [right - by, bottom - by]]
+}
+
 /// `rect` moved up by `up`.
 fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
     [[left, top - up], [right, bottom - up]]
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

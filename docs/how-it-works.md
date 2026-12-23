@@ -129,12 +129,15 @@ draws with.
   which its frame's boxes and then its quads' vertices are copied into, once its last
   frame is drawn: every box and every panel at its most.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
-  (`scene.rs`), in the shape of a signed distance field, one R8 texture uploaded as
-  the GPU opens: the atlas of `panels`, whose disc is the reticle's; a solid quad
-  samples the disc's middle. The edge fades over about a pixel, so that a stem of
-  text two pixels wide is solid, and quads blend by straight alpha. The opaque
-  quads that come first on a panel, such as its background, are drawn before the
-  others by a pipeline that neither samples nor blends, as they cover the most.
+  (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
+  texture uploaded as the GPU opens: the atlas of `panels`, whose disc is the
+  reticle's and every round corner's. Its edge fades over about a pixel, so that a
+  stem of text two pixels wide is solid, and it blends by straight alpha. Solid quads
+  are drawn by a pipeline that neither samples nor blends, over ten times as cheap by
+  area. A panel's quads are in levels, each on a plane of its own, raised from the
+  panel towards the viewer, its solid quads under its ink; every view has one level
+  for now. A frame draws a level of every panel at once, solid then ink, and the
+  reticle last: three draws an eye.
 - **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the
@@ -158,7 +161,8 @@ draws with.
   reaching 6 texels either side of an edge, for Latin-1, the font's General
   Punctuation, every space, a few symbols such as −, ≤ and €, and U+FFFD, the
   font's box, which any other character shows (it has no arrows and no check
-  mark). A character is a glyph, with no kerning or shaping. Text is measured and
+  mark); and with them the icons, from strokes written there. A character is a
+  glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
   on the glasses. A panel with no app's view has a label: qdos and the GPU's name
@@ -167,14 +171,20 @@ draws with.
   panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
   ([views.rs](../shell/src/views.rs)). The panel, 1292 by 861 pixels, is the
-  view's S4 viewport, 83 `ch` by 28 lines, and the view covers it exactly.
-  `panels::Layout` lays the app's document out once a revision, by taffy's flexbox
-  in S4's units, with bounded work, and draws it: quads clipped to the panel, at
-  most six times its area, and its targets, buttons and list rows
-  ([layout.rs](../support/panels/src/layout.rs), [view.rs](../support/panels/src/view.rs)).
+  view's S4 viewport, 83 `ch` by 28 lines, on a background that goes 24 pixels
+  beyond it. `panels::Layout` lays the app's document out once a revision, by taffy's
+  flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
+  each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
+  and one not drawn as itself yet as its kind's name and its text. It draws them as
+  quads clipped to the panel, what is blended at most twice its area and the solid
+  quads six times, and says where its targets are
+  ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
+  add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
+  focus has a brass ring within its box. `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest
-  document (a layout takes up to about 65 ms on the A733), and hands the frames
+  document (one took up to about 65 ms on the A733 when last measured, before
+  widgets had surfaces, which are more to lay out), and hands the frames
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, and says "connecting…", "content left out", or "ended" and why,
   in the shell's words.

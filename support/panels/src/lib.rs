@@ -1,7 +1,7 @@
 //! Panels: what the shell shows on a panel, in the panel's pixels, x right and y
-//! down: an app's S4 document as a [`Layout`], drawn as a [`View`]. Text is drawn
-//! from a signed distance field atlas of Atkinson Hyperlegible Regular that the
-//! build script bakes: no font is read at run time.
+//! down: an app's S4 document as a [`Layout`], drawn as a [`View`], coloured by [`Role`]. Text and icons are drawn from a signed distance field atlas of
+//! Atkinson Hyperlegible Regular and the icons' strokes that the build script bakes:
+//! no font is read at run time.
 //!
 //! Text is measured and wrapped in ems; [`quads`] sets a line at a size, the em in
 //! pixels, as a quad of the panel and of the [`ATLAS`] for each glyph. A character
@@ -16,9 +16,12 @@
 use std::iter;
 
 pub use layout::{Layout, MAX_QUADS, Target, max_quads};
-pub use view::{PANEL, Scrolls, View};
+pub use role::Role;
+pub use view::{Level, Scrolls, View};
 
+mod kinds;
 mod layout;
+mod role;
 mod view;
 
 mod font {
@@ -29,9 +32,12 @@ mod font {
 /// The font's metrics, in ems: how far its ascender reaches above the baseline,
 /// the height of a line, and the width of `0`.
 pub use font::{ASCENDER, CH, LINE_HEIGHT};
-/// The atlas's disc, for round marks, and a point of it where the field is all
-/// inside, for solid quads: its texels' neighbours are inside too.
+/// The atlas's disc, for round marks, and its middle, where the field is all inside,
+/// for solid quads: its texels' neighbours are inside too.
 pub use font::{DISC, SOLID};
+/// The disc without the field around it, whose quarters are a surface's corners;
+/// and the icons, each a square an em a side (`build.rs`).
+use font::{Icon, ROUND};
 
 /// A rectangle of the atlas, from its top left to its bottom right, each from (0,
 /// 0), the atlas's top left, to (1, 1), its bottom right.
@@ -49,7 +55,7 @@ pub struct Atlas {
     pub texels: &'static [u8],
 }
 
-/// The glyphs' atlas, with a disc.
+/// The glyphs' atlas, with the icons and a disc.
 pub static ATLAS: Atlas =
     Atlas { width: font::WIDTH, height: font::HEIGHT, texels: include_bytes!(concat!(env!("OUT_DIR"), "/atlas.r8")) };
 
@@ -306,6 +312,20 @@ mod tests {
             assert_eq!(texel(x, y), 0);
         }
         assert!(texel(x + 23, y) > 128 && texel(x + 24, y) < 128);
+        assert_eq!([at(ROUND[0]), at(ROUND[1])], [[x - 24, y - 24], [x + 24, y + 24]]);
+    }
+
+    /// An icon is its strokes: a chevron down is inside at its ends and its tip, and
+    /// outside between them, over and under it.
+    #[test]
+    fn an_icon_is_its_strokes() {
+        let [[left, top], [right, bottom]] = Icon::ChevronDown.uv();
+        let at = |[x, y]: [f32; 2]| {
+            let [u, v] = [left + (right - left) * x / 24.0, top + (bottom - top) * y / 24.0];
+            texel((u * ATLAS.width as f32) as usize, (v * ATLAS.height as f32) as usize)
+        };
+        assert!([[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]].into_iter().all(|on| at(on) > 128));
+        assert!([[12.0, 9.5], [12.0, 19.0], [2.0, 2.0]].into_iter().all(|off| at(off) < 128));
     }
 
     /// A line is as wide as its characters' advances.
