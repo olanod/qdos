@@ -20,8 +20,8 @@ qdos as built now: on a Radxa Cubie A7Z (Allwinner A733) with a LilyGO T4-S3
 
 ## Apps
 
-A distro declares its apps, each with a cargo package, its grants, whether it is
-optional and its conduits (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
+A distro declares its apps, each with a cargo package or a program built elsewhere, its
+grants, whether it is optional and its conduits (`distros/<name>.toml`, [qdboot/README.md](../qdboot/README.md)). The image
 carries each program at `/apps/<name>` and a manifest of the apps at
 `/etc/qdos/apps` (`postcard`, `qdos::apps`). The system process starts every app
 of the manifest, unless the manifest cannot be read or decoded, or fails the check

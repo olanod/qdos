@@ -153,10 +153,11 @@ impl Form {
 
     /// Loads the board and distro picked.
     fn load(&mut self) {
-        let profile = self.boards.path();
-        let distro = Distro::load(&self.distros.path()).map_err(|e| e.to_string());
+        let (profile, distro_profile) = (self.boards.path(), self.distros.path());
+        let distro = Distro::load(&distro_profile).map_err(|e| e.to_string());
         self.loaded = Board::load(&profile).map_err(|e| e.to_string()).and_then(|board| {
-            let programs = Programs::of(&board, &distro?, PROFILE).map_err(|e| format!("{}: {e}", profile.display()))?;
+            let programs = Programs::of(&board, &distro?, PROFILE)
+                .map_err(|e| format!("{} with {}: {e}", profile.display(), distro_profile.display()))?;
             Ok((board, programs))
         });
     }
@@ -236,8 +237,9 @@ impl Form {
         Step::Stay
     }
 
-    /// The form's values, if the image can be packed from them.
-    fn check(&self) -> Result<Choice, String> {
+    /// The form's values, if the image can be packed from them, as their files are now.
+    fn check(&mut self) -> Result<Choice, String> {
+        self.load();
         let (board, programs) = self.loaded.as_ref().map_err(Clone::clone)?;
         let profile = self.boards.path();
         programs.check(self.boards.name(), PROFILE, self.distros.name()).map_err(|e| e.to_string())?;

@@ -1843,6 +1843,7 @@ dependencies = [
  "getrandom 0.4.2",
  "gpt",
  "lzma-rust2",
+ "object",
  "pico-args",
  "qdos",
  "ratatui",
