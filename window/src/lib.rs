@@ -173,8 +173,8 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        let Some(open) = self.open.take() else { return };
-        let window = &open.window;
+        let Some(closing) = self.open.take() else { return };
+        let window = &closing.window;
         if !window.is_maximized() && window.fullscreen().is_none() {
             let size = window.inner_size().to_logical::<u32>(window.scale_factor());
             size::keep(&self.settings.id, size.into());
