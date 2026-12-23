@@ -30,8 +30,7 @@ use qdos::{
     Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
     display, glasses, input,
-    sound::{self, Way},
-    system,
+    sound, system,
 };
 use rustix::fs::fstat;
 use tokio::{
@@ -383,9 +382,8 @@ impl Connection {
             return None;
         }
         if let Some(device) = taken(&update) {
-            let held = self.held.remove(&device)?;
-            if held.stays() {
-                self.held.insert(device, held);
+            if !self.held.get(&device)?.stays() {
+                self.held.remove(&device);
             }
         }
         let (update, held) = match update {
@@ -448,10 +446,7 @@ fn event_needs(event: &Event) -> Option<Grant> {
         Event::Input(_) => Some(Grant::Input),
         Event::Glasses(_) => Some(Grant::Glasses),
         Event::Sound(sound::Event::Added(sound::StreamInfo { id, .. }) | sound::Event::Removed(id)) => {
-            Some(match id.way {
-                Way::Microphone => Grant::Microphone,
-                Way::Speaker => Grant::Speaker,
-            })
+            Some(id.way.into())
         }
         Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
@@ -490,7 +485,7 @@ mod tests {
     };
 
     use conduits::{DecodeError, Message, encode};
-    use qdos::{AppEnd, apps};
+    use qdos::{AppEnd, apps, sound::Way};
     use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use tokio::{task::JoinHandle, time::timeout};
@@ -568,7 +563,8 @@ mod tests {
                     let node = node(*id);
                     let _ = std::fs::remove_file(&node);
                     mknodat(CWD, &node, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
-                    let open = |flags| rustix::fs::open(&node, flags | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty());
+                    let flags = OFlags::NONBLOCK | OFlags::CLOEXEC;
+                    let open = |way| rustix::fs::open(&node, way | flags, Mode::empty());
                     (open(OFlags::RDONLY)?, open(OFlags::WRONLY)?.into())
                 }
                 _ => io::pipe().map(|(file, writer)| (file.into(), writer))?,
@@ -794,7 +790,7 @@ mod tests {
     }
 
     fn sounds(bus: &Bus, id: sound::StreamId) {
-        let info = sound::StreamInfo { id, card: "Pro".into(), glasses: None };
+        let info = sound::StreamInfo { id, name: "Pro".into(), glasses: None };
         bus.lock().retain(format!("sound/{id}"), sound::Event::Added(info));
     }
 

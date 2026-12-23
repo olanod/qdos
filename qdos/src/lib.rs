@@ -156,7 +156,8 @@ pub enum Update {
     /// read-write and non-blocking, for the app to set up. It fails with `ENODEV` once
     /// the card is gone. The kernel can neither revoke it nor open it twice: when the
     /// stream comes again, after `Lagged` for one, this is the same open file, as the
-    /// app left it.
+    /// app left it. So an app that still uses the stream drops this copy: to set it up
+    /// anew would end what the first one plays or records.
     Sound {
         info: sound::StreamInfo,
         #[serde(with = "conduits::fd")]
@@ -173,8 +174,8 @@ pub enum Update {
     /// The answer to the request `id`.
     Reply { id: u32, reply: Reply },
     /// Events were lost, and the devices and leases given were taken back, but for
-    /// the sound streams: the state follows, as events, and replaces what was known. The conduits are not
-    /// events, and stay.
+    /// the sound streams: the state follows, as events, and replaces what was known. The
+    /// conduits are not events, and stay.
     Lagged,
 }
 
@@ -206,7 +207,10 @@ macro_rules! from {
         })*
     };
 }
-from!(System: system, Storage: storage, Network: network, Display: display, Glasses: glasses, Input: input, Sound: sound, Apps: apps);
+from! {
+    System: system, Storage: storage, Network: network, Display: display,
+    Glasses: glasses, Input: input, Sound: sound, Apps: apps
+}
 
 #[cfg(test)]
 mod tests {

@@ -271,7 +271,10 @@ mod tests {
                 vec![app("a", &[Microphone]), app("b", &[Microphone])],
                 Err(Invalid::Shared(Microphone, vec![name("a"), name("b")])),
             ),
-            (vec![app("a", &[Speaker]), app("b", &[Speaker])], Err(Invalid::Shared(Speaker, vec![name("a"), name("b")]))),
+            (
+                vec![app("a", &[Speaker]), app("b", &[Speaker])],
+                Err(Invalid::Shared(Speaker, vec![name("a"), name("b")])),
+            ),
         ];
         for (apps, expected) in cases {
             assert_eq!(check(&apps), expected, "{apps:?}");

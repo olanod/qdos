@@ -464,7 +464,7 @@ fn plugged(glasses: &glasses::GlassesInfo) -> String {
 fn heard(stream: &sound::StreamInfo) -> String {
     let way = format!("{:?}", stream.id.way).to_lowercase();
     let glasses = stream.glasses.as_ref().map(|name| format!(", of glasses {name}")).unwrap_or_default();
-    format!("sound {} added: {way} of {:?}{glasses}", stream.id, stream.card)
+    format!("sound {} added: {way} of {:?}{glasses}", stream.id, stream.name)
 }
 
 fn ready(display: &display::DisplayInfo) -> String {
