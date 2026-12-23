@@ -8,7 +8,7 @@ mod front;
 mod keys;
 mod look;
 
-use std::{error::Error, path::Path, process::Command, time::Instant};
+use std::{array, error::Error, process::Command, time::Instant};
 
 use qdos_shell::{Result, failed, gpu};
 use winit::{
@@ -17,6 +17,7 @@ use winit::{
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
+    platform::wayland::WindowAttributesExtWayland,
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
 };
@@ -24,15 +25,41 @@ use winit::{
 use apps::Apps;
 use front::Front;
 
-/// The window's size as it opens, and the least, where a panel's text is still easy to read.
-const SIZE: LogicalSize<u32> = LogicalSize::new(1280, 800);
-const LEAST: LogicalSize<u32> = LogicalSize::new(800, 600);
 /// How many lines of text a notch of a wheel scrolls.
 const NOTCH: f32 = 3.0;
 
-/// Runs `apps`, and shows their views, each named as its program is, in a window until it is
-/// closed, which ends them.
-pub fn run(apps: Vec<Command>) -> Result<()> {
+/// The longest side a window may ask for, in the desktop's pixels.
+const MOST: u32 = 8192;
+
+/// How the desktop has the window.
+pub struct Settings {
+    pub title: String,
+    /// The name of the program's `.desktop` file, without that ending: the desktop has the
+    /// window's icon from there, and groups its windows by it.
+    pub id: String,
+    /// Its size as it opens, and the least it may have, in the desktop's own pixels.
+    pub size: [u32; 2],
+    pub least: [u32; 2],
+}
+
+impl Settings {
+    /// Of a size where a panel's text is easy to read, and the least still is.
+    pub fn new(title: &str, id: &str) -> Settings {
+        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600] }
+    }
+
+    /// Its `size` and the `least`, as far as a window can have them.
+    fn sizes(&self) -> [LogicalSize<u32>; 2] {
+        let least = self.least.map(|side| side.clamp(1, MOST));
+        let size: [u32; 2] = array::from_fn(|side| self.size[side].clamp(least[side], MOST));
+        [size.into(), least.into()]
+    }
+}
+
+/// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
+/// window until it is closed, which ends them, or all have ended. Should one have crashed, this
+/// then fails, and the window says so once none is left.
+pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
@@ -40,28 +67,31 @@ pub fn run(apps: Vec<Command>) -> Result<()> {
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(SIZE.into(), wake),
+        front: Front::new(settings.size, wake.clone()),
+        settings,
         apps: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
         failed: None,
     };
-    for app in apps {
-        let name = Path::new(app.get_program()).file_name().unwrap_or_default().to_string_lossy().into_owned();
-        shell.front.connect(&name, shell.apps.start(&name, app)?);
+    for (name, app) in apps {
+        // It names threads too, which it cannot with a NUL in it.
+        let name = name.as_ref().replace('\0', "");
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
     }
     events.run_app(&mut shell)?;
-    shell.failed.map_or(Ok(()), Err)
+    shell.failed.map_or_else(|| shell.apps.went(), Err)
 }
 
 /// The shell, and its window once the desktop lets it open.
 struct Shell {
+    settings: Settings,
     front: Front,
     apps: Apps,
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
-    /// What ended it, if not the user.
+    /// What ended it, if not the user or its apps.
     failed: Option<Box<dyn Error>>,
 }
 
@@ -74,7 +104,7 @@ struct Open {
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, desktop: &ActiveEventLoop) {
         if self.open.is_none() {
-            match Open::new(desktop) {
+            match Open::new(&self.settings, desktop) {
                 Ok(open) => {
                     self.front.resize(open.window.inner_size().into());
                     self.open = Some(open);
@@ -118,9 +148,15 @@ impl ApplicationHandler for Shell {
         }
     }
 
-    /// After whatever happened: asks for a frame if one is due, but of a window with no size.
+    /// After whatever happened: closes the window once all apps ended, or says that one crashed;
+    /// and asks for a frame if one is due, but of a window with no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
-        self.apps.reap();
+        if self.apps.reap() {
+            match self.apps.went() {
+                Ok(()) => return desktop.exit(),
+                Err(e) => self.front.say(&e.to_string()),
+            }
+        }
         let Some(Open { window, .. }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         let due = self.front.due().filter(|_| !size.contains(&0));
@@ -148,8 +184,13 @@ impl Shell {
 }
 
 impl Open {
-    fn new(desktop: &ActiveEventLoop) -> Result<Open> {
-        let window = Window::default_attributes().with_title("qdos").with_inner_size(SIZE).with_min_inner_size(LEAST);
+    fn new(settings: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
+        let [size, least] = settings.sizes();
+        // A NUL in either makes winit panic.
+        let [title, id] = [&settings.title, &settings.id].map(|text| text.replace('\0', ""));
+        let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
+        // The class on X11 too.
+        let window = window.with_name(&id, &id);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());
         let extensions = ash_window::enumerate_required_extensions(display).map_err(failed("no Vulkan for windows"))?;
@@ -169,5 +210,22 @@ impl Open {
         let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
         front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever sizes are asked for, a window can have them, and is no smaller than its least.
+    #[test]
+    fn a_window_has_a_size() {
+        for (size, least, has) in [
+            ([1600, 1000], [800, 600], [[1600, 1000], [800, 600]]),
+            ([0, 300], [0, 600], [[1, 600], [1, 600]]),
+            ([u32::MAX, 1000], [0, u32::MAX], [[MOST, MOST], [1, MOST]]),
+        ] {
+            assert_eq!(Settings { size, least, ..Settings::new("", "") }.sizes(), has.map(LogicalSize::from));
+        }
     }
 }
