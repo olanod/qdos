@@ -27,8 +27,20 @@
 //! vol.set_all_percent(75)?;
 //! # Ok::<(), rusty_alsa::Error>(())
 //! ```
+//!
+//! What a device says of itself is untrusted input: the crate denies indexing, `unwrap`,
+//! `expect` and `panic` outside tests. The kernel's calls are its only `unsafe`.
 
 #![no_std]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic
+    )
+)]
 #![cfg_attr(not(feature = "std"), allow(unused_imports))]
 
 #[cfg(feature = "alloc")]

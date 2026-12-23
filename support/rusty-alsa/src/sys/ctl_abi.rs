@@ -3,6 +3,9 @@
 //! All value accessors use `from_ne_bytes`/`to_ne_bytes` instead of pointer
 //! casts to avoid alignment UB on byte-aligned union buffers.
 
+use crate::error::{Error, Result};
+use crate::sys::{bytes_at, text};
+
 pub const ELEM_NAME_MAXLEN: usize = 44;
 
 /// `struct snd_ctl_card_info`
@@ -61,12 +64,7 @@ impl SndCtlElemId {
 
     /// Extract name as a string slice (up to first NUL).
     pub fn name_str(&self) -> &str {
-        let len = self
-            .name
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(ELEM_NAME_MAXLEN);
-        core::str::from_utf8(&self.name[..len]).unwrap_or("")
+        text(&self.name)
     }
 }
 
@@ -140,11 +138,8 @@ impl SndCtlElemInfo {
     /// For integer type: extract (min, max, step).
     /// Layout: 3 × `long` (i64 on 64-bit).
     pub fn integer_range(&self) -> (i64, i64, i64) {
-        (
-            i64::from_ne_bytes(self.value[0..8].try_into().unwrap()),
-            i64::from_ne_bytes(self.value[8..16].try_into().unwrap()),
-            i64::from_ne_bytes(self.value[16..24].try_into().unwrap()),
-        )
+        let long = |at| bytes_at(&self.value, at).map_or(0, i64::from_ne_bytes);
+        (long(0), long(8), long(16))
     }
 
     /// For integer64 type: extract (min, max, step).
@@ -156,7 +151,7 @@ impl SndCtlElemInfo {
     /// For enumerated type: number of items.
     /// Layout: items: u32, item: u32, name: [u8; 64], ...
     pub fn enum_items(&self) -> u32 {
-        u32::from_ne_bytes(self.value[0..4].try_into().unwrap())
+        bytes_at(&self.value, 0).map_or(0, u32::from_ne_bytes)
     }
 
     /// Set the item index for querying an enum item name.
@@ -166,9 +161,7 @@ impl SndCtlElemInfo {
 
     /// For enumerated type: item name (after ELEM_INFO ioctl with item set).
     pub fn enum_item_name(&self) -> &str {
-        let name_bytes = &self.value[8..72]; // 64 bytes starting at offset 8
-        let len = name_bytes.iter().position(|&b| b == 0).unwrap_or(64);
-        core::str::from_utf8(&name_bytes[..len]).unwrap_or("")
+        text(&self.value[8..72]) // 64 bytes starting at offset 8
     }
 }
 
@@ -196,28 +189,38 @@ impl SndCtlElemValue {
 
     /// Get integer value at channel index.
     /// Layout: long value[128] → 128 × i64 on 64-bit.
-    pub fn get_integer(&self, channel: u32) -> i64 {
-        let offset = channel as usize * 8;
-        i64::from_ne_bytes(self.value[offset..offset + 8].try_into().unwrap())
+    pub fn get_integer(&self, channel: u32) -> Result<i64> {
+        self.get(channel).map(i64::from_ne_bytes)
     }
 
     /// Set integer value at channel index.
-    pub fn set_integer(&mut self, channel: u32, val: i64) {
-        let offset = channel as usize * 8;
-        self.value[offset..offset + 8].copy_from_slice(&val.to_ne_bytes());
+    pub fn set_integer(&mut self, channel: u32, val: i64) -> Result<()> {
+        self.set(channel, val.to_ne_bytes())
     }
 
     /// Get enumerated item index at channel.
     /// Layout: unsigned int item[128] → 128 × u32.
-    pub fn get_enum(&self, channel: u32) -> u32 {
-        let offset = channel as usize * 4;
-        u32::from_ne_bytes(self.value[offset..offset + 4].try_into().unwrap())
+    pub fn get_enum(&self, channel: u32) -> Result<u32> {
+        self.get(channel).map(u32::from_ne_bytes)
     }
 
     /// Set enumerated item index at channel.
-    pub fn set_enum(&mut self, channel: u32, item: u32) {
-        let offset = channel as usize * 4;
-        self.value[offset..offset + 4].copy_from_slice(&item.to_ne_bytes());
+    pub fn set_enum(&mut self, channel: u32, item: u32) -> Result<()> {
+        self.set(channel, item.to_ne_bytes())
+    }
+
+    /// The value of `N` bytes at `channel`. How many channels an element has is what
+    /// its device says, and may be more than the value holds.
+    fn get<const N: usize>(&self, channel: u32) -> Result<[u8; N]> {
+        bytes_at(&self.value, channel as usize * N).ok_or(Error::InvalidParam)
+    }
+
+    fn set<const N: usize>(&mut self, channel: u32, val: [u8; N]) -> Result<()> {
+        let from = self.value.get_mut(channel as usize * N..);
+        *from
+            .and_then(<[u8]>::first_chunk_mut)
+            .ok_or(Error::InvalidParam)? = val;
+        Ok(())
     }
 
     /// Get byte data slice (first 512 bytes of the value union).
@@ -228,5 +231,38 @@ impl SndCtlElemValue {
     /// Get mutable byte data slice (first 512 bytes of the value union).
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.value[..512]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_read_and_written_as_far_as_they_go() {
+        let mut value = SndCtlElemValue::zeroed();
+        assert_eq!(value.set_integer(127, -7), Ok(()));
+        assert_eq!(value.get_integer(127), Ok(-7));
+        assert_eq!(value.set_enum(255, 7), Ok(()));
+        assert_eq!(value.get_enum(255), Ok(7));
+
+        for channel in [256, u32::MAX] {
+            assert_eq!(value.get_integer(channel), Err(Error::InvalidParam));
+            assert_eq!(value.set_integer(channel, 1), Err(Error::InvalidParam));
+            assert_eq!(value.get_enum(channel), Err(Error::InvalidParam));
+            assert_eq!(value.set_enum(channel, 1), Err(Error::InvalidParam));
+        }
+    }
+
+    #[test]
+    fn a_name_ends_at_its_nul_or_its_end() {
+        let mut id = SndCtlElemId::zeroed();
+        assert_eq!(id.name_str(), "");
+        id.name[..4].copy_from_slice(b"Mic\0");
+        assert_eq!(id.name_str(), "Mic");
+        id.name = [b'x'; ELEM_NAME_MAXLEN];
+        assert_eq!(id.name_str().len(), ELEM_NAME_MAXLEN);
+        id.name = [0xff; ELEM_NAME_MAXLEN];
+        assert_eq!(id.name_str(), "");
     }
 }

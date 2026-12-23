@@ -6,14 +6,12 @@
 //!                                                              └─ stop() ┘
 //! ```
 
-use core::ffi::CStr;
 use core::marker::PhantomData;
-use core::mem::ManuallyDrop;
 
 use rustix::fd::{AsFd, OwnedFd};
 
 use super::config::Config;
-use super::format::Sample;
+use super::format::{Format, Sample};
 use crate::error::{Error, Result};
 use crate::sys::{self, ioctl as cmd, ioctl_none, ioctl_update, pcm_abi::*};
 
@@ -26,7 +24,7 @@ mod sealed {
 /// Sealed trait for PCM direction. Implemented by [`Playback`] and [`Capture`].
 pub trait Dir: sealed::Sealed {
     #[doc(hidden)]
-    const SUFFIX: u8;
+    const SUFFIX: char;
     #[doc(hidden)]
     const IS_PLAYBACK: bool;
 }
@@ -35,7 +33,7 @@ pub trait Dir: sealed::Sealed {
 pub struct Playback;
 impl sealed::Sealed for Playback {}
 impl Dir for Playback {
-    const SUFFIX: u8 = b'p';
+    const SUFFIX: char = 'p';
     const IS_PLAYBACK: bool = true;
 }
 
@@ -43,7 +41,7 @@ impl Dir for Playback {
 pub struct Capture;
 impl sealed::Sealed for Capture {}
 impl Dir for Capture {
-    const SUFFIX: u8 = b'c';
+    const SUFFIX: char = 'c';
     const IS_PLAYBACK: bool = false;
 }
 
@@ -69,6 +67,7 @@ pub struct Pcm<S, D: Dir> {
     period_size: usize,
     buffer_size: usize,
     channels: u32,
+    format: Option<Format>,
     _marker: PhantomData<(S, D)>,
 }
 
@@ -100,10 +99,9 @@ impl Pcm<Open, Capture> {
 
 fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
     use rustix::fs::{Mode, OFlags, open};
-    let mut buf = [0u8; 40];
-    let path = pcm_path(&mut buf, card, device, D::SUFFIX);
+    let path = sys::path(format_args!("/dev/snd/pcmC{card}D{device}{}", D::SUFFIX))?;
     let fd = open(
-        path,
+        path.as_bytes(),
         OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     )
@@ -113,6 +111,7 @@ fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
         period_size: 0,
         buffer_size: 0,
         channels: 0,
+        format: None,
         _marker: PhantomData,
     })
 }
@@ -121,11 +120,16 @@ fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
 
 impl<D: Dir> Pcm<Open, D> {
     /// Configure hardware parameters and transition to `Configured` state.
+    ///
+    /// Fails with [`Error::InvalidParam`] if the device does not take them as they are.
     pub fn configure(self, cfg: Config) -> Result<Pcm<Configured, D>> {
+        if cfg.rate == 0 || cfg.channels == 0 {
+            return Err(Error::InvalidParam);
+        }
         let mut hw = SndPcmHwParams::any();
 
-        hw.masks[HW_PARAM_ACCESS].set_only(ACCESS_RW_INTERLEAVED);
-        hw.masks[HW_PARAM_FORMAT].set_only(cfg.format as u32);
+        hw.masks[HW_PARAM_ACCESS] = SndMask::only(ACCESS_RW_INTERLEAVED);
+        hw.masks[HW_PARAM_FORMAT] = SndMask::only(cfg.format as u32);
         hw.intervals[HW_PARAM_CHANNELS] = SndInterval::exact(cfg.channels);
         hw.intervals[HW_PARAM_RATE] = SndInterval::exact(cfg.rate);
 
@@ -155,12 +159,12 @@ impl<D: Dir> Pcm<Open, D> {
 
         unsafe { ioctl_update::<{ cmd::PCM_SW_PARAMS }, _>(&self.fd, &mut sw) }?;
 
-        let (fd, ..) = self.into_parts();
         Ok(Pcm {
-            fd,
+            fd: self.fd,
             period_size,
             buffer_size,
             channels: cfg.channels,
+            format: Some(cfg.format),
             _marker: PhantomData,
         })
     }
@@ -214,16 +218,18 @@ impl<D: Dir> Pcm<Running, D> {
 
     /// Available frames in the ring buffer.
     pub fn avail(&self) -> Result<usize> {
-        let mut sync = SndPcmSyncPtr::zeroed();
-        sync.flags = 1; // SNDRV_PCM_SYNC_PTR_HWSYNC
+        let mut sync = SndPcmSyncPtr {
+            flags: 1, // SNDRV_PCM_SYNC_PTR_HWSYNC
+            ..Default::default()
+        };
         unsafe { ioctl_update::<{ cmd::PCM_SYNC_PTR }, _>(&self.fd, &mut sync) }?;
 
         let avail = if D::IS_PLAYBACK {
             self.buffer_size
-                .wrapping_add(sync.hw_ptr())
-                .wrapping_sub(sync.appl_ptr())
+                .wrapping_add(sync.hw_ptr)
+                .wrapping_sub(sync.appl_ptr)
         } else {
-            sync.hw_ptr().wrapping_sub(sync.appl_ptr())
+            sync.hw_ptr.wrapping_sub(sync.appl_ptr)
         };
         Ok(avail.min(self.buffer_size))
     }
@@ -255,14 +261,10 @@ impl<D: Dir> Pcm<Running, D> {
 impl Pcm<Running, Playback> {
     /// Write interleaved audio samples. Returns number of frames written.
     ///
-    /// # Panics
-    /// Panics if `data.len()` is not a multiple of the channel count.
+    /// Fails with [`Error::InvalidParam`] if `data` does not end with a whole frame, and
+    /// with [`Error::WrongType`] if `S` is not the format configured.
     pub fn write<S: Sample>(&mut self, data: &[S]) -> Result<usize> {
-        assert!(
-            data.len().is_multiple_of(self.channels as usize),
-            "data length must be a multiple of channel count"
-        );
-        let frames = data.len() / self.channels as usize;
+        let frames = self.frames::<S>(data.len())?;
         let mut xfer = SndXferi {
             result: 0,
             buf: data.as_ptr() as *const u8,
@@ -278,14 +280,10 @@ impl Pcm<Running, Playback> {
 impl Pcm<Running, Capture> {
     /// Read interleaved audio samples. Returns number of frames read.
     ///
-    /// # Panics
-    /// Panics if `data.len()` is not a multiple of the channel count.
+    /// Fails with [`Error::InvalidParam`] if `data` does not end with a whole frame, and
+    /// with [`Error::WrongType`] if `S` is not the format configured.
     pub fn read<S: Sample>(&mut self, data: &mut [S]) -> Result<usize> {
-        assert!(
-            data.len().is_multiple_of(self.channels as usize),
-            "data length must be a multiple of channel count"
-        );
-        let frames = data.len() / self.channels as usize;
+        let frames = self.frames::<S>(data.len())?;
         let mut xfer = SndXferi {
             result: 0,
             buf: data.as_mut_ptr() as *const u8,
@@ -319,46 +317,80 @@ impl<S, D: Dir> Pcm<S, D> {
         self.channels
     }
 
-    fn transition<T>(self) -> Pcm<T, D> {
-        let (fd, period_size, buffer_size, channels) = self.into_parts();
-        Pcm {
-            fd,
-            period_size,
-            buffer_size,
-            channels,
-            _marker: PhantomData,
+    /// The frames in `len` samples of `T`: the kernel reads or writes as many bytes as
+    /// the format configured has in them, so both must be right.
+    fn frames<T: Sample>(&self, len: usize) -> Result<usize> {
+        let channels = self.channels as usize;
+        if self.format != Some(T::FORMAT) {
+            return Err(Error::WrongType);
         }
+        if !len.is_multiple_of(channels) {
+            return Err(Error::InvalidParam);
+        }
+        Ok(len / channels)
     }
 
-    /// Deconstruct without running Drop (transfers OwnedFd ownership).
-    fn into_parts(self) -> (OwnedFd, usize, usize, u32) {
-        let me = ManuallyDrop::new(self);
-        unsafe {
-            (
-                core::ptr::read(&me.fd),
-                me.period_size,
-                me.buffer_size,
-                me.channels,
-            )
+    fn transition<T>(self) -> Pcm<T, D> {
+        Pcm {
+            fd: self.fd,
+            period_size: self.period_size,
+            buffer_size: self.buffer_size,
+            channels: self.channels,
+            format: self.format,
+            _marker: PhantomData,
         }
     }
 }
 
-// -- Path helpers --
+#[cfg(test)]
+mod tests {
+    use rustix::fs::{Mode, OFlags, open};
 
-/// Format `/dev/snd/pcmC{card}D{device}{suffix}\0` into a stack buffer.
-fn pcm_path(buf: &mut [u8; 40], card: u32, device: u32, suffix: u8) -> &CStr {
-    let mut i = 0;
-    for &b in b"/dev/snd/pcmC" {
-        buf[i] = b;
-        i += 1;
+    use super::*;
+
+    /// A stream over a file that is no sound device, as if it was configured.
+    fn pcm<S, D: Dir>(channels: u32, format: Option<Format>) -> Pcm<S, D> {
+        Pcm {
+            fd: open("/dev/null", OFlags::RDWR, Mode::empty()).unwrap(),
+            period_size: 0,
+            buffer_size: 0,
+            channels,
+            format,
+            _marker: PhantomData,
+        }
     }
-    i += sys::fmt_u32(&mut buf[i..], card);
-    buf[i] = b'D';
-    i += 1;
-    i += sys::fmt_u32(&mut buf[i..], device);
-    buf[i] = suffix;
-    i += 1;
-    buf[i] = 0;
-    CStr::from_bytes_with_nul(&buf[..i + 1]).unwrap()
+
+    /// ENOTTY: the call got to the file, which knows no such request.
+    const NOT_SOUND: Error = Error::Os(25);
+
+    #[test]
+    fn samples_that_are_no_whole_frames_are_refused() {
+        let mut playback = pcm::<Running, Playback>(2, Some(Format::S16Le));
+        assert_eq!(playback.write(&[0i16; 3]), Err(Error::InvalidParam));
+        assert_eq!(playback.write(&[0i16; 4]), Err(NOT_SOUND));
+
+        let mut capture = pcm::<Running, Capture>(2, Some(Format::S16Le));
+        assert_eq!(capture.read(&mut [0i16; 3]), Err(Error::InvalidParam));
+        assert_eq!(capture.read(&mut [0i16; 4]), Err(NOT_SOUND));
+    }
+
+    #[test]
+    fn samples_of_another_format_are_refused() {
+        let mut playback = pcm::<Running, Playback>(1, Some(Format::S32Le));
+        assert_eq!(playback.write(&[0i16; 4]), Err(Error::WrongType));
+        assert_eq!(playback.write(&[0f32; 4]), Err(Error::WrongType));
+
+        let mut capture = pcm::<Running, Capture>(1, Some(Format::S32Le));
+        assert_eq!(capture.read(&mut [0i16; 4]), Err(Error::WrongType));
+        assert_eq!(capture.read(&mut [0i32; 4]), Err(NOT_SOUND));
+    }
+
+    #[test]
+    fn a_config_of_zeros_is_refused() {
+        for (rate, channels) in [(0, 2), (48000, 0)] {
+            let config = Config::new(rate, channels, Format::S16Le);
+            let configured = pcm::<Open, Capture>(0, None).configure(config);
+            assert_eq!(configured.err(), Some(Error::InvalidParam));
+        }
+    }
 }
