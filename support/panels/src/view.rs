@@ -78,9 +78,12 @@ const MOVERS: usize = 64;
 /// What a view draws on one plane.
 #[derive(Debug, Default)]
 pub struct Level {
-    /// How far the plane is in front of the panel's, towards the viewer, in the
-    /// panel's pixels.
-    pub raise: f32,
+    /// How far the plane is in front of the panel (`height.rs`). Its quads are to
+    /// cover what they do in the layout, as much smaller as they are nearer: so what is under a
+    /// point of the panel goes by no height.
+    pub height: f32,
+    /// Where it is laid out, unless it is the panel's own.
+    pub rect: Rect,
     /// The node it is of, unless it is the panel's own.
     pub node: Option<NodeId>,
     /// Its opaque quads, all sampling the atlas at [`SOLID`], in painter's order; and
@@ -108,22 +111,6 @@ pub struct Moving {
     pub left: f32,
     /// And from its right: how far to that side what goes over may come from.
     pub right: f32,
-}
-
-/// Where the user looks on a panel: where the look meets its plane, in its pixels, and how
-/// far it moves there for each pixel nearer the viewer the plane is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gaze {
-    pub at: [f32; 2],
-    pub nearer: [f32; 2],
-}
-
-impl Gaze {
-    /// Where the look meets the plane raised by `raise`.
-    fn on(self, raise: f32) -> [f32; 2] {
-        let Gaze { at: [x, y], nearer: [across, down] } = self;
-        [x + raise * across, y + raise * down]
-    }
 }
 
 /// A layout drawn.
@@ -154,22 +141,21 @@ impl View {
         self.targets.iter().any(|&(at, shown)| at == target && shown.is_some())
     }
 
-    /// The target that shows where `gaze` looks, if any.
-    pub fn target(&self, gaze: Gaze) -> Option<Target> {
-        let mut levels = self.levels.iter().rev().map(|level| (&level.hits, gaze.on(level.raise)));
-        let hit = levels.find_map(|(hits, point)| hits.iter().rfind(|(rect, _)| contains(rect, point)));
+    /// The target that shows where the user looks `at` the panel, if any, on whichever level.
+    pub fn target(&self, at: [f32; 2]) -> Option<Target> {
+        let hit = self.levels.iter().rev().find_map(|level| level.hits.iter().rfind(|(rect, _)| contains(rect, at)));
         hit.and_then(|&(_, target)| target)
     }
 
-    /// Scrolls the innermost scroll where `gaze` looks that has more that way, `by` so many
-    /// pixels: down, or up if negative, as a mouse's wheel does. The focus stays. None
+    /// Scrolls the innermost scroll with more that way, where the user looks `at` the panel, `by`
+    /// so many pixels: down, or up if negative, as a mouse's wheel does. The focus stays. None
     /// scrolls that is under an open menu, popover or dialog.
-    pub fn scroll(&self, kept: &mut Kept, gaze: Gaze, by: f64) {
+    pub fn scroll(&self, kept: &mut Kept, at: [f32; 2], by: f64) {
         let way = if by < 0.0 { Way::Up } else { Way::Down };
-        let scroll = self.levels.iter().rev().find_map(|level| {
-            let at = gaze.on(level.raise);
-            level.scrolls.iter().rfind(|(rect, node)| contains(rect, at) && kept.more(*node, way))
-        });
+        let scroll =
+            self.levels.iter().rev().find_map(|level| {
+                level.scrolls.iter().rfind(|(rect, node)| contains(rect, at) && kept.more(*node, way))
+            });
         if let Some(&(_, node)) = scroll {
             kept.scroll_by(node, way, by.abs());
         }
@@ -597,13 +583,14 @@ impl Drawing<'_> {
     fn level(&mut self, stand: Stand) {
         let targets = self.view.targets.len();
         self.pen.dimmed = stand.under;
-        self.pen.level.raise = stand.raise;
+        self.pen.level.height = stand.height;
         let mut placed = None;
         if let Some((at, item)) = stand.root.and_then(|at| Some((at, self.layout.items.get(at)?))) {
             let Some(place) = self.place(item) else { return };
             self.pen.level.node = item.node;
-            // Its boxes may stand further out than the level.
-            let shows = moved(inset(item.rect, -stand.raise), place.up);
+            self.pen.level.rect = moved(item.rect, place.up);
+            // Its boxes may stand further out than the level, which an eye aside sees aside.
+            let shows = inset(self.pen.level.rect, -self.layout.line);
             self.view.volumes.retain(|&(_, volume)| visible(intersect(volume, shows)).is_none());
             placed = Some((at, place));
         }
@@ -718,7 +705,7 @@ impl Drawing<'_> {
                         self.view.volumes.push((node, rect));
                     } else if !scrolled || visible(rect).is_none() || stand.root.is_some() {
                         // Cut by the panel rather than scrolled, or empty; or on a level that
-                        // is raised, as a volume's boxes stand on the panel.
+                        // is in front, as a volume's boxes stand on the panel.
                         self.view.cut = true;
                     }
                     within

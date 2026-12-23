@@ -12,7 +12,8 @@
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
 //! boxes of its volumes in front of it, or a line of the shell's own, or nothing at all;
-//! and a small reticle on the head, which turns with it and shows over everything.
+//! and a small reticle on the head, which turns with it, as far as what it is on, and shows
+//! over everything.
 //! Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
@@ -26,7 +27,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, GOES, Gaze, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Role, SWAY, SWING, TURN, Uv};
+use panels::{CH, Color, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Rect, Role, SWAY, SWING, TURN, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -43,6 +44,11 @@ const HALF_HEIGHT: f32 = PANEL_PIXELS[1] as f32 * PIXEL / 2.0;
 /// A panel's pixel, in metres: about one of the Air 2 Pro's at the ring's distance,
 /// where they show 47 pixels a degree.
 const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
+/// How far a panel's middle is from the eye that faces it, 2.42 m.
+const FAR: f32 = RADIUS + NECK.to_eye[2];
+/// How far apart the eyes are, in a panel's pixels, 68: the height of what is half as far as its
+/// panel (`panels`' `height.rs`).
+const EYES: f32 = NECK.ipd / PIXEL;
 /// The size of a view's body text, the em in pixels.
 const BODY: f32 = 24.0;
 /// What an app's view has of a panel: its pixels, and as many `ch` across and
@@ -64,14 +70,13 @@ pub(crate) const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
 const STEEP: f32 = 60f32.to_radians();
-/// How far ahead of the eyes the reticle is, and half the side of its quad. It is
-/// as far as the panel faced is from the head's eye facing its
-/// middle, 2.42 m, so that two eyes see it as one where they look at the panel:
-/// in its middle exactly, and anywhere on it within 1.6 pixels, the most at its
-/// top corners. Its quad is 28 of the glasses' pixels across, its ring 19 of them, 0.4°,
-/// drawn 2 wide with a pixel of rim either side: a small letter of body text shows in it.
-const RETICLE_AT: f32 = RADIUS + NECK.to_eye[2];
-const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * RETICLE_AT / RADIUS;
+/// Half the side of the reticle's quad where it is `FAR`; elsewhere it is made to look as large.
+/// The quad is 28 of the glasses' pixels across, its ring 19 of them, 0.4°, drawn 2 wide with a
+/// pixel of rim either side: a small letter of body text shows in it.
+const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
+/// How much higher the reticle is than what it is on, as `panels`' `height.rs` has it: a hair, to
+/// be over it.
+const HAIR: f32 = 0.2;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
@@ -150,20 +155,31 @@ impl Went {
 pub struct Level {
     /// The panel it is on, by its place in the ring.
     pub panel: usize,
+    /// Its middle, in the panel's pixels, which comes straight to the eye as it rises.
+    pub middle: [f32; 2],
     pub solid: Vec<Vertex>,
     pub ink: Vec<Vertex>,
     /// Which of its quads move, and how each came to where it rests; and how the level came
     /// in front of the panel.
     pub moving: Vec<(Moving, Went)>,
     pub rose: Went,
+    /// Where it is on the panel, and how high.
+    pub surfaces: Vec<(Rect, f32)>,
 }
 
 impl Level {
-    /// `level` on `panel`, as far in front of it as it is raised, at rest.
+    /// `level` on `panel`, as far in front of it as its height says, at rest.
     pub fn new(panel: usize, level: &panels::Level) -> Level {
-        let [solid, ink] = [&level.solid, &level.ink].map(|quads| placed(panel, level.raise, quads));
+        let [solid, ink] = [&level.solid, &level.ink].map(|quads| {
+            let mut vertices = placed(panel, quads);
+            nearer(&mut vertices, panel, level.height);
+            vertices
+        });
         let moving = level.moving.iter().map(|moving| (moving.clone(), Went::default())).collect();
-        Level { panel, solid, ink, moving, rose: Went::default() }
+        let [[left, top], [right, bottom]] = level.rect;
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let surfaces = vec![(level.rect, level.height)];
+        Level { panel, middle, solid, ink, moving, surfaces, ..Level::default() }
     }
 
     /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
@@ -175,7 +191,6 @@ impl Level {
     /// `time`: in parts, copied only where they are not at rest.
     fn parts(&self, blended: bool, time: Duration) -> Vec<Cow<'_, [Vertex]>> {
         let vertices = if blended { &self.ink } else { &self.solid };
-        let [x, _, z] = frame(self.panel).1.map(|a| a * PIXEL);
         // How far through each is, as the sine and the cosine of a turn.
         let [turned, (swung, _)] =
             [TURN, SWING].map(|period| (TAU * time.div_duration_f64(period).fract() as f32).sin_cos());
@@ -191,8 +206,8 @@ impl Level {
             let mut moved = moved.to_vec();
             match moving.motion {
                 Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned)),
-                Motion::Swings => shift(&mut moved, [x, z], (moving.left / 2.0).min(SWAY) * swung),
-                Motion::Goes(_) => shift(&mut moved, [x, z], went.away(time)),
+                Motion::Swings => shift(&mut moved, self.panel, (moving.left / 2.0).min(SWAY) * swung),
+                Motion::Goes(_) => shift(&mut moved, self.panel, went.away(time)),
             }
             parts.extend([Cow::Borrowed(still), Cow::Owned(moved)]);
             rest = end;
@@ -200,7 +215,7 @@ impl Level {
         parts.push(Cow::Borrowed(&vertices[rest..]));
         let rises = self.rose.away(time);
         if rises != 0.0 {
-            parts.iter_mut().for_each(|part| shift(part.to_mut(), [-z, x], rises));
+            parts.iter_mut().for_each(|part| come(part.to_mut(), self.panel, rises, self.middle));
         }
         parts
     }
@@ -211,11 +226,58 @@ fn rests(motion: Motion, went: Went, time: Duration) -> bool {
     matches!(motion, Motion::Goes(_)) && went.away(time) == 0.0
 }
 
-/// Moves `vertices` by so many `pixels`, each `[x, z]` of the world.
-fn shift(vertices: &mut [Vertex], [x, z]: [f32; 2], pixels: f32) {
+/// Moves `vertices` in front of `panel` to its right by so many of the `pixels` that they cover.
+fn shift(vertices: &mut [Vertex], panel: usize, pixels: f32) {
+    let (_, across) = frame(panel);
     for Vertex { at, .. } in vertices {
-        (at[0], at[2]) = (at[0] + pixels * x, at[2] + pixels * z);
+        let from = distance(panel, *at);
+        *at = std::array::from_fn(|i| at[i] + pixels * PIXEL * from * across[i]);
     }
+}
+
+/// Has `vertices` come nearer to the eye that faces their `panel`, so much higher: as much smaller
+/// about that eye as they are nearer, so they cover what they did.
+fn nearer(vertices: &mut [Vertex], panel: usize, height: f32) {
+    let eye = facing_eye(panel);
+    for Vertex { at, .. } in vertices {
+        let from = distance(panel, *at);
+        let to = higher(from, height);
+        *at = std::array::from_fn(|i| eye[i] + (at[i] - eye[i]) * to / from);
+    }
+}
+
+/// Has `vertices` come straight to that eye, so much higher, as what is on the panel at `middle`
+/// does, in its pixels: as large as they are, and so they cover more.
+fn come(vertices: &mut [Vertex], panel: usize, height: f32, middle: [f32; 2]) {
+    let (eye, middle) = (facing_eye(panel), on_panel(panel, middle));
+    for Vertex { at, .. } in vertices {
+        let from = distance(panel, *at);
+        let by = higher(from, height) - from;
+        *at = std::array::from_fn(|i| at[i] + (middle[i] - eye[i]) * by);
+    }
+}
+
+/// How far what is `far` from the eye is once it is so much higher, both as parts of how far the
+/// panel is: heights add up in what one eye sees beside the other, which goes by one over that.
+fn higher(far: f32, height: f32) -> f32 {
+    1.0 / (1.0 / far + height / EYES)
+}
+
+/// How far `at` is from the eye that faces `panel`, as a part of how far the panel is.
+fn distance(panel: usize, at: [f32; 3]) -> f32 {
+    (towards(panel, at) + NECK.to_eye[2]) / FAR
+}
+
+/// The eye that faces the middle of `panel`.
+fn facing_eye(panel: usize) -> [f32; 3] {
+    let (_, [x, _, z]) = frame(panel);
+    [-z, 0.0, x].map(|a| a * NECK.to_eye[2])
+}
+
+/// How far `v` goes the way from the origin to the middle of `panel`.
+fn towards(panel: usize, [x, _, z]: [f32; 3]) -> f32 {
+    let (_, across) = frame(panel);
+    x * across[2] - z * across[0]
 }
 
 /// Turns a `quad`, a square, clockwise round its middle, by an angle of this sine and cosine.
@@ -239,6 +301,16 @@ pub struct Shown {
 }
 
 impl Shown {
+    /// How far in front of its panel what shows is that the user looks `at`, in pixels between the
+    /// eyes.
+    fn height(&self, at: [f32; 2]) -> f32 {
+        let on = |[from, to]: Rect| (0..2).all(|i| (from[i]..to[i]).contains(&at[i]));
+        let nearest = |level: &Level| {
+            level.surfaces.iter().filter(|(rect, _)| on(*rect)).map(|&(_, height)| height).reduce(f32::max)
+        };
+        self.levels.iter().rev().find_map(nearest).unwrap_or(0.0)
+    }
+
     /// Whether it is `other`, and not another handed over since.
     pub fn is(&self, other: &Shown) -> bool {
         Arc::ptr_eq(&self.levels, &other.levels) && Arc::ptr_eq(&self.boxes, &other.boxes)
@@ -282,15 +354,52 @@ pub struct Scene<'a> {
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,
-    /// The colour behind it all, and whether the reticle shows ahead.
+    /// The colour behind it all, and how far ahead of the eyes the reticle is, if it shows.
     pub background: [f32; 4],
-    pub reticle: bool,
+    pub reticle: Option<f32>,
+}
+
+/// The reticle on its way over things: it is on the nearest one along the look, for two eyes to
+/// see it as one with that. It glides from one to the next, for users saw one that jumps, or is
+/// at another depth than what it is on, as beside the page, not as moving over it. Over no panel
+/// it stays as far as it was.
+pub struct Reticle {
+    /// The panel it is on, and how far in front of that.
+    on: Option<(usize, f32)>,
+    /// How far ahead of the eyes it is, in metres, and how it came there.
+    far: f32,
+    went: Went,
+}
+
+impl Default for Reticle {
+    fn default() -> Reticle {
+        Reticle { on: None, far: FAR, went: Went::default() }
+    }
+}
+
+impl Reticle {
+    /// How far ahead of the eyes it is in `scene`, whose head has `panel` ahead, of those `shown`.
+    pub fn at(&mut self, scene: &Scene, panel: usize, shown: &[Option<Shown>; PANELS]) -> f32 {
+        let looks = shown.get(panel).and_then(Option::as_ref).zip(gaze(scene.orientation, panel));
+        let on = looks.map(|(shown, at)| (panel, shown.height(at) + HAIR));
+        if let Some((panel, height)) = on {
+            // From the eye along the look, to the plane that is so high over the panel.
+            let there = higher(1.0, height) - distance(panel, eye(scene.orientation));
+            let there = there * FAR / towards(panel, scene.orientation.rotate([0.0, 0.0, -1.0]));
+            if self.on != on {
+                self.went = Went { from: self.far - there, since: scene.time };
+            }
+            self.far = there + self.went.away(scene.time);
+        }
+        self.on = on;
+        self.far
+    }
 }
 
 /// The reticle, a ring ahead of the eyes to look through, over its rim, which is dark for
 /// the ring to show on what is bright.
 static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
-    let top_left = [-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT];
+    let top_left = [-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -FAR];
     let (across, down) = ([2.0 * RETICLE_HALF_SIDE, 0.0, 0.0], [0.0, -2.0 * RETICLE_HALF_SIDE, 0.0]);
     [(Role::Panel, RIM), (Role::Focus, RING)].map(|(role, uv)| quad(top_left, across, down, role.color(), uv)).concat()
 });
@@ -298,7 +407,7 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 impl<'a> Scene<'a> {
     /// The scene of what is `shown` on each panel at `time`, seen as `orientation` turns the
     /// head, through `fov`, by both eyes side by side on a screen of the size `stereo`, if
-    /// any: over the dark of glasses, with the reticle.
+    /// any: over the dark of glasses, with the reticle as far as a panel faced.
     pub fn new(
         time: Duration,
         orientation: Quat,
@@ -307,7 +416,7 @@ impl<'a> Scene<'a> {
         shown: &'a [Option<Shown>; PANELS],
     ) -> Scene<'a> {
         let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
-        Scene { time, orientation, fov, stereo, world, boxes, background: DARK, reticle: true }
+        Scene { time, orientation, fov, stereo, world, boxes, background: DARK, reticle: Some(FAR) }
     }
 }
 
@@ -338,8 +447,11 @@ impl Scene<'_> {
                 runs.push(Run { blended, on_head: false, parts });
             }
         }
-        if self.reticle {
-            runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
+        if let Some(ahead) = self.reticle {
+            // As large to the eye, however far.
+            let placed = |vertex: &Vertex| Vertex { at: vertex.at.map(|at| at * ahead / FAR), ..*vertex };
+            let parts = vec![RETICLE.iter().map(placed).collect()];
+            runs.push(Run { blended: true, on_head: true, parts });
         }
         runs
     }
@@ -390,14 +502,11 @@ fn eye(orientation: Quat) -> [f32; 3] {
     [PIVOT[0] + x, PIVOT[1] + y, PIVOT[2] + z]
 }
 
-/// `quads`, in the pixels of `panel`, from its top left, placed in the world, `raise`
-/// pixels in front of the panel.
-pub fn placed(panel: usize, raise: f32, quads: &[Quad]) -> Vec<Vertex> {
-    let ([x, y, z], across) = frame(panel);
-    // The way out of the panel, to the viewer: across it, turned a quarter.
-    let [x, z] = [x - across[2] * raise * PIXEL, z + across[0] * raise * PIXEL];
+/// `quads`, in the pixels of `panel`, from its top left, placed on it in the world.
+pub fn placed(panel: usize, quads: &[Quad]) -> Vec<Vertex> {
+    let (_, across) = frame(panel);
     let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], slant, uv, color }| {
-        let top_left = [x + left * PIXEL * across[0], y - top * PIXEL, z + left * PIXEL * across[2]];
+        let top_left = on_panel(panel, [left, top]);
         let [mut right, mut down] = [right - left, slant[0]].map(|by| across.map(|a| a * by * PIXEL));
         (right[1], down[1]) = (right[1] - slant[1] * PIXEL, (top - bottom) * PIXEL);
         quad(top_left, right, down, color, uv)
@@ -424,39 +533,39 @@ pub fn ahead(orientation: Quat, was: usize) -> usize {
 }
 
 /// Where the eyes look on `panel`, as `orientation` turns the head: under the reticle.
-pub fn gaze(orientation: Quat, panel: usize) -> Option<Gaze> {
+pub fn gaze(orientation: Quat, panel: usize) -> Option<[f32; 2]> {
     gaze_towards(orientation, [0.0, 0.0, -1.0], panel)
 }
 
 /// Where the eye, as `orientation` turns the head, looks on `panel`, in its pixels from its
 /// top left, if it looks towards `look`, in the head's frame; none if the look misses the
-/// panel. What is raised from the panel is nearer the eye, so the look meets it elsewhere:
-/// as much nearer to straight ahead of the eye as it is nearer.
-pub fn gaze_towards(orientation: Quat, look: [f32; 3], panel: usize) -> Option<Gaze> {
+/// panel. What is in front of the panel is taken to be where it covers that: so an eye sees it
+/// that faces the panel's middle, and any other but for a few pixels.
+pub fn gaze_towards(orientation: Quat, look: [f32; 3], panel: usize) -> Option<[f32; 2]> {
     let (look, eye) = (orientation.rotate(look), eye(orientation));
     let (top_left, across) = frame(panel);
-    // How far the look goes the way to the panel's middle, whose plane is
-    // `RADIUS` that way from the origin: none if it goes away.
-    let towards = |v: [f32; 3]| v[0] * across[2] - v[2] * across[0];
+    // The panel's plane is `RADIUS` that way from the origin: a look that goes away misses it.
+    let towards = |v| towards(panel, v);
     if towards(look) <= 0.0 {
         return None;
     }
     let distance = RADIUS - towards(eye);
-    let on_panel = |at: [f32; 3]| {
-        let off: [f32; 3] = std::array::from_fn(|i| at[i] - top_left[i]);
-        [(off[0] * across[0] + off[2] * across[2]) / PIXEL, -off[1] / PIXEL]
-    };
-    let at = on_panel(std::array::from_fn(|i| eye[i] + look[i] * distance / towards(look)));
-    let ahead = on_panel(eye);
-    let nearer = std::array::from_fn(|i| (ahead[i] - at[i]) * PIXEL / distance);
+    let off: [f32; 3] = std::array::from_fn(|i| eye[i] + look[i] * distance / towards(look) - top_left[i]);
+    let at = [(off[0] * across[0] + off[2] * across[2]) / PIXEL, -off[1] / PIXEL];
     let within = at.iter().zip(PANEL_PIXELS).all(|(&at, side)| (0.0..side as f32).contains(&at));
-    within.then_some(Gaze { at, nearer })
+    within.then_some(at)
 }
 
 /// The top left of `panel`, and the way across it to its right, a unit.
 fn frame(panel: usize) -> ([f32; 3], [f32; 3]) {
     let (sin, cos) = (panel as f32 * TAU / PANELS as f32).sin_cos();
     ([-sin * RADIUS - cos * HALF_WIDTH, HALF_HEIGHT, -cos * RADIUS + sin * HALF_WIDTH], [cos, 0.0, -sin])
+}
+
+/// Where in the world the pixel of `panel` is that is so far right and down from its top left.
+fn on_panel(panel: usize, [x, y]: [f32; 2]) -> [f32; 3] {
+    let (top_left, across) = frame(panel);
+    [top_left[0] + x * PIXEL * across[0], top_left[1] - y * PIXEL, top_left[2] + x * PIXEL * across[2]]
 }
 
 /// A rectangle from `top_left`, `across` to its right and `down` to its bottom, as
@@ -600,8 +709,8 @@ pub(crate) mod tests {
         assert!(near(shown(&world, second).0, [0.0, 0.0, NEAR / (2.5 - AHEAD)]));
         let ([x, y, _], front) = shown(&world, [0.0, 0.0, -2.5]);
         assert!(x > 1.0 && y.abs() < 1e-4 && front, "{x}");
-        assert!(near(shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0, [0.0, 0.0, 1.0]));
-        assert_eq!(shown(&on_head, [0.2, -0.1, -RETICLE_AT]).0[2], 1.0);
+        assert!(near(shown(&on_head, [0.0, 0.0, -FAR]).0, [0.0, 0.0, 1.0]));
+        assert_eq!(shown(&on_head, [0.2, -0.1, -FAR]).0[2], 1.0);
     }
 
     /// Side by side, each eye has its half of the screen, of the aspect one picture
@@ -641,12 +750,12 @@ pub(crate) mod tests {
                 shown(&eye.world, std::array::from_fn(|i| middle[i] + look[i] * distance)).0[0]
             };
             let (projection, near_by) = (projection(FOV, ASPECT)[0][0], 1.3);
-            for distance in [near_by, RETICLE_AT] {
+            for distance in [near_by, FAR] {
                 let expected = projection * NECK.ipd / 2.0 / distance;
                 assert!((x(left_eye, distance) - expected).abs() < 1e-5, "{distance}");
                 assert!((x(right_eye, distance) + expected).abs() < 1e-5, "{distance}");
             }
-            assert!(x(left_eye, near_by) > x(left_eye, RETICLE_AT) && x(right_eye, near_by) < x(right_eye, RETICLE_AT));
+            assert!(x(left_eye, near_by) > x(left_eye, FAR) && x(right_eye, near_by) < x(right_eye, FAR));
         }
     }
 
@@ -658,21 +767,21 @@ pub(crate) mod tests {
     fn side_by_side_the_reticle_meets_on_the_look() {
         for v in [[0.1, 0.7, 0.0], [0.0, FRAC_PI_4, 0.0], [-0.4, -2.0, 0.1]] {
             let orientation = Quat::from_rotation_vector(v);
-            let (middle, look) = (eye(orientation), orientation.rotate([0.0, 0.0, -RETICLE_AT]));
+            let (middle, look) = (eye(orientation), orientation.rotate([0.0, 0.0, -FAR]));
             let on_look = std::array::from_fn(|i| middle[i] + look[i]);
             for eye in looking(orientation).eyes(STEREO) {
-                let ([x, y, depth], _) = shown(&eye.on_head, [0.0, 0.0, -RETICLE_AT]);
+                let ([x, y, depth], _) = shown(&eye.on_head, [0.0, 0.0, -FAR]);
                 let ([look_x, look_y, _], _) = shown(&eye.world, on_look);
                 assert!(near([x, y, depth], [look_x, look_y, 1.0]), "{v:?} {eye:?}");
                 assert!(x.abs() > 1e-3, "{x}");
-                assert_eq!(shown(&eye.on_head, [0.2, -0.1, -RETICLE_AT]).0[2], 1.0);
+                assert_eq!(shown(&eye.on_head, [0.2, -0.1, -FAR]).0[2], 1.0);
             }
         }
         for panel in 0..PANELS {
             let facing = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
             let middle = on_panel(panel, PANEL_PIXELS.map(|side| side as f32 / 2.0));
             let from_eye = minus(middle, eye(facing));
-            assert!((dot(from_eye, from_eye).sqrt() - RETICLE_AT).abs() < 1e-5, "{panel}");
+            assert!((dot(from_eye, from_eye).sqrt() - FAR).abs() < 1e-5, "{panel}");
         }
     }
 
@@ -830,12 +939,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Where `placed` puts `point`, in the pixels of `panel`, in the world.
-    fn on_panel(panel: usize, point: [f32; 2]) -> [f32; 3] {
-        let rect = [point, point.map(|c| c + 1.0)];
-        placed(panel, 0.0, &[Quad { rect, slant: [0.0; 2], uv: SOLID, color: [0; 4] }])[5].at
-    }
-
     /// The upright head, turned and pitched, whose look from the eye goes through
     /// `target`: found by turning it so again and again, as the eye moves little as
     /// the head turns.
@@ -857,7 +960,7 @@ pub(crate) mod tests {
         for panel in 0..PANELS {
             let middle = [width / 2.0, height / 2.0];
             let at = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
-            assert!(gaze(at, panel).is_some_and(|gaze| close(gaze.at, middle)), "{panel}: {:?}", gaze(at, panel));
+            assert!(gaze(at, panel).is_some_and(|at| close(at, middle)), "{panel}: {:?}", gaze(at, panel));
             // A quarter turn aside, and behind.
             for other in [2, 4] {
                 assert_eq!(gaze(at, (panel + other) % PANELS), None, "{panel}");
@@ -871,14 +974,8 @@ pub(crate) mod tests {
             ];
             for (inside, past) in edges {
                 let orientation = facing(on_panel(panel, inside));
-                let Some(Gaze { at, nearer }) = gaze(orientation, panel) else { panic!("{panel}: {inside:?}") };
+                let Some(at) = gaze(orientation, panel) else { panic!("{panel}: {inside:?}") };
                 assert!(close(at, inside), "{panel}: {inside:?} {at:?}");
-                // And on a plane 100 pixels nearer, in the middle of the screen too.
-                let there = std::array::from_fn(|i| at[i] + 100.0 * nearer[i]);
-                let raised =
-                    placed(panel, 100.0, &[Quad { rect: [there; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] }])[0].at;
-                let ([x, y, _], front) = shown(&one(orientation).world, raised);
-                assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{panel}: {inside:?} {x} {y}");
                 assert_eq!(gaze(facing(on_panel(panel, past)), panel), None, "{panel}: {past:?}");
             }
         }
@@ -886,9 +983,9 @@ pub(crate) mod tests {
 
     /// The reticle covers the gaze: whichever way the head turns, the pixel of the
     /// gaze shows in the middle of the screen, where the reticle's middle is. Side
-    /// by side, each eye sees the reticle's middle within 1.6 pixels of where it
-    /// sees the gaze, anywhere on the panel faced, to its edges and corners, so
-    /// both eyes meet on it there.
+    /// by side, both eyes meet on it as far as they do on what is there, or a hair
+    /// before that, anywhere on the panel faced, to its edges and corners, however far
+    /// in front of the panel that is.
     #[test]
     fn the_reticle_covers_the_gaze() {
         // Every degree round, and pitched a little; and facing each panel's pixels
@@ -911,22 +1008,99 @@ pub(crate) mod tests {
         let (mut shown_on, mut worst) = (0, 0.0f32);
         for (orientation, panel) in round.chain(across) {
             let Eye { world, on_head, .. } = one(orientation);
-            let [x, y, _] = shown(&on_head, [0.0, 0.0, -RETICLE_AT]).0;
-            assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
             let panel = panel.unwrap_or_else(|| ahead(orientation, 0));
-            let Some(Gaze { at: point, .. }) = gaze(orientation, panel) else { continue };
+            let Some(point) = gaze(orientation, panel) else { continue };
             shown_on += 1;
             let ([x, y, _], front) = shown(&world, on_panel(panel, point));
             assert!(front && x.abs() < 1e-3 && y.abs() < 1e-3, "{orientation:?} on {panel}: {x} {y}");
-            // Side by side: how far apart each eye sees the two, in its pixels.
-            for eye in looking(orientation).eyes(STEREO) {
-                let ([x, y, _], _) = shown(&eye.on_head, [0.0, 0.0, -RETICLE_AT]);
-                let ([gaze_x, gaze_y, _], _) = shown(&eye.world, on_panel(panel, point));
-                let [across, up] = [(x - gaze_x) * MONO[0] as f32, (y - gaze_y) * MONO[1] as f32].map(|t| t / 2.0);
-                worst = worst.max(across.hypot(up));
+            for height in [0.0, 1.0, 3.0, 5.0, 10.0] {
+                let ahead = settled(&mut Reticle::default(), orientation, panel, &over(panel, vec![(WHOLE, height)]));
+                let [x, y, _] = shown(&on_head, [0.0, 0.0, -ahead]).0;
+                assert!(x.abs() < 1e-6 && y.abs() < 1e-6);
+                // How much further right the left eye sees something than the right one, in the
+                // glasses' pixels.
+                let eyes = looking(orientation).eyes(STEREO);
+                let [left, right] = &eyes[..] else { panic!("not two eyes") };
+                let apart = |clip: &dyn Fn(&Eye) -> Matrix, at| {
+                    (shown(&clip(left), at).0[0] - shown(&clip(right), at).0[0]) * MONO[0] as f32 / 2.0
+                };
+                let mut on = placed(panel, &[Quad { rect: [point; 2], slant: [0.0; 2], uv: SOLID, color: [0; 4] }]);
+                nearer(&mut on, panel, height);
+                let before = apart(&|eye| eye.on_head, [0.0, 0.0, -ahead]) - apart(&|eye| eye.world, on[0].at);
+                worst = worst.max((before - HAIR).abs());
             }
         }
-        assert!(shown_on > 2500 && worst < 1.6, "{shown_on}, {worst} px");
+        assert!(shown_on > 2500 && worst < 0.05, "{shown_on}, {worst} px");
+    }
+
+    /// All of a panel.
+    const WHOLE: Rect = [[0.0; 2], [PANEL_PIXELS[0] as f32, PANEL_PIXELS[1] as f32]];
+
+    /// What shows on `panel` alone: these surfaces, and nothing on them.
+    fn over(panel: usize, surfaces: Vec<(Rect, f32)>) -> [Option<Shown>; PANELS] {
+        let mut shown: [Option<Shown>; PANELS] = Default::default();
+        let level = Level { panel, surfaces, ..Level::default() };
+        shown[panel] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
+        shown
+    }
+
+    /// How far ahead `reticle` is once it is where it goes.
+    fn settled(reticle: &mut Reticle, orientation: Quat, panel: usize, on: &[Option<Shown>; PANELS]) -> f32 {
+        let mut ahead = |time| reticle.at(&Scene { time, ..looking(orientation) }, panel, on);
+        ahead(Duration::ZERO);
+        ahead(GOES)
+    }
+
+    /// The reticle goes over to what the look comes on, from as far as it was, and is all but
+    /// there in 100 ms; over no panel it stays. It is on the nearest there: what stands out of
+    /// what it is on, the first of the levels.
+    #[test]
+    fn the_reticle_moves_over_what_is_under_it() {
+        let point = |x| facing(on_panel(0, [x, 400.0]));
+        let card = [[600.0, 300.0], [900.0, 500.0]];
+        let button = [[700.0, 350.0], [800.0, 450.0]];
+        let shown = over(0, vec![(WHOLE, 0.0), (card, 2.0), (button, 3.0)]);
+        let far = |x, height| settled(&mut Reticle::default(), point(x), 0, &over(0, vec![(WHOLE, height)]));
+        let (mut reticle, mut now) = (Reticle::default(), Duration::ZERO);
+        let mut ahead = |orientation, after| {
+            now += Duration::from_millis(after);
+            reticle.at(&Scene { time: now, ..looking(orientation) }, 0, &shown)
+        };
+        ahead(point(500.0), 0);
+        let mut was = ahead(point(500.0), 200);
+        assert!((was - far(500.0, 0.0)).abs() < 1e-5);
+        for (x, height) in [(601.0, 2.0), (701.0, 3.0), (799.0, 3.0), (850.0, 2.0), (950.0, 0.0)] {
+            let (there, first) = (far(x, height), ahead(point(x), 200));
+            // Along what it is on it goes with the look.
+            let from = if x == 799.0 { there } else { was };
+            assert!((first - from).abs() < 1e-5, "{x}: {first}, not {from}");
+            assert!((ahead(point(x), 100) - there).abs() <= 0.02 * (first - there).abs() + 1e-5, "{x}");
+            was = ahead(point(x), 100);
+            assert!((was - there).abs() < 1e-5, "{x}: {was}, not {there}");
+        }
+        assert_eq!([0, 500].map(|after| ahead(point(-50.0), after)), [was; 2]);
+        assert!((ahead(point(601.0), 0) - was).abs() < 1e-5);
+        // A level over it hides what stands out nearer under that.
+        let mut two = over(0, vec![(WHOLE, 0.0), (button, 9.0)]);
+        let dialog = Level { surfaces: vec![(card, 5.0)], ..Level::default() };
+        let levels = &mut two[0].as_mut().unwrap().levels;
+        *levels = levels.iter().cloned().chain([dialog]).collect();
+        assert!((settled(&mut Reticle::default(), point(750.0), 0, &two) - far(750.0, 5.0)).abs() < 1e-5);
+    }
+
+    /// However far the reticle is, each eye sees it as large.
+    #[test]
+    fn the_reticle_looks_as_large_however_far() {
+        let sides = [2.2, FAR, 2.6].map(|far| {
+            let scene = Scene { reticle: Some(far), ..looking(Quat::IDENTITY) };
+            let reticle = scene.runs().pop().unwrap().parts.concat();
+            let side = |eye: &Eye| {
+                let [left, right] = [0, 1].map(|corner| shown(&eye.on_head, reticle[corner].at).0[0]);
+                right - left
+            };
+            scene.eyes(STEREO).iter().map(side).collect::<Vec<_>>()
+        });
+        assert!(sides.concat().iter().all(|side| (side - sides[1][0]).abs() < 1e-5), "{sides:?}");
     }
 
     /// The reticle is the ring over its rim, 28 of the glasses' pixels a side at 47 a degree,
@@ -937,13 +1111,13 @@ pub(crate) mod tests {
         for (mark, (role, uv)) in RETICLE.chunks(6).zip([(Role::Panel, RIM), (Role::Focus, RING)]) {
             for vertex in mark {
                 let [x, y, z] = vertex.at;
-                assert_eq!([x.abs(), y.abs(), z], [RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT]);
+                assert_eq!([x.abs(), y.abs(), z], [RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -FAR]);
                 assert_eq!(vertex.uv, [uv[usize::from(x > 0.0)][0], uv[usize::from(y < 0.0)][1]]);
                 assert_eq!(vertex.color, role.color());
             }
         }
-        let side = 2.0 * (RETICLE_HALF_SIDE / RETICLE_AT).atan().to_degrees() * 47.0;
-        assert!((side - 28.0).abs() < 0.1 && (RETICLE_AT - 2.42).abs() < 0.01, "{side} at {RETICLE_AT}");
+        let side = 2.0 * (RETICLE_HALF_SIDE / FAR).atan().to_degrees() * 47.0;
+        assert!((side - 28.0).abs() < 0.1 && (FAR - 2.42).abs() < 0.01, "{side} at {FAR}");
     }
 
     /// A frame draws level by level, of each the solid quads of every panel, then
@@ -952,17 +1126,16 @@ pub(crate) mod tests {
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let time = Duration::from_secs(9);
         let knob = Moving { solid: 0..1, ink: 0..1, motion: Motion::Goes(7), left: 5.0, right: 5.0 };
-        let quads = |panel, raise, uv| {
-            placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], slant: [0.0; 2], uv, color: [255; 4] }])
-        };
-        let level = |panel, raise| Level {
+        let quads =
+            |panel, uv| placed(panel, &[Quad { rect: [[0.0; 2], [9.0; 2]], slant: [0.0; 2], uv, color: [255; 4] }]);
+        let level = |panel| Level {
             panel,
-            solid: quads(panel, raise, SOLID),
-            ink: quads(panel, raise, RING),
+            solid: quads(panel, SOLID),
+            ink: quads(panel, RING),
             moving: vec![(knob.clone(), Went::default())],
             ..Level::default()
         };
-        let views = [vec![level(0, 0.0), level(0, 40.0)], vec![level(3, 0.0)]];
+        let views = [vec![level(0), level(0)], vec![level(3)]];
         let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), time, ..looking(Quat::IDENTITY) };
         let [a, b] = &views;
         let expected = [
@@ -979,12 +1152,17 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(shown, expected);
         // A knob that is where it went is copied no more.
-        assert!(runs.iter().flat_map(|run| &run.parts).all(|part| matches!(part, Cow::Borrowed(_))));
+        assert!(
+            runs.iter()
+                .filter(|run| !run.on_head)
+                .flat_map(|run| &run.parts)
+                .all(|part| matches!(part, Cow::Borrowed(_)))
+        );
     }
 
     /// What moves is where it is by the time, on any panel, among what stands still: an icon
     /// turns clockwise in its place, a stretch swings a little to either side, and what goes
-    /// over, and a level that rises, slow down to where they rest.
+    /// over slows down to where it rests.
     #[test]
     fn quads_move_by_the_time() {
         let quads = [0.0, 100.0, 200.0, 300.0, 400.0].map(|x| Quad {
@@ -1001,22 +1179,23 @@ pub(crate) mod tests {
         });
         let moving: Vec<_> = moving.collect();
         for panel in 0..PANELS {
-            let (ink, rose) = (placed(panel, 40.0, &quads), Went { from: -40.0, since });
-            let level = Level { panel, ink, moving: moving.clone(), rose, ..Level::default() };
-            // Where the top left corner of each quad is `after` so long, and how far in front,
-            // to a tenth of a pixel.
+            let ink = placed(panel, &quads);
+            let level = Level { panel, ink, moving: moving.clone(), ..Level::default() };
+            // Where the top left corner of each quad is `after` so long, to a tenth of a pixel.
             let corners = |after| {
                 let ink = level.parts(true, since + after).concat();
-                let at = [0, 1, 2, 3, 4].map(|n| on(panel, ink[6 * n + 5].at));
-                at.map(|[x, y, depth]| [x, y, depth / PIXEL].map(|at| (10.0 * at).round() / 10.0))
+                [0, 1, 2, 3, 4].map(|n| {
+                    let [x, y, _] = on(panel, ink[6 * n + 5].at);
+                    [x, y].map(|at| (10.0 * at).round() / 10.0)
+                })
             };
-            let at = |x, y| [x, y, 40.0];
-            let start = [0.0, 100.0, 200.0, 300.0, 340.0].map(|x| [x, 50.0, 0.0]);
+            let start = [0.0, 100.0, 200.0, 300.0, 340.0].map(|x| [x, 50.0]);
             assert_eq!(corners(Duration::ZERO), start, "{panel}");
-            let quarter = [at(0.0, 50.0), at(120.0, 70.0), at(215.0, 50.0), at(300.0 + SWAY, 50.0), at(400.0, 50.0)];
-            assert_eq!((corners(TURN / 4)[1], corners(SWING / 4)), (at(120.0, 50.0), quarter), "{panel}");
+            let quarter = [[0.0, 50.0], [120.0, 70.0], [215.0, 50.0], [300.0 + SWAY, 50.0], [400.0, 50.0]];
+            assert_eq!((corners(TURN / 4)[1], corners(SWING / 4)), ([120.0, 50.0], quarter), "{panel}");
             // Half of the time, and an eighth of the way to go.
-            assert_eq!(corners(GOES / 2)[4], [392.5, 50.0, 35.0], "{panel}");
+            assert_eq!(corners(GOES / 2)[4], [392.5, 50.0], "{panel}");
+            let rose = Went { from: -5.0, since };
             // What goes over is at rest once it is there; what turns or swings never is.
             for (moving, rose, moves) in [
                 (&moving[..], Went::default(), [true, true]),
@@ -1034,16 +1213,45 @@ pub(crate) mod tests {
         assert!(fastest.to_degrees() < 5.0, "{}", fastest.to_degrees());
     }
 
-    /// A raised level is in front of its panel, towards the viewer, by as many of its
-    /// pixels, and else where it is on the panel, on any panel of the ring.
+    /// What is in front of a panel covers what it does in its layout, for a head that faces the
+    /// panel: as many pixels more are between where the two eyes see it as it is high. It rises to
+    /// there straight to the eye from the panel, as large as it is, and so ever larger. For a
+    /// head that looks at it from elsewhere it is still there but for a few pixels.
     #[test]
-    fn a_raised_level_is_in_front_of_its_panel() {
-        let point = [100.0, 700.0];
-        let quad = Quad { rect: [point, [200.0, 800.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] };
-        for panel in 0..PANELS {
-            let [x, y, depth] = on(panel, placed(panel, 40.0, &[quad])[5].at);
-            assert!((x - point[0]).abs() < 0.01 && (y - point[1]).abs() < 0.01, "{panel}: {x} {y}");
-            assert!((depth - 40.0 * PIXEL).abs() < 1e-5, "{panel}: {depth}");
+    fn what_is_nearer_covers_what_it_did() {
+        // Where each corner is for each of these eyes, in the glasses' pixels.
+        let seen = |orientation, vertices: &[Vertex], stereo: bool| -> Vec<Vec<[f32; 2]>> {
+            let eyes = if stereo { looking(orientation).eyes(STEREO) } else { vec![one(orientation)] };
+            let on = |eye: &Eye, at| std::array::from_fn(|i| shown(&eye.world, at).0[i] * MONO[i] as f32 / 2.0);
+            eyes.iter().map(|eye| vertices.iter().map(|vertex| on(eye, vertex.at)).collect()).collect()
+        };
+        let wide = |at: &[[f32; 2]]| at[1][0] - at[0][0];
+        let middle = |at: &[[f32; 2]]| [0, 1].map(|i| (at[0][i] + at[2][i]) / 2.0);
+        let since = Duration::from_secs(9);
+        for (panel, [x, y]) in [(0, [646.0, 430.0]), (2, [30.0, 40.0]), (5, [1200.0, 800.0])] {
+            let ahead = Quat::from_rotation_vector([0.0, panel as f32 * TAU / PANELS as f32, 0.0]);
+            let quad = Quad { rect: [[x, y], [x + 60.0, y + 20.0]], slant: [0.0; 2], uv: SOLID, color: [255; 4] };
+            let flat = placed(panel, &[quad]);
+            for height in [5.0, 10.0] {
+                let mut drawn = panels::Level::default();
+                (drawn.height, drawn.rect, drawn.solid) = (height, quad.rect, vec![quad]);
+                let level = Level { rose: Went { from: -height, since }, ..Level::new(panel, &drawn) };
+                for (after, out) in [(Duration::ZERO, 0.0), (GOES / 2, height * 7.0 / 8.0), (GOES, height)] {
+                    let near = level.parts(false, since + after).concat();
+                    let [was, is] = [&flat, &near].map(|vertices| seen(ahead, vertices, false).remove(0));
+                    let grown = (1.0 + out / EYES) / (1.0 + height / EYES);
+                    assert!((wide(&is) / wide(&was) - grown).abs() < 1e-3, "{panel} {out}: {is:?} {was:?}");
+                    assert!((0..2).all(|i| (middle(&is)[i] - middle(&was)[i]).abs() < 0.05), "{panel} {out}: {is:?}");
+                    let pixel = wide(&was) / 60.0;
+                    let [was, is] = [&flat, &near].map(|vertices| seen(ahead, vertices, true));
+                    let apart = |eyes: &[Vec<[f32; 2]>]| middle(&eyes[0])[0] - middle(&eyes[1])[0];
+                    let nearer = (apart(&is) - apart(&was)) / pixel;
+                    assert!((nearer - out).abs() < 0.02, "{panel}: {nearer} for {out}");
+                }
+                let turned = facing(on_panel(panel, level.middle));
+                let [off, up] = middle(&seen(turned, &level.solid, false)[0]);
+                assert!(off.hypot(up) < 3.5, "{panel}: {off} {up}");
+            }
         }
     }
 
@@ -1052,7 +1260,7 @@ pub(crate) mod tests {
     #[test]
     fn a_quad_slants() {
         let quad = Quad { rect: [[10.0, 20.0], [30.0, 25.0]], slant: [2.0, -8.0], uv: SOLID, color: [0; 4] };
-        let vertices = placed(3, 0.0, &[quad]);
+        let vertices = placed(3, &[quad]);
         let corners = [5, 2, 1, 0].map(|corner| on(3, vertices[corner].at));
         for ([x, y, _], [at_x, at_y]) in corners.iter().zip([[10.0, 20.0], [30.0, 12.0], [32.0, 17.0], [12.0, 25.0]]) {
             assert!((x - at_x).abs() < 0.01 && (y - at_y).abs() < 0.01, "{corners:?}");
@@ -1076,7 +1284,7 @@ pub(crate) mod tests {
         assert!(reticle(&Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown)));
         let quad = |rect| Quad { rect, slant: [0.0; 2], uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
-        let level = Level { panel: 2, solid: placed(2, 0.0, &quads), ..Level::default() };
+        let level = Level { panel: 2, solid: placed(2, &quads), ..Level::default() };
         shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
         let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown);
         let [[Level { solid, .. }]] = scene.world[..] else { panic!("{:?}", scene.world) };
