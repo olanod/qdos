@@ -43,8 +43,6 @@ const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 /// `DRM_FORMAT_MOD_LINEAR`: rows one after the other, the only layout the A733's
 /// display reads.
 const LINEAR: u64 = 0;
-/// The colour behind the quads.
-const BACKGROUND: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 
 /// The texture's format: one channel, a byte.
 const TEXTURE_FORMAT: vk::Format = vk::Format::R8_UNORM;
@@ -358,7 +356,7 @@ impl Gpu {
             device.begin_command_buffer(commands, &begin).map_err(failed("recording a frame"))?;
             // The background, and the depth of nothing: 0, as far as can be.
             let clear = [
-                vk::ClearValue { color: vk::ClearColorValue { float32: BACKGROUND } },
+                vk::ClearValue { color: vk::ClearColorValue { float32: scene.background } },
                 vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } },
             ];
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: target.extent };

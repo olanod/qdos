@@ -75,6 +75,8 @@ const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * RETICLE_AT / RADIUS;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
+/// The colour behind all that shows on glasses: nearly black, which lets the room through.
+const DARK: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 /// The most boxes a frame draws for each eye, about 25,000 triangles: each view's
 /// share, as `spatial` places at most, for each panel.
 pub const MAX_BOXES: usize = PANELS * VIEW_BOXES;
@@ -262,6 +264,9 @@ pub struct Scene<'a> {
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,
+    /// The colour behind it all, and whether the reticle shows ahead.
+    pub background: [f32; 4],
+    pub reticle: bool,
 }
 
 /// The reticle, a ring ahead of the eyes to look through, over its rim, which is dark for
@@ -275,7 +280,7 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 impl<'a> Scene<'a> {
     /// The scene of what is `shown` on each panel at `time`, seen as `orientation` turns the
     /// head, through `fov`, by both eyes side by side on a screen of the size `stereo`, if
-    /// any.
+    /// any: over the dark of glasses, with the reticle.
     pub fn new(
         time: Duration,
         orientation: Quat,
@@ -284,7 +289,7 @@ impl<'a> Scene<'a> {
         shown: &'a [Option<Shown>; PANELS],
     ) -> Scene<'a> {
         let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
-        Scene { time, orientation, fov, stereo, world, boxes }
+        Scene { time, orientation, fov, stereo, world, boxes, background: DARK, reticle: true }
     }
 }
 
@@ -297,7 +302,7 @@ impl Scene<'_> {
     }
 
     /// The quads a frame draws over the boxes, in order: of each level, every panel's
-    /// solid ones, then every panel's ink; then the reticle. No panel is in front of
+    /// solid ones, then every panel's ink; then the reticle, if it shows. No panel is in front of
     /// another, so only a panel's own levels need be in order, and a frame has two
     /// runs for each level of the panel with the most, not of every panel.
     pub fn runs(&self) -> Vec<Run<'_>> {
@@ -310,7 +315,9 @@ impl Scene<'_> {
                 runs.push(Run { blended, on_head: false, parts });
             }
         }
-        runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
+        if self.reticle {
+            runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
+        }
         runs
     }
 
@@ -392,12 +399,17 @@ pub fn ahead(orientation: Quat, was: usize) -> usize {
     (turns.round() as i32).rem_euclid(PANELS as i32) as usize
 }
 
-/// Where the eyes look on `panel`, as `orientation` turns the head, in its pixels
-/// from its top left: the gaze, under the reticle; none if the look misses the
+/// Where the eyes look on `panel`, as `orientation` turns the head: under the reticle.
+pub fn gaze(orientation: Quat, panel: usize) -> Option<Gaze> {
+    looks(orientation, [0.0, 0.0, -1.0], panel)
+}
+
+/// Where the eye, as `orientation` turns the head, looks on `panel`, in its pixels from its
+/// top left, if it looks towards `look`, in the head's frame; none if the look misses the
 /// panel. What is raised from the panel is nearer the eye, so the look meets it elsewhere:
 /// as much nearer to straight ahead of the eye as it is nearer.
-pub fn gaze(orientation: Quat, panel: usize) -> Option<Gaze> {
-    let (look, eye) = (orientation.rotate([0.0, 0.0, -1.0]), eye(orientation));
+pub fn looks(orientation: Quat, look: [f32; 3], panel: usize) -> Option<Gaze> {
+    let (look, eye) = (orientation.rotate(look), eye(orientation));
     let (top_left, across) = frame(panel);
     // How far the look goes the way to the panel's middle, whose plane is
     // `RADIUS` that way from the origin: none if it goes away.
@@ -509,8 +521,8 @@ pub(crate) mod tests {
     /// A scene of nothing, seen through the Air 2 Pro as `orientation` turns the
     /// head: by both eyes side by side on a screen of `STEREO`.
     fn looking(orientation: Quat) -> Scene<'static> {
-        let (stereo, world, boxes) = (Some(STEREO), Vec::new(), Vec::new());
-        Scene { time: Duration::ZERO, orientation, fov: FOV, stereo, world, boxes }
+        static NOTHING: [Option<Shown>; PANELS] = [const { None }; PANELS];
+        Scene::new(Duration::ZERO, orientation, FOV, Some(STEREO), &NOTHING)
     }
 
     /// The one eye of a screen of one picture, seen from as `orientation` turns
