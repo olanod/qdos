@@ -33,6 +33,7 @@ use s4_protocol::NodeId;
 
 use crate::{
     CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
+    kinds::OVER,
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
@@ -61,6 +62,8 @@ const PANELS_SHADED: f32 = 0.5;
 /// ring is within its target's box, whose own surface is drawn smaller for it, so that
 /// neither the layout nor what is around it changes.
 const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
+/// The same of one that is over another: that of what opens over the rest.
+const PANEL_OVER: Surface = Surface { radius: PANEL.radius, ..OVER };
 const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
@@ -591,8 +594,8 @@ impl Layout {
             inside: vec![None; self.items.len()],
             early: None,
         };
-        drawing.full =
-            visible(self.panel).is_none() || drawing.pen.surface(around, &PANEL, Role::Panel, false).is_none();
+        let (surface, ground) = self.ground();
+        drawing.full = visible(self.panel).is_none() || drawing.pen.surface(around, surface, ground, false).is_none();
         stands.into_iter().for_each(|stand| drawing.level(stand));
         let mut left = MOVERS;
         for level in drawing.view.levels.iter_mut().rev() {
@@ -601,6 +604,11 @@ impl Layout {
         }
         drawing.view.caret = drawing.pen.caret;
         drawing.view
+    }
+
+    /// The surface that all is on, and what it is filled with.
+    fn ground(&self) -> (&'static Surface, Role) {
+        if self.height > 0.0 { (&PANEL_OVER, Role::Surface) } else { (&PANEL, Role::Panel) }
     }
 }
 
@@ -691,7 +699,7 @@ impl Drawing<'_> {
             scrolled: false,
             free,
             pill,
-            ground: Role::Panel,
+            ground: self.layout.ground().1,
             value: None,
             target: None,
             plated: false,

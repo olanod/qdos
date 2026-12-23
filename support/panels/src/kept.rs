@@ -166,7 +166,7 @@ impl Scrolled {
 
 impl Kept {
     /// Presses `target`, which is down until it is let go.
-    pub(crate) fn press(&mut self, target: Target) {
+    pub fn press(&mut self, target: Target) {
         (self.pressed, self.redraw) = (Some(target), true);
     }
 
