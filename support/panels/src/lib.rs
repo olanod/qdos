@@ -209,8 +209,8 @@ fn words(paragraph: &str) -> impl Iterator<Item = (usize, usize)> {
     })
 }
 
-/// The quads of a plate of `color` at `rect`, its corners round by `radius`, at most half its
-/// height or width.
+/// The quads of a plate of `color` at `rect`, for [`quads`] of a text to be read on, its corners
+/// round by `radius`, at most half its height or width. They cover each other: `color` is opaque.
 pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) -> [Quad; 6] {
     let quad = |rect, uv| Quad { rect, slant: [0.0; 2], uv, color };
     let corner = |x: f32, y: f32| quad([[x, y], [x + 2.0 * radius, y + 2.0 * radius]], ROUND);

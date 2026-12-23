@@ -861,8 +861,8 @@ fn status(ended: bool, cut: bool) -> Option<&'static str> {
     if ended { Some("stopped") } else { cut.then_some("content left out") }
 }
 
-/// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
-/// across and `CLEAR` above it; `CHROME_QUADS` at most.
+/// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
+/// panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
 fn notice(panel: usize, text: &str) -> Shown {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
