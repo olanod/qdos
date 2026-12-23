@@ -94,6 +94,8 @@ impl ApplicationHandler for Shell {
                 }
             }
             WindowEvent::Resized(size) => front.resize(size.into()),
+            // Only on X11. On Wayland, no frame is asked for of a window that is out of sight.
+            WindowEvent::Occluded(hidden) => front.hide(hidden),
             // Of a button let go of elsewhere nothing is told.
             WindowEvent::Focused(false) => front.release(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
