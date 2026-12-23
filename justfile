@@ -49,7 +49,8 @@ window app="qdos-demo":
 # feature tokio.
 # Clippy on the crates that read a less-trusted device or app: their bans on indexing,
 # unwrap and panic are clippy lints; and on the shell, which draws what apps send,
-# with its tests. Then on the firmware's host crates. S4's
+# with its tests; on `panels` also with the features of taffy that a crate beside it in a
+# program may turn on. Then on the firmware's host crates. S4's
 # protocol crate is a git dependency, whose lints Cargo caps, so clippy runs on its
 # checkout as a package of its own, with S4's bans given again so that a later pin
 # cannot drop them; its other lints are S4's own affair. Its build is kept apart for
@@ -81,12 +82,15 @@ test:
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
+    cargo clippy -p rusty-alsa -- -D warnings
     cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p rusty-usb -- -D warnings
     cargo clippy -p rusty-input --all-features -- -D warnings
     cargo clippy -p glasses -- -D warnings
     cargo clippy -p panels -- -D warnings
+    cargo clippy -p panels -F taffy/default -- -D warnings
     cargo clippy -p spatial -- -D warnings
+    cargo clippy -p models -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings

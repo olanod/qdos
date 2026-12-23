@@ -229,10 +229,16 @@ it out, as the VMs have no GPU it draws with.
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
   turning a switch, shows at once, until the app answers with its own, and so does
   what is typed in a field, which is never logged. While the user types, the keys stay
-  with that view, wherever the head turns, until Enter, Escape or a select elsewhere,
-  or until Tab goes on from a field to what is none, which gives them back to the
-  panel the head faces ([typing.rs](../support/panels/src/typing.rs)). A dialog that
-  comes meanwhile has the focus only then. A scroll with
+  with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
+  which in a field of several lines begins one instead, or until Tab goes on from a
+  field to what is none; then they are for the panel the head faces again
+  ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
+  select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
+  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
+  first layout, one for which there is no room, or any with the head turned from the last
+  view before that took all it was given, unless the user types there
+  ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
+  focus only once the gaze or Tab puts it there. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
@@ -314,7 +320,8 @@ it out, as the VMs have no GPU it draws with.
   into a field nor out of one: that takes a click or a key. It draws only while something
   that is seen changes or moves. Each app is a process, started with its connection as the
   system does, and a conduit to the shell is all it gets on it
-  ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. The
+  ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
+  the last ended, the window closes, unless one crashed: then it says which, and stays. The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to

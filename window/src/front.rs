@@ -7,7 +7,7 @@
 //! [`Front::due`] says whether what is seen of them did.
 
 use std::{
-    mem,
+    array, mem,
     os::fd::OwnedFd,
     time::{Duration, Instant},
 };
@@ -16,7 +16,7 @@ use panels::{Gaze, Key};
 use qdos_shell::{
     Result, clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
-    views::Views,
+    views::{Views, notice},
 };
 use rustix::time::ClockId;
 
@@ -32,6 +32,8 @@ const AGAIN: Duration = Duration::from_millis(50);
 
 pub struct Front {
     views: Views,
+    /// What shows in place of the views, and on which panel.
+    said: Option<(usize, Shown)>,
     look: Look,
     /// The panels that show anything.
     open: [bool; PANELS],
@@ -61,6 +63,7 @@ impl Front {
     pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static) -> Front {
         Front {
             views: Views::for_window(wake),
+            said: None,
             look: Look::new(size),
             open: [false; PANELS],
             pointer: None,
@@ -75,6 +78,12 @@ impl Front {
     /// Shows the view of the app `name`, over its conduit `view`.
     pub fn connect(&mut self, name: &str, view: OwnedFd) {
         self.views.connect(name, view);
+    }
+
+    /// Shows a line of `text` ahead, in place of the views, which are let go.
+    pub fn say(&mut self, text: &str) {
+        self.views = Views::default();
+        self.said = Some((self.look.panel, notice(self.look.panel, text)));
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {
@@ -126,8 +135,9 @@ impl Front {
         }
     }
 
-    pub fn key(&mut self, key: Key) {
-        self.views.key(self.look.panel, key);
+    /// A press of `key`, or a `repeat` of it.
+    pub fn key(&mut self, key: Key, repeat: bool) {
+        self.views.key(self.look.panel, key, repeat);
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
@@ -180,7 +190,10 @@ impl Front {
 
     /// What shows on the panels that are seen.
     fn seen(&mut self) -> [Option<Shown>; PANELS] {
-        let mut shown = self.views.shown();
+        let mut shown = match &self.said {
+            Some((ahead, said)) => array::from_fn(|panel| (panel == *ahead).then(|| said.clone())),
+            None => self.views.shown(),
+        };
         self.open = shown.each_ref().map(Option::is_some);
         (0..).zip(&mut shown).for_each(|(panel, shown)| {
             shown.take_if(|_| !self.look.sees(panel));
@@ -202,7 +215,7 @@ pub(crate) mod tests {
         env,
         io::{BufRead, BufReader, pipe},
         os::fd::FromRawFd,
-        process::Command,
+        process::{self, Command},
         sync::{
             Arc, Mutex,
             mpsc::{Receiver, RecvTimeoutError, channel},
@@ -246,10 +259,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// Set if this process is that app, to what it does as its connection ends.
+    /// Set if this process is that app, to what it does as its connection ends, or before.
     const IS_APP: &str = "QDOS_WINDOW_TEST_APP";
 
-    /// This program as the app, which then `ends`, or `stays`.
+    /// This program as the app, which then `ends`, or `stays`; or which only `fails`.
     pub fn app(then: &str) -> Command {
         let mut app = Command::new(env::current_exe().unwrap());
         app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, then);
@@ -260,6 +273,9 @@ pub(crate) mod tests {
     #[test]
     fn an_app() {
         if let Some(then) = env::var_os(IS_APP) {
+            if then == "fails" {
+                process::exit(1);
+            }
             // SAFETY: `Apps` starts it with its connection there.
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
             // Until the window ends its connection, which it may have before this.
@@ -279,12 +295,12 @@ pub(crate) mod tests {
         let wake = move || {
             let _ = wake.send(());
         };
-        let (mut front, mut apps) = (Front::new(size, wake), Apps::default());
+        let (mut front, mut apps) = (Front::new(size, wake.clone()), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
             let mut app = app("ends");
             app.stdout(stdout);
-            front.connect(name, apps.start(name, app).unwrap());
+            front.connect(name, apps.start(name, app, wake.clone()).unwrap());
             let (tell, told) = channel();
             thread::spawn(move || {
                 for line in BufReader::new(said).lines().map_while(std::result::Result::ok) {
@@ -349,8 +365,8 @@ pub(crate) mod tests {
         front.due();
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
-        front.key(Key::Down);
-        front.key(Key::Enter);
+        front.key(Key::Down, false);
+        front.key(Key::Enter, false);
         assert_eq!(pressed.recv_timeout(SOON), Ok(8));
         drop((front, apps));
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
@@ -366,8 +382,8 @@ pub(crate) mod tests {
             click(&mut front, WIDE, panel, row(1.0));
             assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
             for (key, row) in [(Key::Down, 2), (Key::Up, 1)] {
-                front.key(key);
-                front.key(Key::Enter);
+                front.key(key, false);
+                front.key(Key::Enter, false);
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
             draw(&mut front);
@@ -390,13 +406,33 @@ pub(crate) mod tests {
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
         assert_eq!(rest(&mut front, &woken), 0, "in the same row");
-        front.key(Key::Down);
+        front.key(Key::Down, false);
         woken.recv_timeout(SOON).expect("the next row has it");
         assert!(rest(&mut front, &woken) > 0);
         front.resize([800, 600]);
         assert_eq!(draw(&mut front), 1);
         front.frame(|_| Ok(false)).unwrap();
         assert_eq!(draw(&mut front), 1, "as it did not show");
+    }
+
+    /// With no app, that is drawn once.
+    #[test]
+    fn a_window_with_no_app_rests() {
+        let mut front = Front::new(SIZE, || ());
+        front.frame(|_| Ok(true)).unwrap();
+        assert_eq!(front.due(), None);
+    }
+
+    /// What is said takes the place of all views, which are used no more, and is drawn once.
+    #[test]
+    fn what_is_said_shows_alone() {
+        let (mut front, woken, _apps, [pressed, _]) = rows(["one", "two"], WIDE);
+        rest(&mut front, &woken);
+        front.say("one stopped");
+        assert_eq!(draw(&mut front), 1);
+        click(&mut front, WIDE, 0, row(1.0));
+        assert!(pressed.recv_timeout(QUIET).is_err());
+        assert_eq!(front.open.iter().filter(|&&open| open).count(), 1);
     }
 
     /// What moves by itself is drawn on and on, though its app changes nothing.
@@ -423,10 +459,10 @@ pub(crate) mod tests {
         click(&mut front, SIZE, 0, row(3.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(3));
         rest(&mut front, &woken);
-        front.key(Key::Tab);
+        front.key(Key::Tab, false);
         // Again if the machine was too busy to draw it on its way.
         let goes = (0..10).any(|_| {
-            front.key(Key::Space);
+            front.key(Key::Space, false);
             assert_eq!(pressed.recv_timeout(SOON), Ok(3));
             rest(&mut front, &woken) > 10
         });

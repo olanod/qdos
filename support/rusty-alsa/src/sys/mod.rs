@@ -5,26 +5,56 @@ pub mod ioctl;
 #[allow(dead_code)]
 pub mod pcm_abi;
 
+use core::fmt::{self, Write};
+
 use rustix::ioctl::Opcode;
 
-/// Format a u32 as decimal ASCII into `buf`. Returns bytes written.
-pub(crate) fn fmt_u32(buf: &mut [u8], val: u32) -> usize {
-    if val == 0 {
-        buf[0] = b'0';
-        return 1;
+use crate::error::{Error, Result};
+
+/// The path of a device file, which fits the longest: a stream's, with both its numbers
+/// of ten digits.
+pub(crate) struct Path {
+    bytes: [u8; 40],
+    len: usize,
+}
+
+/// The path that `args` spell.
+pub(crate) fn path(args: fmt::Arguments<'_>) -> Result<Path> {
+    let mut path = Path {
+        bytes: [0; 40],
+        len: 0,
+    };
+    path.write_fmt(args).map_err(|_| Error::InvalidParam)?;
+    Ok(path)
+}
+
+impl Path {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
     }
-    let mut tmp = [0u8; 10];
-    let mut n = val;
-    let mut len = 0;
-    while n > 0 {
-        tmp[len] = b'0' + (n % 10) as u8;
-        n /= 10;
-        len += 1;
+}
+
+impl Write for Path {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let room = self
+            .bytes
+            .get_mut(self.len..)
+            .and_then(|left| left.get_mut(..s.len()));
+        room.ok_or(fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
     }
-    for j in 0..len {
-        buf[j] = tmp[len - 1 - j];
-    }
-    len
+}
+
+/// The `N` bytes at `at`, if `bytes` has them.
+pub(crate) fn bytes_at<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..)?.first_chunk().copied()
+}
+
+/// The text of `bytes`, up to its first NUL; empty if it is not UTF-8.
+pub(crate) fn text(bytes: &[u8]) -> &str {
+    let text = bytes.split(|&b| b == 0).next().unwrap_or_default();
+    core::str::from_utf8(text).unwrap_or_default()
 }
 
 /// Convert milliseconds to a rustix `Timespec`.
@@ -56,4 +86,21 @@ pub(crate) unsafe fn ioctl_update<const CMD: Opcode, T>(
 ) -> crate::Result<()> {
     unsafe { rustix::ioctl::ioctl(fd, rustix::ioctl::Updater::<CMD, T>::new(val)) }
         .map_err(crate::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path;
+    use crate::error::Error;
+
+    #[test]
+    fn the_longest_path_fits_and_a_longer_one_is_refused() {
+        let max = u32::MAX;
+        let longest = path(format_args!("/dev/snd/pcmC{max}D{max}p"));
+        let spelled = longest.map(|path| path.as_bytes() == b"/dev/snd/pcmC4294967295D4294967295p");
+        assert_eq!(spelled, Ok(true));
+
+        let longer = path(format_args!("{:41}", 0));
+        assert_eq!(longer.err(), Some(Error::InvalidParam));
+    }
 }

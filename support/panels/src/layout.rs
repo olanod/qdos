@@ -38,7 +38,8 @@ use std::{
 };
 
 use s4_protocol::{
-    CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
+    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport,
+    WidgetInstance,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -103,6 +104,15 @@ pub(crate) struct Version {
     pub revision: u64,
 }
 
+impl Version {
+    /// Whether `node` means in `documents` what it did in this one. If not, S4 has the app drop
+    /// what was sent at it.
+    pub fn means_the_same(self, node: NodeId, documents: &DocumentStore) -> bool {
+        documents.document().is_some_and(|document| document.document == self.document)
+            && documents.generation(node).is_some_and(|generation| generation <= self.revision)
+    }
+}
+
 /// What laying a document out took: the layouts taffy made of its nodes, and the
 /// bytes of text it measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,6 +141,7 @@ impl Layout {
         let mut tree = Tree {
             items: Vec::new(),
             nodes: Vec::new(),
+            unstyled: Style::DEFAULT,
             metrics,
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
@@ -185,8 +196,10 @@ impl Layout {
             item.rect = [[left, top], [right, bottom]];
             item.content = [[left + padding.left, top + padding.top], [right - padding.right, bottom - padding.bottom]];
             let width = item.content[1][0] - item.content[0][0];
-            if let What::Text(text) = &mut item.what {
-                text.wrap(width);
+            match &mut item.what {
+                What::Text(text) => text.wrap(width),
+                What::Field(field) => field.width = (width + SLACK) / field.size,
+                _ => {}
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
@@ -380,22 +393,33 @@ pub(crate) struct Surface {
     pub radius: f32,
 }
 
-/// A line the user types in: its text in the document, whole, and what shows in place of
-/// none; and how it looks.
+/// What the user types in: its text in the document, whole, and what shows in place of none;
+/// and how it looks.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Field {
     pub value: String,
     pub placeholder: String,
     pub size: f32,
     pub role: Role,
-    /// Whether it shows a dot for each character.
-    pub secret: bool,
+    pub holds: Holds,
+    /// How wide its lines are, in ems, once it is laid out.
+    pub width: f32,
+}
+
+/// What a field holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Holds {
+    Line,
+    /// A line that shows a dot for each character.
+    Secret,
+    /// Lines, wrapped, and Enter begins one.
+    Lines,
 }
 
 /// Without its text, which may be a password.
 impl fmt::Debug for Field {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Field").field("secret", &self.secret).finish_non_exhaustive()
+        f.debug_struct("Field").field("holds", &self.holds).finish_non_exhaustive()
     }
 }
 
@@ -692,6 +716,9 @@ struct Node {
 pub(crate) struct Tree {
     items: Vec<Item>,
     nodes: Vec<Node>,
+    /// The style of no node: with the features of taffy that another crate may turn on, no
+    /// reference to a constant one lasts.
+    unstyled: Style,
     pub metrics: Metrics,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
@@ -863,7 +890,7 @@ impl Tree {
     }
 
     fn style_of(&self, node: taffy::NodeId) -> &Style {
-        self.get(node).map_or(&Style::DEFAULT, |node| &node.style)
+        self.get(node).map_or(&self.unstyled, |node| &node.style)
     }
 
     /// Lays out `id` for a size it has no answer for, unless that would take it

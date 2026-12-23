@@ -4,17 +4,15 @@ use panels::Key;
 use winit::keyboard::{Key as Pressed, ModifiersState, NamedKey};
 
 /// What a press of `key`, which typed `text`, is with `held` down; or a repeat of one, as
-/// `repeat` says. As with qdos's own keyboards, Enter and Escape count once a press, Space
-/// types when it repeats, and with Ctrl, Alt or the logo key held none is for the views.
+/// `repeat` says. As with qdos's own keyboards, with Ctrl, Alt or the logo key held none is
+/// for the views.
 pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: bool) -> Vec<Key> {
     if held.intersects(ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SUPER) {
         return Vec::new();
     }
     let key = match key {
-        Pressed::Named(NamedKey::Enter | NamedKey::Escape) if repeat => return Vec::new(),
         Pressed::Named(NamedKey::Enter) => Key::Enter,
         Pressed::Named(NamedKey::Escape) => Key::Escape,
-        Pressed::Named(NamedKey::Space) if repeat => Key::Char(' '),
         Pressed::Named(NamedKey::Space) => Key::Space,
         Pressed::Named(NamedKey::Tab) if held.shift_key() => Key::BackTab,
         Pressed::Named(NamedKey::Tab) => Key::Tab,
@@ -34,7 +32,8 @@ pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: boo
             return typed.map(Key::Char).collect();
         }
     };
-    vec![key]
+    let key = if repeat { key.repeated() } else { Some(key) };
+    key.into_iter().collect()
 }
 
 #[cfg(test)]
