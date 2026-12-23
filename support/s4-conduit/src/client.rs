@@ -261,14 +261,6 @@ impl Client {
         Ok((sent == TrySend::Sent).then_some(sequence))
     }
 
-    /// Whether `node` may no longer be what was `drawn`, so that a press on it may mean another:
-    /// it changed, it has gone, or one came or went around it. The app is asked this of the node
-    /// that an event is at, and can't be of one that was pressed to run another node's command.
-    pub fn is_stale(&self, node: NodeId, drawn: Drawing) -> bool {
-        let same = self.drawing().is_some_and(|now| now.document == drawn.document);
-        !same || self.documents().is_stale(node, drawn.revision)
-    }
-
     /// Ends the session with a fatal error that says `why` the shell cannot go on,
     /// sent if the socket has room.
     pub fn fail(&mut self, why: &str) -> Result<TrySend, Error> {

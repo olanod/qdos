@@ -987,14 +987,9 @@ impl Viewer {
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
-    /// conduit has room; one that a patch since made stale is dropped, and so is a
-    /// command if what was pressed to run it may be another by now. Whether it went.
+    /// conduit has room; one that a patch since made stale is dropped. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
-        let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
-        if matches!(event, UiEvent::Invoke { .. }) && self.kept.pressed().is_some_and(stale) {
-            return Ok(false);
-        }
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.kept.sent(&event, sequence, &shown.layout);
@@ -1081,7 +1076,7 @@ impl Viewer {
 fn close(client: &Client) -> Option<UiEvent> {
     let root = &client.documents().document()?.root;
     let close = root.interaction.commands.iter().find(|command| command.enabled && command.id.as_str() == CLOSE)?;
-    Some(UiEvent::Invoke { node: root.id, command: close.id.clone() })
+    Some(UiEvent::Invoke { node: root.id, command: close.id.clone(), pressed: None })
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
@@ -1803,7 +1798,7 @@ pub(crate) mod tests {
         for run in [false, true] {
             let names = Arc::new(Mutex::new(vec!["Beans", "Peas", "Kale"]));
             let mut steps = Steps::new(Taken { run, names: names.clone() });
-            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Enter]] {
+            for keys in [&[Key::Tab, Key::Enter, Key::Enter][..], &[Key::Enter]] {
                 steps.keys(keys);
                 steps.settle();
                 assert_eq!(*names.lock().unwrap(), ["Peas", "Kale"], "{run}");

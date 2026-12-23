@@ -558,7 +558,6 @@ fn a_press_from_a_drawing_of_another_document_is_not_sent() {
     let frame = s4_protocol::encode(&Message::Document(document), LIMITS).unwrap();
     assert_eq!(client.link.receive(&frame).unwrap().1, Observe::Apply);
     assert_eq!(button(&client, "+"), plus);
-    assert!(client.is_stale(plus, drawn) && !client.is_stale(plus, client.drawing().unwrap()));
     assert!(matches!(client.try_send(UiEvent::Activate { node: plus }, drawn), Err(Error::Stale)));
     send(&mut client, UiEvent::Activate { node: plus });
 }
@@ -607,7 +606,7 @@ fn an_invoke_of_a_disabled_command_is_not_sent() {
     let root = hello(&mut client, &mut server);
     let save = &root.interaction.commands[0];
     assert_eq!((save.id.as_str(), save.enabled), ("save", false));
-    let invoke = UiEvent::Invoke { node: root.id, command: save.id.clone() };
+    let invoke = UiEvent::Invoke { node: root.id, command: save.id.clone(), pressed: None };
     let drawn = client.drawing().unwrap();
     assert!(matches!(client.try_send(invoke, drawn), Err(Error::Stale)));
     turn(&mut server);
