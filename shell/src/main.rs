@@ -417,7 +417,7 @@ fn read(glasses: &mut Glasses) -> Result<Told> {
 /// sensor turns, if it reads; or ahead.
 fn scene<'a>(glasses: Option<&Glasses>, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
     let fov = glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov);
-    Scene::new(orientation(glasses), fov, stereo(glasses), shown)
+    Scene::new(clock(ClockId::Monotonic), orientation(glasses), fov, stereo(glasses), shown)
 }
 
 /// The size of the stereo mode of `glasses`, if they have one.
