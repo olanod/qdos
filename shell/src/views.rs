@@ -123,7 +123,7 @@ use crate::{
     clock,
     keymap::Keymap,
     pad::Pad,
-    scene::{self, CHROME_QUADS, Level, PANELS, Shown, VIEWPORT, Went, placed},
+    scene::{self, Aim, CHROME_QUADS, Level, PANELS, Shown, VIEWPORT, Went, placed},
 };
 
 /// The least time between the end of a view's layout and the start of its next.
@@ -236,7 +236,7 @@ struct AppView {
     shared: Arc<Shared>,
     inputs: Giver,
     /// Where the gaze is on its panel, as its thread was told last.
-    told: Option<[f32; 2]>,
+    told: Option<Aim>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
     /// Whether its thread was told last to say that the keys are for no view.
@@ -259,9 +259,9 @@ enum Input {
     Key { key: Key, faced: bool, repeat: bool },
     /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
     /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
-    Select { gaze: [f32; 2], keymap: Option<Keymap>, at: Instant },
+    Select { aim: Aim, keymap: Option<Keymap>, at: Instant },
     /// Where the gaze is on the view's panel; none once it left.
-    Gaze(Option<[f32; 2]>),
+    Gaze(Option<Aim>),
     /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
     Scroll([f32; 2], f64),
     /// The user types no more in the view, as after a select in another.
@@ -435,18 +435,18 @@ impl Views {
         self.last.take_if(|_| ends || self.lost);
     }
 
-    /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the
-    /// `gaze` is on it. It ends typing in another: the next keys are not for that one, whatever
+    /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the user
+    /// looks on it, its `aim`. It ends typing in another: the next keys are not for that one, whatever
     /// it has yet to take. One there is no room for is lost as a key is. If it begins typing,
     /// keys on the screen show, of the layout `keymap`, if any.
-    pub fn select(&mut self, ahead: usize, gaze: [f32; 2], keymap: Option<Keymap>) {
+    pub fn select(&mut self, ahead: usize, aim: Aim, keymap: Option<Keymap>) {
         self.goes_on();
         let last = self.last.take();
         self.lost = false;
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
-                view.left = !view.give(Input::Select { gaze, keymap, at: Instant::now() });
+                view.left = !view.give(Input::Select { aim, keymap, at: Instant::now() });
                 self.lost = view.left;
                 self.last = Some(view.shared.clone()).filter(|_| !self.lost);
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
@@ -520,31 +520,34 @@ impl Views {
         }
     }
 
-    /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
-    /// other view that it is not on its panel: each once the gaze came or left, or moved
-    /// `GAZE_MOVES` pixels since it was told. And has the view on `ahead` say it while the keys
-    /// are for none. A view whose thread has many inputs waiting is told later, as it is that the
-    /// user left, or closes the window: at the next call, which is due if this is false.
-    pub fn gaze(&mut self, ahead: usize, gaze: Option<[f32; 2]>) -> bool {
+    /// Tells the view on `ahead` where the user looks on its panel, their `aim`, if they do, and
+    /// each other view that they do not look on its panel: each once the look came or left, or moved
+    /// `GAZE_MOVES` pixels since it was told, with the head's tremble or without. And has the view on
+    /// `ahead` say it while the keys are for none. A view whose thread has many inputs waiting is
+    /// told later, as it is that the user left, or closes the window: at the next call, which is due
+    /// if this is false.
+    pub fn gaze(&mut self, ahead: usize, aim: Option<Aim>) -> bool {
         let mut told = true;
         let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
-            let gaze = gaze.filter(|_| panel == ahead);
-            let moved = match (view.told, gaze) {
-                (Some(was), Some(now)) => was.iter().zip(now).any(|(was, now)| (was - now).abs() >= GAZE_MOVES),
+            let aim = aim.filter(|_| panel == ahead);
+            let moved = match (view.told, aim) {
+                (Some(was), Some(now)) => [(was.gaze, now.gaze), (was.steady, now.steady)]
+                    .iter()
+                    .any(|(was, now)| was.iter().zip(now).any(|(was, now)| (was - now).abs() >= GAZE_MOVES)),
                 (was, now) => was != now,
             };
-            if moved && view.inputs.give(Input::Gaze(gaze)) {
-                view.told = gaze;
+            if moved && view.inputs.give(Input::Gaze(aim)) {
+                view.told = aim;
             }
             let lost = lost && panel == ahead;
             if view.says_lost != lost && view.inputs.give(Input::SayLost(lost)) {
                 view.says_lost = lost;
             }
             let asked = view.tell_asked(panel);
-            told &= !view.left && (!moved || view.told == gaze) && view.says_lost == lost && asked;
+            told &= !view.left && (!moved || view.told == aim) && view.says_lost == lost && asked;
         }
         told
     }
@@ -592,8 +595,8 @@ struct Viewer {
     says_lost: bool,
     /// How often its app was asked to close since the user last did anything in a view.
     asked: usize,
-    /// Where the gaze is on the panel, if it is.
-    gaze: Option<[f32; 2]>,
+    /// Where the user looks on the panel, if they do.
+    aim: Option<Aim>,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
@@ -665,7 +668,7 @@ impl Viewer {
             lost: false,
             says_lost: false,
             asked: 0,
-            gaze: None,
+            aim: None,
             dwell: None,
             pad: None,
             deaf: None,
@@ -841,10 +844,10 @@ impl Viewer {
                     drawn |= self.draw();
                 }
                 Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => self.taken(),
-                Input::Select { gaze, keymap, at } => {
-                    drawn |= self.look(Some(gaze), now);
+                Input::Select { aim, keymap, at } => {
+                    drawn |= self.look(Some(aim), now);
                     self.dwell = None;
-                    if self.press_pad(client, gaze, at, now)? {
+                    if self.press_pad(client, aim, at, now)? {
                         drawn = true;
                         continue;
                     }
@@ -860,7 +863,7 @@ impl Viewer {
                     }
                 }
                 Input::Scroll(gaze, by) => {
-                    drawn |= self.look(Some(gaze), now);
+                    drawn |= self.look(Some(gaze.into()), now);
                     // What is under the pointer then takes no focus as it holds still.
                     self.dwell = None;
                     if let Some(shown) = &self.shown {
@@ -896,30 +899,24 @@ impl Viewer {
         Ok(())
     }
 
-    /// Takes the `gaze`, if any, by `now`, and dwells on the target it comes on.
-    /// Whether the view is drawn again, without what stays only while it is looked at.
-    fn look(&mut self, gaze: Option<[f32; 2]>, now: Instant) -> bool {
+    /// Takes where the user looks, their `aim`, if they do, by `now`, and dwells on the target that
+    /// comes on. Whether the view is drawn again, without what stays only while it is looked at.
+    fn look(&mut self, aim: Option<Aim>, now: Instant) -> bool {
         let gazed = self.gazed();
-        self.gaze = gaze;
+        self.aim = aim;
         let on = self.gazed();
         if on != gazed {
             self.dwell = on.map(|on| (on, now + DWELL));
         }
-        let ringed = self.pad.as_mut().is_some_and(|pad| pad.look(gaze));
+        let ringed = self.pad.as_mut().is_some_and(|pad| pad.look(aim));
         self.draw() || ringed
     }
 
     /// Presses by `now` the key on the screen that the user looked `at` some time at, if they looked
     /// at such keys: whether they did.
-    fn press_pad(
-        &mut self,
-        client: &mut Client,
-        gaze: [f32; 2],
-        at: Instant,
-        now: Instant,
-    ) -> Result<bool, &'static str> {
-        let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(gaze)) else { return Ok(false) };
-        let key = pad.press(gaze);
+    fn press_pad(&mut self, client: &mut Client, aim: Aim, at: Instant, now: Instant) -> Result<bool, &'static str> {
+        let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
+        let key = pad.press(aim);
         self.does(client, now, false, |Laid { layout, view, .. }, kept| layout.key(view, kept, key?))?;
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
@@ -1041,8 +1038,8 @@ impl Viewer {
 
     /// The target under the gaze, in the view as last drawn: none under the keys on the screen.
     fn gazed(&self) -> Option<Target> {
-        let gaze = self.gaze.filter(|&gaze| !self.pad.as_ref().is_some_and(|pad| pad.holds(gaze)))?;
-        self.shown.as_ref()?.view.target(gaze)
+        let aim = self.aim.filter(|&aim| !self.pad.as_ref().is_some_and(|pad| pad.holds(aim)))?;
+        self.shown.as_ref()?.view.target(aim.gaze)
     }
 
     /// Draws the view again if what is kept of it changed: whether it did. It is flat under the
@@ -1303,7 +1300,7 @@ pub(crate) mod tests {
     };
 
     use crate::{
-        pad::tests::{at, towards},
+        pad::tests::at,
         scene::{PAD, Scene, tests::on},
     };
 
@@ -1741,7 +1738,7 @@ pub(crate) mod tests {
             self.viewer
                 .input(
                     &mut self.client,
-                    [Input::Select { gaze: gaze_at(point), keymap: None, at: Instant::now() }],
+                    [Input::Select { aim: gaze_at(point), keymap: None, at: Instant::now() }],
                     Instant::now(),
                 )
                 .unwrap();
@@ -2200,11 +2197,18 @@ pub(crate) mod tests {
         });
         views.gaze(2, None);
         assert_eq!(two.take().unwrap(), []);
+        let at = |at| Some(Aim::from(at));
         for point in [[100.0, 200.0], [103.9, 197.5], [97.0, 203.0], [104.0, 200.0]] {
-            views.gaze(2, Some(point));
+            views.gaze(2, at(point));
         }
-        assert_eq!(two.take().unwrap(), [[100.0, 200.0], [104.0, 200.0]].map(|point| Input::Gaze(Some(point))));
-        let ten = Some([10.0; 2]);
+        assert_eq!(two.take().unwrap(), [[100.0, 200.0], [104.0, 200.0]].map(|point| Input::Gaze(at(point))));
+        // It moves as far without the head's tremble alone.
+        let [near, far] = [3.0, 5.0].map(|x| Aim { gaze: [104.0, 200.0], steady: [104.0 + x, 200.0] });
+        for aim in [near, far] {
+            views.gaze(2, Some(aim));
+        }
+        assert_eq!(two.take().unwrap(), [Input::Gaze(Some(far))]);
+        let ten = at([10.0; 2]);
         views.gaze(3, ten);
         assert_eq!((two.take().unwrap(), three.take().unwrap()), (vec![Input::Gaze(None)], vec![Input::Gaze(ten)]));
         views.gaze(3, None);
@@ -2296,7 +2300,7 @@ pub(crate) mod tests {
         let select = |steps: &mut Steps, point: [u16; 2]| {
             steps
                 .viewer
-                .input(&mut steps.client, [Input::Select { gaze: gaze_at(point), keymap: None, at: now }], now)
+                .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now }], now)
                 .unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
@@ -2327,7 +2331,7 @@ pub(crate) mod tests {
         let mut select = |point: [u16; 2]| {
             steps
                 .viewer
-                .input(&mut steps.client, [Input::Select { gaze: gaze_at(point), keymap: None, at: now }], now)
+                .input(&mut steps.client, [Input::Select { aim: gaze_at(point), keymap: None, at: now }], now)
                 .unwrap();
             steps.settle();
             shown(&steps)
@@ -2614,7 +2618,7 @@ pub(crate) mod tests {
         let select = |steps: &mut Steps, at| {
             steps
                 .viewer
-                .input(&mut steps.client, [Input::Select { gaze: gaze_at(at), keymap: None, at: start }], start)
+                .input(&mut steps.client, [Input::Select { aim: gaze_at(at), keymap: None, at: start }], start)
                 .unwrap();
             steps.settle();
             steps.viewer.kept.focus()
@@ -2733,8 +2737,8 @@ pub(crate) mod tests {
         }
 
         /// The same, looking there, at this time.
-        fn press_at(&mut self, gaze: [f32; 2], now: Instant) {
-            let select = Input::Select { gaze, keymap: Some(Keymap::default()), at: now };
+        fn press_at(&mut self, aim: Aim, now: Instant) {
+            let select = Input::Select { aim, keymap: Some(Keymap::default()), at: now };
             self.viewer.shared.waiting.store(1, Ordering::Relaxed);
             self.viewer.input(&mut self.client, [select], now).unwrap();
             assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), 0);
@@ -2794,8 +2798,8 @@ pub(crate) mod tests {
         let ended = steps.viewer.deaf.unwrap() - DEAF;
         for (after, typing) in [(DEAF / 2, false), (DEAF, true)] {
             // However late its thread takes it.
-            let gaze = gaze_at(at_field);
-            let select = Input::Select { gaze, keymap: Some(Keymap::default()), at: ended + after };
+            let aim = gaze_at(at_field);
+            let select = Input::Select { aim, keymap: Some(Keymap::default()), at: ended + after };
             steps.viewer.input(&mut steps.client, [select], ended + 2 * DEAF).unwrap();
             assert_eq!((steps.viewer.kept.typing(), steps.viewer.kept.focus()), (typing, Some(field)));
         }
@@ -2827,11 +2831,8 @@ pub(crate) mod tests {
         steps.press(1);
         let password = steps.viewer.kept.focus();
         steps.tap(&["b", "e"]);
-        let pad = steps.pad().unwrap();
-        let near = |level: &Level| level.solid.iter().map(|vertex| vertex.at[2]).fold(f32::MIN, f32::max);
-        let shown = lock(&steps.viewer.shared).shown.clone();
-        assert!(shown.levels[..2].is_sorted_by(|page, dialog| near(page) < near(dialog)));
-        assert!(near(&shown.levels[1]) < near(&pad));
+        let dialog = steps.viewer.shown.as_ref().unwrap().view.levels()[1].height;
+        assert!(dialog > 0.0 && steps.pad().unwrap().surfaces[0].1 > dialog);
         steps.tap(&["Shift", "E"]);
         assert_eq!(joins.0.lock().unwrap().password, "beE");
         assert_eq!(steps.viewer.kept.focus(), password);
@@ -2885,29 +2886,26 @@ pub(crate) mod tests {
     fn the_page_is_not_pressed_under_the_keys_nor_near_them() {
         let joins = Joins::default();
         let mut steps = Steps::new(joins.clone());
-        let join = steps.target(2).0;
+        let join = steps.target(2);
         steps.press(0);
         steps.tap(&["Shift"]);
-        // On the button that is under them, so far from their left.
-        let on_join = |steps: &Steps, x: f32| {
-            let (pad, view) = (steps.viewer.pad.as_ref().unwrap(), &steps.viewer.shown.as_ref().unwrap().view);
-            let mut gazes = (0..400).map(|y| towards(pad, [x, y as f32]));
-            gazes.find(|&gaze| view.target(gaze) == Some(join)).unwrap()
-        };
-        for x in [400.0, 0.0, -30.0, -90.0] {
-            let gaze = on_join(&steps, x);
-            steps.viewer.input(&mut steps.client, [Input::Gaze(Some(gaze))], Instant::now()).unwrap();
+        // On the button that goes under them, as wide as the panel: their left edge is at 420.
+        let on_join = |x| gaze_at([x, join.1[1]]);
+        for x in [640, 430, 400, 350] {
+            let look = on_join(x);
+            assert_eq!(steps.viewer.shown.as_ref().unwrap().view.target(look.gaze), Some(join.0));
+            steps.viewer.input(&mut steps.client, [Input::Gaze(Some(look))], Instant::now()).unwrap();
             assert!(steps.viewer.gazed().is_none() && steps.viewer.dwell.is_none(), "{x}");
         }
         let was = steps.pad();
-        for x in [-30.0, -90.0] {
-            steps.press_at(on_join(&steps, x), steps.past_deaf());
+        for x in [390, 350] {
+            steps.press_at(on_join(x), steps.past_deaf());
             assert!(was.is_some() && steps.pad() == was);
         }
         // Between the name and the top of the panel nothing is.
         steps.press_at(gaze_at([600, 2]), steps.past_deaf());
         assert!(steps.pad() == was);
-        steps.press_at(on_join(&steps, -110.0), steps.past_deaf());
+        steps.press_at(on_join(330), steps.past_deaf());
         steps.settle();
         assert!(steps.viewer.pad.is_none() && joins.0.lock().unwrap().answered);
     }
@@ -2981,7 +2979,7 @@ pub(crate) mod tests {
         servers: [Option<Server>; 2],
         apps: [Names; 2],
         /// Where the first field of each is.
-        field: [f32; 2],
+        field: Aim,
     }
 
     impl Two {
@@ -3382,7 +3380,7 @@ pub(crate) mod tests {
             views.gaze(1, None);
             let given = inputs.take().unwrap();
             assert!(match given[..] {
-                [Input::Select { gaze, keymap: None, .. }] => back && gaze == at,
+                [Input::Select { aim, keymap: None, .. }] => back && aim == at,
                 [Input::StopTyping] => !back,
                 _ => false,
             });
@@ -3859,7 +3857,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Rows);
         let ((first, at), start) = (steps.target(0), Instant::now());
         steps.gaze(Some(at), start);
-        steps.viewer.input(&mut steps.client, [Input::Scroll(gaze_at(at), 200.0)], start + DWELL / 2).unwrap();
+        steps.viewer.input(&mut steps.client, [Input::Scroll(gaze_at(at).gaze, 200.0)], start + DWELL / 2).unwrap();
         assert!(steps.viewer.gazed().is_some_and(|under| under != first), "scrolled");
         steps.dwell(start + 10 * DWELL);
         assert_eq!(steps.viewer.kept.focus(), None);
@@ -3914,9 +3912,9 @@ pub(crate) mod tests {
         assert!(first.from == -height && first.since <= clock(ClockId::Monotonic), "{first:?}");
         // The gaze meets it where it is laid out.
         let (close, at) = steps.target(1);
-        steps.viewer.gaze = Some(gaze_at(at));
+        steps.viewer.aim = Some(gaze_at(at));
         assert_eq!(steps.viewer.gazed(), Some(close));
-        steps.viewer.gaze = None;
+        steps.viewer.aim = None;
         steps.keys(&[Key::Tab]);
         steps.viewer.hand_over(false);
         assert!(rose(&steps) == first && steps.viewer.kept.focus() != clear);
@@ -4035,9 +4033,9 @@ pub(crate) mod tests {
         assert_eq!(knob(&steps), None);
     }
 
-    /// A gaze at `point`.
-    fn gaze_at(point: [u16; 2]) -> [f32; 2] {
-        point.map(f32::from)
+    /// A gaze at `point`, of a head that does not tremble.
+    fn gaze_at(point: [u16; 2]) -> Aim {
+        point.map(f32::from).into()
     }
 
     /// A menu beside a button, and how often that was pressed.
@@ -4550,7 +4548,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Joins::default());
         steps.press(field);
         steps.tap(labels);
-        let gaze = Input::Gaze(scene::gaze(orientation, 0));
+        let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         let mut shown = lock(&steps.viewer.shared).shown.clone();
         shown.levels = shown.levels.iter().map(|level| Level { rose: Went::default(), ..level.clone() }).collect();
@@ -4595,7 +4593,7 @@ pub(crate) mod tests {
         };
         let (start, (_, at)) = (Instant::now(), steps.target(0));
         for (n, inputs) in
-            [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select { gaze: gaze_at(at), keymap: None, at: start }]]
+            [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select { aim: gaze_at(at), keymap: None, at: start }]]
                 .iter()
                 .enumerate()
         {

@@ -16,7 +16,7 @@ use std::{
 use panels::Key;
 use qdos_shell::{
     Result, clock,
-    scene::{PANELS, Scene, Shown, VIEWPORT},
+    scene::{Aim, PANELS, Scene, Shown, VIEWPORT},
     views::{Clipboard, Views, notice},
 };
 use rustix::time::ClockId;
@@ -141,7 +141,7 @@ impl Front {
         match self.pointed() {
             Some((panel, gaze)) => {
                 self.look.panel = panel;
-                self.views.select(panel, gaze, None);
+                self.views.select(panel, gaze.into(), None);
             }
             None => self.grab(),
         }
@@ -184,7 +184,7 @@ impl Front {
     pub fn due(&mut self, world: bool) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
-        let told = self.views.gaze(panel, gaze);
+        let told = self.views.gaze(panel, gaze.map(Aim::from));
         let turned = mem::take(&mut self.turned);
         if let Some(gaze) = gaze.filter(|_| turned != 0.0) {
             self.views.scroll(panel, gaze, turned);

@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glasses::{Event, Fusion, Mode, Model, Quat, usb::Endpoints};
+use glasses::{Event, Fusion, Mode, Model, Quat, Steady, usb::Endpoints};
 use qdos::glasses::GlassesInfo;
 use rusty_usb::{Queue, Reader};
 
@@ -50,6 +50,7 @@ pub struct Device {
     imu: Endpoints,
     controller: Endpoints,
     fusion: Fusion,
+    steady: Steady,
     /// When to ask the display's mode, until it is asked.
     ask_at: Option<Instant>,
     /// The display's mode, once the glasses said it.
@@ -112,9 +113,9 @@ impl Device {
         let queues = [(imu.input, SAMPLES), (controller.input, MESSAGES)]
             .map(|(address, transfers)| Queue { address, transfers, length: model.report });
         let reader = Reader::new(file, &queues).map_err(failed("queuing the glasses' transfers"))?;
-        let (fusion, now) = (Fusion::default(), Instant::now());
+        let (fusion, steady, now) = (Fusion::default(), Steady::default(), Instant::now());
         let (ask_at, noted) = (Some(now + READY), (now, 0));
-        let device = Device { model, reader, imu, controller, fusion, ask_at, mode: None, set_backs: 0, noted };
+        let device = Device { model, reader, imu, controller, fusion, steady, ask_at, mode: None, set_backs: 0, noted };
         rusty_usb::write(&device.reader, device.imu.output, model.start, START)
             .map_err(failed("starting the motion sensor"))?;
         eprintln!("Glasses {}: {}, tracking the head", info.name, model.name);
@@ -135,11 +136,14 @@ impl Device {
             self.ask_at = (!self.send(self.model.ask_mode)).then(|| Instant::now() + READY);
         }
         let (mut events, mut answers) = (Vec::new(), Vec::new());
-        let Device { model, reader, imu, controller, fusion, .. } = self;
+        let Device { model, reader, imu, controller, fusion, steady, .. } = self;
         reader.read(|endpoint, report| {
             if endpoint == imu.input {
                 if let Some(sample) = (model.sample)(report) {
                     fusion.update(&sample);
+                    if let Some(head) = fusion.orientation() {
+                        steady.follow(head, Duration::from_nanos(sample.time));
+                    }
                 }
             } else if endpoint == controller.input {
                 let (event, answer) = (model.event)(report);
@@ -193,6 +197,11 @@ impl Device {
     /// The head's orientation, once the sensor gave it.
     pub fn orientation(&self) -> Option<Quat> {
         self.fusion.orientation()
+    }
+
+    /// The same without the head's tremble.
+    pub fn steady(&self) -> Option<Quat> {
+        self.steady.orientation()
     }
 
     /// Logs `line` of the glasses `name`, but past `NOTES` lines in a second.

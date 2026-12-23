@@ -265,8 +265,8 @@ it out, as the VMs have no GPU it draws with.
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
   focus only once the gaze or Tab puts it there. If the glasses' button began the typing
   and there is no keyboard, the shell shows keys of its own by the field, in front of the
-  view ([pad.rs](../shell/src/pad.rs)). What is pressed is the key nearest to the
-  look. A scroll with
+  view ([pad.rs](../shell/src/pad.rs)). As the head turns they come to meet the look, moved
+  by each frame, and what is pressed is the key nearest to it. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be
