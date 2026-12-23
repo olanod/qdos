@@ -50,7 +50,9 @@ impl Tree {
             ..Item::new(Some(node.id), What::Box(row))
         };
         let style = Style { align_items: Some(AlignItems::FLEX_START), ..self.control(node.layout, at) };
-        let inside = self.add(row, at.hug(style), at)?;
+        let mut inside = self.add(row, at.hug(style), at.zoned(node))?;
+        // Its zone, if it is one, has it alone: what a field says of it is in the field's.
+        inside.group = at.group;
         let mut style = Style {
             flex_direction: FlexDirection::Row,
             align_items: Some(AlignItems::CENTER),

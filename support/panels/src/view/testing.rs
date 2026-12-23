@@ -211,7 +211,11 @@ pub(crate) enum Mark<'a> {
 /// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
 pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
     let marks = layout.items.iter().filter_map(|item| match &item.what {
-        What::Box(Surface { fill: None, border: None, .. }) | What::Clip | What::Scroll | What::Volume => None,
+        What::Box(Surface { fill: None, border: None, .. })
+        | What::Clip
+        | What::Scroll
+        | What::Volume
+        | What::Plot(_) => None,
         What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),
@@ -299,10 +303,14 @@ pub(crate) fn assert_in_panel(view: &View) {
     for (nth, Level { solid, ink, .. }) in view.levels().iter().enumerate() {
         assert!(solid.iter().all(|quad| quad.uv == [SOLID[0]; 2] && quad.color[3] == u8::MAX));
         for (quads, own) in [(solid, 3), (ink, 4)] {
-            for (n, &Quad { rect, .. }) in quads.iter().enumerate() {
+            for (n, &Quad { rect, slant: [right, down], .. }) in quads.iter().enumerate() {
                 let around = if nth == 0 && n < own { MARGIN } else { 0.0 };
                 assert!(visible(rect).is_some(), "{rect:?}");
-                assert_eq!(intersect(rect, inset([[0.0; 2], [WIDTH, HEIGHT]], -around)), rect);
+                // It goes as far beyond its rectangle as it slants.
+                for by in [[0.0; 2], [right, 0.0], [0.0, down]] {
+                    let rect = rect.map(|[x, y]| [x + by[0], y + by[1]]);
+                    assert_eq!(intersect(rect, inset([[0.0; 2], [WIDTH, HEIGHT]], -around)), rect);
+                }
             }
         }
     }
@@ -372,9 +380,10 @@ pub(crate) fn assert_view_readable(view: &View) {
             let ground = under.find(|under| contains(&under.rect, middle(quad.rect))).unwrap().color;
             assert!(contrast(line, ground) >= 2.0, "a line on {ground:?}");
         }
-        for Quad { rect, color, .. } in marks {
+        for Quad { rect, slant, color, .. } in marks {
             // In a pill's round end, or else on what is solid.
-            let middle = middle(*rect);
+            let [x, y] = middle(*rect);
+            let middle = [x + slant[0] / 2.0, y + slant[1] / 2.0];
             let mut under = corners.iter().copied().rev().chain(solid.iter().rev());
             let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));

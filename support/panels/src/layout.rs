@@ -198,7 +198,8 @@ impl Layout {
             };
             right > to_x + 1.0 || bottom > to_y + 1.0
         };
-        let cut = cut + items.iter().filter(past).count();
+        let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
+        let cut = cut + items.iter().filter(|item| past(item) || squeezed(item)).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
@@ -393,6 +394,62 @@ impl fmt::Debug for Field {
     }
 }
 
+/// The values of a chart.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Plot {
+    pub form: Form,
+    pub series: Vec<Series>,
+    /// The em of its labels, in pixels.
+    pub size: f32,
+}
+
+impl Plot {
+    /// The points of all its series.
+    pub fn points(&self) -> impl Iterator<Item = &f32> {
+        self.series.iter().flat_map(|series| &series.points)
+    }
+
+    /// Whether it has points, and hardly a mark has room in `rect`.
+    pub fn squeezed(&self, [[left, top], [right, bottom]]: Rect) -> bool {
+        !(has_room(left, right) && has_room(top, bottom)) && self.points().next().is_some()
+    }
+}
+
+/// The radius of what marks a chart's points, in pixels.
+pub(crate) const MARK: f32 = 6.0;
+
+/// Whether a mark has room between `from` and `to`, and a few pixels to go: with none, the
+/// points of a line would be nowhere.
+pub(crate) fn has_room(from: f32, to: f32) -> bool {
+    (to - MARK) - (from + MARK) >= 3.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Form {
+    /// A line for each series, over each other, on a grid.
+    Lines,
+    /// The bars of its one series, from zero: with their values, or on a grid.
+    Bars,
+    /// A line alone, marked where it ends.
+    Bare,
+}
+
+/// Points evenly apart, and how they look.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Series {
+    pub points: Vec<f32>,
+    pub role: Role,
+    pub shape: Shape,
+}
+
+/// What marks points, so that series are told apart by more than their colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shape {
+    Disc,
+    Square,
+    Ring,
+}
+
 /// What an item of a layout is: what every kind of widget is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum What {
@@ -408,6 +465,8 @@ pub(crate) enum What {
     Field(Field),
     /// An icon, as large as its square box.
     Icon(Icon, Role),
+    /// A chart's values, as large as its box.
+    Plot(Plot),
 }
 
 impl What {
@@ -415,7 +474,13 @@ impl What {
     pub fn text(&self) -> Option<&Text> {
         match self {
             What::Text(text) => Some(text),
-            What::Box(_) | What::Clip | What::Scroll | What::Volume | What::Field(_) | What::Icon(..) => None,
+            What::Box(_)
+            | What::Clip
+            | What::Scroll
+            | What::Volume
+            | What::Field(_)
+            | What::Icon(..)
+            | What::Plot(_) => None,
         }
     }
 }
@@ -541,7 +606,7 @@ pub(crate) struct At {
     in_scroll: bool,
     vertical: bool,
     aligned: bool,
-    group: Option<NodeId>,
+    pub group: Option<NodeId>,
     /// In ems of the body's.
     pub size: f32,
     pub role: Role,

@@ -190,10 +190,15 @@ pub(super) fn shown_as(node: &WidgetInstance, role: Role) -> Role {
     if node.flag("disabled") == Some(true) { Role::Faint } else { role }
 }
 
-/// The icon and the colour of `node`'s tone, if it has one and it is not neutral. To warn and
-/// to tell of danger have the same colour, and each an icon of its own.
+/// The icon and the colour of `node`'s tone, if it has one and it is not neutral.
 pub(super) fn tone(node: &WidgetInstance) -> Option<(Icon, Role)> {
-    match node.text("tone")? {
+    tone_of(node.text("tone")?)
+}
+
+/// The icon and the colour of `tone`, if it is not neutral. To warn and to tell of danger have
+/// the same colour, and each an icon of its own.
+pub(super) fn tone_of(tone: &str) -> Option<(Icon, Role)> {
+    match tone {
         "info" => Some((Icon::CircleInfo, Role::Muted)),
         "success" => Some((Icon::CircleCheck, Role::Accent)),
         "warn" => Some((Icon::TriangleAlert, Role::Danger)),

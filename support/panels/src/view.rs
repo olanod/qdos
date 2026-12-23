@@ -3,9 +3,9 @@
 //! changes.
 //!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds); here are only
-//! surfaces, texts and icons. A `spatial.volume` draws nothing: its rect is where the
-//! shell draws its boxes, in 3D, if all of it shows and nothing is over it
-//! ([`View::volumes`]).
+//! surfaces, texts and icons, and in [`plot`] charts' values. A `spatial.volume` draws
+//! nothing: its rect is where the shell draws its boxes, in 3D, if all of it shows and
+//! nothing is over it ([`View::volumes`]).
 //!
 //! A view is drawn in levels, each on a plane of its own: the panel's, and one for each
 //! thing that is over the rest ([`over`](crate::over)), kept within the panel. A level's
@@ -23,6 +23,7 @@
 //! clip's right, so a drawing walks at most the layout's text, `MAX_TEXT` bytes. A target
 //! shows where it is drawn, and a point finds what is drawn on top there.
 
+mod plot;
 mod scroll;
 
 use std::{mem, ops::Range};
@@ -220,7 +221,10 @@ impl Pen {
             What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
-            What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: self.color(*role) }),
+            What::Plot(plot) => self.plot(plot, content, ground),
+            What::Icon(icon, role) => {
+                self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
+            }
         }
     }
 
@@ -279,8 +283,7 @@ impl Pen {
             return Some(());
         }
         let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), (border, BORDER), (fill, 0.0)];
-        let shown = intersect(rect, self.clip);
-        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
+        self.goes_over(rect);
         let mut within = 0.0;
         let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();
         while let Some((role, width)) = coats.next() {
@@ -289,6 +292,12 @@ impl Pen {
             within += width;
         }
         Some(())
+    }
+
+    /// Finds whether what is drawn next, in `rect`, is over ink.
+    fn goes_over(&mut self, rect: Rect) {
+        let shown = intersect(rect, self.clip);
+        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
     }
 
     /// Fills `rect`, its corners round by `radius`, or as far as its size allows: down
@@ -316,7 +325,7 @@ impl Pen {
         }
         for (y, [from_y, to_y]) in [(from_y, [top, from_y + LAP]), (to_y, [to_y - LAP, bottom])] {
             for (x, [from_x, to_x]) in [from_x, to_x].into_iter().zip(sides) {
-                let disc = Quad { rect: inset([[x, y]; 2], -radius), uv: ROUND, color };
+                let disc = Quad { rect: inset([[x, y]; 2], -radius), slant: [0.0; 2], uv: ROUND, color };
                 if let Some(corner) = clipped(disc, [[from_x, from_y], [to_x, to_y]]) {
                     self.mark(corner)?;
                 }
@@ -354,7 +363,7 @@ impl Pen {
     /// Adds a solid quad, `rect` of `color`, as much of it as shows; or as ink, over ink.
     /// None once the view is full: of quads, or of the area they fill.
     fn solid(&mut self, rect: Rect, color: Color) -> Option<()> {
-        let quad = Quad { rect, uv: SOLID, color };
+        let quad = Quad { rect, slant: [0.0; 2], uv: SOLID, color };
         if self.over_ink {
             return self.mark(quad);
         }
@@ -674,7 +683,7 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of
 /// it is in the clip. One that isn't cut stays as it is, with no rounding.
 fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
-    let Quad { rect, uv, color } = quad;
+    let Quad { rect, uv, .. } = quad;
     let cut = visible(intersect(rect, clip))?;
     if cut == rect {
         return Some(quad);
@@ -682,7 +691,7 @@ fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
     let ([[left, top], [right, bottom]], [[u, v], [to_u, to_v]]) = (rect, uv);
     let at =
         |[x, y]: [f32; 2]| [u + (to_u - u) * (x - left) / (right - left), v + (to_v - v) * (y - top) / (bottom - top)];
-    Some(Quad { rect: cut, uv: cut.map(at), color })
+    Some(Quad { rect: cut, uv: cut.map(at), ..quad })
 }
 
 /// `rect`, unless it is empty.

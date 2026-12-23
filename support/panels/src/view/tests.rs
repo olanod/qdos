@@ -338,7 +338,8 @@ fn a_scroll_starts_at_its_top() {
 /// A quad is cut to its clip, its rectangle of the atlas with it.
 #[test]
 fn a_clipped_quad_keeps_its_shape() {
-    let quad = Quad { rect: [[0.0, 0.0], [10.0, 20.0]], uv: [[0.5, 0.0], [1.0, 1.0]], color: [255; 4] };
+    let quad =
+        Quad { rect: [[0.0, 0.0], [10.0, 20.0]], slant: [0.0; 2], uv: [[0.5, 0.0], [1.0, 1.0]], color: [255; 4] };
     let cut = clipped(quad, [[5.0, -5.0], [100.0, 15.0]]).unwrap();
     assert_eq!(cut.rect, [[5.0, 0.0], [10.0, 15.0]]);
     assert_eq!(cut.uv, [[0.75, 0.0], [1.0, 0.75]]);
