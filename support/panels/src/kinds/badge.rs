@@ -33,7 +33,7 @@ impl Tree {
         let role = if tone.is_some() { Role::Text } else { Role::Muted };
         let Some(label) = node.text("label").filter(|label| !label.is_empty()) else { return Some(()) };
         let label = self.text(label, SMALL * em, role);
-        // Broken in a word too, if one is longer than there is room for.
+        // Where there is no room for its longest word, the pill cuts it.
         let style = Style { min_size: Size::from_lengths(0.0, 0.0), ..Style::default() };
         self.add(Item::new(None, label), style, inside).map(drop)
     }
@@ -79,7 +79,7 @@ mod tests {
         assert_readable(TONES.into_iter().fold(view::row(), |row, tone| row.child(badge(tone))));
     }
 
-    /// A label too long for the panel breaks within its pill, but not one in a crowded row; and
+    /// A label too long for the panel is cut by its pill, and one in a crowded row is whole; and
     /// an icon with no label is in the middle of its pill.
     #[test]
     fn a_badge_holds_its_label() {

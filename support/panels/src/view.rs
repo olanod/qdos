@@ -176,6 +176,7 @@ impl Pen {
             Some([[in_left, in_top], [in_right, in_bottom]]) => {
                 ([[top, in_top], [in_bottom, bottom]], [[left, in_left], [in_right, right]])
             }
+            // The second row is empty.
             None => ([[top, bottom], [bottom, bottom]], sides),
         };
         for [from, to] in rows {

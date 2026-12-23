@@ -1,8 +1,9 @@
 //! `s4.alert`: a plate with its tone's icon beside its title and its body, and its actions at
-//! its end, or under them where there is no room beside. The app's own icon comes after its tone's, unless it is the same.
+//! its end, or under them where there is no room beside. The app's own icon comes after its
+//! tone's, unless it is the same.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, LengthPercentage, Size, Style};
+use taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -20,7 +21,7 @@ const MESSAGE: f32 = 0.3;
 impl Tree {
     pub(super) fn alert(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
-        let gap = Size { width: LengthPercentage::length(GAP * ch), height: LengthPercentage::length(ABOVE * line) };
+        let gap = gap(GAP * ch, ABOVE * line);
         let style = Style {
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::Wrap,
@@ -41,7 +42,7 @@ impl Tree {
         let (toned, role) = tone(node).unzip();
         let role = role.unwrap_or(Role::Muted);
         let own = node.child_in("icon").filter(|icon| icon.children.is_empty());
-        let own = own.and_then(|icon| mark(icon.text("text")?));
+        let own = own.and_then(|icon| icon_for(icon.text("text")?));
         for icon in toned.into_iter().chain(own.filter(|_| own != toned)) {
             // As high as a line, so beside the first.
             self.icon(What::Icon(icon, role), line, message)?;
@@ -59,7 +60,7 @@ impl Tree {
 }
 
 /// The icon for `mark`, one of the characters S4 has as an alert's icon, if panels have it.
-fn mark(mark: &str) -> Option<Icon> {
+fn icon_for(mark: &str) -> Option<Icon> {
     match mark {
         "ℹ" => Some(Icon::CircleInfo),
         "✓" => Some(Icon::CircleCheck),

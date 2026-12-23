@@ -3,8 +3,8 @@
 //! that is left, and scroll if they need more. S4 has the navigation of a narrow view in a
 //! drawer; here it always shows.
 
-use s4_protocol::{CoreWidget, LayoutSpec, WidgetInstance};
-use taffy::{Dimension, FlexDirection, LengthPercentage, Size, Style};
+use s4_protocol::{CoreWidget, WidgetInstance};
+use taffy::{Dimension, FlexDirection, Size, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -19,24 +19,24 @@ impl Tree {
     pub(super) fn app_shell(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
         let [beside, above] = GAP;
-        let gap = Size { width: LengthPercentage::length(beside * ch), height: LengthPercentage::length(above * line) };
+        let gap = gap(beside * ch, above * line);
         let style = Style { gap, ..self.style(node.layout, at) };
         let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
         if node.child_in("header").is_some() {
             self.slot(node, "header", HEADING, Role::Text, inside)?;
-            self.line(None, LayoutSpec::default(), inside)?;
+            self.line(None, inside)?;
         }
-        let left = Style { flex_grow: 1.0, flex_basis: Dimension::length(0.0), ..Style::default() };
-        let middle = self.group(Style { gap, ..left.clone() }, inside)?;
+        let rest = Style { flex_grow: 1.0, flex_basis: Dimension::length(0.0), ..Style::default() };
+        let middle = self.group(Style { gap, ..rest.clone() }, inside)?;
         if let Some(navigation) = node.child_in("navigation") {
             self.scrolling(navigation, Style::default(), middle)?;
-            self.line(None, LayoutSpec::default(), middle)?;
+            self.line(None, middle)?;
         }
         if let Some(content) = node.child_in("content") {
-            self.scrolling(content, left, middle)?;
+            self.scrolling(content, rest, middle)?;
         }
         if node.child_in("footer").is_some() {
-            self.line(None, LayoutSpec::default(), inside)?;
+            self.line(None, inside)?;
             self.slot(node, "footer", SMALL, Role::Muted, inside)?;
         }
         Some(())

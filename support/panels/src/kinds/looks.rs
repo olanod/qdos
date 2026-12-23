@@ -99,6 +99,11 @@ pub(super) fn padding(beside: f32, above: f32) -> taffy::Rect<LengthPercentage> 
     taffy::Rect { left: beside, right: beside, top: above, bottom: above }
 }
 
+/// What is between what is in a box, across and down, in pixels.
+pub(super) fn gap(beside: f32, above: f32) -> Size<LengthPercentage> {
+    Size { width: LengthPercentage::length(beside), height: LengthPercentage::length(above) }
+}
+
 /// The role of `node`'s text: `role`, or faint if it is disabled.
 pub(super) fn shown_as(node: &WidgetInstance, role: Role) -> Role {
     if node.flag("disabled") == Some(true) { Role::Faint } else { role }
