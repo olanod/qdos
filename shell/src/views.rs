@@ -628,7 +628,7 @@ impl Viewer {
                                 layout.key(view, kept, Key::Delete)
                             }
                             (Key::Paste, Some(clipboard)) => {
-                                layout.paste(view, kept, &clipboard.paste()?);
+                                layout.paste(view, kept, || clipboard.paste());
                                 None
                             }
                             _ => layout.key(view, kept, key),

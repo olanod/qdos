@@ -104,11 +104,11 @@ pub enum Key {
 }
 
 impl Key {
-    /// What it is each time it repeats, while it is held: Enter and Escape count once a press,
-    /// and Space types then, and presses nothing again.
+    /// What it is each time it repeats, while it is held: Enter, Escape and a paste count once
+    /// a press, and Space types then, and presses nothing again.
     pub fn repeated(self) -> Option<Key> {
         match self {
-            Key::Enter | Key::Escape => None,
+            Key::Enter | Key::Escape | Key::Paste => None,
             Key::Space => Some(Key::Char(' ')),
             key => Some(key),
         }
@@ -201,16 +201,20 @@ impl Layout {
         Some((node, self.field(node)?))
     }
 
-    /// The text selected in the field with the focus, which may be copied: none of a password.
+    /// The text selected in the field with the focus, if there is any, which may be copied: none of
+    /// a password.
     pub fn copied<'a>(&'a self, kept: &'a Kept) -> Option<&'a str> {
         let node = kept.focus()?.node;
         kept.copied(node, self.field(node)?)
     }
 
-    /// Puts `text` in the field with the focus, at once, as if typed there.
-    pub fn paste(&self, view: &View, kept: &mut Kept, text: &str) {
-        if let Some((node, field)) = self.typed_in(view, kept) {
-            kept.paste(node, field, self.version, text);
+    /// Puts the `text`, if there is any, in the field with the focus, at once, as if typed there.
+    /// It is asked for only if one would take it.
+    pub fn paste(&self, view: &View, kept: &mut Kept, text: impl FnOnce() -> Option<String>) {
+        if let Some((node, field)) = self.typed_in(view, kept)
+            && let Some(text) = text()
+        {
+            kept.paste(node, field, self.version, &text);
         }
     }
 

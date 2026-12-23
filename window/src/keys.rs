@@ -7,20 +7,17 @@ use winit::keyboard::{Key as Pressed, ModifiersState, NamedKey};
 /// `repeat` says. With Ctrl held a few are, for a field's text. As with qdos's own keyboards, no
 /// other is for the views with Ctrl, Alt or the logo key held.
 pub fn keys(key: &Pressed, text: Option<&str>, held: ModifiersState, repeat: bool) -> Vec<Key> {
-    if let (ModifiersState::CONTROL, Pressed::Character(letter)) = (held, key) {
-        let key = match letter.to_lowercase().as_str() {
+    let key = match key {
+        Pressed::Character(letter) if held == ModifiersState::CONTROL => match letter.to_lowercase().as_str() {
             "a" => Key::All,
             "c" => Key::Copy,
             "x" => Key::Cut,
             "v" => Key::Paste,
             _ => return Vec::new(),
-        };
-        return vec![key];
-    }
-    if held.intersects(ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SUPER) {
-        return Vec::new();
-    }
-    let key = match key {
+        },
+        _ if held.intersects(ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SUPER) => {
+            return Vec::new();
+        }
         Pressed::Named(NamedKey::Enter) => Key::Enter,
         Pressed::Named(NamedKey::Escape) => Key::Escape,
         Pressed::Named(NamedKey::Space) => Key::Space,
@@ -81,9 +78,11 @@ mod tests {
         }
     }
 
-    /// A key held presses once, and moves on, or types, as it repeats.
+    /// A key held presses or pastes once, and moves on, or types, as it repeats.
     #[test]
     fn a_key_held_presses_once() {
+        let paste = |repeat| keys(&Pressed::Character("v".into()), None, ModifiersState::CONTROL, repeat);
+        assert_eq!([paste(false), paste(true)], [vec![Key::Paste], vec![]]);
         let held = |key, repeat| keys(&Pressed::Named(key), None, ModifiersState::empty(), repeat);
         assert_eq!([held(NamedKey::Enter, false), held(NamedKey::Enter, true)], [vec![Key::Enter], vec![]]);
         assert_eq!([held(NamedKey::Space, false), held(NamedKey::Space, true)], [[Key::Space], [Key::Char(' ')]]);

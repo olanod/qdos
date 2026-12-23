@@ -83,8 +83,10 @@ impl Kept {
     }
 
     /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
-    /// nothing, and are spaces where the field has one line.
+    /// nothing, and are spaces where the field has one line. With no text in it, it is no paste.
     pub(crate) fn paste(&mut self, node: NodeId, field: &Field, typed_in: Version, text: &str) {
+        // No more of it than could fit, before any work on it.
+        let text = text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default();
         let text: String = text
             .replace("\r\n", "\n")
             .chars()
@@ -94,6 +96,9 @@ impl Kept {
                 _ => (!c.is_control()).then_some(c),
             })
             .collect();
+        if text.is_empty() {
+            return;
+        }
         let (text, caret) = put(self.text(node, &field.value), self.typing.caret, &text);
         self.typed(node, field, typed_in, text, caret);
     }
@@ -109,7 +114,7 @@ impl Kept {
     /// The text selected in `field`, the node `node`, which may be copied: none of a password.
     pub(crate) fn copied<'a>(&'a self, node: NodeId, field: &'a Field) -> Option<&'a str> {
         self.caret(node).filter(|caret| caret.selected && field.holds != Holds::Secret)?;
-        Some(self.text(node, &field.value))
+        Some(self.text(node, &field.value)).filter(|text| !text.is_empty())
     }
 }
 

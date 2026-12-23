@@ -254,11 +254,25 @@ mod tests {
         for (kind, value) in [("text", "onea b cd two"), ("textarea", "onea\nb\ncd two")] {
             let (layout, mut kept) = typing(view::column().child(field(kind, "one two")));
             let view = typed(&layout, &mut kept, &[Key::Left; 4]);
-            layout.paste(&view, &mut kept, "a\r\nb\rc\u{1b}d");
+            layout.paste(&view, &mut kept, || Some("a\r\nb\rc\u{1b}d".into()));
             assert!(kept.typing());
             let node = kept.focus().unwrap().node;
             assert_eq!(kept.report(), Some(UiEvent::Input { node, value: value.into() }));
         }
+    }
+
+    /// With nothing in it a paste leaves what is selected; and none is asked for with no field to
+    /// take it.
+    #[test]
+    fn a_paste_of_nothing_changes_nothing() {
+        let (layout, mut kept) = typing(view::column().child(field("text", "peas")).button("Sow", ()));
+        let view = typed(&layout, &mut kept, &[Key::All]);
+        for nothing in [None, Some(""), Some("\u{1b}")] {
+            layout.paste(&view, &mut kept, || nothing.map(String::from));
+            assert_eq!(layout.copied(&kept), Some("peas"));
+        }
+        let view = typed(&layout, &mut kept, &[Key::Tab]);
+        layout.paste(&view, &mut kept, || panic!("a button takes no text"));
     }
 
     /// All of a text that is selected shows so, on each of its lines, and may be copied, but for
@@ -278,6 +292,9 @@ mod tests {
             }
             assert_eq!(layout.copied(&kept), None);
         }
+        let (layout, mut kept) = typing(view::column().child(field("text", "")));
+        typed(&layout, &mut kept, &[Key::All]);
+        assert_eq!(layout.copied(&kept), None, "nothing to copy");
     }
 
     /// A password is a dot for each character, whether the app has it or not, and whether it
