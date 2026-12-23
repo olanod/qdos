@@ -27,7 +27,7 @@ use conduits::{
     tokio::{recv, send_datagram},
 };
 use qdos::{
-    Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
+    Event, FromUser, Power, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
     display, glasses, input,
     sound, system,
@@ -227,7 +227,7 @@ impl Connection {
 
     /// Serves the app: its Hello, then its requests, its `Ready` and the events.
     /// Returns once `Stopping` is out, or why the app cannot be served.
-    pub async fn serve(&mut self, bus: &Bus, requests: &mpsc::Sender<Request>) -> Result<(), Fault> {
+    pub async fn serve(&mut self, bus: &Bus, requests: &mpsc::Sender<Power>) -> Result<(), Fault> {
         if self.events.is_none() {
             match recv(&self.conduit).await.map_err(Fault::Received)? {
                 FromUser::Hello { version: VERSION } => {}
@@ -255,10 +255,13 @@ impl Connection {
                 received = recv(&self.conduit), if idle => match received.map_err(Fault::Received)? {
                     FromUser::Hello { .. } => return Err(Fault::SecondHello),
                     FromUser::Request { id, request } => {
-                        // One is enough: the system stops either way.
-                        let granted = self.app.grants.contains(&request_needs(request));
-                        let taken = granted && requests.try_send(request).is_ok();
-                        let reply = if taken { Reply::Ok } else { Reply::Refused };
+                        let granted = self.app.grants.contains(&Grant::Power);
+                        let reply = match request {
+                            // One is enough: the system stops either way.
+                            Request::Power(power) if granted && requests.try_send(power).is_ok() => Reply::Ok,
+                            Request::Power(_) => Reply::Refused,
+                            Request::File(_) => Reply::NoPicker,
+                        };
                         self.queue(Update::Reply { id, reply });
                     }
                     // Only an essential app is waited for; a second changes nothing.
@@ -459,13 +462,6 @@ fn event_needs(event: &Event) -> Option<Grant> {
     }
 }
 
-/// The grant an app needs for the system to take `request`.
-fn request_needs(request: Request) -> Grant {
-    match request {
-        Request::Shutdown | Request::Reboot => Grant::Power,
-    }
-}
-
 /// Whether `update` is the last: the system is stopping. It is also the state then,
 /// so that an app that lagged gets it too.
 fn stops(update: &Update) -> bool {
@@ -629,7 +625,7 @@ mod tests {
     /// `pipes(broken)`, and the requests that reach the system.
     struct Test {
         bus: Bus,
-        rx: mpsc::Receiver<Request>,
+        rx: mpsc::Receiver<Power>,
         opened: Opened,
         peer: Peer,
         served: JoinHandle<Result<(), Fault>>,
@@ -653,7 +649,7 @@ mod tests {
         Test { bus, rx, opened, peer, served }
     }
 
-    fn serve(mut connection: Connection, bus: &Bus, requests: &mpsc::Sender<Request>) -> JoinHandle<Result<(), Fault>> {
+    fn serve(mut connection: Connection, bus: &Bus, requests: &mpsc::Sender<Power>) -> JoinHandle<Result<(), Fault>> {
         let (bus, requests) = (bus.clone(), requests.clone());
         tokio::spawn(async move { connection.serve(&bus, &requests).await })
     }
@@ -689,8 +685,8 @@ mod tests {
             self.say(&FromUser::Hello { version: VERSION });
         }
 
-        fn request(&self, id: u32, request: Request) {
-            self.say(&FromUser::Request { id, request });
+        fn request(&self, id: u32, power: Power) {
+            self.say(&FromUser::Request { id, request: Request::Power(power) });
         }
 
         fn ready(&self) {
@@ -901,8 +897,8 @@ mod tests {
         system_ready(&t.bus);
         t.peer.hello();
         flood(&t.bus).await;
-        t.peer.request(1, Request::Shutdown);
-        t.peer.request(2, Request::Reboot);
+        t.peer.request(1, Power::Shutdown);
+        t.peer.request(2, Power::Reboot);
         for _ in 0..100 {
             tokio::task::yield_now().await;
         }
@@ -914,7 +910,7 @@ mod tests {
         assert!(replies.iter().all(|(at, _)| *at > full), "{all:?}");
         // The system takes one request at a time.
         assert_eq!(replies.iter().map(|(_, msg)| msg.as_str()).collect::<Vec<_>>(), ["reply 1 Ok", "reply 2 Refused"]);
-        assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
+        assert_eq!(t.rx.try_recv(), Ok(Power::Shutdown));
         t.served.abort();
     }
 
@@ -1066,10 +1062,20 @@ mod tests {
     async fn without_power_a_request_is_refused() {
         let mut t = granted(&[Grant::Display, Grant::Input], &[]);
         t.peer.hello();
-        t.peer.request(1, Request::Shutdown);
-        t.peer.request(2, Request::Reboot);
+        t.peer.request(1, Power::Shutdown);
+        t.peer.request(2, Power::Reboot);
         assert_eq!(t.peer.all().await, ["hello", "reply 1 Refused", "reply 2 Refused"]);
         assert!(t.rx.try_recv().is_err());
+        t.served.abort();
+    }
+
+    /// The system lets the user choose no file yet, and says so.
+    #[tokio::test]
+    async fn there_is_no_picker_for_a_file() {
+        let t = setup(&[]);
+        t.peer.hello();
+        t.peer.say(&FromUser::Request { id: 1, request: Request::File(Default::default()) });
+        assert_eq!(t.peer.all().await, ["hello", "reply 1 NoPicker"]);
         t.served.abort();
     }
 
@@ -1077,18 +1083,18 @@ mod tests {
     async fn shutdown_and_reboot_reach_the_system_and_are_answered() {
         let mut t = setup(&[]);
         t.peer.hello();
-        t.peer.request(7, Request::Shutdown);
+        t.peer.request(7, Power::Shutdown);
         assert_eq!(t.peer.all().await, ["hello", "reply 7 Ok"]);
-        assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
-        t.peer.request(8, Request::Reboot);
+        assert_eq!(t.rx.try_recv(), Ok(Power::Shutdown));
+        t.peer.request(8, Power::Reboot);
         assert_eq!(t.peer.all().await, ["reply 8 Ok"]);
-        assert_eq!(t.rx.try_recv(), Ok(Request::Reboot));
+        assert_eq!(t.rx.try_recv(), Ok(Power::Reboot));
         // The system takes one at a time: the next is refused while it waits.
-        t.peer.request(9, Request::Reboot);
-        t.peer.request(10, Request::Shutdown);
+        t.peer.request(9, Power::Reboot);
+        t.peer.request(10, Power::Shutdown);
         assert_eq!(t.peer.all().await, ["reply 9 Ok", "reply 10 Refused"]);
         drop(t.rx);
-        t.peer.request(11, Request::Shutdown);
+        t.peer.request(11, Power::Shutdown);
         assert_eq!(t.peer.all().await, ["reply 11 Refused"]);
         t.served.abort();
     }
@@ -1107,7 +1113,7 @@ mod tests {
             assert_eq!(peer.all().await, ["hello"]);
             for (id, changed) in (1..).zip(changes) {
                 peer.ready();
-                peer.request(id, Request::Reboot);
+                peer.request(id, Power::Reboot);
                 assert_eq!(peer.all().await, [format!("reply {id} Refused")], "{waited}");
                 assert_eq!(rx.has_changed().unwrap(), changed, "{waited}: Ready {id}");
                 rx.mark_unchanged();
@@ -1121,8 +1127,8 @@ mod tests {
     #[tokio::test]
     async fn a_forged_or_malformed_message_ends_the_connection() {
         let hello = encode(&FromUser::Hello { version: VERSION }).unwrap();
-        let forged = encode(&ToUser::Update(Update::Event(Event::System(system::Event::Stopping)))).unwrap();
-        let early = encode(&FromUser::Request { id: 1, request: Request::Reboot }).unwrap();
+        let forged = encode(&ToUser::Update(Update::Lagged)).unwrap();
+        let early = encode(&FromUser::Request { id: 1, request: Request::Power(Power::Reboot) }).unwrap();
         let ready = encode(&FromUser::Ready).unwrap();
         let newer = encode(&FromUser::Hello { version: VERSION + 1 }).unwrap();
         const OVER: usize = FromUser::MAX_LEN + 1;
@@ -1131,8 +1137,8 @@ mod tests {
             (&[&ready], |f| matches!(f, Fault::NoHello)),
             (&[&newer], |f| matches!(f, Fault::Version(v) if *v == VERSION + 1)),
             (&[&hello, &hello], |f| matches!(f, Fault::SecondHello)),
-            // It reads as a `Request`, then a trailing byte.
-            (&[&hello, &forged], |f| matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(1))))),
+            // It reads as a `Request` that is cut off.
+            (&[&hello, &forged], |f| matches!(f, Fault::Received(Error::Decode(DecodeError::Invalid(_))))),
             (&[&[hello.as_slice(), &[0]].concat()], |f| {
                 matches!(f, Fault::Received(Error::Decode(DecodeError::Trailing(1))))
             }),
@@ -1166,11 +1172,11 @@ mod tests {
         t.peer.hello();
         // The daemon's Hello has come, and is left unread.
         t.peer.conduit.readable().await.unwrap().retain_ready();
-        t.peer.request(1, Request::Shutdown);
+        t.peer.request(1, Power::Shutdown);
         t.peer.close();
         let fault = t.served.await.unwrap().unwrap_err();
         assert!(matches!(fault, Fault::NotSent(Error::Closed)), "{fault}");
-        assert_eq!(t.rx.try_recv(), Ok(Request::Shutdown));
+        assert_eq!(t.rx.try_recv(), Ok(Power::Shutdown));
     }
 
     /// An app sends no descriptor: one sent with a message ends the connection, and

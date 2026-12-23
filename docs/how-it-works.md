@@ -96,6 +96,11 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
   list and a turning box), the stress app (`stress/`) and the shell. The system
   daemon links none of it, which `just test` checks.
 
+An app may ask for a file of the user's to read, by the endings of the names it knows
+(`Request::File`). It needs no grant, as the user is to choose the file. It gets a
+read-only descriptor and the file's name, never where the file is, or the reason why there
+is none. The system has nothing yet to let the user choose with, and answers `NoPicker`.
+
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
 commits only once every essential app has said it ("Health and the watchdog").

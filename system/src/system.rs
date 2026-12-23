@@ -2,7 +2,7 @@ use std::future::{Future, pending};
 use std::io;
 use std::time::Duration;
 
-use qdos::{Request, system as sys_msg};
+use qdos::{Power, system as sys_msg};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -112,7 +112,7 @@ async fn wait_and_stop(
     mut services: Services,
     watchdog: Option<impl Watchdog>,
     bus: &Bus,
-    requests: &mut mpsc::Receiver<Request>,
+    requests: &mut mpsc::Receiver<Power>,
     stop_signal: impl Future<Output = ()>,
 ) -> Outcome {
     // Only this loop feeds: a task on another worker would keep feeding while the
@@ -129,8 +129,8 @@ async fn wait_and_stop(
             biased;
             () = &mut stop_signal => break Outcome::Stop,
             Some(request) = requests.recv() => break match request {
-                Request::Shutdown => Outcome::Stop,
-                Request::Reboot => Outcome::Reboot,
+                Power::Shutdown => Outcome::Stop,
+                Power::Reboot => Outcome::Reboot,
             },
             ended = &mut services.devices => break failed("device task", ended),
             ended = &mut services.network => break failed("network task", ended.map(Ok)),
@@ -222,7 +222,7 @@ mod tests {
         }
     }
 
-    async fn outcome(services: Services, request: Option<Request>, watchdog: Option<Fake>) -> Outcome {
+    async fn outcome(services: Services, request: Option<Power>, watchdog: Option<Fake>) -> Outcome {
         let (tx, mut rx) = mpsc::channel(1);
         if let Some(request) = request {
             tx.try_send(request).unwrap();
@@ -281,8 +281,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn every_orderly_end_has_its_outcome_and_stops_the_watchdog_once() {
         let ends = [
-            (running(), Some(Request::Shutdown), Outcome::Stop),
-            (running(), Some(Request::Reboot), Outcome::Reboot),
+            (running(), Some(Power::Shutdown), Outcome::Stop),
+            (running(), Some(Power::Reboot), Outcome::Reboot),
             (Services { devices: tokio::spawn(async { Ok(()) }), ..running() }, None, Outcome::Failure("device task")),
             (Services { network: tokio::spawn(async {}), ..running() }, None, Outcome::Failure("network task")),
         ];
@@ -340,7 +340,7 @@ mod tests {
             let (network, expected) = if network_ends {
                 (tokio::spawn(async {}), Outcome::Failure("network task"))
             } else {
-                requests.try_send(Request::Shutdown).unwrap();
+                requests.try_send(Power::Shutdown).unwrap();
                 (tokio::spawn(pending()), Outcome::Stop)
             };
             let services = Services { devices, network, apps: Apps::default(), companion: None };

@@ -60,6 +60,7 @@ pub use conduits;
 pub mod apps;
 mod client;
 pub mod display;
+pub mod files;
 pub mod glasses;
 pub mod input;
 pub mod network;
@@ -69,7 +70,7 @@ pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -93,12 +94,23 @@ pub enum FromUser {
 }
 
 impl Message for FromUser {
-    /// Room to spare: the longest, a `Request` whose id takes five bytes, takes 7.
-    const MAX_LEN: usize = 16;
+    /// Room for the longest, 152 bytes: a `Request` for a file, whose id takes five bytes,
+    /// with every ending it may have, each as long as it may be.
+    const MAX_LEN: usize = 160;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
+    /// Answered `Ok` once taken, or `Refused`.
+    Power(Power),
+    /// A file for the app to read, which the user is to choose: their answer may take
+    /// minutes. Answered `File`, or why there is none.
+    File(files::Endings),
+}
+
+/// What an app granted `power` may ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Power {
     Shutdown,
     Reboot,
 }
@@ -115,7 +127,8 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// One: an input device, a card's lease, glasses, a sound stream, or a conduit's socket.
+    /// One: an input device, a card's lease, glasses, a sound stream, a conduit's socket, or
+    /// a file.
     const MAX_FDS: usize = 1;
 }
 
@@ -179,11 +192,24 @@ pub enum Update {
     Lagged,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Reply {
     Ok,
-    /// Not taken: another request is pending, or the system is stopping.
+    /// Not taken. For `Power`: the app was not granted it, another request is pending, or the
+    /// system is stopping. For a file: the app was not in the user's sight.
     Refused,
+    /// The file that the user chose, to read.
+    File {
+        name: files::Name,
+        #[serde(with = "conduits::fd")]
+        fd: OwnedFd,
+    },
+    /// The user chose no file.
+    Cancelled,
+    /// There is nothing here that lets the user choose a file, or it failed.
+    NoPicker,
+    /// The user chose a file that can't be read.
+    Unreadable,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -220,7 +246,13 @@ mod tests {
     fn valid() -> Vec<FromUser> {
         let mut msgs = vec![FromUser::Hello { version: 0 }, FromUser::Hello { version: u32::MAX }, FromUser::Ready];
         for id in [0, 1, 127, 128, u32::MAX] {
-            for request in [Request::Shutdown, Request::Reboot] {
+            let longest = vec!["a".repeat(files::MAX_ENDING); files::MAX_ENDINGS];
+            for request in [
+                Request::Power(Power::Shutdown),
+                Request::Power(Power::Reboot),
+                Request::File(files::Endings::default()),
+                Request::File(longest.try_into().unwrap()),
+            ] {
                 msgs.push(FromUser::Request { id, request });
             }
         }
@@ -230,7 +262,7 @@ mod tests {
     #[test]
     fn messages_from_the_user_fit_the_limit() {
         let longest = valid().iter().map(|msg| encode(msg).unwrap().len()).max();
-        assert_eq!(longest, Some(7));
+        assert_eq!(longest, Some(152));
         assert!(valid().iter().all(|msg| Datagram::new(msg).is_ok()));
     }
 
@@ -251,8 +283,8 @@ mod tests {
         }
     }
 
-    /// Arbitrary datagrams up to twice an app's longest, from a fixed seed: decoding
-    /// them never panics, as either side's messages.
+    /// Arbitrary datagrams, half of them short and half up to twice an app's longest, from a
+    /// fixed seed: decoding them never panics, as either side's messages.
     #[test]
     fn arbitrary_bytes_never_panic() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
@@ -265,7 +297,8 @@ mod tests {
         };
         let mut decoded = 0;
         for _ in 0..200_000 {
-            let len = next() as usize % (2 * FromUser::MAX_LEN + 1);
+            let most = if next() % 2 == 0 { 16 } else { 2 * FromUser::MAX_LEN };
+            let len = next() as usize % (most + 1);
             // Small values half of the time, so that tags and lengths are often valid.
             let mask = if next() % 2 == 0 { 0x03 } else { 0xff };
             let bytes: Vec<u8> = (0..len).map(|_| next() as u8 & mask).collect();
