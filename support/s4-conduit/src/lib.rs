@@ -360,8 +360,8 @@ impl Waker {
 
 /// What an app declares in `App::subscriptions` to get `look` once it is woken by a [`Waker`].
 /// However often that was since it last looked, it gets one; and it gets that only once the shell
-/// has its view. A wake that comes while the app does not declare this is dropped, so an app that
-/// begins to later looks by itself first.
+/// has its view. A wake that comes while the app does not declare this is dropped, so one that
+/// declares it only later looks by itself first.
 pub fn woken<M>(look: impl Fn() -> M + Send + 'static) -> Subscription<M> {
     Subscription::new("s4-conduit.woken", WOKEN, move |_| look())
 }
