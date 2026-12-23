@@ -1,5 +1,5 @@
-en.txt, beside this file, is made from the en_US word list of Android's LatinIME: filtered, cut
-to the commonest words, and without how often each is used. This is that list's notice.
+en.txt, beside this file, is made from the en_US word list of Android's LatinIME, and changed: only
+its commonest words are left (`just words`). This is that list's notice.
 
    Copyright (c) 2008, The Android Open Source Project
 

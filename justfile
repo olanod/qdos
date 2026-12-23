@@ -100,8 +100,9 @@ test:
     cargo clippy -p app --all-targets -- -D warnings
 
 # Android's list says of a word how often it is used, from 0 to 255, and flags those that are
-# offensive, abbreviated, technical and so on, which are left out. Of the others these are all
-# that are used as often as 104 or more, about 10,000. The site gives a file in Base64.
+# offensive, abbreviated, technical and so on, which are left out; and so are those of a letter or
+# with other than ASCII letters and apostrophes, and the `unwanted`. Of the others these are all that
+# are used as often as 104 or more, about 10,000. The site gives a file in Base64. It needs gzip.
 # Make shell/words/en.txt, the words the shell completes, from the en_US list of Android's LatinIME.
 words:
     let repo = "https://android.googlesource.com/platform/packages/inputmethods/LatinIME"; \

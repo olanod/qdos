@@ -1,8 +1,6 @@
-//! The words that complete what the user typed so far. They are the commonest of the `en_US`
-//! list, version 54, of Android's LatinIME, under Apache 2.0 (`words/NOTICE.txt`): about 10,000,
-//! in that order, but for those it flags, as offensive or as abbreviations, two words nobody
-//! wants to be offered, and those a letter long or with other than ASCII letters and apostrophes.
-//! `just words` makes them. Nothing is learned from what is typed.
+//! The words that complete what the user typed so far: about 10,000 of Android's English list,
+//! the commonest first, under Apache 2.0 (`words/NOTICE.txt`). `just words` makes them, and says
+//! what is left out. Nothing is learned from what is typed.
 
 /// A word a line, the commonest first.
 const WORDS: &str = include_str!("../words/en.txt");

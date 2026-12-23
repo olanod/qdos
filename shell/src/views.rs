@@ -918,7 +918,11 @@ impl Viewer {
         let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(aim)) else { return Ok(false) };
         let keys = pad.press(aim);
         self.does(client, now, false, |Laid { layout, view, .. }, kept| {
-            keys.into_iter().filter_map(|key| layout.key(view, kept, key)).last()
+            let mut asks = None;
+            for key in keys {
+                asks = layout.key(view, kept, key).or(asks);
+            }
+            asks
         })?;
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
@@ -2807,6 +2811,24 @@ pub(crate) mod tests {
             steps.keys(&[key]);
             let Viewer { kept, shown, .. } = &steps.viewer;
             assert_eq!(kept.before_caret(&shown.as_ref().unwrap().layout), before, "{key:?}");
+        }
+    }
+
+    /// The space after a word that was completed goes at the end, though the field was pressed again
+    /// meanwhile; and where the app takes no spaces no letter goes for it.
+    #[test]
+    fn a_completed_word_keeps_its_letters() {
+        let apps: [fn(String) -> String; 2] = [|text| text, |text| text.replace(' ', "")];
+        for (takes, again) in apps.into_iter().flat_map(|takes| [(takes, false), (takes, true)]) {
+            let names = Names::new(takes);
+            let mut steps = Steps::new(names.clone());
+            steps.press(0);
+            steps.tap(&["t", "the"]);
+            if again {
+                steps.press(0);
+            }
+            steps.tap(&["Enter"]);
+            assert_eq!(names.got().1, ["the"], "{again}");
         }
     }
 
