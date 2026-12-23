@@ -93,6 +93,18 @@ pub enum Key {
     Select,
 }
 
+impl Key {
+    /// What it is each time it repeats, while it is held: Enter and Escape count once a press,
+    /// and Space types then, and presses nothing again.
+    pub fn repeated(self) -> Option<Key> {
+        match self {
+            Key::Enter | Key::Escape => None,
+            Key::Space => Some(Key::Char(' ')),
+            key => Some(key),
+        }
+    }
+}
+
 impl Layout {
     /// Does what `key` asks of `view`, drawn of this layout: moves the focus of `kept`, or
     /// presses the target it is on, if it shows. What to send the app, once it has all that

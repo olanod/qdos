@@ -152,11 +152,11 @@ mod tests {
             let [from, _] = caret(&typed(&layout, &mut kept, keys)).unwrap();
             [((from[0] - left) / EM).round(), ((from[1] - top) / LINE).round()]
         };
-        let wide = (crate::measure("Beans")).round();
-        assert_eq!(at(&[]), [wide, 0.0]);
+        let [beans, p] = ["Beans", "P"].map(|text| crate::measure(text).round());
+        assert_eq!(at(&[]), [beans, 0.0]);
         assert_eq!(at(&[Key::Enter]), [0.0, 1.0]);
-        assert_eq!(at(&[Key::Char('P'), Key::Up, Key::End]), [wide, 0.0]);
-        assert_eq!(at(&[Key::Up, Key::Down, Key::Down]), [(crate::measure("P")).round(), 1.0]);
+        assert_eq!(at(&[Key::Char('P'), Key::Up, Key::End]), [beans, 0.0]);
+        assert_eq!(at(&[Key::Up, Key::Down, Key::Down]), [p, 1.0]);
         assert_eq!(at(&[Key::Home]), [0.0, 1.0]);
         assert!(kept.typing());
         assert_eq!(scrolled(&layout, &kept, scroll), 0.0);
@@ -187,26 +187,31 @@ mod tests {
     }
 
     /// The caret and all the lines that show are in a textarea wherever the caret is, in words
-    /// wider than it too; at rest it shows its first lines, the last cut.
+    /// and among spaces wider than it too, and nothing is cut: the caret is on the middle line,
+    /// but for the first and the last of the text. At rest it shows its first lines, the last cut.
     #[test]
     fn a_long_textarea_follows_the_caret() {
-        let long = [&"Sow after the last frost. ".repeat(20)[..], &"x".repeat(200), "\n\nWater them."].concat();
+        let long = "Sow after the last frost. ".repeat(20) + &"x".repeat(200) + &" ".repeat(99) + "\n\nWater them.";
         let (layout, mut kept) = typing(view::column().child(field("textarea", &long)));
         let [[[_, top], _], around] = rects(&layout);
-        let mut seen = [false; 3];
-        for key in [Key::Down].into_iter().chain([Key::Up; 20]).chain([Key::Left; 5]).chain([Key::Down; 20]) {
+        let cut = crate::quads("…", EM, [0.0; 2], Role::Text.color()).next().unwrap();
+        let mut on = Vec::new();
+        // To the end of the spaces, and on to the first line and back to the last.
+        let spaces = [Key::Down, Key::Up, Key::Up, Key::End];
+        for key in spaces.into_iter().chain([Key::Up; 18]).chain([Key::Left; 5]).chain([Key::Down; 20]) {
             let view = typed(&layout, &mut kept, &[key]);
             let at = caret(&view).unwrap();
-            let line = ((at[0][1] - top) / LINE).round();
-            seen[line as usize] = true;
+            on.push(((at[0][1] - top) / LINE).round());
             assert!(around[0][0] < at[0][0] && at[1][0] < around[1][0], "{at:?}");
             let glyphs = glyphs(&view, Role::Text);
             assert!(glyphs.iter().all(|quad| around[0][0] < quad.rect[0][0] && quad.rect[1][0] < around[1][0]));
             assert!(glyphs.iter().all(|quad| around[0][1] < quad.rect[0][1] && quad.rect[1][1] < around[1][1]));
+            assert!(glyphs.iter().all(|quad| quad.uv != cut.uv));
         }
-        assert_eq!(seen, [true; 3], "in the middle, but at the ends");
+        assert_eq!(on[1..9], [1.0; 8]);
+        on.dedup();
+        assert_eq!(on, [2.0, 1.0, 0.0, 1.0, 2.0]);
         let resting = glyphs(&drawn(&layout, None), Role::Text);
-        let cut = crate::quads("…", EM, [0.0; 2], Role::Text.color()).next().unwrap();
         assert_eq!(resting.last().unwrap().uv, cut.uv);
     }
 
@@ -229,7 +234,8 @@ mod tests {
         }
     }
 
-    /// A textarea shows three lines, whatever is in it, or more if the app says so.
+    /// A textarea shows three lines, whatever is in it, or more if the app says so: as many as
+    /// the height it gives, but for a line of space around them.
     #[test]
     fn a_textarea_is_as_high_whatever_is_in_it() {
         let lines = |text: &str, units| {
@@ -324,9 +330,11 @@ mod tests {
     /// put the focus on nothing that the next Enter would press.
     #[test]
     fn an_arrow_for_a_field_that_has_gone_moves_no_focus() {
-        let tree = view::tree().node(view::tree_item("Peas", ())).node(view::tree_item("Dill", ()));
+        let tree = ["Peas", "Dill", "Moss"].map(|name| view::tree_item(name, ()));
+        let tree = tree.into_iter().fold(view::tree(), |tree, item| tree.node(item));
         let tree = laid_out(&document(view::column().child(tree.build())));
-        let item = tree.presses(&Kept::default())[0].target;
+        // In the middle, for both to have somewhere to go.
+        let item = tree.presses(&Kept::default())[1].target;
         let mut page = document(view::column().child(field("textarea", "Beans")));
         page.root.children[0].id = item.node;
         let dialog = view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();

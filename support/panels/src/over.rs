@@ -88,7 +88,7 @@ pub(crate) struct Stand {
     /// that item goes.
     pub root: Option<usize>,
     end: usize,
-    over: Option<Over>,
+    pub over: Option<Over>,
     pub raise: f32,
     /// Which it is over, whatever their order in the tree: those that have less.
     rank: u8,

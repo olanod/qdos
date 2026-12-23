@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ListItem, view};
+use s4_rui::{ListItem, MenuItem, view};
 
 use super::{super::testing::*, *};
-use crate::{Key, layout::PILL_QUADS};
+use crate::{Gaze, Key, layout::PILL_QUADS};
 
 /// A list of `total` rows, `rows` of them here, with the one at `selected` selected.
 fn listed(rows: Range<u64>, total: u64, selected: Option<u64>) -> Document {
@@ -306,6 +306,66 @@ fn many_scrolls_have_their_pills() {
     let was = kept.scrolls[&outer].past;
     layout.key(&view, &mut kept, Key::PageDown);
     assert!(kept.scrolls[&outer].past > was);
+}
+
+/// A wheel scrolls the innermost scroll under the pointer that has more that way. The
+/// focus stays.
+#[test]
+fn a_wheel_scrolls_what_is_under_it() {
+    let page = more_lines(view::scroll().child(lines(10).height_units(4.0)), 30);
+    let layout = laid_out(&document(page));
+    let [outer, inner] = [0, 1].map(|n| layout.items.iter().filter(|item| item.what == What::Scroll).nth(n).unwrap());
+    let ([x, y], below) = (inner.rect[0], [inner.rect[0][0] + LINE, inner.rect[1][1] + LINE]);
+    let on_inner = [x + LINE, y + LINE];
+    let mut kept = Kept::default();
+    let mut turned = |at, lines: f32| {
+        let by = f64::from(lines * LINE);
+        layout.draw(&mut kept).scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, by);
+        layout.draw(&mut kept);
+        assert_eq!(kept.focus(), None);
+        [outer, inner].map(|scroll| scrolled(&layout, &kept, scroll.node.unwrap()).round())
+    };
+    assert_eq!(turned(on_inner, 2.0), [0.0, 2.0]);
+    assert_eq!(turned(on_inner, 99.0), [0.0, 6.0], "to its end, before the outer one goes on");
+    assert_eq!(turned(on_inner, 1.0), [1.0, 6.0]);
+    assert_eq!(turned(on_inner, -3.0), [1.0, 3.0]);
+    assert_eq!(turned(below, -99.0), [0.0, 3.0]);
+    assert_eq!(turned([-LINE; 2], 2.0), [0.0, 3.0], "beside the panel");
+}
+
+/// With a menu or a dialog open, nothing under it scrolls, on it or beside it: the menu's
+/// button would go, and leave it open unseen.
+#[test]
+fn a_wheel_scrolls_nothing_under_what_is_open() {
+    let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| ());
+    let dialog = view::dialog::<()>().header(view::text("Sure?")).build();
+    for (over, keys) in [(menu, &[Key::Tab, Key::Enter][..]), (dialog, &[])] {
+        let layout = laid_out(&document(view::column().child(over).child(lines(30))));
+        let mut kept = Kept::default();
+        let view = typed(&layout, &mut kept, keys);
+        let level = &view.levels()[1];
+        let ([[left, top], _], raise) = (level.hits[0].0, level.raise);
+        for at in [[left + 1.0, top + 1.0], [WIDTH / 2.0, HEIGHT - LINE]] {
+            view.scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, 40.0);
+        }
+        let scroll = layout.items.iter().rfind(|item| item.what == What::Scroll).unwrap();
+        assert_eq!(scrolled(&layout, &kept, scroll.node.unwrap()), 0.0, "{raise}");
+    }
+}
+
+/// A tooltip is only read: a wheel over it scrolls what is under it, not what is in it.
+#[test]
+fn a_wheel_scrolls_through_a_tooltip() {
+    let tip = view::tooltip(view::button("Handle", ())).content(lines(10).height_units(4.0)).build();
+    let layout = laid_out(&document(more_lines(view::scroll().child(tip), 30)));
+    let mut kept = Kept::default();
+    let view = typed(&layout, &mut kept, &[Key::Tab]);
+    let [[x, y], _] = view.levels()[1].solid[0].rect;
+    view.scroll(&mut kept, Gaze { at: [x + LINE, y + LINE], nearer: [0.0; 2] }, LINE.into());
+    layout.draw(&mut kept);
+    let scrolls = layout.items.iter().filter(|item| item.what == What::Scroll);
+    let offsets: Vec<_> = scrolls.map(|item| scrolled(&layout, &kept, item.node.unwrap()).round()).collect();
+    assert_eq!(offsets, [1.0, 0.0]);
 }
 
 /// A view that is full scrolls all the same, so that what was left out can be seen.

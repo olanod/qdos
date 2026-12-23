@@ -246,6 +246,11 @@ impl Layout {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
     }
 
+    /// Whether what is typed with the focus on `target` goes in it.
+    pub fn is_field(&self, target: Target) -> bool {
+        self.field(target.node).is_some()
+    }
+
     /// The field that `node` is, if it is one.
     pub(crate) fn field(&self, node: NodeId) -> Option<&Field> {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| match &item.what {
