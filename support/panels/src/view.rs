@@ -14,22 +14,20 @@
 //!
 //! Content is clipped to the panel and to the scrolls it is in, and only what shows
 //! is made. How far each scroll is scrolled is kept from one drawing to the next
-//! ([`Kept`]). When the focus moves, each scroll it is in moves as little as shows it,
-//! the innermost first; when a list's selected row changes, or a scroll first shows, as
-//! little as shows that row. At most [`max_quads`](crate::max_quads) are drawn, covering
-//! at most `MAX_PANELS_INKED` and `MAX_PANELS_FILLED` times the panel's area, and the
-//! work stops there: a text shows as far as it fits, what can be pressed whole or not at
-//! all. Text is walked up to the clip's right, so a drawing walks at most the layout's
-//! text, `MAX_TEXT` bytes. A target shows where it is drawn, and a point finds what
-//! is drawn on top there.
+//! ([`Kept`]), as the user scrolls it and as it moves to show the focus ([`scroll`]). At
+//! most [`max_quads`](crate::max_quads) are drawn, covering at most `MAX_PANELS_INKED` and
+//! `MAX_PANELS_FILLED` times the panel's area, and the work stops there: a text shows as
+//! far as it fits, what can be pressed whole or not at all. Text is walked up to the
+//! clip's right, so a drawing walks at most the layout's text, `MAX_TEXT` bytes. A target
+//! shows where it is drawn, and a point finds what is drawn on top there.
 
-use std::collections::BTreeMap;
+mod scroll;
 
 use s4_protocol::NodeId;
 
+use self::scroll::Open;
 use crate::{
     Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    kept::Scrolled,
     layout::{Layout, Surface, Text, What},
     quads,
 };
@@ -271,6 +269,21 @@ struct Before {
     targets: usize,
 }
 
+impl Before {
+    fn now(end: usize, pen: &Pen, view: &View) -> Before {
+        let Level { solid, ink, hits, .. } = &pen.level;
+        Before { end, solid: solid.len(), ink: ink.len(), hits: hits.len(), targets: view.targets.len() }
+    }
+
+    /// Takes back what was drawn since: none of its targets show.
+    fn restore(&self, pen: &mut Pen, view: &mut View) {
+        pen.level.solid.truncate(self.solid);
+        pen.level.ink.truncate(self.ink);
+        pen.level.hits.truncate(self.hits);
+        view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
+    }
+}
+
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
     /// if the layout is a newer one ([`Kept::go_on`]): the scrolls moved to show the focus
@@ -293,11 +306,18 @@ impl Layout {
         let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
         let offsets = self.offsets(focused.filter(|_| kept.moved), &mut kept.scrolls);
-        (kept.moved, kept.given) = (false, false);
+        (kept.moved, kept.turned) = (false, false);
         let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
         let mut before = Before::default();
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
-        for (i, item) in self.items.iter().enumerate() {
+        let mut open: Vec<Open> = Vec::new();
+        for i in 0..=self.items.len() {
+            while let Some(scroll) = open.pop_if(|scroll| scroll.end <= i) {
+                if !full && self.close(&scroll, &mut pen, &mut view, kept).is_none() {
+                    (full, view.cut) = (true, true);
+                }
+            }
+            let Some(item) = self.items.get(i) else { break };
             let on_panel =
                 Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None, target: None };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
@@ -309,9 +329,7 @@ impl Layout {
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             if target.is_some() && i >= before.end {
-                let Level { solid, ink, hits, .. } = &pen.level;
-                let [solid, ink, hits, targets] = [solid.len(), ink.len(), hits.len(), view.targets.len()];
-                before = Before { end: item.end, solid, ink, hits, targets };
+                before = Before::now(item.end, &pen, &view);
             }
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
@@ -323,10 +341,7 @@ impl Layout {
                 } else {
                     (full, view.cut) = (true, true);
                     if i < before.end {
-                        pen.level.solid.truncate(before.solid);
-                        pen.level.ink.truncate(before.ink);
-                        pen.level.hits.truncate(before.hits);
-                        view.targets.iter_mut().skip(before.targets).for_each(|(_, shown)| *shown = None);
+                        before.restore(&mut pen, &mut view);
                     }
                 }
             }
@@ -347,8 +362,10 @@ impl Layout {
                     within
                 }
                 (What::Scroll, _) => {
-                    let up = up + offsets.get(i).copied().unwrap_or_default();
-                    Inside { up, clip: intersect(clip, rect), scrolled: true, ..within }
+                    let clip = intersect(clip, rect);
+                    let up = up + offsets.get(i).copied().unwrap_or_default() as f32;
+                    open.push(Open { scroll: i, end: item.end, shows: clip, up, ground });
+                    Inside { up, clip, scrolled: true, ..within }
                 }
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
@@ -361,77 +378,6 @@ impl Layout {
         }
         view.levels.push(pen.level);
         view
-    }
-
-    /// How far each item's scroll is scrolled, by item, from where `scrolls` says;
-    /// moved to show the item `focused` in it, or else what is to be revealed in it if
-    /// that changed. Inner scrolls move first, so that an outer one shows the item
-    /// as it shows in them. Keeps in `scrolls` how far they are now.
-    fn offsets(&self, focused: Option<usize>, scrolls: &mut BTreeMap<NodeId, Scrolled>) -> Vec<f32> {
-        let mut offsets = vec![0.0; self.items.len()];
-        let mut kept = BTreeMap::new();
-        for (scroll, item) in self.items.iter().enumerate().rev() {
-            let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
-            let range = scroll + 1..item.end;
-            let was = scrolls.get(&node).copied();
-            let mut inside = range.clone().zip(self.items.get(range.clone()).unwrap_or_default());
-            let reveal = inside.find(|(_, item)| item.reveal);
-            let revealed = reveal.and_then(|(_, item)| item.target());
-            let new = reveal.filter(|_| was.is_none_or(|was| was.revealed != revealed)).map(|(at, _)| at);
-            let anchor = focused.filter(|item| range.contains(item)).or(new);
-            let shown = anchor.and_then(|anchor| self.shown_in(anchor, scroll, &offsets));
-            let offset = self.scrolled(scroll, was.map_or(0.0, |was| was.offset), shown);
-            if let Some(at) = offsets.get_mut(scroll) {
-                *at = offset;
-            }
-            kept.insert(node, Scrolled { offset, revealed });
-        }
-        *scrolls = kept;
-        offsets
-    }
-
-    /// Where `items[item]` shows in the scroll `items[scroll]` before it is
-    /// scrolled: moved by the scrolls between, and clipped to them.
-    fn shown_in(&self, item: usize, scroll: usize, offsets: &[f32]) -> Option<Rect> {
-        let mut rect = self.items.get(item)?.rect;
-        let mut at = item;
-        while let Some(parent) = self.items.get(at)?.parent.filter(|&parent| parent != scroll) {
-            let inner = self.items.get(parent)?;
-            if inner.what == What::Scroll {
-                rect = intersect(moved(rect, *offsets.get(parent)?), inner.rect);
-            }
-            at = parent;
-        }
-        visible(rect)
-    }
-
-    /// How far the scroll `items[scroll]` is scrolled from `was`: as little as
-    /// shows `shown`, if anything, or as much of it as fits if it is taller than
-    /// the scroll; and within what is in it.
-    fn scrolled(&self, scroll: usize, was: f32, shown: Option<Rect>) -> f32 {
-        let Some(item) = self.items.get(scroll) else { return 0.0 };
-        let [[_, top], [_, bottom]] = item.rect;
-        let height = bottom - top;
-        let mut offset = was;
-        if let Some([[_, from], [_, to]]) = shown {
-            let [bottom_shows, top_shows] = [to - top - height, from - top];
-            offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
-        }
-        offset.min(self.extent(scroll) - top - height).max(0.0)
-    }
-
-    /// The bottom of what is in the scroll `items[scroll]`, but for what is clipped
-    /// inside the scrolls in it.
-    fn extent(&self, scroll: usize) -> f32 {
-        let Some(item) = self.items.get(scroll) else { return 0.0 };
-        let [_, [_, mut bottom]] = item.rect;
-        let mut at = scroll + 1;
-        while let Some(inside) = self.items.get(at).filter(|_| at < item.end) {
-            let [_, [_, below]] = inside.rect;
-            bottom = bottom.max(below);
-            at = if inside.what == What::Scroll { inside.end.max(at + 1) } else { at + 1 };
-        }
-        bottom
     }
 }
 

@@ -28,8 +28,9 @@
 //! comes of it is sent to the app, bound to the drawing its target came from, if the
 //! conduit has room. A press it has no room for is dropped, and so is one that a patch
 //! since made stale, as are keys before the first layout and keys left when the view is
-//! replaced; where the focus is is told again until it is sent. Keys typed while a layout is
-//! made are taken before it is shown, as the user saw the view.
+//! replaced; where the focus is, and which items of a long collection show, is told again
+//! until it is sent. Keys typed while a layout is made are taken before it is shown, as
+//! the user saw the view.
 //!
 //! The gaze, where the head looks on the panel ahead, if glasses track it, goes to its
 //! view's thread too, once it moved a few pixels, came or left; while too many inputs
@@ -631,7 +632,7 @@ pub(crate) mod tests {
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, NodeId, Route,
+            Document, NodeId, Route, VirtualizationSpec,
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{self, App, Cx, Effect, Id, ListItem, Subscriptions, ViewContext, view},
@@ -1449,6 +1450,49 @@ pub(crate) mod tests {
         assert_eq!(steps.viewer.kept.focus(), last);
     }
 
+    /// A list of 300 rows, of which rui sends as many as it is told show, and some around.
+    struct Lazy;
+
+    impl App for Lazy {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let rows = VirtualizationSpec { start: 0, total: 300, exact: true, estimated_item_extent: 1.0, epoch: 0 };
+            let row = |n: u64| view::button_at(Id::root("row").key(n), format!("row {n}"), ()).into();
+            s4_rui::View::new(view::scroll().virtualize(rows, move |range| range.map(row).collect()))
+        }
+
+        fn update(&mut self, _press: (), _cx: &mut Cx<()>) {}
+    }
+
+    /// A list goes on past the rows its app sent first, to its last: the app is told what
+    /// shows, and sends the rows around, each time once.
+    #[test]
+    fn a_list_goes_on_to_its_last_row() {
+        let mut steps = Steps::new(Lazy);
+        let here = |steps: &Steps| {
+            let start = steps.client.documents().document().unwrap().root.virtualization.unwrap().start;
+            let targets = steps.viewer.shown.as_ref().unwrap().view.targets();
+            (start, targets.iter().filter(|(_, shown)| shown.is_some()).count())
+        };
+        let mut starts = Vec::new();
+        for key in [Key::PageDown; 40].into_iter().chain([Key::Home, Key::End]) {
+            steps.keys(&[key]);
+            steps.settle();
+            steps.lay_out();
+            let (start, shown) = here(&steps);
+            assert!(shown > 10, "{key:?}: {shown} rows from {start}");
+            starts.push(start);
+        }
+        assert_eq!(starts[starts.len() - 3..], [236, 0, 236]);
+        let acknowledged = steps.acknowledged();
+        for _ in 0..3 {
+            steps.settle();
+            steps.lay_out();
+        }
+        assert_eq!(steps.acknowledged(), acknowledged, "nothing more to tell");
+    }
+
     /// Buttons a and b, and once one is pressed, a new one before them; all keyed.
     #[derive(Default)]
     struct Grows(bool);
@@ -1813,12 +1857,21 @@ pub(crate) mod tests {
     /// The view `root` on the first panel, as a frame shows it, with the focus on the
     /// target `focus`, in their order, if any.
     pub(crate) fn drawn_as(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>) -> Shown {
+        typed(root, focus, &[])
+    }
+
+    /// The same, once `keys` were typed.
+    pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
         let root = Box::new(s4_rui::View::new(root).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let (layout, mut kept) = (Layout::new(&document, VIEWPORT), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
             kept.focus_on(Some(view.targets()[focus].0));
+            view = layout.draw(&mut kept);
+        }
+        for &key in keys {
+            layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
         Shown { levels: levels(0, "app", Some(&view), status(None, Some(view.cut()))).into(), boxes: Arc::default() }

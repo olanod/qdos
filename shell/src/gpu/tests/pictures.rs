@@ -4,12 +4,16 @@
 use std::{fs::File, io::BufWriter};
 
 use glasses::NECK;
-use s4_conduit::s4_rui::{ButtonVariant, ListItem, Node, view};
+use panels::Key;
+use s4_conduit::{
+    s4_protocol::VirtualizationSpec,
+    s4_rui::{ButtonVariant, ListItem, Node, view},
+};
 
 use super::*;
 use crate::{
     scene::panel,
-    views::tests::{at_rest, drawn_as},
+    views::tests::{at_rest, drawn_as, typed},
 };
 
 /// A picture's size: the panel, what is above it, and a margin around both.
@@ -32,6 +36,9 @@ fn views_are_drawn_as_pictures() {
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
+        ("list-end", drawn_as(list(40, 39), Some(40))),
+        ("list-paged-to-its-end", typed(list(40, 0), Some(40), &[Key::Enter; 6])),
+        ("list-waiting", typed(lazy(), None, &[Key::PageDown; 8])),
         ("others", drawn_as(others(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
@@ -89,6 +96,14 @@ fn list(count: u64, selected: u64) -> Node<()> {
     let rows = (0..count).map(row).collect();
     let list = view::list(rows, |_| ()).selected(selected).build();
     view::column().padding(1.0).gap(1.0).text("A list").child(list).text("Under it").into()
+}
+
+/// Rows of buttons, of which the document has the first 64.
+fn lazy() -> Node<()> {
+    let rows = VirtualizationSpec { start: 0, total: 5000, exact: true, estimated_item_extent: 1.0, epoch: 0 };
+    let row = |n| view::row().gap(1.0).button("Open", ()).text(format!("Packet {n} of the seed library")).into();
+    let seeds = view::scroll().gap(0.5).virtualize(rows, move |range| range.map(row).collect());
+    view::column().padding(1.0).gap(1.0).text("Seeds").child(seeds).into()
 }
 
 fn toggles() -> Node<()> {

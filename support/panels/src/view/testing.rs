@@ -122,10 +122,10 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
         .unwrap()
 }
 
-/// The rows of the view that show, in part at least, from the top down.
+/// The rows of the view that show at their start, in part at least, from the top down.
 pub(crate) fn rows(view: &View) -> Vec<u64> {
     let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
-        .filter_map(|y| match view.target([WIDTH / 2.0, y as f32 + 0.5]) {
+        .filter_map(|y| match view.target([EM, y as f32 + 0.5]) {
             Some(Target { part: Part::Item(index), .. }) => Some(index),
             _ => None,
         })

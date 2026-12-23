@@ -18,7 +18,7 @@ impl Tree {
         let [rows] = node.children.as_slice() else { return self.other(node, at) };
         let start = rows.virtualization.map_or(0, |rows| rows.start);
         let value = Some(("selected", node.count("selected").map(|index| index as f64)));
-        let inside = self.add(Item { value, ..Item::new(Some(node.id), What::Scroll) }, self.scroll(node, at), at)?;
+        let inside = self.scroll(node, rows, value, at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
         rows.try_for_each(|(row, index)| self.row(node, row, index, inside))
     }
@@ -36,8 +36,7 @@ impl Tree {
             _ => (Some(press), CHOSEN, Role::Text),
         };
         let turned = |off, on| Item::turned(off, on, index as f64..=index as f64);
-        let reveal = selected && press.is_some();
-        let row = Item { node: Some(node.id), press, reveal, ..turned(surface(Surface::default()), surface(chosen)) };
+        let row = Item { node: Some(node.id), press, ..turned(surface(Surface::default()), surface(chosen)) };
         let inside = self.add(row, self.control(node, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, role);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
