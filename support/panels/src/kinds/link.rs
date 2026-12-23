@@ -1,7 +1,7 @@
 //! `s4.text` with an address, `href`, or that names a command: a link, a text to press, in the
 //! accent and with a chevron after it, so that it is not told by its colour alone. Pressed, it
-//! sends the app the address, as S4's own client does, or runs the command; one that is
-//! disabled, or whose command is, is faint.
+//! sends the app the address, as S4's own client does, or runs the command. One
+//! that is disabled is faint, as is one with no address whose command is.
 
 use s4_protocol::{CrossAlign, WidgetInstance};
 use taffy::{AlignItems, JustifyContent};

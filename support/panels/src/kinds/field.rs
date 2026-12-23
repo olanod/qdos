@@ -29,18 +29,18 @@ impl Tree {
             _ => Holds::Line,
         };
         let Metrics { ch, line, em, .. } = self.metrics;
-        let disabled = node.flag("disabled") == Some(true);
-        let surface = Surface {
-            fill: Some(if disabled { Role::Surface } else { Role::Panel }),
-            border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
-            radius: ROW_RADIUS * line,
-        };
         let text = node.text("value").unwrap_or_default();
         let [value, placeholder] = [text, node.text("placeholder").unwrap_or_default()].map(|text| self.bounded(text));
         // One cut, or too long, is not typed in: the app would be sent it without its end.
         if value != text || text.len() > MAX_TYPED {
             self.disable(node);
         }
+        let disabled = self.is_disabled(node);
+        let surface = Surface {
+            fill: Some(if disabled { Role::Surface } else { Role::Panel }),
+            border: (!disabled).then_some(if at.invalid { Role::Danger } else { Role::Border }),
+            radius: ROW_RADIUS * line,
+        };
         let mut style = self.control(node.layout, at);
         if holds == Holds::Lines {
             style.align_items = Some(AlignItems::STRETCH);
@@ -55,7 +55,7 @@ impl Tree {
         let inside = self.add(row, style, at)?;
         let mut style = Style { flex_grow: 1.0, flex_basis: Dimension::length(WIDE * ch), ..Style::default() };
         style.min_size.height = Dimension::length(line);
-        let role = shown_as(node, Role::Text);
+        let role = if disabled { Role::Faint } else { Role::Text };
         let field = What::Field(Field { value, placeholder, size: em, role, holds, width: 0.0 });
         self.add(Item::new(Some(node.id), field), style, inside).map(drop)
     }
@@ -64,7 +64,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use s4_protocol::{Document, UiEvent, Value};
-    use s4_rui::{Id, Node, extension, view};
+    use s4_rui::{Command, Id, Node, extension, view};
 
     use super::*;
     use crate::{Color, Kept, Key, Layout, Quad, Rect, Target, View, Way, view::testing::*};
@@ -267,20 +267,30 @@ mod tests {
         let long = "p".repeat(MAX_TYPED + 1);
         let mut disabled = s4_rui::View::new(field("password", "né€")).into_protocol();
         disabled.props.insert("disabled".into(), Value::Bool(true));
-        for (document, role) in [(document(field("password", &long)), Role::Text), (committed(disabled), Role::Faint)] {
-            let shown = glyphs(&drawn(&laid_out(&document), None), role);
-            let cut = crate::quads("…", EM, [0.0; 2], role.color()).next().unwrap();
+        for document in [document(field("password", &long)), committed(disabled)] {
+            let shown = glyphs(&drawn(&laid_out(&document), None), Role::Faint);
+            let cut = crate::quads("…", EM, [0.0; 2], Role::Faint.color()).next().unwrap();
             assert!(shown.len() > 2 && shown.iter().all(|quad| quad.uv[1] == dot.uv[1] || quad.uv == cut.uv));
         }
     }
 
-    /// One disabled, or with a text too long to be sent back whole, is not typed in.
+    /// One disabled, or with a text too long to be sent back whole, is not typed in, and looks so,
+    /// whatever command it names.
     #[test]
     fn a_field_is_typed_in_only_whole() {
-        let targets =
-            |field| Layout::new(&document(view::column().child(field)), SHELL).presses(&Kept::default()).len();
-        assert_eq!(targets(view::field("on", |_| ()).disabled(true).into()), 0);
-        assert_eq!([0, 1].map(|more| targets(field("text", &"x".repeat(MAX_TYPED + more)))), [1, 0]);
+        let typed_in = |field: Node<()>| {
+            let page = view::column().command(Command::new("go", "Go", ()).unwrap()).unwrap();
+            let layout = Layout::new(&document(page.child(field)), SHELL);
+            let dims =
+                layout.items.iter().any(|item| matches!(&item.what, What::Field(field) if field.role == Role::Faint));
+            let targets = layout.presses(&Kept::default()).len();
+            assert_eq!(targets, usize::from(!dims));
+            targets == 1
+        };
+        let long = |more| field("text", &"x".repeat(MAX_TYPED + more));
+        assert!(!typed_in(view::field("on", |_| ()).disabled(true).into()));
+        assert_eq!([0, 1].map(|more| typed_in(long(more))), [true, false]);
+        assert_eq!([0, 1].map(|more| typed_in(long(more).invoke("go").unwrap())), [true, false]);
     }
 
     /// Typing goes on from field to field, and ends as `Typing::on` says.

@@ -730,8 +730,8 @@ impl Viewer {
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
-    /// conduit has room; one that a patch since made stale is dropped, as is a command whose
-    /// name a patch may have taken from what was pressed. Whether it went.
+    /// conduit has room; one that a patch since made stale is dropped, and so is a
+    /// command if what was pressed to run it has changed since. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
         let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
@@ -1375,25 +1375,40 @@ pub(crate) mod tests {
         assert_eq!(*presses.0.lock().unwrap(), 2);
     }
 
-    /// A button that runs a command, declared by the node that this says, and what a press makes
-    /// of the button: it changes, is disabled, or goes; and how often it was pressed.
+    /// What a press makes of the button of `Runs`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        /// It has another label; and it declares the command itself.
+        ChangedItsOwn,
+        Changed,
+        Disabled,
+        Gone,
+    }
+
+    /// A button that runs a command, declared by the column it is in or by itself, and how often
+    /// it was pressed.
     #[derive(Clone)]
-    struct Runs(&'static str, Presses);
+    struct Runs(Then, Presses);
 
     impl App for Runs {
         type Message = ();
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
             let (Runs(then, presses), go) = (self, Command::new("go", "Go", ()).unwrap());
-            let pressed = *presses.0.lock().unwrap();
-            let label = if *then == "changed" || *then == "own" { format!("pressed {pressed}") } else { "Go".into() };
-            let button = view::button(label, ()).disabled(*then == "disabled" && pressed > 0);
-            if *then == "own" {
-                return s4_rui::View::new(view::column().child(button.command(go).unwrap().invoke("go").unwrap()));
-            }
-            let page = view::column().command(go).unwrap();
-            let there = *then != "gone" || pressed == 0;
-            s4_rui::View::new(if there { page.child(button.invoke("go").unwrap()) } else { page.text("Gone") })
+            let (pressed, page) = (*presses.0.lock().unwrap(), view::column());
+            let button = view::button(format!("pressed {pressed}"), ());
+            let same = view::button("Go", ());
+            let button = match then {
+                Then::ChangedItsOwn => {
+                    let button = button.command(go).unwrap().invoke("go").unwrap();
+                    return s4_rui::View::new(page.child(button));
+                }
+                Then::Gone if pressed > 0 => return s4_rui::View::new(page.command(go).unwrap().text("Gone")),
+                Then::Changed => button,
+                Then::Disabled => same.disabled(pressed > 0),
+                Then::Gone => same,
+            };
+            s4_rui::View::new(page.command(go).unwrap().child(button.invoke("go").unwrap()))
         }
 
         fn update(&mut self, press: (), cx: &mut Cx<()>) {
@@ -1405,19 +1420,18 @@ pub(crate) mod tests {
     /// changed: it may mean something else by now, or nothing.
     #[test]
     fn a_stale_press_runs_no_command() {
-        for then in ["own", "changed", "disabled", "gone"] {
+        for (then, again) in [(Then::ChangedItsOwn, 2), (Then::Changed, 2), (Then::Disabled, 1), (Then::Gone, 1)] {
             let presses = Presses::default();
             let mut steps = Steps::new(Runs(then, presses.clone()));
             for _ in 0..2 {
                 steps.keys(&[Key::Tab, Key::Enter]);
                 steps.settle();
-                assert_eq!(*presses.0.lock().unwrap(), 1, "{then}");
+                assert_eq!(*presses.0.lock().unwrap(), 1, "{then:?}");
             }
             steps.lay_out();
             steps.keys(&[Key::Tab, Key::Enter]);
             steps.settle();
-            let again = if ["own", "changed"].contains(&then) { 2 } else { 1 };
-            assert_eq!(*presses.0.lock().unwrap(), again, "{then}");
+            assert_eq!(*presses.0.lock().unwrap(), again, "{then:?}");
         }
     }
 

@@ -6,9 +6,10 @@
 //! A kind does nothing for the command its node may name (`commands`). [`Tree::add`] has the
 //! first item of the node run it, where pressing that would activate the node or do nothing;
 //! and be no target while the node or the command is disabled. A kind that does something else
-//! when it is pressed keeps that, and looks at `disabled` itself. For how it looks, it asks
-//! [`Tree::is_disabled`] before it adds the item; and what it will not have pressed at all, it
-//! disables.
+//! when it is pressed keeps that, and reads `disabled` itself; and one whose own press is to
+//! activate, as a field's is to type, is named in `commands::walk`, to keep it while only its
+//! command is disabled. To draw a node as disabled, a kind asks [`Tree::is_disabled`] before it
+//! adds the item; what it will not have pressed at all, it gives to [`Tree::disable`].
 //!
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
 //! it has one, and what is in it.

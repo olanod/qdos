@@ -1,9 +1,9 @@
 //! What the document says of a press, whatever kind of widget is pressed: that its node runs a
-//! command, or that it does nothing, as each node that is disabled is here too. A node
-//! may name a command by its id, which it declares itself or a node that it is in. As S4's
-//! native client has it, that is the nearest that declares one with this id which is enabled,
-//! and the app is told of a press as this node's command. S4 refuses a document that names a
-//! command declared nowhere: here it would be as one that is disabled.
+//! command, or, of one that is disabled, that it does nothing. A node may name a command by its
+//! id, which it declares itself or a node that it is in. As S4's native client has it, that is
+//! the nearest that declares one with this id which is enabled, and the app is told of a press as
+//! this node's command. S4 refuses a document that names a command declared nowhere: here it would
+//! be as one that is disabled.
 
 use std::collections::BTreeMap;
 
@@ -12,8 +12,9 @@ use s4_protocol::{CoreWidget, Identifier, NodeId, Value, WidgetInstance};
 use crate::{layout::MAX_DEPTH, press::Does};
 
 /// What pressing a node does, for those that name a command; or None for one whose command is
-/// disabled, or that is disabled itself, whether it names one or not. While only its command is
-/// disabled, a field is still typed in, and a link with an address followed.
+/// disabled, or that is disabled itself, whether it names one or not: by the document, or by its
+/// kind (`Tree::disable`). While only its command is disabled, a field is still typed in, and a
+/// link with an address followed.
 pub(crate) type Commands = BTreeMap<NodeId, Option<Does>>;
 
 /// The commands named in `root`.
@@ -41,6 +42,8 @@ fn walk<'a>(
         .invoke
         .as_ref()
         .map(|command| enabled.get(command).map(|&by| Does::Run { by, command: command.clone() }));
+    // Whether its own press, to activate, does more than tell the app: it keeps that while only
+    // its command is disabled.
     let has_own = match CoreWidget::from_type(&node.kind) {
         Some(CoreWidget::Field) => true,
         Some(CoreWidget::Text) => matches!(node.props.get("href"), Some(Value::Text(_))),
@@ -223,17 +226,6 @@ mod tests {
         let link = view::link("Peas", "s4:/peas").invoke("go").unwrap();
         let own = view::column().child(field).child(link);
         assert_eq!(drawn(&laid_out(&document(page(own))), None).targets().len(), 2);
-    }
-
-    /// A field that is not typed in, as its text is too long to be sent back whole, is no target
-    /// for the command it names either: pressing it would begin to type.
-    #[test]
-    fn a_field_too_long_runs_nothing() {
-        for (long, targets) in [(10_000, 0), (10, 1)] {
-            let field = Node::from(view::field("x".repeat(long), |_| ())).invoke("go").unwrap();
-            let page = view::column().command(command("go", ())).unwrap().child(field);
-            assert_eq!(drawn(&laid_out(&document(page)), None).targets().len(), targets, "{long}");
-        }
     }
 
     /// Between the texts of a row whose command is disabled, one presses nothing: not the card

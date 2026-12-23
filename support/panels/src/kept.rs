@@ -167,7 +167,7 @@ impl Kept {
         self.focus
     }
 
-    /// What was pressed last, if anything.
+    /// What was pressed last: what an event that is sent at once came from.
     pub fn pressed(&self) -> Option<Target> {
         self.pressed
     }
