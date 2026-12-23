@@ -327,7 +327,9 @@ impl Viewer {
         let mut next_layout = Instant::now();
         loop {
             let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
-            let due = [layout, draw, self.dwell.map(|(_, at)| at)].into_iter().flatten().min();
+            // One there was no room for.
+            let report = self.kept.report().map(|_| Instant::now() + RELAYOUT);
+            let due = [layout, draw, self.dwell.map(|(_, at)| at), report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
@@ -352,7 +354,8 @@ impl Viewer {
             if self.posed && Instant::now() >= self.next_draw {
                 self.draw_volumes();
             }
-            self.dwelt(&mut client, Instant::now())?;
+            self.dwelt(Instant::now());
+            self.report(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
@@ -368,6 +371,7 @@ impl Viewer {
                 None => break,
                 Some(Received::Document) => {
                     self.volumes.changed(client.documents());
+                    self.kept.received(client.documents());
                     self.changed = true;
                     break;
                 }
@@ -383,7 +387,7 @@ impl Viewer {
         }
         if !self.changed {
             self.kept.settle(client.documents());
-            if self.draw(client)? {
+            if self.draw() {
                 self.hand_over(None);
             }
         }
@@ -406,13 +410,13 @@ impl Viewer {
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
-        self.report(client)?;
         self.hand_over(None);
         Ok(())
     }
 
     /// Takes `inputs`, given by `now`: does what each key asks of the view as last drawn,
-    /// and dwells on each target the gaze comes on. The last drawing is handed over.
+    /// and dwells on each target the gaze comes on. The last drawing is handed over. An app
+    /// is told where the focus is before what is pressed there.
     fn input(
         &mut self,
         client: &mut Client,
@@ -434,13 +438,14 @@ impl Viewer {
                     let Some(shown) = &self.shown else { continue };
                     let focus = self.kept.focus();
                     if let Some(event) = shown.layout.key(&shown.view, &mut self.kept, key) {
+                        self.report(client)?;
                         self.send(client, event)?;
                     }
                     // A key's move holds until the gaze comes on a target anew.
                     if self.kept.focus() != focus {
                         self.dwell = None;
                     }
-                    drawn |= self.draw(client)?;
+                    drawn |= self.draw();
                 }
             }
         }
@@ -452,17 +457,16 @@ impl Viewer {
 
     /// Moves the focus to the target the gaze is on, once it rested there for
     /// `DWELL` by `now`, and hands the view over drawn so.
-    fn dwelt(&mut self, client: &mut Client, now: Instant) -> Result<(), &'static str> {
+    fn dwelt(&mut self, now: Instant) {
         if let Some((on, at)) = self.dwell
             && now >= at
         {
             self.dwell = None;
             self.kept.focus_on(Some(on));
-            if self.draw(client)? {
+            if self.draw() {
                 self.hand_over(None);
             }
         }
-        Ok(())
     }
 
     /// The target that shows under the gaze, in the view as last drawn.
@@ -470,13 +474,11 @@ impl Viewer {
         self.shown.as_ref()?.view.target(self.gaze?)
     }
 
-    /// Draws the view again if what is kept of it changed, and tells the app what it is
-    /// to know of it. Whether it was drawn.
-    fn draw(&mut self, client: &mut Client) -> Result<bool, &'static str> {
-        let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return Ok(false) };
+    /// Draws the view again if what is kept of it changed: whether it did.
+    fn draw(&mut self) -> bool {
+        let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return false };
         shown.view = shown.layout.draw(&mut self.kept);
-        self.report(client)?;
-        Ok(true)
+        true
     }
 
     /// Tells the app what it is to know of what is kept, and was not told.
@@ -599,7 +601,7 @@ pub(crate) mod tests {
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, Route,
+            Document, NodeId, Route,
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{self, App, Cx, Effect, Id, ListItem, Subscriptions, ViewContext, view},
@@ -938,6 +940,7 @@ pub(crate) mod tests {
         /// Gives the view `keys`, which must not end it.
         fn keys(&mut self, keys: &[Key]) {
             self.viewer.input(&mut self.client, keys.iter().map(|&key| Input::Key(key)), Instant::now()).unwrap();
+            self.viewer.report(&mut self.client).unwrap();
         }
 
         /// Gives the view the gaze at `point`, by `now`.
@@ -947,7 +950,8 @@ pub(crate) mod tests {
 
         /// Lets the gaze dwell until `now`.
         fn dwell(&mut self, now: Instant) {
-            self.viewer.dwelt(&mut self.client, now).unwrap();
+            self.viewer.dwelt(now);
+            self.viewer.report(&mut self.client).unwrap();
         }
 
         /// The `n`th target of the view as last drawn, in the order of the tree,
@@ -969,6 +973,7 @@ pub(crate) mod tests {
 
         fn lay_out(&mut self) {
             self.viewer.lay_out(&mut self.client, &self.typing.1).unwrap();
+            self.viewer.report(&mut self.client).unwrap();
         }
 
         /// The last event the app acknowledged.
@@ -999,6 +1004,57 @@ pub(crate) mod tests {
         steps.keys(&[Key::Enter]);
         steps.settle();
         assert_eq!(*presses.0.lock().unwrap(), 2);
+    }
+
+    /// Two buttons, each named by how often it was pressed, and where the app was told the
+    /// focus is, as the tests see it.
+    #[derive(Clone, Default)]
+    struct Focuses(Arc<Mutex<Vec<Option<NodeId>>>>, [u32; 2]);
+
+    impl App for Focuses {
+        type Message = Result<usize, Option<NodeId>>;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Self::Message> {
+            let button = |column: s4_rui::NodeBuilder<_>, n: usize| column.button(format!("{}", self.1[n]), Ok(n));
+            s4_rui::View::new([0, 1].into_iter().fold(view::column(), button)).on_focus(Err)
+        }
+
+        fn update(&mut self, message: Self::Message, _cx: &mut Cx<Self::Message>) {
+            match message {
+                Ok(n) => self.1[n] += 1,
+                Err(focus) => self.0.lock().unwrap().push(focus),
+            }
+        }
+    }
+
+    /// The app is told where the focus is once there is room for it, and again once it is
+    /// laid out if its node changed on the way.
+    #[test]
+    fn the_focus_is_told_at_last() {
+        let focuses = Focuses::default();
+        let mut steps = Steps::new(focuses.clone());
+        let told = || focuses.0.lock().unwrap().last().copied().flatten();
+        let drawn = steps.viewer.shown.as_ref().unwrap().drawing;
+        while steps.client.try_send(UiEvent::Focus { node: None }, drawn).unwrap().is_some() {}
+        steps.keys(&[Key::Tab]);
+        let [first, second] = [0, 1].map(|n| Some(steps.target(n).0.node));
+        while steps.viewer.kept.report().is_some() {
+            assert_eq!(told(), None);
+            steps.settle();
+            steps.viewer.report(&mut steps.client).unwrap();
+        }
+        while told() != first {
+            steps.settle();
+        }
+        // The second's press, then the focus on it told, before the shell has what it did.
+        steps.keys(&[Key::Tab, Key::Enter, Key::BackTab]);
+        assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(()));
+        steps.keys(&[Key::Tab]);
+        steps.settle();
+        assert_eq!(told(), first, "dropped as stale");
+        steps.lay_out();
+        steps.settle();
+        assert_eq!(told(), second);
     }
 
     /// A switch shows what it is turned to as it is pressed, and until its app answers.

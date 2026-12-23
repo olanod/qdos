@@ -18,9 +18,11 @@ use crate::{Target, layout::Layout};
 #[derive(Debug, Default)]
 pub struct Kept {
     focus: Option<Target>,
-    /// The node the document last put the focus on, and the one the app last knew it on.
+    /// The node the document last put the focus on, and where the app was last told it is,
+    /// or asked it to be; and whether that may not have reached it.
     asked: Option<NodeId>,
-    told: Option<NodeId>,
+    told: Told,
+    lost: bool,
     /// Whether the focus moved since the view was last drawn.
     pub(crate) moved: bool,
     /// How far each scroll is scrolled, by node.
@@ -29,6 +31,15 @@ pub struct Kept {
     values: BTreeMap<NodeId, Given>,
     /// Whether one was given, or answered, since the view was last drawn.
     pub(crate) given: bool,
+}
+
+/// The node the app was told the focus is on, by which event, and the node's generation
+/// then.
+#[derive(Debug, Default)]
+struct Told {
+    node: Option<NodeId>,
+    sequence: u64,
+    generation: Option<u64>,
 }
 
 /// A value the user gave a node: by which action, sent as which event, and the node's
@@ -81,33 +92,45 @@ impl Kept {
         self.given |= self.values.len() != count;
     }
 
+    /// Takes it that the app's newest document is `documents`'. One that has the node of the
+    /// last report changed, and does not say yet that the app has the report, was sent before
+    /// the app had it: it drops the report then, as stale.
+    pub fn received(&mut self, documents: &DocumentStore) {
+        let answered = documents.document().map_or(0, |document| document.input_ack);
+        let Told { node, sequence, generation } = self.told;
+        self.lost |= sequence > answered && node.and_then(|node| documents.generation(node)) != generation;
+    }
+
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the layout has
-    /// it. The app is not told of what it did itself.
+    /// it. The app is not told of what it asked for, but of what came of it otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
         let to = match layout.asked.filter(|_| asks) {
-            Some(node) => layout.entry(node),
+            Some(node) => {
+                (self.told, self.lost) = (Told { node: Some(node), ..Told::default() }, false);
+                layout.entry(node)
+            }
             None => self.focus.filter(|&target| layout.press(target).is_some()),
         };
-        if to != self.focus {
-            self.focus_on(to);
-            self.told = to.map(|target| target.node);
-        }
+        self.focus_on(to);
     }
 
     /// What the app is to know that it was not told: the node the focus is on.
     pub fn report(&self) -> Option<UiEvent> {
         let node = self.focus.map(|target| target.node);
-        (node != self.told).then_some(UiEvent::Focus { node })
+        (self.lost || node != self.told.node).then_some(UiEvent::Focus { node })
     }
 
     /// Takes it that `event` was sent, as the event `sequence`, at a node of `documents`: a
-    /// value it gives shows from now. A report that was not sent is among them again.
+    /// value it gives shows from now. A report is due again until it is.
     pub fn sent(&mut self, event: &UiEvent, sequence: u64, documents: &DocumentStore) {
         match event {
-            UiEvent::Focus { node } => self.told = *node,
+            UiEvent::Focus { node } => {
+                let generation = node.and_then(|node| documents.generation(node));
+                (self.told, self.lost) = (Told { node: *node, sequence, generation }, false);
+            }
             UiEvent::Action { node, name, value } => {
                 let Some(value) = number(value) else { return };
                 let given = Given { by: name.clone(), value, sequence, generation: documents.generation(*node) };
@@ -126,5 +149,78 @@ fn number(value: &Value) -> Option<f64> {
         Value::Integer(value) => Some(i128::from(*value) as f64),
         Value::Float(value) => Some(value.get()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use s4_protocol::{Document, Limits};
+    use s4_rui::{ListItem, view};
+
+    use super::*;
+    use crate::view::testing::*;
+
+    /// `document` as the shell has it, the last event the app had being `input_ack`.
+    fn stored(document: &Document, revision: u64, input_ack: u64) -> DocumentStore {
+        let mut store = DocumentStore::new(Limits::default());
+        store.adopt(Document { revision, input_ack, ..document.clone() }).unwrap();
+        store
+    }
+
+    /// The app is told of the focus once it is on another node, and until the report is
+    /// sent; and again if the node changed before the app had it, as it drops it then.
+    #[test]
+    fn the_focus_is_told_until_the_app_has_it() {
+        let list = view::list(["a", "b"].map(ListItem::new).to_vec(), |_| ()).build();
+        let document = document(view::column().button("on", ()).child(list));
+        let mut kept = Kept::default();
+        let view = laid_out(&document).draw(&mut kept);
+        let &[(button, _), (first, _), (second, _)] = view.targets() else { panic!("{view:?}") };
+        assert_eq!(kept.report(), None);
+        kept.focus_on(Some(first));
+        let on_list = Some(UiEvent::Focus { node: Some(first.node) });
+        assert_eq!([kept.report(), kept.report()], [on_list.clone(), on_list.clone()], "no room for it");
+        let sent = |kept: &mut Kept, sequence| {
+            kept.sent(&kept.report().unwrap(), sequence, &stored(&document, 1, 0));
+            assert_eq!(kept.report(), None);
+        };
+        sent(&mut kept, 5);
+        kept.focus_on(Some(second));
+        assert_eq!(kept.report(), None, "the same list");
+        kept.received(&stored(&document, 1, 4));
+        assert_eq!(kept.report(), None, "on its way");
+        kept.received(&stored(&document, 2, 4));
+        assert_eq!(kept.report(), on_list, "dropped");
+        sent(&mut kept, 6);
+        kept.received(&stored(&document, 3, 6));
+        assert_eq!(kept.report(), None, "the app had it, and changed the list since");
+        kept.focus_on(Some(button));
+        sent(&mut kept, 7);
+        kept.focus_on(None);
+        assert_eq!(kept.report(), Some(UiEvent::Focus { node: None }));
+    }
+
+    /// The app is not told that the focus is where it asked, but it is of the target there,
+    /// if that is another node, and that a target is gone.
+    #[test]
+    fn the_app_is_told_only_what_it_does_not_know() {
+        let tree = |disabled| {
+            let bar = view::row().button("a", ()).child(view::button("b", ()).selected(true));
+            let column = view::column().child(bar.navigation_composite("bar").unwrap());
+            document(column.child(view::button("c", ()).disabled(disabled)))
+        };
+        let node = |label| around(&laid_out(&tree(false)), label).node;
+        let mut kept = Kept::default();
+        let mut told = |focus, disabled| {
+            laid_out(&Document { focus, ..tree(disabled) }).draw(&mut kept);
+            let report = kept.report();
+            report.iter().for_each(|event| kept.sent(event, 1, &DocumentStore::new(Limits::default())));
+            (kept.focus().map(|target| target.node), report)
+        };
+        assert_eq!(told(node("c"), false), (node("c"), None));
+        let bar = tree(false).root.children[0].id;
+        assert_eq!(told(Some(bar), false), (node("b"), Some(UiEvent::Focus { node: node("b") })));
+        assert_eq!(told(node("c"), false), (node("c"), None));
+        assert_eq!(told(node("c"), true), (None, Some(UiEvent::Focus { node: None })));
     }
 }
