@@ -38,7 +38,8 @@ use std::{
 };
 
 use s4_protocol::{
-    CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
+    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport,
+    WidgetInstance,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -101,6 +102,15 @@ pub struct Layout {
 pub(crate) struct Version {
     pub document: u64,
     pub revision: u64,
+}
+
+impl Version {
+    /// Whether `node` means in `documents` what it did in this one. If not, S4 has the app drop
+    /// what was sent at it.
+    pub fn means_the_same(self, node: NodeId, documents: &DocumentStore) -> bool {
+        documents.document().is_some_and(|document| document.document == self.document)
+            && documents.generation(node).is_some_and(|generation| generation <= self.revision)
+    }
 }
 
 /// What laying a document out took: the layouts taffy made of its nodes, and the

@@ -29,10 +29,11 @@
 //! last drawn (`Layout::key`): it moves the focus, for the view to be drawn again, the
 //! focused target outlined, and handed over, or presses what the focus is on. What
 //! comes of it is sent to the app, bound to the drawing its target came from, if the
-//! conduit has room. Where the focus is, which items of a long collection show, what was
-//! typed and a value a press gave are told again until they are sent. A press that only
-//! activates is dropped if there is no room for it after those, as are one that a patch
-//! since made stale, keys before the first layout and keys left when the view is replaced.
+//! conduit has room. Where the focus is, which items of a long collection show and what was
+//! typed are told again until they are sent, and so is a value a press gave, but only until
+//! the document changes. A press that only activates is dropped if there is no room for it after
+//! those, as are one that a patch since made stale, keys before the first layout and keys
+//! left when the view is replaced.
 //! Keys typed while a layout is made are taken before it is shown, as the user saw the
 //! view.
 //!
@@ -677,7 +678,7 @@ impl Viewer {
         let Some(shown) = &self.shown else { return Ok(false) };
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
-                self.kept.sent(&event, sequence, client.documents());
+                self.kept.sent(&event, sequence, &shown.layout);
                 Ok(true)
             }
             Ok(None) | Err(Error::Stale) => Ok(false),
@@ -1931,14 +1932,16 @@ pub(crate) mod tests {
         let mut steps = Steps::new(alike.clone());
         steps.keys(&[Key::Tab, Key::Enter]);
         let drawn = steps.viewer.shown.as_ref().unwrap().drawing;
-        let mut waiting = 2;
+        // The focus and the press on Drop wait first, and the app takes one at a turn.
+        let first = 2;
+        let mut waiting = first;
         while steps.client.try_send(UiEvent::Focus { node: None }, drawn).unwrap().is_some() {
             waiting += 1;
         }
         steps.keys(&[Key::Tab, Key::Tab, Key::Enter]);
         assert!(steps.viewer.kept.is_due());
         for turn in 0..=waiting {
-            if turn == 2 {
+            if turn == first {
                 assert!(steps.viewer.changed && alike.0.lock().unwrap().0 == [1, 2]);
                 steps.lay_out();
             }
@@ -1948,7 +1951,7 @@ pub(crate) mod tests {
         }
         assert!(!steps.viewer.kept.is_due());
         steps.settle();
-        assert_eq!(alike.0.lock().unwrap().1, [0; 0]);
+        assert!(alike.0.lock().unwrap().1.is_empty());
     }
 
     /// What is typed for a field is never sent to what takes its place: a field that asks for

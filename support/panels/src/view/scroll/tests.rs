@@ -103,7 +103,7 @@ fn a_list_goes_on_past_its_slice() {
     assert!((item, epoch) == (first, 0) && (0.0..2.0).contains(&offset), "{told:?}");
     assert_eq!(bars(&view) as u64, last - 29, "{told:?}");
     for input_ack in [0, 1] {
-        kept.sent(&told, 1, &stored(&document, 1, 0));
+        kept.sent(&told, 1, &layout);
         assert_eq!(kept.report(), None, "told");
         kept.received(&stored(&document, 2, input_ack));
         assert_eq!(kept.report().is_some(), input_ack == 0, "the list changed before the app had it");

@@ -8,6 +8,13 @@
 //! changes, as a button's does when a press changes its label, and a list's when it gains
 //! a row. A value the user gave a node, or what they typed in it ([`typing`](crate::typing)),
 //! is another thing: it stays no longer than the node means the same.
+//!
+//! The calls, in order:
+//! - `received`, as a document comes that changes anything;
+//! - `settle` and [`Layout::draw`], once it is laid out, or the app only answered;
+//! - [`Layout::key`] or [`Layout::select`], as the user does something;
+//! - each `report`, and `sent` if there was room for it;
+//! - [`Layout::draw`] again, if anything `changed`.
 
 use std::{collections::BTreeMap, mem};
 
@@ -25,21 +32,13 @@ use crate::{
 /// typed, so it has no `Debug`.
 #[derive(Default)]
 pub struct Kept {
+    // Where the user is.
     focus: Option<Target>,
-    /// The id of the document it goes on with.
-    document: u64,
     /// The scroll the focus was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
     beside: Option<NodeId>,
     /// The target the user looks at, if any.
     gazed: Option<Target>,
-    /// The node the document last put the focus on, and where the app was last told it is,
-    /// or asked it to be; and whether that may not have reached it.
-    asked: Option<NodeId>,
-    told: Told,
-    lost: bool,
-    /// Whether the focus moved, or anything was typed there, since the view was last drawn.
-    pub(crate) moved: bool,
     /// The node beside which the user has something open, as a menu, for the focus to be in.
     open: Option<NodeId>,
     /// What was over all else as last drawn, and the target the focus was on before.
@@ -47,10 +46,27 @@ pub struct Kept {
     before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
-    /// The value the user last gave each node by each of its actions.
-    values: BTreeMap<(NodeId, Identifier), Given<Value>>,
     pub(crate) typing: Typing,
-    /// Whether one was given, or answered, or a scroll scrolled, or something opened or
+
+    // What they gave.
+    /// The value the user last gave each node by each of its actions, and the text of each
+    /// field typed in.
+    values: BTreeMap<(NodeId, Identifier), Given<Value>>,
+    pub(crate) texts: BTreeMap<NodeId, Given<String>>,
+
+    // What the app says, and knows.
+    /// The id of the document it goes on with.
+    document: u64,
+    /// The node the document last put the focus on, and where the app was last told it is,
+    /// or asked it to be; and whether that may not have reached it.
+    asked: Option<NodeId>,
+    told: Told,
+    lost: bool,
+
+    // What is to be drawn.
+    /// Whether the focus moved, or anything was typed there, since the view was last drawn.
+    pub(crate) moved: bool,
+    /// Whether a value was given, or answered, or a scroll scrolled, or something opened or
     /// closed, or the user began to type or stopped, since the view was last drawn.
     pub(crate) redraw: bool,
 }
@@ -74,13 +90,9 @@ impl<T> Given<T> {
     }
 
     /// Whether it still shows at `node`: the app, as `documents` has it, has not answered it,
-    /// and the node means the same, in the same document, so that it never goes to another
-    /// that took its place. S4 has the app drop it then too.
+    /// and the node means the same, so that it never goes to another that took its place.
     fn stays(&self, node: NodeId, documents: &DocumentStore) -> bool {
-        let Version { document: id, revision } = self.given_in;
-        documents.document().is_some_and(|document| {
-            document.document == id && self.sequence.is_none_or(|sequence| sequence > document.input_ack)
-        }) && documents.generation(node).is_some_and(|generation| generation <= revision)
+        self.given_in.means_the_same(node, documents) && self.sequence.is_none_or(|sequence| waits(sequence, documents))
     }
 }
 
@@ -91,33 +103,16 @@ struct Told {
     by: Sent,
 }
 
-/// An event sent at a node, by its number, and what the node meant then.
+/// An event sent, by its number, and the version of the layout it was sent in.
 #[derive(Debug, Default)]
 pub(crate) struct Sent {
     sequence: u64,
-    meant: Option<(u64, u64)>,
+    sent_in: Version,
 }
 
-impl Sent {
-    fn new(sequence: u64, node: Option<NodeId>, documents: &DocumentStore) -> Sent {
-        Sent { sequence, meant: meaning(node, documents) }
-    }
-
-    /// Whether the app had not had it when it sent the newest of `documents`.
-    fn waits(&self, documents: &DocumentStore) -> bool {
-        self.sequence > documents.document().map_or(0, |document| document.input_ack)
-    }
-
-    /// Whether `node`, that it was sent at, means the same in `documents`. The app drops it
-    /// as stale if not.
-    fn holds(&self, node: Option<NodeId>, documents: &DocumentStore) -> bool {
-        self.meant == meaning(node, documents)
-    }
-}
-
-/// What `node` means in `documents`: the document it is of, and its generation there.
-fn meaning(node: Option<NodeId>, documents: &DocumentStore) -> Option<(u64, u64)> {
-    Some((documents.document()?.document, documents.generation(node?)?))
+/// Whether the app had not had the event `sequence` when it sent the newest of `documents`.
+fn waits(sequence: u64, documents: &DocumentStore) -> bool {
+    sequence > documents.document().map_or(0, |document| document.input_ack)
 }
 
 /// Where a scroll is, and what shows in it, as last drawn.
@@ -270,7 +265,7 @@ impl Kept {
     /// it took it or not is in its document. To be called with the document laid out last, as
     /// one not laid out yet would show the value from before for a moment.
     pub fn settle(&mut self, documents: &DocumentStore) {
-        let (values, texts) = (&mut self.values, &mut self.typing.texts);
+        let (values, texts) = (&mut self.values, &mut self.texts);
         let count = values.len() + texts.len();
         values.retain(|&(node, _), given| given.stays(node, documents));
         texts.retain(|&node, given| given.stays(node, documents));
@@ -307,24 +302,25 @@ impl Kept {
     /// room is dropped; but not what was typed, which is not to be lost.
     pub fn received(&mut self, documents: &DocumentStore) {
         self.values.retain(|_, given| !given.is_due());
-        let lost = |by: &Sent, node| by.waits(documents) && !by.holds(node, documents);
-        self.lost |= lost(&self.told.by, self.told.node);
+        let lost = |by: &Sent, node| waits(by.sequence, documents) && !by.sent_in.means_the_same(node, documents);
+        self.lost |= self.told.node.is_some_and(|node| lost(&self.told.by, node));
         for scroll in self.scrolls.values_mut() {
-            scroll.told.take_if(|(seen, by)| lost(by, Some(seen.node)));
+            scroll.told.take_if(|(seen, by)| lost(by, seen.node));
         }
     }
 
-    /// Goes on with `layout`, a newer one of the view: the focus is where the document
-    /// says once it moves it to a node, and else stays on its target while the user can get
-    /// at it there; and then with the collection it was in ([`Kept::pill_around`]), or on
-    /// what opened what it was in. Once something is over all else, what was open closes, and
-    /// the focus goes in that, to its close, or else its first target; and once nothing is,
-    /// back to where it was. The app is not told of what it asked for, but of what came of it
-    /// otherwise. While the user is typing no app moves the focus, by asking, by another
-    /// document, by what goes or by what comes over the rest: what they type there shows and
-    /// goes nowhere else, and the focus goes in what came over once they are done.
+    /// Goes on with `layout`, a newer one of the view. A value given in another that still waits
+    /// is dropped. The focus is where the document says once it moves it to a node, and else stays
+    /// on its target while the user can get at it there; and then with the collection it was in
+    /// ([`Kept::pill_around`]), or on what opened what it was in. Once something is over all
+    /// else, what was open closes, and the focus goes in that, to its close, or else its first
+    /// target; and once nothing is, back to where it was. The app is not told of what it asked
+    /// for, but of what came of it otherwise. While the user is typing no app moves the focus, by
+    /// asking, by another document, by what goes or by what comes over the rest: what they type
+    /// there shows and goes nowhere else, and the focus goes in what came over once they are
+    /// done.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
-        // As `received` does: a value given since then, in the layout before this one, that waits.
+        // And one given since `received`, in the layout before this one.
         self.values.retain(|_, given| !given.is_due() || given.given_in == layout.version);
         let stands = layout.stands(self).0;
         let (over_all, on_it) = layout.over_all(&stands).unzip();
@@ -400,7 +396,7 @@ impl Kept {
     /// Whether there is anything to [`report`](Self::report).
     pub fn is_due(&self) -> bool {
         self.focus_is_due()
-            || self.typing.texts.values().any(Given::is_due)
+            || self.texts.values().any(Given::is_due)
             || self.values.values().any(Given::is_due)
             || self.scrolls.values().any(|scroll| scroll.report().is_some())
     }
@@ -413,7 +409,7 @@ impl Kept {
     /// node the focus is on, the value that a press there gave, and what shows of a collection
     /// it is to send more of.
     pub fn report(&self) -> Option<UiEvent> {
-        let text = self.typing.texts.iter().find(|(_, given)| given.is_due());
+        let text = self.texts.iter().find(|(_, given)| given.is_due());
         let text = text.map(|(&node, given)| UiEvent::Input { node, value: given.value.clone() });
         let focus = || self.focus_is_due().then(|| UiEvent::Focus { node: self.focus.map(|target| target.node) });
         let value = || {
@@ -423,12 +419,13 @@ impl Kept {
         text.or_else(focus).or_else(value).or_else(|| self.scrolls.values().find_map(Scrolled::report))
     }
 
-    /// Takes it that `event` was sent, as the event `sequence`, at a node of `documents`. A
+    /// Takes it that `event` was sent, as the event `sequence`, at a node of `layout`. A
     /// report is due again until it is.
-    pub fn sent(&mut self, event: &UiEvent, sequence: u64, documents: &DocumentStore) {
+    pub fn sent(&mut self, event: &UiEvent, sequence: u64, layout: &Layout) {
+        let by = Sent { sequence, sent_in: layout.version };
         match event {
             UiEvent::Focus { node } => {
-                (self.told, self.lost) = (Told { node: *node, by: Sent::new(sequence, *node, documents) }, false);
+                (self.told, self.lost) = (Told { node: *node, by }, false);
             }
             UiEvent::Action { node, name, .. } => {
                 if let Some(given) = self.values.get_mut(&(*node, name.clone())) {
@@ -436,7 +433,7 @@ impl Kept {
                 }
             }
             UiEvent::Input { node, .. } => {
-                if let Some(given) = self.typing.texts.get_mut(node) {
+                if let Some(given) = self.texts.get_mut(node) {
                     given.sequence = Some(sequence);
                 }
             }
@@ -444,7 +441,7 @@ impl Kept {
                 let told = Seen { node, epoch, first, last, offset };
                 let scroll = self.scrolls.values_mut().find(|scroll| scroll.seen.is_some_and(|seen| seen.node == node));
                 if let Some(scroll) = scroll {
-                    scroll.told = Some((told, Sent::new(sequence, Some(node), documents)));
+                    scroll.told = Some((told, by));
                 }
             }
             _ => {}
@@ -464,7 +461,7 @@ fn number(value: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Document, Limits, Patch};
+    use s4_protocol::{Document, Patch};
     use s4_rui::{ListItem, Node, view};
 
     use super::*;
@@ -489,7 +486,7 @@ mod tests {
                 assert_eq!(kept.give(event.clone(), Version { document: 1, revision: 1 }), None);
                 kept.settle(&stored(&document, 1, 2));
                 assert_eq!(kept.report().as_ref(), Some(&event), "not sent, so not answered");
-                kept.sent(&event, sequence, &stored(&document, 1, 0));
+                kept.sent(&event, sequence, &laid_out(&document));
                 assert_eq!(kept.report(), None);
             }
             kept.redraw = false;
@@ -514,14 +511,13 @@ mod tests {
         };
         let ask = view::dialog().header(view::text("c")).on_dismiss(()).build();
         let [before, plain, asks] = [page(), page(), page().child(ask)].map(document);
+        let (layout, [select, field]) = (laid_out(&before), [0, 1].map(|n| before.root.children[n].id));
         let mut answered = stored(&before, 1, 0);
         let answer = Patch { document: 1, base_revision: 1, revision: 2, input_ack: 1, ops: vec![], focus: None };
         answered.apply(&answer).unwrap();
         let cases = [&plain, &asks].into_iter().flat_map(|next| [(next, false), (next, true)]);
         for ((next, types), since) in cases.flat_map(|case| [(case, false), (case, true)]) {
-            let (layout, next) = (laid_out(&before), Document { revision: 3, ..next.clone() });
-            let [select, field] = [0, 1].map(|n| before.root.children[n].id);
-            let mut kept = Kept::default();
+            let (next, mut kept) = (Document { revision: 3, ..next.clone() }, Kept::default());
             typed(&layout, &mut kept, &[Key::Tab, Key::Enter, Key::Down, Key::Enter]);
             assert!(!kept.any_opened());
             if types {
@@ -568,7 +564,7 @@ mod tests {
             let tell = |kept: &mut Kept, sequence| {
                 let mut told = Vec::new();
                 while let Some(event) = kept.report() {
-                    kept.sent(&event, sequence, &stored(&document, 1, 0));
+                    kept.sent(&event, sequence, &layout);
                     if let UiEvent::Action { value, .. } = event {
                         told.extend(number(&value));
                     }
@@ -593,14 +589,15 @@ mod tests {
         let list = view::list(["a", "b"].map(ListItem::new).to_vec(), |_| ()).build();
         let document = document(view::column().button("on", ()).child(list));
         let mut kept = Kept::default();
-        let view = laid_out(&document).draw(&mut kept);
+        let layout = laid_out(&document);
+        let view = layout.draw(&mut kept);
         let &[(button, _), (first, _), (second, _)] = view.targets() else { panic!("{view:?}") };
         assert_eq!(kept.report(), None);
         kept.focus_on(Some(first));
         let on_list = Some(UiEvent::Focus { node: Some(first.node) });
         assert_eq!([kept.report(), kept.report()], [on_list.clone(), on_list.clone()], "no room for it");
         let sent = |kept: &mut Kept, sequence| {
-            kept.sent(&kept.report().unwrap(), sequence, &stored(&document, 1, 0));
+            kept.sent(&kept.report().unwrap(), sequence, &layout);
             assert_eq!(kept.report(), None);
         };
         sent(&mut kept, 5);
@@ -631,9 +628,10 @@ mod tests {
         let node = |label| around(&laid_out(&tree(false)), label).node;
         let mut kept = Kept::default();
         let mut told = |focus, disabled| {
-            laid_out(&Document { focus, ..tree(disabled) }).draw(&mut kept);
+            let layout = laid_out(&Document { focus, ..tree(disabled) });
+            layout.draw(&mut kept);
             let report = kept.report();
-            report.iter().for_each(|event| kept.sent(event, 1, &DocumentStore::new(Limits::default())));
+            report.iter().for_each(|event| kept.sent(event, 1, &layout));
             (kept.focus().map(|target| target.node), report)
         };
         assert_eq!(told(node("c"), false), (node("c"), None));
