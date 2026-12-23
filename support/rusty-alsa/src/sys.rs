@@ -4,7 +4,7 @@
 use rustix::{
     fd::AsFd,
     io,
-    ioctl::{self, NoArg, Updater, opcode},
+    ioctl::{self, Getter, NoArg, Updater, opcode},
 };
 
 #[cfg(target_endian = "big")]
@@ -12,8 +12,8 @@ compile_error!("the sample formats here are little-endian");
 
 /// Calls that take nothing.
 macro_rules! bare {
-    ($($name:ident: $call:expr),* $(,)?) => {
-        $(pub fn $name(file: &impl AsFd) -> io::Result<()> {
+    ($($(#[$doc:meta])* $name:ident: $call:expr),* $(,)?) => {
+        $($(#[$doc])* pub fn $name(file: &impl AsFd) -> io::Result<()> {
             // SAFETY: the call takes nothing.
             unsafe { ioctl::ioctl(file, NoArg::<{ $call }>::new()) }
         })*
@@ -31,6 +31,8 @@ macro_rules! updates {
 }
 
 bare! {
+    /// Fails if the stream does not run and is not about to.
+    sync: opcode::none(b'A', 0x22),
     prepare: opcode::none(b'A', 0x40),
     start: opcode::none(b'A', 0x42),
     stop: opcode::none(b'A', 0x43),
@@ -42,6 +44,25 @@ updates! {
     hw_params: HwParams = opcode::read_write::<HwParams>(b'A', 0x11),
     sw_params: SwParams = opcode::read_write::<SwParams>(b'A', 0x13),
 }
+
+pub fn info(file: &impl AsFd) -> io::Result<Info> {
+    // SAFETY: the call writes this struct, of plain numbers.
+    unsafe { ioctl::ioctl(file, Getter::<{ opcode::read::<Info>(b'A', 0x01) }, Info>::new()) }
+}
+
+/// `struct snd_pcm_info`.
+#[repr(C)]
+pub struct Info {
+    _device: u32,
+    _subdevice: u32,
+    /// [`PLAYS`] or [`RECORDS`].
+    pub way: i32,
+    _rest: [u32; 69],
+}
+
+/// `SNDRV_PCM_STREAM_PLAYBACK` and `SNDRV_PCM_STREAM_CAPTURE`.
+pub const PLAYS: i32 = 0;
+pub const RECORDS: i32 = 1;
 
 /// `struct snd_mask`: a set of numbers below 256.
 #[derive(Clone, Copy)]
@@ -189,6 +210,7 @@ pub struct SwParams {
 pub const RW_INTERLEAVED: u32 = 3;
 
 // The sizes that the calls' numbers hold.
+const _: () = assert!(size_of::<Info>() == 288);
 const _: () = assert!(size_of::<HwParams>() == 608);
 const _: () = assert!(size_of::<SwParams>() == 136);
 

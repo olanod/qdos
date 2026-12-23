@@ -18,6 +18,10 @@ pub enum Error {
     InvalidParam,
     /// Samples of another type than the stream's.
     WrongType,
+    /// A stream that records, to play on, or the other way round.
+    WrongWay,
+    /// A player that drains takes no samples, and a recorder has none before its start.
+    WrongState,
     /// A player ran out of samples, or what was recorded was not read in time: nothing
     /// is played or recorded until the stream is recovered.
     Xrun,
@@ -38,6 +42,7 @@ impl From<Errno> for Error {
             Errno::INVAL => Error::InvalidParam,
             Errno::PIPE => Error::Xrun,
             Errno::STRPIPE => Error::Suspended,
+            Errno::BADFD => Error::WrongState,
             Errno::AGAIN => Error::WouldBlock,
             e => Error::Os(e),
         }
@@ -54,6 +59,8 @@ impl fmt::Display for Error {
             }
             Error::InvalidParam => "invalid parameter",
             Error::WrongType => "wrong type",
+            Error::WrongWay => "the stream records, and does not play, or the other way round",
+            Error::WrongState => "the player drains, or the recorder was not started",
             Error::Xrun => "the player ran out of samples, or the recording was not read in time",
             Error::Suspended => "the stream is suspended",
             Error::WouldBlock => "the stream is not ready",

@@ -192,7 +192,10 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(file: &impl AsFd, config: &Config) -> Result<Stream> {
+    fn open(file: &impl AsFd, config: &Config, way: i32) -> Result<Stream> {
+        if sys::info(file)?.way != way {
+            return Err(Error::WrongWay);
+        }
         let file = fcntl_dupfd_cloexec(file, 0)?;
         fcntl_setfl(&file, OFlags::NONBLOCK)?;
         // It may still run as another left it. One never set up has nothing to stop.
@@ -262,7 +265,7 @@ impl Playback {
     /// Sets the stream `file` up as `config` says, through a copy of it. What any other
     /// copy of it does ends.
     pub fn open(file: &impl AsFd, config: &Config) -> Result<Playback> {
-        let stream = Stream::open(file, config)?;
+        let stream = Stream::open(file, config, sys::PLAYS)?;
         let mut sw = SwParams::default();
         sw.avail_min = stream.period;
         // With one period, it would run out before a writer that waits for room is back.
@@ -280,19 +283,24 @@ impl Playback {
         Ok(io::write(&self.0.file, bytes(samples))? / frame)
     }
 
-    /// Writes all of `samples`, waiting for room up to `timeout` each time; past it, with
-    /// [`Error::WouldBlock`], a part may be written. If the player ran out before or
-    /// meanwhile, as between two sentences, it goes on.
+    /// Writes all of `samples`, waiting for room up to `timeout` each time. If the player
+    /// ran out before, as between two sentences, it begins afresh. If this fails, a part
+    /// may be written, or all of it with [`Error::Xrun`]: the player ran out meanwhile, or
+    /// could not start, and it is not known what was heard.
     pub fn write_all<S: Sample>(&mut self, mut samples: &[S], timeout: Duration) -> Result<()> {
+        let mut begun = false;
         while !samples.is_empty() {
             match self.write(samples) {
                 Ok(frames) => samples = samples.get(frames * self.0.channels..).unwrap_or_default(),
-                Err(Error::WouldBlock) if self.wait(timeout)? => {}
-                Err(Error::Xrun) => self.recover()?,
+                Err(Error::WouldBlock) if self.wait(timeout)? => continue,
+                Err(Error::Xrun) if !begun => self.recover()?,
                 Err(e) => return Err(e),
             }
+            begun = true;
         }
-        Ok(())
+        // A write says how much it took even if the player then fails to start. A USB
+        // player's failed start is an xrun; another driver's may not show here.
+        Ok(sys::sync(&self.0.file)?)
     }
 
     /// Waits until there is room for a period, or the stream failed, as the next write
@@ -309,6 +317,7 @@ impl Playback {
         // that drains is never ready; one that is done, or failed, always is.
         match sys::drain(&self.0.file) {
             Err(Errno::AGAIN) => {}
+            Err(Errno::BADFD) => return Err(Error::Suspended),
             drained => drained?,
         }
         if self.wait(timeout)? { self.recover() } else { Err(Error::WouldBlock) }
@@ -336,7 +345,7 @@ impl Capture {
     /// Sets the stream `file` up as `config` says, through a copy of it. What any other
     /// copy of it does ends. It does not record yet.
     pub fn open(file: &impl AsFd, config: &Config) -> Result<Capture> {
-        Stream::open(file, config).map(Capture)
+        Stream::open(file, config, sys::RECORDS).map(Capture)
     }
 
     /// Begins to record.
@@ -386,7 +395,6 @@ mod tests {
         assert_eq!(playback.write(&[0i16; 3]), Err(Error::InvalidParam));
         assert_eq!(playback.write(&[0i16; 4]), Ok(2));
         assert_eq!(playback.write_all(&[0i16; 3], Duration::ZERO), Err(Error::InvalidParam));
-        assert_eq!(playback.write_all(&[0i16; 4], Duration::ZERO), Ok(()));
         let mut capture = Capture(stream(2, Format::S16Le));
         assert_eq!(capture.read(&mut [0i16; 3]), Err(Error::InvalidParam));
         assert_eq!(capture.read(&mut [0i16; 4]), Ok(2));
