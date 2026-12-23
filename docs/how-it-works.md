@@ -104,15 +104,15 @@ get the stop at once, and none is started again.
 
 ## The shell
 
-The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
-panels around the viewer, in the world, showing the apps' views and the lit boxes
-of their volumes, and a round reticle ahead of the eyes, on the head, as far as the
-panels, on the first display with a connected connector, seen as the head turns,
-tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
-`gpu`, `glasses` and `input`, as an optional app, beside the demo app, optional too,
-whose view it shows, and the stand-in with `power`; `stress` runs it with eight
-stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
-draws with.
+The shell (`shell/`, #41) is the app that draws with the GPU: a ring of panels
+around the viewer, in the world, each showing an app's view and the lit boxes of its
+volumes, with nothing where there is no view; and a small reticle ahead of the eyes,
+on the head, as far as the panels. It draws on the first display with a connected
+connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
+distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
+beside the demo app, optional too, whose view it shows, and the stand-in with
+`power`; `stress` runs it with eight stress apps in place of the demo; `dev` leaves
+it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -130,14 +130,15 @@ draws with.
   frame is drawn: every box and every panel at its most.
 - **Quads:** the panels, their text and the reticle are quads the CPU builds
   (`scene.rs`). Ink, such as text, is in the shape of a signed distance field, one R8
-  texture uploaded as the GPU opens: the atlas of `panels`, whose disc is the
-  reticle's and every round corner's. Its edge fades over about a pixel, so that a
-  stem of text two pixels wide is solid, and it blends by straight alpha. Solid quads
-  are drawn by a pipeline that neither samples nor blends, over ten times as cheap by
-  area. A panel's quads are in levels, each on a plane of its own, raised from the
-  panel towards the viewer, its solid quads under its ink; every view has one level
-  for now. A frame draws a level of every panel at once, solid then ink, and the
-  reticle last: three draws an eye.
+  texture uploaded as the GPU opens: the atlas of `panels`, whose disc is every
+  round corner's. Its edge fades over about a pixel, so that a stem of text two pixels
+  wide is solid, and it blends by straight alpha. Solid quads are drawn by a pipeline
+  that neither samples nor blends, over ten times as cheap by area. A panel's quads
+  are in levels, each on a plane of its own, raised from the panel towards the viewer,
+  its solid quads under its ink; every view has one level for now. A frame draws a
+  level of every panel at once, solid then ink, and the reticle last: three draws an
+  eye. The reticle is a brass ring from the atlas, 0.4° across, for a small letter to
+  show in it, over a dark rim, to be seen on what is bright.
 - **Boxes and depth:** boxes are drawn first, in one draw: the unit cube, uploaded
   once, an instance for each box, which reads its model matrix and its colour from
   the display buffer's vertex buffer. They are opaque, lit by one light in the
@@ -165,8 +166,7 @@ draws with.
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses. A panel with no app's view has a label: qdos and the GPU's name
-  on the first, its slot on the others.
+  on the glasses.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`) gets a
   panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed
@@ -186,8 +186,11 @@ draws with.
   document (one took up to about 65 ms on the A733 when last measured, before
   widgets had surfaces, which are more to lay out), and hands the frames
   the view placed in the world. Chrome above each panel has the app's name as the
-  distro has it, and says "connecting…", "content left out", or "ended" and why,
-  in the shell's words.
+  distro has it, muted, and after it, bright, "content left out", or "stopped" once its
+  view ended; why is in the log. Until its view's first layout a panel has one quiet
+  line, that the app is starting, or that it stopped before it showed anything. A panel
+  with no view is empty; with no view at all, the first says "Nothing is open yet", as
+  the shell is not told which apps will have one, and cannot tell a late one from none.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
   lays out, draws nothing on, and reports while all of it shows. The crate
   `spatial`, pure and held to the rules for untrusted input, keeps on the view's

@@ -29,7 +29,7 @@ pub enum Role {
     Danger,
     /// Text on an accent or on danger.
     OnAccent,
-    /// Where the user is: the focus's ring, and the reticle.
+    /// Where the user is: the focus's ring, and the reticle, whose rim is a panel's.
     Focus,
 }
 
@@ -65,6 +65,18 @@ mod tests {
     fn the_focus_is_seen_on_any_surface() {
         for ground in [Role::Panel, Role::Surface, Role::Raised] {
             assert!(contrast(Role::Focus.color(), ground.color()) >= 3.0, "{ground:?}");
+        }
+    }
+
+    /// So has the reticle, or else its rim, with all it can be on: any surface, any text or
+    /// icon, and white as it is drawn.
+    #[test]
+    fn the_reticle_is_seen_on_anything() {
+        let surfaces = [Role::Panel, Role::Surface, Role::Raised, Role::Border, Role::Accent, Role::Danger];
+        let texts = [Role::Text, Role::Muted, Role::Faint, Role::OnAccent, Role::Focus];
+        for ground in surfaces.into_iter().chain(texts).map(Role::color).chain([[0, 0, 0, 255], [255; 4]]) {
+            let [ring, rim] = [Role::Focus, Role::Panel].map(|role| contrast(role.color(), ground));
+            assert!(ring >= 3.0 || rim >= 3.0, "{ground:?}: {ring} {rim}");
         }
     }
 }

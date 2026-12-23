@@ -1,5 +1,6 @@
 //! Pictures of views, drawn on a panel as the glasses show it, a pixel of the panel to
-//! a pixel, for someone to look at: `pictures/<name>.png` in the target folder.
+//! a pixel, and of all that the wearer sees, for someone to look at:
+//! `pictures/<name>.png` in the target folder.
 
 use std::{fs::File, io::BufWriter};
 
@@ -13,7 +14,10 @@ use s4_conduit::{
 use super::*;
 use crate::{
     scene::panel,
-    views::tests::{at_rest, drawn_as, typed},
+    views::{
+        Views,
+        tests::{at_rest, drawn_as, stopped, typed},
+    },
 };
 
 /// A picture's size: the panel, what is above it, and a margin around both.
@@ -63,6 +67,19 @@ fn views_are_drawn_as_pictures() {
     for (name, shown) in views {
         picture(&card, &gpu, name, shown);
     }
+    let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
+    seen(&card, &gpu, "seen-nothing", &Views::default().shown());
+    seen(&card, &gpu, "seen-buttons", &ahead(drawn_as(buttons(), None)));
+    seen(&card, &gpu, "seen-stopped", &ahead(stopped()));
+}
+
+/// Writes what an eye of a wearer who faces the first panel sees of `panels` as the
+/// picture `name`.
+fn seen(card: &OwnedFd, gpu: &Gpu, name: &str, panels: &Panels) {
+    let [width, height] = [1920, 1080];
+    let (mut target, pixel) = buffer(card, gpu, width, height);
+    drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, None, panels, &[])).unwrap());
+    write(name, [width, height], pixel);
 }
 
 fn text() -> Node<()> {
@@ -388,6 +405,11 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
         boxes: vec![&boxes],
     };
     drawn(gpu.draw(&mut target, &scene).unwrap());
+    write(name, SIZE, pixel);
+}
+
+/// Writes the picture `name`, of this size and these pixels.
+fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();
