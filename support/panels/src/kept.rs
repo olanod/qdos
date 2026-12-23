@@ -224,7 +224,12 @@ impl Kept {
     pub fn settle(&mut self, documents: &DocumentStore) {
         let (values, texts) = (&mut self.values, &mut self.typing.texts);
         let count = values.len() + texts.len();
-        values.retain(|&(node, _), given| given.stays(node, documents));
+        // A value that waits for room goes with the document it was given in, so that it is
+        // never sent bound to another, where a node just like its own may have taken its
+        // place. What was typed waits: it is not to be lost.
+        let revision = documents.document().map(|document| document.revision);
+        let drawn = |given: &Given<_>| !given.is_due() || Some(given.given_in.revision) == revision;
+        values.retain(|&(node, _), given| given.stays(node, documents) && drawn(given));
         texts.retain(|&node, given| given.stays(node, documents));
         self.redraw |= values.len() + texts.len() != count;
     }
@@ -368,7 +373,7 @@ fn number(value: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Document, Limits};
+    use s4_protocol::{Document, Limits, Patch};
     use s4_rui::{ListItem, Node, view};
 
     use super::*;
@@ -404,6 +409,25 @@ mod tests {
             assert_eq!(shown, stay.map(|stays| stays.then_some(1.0)), "{id} {revision} {input_ack}");
             assert_eq!(kept.changed(), stay != [true, true]);
         }
+    }
+
+    /// A value still waiting for room as the next document is laid out is dropped, and a text
+    /// waits on.
+    #[test]
+    fn a_value_not_sent_goes_with_its_document() {
+        let document = document(view::column().child(view::switch("on", false, |_| ())));
+        let (node, given_in) = (document.root.children[0].id, Version { document: 1, revision: 1 });
+        let mut kept = Kept::default();
+        kept.give(UiEvent::Action { node, name: Identifier::new("a").unwrap(), value: true.into() }, given_in);
+        kept.type_key(node, "", given_in, Key::Char('a'));
+        let mut documents = stored(&document, 1, 0);
+        kept.settle(&documents);
+        assert_eq!((kept.values.len(), kept.typing.texts.len()), (1, 1));
+        // It changes nothing of the node.
+        let next = Patch { document: 1, base_revision: 1, revision: 2, input_ack: 0, ops: vec![], focus: None };
+        documents.apply(&next).unwrap();
+        kept.settle(&documents);
+        assert_eq!((kept.values.len(), kept.typing.texts.len()), (0, 1));
     }
 
     /// A value stepped, or a choice made, several times before there is room to tell of it, or
