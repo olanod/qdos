@@ -67,14 +67,20 @@ impl Look {
     /// Turns the eye as if the panels were pulled right by so many of their pixels, to face
     /// the nearest that is `open`.
     pub fn pull(&mut self, right: f32, open: [bool; PANELS]) {
-        self.yaw += right * scene::panel(0).pixel / distance();
+        self.face(self.yaw + right * scene::panel(0).pixel / distance());
         let off = |&panel: &usize| self.off(panel).abs();
         self.panel = (0..PANELS).filter(|&panel| open[panel]).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(0);
     }
 
     /// Turns the eye on to the panel it is to face, `seconds` after it last did.
     pub fn turn(&mut self, seconds: f32) {
-        self.yaw += self.off(self.panel) * (1.0 - (-TURNS * seconds).exp());
+        self.face(self.yaw + self.off(self.panel) * (1.0 - (-TURNS * seconds).exp()));
+    }
+
+    /// Turns the eye to `yaw`, which is kept within a turn: after many the same way round, the
+    /// last steps to a panel would be too small to add.
+    fn face(&mut self, yaw: f32) {
+        self.yaw = yaw.rem_euclid(TAU);
     }
 
     /// How far left the middle of `panel` is of where the eye looks.
@@ -139,6 +145,17 @@ pub(crate) mod tests {
             // What the pointer moves by, the panel does.
             let [from, to] = [600.0, 700.0].map(|x| seen(&look, size, 0, [x, height / 2.0])[0]);
             assert!(((to - from) * look.grain() - 100.0).abs() < 0.5, "{size:?}: {}", look.grain());
+        }
+    }
+
+    /// However many times it went round, the eye still comes to rest right ahead of a panel.
+    #[test]
+    fn the_eye_comes_to_rest_after_many_turns() {
+        for pull in [5000.0, -5000.0] {
+            let mut look = Look::new([1280, 800]);
+            (0..400).for_each(|_| look.pull(pull, [true; PANELS]));
+            (0..500).for_each(|_| look.turn(1.0 / 144.0));
+            assert!(look.off(look.panel).abs() < 1e-5, "{pull}: {}", look.off(look.panel));
         }
     }
 
