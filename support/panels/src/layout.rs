@@ -49,6 +49,7 @@ use crate::{
     CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure,
     over::{EDGE, Over},
     press::Press,
+    view::plot::Plot,
     wrap,
 };
 
@@ -407,6 +408,8 @@ pub(crate) enum What {
     Field(Field),
     /// An icon, as large as its square box.
     Icon(Icon, Role),
+    /// A chart's values, as large as its box.
+    Plot(Plot),
 }
 
 impl What {
@@ -414,7 +417,13 @@ impl What {
     pub fn text(&self) -> Option<&Text> {
         match self {
             What::Text(text) => Some(text),
-            What::Box(_) | What::Clip | What::Scroll | What::Volume | What::Field(_) | What::Icon(..) => None,
+            What::Box(_)
+            | What::Clip
+            | What::Scroll
+            | What::Volume
+            | What::Field(_)
+            | What::Icon(..)
+            | What::Plot(_) => None,
         }
     }
 }

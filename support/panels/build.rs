@@ -236,7 +236,9 @@ fn main() {
          pub const CH: f32 = {ch:?};\n\
          pub const RING: Uv = {ring:?};\n\
          pub const RIM: Uv = {rim:?};\n\
+         pub const DISC: Uv = {disc:?};\n\
          pub const ROUND: Uv = {round:?};\n\
+         pub const CELL: f32 = {cell:?};\n\
          pub const SOLID: Uv = {solid:?};\n\
          #[derive(Clone, Copy, Debug, PartialEq, Eq)]\n\
          pub enum Icon {{ {names} }}\n\
@@ -248,7 +250,9 @@ fn main() {
         ch = width('0'),
         ring = uv(*ring, [DISC_CELL; 2]),
         rim = uv(*rim, [DISC_CELL; 2]),
+        disc = uv(*disc, [DISC_CELL; 2]),
         round = uv(disc.map(|at| at + DISC_CELL / 2 - DISC as usize), [2 * DISC as usize; 2]),
+        cell = DISC_CELL as f32 / (2.0 * DISC),
         solid = uv(disc.map(|at| at + DISC_CELL / 2), [0; 2]),
         names = ICONS.iter().map(|&(name, _)| name).collect::<Vec<_>>().join(", "),
         replacement = glyph(replacement),

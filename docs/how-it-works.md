@@ -179,6 +179,7 @@ it out, as the VMs have no GPU it draws with.
   beyond it. `panels::Layout` lays the app's document out once a revision, by taffy's
   flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
   each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
+  a chart's values as lines or bars ([plot.rs](../support/panels/src/view/plot.rs)),
   and one not drawn as itself yet as its kind's name and its text. It draws them as
   quads clipped to the panel, what is blended at most twice its area and the solid
   quads six times, and says where its targets are

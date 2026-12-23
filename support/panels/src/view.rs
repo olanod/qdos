@@ -3,9 +3,9 @@
 //! changes.
 //!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds); here are only
-//! surfaces, texts and icons. A `spatial.volume` draws nothing: its rect is where the
-//! shell draws its boxes, in 3D, if all of it shows and nothing is over it
-//! ([`View::volumes`]).
+//! surfaces, texts and icons, and in [`plot`] charts' values. A `spatial.volume` draws
+//! nothing: its rect is where the shell draws its boxes, in 3D, if all of it shows and
+//! nothing is over it ([`View::volumes`]).
 //!
 //! A view is drawn in levels, each on a plane of its own: the panel's, and one for each
 //! thing that is over the rest ([`over`](crate::over)), kept within the panel. A level's
@@ -202,6 +202,7 @@ impl Pen {
             What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
+            What::Plot(plot) => self.plot(plot, content, ground),
             What::Icon(icon, role) => {
                 self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
             }
@@ -263,8 +264,7 @@ impl Pen {
             return Some(());
         }
         let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), (border, BORDER), (fill, 0.0)];
-        let shown = intersect(rect, self.clip);
-        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
+        self.goes_over(rect);
         let mut within = 0.0;
         let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();
         while let Some((role, width)) = coats.next() {
@@ -273,6 +273,12 @@ impl Pen {
             within += width;
         }
         Some(())
+    }
+
+    /// Finds whether what is drawn next, in `rect`, is over ink.
+    fn goes_over(&mut self, rect: Rect) {
+        let shown = intersect(rect, self.clip);
+        self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
     }
 
     /// Fills `rect`, its corners round by `radius`, or as far as its size allows: down
@@ -668,6 +674,7 @@ fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
     [[left, top - up], [right, bottom - up]]
 }
 
+pub(crate) mod plot;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]

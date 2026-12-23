@@ -24,6 +24,7 @@ mod badge;
 mod breadcrumb;
 mod button;
 mod card;
+mod chart;
 mod choice;
 mod dialog;
 mod field;
@@ -94,7 +95,7 @@ impl Tree {
             CoreWidget::Progress => self.progress(node, at),
             CoreWidget::Skeleton => self.skeleton(node, at),
             CoreWidget::Avatar => self.avatar(node, at),
-            CoreWidget::Chart => self.other(node, at),
+            CoreWidget::Chart => self.chart(node, at),
             CoreWidget::Alert => self.alert(node, at),
             CoreWidget::StatusBar => self.status_bar(node, at),
             CoreWidget::Separator => self.line(Some(node), at),
