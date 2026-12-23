@@ -58,17 +58,17 @@ pub struct Server {
     due: Option<Instant>,
     /// Whether the app is to look at what came from elsewhere.
     looks: bool,
-    /// What the app asks for files by, if a host runs it, and those it waits for.
+    /// What the app asks for files by, if a host runs it, and the one that it asked for.
     files: Option<Files>,
-    asked: BTreeMap<EffectKey, Asked>,
+    asked: Option<Asked>,
 }
 
-/// A file that the app asked for by an effect, which has not ended yet.
+/// A file that the app asked for. If it doesn't want it any more, that is only seen as it is given.
 enum Asked {
     /// The system is yet to be asked.
     Due(Endings),
-    /// By the request of this id.
-    Sent(u32),
+    /// The system was asked, and is yet to reply.
+    Sent,
     /// The app is yet to get it.
     Answered(Result<Chosen, NoFile>),
 }
@@ -98,7 +98,7 @@ impl Server {
             due: None,
             looks: false,
             files: None,
-            asked: BTreeMap::new(),
+            asked: None,
         })
     }
 
@@ -107,25 +107,22 @@ impl Server {
         Server { files: Some(files), ..self }
     }
 
-    /// Asks the `system` for the files that the app newly wants.
+    /// Asks the `system` for a file, if the app newly wants one.
     pub(crate) fn ask(&mut self, system: &System) -> Result<(), Error> {
-        for asked in self.asked.values_mut() {
-            if let Asked::Due(endings) = asked {
-                *asked = Asked::Sent(system.request(Request::File(mem::take(endings)))?);
-            }
+        if let Some(Asked::Due(endings)) = &mut self.asked {
+            system.request(Request::File(mem::take(endings)))?;
+            self.asked = Some(Asked::Sent);
         }
         Ok(())
     }
 
-    /// Takes the system's `reply` to the request `id`, for the app to get once the shell sees the
-    /// view. A file that it doesn't want any more is closed.
-    pub(crate) fn replied(&mut self, id: u32, reply: Reply) {
-        if let Some(asked) = self.asked.values_mut().find(|asked| matches!(asked, Asked::Sent(sent) if *sent == id)) {
-            *asked = Asked::Answered(match reply {
-                Reply::File(file) => file,
-                Reply::Ok | Reply::Refused => Err(NoFile::NoPicker),
-            });
-        }
+    /// Takes the system's `reply`, which is to the one request there is, for the app to get once the
+    /// shell sees the view.
+    pub(crate) fn replied(&mut self, reply: Reply) {
+        self.asked = Some(Asked::Answered(match reply {
+            Reply::File(file) => file,
+            Reply::Ok | Reply::Refused => Err(NoFile::NoPicker),
+        }));
     }
 
     /// Serves the view over the conduit `socket` in place of the last, in a new
@@ -145,13 +142,9 @@ impl Server {
     /// for it to look, or to get a file. Only while the shell sees the view.
     pub fn timeout(&self) -> Option<Duration> {
         let now = Instant::now();
-        let due = if self.looks || self.chosen().is_some() { Some(now) } else { self.due };
+        let at_once = self.looks || matches!(self.asked, Some(Asked::Answered(_)));
+        let due = if at_once { Some(now) } else { self.due };
         Some(due.filter(|_| self.is_seen())?.saturating_duration_since(now))
-    }
-
-    /// The effect that is to end next with a file, or without one.
-    fn chosen(&self) -> Option<&EffectKey> {
-        self.asked.iter().find_map(|(key, asked)| matches!(asked, Asked::Answered(_)).then_some(key))
     }
 
     fn is_seen(&self) -> bool {
@@ -199,17 +192,17 @@ impl Server {
         turn.map_err(|e| self.link.end(e))
     }
 
-    /// Ends an effect with the file that came for it, or without one, if any did.
+    /// Gives the app the file that came, or why there is none, if either did.
     fn give(&mut self) -> Result<ControlFlow<()>, Error> {
-        let key = self.chosen().cloned();
-        let asked = key.as_ref().and_then(|key| self.asked.remove(key));
-        let (Some(files), Some(key), Some(Asked::Answered(file))) = (&self.files, key, asked) else {
+        let answered = self.asked.take_if(|asked| matches!(asked, Asked::Answered(_)));
+        let (Some(files), Some(Asked::Answered(file))) = (&self.files, answered) else {
             return Ok(ControlFlow::Continue(()));
         };
-        files.answer(Some(file.map(Arc::new)));
-        let turn = self.session.complete_effect(&key, EffectOutput::HostService(Ok(Value::Null)));
-        // Still there if the effect had ended already.
-        files.answer(None);
+        files.put(file.map(Arc::new));
+        let ends = EffectOutput::HostService(Ok(Value::Null));
+        let turn = self.session.complete_effect(&EffectKey(Files::KEY.into()), ends);
+        // Still there if the app had ended the effect: the file is closed.
+        files.take();
         self.finish(turn.map_err(Error::Session)?)
     }
 
@@ -307,10 +300,11 @@ impl Server {
             {
                 self.offer(key, spec, parameters)
             }
-            // A new session starts those again that have not ended.
-            HostCommand::StartEffect { key, request: request @ EffectRequest::HostService { .. } } => {
+            // The user is not asked twice: neither for a second effect, nor for the same one, which a
+            // new session starts again.
+            HostCommand::StartEffect { request: request @ EffectRequest::HostService { .. }, .. } => {
                 let endings = self.files.as_ref().and_then(|files| files.asked(request)).ok_or(Error::Effect)?;
-                self.asked.entry(key).or_insert(Asked::Due(endings));
+                self.asked.get_or_insert(Asked::Due(endings));
                 Ok(None)
             }
             HostCommand::SendFlow { flow, bytes } => {
@@ -331,7 +325,6 @@ impl Server {
                 Ok(None)
             }
             HostCommand::CancelEffect { key } => {
-                self.asked.remove(&key);
                 for flow in self.flows.values_mut() {
                     if matches!(flow, Flow::Offered(offered) if *offered == key) {
                         *flow = Flow::Cancelled;

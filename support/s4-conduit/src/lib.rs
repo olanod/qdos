@@ -239,8 +239,7 @@ pub enum Error {
     TooLarge { what: &'static str, size: Option<u64>, max: u64 },
     /// The app's runtime failed to make its next document.
     Session(DocumentSessionError),
-    /// The app asked for an effect other than a pose flow, or a file from its
-    /// [`Host`].
+    /// The app asked for an effect that is neither a pose flow nor a file from its [`Host`].
     Effect,
     /// A message or a timer led to more than 256 turns of the app's, as it
     /// answered the ends of its effects with more.
@@ -328,8 +327,9 @@ pub fn serve<A: App + Send>(system: System, shell: &str, app: A) -> Result<(), E
     Host::new(system)?.serve(shell, app)
 }
 
-/// What runs an app's view, for one that asks for [`Files`], or that threads of its own wake, each by
-/// a [`Waker`], to look at what came from elsewhere, as over a conduit to a program of its own:
+/// Runs an app's view, for one that asks for [`Files`], or that other threads of its own wake: each
+/// of those keeps a [`Waker`], to have the app look at what came from elsewhere, as over a conduit
+/// to a program of its own:
 ///
 /// ```no_run
 /// # use std::{sync::mpsc::{Receiver, channel}, thread};
@@ -378,6 +378,7 @@ pub struct Waker(
 );
 
 impl Waker {
+    /// Has the app look: once, however often it is woken before it does.
     pub fn wake(&self) {
         // It fails only if it was woken 2^64 times since it looked.
         let _ = rustix::io::write(&self.0, &1_u64.to_ne_bytes());
@@ -398,12 +399,13 @@ pub fn woken<M>(look: impl Fn() -> M + Send + 'static) -> Subscription<M> {
 pub(crate) const WOKEN: SubscriptionSource = SubscriptionSource::Resource { resource: 0 };
 
 impl Host {
-    /// Runs the view of the app that `system` connects.
+    /// For the app that `system` connects, whose view [`serve`](Host::serve) runs.
     pub fn new(system: System) -> Result<Host, Error> {
         let wakes = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io)?;
         Ok(Host { system, waker: Waker(Arc::new(wakes)), files: Files::new()? })
     }
 
+    /// What a thread of the app keeps, to wake it by.
     pub fn waker(&self) -> Waker {
         self.waker.clone()
     }
@@ -425,7 +427,7 @@ impl Host {
         let Host { system, waker: Waker(wakes), files } = self;
         system.ready()?;
         // The app has asked for nothing yet that a reply could be to.
-        let mut server = Server::new(conduit(&system, shell, |_, _| ())?, app)?.with(files);
+        let mut server = Server::new(conduit(&system, shell, |_| ())?, app)?.with(files);
         loop {
             server.ask(&system)?;
             let timeout = server.timeout().and_then(|wait| Timespec::try_from(wait).ok());
@@ -440,7 +442,7 @@ impl Host {
             if given {
                 match system.try_next()? {
                     Some(Update::Conduit { app, socket }) if *app == *shell => server.reconnect(socket)?,
-                    Some(Update::Reply { id, reply }) => server.replied(id, reply),
+                    Some(Update::Reply { reply, .. }) => server.replied(reply),
                     _ => {}
                 }
             }
@@ -454,7 +456,7 @@ impl Host {
                 Ok(ControlFlow::Continue(())) => {}
                 Ok(ControlFlow::Break(())) => return Ok(()),
                 Err(Error::Closed) => {
-                    let socket = conduit(&system, shell, |id, reply| server.replied(id, reply))?;
+                    let socket = conduit(&system, shell, |reply| server.replied(reply))?;
                     server.reconnect(socket)?;
                 }
                 Err(e) => return Err(e),
@@ -467,13 +469,13 @@ fn io(e: Errno) -> Error {
     Error::Conduit(conduits::Error::Io(e.into()))
 }
 
-/// The socket of the next conduit the app named `shell` gives. The system's replies until then are
-/// for `answered`, each with the id of its request.
-fn conduit(system: &System, shell: &str, mut answered: impl FnMut(u32, Reply)) -> Result<OwnedFd, Error> {
+/// The socket of the next conduit the app named `shell` gives. A reply of the system's until then is
+/// for `replied`.
+fn conduit(system: &System, shell: &str, mut replied: impl FnMut(Reply)) -> Result<OwnedFd, Error> {
     loop {
         match system.next()? {
             Update::Conduit { app, socket } if *app == *shell => return Ok(socket),
-            Update::Reply { id, reply } => answered(id, reply),
+            Update::Reply { reply, .. } => replied(reply),
             _ => {}
         }
     }

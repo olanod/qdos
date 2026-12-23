@@ -6,7 +6,6 @@
 
 use std::{
     f64::consts::TAU,
-    fs::File,
     os::fd::{FromRawFd, OwnedFd},
     sync::Arc,
     time::Instant,
@@ -54,9 +53,8 @@ struct Demo {
     at: i8,
     flowing: bool,
     start: Instant,
-    /// What it asks for a file by, whether the user is choosing one, and what it says of the last.
+    /// What it asks for a file by, and what it says of the last.
     files: Files,
-    opens: bool,
     file: String,
 }
 
@@ -127,17 +125,13 @@ impl App for Demo {
                 cx.skip_redraw();
             }
             Msg::Flowing(flowing) => self.flowing = flowing,
-            // The user is choosing already.
-            Msg::Open if self.opens => {}
             Msg::Open => {
-                self.opens = true;
                 let endings = Endings::new(["txt", "md"]).expect("valid endings");
-                cx.effect(self.files.choose("open", endings, Msg::Opened));
+                cx.effect(self.files.choose(endings, Msg::Opened));
             }
             Msg::Opened(opened) => {
-                self.opens = false;
                 self.file = match opened {
-                    Ok(chosen) => match chosen.fd.try_clone().and_then(|fd| File::from(fd).metadata()) {
+                    Ok(chosen) => match chosen.file().and_then(|file| file.metadata()) {
                         Ok(file) => format!("{}: {} bytes", &*chosen.name, file.len()),
                         Err(e) => e.to_string(),
                     },
@@ -182,7 +176,7 @@ fn run() -> Result<(), Error> {
     // SAFETY: the system starts each app with its connection at CONNECTION_FD.
     let system = System::connect(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) })?;
     let host = Host::new(system)?;
-    let (files, opens, file) = (host.files(), false, String::new());
+    let (files, file) = (host.files(), String::new());
     let start = Instant::now();
-    host.serve("shell", Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start, files, opens, file })
+    host.serve("shell", Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start, files, file })
 }

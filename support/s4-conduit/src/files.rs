@@ -14,7 +14,7 @@ type Answer = Result<Arc<Chosen>, NoFile>;
 /// What the app of a [`Host`](crate::Host) asks the user for a file by:
 ///
 /// ```
-/// # use std::{fs::File, io::Read, sync::Arc};
+/// # use std::sync::Arc;
 /// # use qdos::files::{Chosen, Endings, NoFile};
 /// # use s4_conduit::{Files, s4_rui::{App, Cx, View, ViewContext, view}};
 /// struct Notes {
@@ -37,11 +37,10 @@ type Answer = Result<Arc<Chosen>, NoFile>;
 ///         match message {
 ///             Message::Open => {
 ///                 let endings = Endings::new(["txt", "md"]).expect("they are short");
-///                 cx.effect(self.files.choose("open", endings, Message::Opened));
+///                 cx.effect(self.files.choose(endings, Message::Opened));
 ///             }
 ///             Message::Opened(Ok(chosen)) => {
-///                 let file = chosen.fd.try_clone().map(File::from);
-///                 self.text = match file.and_then(std::io::read_to_string) {
+///                 self.text = match chosen.file().and_then(std::io::read_to_string) {
 ///                     Ok(text) => text,
 ///                     Err(e) => format!("{} can't be read: {e}", &*chosen.name),
 ///                 };
@@ -61,31 +60,32 @@ pub struct Files {
 }
 
 impl Files {
+    /// The key of the effect that [`choose`](Files::choose) makes, to end it by `Cx::cancel_effect`.
+    pub const KEY: &str = "qdos.files";
+
     pub(crate) fn new() -> Result<Files, Error> {
         let name = |name| Identifier::new(name).map_err(|_| Error::Encode(EncodeError::Invalid("service")));
-        Ok(Files { asks: [name("qdos.files")?, name("choose")?], answer: Arc::default() })
+        Ok(Files { asks: [name(Files::KEY)?, name("choose")?], answer: Arc::default() })
     }
 
     /// The effect that has the user choose a file whose name ends in one of `endings`, and then
     /// gives the app what `got` makes of it, or of why there is none. That may take minutes, and it
-    /// goes on though the shell opens the view anew. An app asks as the user wants a file, and one
-    /// at a time.
+    /// goes on though the shell opens the view anew. An app asks as the user wants a file.
     ///
-    /// Another effect of the same `key` takes the place of this one, and `Cx::cancel_effect` ends
-    /// it: a file that is chosen after that comes to nothing, though what the user chooses it in
-    /// stays open.
+    /// The user chooses one file at a time: an app that asks again meanwhile gets the one that they
+    /// choose then, whatever `endings` it now has. If it ends the effect instead, the file comes to
+    /// nothing, though what the user chooses in stays open.
     pub fn choose<M>(
         &self,
-        key: impl Into<String>,
         endings: Endings,
         got: impl Fn(Result<Arc<Chosen>, NoFile>) -> M + Send + 'static,
     ) -> Effect<M> {
         let [service, choose] = self.asks.clone();
         let endings = Value::Array(endings.iter().map(|ending| Value::from(&**ending)).collect());
         let files = self.clone();
-        Effect::host_service(key, service, choose, endings, move |_| {
+        Effect::host_service(Files::KEY, service, choose, endings, move |_| {
             // None only if another host than that of these `Files` runs the app.
-            got(files.answer(None).unwrap_or(Err(NoFile::NoPicker)))
+            got(files.take().unwrap_or(Err(NoFile::NoPicker)))
         })
     }
 
@@ -96,11 +96,16 @@ impl Files {
         };
         let text = |ending| if let Value::Text(ending) = ending { Some(ending) } else { None };
         let endings = endings.into_iter().map(text).collect::<Option<Vec<_>>>()?;
-        (self.asks == [service, operation]).then(|| endings.try_into().ok())?
+        (self.asks == [service, operation]).then_some(endings)?.try_into().ok()
     }
 
-    /// Puts the `answer` there for the effect that ends next: the one that was.
-    pub(crate) fn answer(&self, answer: Option<Answer>) -> Option<Answer> {
-        std::mem::replace(&mut self.answer.lock().unwrap_or_else(PoisonError::into_inner), answer)
+    /// Puts the `answer` there for the effect that ends next.
+    pub(crate) fn put(&self, answer: Answer) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    }
+
+    /// Takes the answer that was put there, unless an effect did.
+    pub(crate) fn take(&self) -> Option<Answer> {
+        self.answer.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
