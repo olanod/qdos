@@ -1408,6 +1408,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "models"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "naga"
 version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
