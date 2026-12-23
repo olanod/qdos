@@ -5,9 +5,11 @@
 //! They open as the glasses' select begins the typing in a field while there is no keyboard,
 //! and close as the typing ends, or a keyboard is used after all. They stand under the field,
 //! or above it if there is no room, on a level in front of all the view's, and stay there
-//! unless the field comes under them: of one of many lines, the line typed on. What is pressed
-//! is the key nearest to the look, which has the ring, so that none is missed by a little. A
-//! press that misses them all by no more than a key does nothing, nor is it the view's.
+//! unless the field comes under them: of one of many lines, the line typed on. As the head
+//! turns they come to meet the look (`scene::Counter`), as far as leaves the field in sight: the
+//! frames move them, and what the user looks at is worked out here the same way. What is pressed
+//! is the key nearest to that, which has the ring, so that none is missed by a little. A press
+//! that misses them all by no more than a key does nothing, nor is it the view's.
 //!
 //! Which key is pressed is never logged. An app may draw keys that look like these, and gains
 //! nothing by it: these type only in its own fields.
@@ -24,7 +26,7 @@ use s4_conduit::{
 use crate::{
     clock,
     keymap::{Keymap, shifted},
-    scene::{Level, PAD, VIEWPORT, Went},
+    scene::{Aim, Counter, Level, PAD, VIEWPORT, Went},
 };
 
 /// The room for the keys, in pixels.
@@ -41,9 +43,8 @@ const ROWS_APART: f64 = 0.25;
 /// field, in pixels.
 const MARGIN: f32 = 24.0;
 const CLEAR: f32 = 14.0;
-/// How far around the room what the user looks at is the keys', not the view's: a key's width
-/// beyond the surface.
-const AROUND: f32 = MARGIN + KEY as f32 * SIZE[0] / PAD.columns as f32;
+/// How far past the surface's edge the look is still the keys', not the view's: a key's width.
+const AROUND: f32 = KEY as f32 * SIZE[0] / PAD.columns as f32;
 /// Half of the surface.
 const HALF: [f32; 2] = [SIZE[0] / 2.0 + MARGIN, SIZE[1] / 2.0 + MARGIN];
 /// How much nearer than the key with the ring another is to be to take it, in pixels of the
@@ -79,7 +80,7 @@ pub struct Pad {
     /// When they opened.
     since: Duration,
     /// Where the user looked last.
-    gaze: Option<[f32; 2]>,
+    aim: Option<Aim>,
     /// What each key does, in the order of the targets.
     does: Vec<Does>,
     layout: Layout,
@@ -95,7 +96,7 @@ impl Pad {
         let mut kept = Kept::default();
         let view = layout.draw(&mut kept);
         let (middle, since) = (beside(field), clock(ClockId::Monotonic));
-        Pad { page, middle, since, gaze: None, does, layout, kept, view }
+        Pad { page, middle, since, aim: None, does, layout, kept, view }
     }
 
     /// Keeps the keys in front of `view`, and off the `field` typed in, if that shows.
@@ -113,30 +114,40 @@ impl Pad {
             self.page = page;
             (self.does, self.layout) = self.page.keys();
             self.view = self.layout.draw(&mut self.kept);
-            self.look(self.gaze);
+            self.look(self.aim);
         }
     }
 
-    /// Whether the surface covers any of `rect`, on the panel.
+    /// Whether the surface ever covers any of `rect`, on the panel.
     pub fn covers(&self, [from, to]: Rect) -> bool {
-        (0..2).all(|i| from[i] < self.middle[i] + HALF[i] && to[i] > self.middle[i] - HALF[i])
+        let reach = Counter::reach(HALF);
+        (0..2).all(|i| {
+            let far = HALF[i] + reach[i];
+            from[i] < self.middle[i] + far && to[i] > self.middle[i] - far
+        })
     }
 
-    /// Whether the user looks at the keys, or so near them that they may mean one.
-    pub fn holds(&self, gaze: [f32; 2]) -> bool {
-        let point = self.point(gaze);
-        (0..2).all(|i| (-AROUND..SIZE[i] + AROUND).contains(&point[i]))
+    /// Whether the user looks at the keys, or so near them that they may mean one: by how far
+    /// the look went since it left them, as they go along with it to stay in sight.
+    pub fn holds(&self, Aim { gaze, .. }: Aim) -> bool {
+        let edge = Counter::looked(HALF);
+        (0..2).all(|i| (gaze[i] - self.middle[i]).abs() < edge[i] + AROUND)
     }
 
-    /// Where the user looks, in the room for the keys.
-    fn point(&self, gaze: [f32; 2]) -> [f32; 2] {
-        std::array::from_fn(|i| gaze[i] - self.middle[i] + SIZE[i] / 2.0)
+    /// Where the user looks, in the room for the keys, wherever that is by then.
+    fn point(&self, aim: Aim) -> [f32; 2] {
+        let under = self.counter().under(aim);
+        std::array::from_fn(|i| under[i] + SIZE[i] / 2.0)
+    }
+
+    fn counter(&self) -> Counter {
+        Counter { middle: self.middle, half: HALF }
     }
 
     /// Puts the ring on the key the user looks at, if any: whether it moved.
-    pub fn look(&mut self, gaze: Option<[f32; 2]>) -> bool {
-        self.gaze = gaze;
-        self.kept.focus_on(gaze.and_then(|gaze| self.nearest(gaze)));
+    pub fn look(&mut self, aim: Option<Aim>) -> bool {
+        self.aim = aim;
+        self.kept.focus_on(aim.and_then(|aim| self.nearest(aim)));
         let moved = self.kept.changed();
         if moved {
             self.view = self.layout.draw(&mut self.kept);
@@ -145,8 +156,8 @@ impl Pad {
     }
 
     /// Presses the key the user looks at, if any: the key to give the view, if it types.
-    pub fn press(&mut self, gaze: [f32; 2]) -> Option<Key> {
-        self.look(Some(gaze));
+    pub fn press(&mut self, aim: Aim) -> Option<Key> {
+        self.look(Some(aim));
         let on = self.kept.focus().and_then(|on| self.view.targets().iter().position(|&(target, _)| target == on));
         let does = *self.does.get(on?)?;
         let shift = match does {
@@ -172,16 +183,17 @@ impl Pad {
         (level.solid, level.ink) = (moved(&level.solid), moved(&level.ink));
         level.rect = [[-MARGIN; 2], SIZE.map(|side| side + MARGIN)].map(on_panel);
         let rose = Went { from: -level.height, since: self.since };
-        Level { rose, ..Level::new(panel, &level) }
+        Level { rose, counter: Some(self.counter()), ..Level::new(panel, &level) }
     }
 
     /// The key nearest to where the user looks, or the one with the ring if it is about as
     /// near; none where there is no key near.
-    fn nearest(&self, gaze: [f32; 2]) -> Option<Target> {
-        let point = self.point(gaze);
+    fn nearest(&self, aim: Aim) -> Option<Target> {
+        let point = self.point(aim);
         let keys = self.view.targets().iter().filter_map(|&(target, shown)| {
             let [from, to] = shown?;
-            let [across, down] = std::array::from_fn(|i| (from[i] - point[i]).max(point[i] - to[i]).max(0.0));
+            let off = std::array::from_fn(|i| (from[i] - point[i]).max(point[i] - to[i]).max(0.0));
+            let [across, down] = Counter::looked(off);
             let holds = if self.kept.focus() == Some(target) { HOLDS } else { 0.0 };
             Some((target, across.hypot(down)))
                 .filter(|&(_, far)| far <= MARGIN)
@@ -192,12 +204,15 @@ impl Pad {
 }
 
 /// Where the middle of the keys rests by `field`: under it, or above it if there is no room, as
-/// near its middle as the panel has it.
+/// near its middle as the panel has it; so far that they never come over it, and that the look
+/// reaches all of them on the panel.
 fn beside([[left, top], [right, bottom]]: Rect) -> [f32; 2] {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
-    let off = CLEAR + HALF[1];
-    let (under, over) = (bottom + off, top - off);
-    let y = if under + HALF[1] <= height { under } else { over.max(HALF[1]) };
+    let reach = Counter::reach(HALF)[1];
+    let (off, highest) = (HALF[1] + reach, HALF[1] - reach);
+    let lowest = height - highest;
+    let under = bottom + off <= lowest;
+    let y = if under { (bottom + CLEAR + off).min(lowest) } else { (top - CLEAR - off).max(highest) };
     [((left + right) / 2.0).clamp(HALF[0], width - HALF[0]), y]
 }
 
@@ -244,9 +259,20 @@ impl Page {
 pub(crate) mod tests {
     use super::*;
 
-    /// Where the user looks at `point`, of the room for the keys.
-    pub(crate) fn towards(pad: &Pad, point: [f32; 2]) -> [f32; 2] {
-        std::array::from_fn(|i| point[i] - SIZE[i] / 2.0 + pad.middle[i])
+    /// Where the user looks to have `point`, of the room for the keys, under the reticle.
+    fn towards(pad: &Pad, point: [f32; 2]) -> Aim {
+        let mut aim = level(pad.middle);
+        for _ in 0..40 {
+            let is = pad.point(aim);
+            let to_go = Counter::looked(std::array::from_fn(|i| point[i] - is[i]));
+            aim = level(std::array::from_fn(|i| aim.gaze[i] + to_go[i]));
+        }
+        aim
+    }
+
+    /// The look of a head that does not tremble.
+    fn level(at: [f32; 2]) -> Aim {
+        at.into()
     }
 
     /// The middle of the key `label` of `pad`, in the room for the keys.
@@ -265,8 +291,8 @@ pub(crate) mod tests {
         std::array::from_fn(|i| (from[i] + to[i]) / 2.0)
     }
 
-    /// Where the user looks at the middle of the key `label` of `pad`.
-    pub(crate) fn at(pad: &Pad, label: &str) -> [f32; 2] {
+    /// Where a head looks at the middle of the key `label` of `pad`.
+    pub(crate) fn at(pad: &Pad, label: &str) -> Aim {
         towards(pad, middle(pad, label))
     }
 
@@ -314,7 +340,7 @@ pub(crate) mod tests {
             let pad = pad(top);
             assert!(!pad.covers(field(top)), "{top}");
             for point in [[0.0; 2], SIZE] {
-                let gaze = towards(&pad, point);
+                let gaze = towards(&pad, point).gaze;
                 assert!((0..2).all(|i| (0.0..size[i]).contains(&gaze[i])), "{top}: {gaze:?}");
             }
         }
@@ -344,13 +370,27 @@ pub(crate) mod tests {
     fn a_near_miss_presses_nothing() {
         let mut pad = pad(100.0);
         pad.press(at(&pad, "Shift"));
-        for (i, side, out) in [(0, 0.0, -1.0), (0, SIZE[0], 1.0), (1, 0.0, -1.0), (1, SIZE[1], 1.0)] {
-            for (far, holds) in [(MARGIN + 6.0, true), (MARGIN + 77.0, true), (MARGIN + 79.0, false)] {
-                let mut point = SIZE.map(|side| side / 2.0);
-                point[i] = side + out * far;
-                let gaze = towards(&pad, point);
-                assert_eq!((pad.holds(gaze), pad.press(gaze)), (holds, None), "{point:?}");
+        for (i, out) in [(0, -1.0), (0, 1.0), (1, -1.0), (1, 1.0)] {
+            for (far, holds) in [(30.0, true), (77.0, true), (79.0, false)] {
+                let mut point = pad.middle;
+                point[i] += out * (Counter::looked(HALF)[i] + far);
+                let aim = level(point);
+                assert_eq!((pad.holds(aim), pad.press(aim)), (holds, None), "{point:?}");
                 assert!(pad.page.shift);
+            }
+        }
+    }
+
+    /// Wherever the user looks from the field over them to the last row, all the keys are in the
+    /// 1920 by 1080 pixels that an eye sees.
+    #[test]
+    fn all_the_keys_are_in_sight() {
+        let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]]);
+        for x in (64..1228).step_by(20) {
+            for y in (131..520).step_by(10) {
+                let point = pad.point(level([x as f32, y as f32]));
+                let sees = |i: usize, half: f32| point[i] <= half && SIZE[i] - point[i] <= half;
+                assert!(sees(0, 960.0) && sees(1, 540.0), "{x} {y} {point:?}");
             }
         }
     }
