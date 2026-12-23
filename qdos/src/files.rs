@@ -41,8 +41,9 @@ impl Deref for Endings {
     }
 }
 
-/// A file's name, for an app to show: 1 to `MAX_NAME` bytes, with no `/` nor control characters,
-/// and neither `.` nor `..`, so that it is no path even where it is taken for one.
+/// A file's name, for an app to show: 1 to `MAX_NAME` bytes, with no `/`, no control characters,
+/// and none that turn text round, by which `txt.exe` reads as `exe.txt`; and neither `.` nor `..`,
+/// so that it is no path even where it is taken for one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Name(String);
@@ -51,17 +52,24 @@ impl Name {
     /// The name of the file at `path`, if it has one. What can't be in a `Name` is replaced
     /// by `�`, and what is too long is cut off.
     pub fn of(path: &Path) -> Option<Name> {
-        let name = path.file_name()?.to_string_lossy().replace(char::is_control, "\u{fffd}");
+        let name = path.file_name()?.to_string_lossy().replace(is_hidden, "\u{fffd}");
         let end = name.floor_char_boundary(MAX_NAME);
         Name::try_from(name.get(..end)?.to_string()).ok()
     }
+}
+
+/// Whether `c` does something to the text it is in rather than show: a control character, or one
+/// of Unicode's `Bidi_Control`.
+fn is_hidden(c: char) -> bool {
+    let turns = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    c.is_control() || turns
 }
 
 impl TryFrom<String> for Name {
     type Error = String;
 
     fn try_from(name: String) -> Result<Self, String> {
-        let forbidden = |c: char| c == '/' || c.is_control();
+        let forbidden = |c: char| c == '/' || is_hidden(c);
         match (1..=MAX_NAME).contains(&name.len()) && !name.contains(forbidden) && name != "." && name != ".." {
             true => Ok(Name(name)),
             false => Err(format!("{name:?} is not a file's name")),
@@ -98,10 +106,10 @@ mod tests {
     #[test]
     fn a_name_is_no_path() {
         let long = "a".repeat(MAX_NAME);
-        for good in ["peas.txt", "...", ".notes", "Größe 2\\3 *", &long] {
+        for good in ["peas.txt", "...", "אפונה.txt", ".notes", "Größe 2\\3 *", &long] {
             assert_eq!(decode::<Name>(&encode(&good.to_string()).unwrap()).as_deref(), Ok(good));
         }
-        for bad in ["", ".", "..", "/", "a/b", "../a", "a\0", "a\nb", &format!("{long}a")] {
+        for bad in ["", ".", "..", "/", "a/b", "../a", "a\0", "a\nb", "a\u{202e}b", &format!("{long}a")] {
             assert!(decode::<Name>(&encode(&bad.to_string()).unwrap()).is_err(), "{bad:?}");
         }
     }
@@ -113,6 +121,7 @@ mod tests {
         for (file, name) in [
             (&b"peas.txt"[..], "peas.txt".to_string()),
             (b"two\nlines", "two\u{fffd}lines".into()),
+            ("peas \u{202e}txt.exe".as_bytes(), "peas \u{fffd}txt.exe".into()),
             (b"\xff.txt", "\u{fffd}.txt".into()),
             // Each takes three bytes as text.
             (&[0xff; MAX_NAME], "\u{fffd}".repeat(MAX_NAME / 3)),
