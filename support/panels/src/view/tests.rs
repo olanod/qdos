@@ -382,16 +382,21 @@ fn what_moves_is_told() {
     assert!(near(middle, WIDTH / 2.0) && near(first.rect[0][0], moving[1].left), "{moving:?}");
     let movers = |page: s4_rui::NodeBuilder<()>| {
         let view = drawn(&laid_out(&document(page)), None);
-        view.levels().iter().map(|level| level.moving.len()).sum::<usize>()
+        view.levels().iter().map(|level| level.moving.len()).collect::<Vec<_>>()
     };
     let (low, narrow) = (view::scroll().height_units(0.5), view::scroll().width_units(0.5));
-    assert_eq!([low, narrow].map(|scroll| movers(page().child(scroll.child(view::spinner())))), [3; 2]);
-    // On all levels together.
-    let row = |_| (0..12).fold(view::row(), |row, _| row.child(view::spinner()));
-    let rows = |rows: usize| (0..rows).map(row).fold(view::column(), |column, row| column.child(row));
+    assert_eq!([low, narrow].map(|scroll| movers(page().child(scroll.child(view::spinner())))), [[3]; 2]);
+    // Of the switch only the track is cut, and not the knob.
+    assert_eq!(
+        movers(view::column().child(view::scroll().height_units(1.42).child(view::switch("a", true, |_| ())))),
+        [0]
+    );
+    // On all levels together, and on what is on top first.
+    let row = |spinners| (0..spinners).fold(view::row(), |row, _| row.child(view::spinner()));
+    let page = |rows| (0..rows).fold(view::column(), |column, _| column.child(row(12)));
     let dialog = |body| view::dialog().header(view::text("Seeds")).body(body).build();
-    assert_eq!([3, 8].map(|n| movers(rows(n))), [36, MOVERS]);
-    assert_eq!([2, 3].map(|n| movers(rows(3).child(dialog(rows(n))))), [60, MOVERS]);
+    assert_eq!([5, 8].map(|rows| movers(page(rows))), [[60], [MOVERS]]);
+    assert_eq!([5, 8].map(|rows| movers(page(rows).child(dialog(row(3))))), [[60, 3], [MOVERS - 3, 3]]);
 }
 
 /// No more than `max_quads` are made, whatever a document holds, and the view says
@@ -426,6 +431,7 @@ fn the_quads_are_capped() {
     // What moves in what is left out is not told of either.
     let switches = (0..12).fold(view::column(), |column, _| column.child(view::switch(label, true, |_| ())));
     let mut layout = laid_out(&document(switches));
+    // More of them than a switch has quads, so that one is cut at each, after its knob too.
     for most in 200..260 {
         layout.max_quads = most + PILL_QUADS;
         let view = drawn(&layout, None);

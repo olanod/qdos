@@ -191,7 +191,8 @@ it out, as the VMs have no GPU it draws with.
   A view says which of its quads move, and how, and is neither laid out nor drawn again
   for it: each frame copies those where they are by then, a spinner turned or a switch's
   knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
-  over to a place, as a knob or a dialog that rises, is there in 130 ms.
+  over to a place, as a knob or a dialog that rises, is there in 130 ms. At most 64 things
+  of a view move, and none once its app has stopped.
   `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest

@@ -713,21 +713,21 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 /// from `now`, and a level that is new rise from the panel: the places now.
 fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
-    // How what is `at` a place came there, and if it is new from its `first`.
+    // How what is `at` a place came there: if it is new, from as far away as `first`.
     let mut came = |of, at, first| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
             Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
-            None => Went { from: first - at, since: now },
+            None => Went { from: first, since: now },
         };
         there.push(Place { of, at, went });
         went
     };
     for (level, on) in levels.iter_mut().zip(view.levels()) {
-        level.rose = on.node.map_or(level.rose, |node| came((node, true), on.raise, 0.0));
+        level.rose = on.node.map_or(level.rose, |node| came((node, true), on.raise, -on.raise));
         for (moving, goes) in &mut level.moving {
             if let Motion::Goes(node) = moving.motion {
-                *goes = came((node, false), moving.left, moving.left);
+                *goes = came((node, false), moving.left, 0.0);
             }
         }
     }
