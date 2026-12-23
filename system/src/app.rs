@@ -398,7 +398,8 @@ fn render_nodes(dri: &Path) -> io::Result<Vec<PathBuf>> {
 /// the master never turns the atomic API on, it is shown the overlay planes alone, and
 /// the kernel leases a CRTC with its primary and cursor planes. Glasses' device is
 /// opened read-write and claims its model's interfaces ([`glasses::open`]), and a copy
-/// of that open file is sent.
+/// of that open file is sent. So is one of a sound stream's, opened read-write, and
+/// non-blocking: a busy one fails at once, and does not hold the daemon up.
 fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
     match device {
         Device::Input(id) => {
@@ -413,6 +414,11 @@ fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
             Ok((master, lessee))
         }
         Device::Glasses(name) => glasses::open(name),
+        Device::Sound(id) => {
+            let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let file = rustix::fs::open(format!("/dev/snd/{id}"), flags, Mode::empty())?;
+            Ok((file.try_clone()?, file))
+        }
     }
 }
 
