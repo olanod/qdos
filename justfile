@@ -81,6 +81,7 @@ test:
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
+    cargo clippy -p rusty-alsa -- -D warnings
     cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p rusty-usb -- -D warnings
     cargo clippy -p rusty-input --all-features -- -D warnings
