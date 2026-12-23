@@ -19,12 +19,15 @@
 //! seen from; `spatial` fits the boxes for wherever either eye may be.
 
 use std::{
+    borrow::Cow,
     f32::consts::{PI, TAU},
+    ops::Range,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, Gaze, LINE_HEIGHT, Quad, RIM, RING, Role, Uv};
+use panels::{CH, Color, Gaze, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Role, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -70,6 +73,11 @@ const STEEP: f32 = 60f32.to_radians();
 /// drawn 2 wide with a pixel of rim either side: a small letter of body text shows in it.
 const RETICLE_AT: f32 = RADIUS + NECK.to_eye[2];
 const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * RETICLE_AT / RADIUS;
+/// How long a turn takes that has no end, and a swing to and fro, in seconds; and how long
+/// what goes over to another place takes to come there.
+const TURN: f64 = 1.2;
+const SWING: f64 = 2.4;
+const GOES: Duration = Duration::from_millis(130);
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
@@ -124,19 +132,95 @@ pub struct Vertex {
     pub color: Color,
 }
 
+/// How far something came from as it went over to where it is, in pixels, and when it set
+/// out, by the monotonic clock; or that it did not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Went {
+    pub from: f32,
+    pub at: Duration,
+}
+
+impl Went {
+    /// How far it still is from there at `time`: it slows down towards the end.
+    pub fn left(self, time: Duration) -> f32 {
+        let left = 1.0 - time.saturating_sub(self.at).div_duration_f32(GOES).min(1.0);
+        self.from * left * left * left
+    }
+}
+
 /// A level of what a panel shows, placed in the world: the vertices of its solid
-/// quads, and of its ink, over them.
-#[derive(Clone, Debug, PartialEq)]
+/// quads, and of its ink, over them, where they rest.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Level {
+    pub panel: usize,
     pub solid: Vec<Vertex>,
     pub ink: Vec<Vertex>,
+    /// Which of its quads move, and how each came to where it rests; and how the level came
+    /// in front of the panel.
+    pub moving: Vec<(Moving, Went)>,
+    pub rose: Went,
 }
 
 impl Level {
-    /// `level` on `panel`, `raise` of its pixels in front of it.
-    pub fn new(panel: usize, raise: f32, level: &panels::Level) -> Level {
-        let [solid, ink] = [&level.solid, &level.ink].map(|quads| placed(panel, raise, quads));
-        Level { solid, ink }
+    /// `level` on `panel`, as far in front of it as it is raised, at rest.
+    pub fn new(panel: usize, level: &panels::Level) -> Level {
+        let [solid, ink] = [&level.solid, &level.ink].map(|quads| placed(panel, level.raise, quads));
+        let moving = level.moving.iter().map(|moving| (moving.clone(), Went::default())).collect();
+        Level { panel, solid, ink, moving, rose: Went::default() }
+    }
+
+    /// Its `vertices`, solid or ink, whose quads that move are those `of` each says, where
+    /// they are at `time`: in parts, as they are but for what is on its way.
+    fn parts<'a>(
+        &self,
+        vertices: &'a [Vertex],
+        of: impl Fn(&Moving) -> &Range<usize>,
+        time: Duration,
+    ) -> Vec<Cow<'a, [Vertex]>> {
+        let [x, _, z] = frame(self.panel).1.map(|a| a * PIXEL);
+        // How far `period` is through, as a turn's sine and cosine.
+        let turned = |period: f64| (TAU * (time.as_secs_f64() / period).fract() as f32).sin_cos();
+        let (mut parts, mut rest) = (Vec::new(), 0);
+        for (moving, went) in &self.moving {
+            let left = went.left(time);
+            if left == 0.0 && matches!(moving.motion, Motion::Goes(_)) {
+                continue;
+            }
+            let quads = 6 * of(moving).start..6 * of(moving).end;
+            let mut moved = vertices[quads.clone()].to_vec();
+            match moving.motion {
+                Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned(TURN))),
+                Motion::Swings => shift(&mut moved, [x, z], moving.left * turned(SWING).0),
+                Motion::Goes(_) => shift(&mut moved, [x, z], left),
+            }
+            parts.extend([Cow::Borrowed(&vertices[rest..quads.start]), Cow::Owned(moved)]);
+            rest = quads.end;
+        }
+        parts.push(Cow::Borrowed(&vertices[rest..]));
+        let rises = self.rose.left(time);
+        if rises != 0.0 {
+            parts.iter_mut().for_each(|part| shift(part.to_mut(), [-z, x], rises));
+        }
+        parts
+    }
+}
+
+/// Moves `vertices` by so many `pixels`, each `[x, z]` of the world.
+fn shift(vertices: &mut [Vertex], [x, z]: [f32; 2], pixels: f32) {
+    for Vertex { at, .. } in vertices {
+        (at[0], at[2]) = (at[0] + pixels * x, at[2] + pixels * z);
+    }
+}
+
+/// Turns a `quad`, a square, clockwise round its middle, by an angle of this sine and cosine.
+fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
+    let at: Vec<_> = quad.iter().map(|vertex| vertex.at).collect();
+    // The corner that each comes to with a quarter of a turn, as `quad` makes them.
+    for (n, next) in [5, 0, 1, 5, 1, 2].into_iter().enumerate() {
+        quad[n].at = std::array::from_fn(|i| {
+            let middle = (at[0][i] + at[2][i]) / 2.0;
+            middle + cos * (at[n][i] - middle) + sin * (at[next][i] - middle)
+        });
     }
 }
 
@@ -154,7 +238,7 @@ pub struct Shown {
 pub struct Run<'a> {
     pub blended: bool,
     pub on_head: bool,
-    pub parts: Vec<&'a [Vertex]>,
+    pub parts: Vec<Cow<'a, [Vertex]>>,
 }
 
 /// An eye a frame is drawn for: its part of the screen, the whole height of it,
@@ -170,6 +254,8 @@ pub struct Eye {
 
 /// What a frame shows.
 pub struct Scene<'a> {
+    /// When it is, by the monotonic clock, for what moves.
+    pub time: Duration,
     /// What turns the head's frame into the world's.
     pub orientation: Quat,
     /// The field of view across the diagonal of each eye's part of the screen, in
@@ -193,12 +279,18 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 });
 
 impl<'a> Scene<'a> {
-    /// The scene of what is `shown` on each panel, seen as `orientation` turns the
-    /// head, through `fov`, by both eyes side by side on a screen of the size
-    /// `stereo`, if any.
-    pub fn new(orientation: Quat, fov: f32, stereo: Option<[u32; 2]>, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
+    /// The scene of what is `shown` on each panel at `time`, seen as `orientation` turns the
+    /// head, through `fov`, by both eyes side by side on a screen of the size `stereo`, if
+    /// any.
+    pub fn new(
+        time: Duration,
+        orientation: Quat,
+        fov: f32,
+        stereo: Option<[u32; 2]>,
+        shown: &'a [Option<Shown>; PANELS],
+    ) -> Scene<'a> {
         let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
-        Scene { orientation, fov, stereo, world, boxes }
+        Scene { time, orientation, fov, stereo, world, boxes }
     }
 }
 
@@ -218,12 +310,13 @@ impl Scene<'_> {
         let most = self.world.iter().map(|levels| levels.len()).max().unwrap_or(0);
         let mut runs = Vec::new();
         for nth in 0..most {
-            let levels = self.world.iter().filter_map(|levels| levels.get(nth));
-            let (solid, ink) = levels.map(|Level { solid, ink }| (&solid[..], &ink[..])).unzip();
-            runs.push(Run { blended: false, on_head: false, parts: solid });
-            runs.push(Run { blended: true, on_head: false, parts: ink });
+            let levels = || self.world.iter().filter_map(|levels| levels.get(nth));
+            let solid = levels().flat_map(|level| level.parts(&level.solid, |moving| &moving.solid, self.time));
+            runs.push(Run { blended: false, on_head: false, parts: solid.collect() });
+            let ink = levels().flat_map(|level| level.parts(&level.ink, |moving| &moving.ink, self.time));
+            runs.push(Run { blended: true, on_head: false, parts: ink.collect() });
         }
-        runs.push(Run { blended: true, on_head: true, parts: vec![&RETICLE[..]] });
+        runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
         runs
     }
 
@@ -421,7 +514,8 @@ pub(crate) mod tests {
     /// A scene of nothing, seen through the Air 2 Pro as `orientation` turns the
     /// head: by both eyes side by side on a screen of `STEREO`.
     fn looking(orientation: Quat) -> Scene<'static> {
-        Scene { orientation, fov: FOV, stereo: Some(STEREO), world: Vec::new(), boxes: Vec::new() }
+        let (stereo, world, boxes) = (Some(STEREO), Vec::new(), Vec::new());
+        Scene { time: Duration::ZERO, orientation, fov: FOV, stereo, world, boxes }
     }
 
     /// The one eye of a screen of one picture, seen from as `orientation` turns
@@ -815,11 +909,17 @@ pub(crate) mod tests {
     /// their ink, whichever panels have it; and the reticle last, on the head.
     #[test]
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
+        let time = Duration::from_secs(9);
         let quads =
             |panel, raise, uv| placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], uv, color: [255; 4] }]);
-        let level = |panel, raise| Level { solid: quads(panel, raise, SOLID), ink: quads(panel, raise, RING) };
+        let level = |panel, raise| Level {
+            panel,
+            solid: quads(panel, raise, SOLID),
+            ink: quads(panel, raise, RING),
+            ..Level::default()
+        };
         let views = [vec![level(0, 0.0), level(0, 40.0)], vec![level(3, 0.0)]];
-        let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), ..looking(Quat::IDENTITY) };
+        let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), time, ..looking(Quat::IDENTITY) };
         let [a, b] = &views;
         let expected = [
             (false, false, vec![&a[0].solid[..], &b[0].solid]),
@@ -828,8 +928,59 @@ pub(crate) mod tests {
             (true, false, vec![&a[1].ink]),
             (true, true, vec![&RETICLE[..]]),
         ];
-        let runs: Vec<_> = scene.runs().into_iter().map(|run| (run.blended, run.on_head, run.parts)).collect();
-        assert_eq!(runs, expected);
+        // None of it copied, as nothing moves.
+        for (Run { blended, on_head, parts }, expected) in scene.runs().iter().zip(&expected) {
+            assert_eq!((*blended, *on_head, parts.len()), (expected.0, expected.1, expected.2.len()));
+            assert!(parts.iter().zip(&expected.2).all(|(part, expected)| std::ptr::eq(&part[..], *expected)));
+        }
+        assert_eq!(scene.runs().len(), expected.len());
+    }
+
+    /// What moves is where it is by the time, on any panel, among what stands still: a ring
+    /// turns clockwise in its place, a stretch swings to both sides, and what goes over, and
+    /// a level that rises, slow down to where they rest, and are then drawn as they are.
+    #[test]
+    fn quads_move_by_the_time() {
+        let quads = [0.0, 100.0, 200.0, 300.0, 400.0].map(|x| Quad {
+            rect: [[x, 50.0], [x + 20.0, 70.0]],
+            uv: RING,
+            color: [255; 4],
+        });
+        let motions = [(1, Motion::Turns), (2, Motion::Swings), (3, Motion::Goes(7))];
+        let moving = motions.map(|(n, motion)| Moving { solid: 0..0, ink: n..n + 1, motion, left: 30.0 });
+        let at = Duration::from_secs(5000);
+        for panel in 0..PANELS {
+            let still = placed(panel, 40.0, &quads);
+            let level = Level {
+                panel,
+                ink: still.clone(),
+                moving: moving.iter().map(|moving| (moving.clone(), Went { from: -60.0, at })).collect(),
+                rose: Went { from: -40.0, at },
+                ..Level::default()
+            };
+            let on_panel = |time| level.parts(&level.ink, |moving| &moving.ink, time).concat();
+            // The top left corner of a quad, and how far in front of the panel.
+            let corner = |time, n: usize| on(panel, on_panel(time)[6 * n + 5].at);
+            let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02);
+            let raised = 40.0 * PIXEL;
+            // A turn is over at 4999.2 s, a swing in the middle.
+            let turns = Duration::from_secs_f64(TURN * 4166.0);
+            for (quarter, [x, y]) in
+                [[100.0, 50.0], [120.0, 50.0], [120.0, 70.0], [100.0, 70.0]].into_iter().enumerate()
+            {
+                let time = turns + Duration::from_secs_f64(TURN * (4.0 + quarter as f64 / 4.0));
+                assert!(near(corner(time, 1), [x, y, raised]), "{panel}: {quarter} {:?}", corner(time, 1));
+            }
+            for (quarter, x) in [200.0, 230.0, 200.0, 170.0].into_iter().enumerate() {
+                let time = turns + Duration::from_secs_f64(SWING * (2.0 + quarter as f64 / 4.0));
+                assert!(near(corner(time, 2), [x, 50.0, raised]), "{panel}: {quarter} {:?}", corner(time, 2));
+            }
+            assert!(near(corner(at, 3), [240.0, 50.0, 0.0]) && near(corner(at, 0), [0.0, 50.0, 0.0]));
+            let [x, _, depth] = corner(at + GOES / 2, 3);
+            assert!((270.0..300.0).contains(&x) && (raised / 2.0..raised).contains(&depth), "{x} {depth}");
+            let (now, others) = (on_panel(at + GOES), [0, 3, 4]);
+            assert!(others.iter().all(|n| now[6 * n..][..6] == still[6 * n..][..6]));
+        }
     }
 
     /// A raised level is in front of its panel, towards the viewer, by as many of its
@@ -859,12 +1010,12 @@ pub(crate) mod tests {
     fn an_empty_place_shows_nothing() {
         let reticle = |scene: &Scene| scene.runs().iter().all(|run| run.on_head);
         let mut shown: [Option<Shown>; PANELS] = Default::default();
-        assert!(reticle(&Scene::new(Quat::IDENTITY, FOV, None, &shown)));
+        assert!(reticle(&Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown)));
         let quad = |rect| Quad { rect, uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
-        let level = Level { solid: placed(2, 0.0, &quads), ink: Vec::new() };
+        let level = Level { panel: 2, solid: placed(2, 0.0, &quads), ..Level::default() };
         shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
-        let scene = Scene::new(Quat::IDENTITY, FOV, None, &shown);
+        let scene = Scene::new(Duration::ZERO, Quat::IDENTITY, FOV, None, &shown);
         let [[Level { solid, .. }]] = scene.world[..] else { panic!("{:?}", scene.world) };
         assert_eq!(solid.len(), 6 * quads.len());
         for (vertices, Quad { rect: [top_left, bottom_right], .. }) in solid.chunks(6).zip(&quads) {

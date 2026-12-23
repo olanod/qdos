@@ -12,9 +12,10 @@ use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size,
 use crate::{
     Icon, Role,
     layout::{At, Item, Slice, Surface, Tree, What},
+    view::Motion,
 };
 pub(crate) use looks::CONTROL_LINES;
-use looks::{HEADING, SMALL, shown_as};
+use looks::{HEADING, SMALL, shown_as, square};
 use props::Props;
 
 mod alert;
@@ -165,10 +166,11 @@ impl Tree {
         self.add(Item::new(node.map(|node| node.id), line), style, at).map(drop)
     }
 
-    /// An open ring, a line high, as one that turns: it stands still, as nothing moves yet.
+    /// An open ring, a line high, that turns.
     fn spinner(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let seat = self.seat(node, at)?;
-        self.icon(What::Icon(Icon::CircleOpen, Role::Accent), self.metrics.line, seat)
+        let ring = Item::new(None, What::Icon(Icon::CircleOpen, Role::Accent));
+        self.add(Item { motion: Some(Motion::Turns), ..ring }, square(self.metrics.line), seat).map(drop)
     }
 
     /// A volume, which keeps its size where there is no room.

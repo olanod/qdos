@@ -1,5 +1,5 @@
 //! `s4.progress`: a track, filled as far as things are. With no value nobody knows how
-//! far, and a stretch in the middle of the track is filled, which neither end holds.
+//! far, and a stretch of the track is filled that goes to and fro in it.
 
 use s4_protocol::WidgetInstance;
 use taffy::{Dimension, JustifyContent, Size, Style};
@@ -8,6 +8,7 @@ use super::{Props, looks::*};
 use crate::{
     Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
+    view::Motion,
 };
 
 /// How high the track is, in lines.
@@ -41,7 +42,8 @@ impl Tree {
             min_size: Size::from_lengths(high, 0.0),
             ..Style::default()
         };
-        self.add(bar(Role::Accent), filled, inside).map(drop)
+        let motion = node.number("value").is_none().then_some(Motion::Swings);
+        self.add(Item { motion, ..bar(Role::Accent) }, filled, inside).map(drop)
     }
 }
 

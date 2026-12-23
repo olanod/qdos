@@ -1042,7 +1042,7 @@ mod tests {
             let ground = panels::Quad { rect: [[0.0; 2], side], uv: panels::SOLID, color: [r, g, b, 255] };
             let word: Vec<_> = panels::quads("qdos", 48.0, [48.0; 2], [0, 0, 0, 255]).collect();
             let ink = if panel == 0 { placed(panel, 0.0, &word) } else { Vec::new() };
-            let levels = [Level { solid: placed(panel, 0.0, &[ground]), ink }].into();
+            let levels = [Level { solid: placed(panel, 0.0, &[ground]), ink, ..Level::default() }].into();
             panels[panel] = Some(Shown { levels, boxes: Arc::default() });
         }
         panels
@@ -1057,7 +1057,7 @@ mod tests {
         shown: &'a Panels,
         boxes: &'a [&'a [Cuboid]],
     ) -> Scene<'a> {
-        let mut scene = Scene::new(orientation, glasses::MODELS[0].fov, stereo, shown);
+        let mut scene = Scene::new(Duration::ZERO, orientation, glasses::MODELS[0].fov, stereo, shown);
         scene.boxes.extend(boxes);
         scene
     }
@@ -1107,7 +1107,7 @@ mod tests {
         let ahead = scene(Quat::IDENTITY, None, &plain, &[]);
         let eyes = ahead.eyes([width, height]);
         let [eye] = &eyes[..] else { panic!("{eyes:?}") };
-        let [Level { solid: first, ink }] = ahead.world[0] else { panic!("{:?}", ahead.world[0]) };
+        let [Level { solid: first, ink, .. }] = ahead.world[0] else { panic!("{:?}", ahead.world[0]) };
         let d = ink.chunks(6).nth(1).unwrap();
         let screen = |at| screen(eye, height, at);
         let ([left, top], [right, bottom]) = (screen(d[5].at), screen(d[1].at));
@@ -1151,7 +1151,7 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(&mut panels::Kept::default());
-        let levels = view.levels().iter().map(|level| Level::new(0, level.raise, level)).collect();
+        let levels = view.levels().iter().map(|level| Level::new(0, level)).collect();
         shown[0] = Some(Shown { levels, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
         let [r, g, b, _] = Role::Panel.color();
@@ -1170,7 +1170,7 @@ mod tests {
         let ink = quads([[300.0, 100.0], [400.0, 200.0]], panels::SOLID, Role::Danger);
         let [x, y] = screen(std::array::from_fn(|i| (ink[1].at[i] + ink[5].at[i]) / 2.0)).map(|at| at as u32);
         let view = shown[0].as_mut().unwrap();
-        view.levels = [view.levels[0].clone(), Level { solid, ink }].into();
+        view.levels = [view.levels[0].clone(), Level { solid, ink, ..Level::default() }].into();
         draw(Quat::IDENTITY, &shown, &[]);
         let [accent, danger] = [Role::Accent, Role::Danger].map(|role| [0, 1, 2].map(|c| role.color()[c]));
         assert!(text.clone().all(|(x, y)| near(pixel(x, y), accent)), "the text shows through the level over it");

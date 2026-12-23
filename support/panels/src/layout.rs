@@ -48,6 +48,7 @@ use crate::{
     Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
     over::{EDGE, Over},
     press::Press,
+    view::Motion,
     wrap,
 };
 
@@ -386,6 +387,8 @@ pub(crate) struct Item {
     /// What it is instead, while the value it goes by, as the user last gave it, is one of
     /// these.
     pub on: Option<(RangeInclusive<f64>, What)>,
+    /// How it moves in the item it is in, if it does.
+    pub motion: Option<Motion>,
     /// The item it is in, and one past the last item in it.
     pub parent: Option<usize>,
     pub end: usize,
@@ -408,6 +411,7 @@ impl Item {
             slice: None,
             value: None,
             on: None,
+            motion: None,
             parent: None,
             end: 0,
             rect: empty,

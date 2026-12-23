@@ -182,9 +182,13 @@ it out, as the VMs have no GPU it draws with.
   ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
   add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
   focus has a brass ring within its box. What opens over the rest, as a menu or a
-  dialog, stands 40 of the panel's pixels, 37 mm, in front of it, and rises there in
-  150 ms; what is under a dialog is dimmed, and can't be looked at or pressed
-  ([over.rs](../support/panels/src/over.rs)). `just pictures` draws views as PNGs, to look at.
+  dialog, stands 40 of the panel's pixels, 37 mm, in front of it; what is under a dialog
+  is dimmed, and can't be looked at or pressed ([over.rs](../support/panels/src/over.rs)).
+  A view says which of its quads move, and how, and is neither laid out nor drawn again
+  for it: each frame copies those where they are by then, a spinner turned or a switch's
+  knob on its way, and the rest as they are ([scene.rs](../shell/src/scene.rs)). What goes
+  over to a place, as a knob or a dialog that rises, is there in 130 ms.
+  `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest
   document (one took up to about 65 ms on the A733 when last measured, before

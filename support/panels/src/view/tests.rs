@@ -359,6 +359,31 @@ fn cards_in_cards_are_drawn_whole() {
     assert!(view.targets().len() == 2 && view.targets().iter().all(|(_, shown)| shown.is_some()));
 }
 
+/// What moves is told of a level, and how, in the order it is drawn: it alone, and only if
+/// all of it shows, wherever it goes.
+#[test]
+fn what_moves_is_told() {
+    let page = || {
+        let page = view::column::<()>().text("Seeds").child(view::spinner()).child(view::progress(Some(0.4)));
+        page.child(view::progress(None)).child(view::switch("Heater", true, |_| ()))
+    };
+    let layout = laid_out(&document(page()));
+    let (view, switch) = (drawn(&layout, None), item(&layout, "Heater").parent.unwrap());
+    let Level { solid, ink, moving, .. } = level(&view);
+    let motions: Vec<_> = moving.iter().map(|moving| moving.motion).collect();
+    assert_eq!(motions, [Motion::Turns, Motion::Swings, Motion::Goes(layout.items[switch].node.unwrap())]);
+    let quads = |n: usize| (&solid[moving[n].solid.clone()], &ink[moving[n].ink.clone()]);
+    let [(none, [icon]), (stretch, ends), (knob, round)] = [0, 1, 2].map(quads) else { panic!("{moving:?}") };
+    assert!(none.is_empty() && icon.uv == crate::Icon::CircleOpen.uv());
+    assert_eq!([stretch.len() + ends.len(), knob.len() + round.len()], [PILL; 2]);
+    // It swings as far to the left as to the right.
+    let middle = (stretch[0].rect[0][0] + stretch[0].rect[1][0]) / 2.0;
+    let [first, ..] = ends else { panic!("no ends") };
+    assert!(near(middle, WIDTH / 2.0) && near(first.rect[0][0], moving[1].left), "{moving:?}");
+    let still = page().child(view::scroll().height_units(0.5).child(view::spinner()));
+    assert_eq!(level(&drawn(&laid_out(&document(still)), None)).moving.len(), 3);
+}
+
 /// No more than `max_quads` are made, whatever a document holds, and the view says
 /// it was cut; an item that does not fit is left out whole: a button shows with
 /// its label, or not at all, and is a target only if it shows.
@@ -387,6 +412,14 @@ fn the_quads_are_capped() {
     let mut pressed: Vec<_> = (0..VIEWPORT.pixel_height).filter_map(targets).collect();
     pressed.dedup();
     assert_eq!(pressed.len(), shown);
+
+    // What moves in what is left out is not told of either.
+    let switches = (0..12).fold(view::column(), |column, _| column.child(view::switch(label, true, |_| ())));
+    let mut layout = laid_out(&document(switches));
+    layout.max_quads = 200 + PILL_QUADS;
+    let view = drawn(&layout, None);
+    let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
+    assert!(0 < shown && shown < 12 && level(&view).moving.len() == shown, "{shown} {:?}", level(&view).moving);
 }
 
 /// The app's focus, on a full document, is a target if it names one: on a list,

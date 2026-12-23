@@ -25,7 +25,7 @@
 
 mod scroll;
 
-use std::mem;
+use std::{mem, ops::Range};
 
 use s4_protocol::NodeId;
 
@@ -71,9 +71,33 @@ pub struct Level {
     /// those drawn over them all, blended, in painter's order, some of them opaque.
     pub solid: Vec<Quad>,
     pub ink: Vec<Quad>,
+    /// Which of them move, in the order they are in.
+    pub moving: Vec<Moving>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
+}
+
+/// Quads of a level that move together, by index: solid ones, and ink. They move in the box
+/// they are in, which shows whole: they are drawn where they rest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moving {
+    pub solid: Range<usize>,
+    pub ink: Range<usize>,
+    pub motion: Motion,
+    /// How far they are from the left of that box, in pixels.
+    pub left: f32,
+}
+
+/// How quads move, for who draws them to do by the time: a view is not drawn anew for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    /// They turn, each round its middle.
+    Turns,
+    /// They go to and fro, from one side of their box to the other: they rest in its middle.
+    Swings,
+    /// They go over to where they are from where they were, once this node's are elsewhere.
+    Goes(NodeId),
 }
 
 /// Where the user looks on a panel: where the look meets its plane, in its pixels, and how
@@ -335,20 +359,23 @@ struct Inside {
 struct Before {
     solid: usize,
     ink: usize,
+    moving: usize,
     hits: usize,
     targets: usize,
 }
 
 impl Before {
     fn now(pen: &Pen, view: &View) -> Before {
-        let Level { solid, ink, hits, .. } = &pen.level;
-        Before { solid: solid.len(), ink: ink.len(), hits: hits.len(), targets: view.targets.len() }
+        let Level { solid, ink, moving, hits, .. } = &pen.level;
+        let [solid, ink, moving, hits] = [solid.len(), ink.len(), moving.len(), hits.len()];
+        Before { solid, ink, moving, hits, targets: view.targets.len() }
     }
 
     /// Takes back what was drawn since: none of its targets show.
     fn restore(&self, pen: &mut Pen, view: &mut View) {
         pen.level.solid.truncate(self.solid);
         pen.level.ink.truncate(self.ink);
+        pen.level.moving.truncate(self.moving);
         pen.level.hits.truncate(self.hits);
         view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
     }
@@ -486,6 +513,7 @@ impl Drawing<'_> {
             if target.is_some() && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
             }
+            let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 self.pen.clip = clip;
@@ -499,6 +527,9 @@ impl Drawing<'_> {
                         before.restore(&mut self.pen, &mut self.view);
                     }
                 }
+            }
+            if let Some(motion) = item.motion.filter(|_| shown.is_some()) {
+                self.moves(item, motion, drawn, within);
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
@@ -536,6 +567,20 @@ impl Drawing<'_> {
             }
         }
         self.close(&mut open, layout.items.len());
+    }
+
+    /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by
+    /// `motion`, if the box it is in shows whole `within` its own. What comes over that box
+    /// is ink, as it may be over what moves there.
+    fn moves(&mut self, item: &Item, motion: Motion, drawn: [usize; 2], Inside { up, clip, .. }: Inside) {
+        let Some(around) = item.parent.and_then(|parent| self.layout.items.get(parent)) else { return };
+        let (rect, Level { solid, ink, moving, .. }) = (moved(around.rect, up), &mut self.pen.level);
+        let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
+        if (solid.is_empty() && ink.is_empty()) || intersect(rect, clip) != rect {
+            return;
+        }
+        moving.push(Moving { solid, ink, motion, left: item.rect[0][0] - around.rect[0][0] });
+        self.pen.inked.push(rect);
     }
 
     /// Ends the scrolls of `open` that end before the item `at`: draws what is over them.

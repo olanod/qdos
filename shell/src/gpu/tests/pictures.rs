@@ -75,7 +75,10 @@ fn views_are_drawn_as_pictures() {
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
-        picture(&card, &gpu, name, shown);
+        picture(&card, &gpu, name, shown, 0.0);
+    }
+    for (name, time) in [("moving", 0.0), ("moving-on", 0.2), ("moving-further", 0.5)] {
+        picture(&card, &gpu, name, drawn_as(moving(), None), time);
     }
     let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
     seen(&card, &gpu, "seen-nothing", &Views::default().shown());
@@ -337,6 +340,16 @@ fn skeletons() -> Node<()> {
         .into()
 }
 
+fn moving() -> Node<()> {
+    let row = || view::row().gap(1.0).align(CrossAlign::Center);
+    page("Music player")
+        .child(row().child(view::spinner()).text("Connecting to the speaker…"))
+        .child(row().button("Cancel", ()).child(view::spinner()))
+        .child(view::progress(None))
+        .child(row().child(view::progress(None)).text("Reading the seed library"))
+        .into()
+}
+
 fn spinners() -> Node<()> {
     page("Music player")
         .row(|row| row.gap(1.0).child(view::spinner()).text("Connecting to the speaker…"))
@@ -472,8 +485,8 @@ fn form() -> Node<()> {
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a
-/// head facing it is, and writes it as the picture `name`.
-fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
+/// head facing it is, at `time`, in seconds, and writes it as the picture `name`.
+fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     let [width, height] = SIZE;
     let frame = [width, 2 * (height + BELOW)];
     let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
@@ -489,6 +502,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
     let far = NECK.to_eye[2] - z;
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
     let scene = Scene {
+        time: Duration::from_secs_f32(time),
         orientation: Quat::IDENTITY,
         fov: 2.0 * (diagonal / 2.0 / far).atan(),
         stereo: None,
