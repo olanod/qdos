@@ -97,7 +97,7 @@ pub enum Key {
     /// A desktop's Ctrl+A: selects all of a field's text.
     All,
     /// Its Ctrl+C, Ctrl+X and Ctrl+V. In [`Layout::key`] they do nothing, as the text is for a
-    /// clipboard, or from one: [`Layout::selected`], [`Layout::paste`].
+    /// clipboard, or from one: [`Layout::copied`], [`Layout::paste`].
     Copy,
     Cut,
     Paste,
@@ -202,9 +202,9 @@ impl Layout {
     }
 
     /// The text selected in the field with the focus, which may be copied: none of a password.
-    pub fn selected<'a>(&'a self, kept: &'a Kept) -> Option<&'a str> {
+    pub fn copied<'a>(&'a self, kept: &'a Kept) -> Option<&'a str> {
         let node = kept.focus()?.node;
-        kept.selected(node, self.field(node)?)
+        kept.copied(node, self.field(node)?)
     }
 
     /// Puts `text` in the field with the focus, at once, as if typed there.

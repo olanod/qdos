@@ -271,12 +271,12 @@ mod tests {
         {
             let (layout, mut kept) = typing(view::column().child(field(kind, "Beans\nPeas")));
             for ends in [Key::Select, Key::Escape] {
-                assert_eq!(layout.selected(&kept), None);
+                assert_eq!(layout.copied(&kept), None);
                 assert_eq!(chosen(&typed(&layout, &mut kept, &[Key::All])), lines, "{kind}");
-                assert_eq!(layout.selected(&kept), copied, "{kind}");
+                assert_eq!(layout.copied(&kept), copied, "{kind}");
                 assert_eq!(chosen(&typed(&layout, &mut kept, &[ends])), 0, "{kind}");
             }
-            assert_eq!(layout.selected(&kept), None);
+            assert_eq!(layout.copied(&kept), None);
         }
     }
 

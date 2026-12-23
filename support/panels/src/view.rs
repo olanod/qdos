@@ -258,9 +258,9 @@ impl Pen {
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
         let at = caret.map(|caret| typing::caret(text, caret.after));
-        let all = caret.is_some_and(|caret| caret.all && !text.is_empty());
+        let selected = caret.is_some_and(|caret| caret.selected && !text.is_empty());
         if holds == Holds::Lines {
-            return self.field_lines(shown, field.width, (size, role), at, all, rect);
+            return self.field_lines(shown, field.width, (size, role), at, selected, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
@@ -273,20 +273,20 @@ impl Pen {
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
-        self.line(&shown, (size, role), past, at, all, rect)
+        self.line(&shown, (size, role), past, at, selected, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`; as selected
-    /// if `all` are.
+    /// byte `at`, those around the one with it, on as many as show whole of `rect`. If it
+    /// is `selected`, that is brighter behind it.
     fn field_lines(
         &mut self,
         text: &str,
         width: f32,
         look: (f32, Role),
         at: Option<usize>,
-        all: bool,
+        selected: bool,
         rect: Rect,
     ) -> Option<()> {
         let ([[left, top], [right, _]], high) = (rect, LINE_HEIGHT * look.0);
@@ -303,7 +303,7 @@ impl Pen {
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, all, [[left, y], [right, y + high]])?;
+            self.line(shown, look, 0.0, before, selected, [[left, y], [right, y + high]])?;
         }
         Some(())
     }

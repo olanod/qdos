@@ -617,19 +617,22 @@ impl Viewer {
                 {
                     let elsewhere = !faced && key != Key::Escape;
                     let clipboard = self.clipboard.clone();
-                    drawn |= self.does(client, elsewhere, |Laid { layout, view, .. }, kept| {
-                        match (key, clipboard) {
-                            (Key::Copy | Key::Cut, Some(clipboard)) => {
-                                clipboard.copy(layout.selected(kept)?.into());
-                                if key == Key::Cut {
-                                    return layout.key(view, kept, Key::Delete);
-                                }
+                    drawn |=
+                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| match (key, clipboard) {
+                            (Key::Copy, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                None
                             }
-                            (Key::Paste, Some(clipboard)) => layout.paste(view, kept, &clipboard.paste()?),
-                            _ => return layout.key(view, kept, key),
-                        }
-                        None
-                    })?;
+                            (Key::Cut, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                layout.key(view, kept, Key::Delete)
+                            }
+                            (Key::Paste, Some(clipboard)) => {
+                                layout.paste(view, kept, &clipboard.paste()?);
+                                None
+                            }
+                            _ => layout.key(view, kept, key),
+                        })?;
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);

@@ -41,7 +41,7 @@ pub(crate) struct Caret {
     /// How far along the lines ↑ and ↓ keep it, in ems, once one of them moved it.
     pub along: Option<f32>,
     /// Whether all of the text is selected, for the next that is typed to take its place.
-    pub all: bool,
+    pub selected: bool,
 }
 
 impl Kept {
@@ -54,7 +54,7 @@ impl Kept {
     pub fn set_typing(&mut self, on: bool) {
         self.redraw |= self.typing.on != on;
         self.moved |= on;
-        (self.typing.on, self.typing.caret.all) = (on, false);
+        (self.typing.on, self.typing.caret.selected) = (on, false);
     }
 
     /// The text of the field `node`: what was typed in it, or else its `value` in the
@@ -77,8 +77,9 @@ impl Kept {
         }
         let was = self.text(node, &field.value);
         let width = (field.holds == Holds::Lines).then_some(field.width);
-        let edited = edited(was, self.typing.caret, width, key);
-        edited.map(|(text, caret)| self.typed(node, field, typed_in, text, caret)).is_some()
+        let Some((text, caret)) = edited(was, self.typing.caret, width, key) else { return false };
+        self.typed(node, field, typed_in, text, caret);
+        true
     }
 
     /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
@@ -105,10 +106,9 @@ impl Kept {
         (self.typing.caret, self.typing.on, self.moved) = (caret, true, true);
     }
 
-    /// What is selected in `field`, the node `node`: none of a password, which is not to be
-    /// copied.
-    pub(crate) fn selected<'a>(&'a self, node: NodeId, field: &'a Field) -> Option<&'a str> {
-        self.caret(node).filter(|caret| caret.all && field.holds != Holds::Secret)?;
+    /// The text selected in `field`, the node `node`, which may be copied: none of a password.
+    pub(crate) fn copied<'a>(&'a self, node: NodeId, field: &'a Field) -> Option<&'a str> {
+        self.caret(node).filter(|caret| caret.selected && field.holds != Holds::Secret)?;
         Some(self.text(node, &field.value))
     }
 }
@@ -122,7 +122,7 @@ pub(crate) fn caret(text: &str, after: usize) -> usize {
 /// `text` with `what` at the caret `from`, as much of it as there is room for, or in place of
 /// all if that is selected; and where the caret is then.
 fn put(text: &str, from: Caret, what: &str) -> (String, Caret) {
-    let (before, rest) = text.split_at_checked(caret(text, from.after)).filter(|_| !from.all).unwrap_or_default();
+    let (before, rest) = text.split_at_checked(caret(text, from.after)).filter(|_| !from.selected).unwrap_or_default();
     let room = MAX_TYPED.saturating_sub(before.len() + rest.len());
     let what = what.get(..what.floor_char_boundary(room)).unwrap_or_default();
     ([before, what, rest].concat(), Caret { after: rest.len(), ..Caret::default() })
@@ -139,16 +139,16 @@ fn edited(text: &str, from: Caret, width: Option<f32>, key: Key) -> Option<(Stri
     let but_first = but_first.as_str();
     let typed = |c: char| Some(put(text, from, c.encode_utf8(&mut [0; 4])));
     let (text, after) = match (key, width) {
-        (Key::All, _) => return Some((text.into(), Caret { all: true, ..Caret::default() })),
+        (Key::All, _) => return Some((text.into(), Caret { selected: true, ..Caret::default() })),
         (Key::Up | Key::Down | Key::Home | Key::End, Some(width)) => {
             let (at, along) = lines::moved(text, width, at, from.along, key)?;
-            return Some((text.into(), Caret { after: text.len() - at, along, all: false }));
+            return Some((text.into(), Caret { after: text.len() - at, along, selected: false }));
         }
         (Key::Enter, Some(_)) => return typed('\n'),
         (Key::Char(c), _) => return typed(c),
         (Key::Space, _) => return typed(' '),
-        (Key::Backspace | Key::Delete, _) if from.all => (String::new(), 0),
-        (Key::Left, _) if from.all => (text.into(), text.len()),
+        (Key::Backspace | Key::Delete, _) if from.selected => (String::new(), 0),
+        (Key::Left, _) if from.selected => (text.into(), text.len()),
         (Key::Backspace, _) => ([but_last, rest].concat(), rest.len()),
         (Key::Delete, _) => ([before, but_first].concat(), but_first.len()),
         (Key::Left, _) => (text.into(), text.len() - but_last.len()),
