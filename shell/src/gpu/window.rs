@@ -15,6 +15,9 @@ use crate::{Result, failed, scene::Scene};
 
 /// What the GPU needs to show in a window.
 const EXTENSIONS: [&CStr; 1] = [khr::swapchain::NAME];
+/// What a window's images are.
+const IMAGES: vk::SurfaceFormatKHR =
+    vk::SurfaceFormatKHR { format: FORMAT, color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR };
 /// The longest a frame waits for an image of a window that the desktop does not show.
 const FREE: Duration = Duration::from_millis(100);
 
@@ -61,7 +64,7 @@ impl Window {
                 let has = instance.enumerate_device_extension_properties(physical).ok()?;
                 let has = |name: &CStr| has.iter().any(|e| e.extension_name_as_c_str() == Ok(name));
                 let formats = surfaces.get_physical_device_surface_formats(physical, surface).ok()?;
-                if !EXTENSIONS.iter().all(|name| has(name)) || !formats.iter().any(|format| format.format == FORMAT) {
+                if !EXTENSIONS.iter().all(|name| has(name)) || !formats.contains(&IMAGES) {
                     return None;
                 }
                 let families = instance.get_physical_device_queue_family_properties(physical);
@@ -166,8 +169,8 @@ impl Window {
             let info = vk::SwapchainCreateInfoKHR::default()
                 .surface(self.surface)
                 .min_image_count((able.min_image_count + 1).min(most))
-                .image_format(FORMAT)
-                .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
+                .image_format(IMAGES.format)
+                .image_color_space(IMAGES.color_space)
                 .image_extent(extent)
                 .image_array_layers(1)
                 .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
@@ -176,6 +179,8 @@ impl Window {
                 .present_mode(vk::PresentModeKHR::FIFO)
                 .clipped(true)
                 .old_swapchain(self.swapchain);
+            // Should anything fail from here on, the next frame makes it all anew.
+            self.size = None;
             let made = self.swapchains.create_swapchain(&info, None).map_err(failed("making the window's images"))?;
             self.swapchains.destroy_swapchain(mem::replace(&mut self.swapchain, made), None);
             let images = self.swapchains.get_swapchain_images(made).map_err(failed("listing the window's images"))?;
