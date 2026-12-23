@@ -224,7 +224,8 @@ pub fn enable_atomic(card: impl AsFd) -> io::Result<()> {
     unsafe { update::<SET_CLIENT_CAP, _>(card.as_fd(), &mut cap) }
 }
 
-/// The planes `card` may use.
+/// The planes `card` may use: all of them once [`enable_atomic`] was called on it, before
+/// that the overlay planes alone.
 pub fn planes(card: impl AsFd) -> io::Result<Vec<u32>> {
     let mut planes = Vec::new();
     loop {

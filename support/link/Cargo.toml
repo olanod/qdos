@@ -4,6 +4,7 @@ version = "0.1.0"
 # Not inherited from the workspace: the firmware's own workspace, on Espressif's
 # toolchain, builds this crate too.
 edition = "2021"
+license = "GPL-3.0-only"
 
 # None: the decoder reads a less-trusted device, and all of what it runs is here.
 [dependencies]

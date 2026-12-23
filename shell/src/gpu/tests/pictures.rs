@@ -157,7 +157,7 @@ fn views_are_drawn_as_pictures() {
 /// left and up, once these were pressed by a name, or by a password.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
-fn the_keys_come_to_meet_the_look() {
+fn the_keys_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let typed = ["Shift", "G", "r", "e"];
     for (name, field, labels, [left, up]) in [

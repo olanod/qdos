@@ -14,7 +14,7 @@ const ROWS: [(u16, &str, &str); 5] = [
     (codes::KEY_KP7, "789-456+1230.", "789-456+1230."),
 ];
 /// What is no letter, and what Shift makes of each: the same in both. On the screen they are in
-/// three rows, the digits, `-` to the backtick, and the backslash to `/`.
+/// three rows: the digits, `-` to the backslash, and the comma to `/`.
 const SHIFTED: [&str; 2] = [r"1234567890-=[];'`\,./", "!@#$%^&*()_+{}:\"~|<>?"];
 
 /// What Shift makes of `plain`.

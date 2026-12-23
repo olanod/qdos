@@ -46,10 +46,14 @@ modules = [
 
 # DockSeed's mainline kernel for the A733 (github.com/DockSeed/a7s-linux-mainline),
 # Linux 7.3.8 with their patches, built by their CI from commit c4c04908. The release
-# is not signed (its SHA256SUMS is not either): the pin is this hash. With every new
-# release, rebuild the module below (`just dp_module`, after setting its commit and
-# revision there), or drop it once a release carries the raised cap: revert the
-# `boards:` commit that added it.
+# is not signed (its SHA256SUMS is not either): the pin is this hash.
+#
+# With every new release, set its commit and revision in the justfile's
+# `display_modules`, which builds the two modules below, run it, and pin what it prints.
+# Once a release does what one of them is for, drop that one: its table here, its patch,
+# and its name in the recipe's two lists; with the second, the recipe goes too. A patch
+# that no longer applies stops the recipe: make its change by hand in the release's
+# source, as the patch's own words say.
 [[tarball]]
 url = "https://github.com/DockSeed/a7s-linux-mainline/releases/download/v7.3.8-R1/a7s-linux-mainline-7.3.8-a7s-r1.tar.gz"
 sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
@@ -57,13 +61,25 @@ sha256 = "0f053622851562dfa9b4ea7fe5f68264962943f882222299cfdbe497aaf1edb9"
 # The release's DisplayPort module caps the pixel clock at 154 MHz, a tested value,
 # not a limit of the hardware. On the A7Z, at 300 MHz, it drove XREAL Air 2 Pro
 # glasses at 3840x1080 and 60 Hz (297 MHz), the link steady for minutes. So this
-# module, which `just dp_module` builds from DockSeed's source of the release with
+# module, which `just display_modules` builds from DockSeed's source of the release with
 # a7z-dp-pixel-clock.patch, is packed in place of theirs until a release carries
 # their pull request for it, https://github.com/DockSeed/a7s-linux-mainline/pull/2.
 [module_file.sun60i_dp]
 file = "../target/a7z/sun60i_dp.ko"
 sha256 = "86c96dbed3ff45ed5226f9fc5e0ea1264179cdc9fdc85642d563b278f47059b0"
-recipe = "dp_module"
+recipe = "display_modules"
+
+# The A733's display engine can scale its first plane, and no other, by a scaler that the
+# release's mixer module takes for another kind: the plane then shows black, and a test
+# commit passes all the same. This module, with a7z-asu-scaler.patch, drives it, and gives
+# the first plane the property SCALING_FILTER, which it hasn't in the release: so whoever
+# would scale it can ask first. It is packed in place of theirs until a release's mixer
+# scales that plane and gives it SCALING_FILTER; if one scales it without the property,
+# what asks for the property changes with the drop. DockSeed has no pull request for it.
+[module_file.sun8i_mixer]
+file = "../target/a7z/sun8i-mixer.ko"
+sha256 = "656b034a1f1d8b903b81eaaee576ab54090d8d87ec8708de555e640a6ed4a932"
+recipe = "display_modules"
 
 # Mesa checks in every fragment shader whether the pixel is discarded, also where
 # nothing can discard it, and the GPU then shades what is covered too. This build,
