@@ -34,6 +34,7 @@ fn views_are_drawn_as_pictures() {
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
         ("others", drawn_as(others(), None)),
         ("text", drawn_as(text(), None)),
+        ("tight", drawn_as(tight(), None)),
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
@@ -93,6 +94,23 @@ fn others() -> Node<()> {
         .gap(1.0)
         .child(view::checkbox("A checkbox", true, |_| ()))
         .child(view::card().header(view::text("A card")).body(view::text("What is in it")).build())
+        .into()
+}
+
+/// Buttons with too little room: narrower than their labels, or one over another.
+fn tight() -> Node<()> {
+    let button = |name: &str, width| view::button(name, ()).build().width_units(width);
+    let row =
+        ["Save", "Configuration", "Close"].into_iter().fold(view::row(), |row, name| row.child(button(name, 8.0)));
+    let under = |height| view::column().button("Under, enabled", ()).build().height_units(height);
+    let over = |name| view::button(name, ()).disabled(true);
+    view::column()
+        .padding(1.0)
+        .gap(1.0)
+        .child(row)
+        .child(button("Settings a b c", 7.0))
+        .child(view::column().child(under(0.0)).child(over("Over, disabled")))
+        .child(view::column().child(under(0.75)).child(over("Half over, disabled")))
         .into()
 }
 

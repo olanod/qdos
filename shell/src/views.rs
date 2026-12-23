@@ -8,10 +8,11 @@
 //! Each view has a thread of its own, apart from the frames, so that an app that
 //! sends much costs its own thread alone. It waits on the app's conduit, takes in
 //! what the app sends, and lays the document out again once it changed, at most
-//! once in `RELAYOUT`, and always of its latest document. A layout takes up to
-//! about 65 ms on the A733. The thread draws the layout, adds the chrome, places
-//! it all on the view's panel, and hands the levels over; each frame shows the
-//! newest each view handed over.
+//! once in `RELAYOUT`, and always of its latest document. A layout took up to about
+//! 65 ms on the A733 when last measured, before widgets had surfaces, which are more
+//! to lay out. The thread draws the layout, adds the chrome, places it all on the
+//! view's panel, and hands the levels over; each frame shows the newest each view
+//! handed over.
 //!
 //! The thread keeps the view's volumes too (`spatial`), moved by the app's pose
 //! flows, and takes them again at each document the app sends, never coalesced, so
@@ -764,6 +765,21 @@ pub(crate) mod tests {
 
     fn chrome_is(shown: &Shown, panel: usize, app: &str, status: Option<&str>) -> bool {
         shown.levels[0].ink.ends_with(&placed(panel, 0.0, &chrome(app, status)))
+    }
+
+    /// A view with as many quads as there may be, under as long a chrome, is within its
+    /// panel's share of a frame's vertices.
+    #[test]
+    fn a_full_panel_is_within_its_share() {
+        let dots = |_| view::column::<()>().text(".".repeat(300)).build().height_units(0.0);
+        let root = (0..40).map(dots).fold(view::column(), |column, line| column.child(line));
+        let root = Box::new(s4_rui::View::new(root).into_protocol());
+        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+        let view = Layout::new(&document, VIEWPORT).draw(None, &mut Scrolls::default());
+        let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), Some(&view), None);
+        let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
+        assert!(view.cut());
+        assert_eq!(vertices, (scene::MAX_VERTICES - 6) / PANELS);
     }
 
     /// An app's view says it is connecting, on an empty panel, until its first
