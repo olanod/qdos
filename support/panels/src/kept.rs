@@ -301,8 +301,12 @@ impl Kept {
 
     /// Takes it that the app's newest document is `documents`'. One that has the node of a
     /// report changed, and does not say yet that the app has the report, was sent before the
-    /// app had it: it drops the report then, as stale.
+    /// app had it: it drops the report then, as stale. To be called as a document that changes
+    /// anything comes, not as it is laid out: from then on a node just like another may have its
+    /// place, and would be sent what the user gave that one. So a value that still waits for
+    /// room is dropped; but not what was typed, which is not to be lost.
     pub fn received(&mut self, documents: &DocumentStore) {
+        self.values.retain(|_, given| !given.is_due());
         let lost = |by: &Sent, node| by.waits(documents) && !by.holds(node, documents);
         self.lost |= lost(&self.told.by, self.told.node);
         for scroll in self.scrolls.values_mut() {
@@ -320,9 +324,7 @@ impl Kept {
     /// document, by what goes or by what comes over the rest: what they type there shows and
     /// goes nowhere else, and the focus goes in what came over once they are done.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
-        // A value that waits for room goes with the layout it was given in, so that it is never
-        // sent bound to another, where a node just like its own may have taken its place. What
-        // was typed waits: it is not to be lost.
+        // As `received` does: a value given since then, in the layout before this one, that waits.
         self.values.retain(|_, given| !given.is_due() || given.given_in == layout.version);
         let stands = layout.stands(self).0;
         let (over_all, on_it) = layout.over_all(&stands).unzip();
@@ -462,7 +464,7 @@ fn number(value: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Document, Limits};
+    use s4_protocol::{Document, Limits, Patch};
     use s4_rui::{ListItem, Node, view};
 
     use super::*;
@@ -500,19 +502,24 @@ mod tests {
         }
     }
 
-    /// A choice still waiting for room stays as the select it was made in closes, and is dropped
-    /// as the next layout is drawn, whether a dialog opens in it or the user is typing; and what
-    /// they typed waits on.
+    /// A choice still waiting for room stays as the select it was made in closes, and as the app
+    /// only answers something else. It is dropped as a document comes that changes anything, or
+    /// if it was made since, as that is drawn, whether a dialog opens in it or the user is
+    /// typing; and what they typed waits on.
     #[test]
-    fn a_value_not_sent_goes_with_its_layout() {
+    fn a_value_not_sent_goes_as_the_document_changes() {
         let page = || {
             let select = view::select(["a", "b"], 0, false, |_| ());
             view::column().child(select).child(view::field("", |_| ()))
         };
         let ask = view::dialog().header(view::text("c")).on_dismiss(()).build();
         let [before, plain, asks] = [page(), page(), page().child(ask)].map(document);
-        for (next, types) in [(&plain, false), (&plain, true), (&asks, false), (&asks, true)] {
-            let (layout, next) = (laid_out(&before), laid_out(&Document { revision: 2, ..next.clone() }));
+        let mut answered = stored(&before, 1, 0);
+        let answer = Patch { document: 1, base_revision: 1, revision: 2, input_ack: 1, ops: vec![], focus: None };
+        answered.apply(&answer).unwrap();
+        let cases = [&plain, &asks].into_iter().flat_map(|next| [(next, false), (next, true)]);
+        for ((next, types), since) in cases.flat_map(|case| [(case, false), (case, true)]) {
+            let (layout, next) = (laid_out(&before), Document { revision: 3, ..next.clone() });
             let [select, field] = [0, 1].map(|n| before.root.children[n].id);
             let mut kept = Kept::default();
             typed(&layout, &mut kept, &[Key::Tab, Key::Enter, Key::Down, Key::Enter]);
@@ -520,7 +527,13 @@ mod tests {
             if types {
                 typed(&layout, &mut kept, &[Key::Tab, Key::Char('d')]);
             }
+            kept.settle(&answered);
             assert_eq!(layout.value(select, &kept), Some(1.0));
+            if !since {
+                kept.received(&stored(&next, 3, 1));
+                assert_eq!(layout.value(select, &kept), Some(0.0));
+            }
+            let next = laid_out(&next);
             next.draw(&mut kept);
             assert_eq!(next.value(select, &kept), Some(0.0));
             assert_eq!(kept.text(field, ""), if types { "d" } else { "" });
