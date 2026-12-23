@@ -154,7 +154,7 @@ pub enum Update {
     },
     /// A stream of a sound card (`sound::Event::Added`), and its ALSA PCM file, opened
     /// read-write and non-blocking, for the app to set up. It fails with `ENODEV` once
-    /// the card is gone. The kernel can neither revoke it nor open it twice: when the
+    /// the card is gone. The kernel cannot revoke it, nor open most streams twice: when the
     /// stream comes again, after `Lagged` for one, this is the same open file, as the
     /// app left it. So an app that still uses the stream drops this copy: to set it up
     /// anew would end what the first one plays or records.

@@ -54,7 +54,9 @@ impl FromStr for StreamId {
             _ => return Err(NotAStream),
         };
         let number = |digits: &str| digits.parse().map_err(|_| NotAStream);
-        Ok(StreamId { card: number(card)?, device: number(device)?, way })
+        let id = StreamId { card: number(card)?, device: number(device)?, way };
+        // A number has other spellings, such as `+1`, which no node has.
+        if id.to_string() == name { Ok(id) } else { Err(NotAStream) }
     }
 }
 
@@ -63,8 +65,6 @@ impl FromStr for StreamId {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StreamInfo {
     pub id: StreamId,
-    /// Its card's short name, such as `Pro`: letters, digits, `_` and `-`.
-    pub name: String,
     /// The glasses it is part of, by their [`GlassesInfo::name`](crate::glasses::GlassesInfo).
     pub glasses: Option<String>,
 }
@@ -91,9 +91,8 @@ mod tests {
             assert_eq!(name.parse(), Ok(stream));
             assert_eq!(stream.to_string(), name);
         }
-        for not in
-            ["card0", "controlC0", "timer", "pcmC0D0", "pcmC0c", "pcmCxD0c", "pcmC0D0cp", "pcmC0D0é", ""]
-        {
+        let nodes = ["card0", "controlC0", "timer", "pcmC0D0", "pcmC0c", "pcmCxD0c", "pcmC0D0cp", "pcmC0D0é"];
+        for not in nodes.into_iter().chain(["pcmC+1D0c", "pcmC1D00c", ""]) {
             assert_eq!(not.parse::<StreamId>(), Err(NotAStream), "{not}");
         }
     }

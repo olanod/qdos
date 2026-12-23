@@ -61,9 +61,11 @@ ends ("Health and the watchdog").
   stream that another process has open as it comes is not announced, and the log says
   so. No app gets a card's controls, which reach all its streams: volume and switches
   are the system's, which leaves them as the card has them for now. A sound stream is
-  not taken back: the kernel opens it once, and ends its copies only with the card. So
-  the system keeps the one open file as long as the stream is there, and a holder that
-  passes a copy on trusts the other app with it for good.
+  not taken back: the kernel ends its copies only with the card, and opens most, USB's
+  among them, only once at a time. So the system keeps the one open file as long as the
+  stream is there, and a holder that passes a copy on trusts the other app with it for
+  good: if the holder then starts again, the stream is busy, and comes to it only once
+  its card comes anew.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets

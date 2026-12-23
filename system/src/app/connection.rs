@@ -94,10 +94,11 @@ pub type Open = Box<dyn FnMut(&Device) -> io::Result<(OwnedFd, OwnedFd)> + Send>
 /// - Glasses' is a copy of this open file, which claimed their model's interfaces.
 ///   Dropped, it releases them, and no copy may claim one again.
 /// - A sound stream's is a copy of this open file. The kernel has no revoke for it, only
-///   the card's end, and refuses a second open while any copy is open. So this one is
-///   kept as long as the stream is there ([`Held::stays`]), for the app to be sent a copy
-///   of it again. Dropped, at the end of the app's run, it leaves the app's own copy to
-///   the kill that follows; one passed on to another app keeps the stream busy.
+///   the card's end, and refuses a second open of most, USB's among them, while any copy
+///   is open. So this one is kept as long as the stream is there ([`Held::stays`]), for
+///   the app to be sent a copy of it again. Dropped, at the end of the app's run, it
+///   leaves the app's own copy to the kill that follows; one passed on to another app
+///   keeps the stream busy.
 struct Held {
     app: Name,
     device: Device,
@@ -420,7 +421,13 @@ impl Connection {
     fn give(&mut self, device: Device) -> Option<(Held, OwnedFd)> {
         let app = &self.app.name;
         let opened = match self.held.remove(&device).filter(Held::stays) {
-            Some(held) => held.file.try_clone().map(|sent| (held, sent)),
+            Some(held) => match held.file.try_clone() {
+                Ok(sent) => Ok((held, sent)),
+                Err(e) => {
+                    self.held.insert(device.clone(), held);
+                    Err(e)
+                }
+            },
             None => (self.open)(&device)
                 .map(|(file, sent)| (Held { app: app.clone(), device: device.clone(), file }, sent)),
         };
@@ -561,6 +568,7 @@ mod tests {
             let (file, writer): (OwnedFd, io::PipeWriter) = match device {
                 Device::Sound(id) => {
                     let node = node(*id);
+                    std::fs::create_dir_all(node.parent().unwrap())?;
                     let _ = std::fs::remove_file(&node);
                     mknodat(CWD, &node, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
                     let flags = OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -790,7 +798,7 @@ mod tests {
     }
 
     fn sounds(bus: &Bus, id: sound::StreamId) {
-        let info = sound::StreamInfo { id, name: "Pro".into(), glasses: None };
+        let info = sound::StreamInfo { id, glasses: None };
         bus.lock().retain(format!("sound/{id}"), sound::Event::Added(info));
     }
 
@@ -1019,10 +1027,10 @@ mod tests {
         }
     }
 
-    /// A sound stream opens once, and nothing takes back the app's copy. While its node
-    /// is there it comes again, after lost events, as the same open file, though the app
-    /// still holds its copy. Once the node is gone, the daemon lets go of it, and the
-    /// stream that comes next under its number is opened.
+    /// A busy sound stream does not open again, and nothing takes back the app's copy.
+    /// While its node is there it comes again, after lost events, as the same open file,
+    /// though the app still holds its copy. Once the node is gone, the daemon lets go of
+    /// it, and the stream that comes next under its number is opened.
     #[tokio::test]
     async fn a_sound_stream_that_is_there_comes_again_as_the_same_file() {
         let id = stream(7, Way::Microphone);
