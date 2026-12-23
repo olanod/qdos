@@ -235,7 +235,7 @@ it out, as the VMs have no GPU it draws with.
   ([typing.rs](../support/panels/src/typing.rs)). Once a press of a key is lost, as one
   elsewhere before the view took the Enter, the keys go to no view until a select, or
   an Escape, which does nothing else then ([views.rs](../shell/src/views.rs)). A dialog
-  that comes meanwhile has the focus only then. A scroll with
+  that comes meanwhile has the focus only once the gaze or Tab puts it there. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be

@@ -317,14 +317,14 @@ impl Kept {
     /// target; and once nothing is, back to where it was. The app is not told of what it asked
     /// for, but of what came of it otherwise. While the user is typing no app moves the focus, by
     /// asking, by another document, by what goes or by what comes over the rest: what they type
-    /// there shows and goes nowhere else, and the focus goes in what came over once they are
-    /// done.
+    /// there shows and goes nowhere else. Where it is once they are done, under what came over,
+    /// is in [`keys`](crate::keys).
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         // And one given since `received`, in the layout before this one.
         self.values.retain(|_, given| !given.is_due() || given.given_in == layout.version);
         let stands = layout.stands(self).0;
         let (over_all, on_it) = layout.over_all(&stands).unzip();
-        let changes = !self.typing.on && self.over_all != over_all;
+        let changes = self.over_all != over_all;
         if changes {
             self.over_all = over_all;
             self.close();
@@ -337,9 +337,12 @@ impl Kept {
         let other = mem::replace(&mut self.document, layout.version.document) != layout.version.document;
         let still = self.focus.filter(|&target| layout.place(target).is_some());
         if self.typing.on {
-            // `self.over_all` stays as it was, for the change to be seen once they are done; the
-            // focus may already have gone in what came over then.
-            self.before = over_all.or(self.over_all).and(self.before.or(self.focus));
+            // What came over is no change any more once they are done, so it gets no focus then.
+            self.before = match over_all {
+                Some(_) => self.before.or(self.focus),
+                // Nothing is to give the focus back, unless what they typed in went with it.
+                None => self.before.filter(|_| still.is_none()),
+            };
             return self.focus_on(still.filter(|_| !other));
         }
         let to = match layout.asked {
@@ -349,17 +352,17 @@ impl Kept {
         let live = layout.live(&stands);
         let here = |target: &Target| live.iter().any(|item| item.is(*target));
         let mut to = to.filter(here);
-        if changes {
-            let before = self.before.take().or(self.focus);
-            to = to.or_else(|| match over_all {
-                Some(node) => {
+        match over_all {
+            Some(node) if changes => {
+                self.before = self.before.or(self.focus);
+                to = to.or_else(|| {
                     let inside = layout.presses_in(on_it?).filter(|press| here(&press.target));
                     let close = inside.clone().find(|press| press.does == Does::Dismiss && press.target.node == node);
                     close.map(|press| press.target).or_else(|| first(inside))
-                }
-                None => before.filter(here),
-            });
-            self.before = before.filter(|_| over_all.is_some());
+                });
+            }
+            Some(_) => {}
+            None => to = to.or(self.before.take().filter(here)),
         }
         self.focus_on(to);
     }
