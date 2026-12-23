@@ -66,13 +66,6 @@
 //! ahead, as the user may go on for either. The loss of a key's repeat does not count, as of a
 //! held arrow while the head turns: who holds a key looks before typing on.
 //!
-//! An app that has something to settle with the user before it ends, as it declares by the
-//! command `CLOSE`, is asked to (`Views::close`), and has answered once it changes its document
-//! after it took that. As it may do so and never end, only a few closes in a row are for it: the
-//! user is warned if it has not answered by `ANSWERS`, or else at the next close, and the one
-//! after a warning ends it. Once the user goes on in the view, by a key or a select, it is as if
-//! it had not been asked.
-//!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
 //! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
 //! what an app says is never logged. A panic ends the shell, as the release profile
@@ -99,7 +92,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    CLOSE, Client, Drawing, Error, Received,
+    Client, Drawing, Error, Received,
     s4_protocol::{NodeId, UiEvent},
 };
 use spatial::{Cuboid, Volumes};
@@ -124,8 +117,6 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: f32 = 4.0;
-/// How long an app that is asked to close may show nothing, before the user is warned.
-const ANSWERS: Duration = Duration::from_secs(1);
 /// The size of the chrome, the em in pixels, a view's body text's, as its colour is what
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
@@ -149,14 +140,11 @@ struct Handover {
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// the next keys are for it alone after the last it took, as the user was typing in the view or
-/// they are for none; whether its app is to be asked before it is ended, and answered as it
-/// last was; and the CPU time it took, in nanoseconds.
+/// they are for none, and the CPU time it took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
     holds: AtomicBool,
-    settles: AtomicBool,
-    answered: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -181,9 +169,18 @@ pub struct Views {
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A desktop's clipboard. A view's thread asks for it, and waits, so that the keys after a paste
+/// come after it.
+pub trait Clipboard: Send + Sync {
+    fn copy(&self, text: String);
+    /// The text there, if any comes soon.
+    fn paste(&self) -> Option<String>;
+}
 
 /// An app's view, kept by its thread.
 struct AppView {
@@ -194,17 +191,8 @@ struct AppView {
     told: Option<Gaze>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
-    /// If its app was asked to close, since the user last did anything in it.
-    asked: Option<Asked>,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
-}
-
-/// That an app was asked to close: when the user is warned that the next close ends it, unless it
-/// answers before; but whether it does or not, if it was asked `again`.
-struct Asked {
-    warns: Instant,
-    again: bool,
 }
 
 /// What the shell gives a view's thread.
@@ -222,8 +210,6 @@ enum Input {
     Scroll(Gaze, f64),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
-    /// The app is asked to close.
-    Close,
 }
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
@@ -275,7 +261,7 @@ impl AppView {
     /// Gives its thread `input`, a key or a select: false if too many wait, which drops it.
     fn give(&mut self, input: Input) -> bool {
         // The user is here again.
-        (self.left, self.asked) = (false, None);
+        self.left = false;
         self.shared.waiting.fetch_add(1, Ordering::Relaxed);
         let given = self.inputs.give(input);
         if !given {
@@ -287,21 +273,16 @@ impl AppView {
     fn ended(&self) -> bool {
         lock(&self.shared).ended
     }
-
-    /// When the user is warned that the next close ends its app, if they are to be.
-    fn warns(&self) -> Option<Instant> {
-        let asked = self.asked.as_ref().filter(|_| !self.ended())?;
-        (asked.again || !self.shared.answered.load(Ordering::Relaxed)).then_some(asked.warns)
-    }
 }
 
 impl Views {
     /// None yet, for a window. A pointer stands for the gaze there: where it rests, the focus
     /// goes neither into a field nor out of one, so that what is typed goes where a click or a
     /// key put it. And each view calls `wake` once what it shows changed, from a thread of its
-    /// own.
-    pub fn for_window(wake: impl Fn() + Send + Sync + 'static) -> Views {
-        Views { pointer: true, wake: Some(Arc::new(wake)), ..Views::default() }
+    /// own. What is copied and pasted goes by the `clipboard`.
+    pub fn for_window(wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Views {
+        let (wake, clipboard) = (Some(Arc::new(wake) as Wake), Some(Arc::new(clipboard) as Arc<dyn Clipboard>));
+        Views { pointer: true, wake, clipboard, ..Views::default() }
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -316,7 +297,8 @@ impl Views {
             eprintln!("App {app}: no panel is free for its view");
             return;
         };
-        let viewer = Viewer { pointer: self.pointer, wake: self.wake.clone(), ..Viewer::new(panel, app) };
+        let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
+        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -326,7 +308,7 @@ impl Views {
             Ok(inputs) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
                 let (app, spent) = (app.into(), Duration::ZERO);
-                self.views[panel] = Some(AppView { app, shared, inputs, told: None, left: false, asked: None, spent });
+                self.views[panel] = Some(AppView { app, shared, inputs, told: None, left: false, spent });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
@@ -419,38 +401,6 @@ impl Views {
         shown
     }
 
-    /// Asks each app to close that has something to settle with the user before it ends
-    /// ([`s4_conduit::CLOSE`]): the panels and the names of those to wait for, until they have
-    /// ended. None if all may end now: an app that the user was warned of is not waited for.
-    pub fn close(&mut self) -> Vec<(usize, &str)> {
-        let now = Instant::now();
-        let mut settle = Vec::new();
-        for (panel, view) in self.views.iter_mut().enumerate() {
-            let settles = |view: &&mut AppView| view.shared.settles.load(Ordering::Relaxed) && !view.ended();
-            let Some(view) = view.as_mut().filter(settles) else { continue };
-            match view.warns() {
-                Some(warned) if warned <= now => continue,
-                // It was only just asked, as by a double click.
-                Some(_) => {}
-                None => {
-                    let again = view.asked.is_some();
-                    view.asked = Some(Asked { warns: if again { now } else { now + ANSWERS }, again });
-                    view.shared.answered.store(false, Ordering::Relaxed);
-                    // One with no room for that does not answer either.
-                    view.inputs.give(Input::Close);
-                }
-            }
-            settle.push((panel, view.app.as_str()));
-        }
-        settle
-    }
-
-    /// The app that the next close is to end, if any, and from when on, for the user to be warned.
-    pub fn warns(&self) -> Option<(&str, Instant)> {
-        let views = self.views.iter().flatten();
-        views.filter_map(|view| Some((view.app.as_str(), view.warns()?))).min_by_key(|&(_, warned)| warned)
-    }
-
     /// Each view's app, and the CPU time its thread took since the last call, or
     /// since it started.
     pub fn spent(&mut self) -> Vec<(&str, Duration)> {
@@ -471,6 +421,7 @@ struct Viewer {
     /// As of the `Views`.
     pointer: bool,
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
@@ -493,9 +444,6 @@ struct Viewer {
     changed: bool,
     posed: bool,
     next_draw: Instant,
-    /// Whether the app is still to be asked to close, and the event that did, until it answers.
-    close: bool,
-    asked: Option<u64>,
 }
 
 /// How far in front of the panel a level is, or from the left what goes over in a node; and
@@ -526,12 +474,11 @@ impl Viewer {
                 handover: Mutex::new(handover),
                 waiting: AtomicU64::new(0),
                 holds: AtomicBool::new(false),
-                settles: AtomicBool::new(false),
-                answered: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
             wake: None,
+            clipboard: None,
             shown: None,
             kept: Kept::default(),
             lost: false,
@@ -543,8 +490,6 @@ impl Viewer {
             changed: false,
             posed: false,
             next_draw: Instant::now(),
-            close: false,
-            asked: None,
         }
     }
 
@@ -568,7 +513,7 @@ impl Viewer {
         loop {
             let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
             // One there was no room for.
-            let report = (self.kept.is_due() || self.close).then(|| Instant::now() + RELAYOUT);
+            let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
             let due = [layout, draw, self.dwell.map(|(_, at)| at), report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
@@ -595,9 +540,7 @@ impl Viewer {
                 self.draw_volumes();
             }
             self.dwelt(Instant::now());
-            if self.report(&mut client)? && self.close {
-                self.close = !self.ask(&mut client)?;
-            }
+            self.report(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
         }
@@ -614,10 +557,6 @@ impl Viewer {
                 Some(Received::Document) => {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
-                    self.shared.settles.store(close(client).is_some(), Ordering::Relaxed);
-                    if self.asked.is_some_and(|asked| client.acknowledged() >= asked) {
-                        self.answered();
-                    }
                     self.changed = true;
                     break;
                 }
@@ -681,8 +620,23 @@ impl Viewer {
                     if !self.lost && self.shown.is_some() && (faced || self.kept.typing()) =>
                 {
                     let elsewhere = !faced && key != Key::Escape;
+                    let clipboard = self.clipboard.clone();
                     drawn |=
-                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
+                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| match (key, clipboard) {
+                            (Key::Copy, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                None
+                            }
+                            (Key::Cut, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                layout.key(view, kept, Key::Delete)
+                            }
+                            (Key::Paste, Some(clipboard)) => {
+                                layout.paste(view, kept, || clipboard.paste());
+                                None
+                            }
+                            _ => layout.key(view, kept, key),
+                        })?;
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
@@ -710,7 +664,6 @@ impl Viewer {
                     self.shared.holds.store(false, Ordering::Relaxed);
                     drawn |= self.draw();
                 }
-                Input::Close => self.close = true,
             }
         }
         if drawn {
@@ -829,26 +782,6 @@ impl Viewer {
         }
     }
 
-    /// Asks the app to close, if it still has something to settle: false if there was no room.
-    fn ask(&mut self, client: &mut Client) -> Result<bool, &'static str> {
-        let (Some(close), Some(drawing)) = (close(client), client.drawing()) else {
-            self.answered();
-            return Ok(true);
-        };
-        self.asked = match client.try_send(close, drawing) {
-            Ok(sequence) => sequence,
-            Err(Error::Stale) => None,
-            Err(e) => return Err(ended(&e)),
-        };
-        Ok(self.asked.is_some())
-    }
-
-    /// Takes it that the app answered, or has nothing to.
-    fn answered(&mut self) {
-        self.asked = None;
-        self.shared.answered.store(true, Ordering::Relaxed);
-    }
-
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
     /// notice, if it ended before it was drawn.
     fn hand_over(&mut self, ended: bool) {
@@ -907,13 +840,6 @@ impl Viewer {
     fn left_out(&self, drawn: &spatial::Drawn) -> bool {
         self.shown.as_ref().is_some_and(|shown| shown.view.cut() || drawn.cut)
     }
-}
-
-/// What asks the app of `client` to close, if its document says that it is to be asked.
-fn close(client: &Client) -> Option<UiEvent> {
-    let root = &client.documents().document()?.root;
-    let close = root.interaction.commands.iter().find(|command| command.enabled && command.id.as_str() == CLOSE)?;
-    Some(UiEvent::Invoke { node: root.id, command: close.id.clone() })
 }
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
@@ -1171,40 +1097,6 @@ pub(crate) mod tests {
         fn subscriptions(&self) -> Subscriptions<()> {
             let subscriptions = Subscriptions::new();
             if self.0 < TICKS { subscriptions.timer("tick", 1, |_| ()) } else { subscriptions }
-        }
-    }
-
-    /// A page that changes all the time, with the command `CLOSE` on its root, or in it, and
-    /// whether that is enabled; and how often the app was asked to close, which it says.
-    #[derive(Clone)]
-    struct Draft {
-        on_root: bool,
-        enabled: bool,
-        asked: Arc<AtomicU64>,
-        ticks: u32,
-    }
-
-    impl App for Draft {
-        /// Whether it is asked to close, or else a tick.
-        type Message = bool;
-
-        fn view(&self, _context: &ViewContext) -> s4_rui::View<bool> {
-            let close = Command::new(CLOSE, "Close", true).unwrap().enabled(self.enabled);
-            let page = view::column().text(format!("{} {}", self.asked.load(Ordering::Relaxed), self.ticks));
-            s4_rui::View::new(if self.on_root {
-                page.command(close).unwrap()
-            } else {
-                page.child(view::column().command(close).unwrap().build())
-            })
-        }
-
-        fn update(&mut self, asked: bool, _cx: &mut Cx<bool>) {
-            self.ticks += 1;
-            self.asked.fetch_add(asked.into(), Ordering::Relaxed);
-        }
-
-        fn subscriptions(&self) -> Subscriptions<bool> {
-            Subscriptions::new().timer("tick", 20, |_| false)
         }
     }
 
@@ -1900,7 +1792,7 @@ pub(crate) mod tests {
     fn unserved(panel: usize, inputs: Giver) -> AppView {
         let shared = Viewer::new(panel, "app").shared;
         let (told, spent) = (None, Duration::ZERO);
-        AppView { app: "app".into(), shared, inputs, told, left: false, asked: None, spent }
+        AppView { app: "app".into(), shared, inputs, told, left: false, spent }
     }
 
     /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
@@ -2434,62 +2326,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// An app is asked to close if its root says so; at the next close it is once more, and the
-    /// user is warned, though it answers; and the one after that ends it. But not once the user
-    /// went on in it.
-    #[test]
-    fn an_app_with_something_to_settle_is_asked_to_close() {
-        for (on_root, enabled) in [(true, true), (true, false), (false, true)] {
-            let app = Draft { on_root, enabled, asked: Arc::default(), ticks: 0 };
-            let mut views = Views::default();
-            let mut server = connect(&mut views, "notes", app.clone());
-            assert_eq!(views.close(), [], "it has shown nothing");
-            until(&views, &mut [&mut server], |shown| says(shown, 0, "notes", None));
-            if !(on_root && enabled) {
-                assert_eq!(views.close(), []);
-                continue;
-            }
-            for times in [1, 3] {
-                assert_eq!(views.close(), [(0, "notes")]);
-                let asked = |times| app.asked.load(Ordering::Relaxed) == times;
-                until(&views, &mut [&mut server], |_| asked(times) && views.warns().is_none());
-                assert_eq!(views.close(), [(0, "notes")]);
-                until(&views, &mut [&mut server], |_| asked(times + 1));
-                assert!(views.warns().is_some_and(|(name, warned)| name == "notes" && warned <= Instant::now()));
-                if times == 1 {
-                    views.key(0, Key::Tab, false);
-                }
-            }
-            assert_eq!(views.close(), []);
-        }
-    }
-
-    /// Of one that doesn't answer the user is warned after a while, and only then it is given up;
-    /// one whose view ended is not waited for.
-    #[test]
-    fn an_app_that_does_not_answer_is_given_up() {
-        let app = Draft { on_root: true, enabled: true, asked: Arc::default(), ticks: 0 };
-        let mut views = Views::default();
-        let mut servers = ["notes", "peas"].map(|name| connect(&mut views, name, app.clone()));
-        until(&views, &mut servers.each_mut(), |shown| (0..2).all(|n| says(shown, n, ["notes", "peas"][n], None)));
-        for _ in 0..2 {
-            assert_eq!(views.close(), [(0, "notes"), (1, "peas")]);
-        }
-        let [notes, mut peas] = servers;
-        drop(notes);
-        until(&views, &mut [], |shown| says(shown, 0, "notes", Some("stopped")));
-        let (name, warned) = views.warns().unwrap();
-        assert_eq!(name, "peas");
-        thread::sleep(warned.saturating_duration_since(Instant::now()));
-        assert_eq!(views.close(), []);
-        until(&views, &mut [&mut peas], |_| views.warns().is_none());
-        assert_eq!(app.asked.load(Ordering::Relaxed), 1);
-    }
-
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_window(|| ()), [|field| field; 2]);
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), [|field| field; 2]);
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);
@@ -2497,6 +2337,34 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab]);
         two.keys(0, &typing("b"));
         two.gets(0, "b", 0);
+    }
+
+    /// A clipboard with a text in it.
+    #[derive(Default)]
+    struct Board(Mutex<String>);
+
+    impl Clipboard for Board {
+        fn copy(&self, text: String) {
+            *self.0.lock().unwrap() = text;
+        }
+
+        fn paste(&self) -> Option<String> {
+            Some(self.0.lock().unwrap().clone())
+        }
+    }
+
+    /// In a window what is typed is cut and copied, and pasted in another view, in order with the
+    /// keys around it; but not a password, which stays as it is.
+    #[test]
+    fn a_window_s_fields_share_a_clipboard() {
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), [|field| field, Field::password]);
+        two.on_fields();
+        two.keys(0, &typing("seed"));
+        two.keys(0, &[Key::All, Key::Cut, Key::Char('x'), Key::Paste, Key::Char('y'), Key::Paste]);
+        two.gets(0, "xseedyseed", 0);
+        two.keys(0, &[Key::Escape]);
+        two.keys(1, &[Key::Paste, Key::Char('s'), Key::All, Key::Copy, Key::Cut, Key::Right, Key::Paste]);
+        two.gets(1, "seedsseed", 0);
     }
 
     /// The keys go to the view the user types in, wherever the head turns at once, from one of

@@ -3,8 +3,9 @@
 //! pulls the ring of them round, as a swipe sideways does; it comes to rest at the nearest
 //! that shows anything, where the keys go.
 //!
-//! Nothing is drawn while nothing changes: the views wake the window as they change, and
-//! [`Front::due`] says whether what is seen of them did.
+//! While nothing changes, only the world behind the panels, if there is one, goes on, a few
+//! pictures a second, and none while the window is hidden. The views wake the window as they
+//! change, and [`Front::due`] says whether what is seen of them did.
 
 use std::{
     array, mem,
@@ -16,15 +17,18 @@ use panels::{Gaze, Key};
 use qdos_shell::{
     Result, clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
-    views::{Views, notice},
+    views::{Clipboard, Views, notice},
 };
 use rustix::time::ClockId;
 
 use crate::look::Look;
 
-/// The colour behind the panels: of an overcast sky, dark enough for the shell's lines beside
-/// them, which are light.
-const SKY: [f32; 4] = [0.30, 0.38, 0.39, 1.0];
+/// The colour behind the panels without a world, or until it is made: about its sky's.
+const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
+/// How long until the world behind the panels is drawn again. Its clouds drift, and the shade on
+/// its floor sways, by a pixel or two at most in that time, and their edges are soft. It is also
+/// how the world comes to show once its pictures are computed, which nothing else tells of.
+const WORLD: Duration = Duration::from_millis(100);
 /// How long after a swipe's last step the ring is still held where it is.
 const HELD: Duration = Duration::from_millis(150);
 /// How long until a view that could not be told where the pointer is, is told again.
@@ -47,11 +51,14 @@ pub struct Front {
     /// When the last frame was that turned the ring, unless it rests.
     turning: Option<Instant>,
     drawn: Option<Drawn>,
+    /// Whether the window is out of sight.
+    hidden: bool,
 }
 
-/// What the window shows: from where, what is seen on each panel, and whether that moves by
-/// the time.
+/// What the window shows: since when, from where, what is seen on each panel, and whether that
+/// moves by the time.
 struct Drawn {
+    at: Instant,
     look: Look,
     seen: [Option<Shown>; PANELS],
     moves: bool,
@@ -59,10 +66,10 @@ struct Drawn {
 
 impl Front {
     /// A window of `size`, with no views yet. Each calls `wake`, from a thread of its own, once
-    /// a frame may be due for it.
-    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static) -> Front {
+    /// a frame may be due for it. They copy to the `clipboard` and paste from it.
+    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Front {
         Front {
-            views: Views::for_window(wake),
+            views: Views::for_window(wake, clipboard),
             said: None,
             look: Look::new(size),
             open: [false; PANELS],
@@ -72,6 +79,7 @@ impl Front {
             turned: 0.0,
             turning: None,
             drawn: None,
+            hidden: false,
         }
     }
 
@@ -86,25 +94,13 @@ impl Front {
         self.said = Some((self.look.panel, notice(self.look.panel, text)));
     }
 
-    /// Asks the apps to close that have something to settle with the user before they end, and
-    /// turns to one: the names of those to wait for, or none if all may end now.
-    pub fn close(&mut self) -> Vec<String> {
-        let settle = self.views.close();
-        if let Some(&(first, _)) = settle.first()
-            && !settle.iter().any(|&(panel, _)| panel == self.look.panel)
-        {
-            self.look.panel = first;
-        }
-        settle.into_iter().map(|(_, name)| name.into()).collect()
-    }
-
-    /// The app that the next close is to end, if any, and from when on, for the user to be warned.
-    pub fn warns(&self) -> Option<(&str, Instant)> {
-        self.views.warns()
-    }
-
     pub fn resize(&mut self, size: [u32; 2]) {
         self.look.resize(size);
+    }
+
+    /// The window went out of sight, or came back.
+    pub fn hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
     }
 
     /// The pointer moved to `at`, or left the window.
@@ -158,8 +154,9 @@ impl Front {
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
-    /// the window shows changed, or later; or not before something else happens.
-    pub fn due(&mut self) -> Option<Instant> {
+    /// the window shows changed; or later, as its `world` goes on, if it has one; or none while it
+    /// is hidden.
+    pub fn due(&mut self, world: bool) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
         let told = self.views.gaze(panel, gaze);
@@ -176,11 +173,10 @@ impl Front {
         };
         let as_drawn =
             |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
-        if !self.drawn.as_ref().is_some_and(as_drawn) {
-            return Some(now);
-        }
+        let changed = (!self.drawn.as_ref().is_some_and(as_drawn)).then_some(now);
         let again = (!told).then(|| now + AGAIN);
-        [self.turns(), again].into_iter().flatten().min()
+        let world = self.drawn.as_ref().filter(|_| world).map(|drawn| drawn.at + WORLD);
+        [changed, self.turns(), again, world].into_iter().flatten().min().filter(|_| !self.hidden)
     }
 
     /// When the ring turns on to the panel it is to rest at, unless it is there, or pulled.
@@ -201,7 +197,7 @@ impl Front {
         let scene = Scene { background: SKY, reticle: false, ..scene };
         let moves = scene.moves();
         let shown = draw(&scene)?;
-        self.drawn = shown.then_some(Drawn { look: self.look, seen, moves });
+        self.drawn = shown.then_some(Drawn { at: now, look: self.look, seen, moves });
         Ok(())
     }
 
@@ -242,10 +238,7 @@ pub(crate) mod tests {
 
     use qdos::{CONNECTION_FD, System};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
-    use s4_conduit::{
-        CLOSE,
-        s4_rui::{self, App, Cx, ListItem, ViewContext, view},
-    };
+    use s4_conduit::s4_rui::{self, App, Cx, ListItem, ViewContext, view};
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -257,9 +250,19 @@ pub(crate) mod tests {
     /// How long nothing comes from an app at rest: longer than a dwell and what it brings.
     const QUIET: Duration = Duration::from_millis(400);
 
+    /// A clipboard with nothing in it.
+    struct Empty;
+
+    impl Clipboard for Empty {
+        fn copy(&self, _: String) {}
+
+        fn paste(&self) -> Option<String> {
+            None
+        }
+    }
+
     /// A list, which says which row is pressed, and all that were. In its place it has a spinner
-    /// after the first, and after the fourth a switch, which counts as that row. Once the sixth is,
-    /// it is asked before it is closed, which counts as the seventh.
+    /// after the first, and after the fourth a switch, which counts as that row.
     struct Rows(Vec<u64>);
 
     impl App for Rows {
@@ -270,7 +273,6 @@ pub(crate) mod tests {
             s4_rui::View::new(match self.0.last() {
                 Some(0) => view::column().child(view::spinner()).build(),
                 Some(3) => view::column().child(view::switch("Lamp", self.0.len().is_multiple_of(2), |_| 3)).build(),
-                Some(5) => view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build(),
                 _ => view::list(rows, std::convert::identity).build(),
             })
         }
@@ -317,7 +319,7 @@ pub(crate) mod tests {
         let wake = move || {
             let _ = wake.send(());
         };
-        let (mut front, mut apps) = (Front::new(size, wake.clone()), Apps::default());
+        let (mut front, mut apps) = (Front::new(size, wake.clone(), Empty), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
             let mut app = app("ends");
@@ -345,7 +347,7 @@ pub(crate) mod tests {
     /// Draws each frame that is due, until none is: how many.
     fn draw(front: &mut Front) -> usize {
         let mut frames = 0;
-        while let Some(at) = front.due() {
+        while let Some(at) = front.due(false) {
             thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
             front.frame(|_| Ok(true)).unwrap();
             frames += 1;
@@ -384,7 +386,7 @@ pub(crate) mod tests {
         assert_eq!(pressed.recv_timeout(SOON), Ok(1));
         // Six rows, of two lines each.
         front.wheel(12.0);
-        front.due();
+        front.due(false);
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
         front.key(Key::Down, false);
@@ -415,21 +417,6 @@ pub(crate) mod tests {
         assert!(pressed.iter().all(|pressed| pressed.try_recv().is_err()));
     }
 
-    /// As the window closes it turns to the app that is asked first, where that asks the user.
-    #[test]
-    fn the_app_asked_to_close_is_seen() {
-        let (mut front, woken, _apps, [_, pressed]) = rows(["one", "two"], WIDE);
-        assert_eq!(front.close(), [""; 0]);
-        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
-        click(&mut front, WIDE, beside, row(5.0));
-        assert_eq!(pressed.recv_timeout(SOON), Ok(5));
-        click(&mut front, WIDE, 0, row(1.0));
-        rest(&mut front, &woken);
-        assert_eq!((front.look.panel, front.close()), (0, vec!["two".into()]));
-        assert_eq!(front.look.panel, beside);
-        assert_eq!(pressed.recv_timeout(SOON), Ok(6));
-    }
-
     /// Nothing is drawn of an app at rest, nor for a pointer that changes nothing. What it
     /// rests on, a key, and a new size are drawn, and then nothing again.
     #[test]
@@ -438,7 +425,7 @@ pub(crate) mod tests {
         rest(&mut front, &woken);
         let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, [x, y])));
         point(&mut front, 200.0, 100.0);
-        assert_eq!(front.due(), None);
+        assert_eq!(front.due(false), None);
         woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
@@ -452,12 +439,29 @@ pub(crate) mod tests {
         assert_eq!(draw(&mut front), 1, "as it did not show");
     }
 
+    /// At rest only the world, if there is one, goes on, a few pictures a second; and not while
+    /// the window is hidden, whatever happens, until it is back.
+    #[test]
+    fn the_world_goes_on_while_it_is_seen() {
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        rest(&mut front, &woken);
+        let start = Instant::now();
+        front.frame(|_| Ok(true)).unwrap();
+        assert!(front.due(true).is_some_and(|at| at >= start + WORLD && at <= Instant::now() + WORLD));
+        front.hidden(true);
+        front.key(Key::Down, false);
+        woken.recv_timeout(SOON).expect("the next row has the focus");
+        assert_eq!(front.due(true), None);
+        front.hidden(false);
+        assert!(front.due(true).is_some_and(|at| at <= Instant::now()));
+    }
+
     /// With no app, that is drawn once.
     #[test]
     fn a_window_with_no_app_rests() {
-        let mut front = Front::new(SIZE, || ());
+        let mut front = Front::new(SIZE, || (), Empty);
         front.frame(|_| Ok(true)).unwrap();
-        assert_eq!(front.due(), None);
+        assert_eq!(front.due(false), None);
     }
 
     /// What is said takes the place of all views, which are used no more, and is drawn once.
@@ -482,7 +486,7 @@ pub(crate) mod tests {
         while frames < 20 {
             front.frame(|_| Ok(true)).unwrap();
             frames += 1;
-            if front.due().is_none() {
+            if front.due(false).is_none() {
                 woken.recv_timeout(SOON).expect("it turns");
                 frames = 0;
             }
@@ -512,7 +516,7 @@ pub(crate) mod tests {
     fn a_busy_view_is_told_later() {
         let busy = Arc::new(Mutex::new(()));
         let (held, gate) = (busy.lock().unwrap(), busy.clone());
-        let mut front = Front::new(SIZE, move || drop(gate.lock()));
+        let mut front = Front::new(SIZE, move || drop(gate.lock()), Empty);
         // No app is at the other end, of which the view's thread is to tell the window: it is
         // kept there, and takes nothing it is given.
         let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
@@ -521,7 +525,7 @@ pub(crate) mod tests {
         let mut points = [600.0, 640.0].into_iter().cycle();
         let mut moved = |front: &mut Front| {
             front.point(points.next().map(|x| [x, 400.0]));
-            front.due().inspect(|_| front.frame(|_| Ok(true)).unwrap())
+            front.due(false).inspect(|_| front.frame(|_| Ok(true)).unwrap())
         };
         while moved(&mut front).is_none_or(|at| at <= Instant::now()) {
             assert!(start.elapsed() < SOON);
@@ -537,7 +541,7 @@ pub(crate) mod tests {
         let start = Instant::now();
         front.swipe([300.0, 0.0]);
         front.frame(|_| Ok(true)).unwrap();
-        assert!(front.due() >= Some(start + HELD));
+        assert!(front.due(false) >= Some(start + HELD));
         draw(&mut front);
         assert!(front.look.rests());
     }

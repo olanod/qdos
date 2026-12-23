@@ -320,16 +320,25 @@ it out, as the VMs have no GPU it draws with.
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. It draws only while something
-  that is seen changes or moves. Each app is a process, started with its connection as the
-  system does, and a conduit to the shell is all it gets on it
-  ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
-  the last ended, the window closes, unless one crashed: then it says which, and stays. As
-  the user closes it, an app that has something unsaved is asked to end itself, and may ask
-  the user first ([`CLOSE`](../support/s4-conduit/src/lib.rs)). If it shows nothing for a
-  second, or the user closes the window once more, the title says that the next time ends
-  it. The GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
+  into a field nor out of one: that takes a click or a key. Behind the panels is a world of a
+  floor and a sky ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say
+  there is none, or the desktop has no GPU and draws with the processor: then a plain colour
+  is there. The world is drawn first and without depth, so that it hides nothing. Its four
+  pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
+  of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
+  then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
+  pictures a second for them, and none while it is minimised, nor on Wayland while it is out
+  of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
+  started with its connection as the system does, and a conduit to the shell is all it gets
+  on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
+  the last ended, the window closes, unless one crashed: then it says which, and stays. The
+  GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
+  ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
+  ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
+  text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
+  is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
+  neither does so with a password; Ctrl+V pastes
+  ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.
 
