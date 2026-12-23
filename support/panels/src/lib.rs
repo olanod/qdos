@@ -141,6 +141,25 @@ pub fn wrap(text: &str, width: f32) -> impl Iterator<Item = Line<'_>> {
     })
 }
 
+/// What ends a text that was cut.
+const CUT: &str = "…";
+
+/// What is left of `text` on one line at most `width` ems wide with [`CUT`] after it, or None
+/// if all of it fits.
+fn cut(text: &str, width: f32) -> Option<&str> {
+    let line = text.lines().next().unwrap_or_default();
+    if line.len() == text.len() && measure(text) <= width {
+        return None;
+    }
+    let mut left = width - measure(CUT);
+    let over = |&(_, c): &(usize, char)| {
+        left -= glyph(c).advance;
+        left < 0.0
+    };
+    let end = line.char_indices().find(over).map_or(line.len(), |(end, _)| end);
+    Some(line.get(..end).unwrap_or_default().trim_end())
+}
+
 /// Where breaks may be: any space but the no-break ones.
 fn breaks(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{A0}' | '\u{2007}' | '\u{202F}')
@@ -349,6 +368,24 @@ mod tests {
         assert_eq!(measure("00"), 2.0 * CH);
         assert!((measure("Hello world") - (measure("Hello") + glyph(' ').advance + measure("world"))).abs() < 1e-5);
         assert_eq!(measure("\u{FFFD}"), measure("😀"));
+    }
+
+    /// A line too long is cut where a "…" still fits after it, and one of many after the first.
+    #[test]
+    fn a_line_is_cut_to_its_width() {
+        let text = "Bench, with a back";
+        let whole = measure(text);
+        assert_eq!(cut(text, whole), None);
+        assert_eq!(cut("Bench\nwith a back", whole), Some("Bench"));
+        assert_eq!(cut(text, 0.0), Some(""));
+        for tenths in 1..10 {
+            let width = whole * tenths as f32 / 10.0;
+            let kept = cut(text, width).unwrap();
+            assert!(measure(kept) + measure("…") <= width && !kept.ends_with(' '), "{kept:?} in {width}");
+            // No more of it fits, but for a space.
+            let more = &text[..text.len().min(kept.len() + 2)];
+            assert!(measure(more) + measure("…") > width, "{more:?} in {width}");
+        }
     }
 
     /// Text breaks at newlines, and between words where the next would not fit;

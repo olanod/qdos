@@ -28,8 +28,8 @@ use std::mem;
 use s4_protocol::NodeId;
 
 use crate::{
-    Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, glyph,
-    layout::{CUT, Field, Layout, PILL_QUADS, Surface, Text, What},
+    CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
+    layout::{Field, Layout, PILL_QUADS, Surface, Text, What},
     measure, quads, typing,
 };
 
@@ -163,26 +163,13 @@ impl Left {
     }
 }
 
-/// `text`, or if it is wider than `width`, in ems, its start and `CUT`.
-fn cut(text: String, width: f32) -> String {
-    if measure(&text) <= width {
-        return text;
-    }
-    let mut room = width - measure(CUT);
-    let fits = |c: &char| {
-        room -= glyph(*c).advance;
-        room >= 0.0
-    };
-    text.chars().take_while(fits).chain(CUT.chars()).collect()
-}
-
 impl Pen {
     /// Draws `what`, its box at `rect` and inside its padding `content`, on what is
     /// filled with `ground`. None once the view is full.
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
             // A field's text is not the layout's to say.
-            What::Scroll | What::Volume | What::Field(_) => Some(()),
+            What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
             What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: role.color() }),
@@ -203,7 +190,10 @@ impl Pen {
             Role::Faint => (field.placeholder.clone(), role),
             _ => (field.placeholder.clone(), PLACEHOLDER),
         };
-        let text = if at.is_none() { cut(text, (right - left) / size) } else { text };
+        let text = match cut(&text, (right - left) / size) {
+            Some(kept) if at.is_none() => [kept, CUT].concat(),
+            _ => text,
+        };
         let beyond = (wide(&text) + CARET - (right - left)).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * (right - left)).clamp(0.0, beyond));
         let (mut pen, before) = (left - past, self.level.ink.len());
@@ -488,6 +478,7 @@ impl Layout {
                     open.push(i);
                     self.within(item, offsets.get(i).copied().unwrap_or_default() as f32, within, kept)
                 }
+                (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
                     clip: if holds { intersect(clip, rect) } else { clip },

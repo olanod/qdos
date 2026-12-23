@@ -28,6 +28,7 @@ mod choice;
 mod field;
 mod folds;
 mod form_field;
+mod link;
 mod listbox;
 mod looks;
 mod pagination;
@@ -42,6 +43,7 @@ mod splitter;
 mod status_bar;
 mod stepper;
 mod steps;
+mod table;
 mod tabs;
 mod toggle;
 
@@ -104,7 +106,7 @@ impl Tree {
             CoreWidget::Card => self.card(node, at),
             CoreWidget::Splitter => self.splitter(node, at),
             CoreWidget::Tabs => self.tabs(node, at),
-            CoreWidget::Table => self.other(node, at),
+            CoreWidget::Table => self.table(node, at),
             CoreWidget::Listbox => self.listbox(node, at),
             CoreWidget::Term => self.other(node, at),
             CoreWidget::WindowWorkspace => self.other(node, at),
@@ -143,10 +145,13 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, faint if it is disabled.
+    /// A text, faint if it is disabled, or else a link if it has an address.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
+        }
+        if let Some(href) = node.text("href").filter(|_| node.flag("disabled") != Some(true)) {
+            return self.link(node, href, at);
         }
         let text = node.text("text").unwrap_or_default();
         let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));

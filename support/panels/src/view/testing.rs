@@ -182,7 +182,7 @@ pub(crate) enum Mark<'a> {
 /// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
 pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
     let marks = layout.items.iter().filter_map(|item| match &item.what {
-        What::Box(Surface { fill: None, border: None, .. }) | What::Scroll | What::Volume => None,
+        What::Box(Surface { fill: None, border: None, .. }) | What::Clip | What::Scroll | What::Volume => None,
         What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),

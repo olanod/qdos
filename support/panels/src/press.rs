@@ -20,6 +20,8 @@ pub enum Part {
     /// The choice at an index, of all that the node has, as a list's row: an event names
     /// the node, and says the index.
     Item(u64),
+    /// The header of the column at an index, of a table.
+    Column(u64),
     /// What closes the item at an index.
     Close(u64),
     /// What takes the node's value down, or back.
@@ -43,7 +45,8 @@ pub(crate) struct Press {
     pub target: Target,
     /// What Tab stops at, once for all its targets, and the arrows walk in: the innermost
     /// of what S4 calls a composite that the target is in, as a tree's buttons are; or else
-    /// its own node, as always for an item, whose node is a group whatever it is in.
+    /// its own node, as always for an item, whose node is a group whatever it is in. A
+    /// table's headers are one beside its rows.
     pub group: NodeId,
     /// Whether it is the chosen one of its group, where Tab enters it.
     pub selected: bool,
@@ -51,18 +54,20 @@ pub(crate) struct Press {
 }
 
 /// What pressing a target does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Does {
     /// Activates its node.
     Activate,
-    /// Chooses its item, or closes it, by its node's action of this name, with the item's
-    /// index.
+    /// Chooses its item or its column, or closes the item, by its node's action of this name,
+    /// with the index.
     Choose(&'static str),
     /// Turns its node off if it is on, or else on, by [`TOGGLE`].
     Toggle,
     /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
     /// down, unless it is at that end.
     Step(Step),
+    /// Follows its node's link, to this address.
+    Follow(String),
 }
 
 /// A step of a node's value to the next of the values it stops at.
@@ -117,22 +122,24 @@ impl Press {
     /// What `key` presses while the focus is on it: it, or a fine step up or down of its
     /// node's value.
     pub fn by(&self, key: Key) -> Option<Self> {
-        let (part, step, every) = match (key, self.does) {
+        let (part, step, every) = match (key, &self.does) {
             (Key::Enter | Key::Space | Key::Select, _) => return Some(self.clone()),
             (Key::Up, Does::Step(step)) => (Part::More, step, step.fine?),
             (Key::Down, Does::Step(step)) => (Part::Less, step, step.fine?),
             _ => return None,
         };
-        Some(Press::new(self.target.node, part, Does::Step(Step { every, ..step })))
+        Some(Press::new(self.target.node, part, Does::Step(Step { every, ..*step })))
     }
 
     /// What pressing it sends the app, while its node shows `value`, if any.
     pub fn event(&self, value: Option<f64>) -> Option<UiEvent> {
         let Target { node, part } = self.target;
-        let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
-        match (self.does, part) {
+        let act = |name: &str, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
+        match (&self.does, part) {
             (Does::Activate, _) => Some(UiEvent::Activate { node }),
-            (Does::Choose(name), Part::Item(index) | Part::Close(index)) => act(name, Value::from(index)),
+            (Does::Choose(name), Part::Item(index) | Part::Column(index) | Part::Close(index)) => {
+                act(name, Value::from(index))
+            }
             (Does::Choose(_), _) => None,
             (Does::Step(step), part) => {
                 let to = step.after(value?, part == Part::More);
@@ -140,6 +147,7 @@ impl Press {
                 act(step.by, sent).filter(|_| value != Some(to))
             }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
+            (Does::Follow(href), _) => act("s4.link", Value::Text(href.clone())),
         }
     }
 }

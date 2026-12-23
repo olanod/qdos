@@ -3,45 +3,74 @@
 //! dimmed, and is not pressed.
 //! The height of the collection's own scroll is dropped.
 
-use s4_protocol::WidgetInstance;
-use taffy::Style;
+use s4_protocol::{LayoutSpec, WidgetInstance};
+use taffy::{JustifyContent, Style};
 
-use super::{Props, looks::*};
+use super::{Props, choice::chosen, looks::*};
 use crate::{
     Icon, Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Item, Surface, Tree, What},
     press::Press,
 };
+
+/// How what is in a row shares the room left: its check is at its end.
+pub(super) const SPREAD: Option<JustifyContent> = Some(JustifyContent::SPACE_BETWEEN);
 
 impl Tree {
     pub(super) fn listbox(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let [rows] = node.children.as_slice() else { return self.other(node, at) };
+        self.rows(node, rows, self.scroll(node, at), at, |tree, row, inside| {
+            let text = tree.text(row.text("text").unwrap_or_default(), tree.metrics.em, inside.role);
+            tree.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside).map(drop)
+        })
+    }
+
+    /// The `rows` of `list`, a list or a table, in a scroll set by `style`: `fill` adds what is
+    /// in each, across it.
+    pub(super) fn rows(
+        &mut self,
+        list: &WidgetInstance,
+        rows: &WidgetInstance,
+        style: Style,
+        at: At,
+        fill: impl Fn(&mut Self, &WidgetInstance, At) -> Option<()>,
+    ) -> Option<()> {
         let start = rows.virtualization.map_or(0, |rows| rows.start);
-        let value = Some(("selected", node.count("selected").map(|index| index as f64)));
-        let list = Item { value, slice: self.slice(rows), ..Item::new(Some(node.id), What::Scroll) };
-        let inside = self.add(list, self.scroll(node, at), at)?;
-        let mut rows = rows.children.iter().zip(start..=u64::MAX);
-        rows.try_for_each(|(row, index)| self.row(node, row, index, inside))
+        let value = Some(("selected", list.count("selected").map(|index| index as f64)));
+        let scroll = Item { value, slice: self.slice(rows), ..Item::new(Some(list.id), What::Scroll) };
+        let inside = self.add(scroll, style, at)?;
+        rows.children.iter().zip(start..=u64::MAX).try_for_each(|(row, index)| {
+            let inside = self.row(list, row, index, inside)?;
+            fill(self, row, inside)?;
+            // The room for its check is kept while it is not chosen, so that a list does not
+            // widen as its selection moves.
+            let check = chosen(index, ROOM, What::Icon(Icon::Check, Role::Text));
+            self.row_end(check, inside)
+        })
+    }
+
+    /// Adds a row's `check`, or its room, after all that is in the row.
+    pub(super) fn row_end(&mut self, check: Item, at: At) -> Option<()> {
+        self.add(check, square(self.metrics.em), at).map(drop)
     }
 
     /// The row `node` of `list`, chosen while the list's value is its `index`; a scroll
-    /// reveals the one the app selects. The room for its check is kept while it is not, so
-    /// that a list does not widen as its selection moves.
-    fn row(&mut self, list: &WidgetInstance, node: &WidgetInstance, index: u64, at: At) -> Option<()> {
-        let Metrics { line, em, .. } = self.metrics;
+    /// reveals the one the app selects.
+    fn row(&mut self, list: &WidgetInstance, node: &WidgetInstance, index: u64, at: At) -> Option<At> {
+        let line = self.metrics.line;
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
         let selected = list.count("selected") == Some(index);
         let press = Press::item(list.id, "selected", index).selected(selected);
-        let (press, chosen, role) = match node.flag("disabled") {
+        let (press, on, role) = match node.flag("disabled") {
             Some(true) => (None, QUIET, Role::Faint),
             _ => (Some(press), CHOSEN, Role::Text),
         };
-        let turned = |off, on| Item::turned(off, on, index as f64..=index as f64);
-        let row = Item { node: Some(node.id), press, ..turned(surface(Surface::default()), surface(chosen)) };
-        let inside = self.add(row, self.control(node.layout, at), at)?;
-        let text = self.text(node.text("text").unwrap_or_default(), em, role);
-        self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
-        self.add(turned(ROOM, What::Icon(Icon::Check, Role::Text)), square(em), inside).map(drop)
+        let row = chosen(index, surface(Surface::default()), surface(on));
+        let row = Item { node: Some(node.id), press, ..row };
+        // A table's row, one of cells, is laid out by its columns alone, so that they line up.
+        let layout = if node.children.is_empty() { node.layout } else { LayoutSpec::default() };
+        let style = Style { justify_content: SPREAD, ..self.control(layout, at) };
+        Some(self.add(row, style, at)?.look(1.0, role))
     }
 }
 
