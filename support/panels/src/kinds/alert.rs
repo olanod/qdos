@@ -53,8 +53,12 @@ impl Tree {
         let style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
         let texts = self.group(style, message)?;
         let body = if node.child_in("title").is_some() { Role::Muted } else { Role::Text };
-        self.slot(node, "title", 1.0, Role::Text, texts)?;
-        self.slot(node, "body", 1.0, body, texts)?;
+        // Each in a row, as S4 has them, so that what grows there grows across.
+        for (name, role) in [("title", Role::Text), ("body", body)] {
+            let Some(said) = node.child_in(name) else { continue };
+            let row = self.group(Style::default(), texts)?;
+            self.node(said, row.look(1.0, role))?;
+        }
         self.slot(node, "actions", 1.0, Role::Text, inside)
     }
 }
@@ -131,6 +135,19 @@ mod tests {
             let [plate, button] = filled(&layout)[..] else { panic!("{:?}", layout.items) };
             assert!(plate[0][0] >= 0.0 && plate[1][0] <= WIDTH, "{align:?}: {plate:?}");
             assert!(button[1][0] < plate[1][0] && button[1][1] < plate[1][1], "{align:?}: {button:?} in {plate:?}");
+        }
+    }
+
+    /// What takes the room left across a row has it in an alert too.
+    #[test]
+    fn what_grows_in_an_alert_grows_across() {
+        let grown = |text| view::column().width_units(0.0).grow(1.0).text(text);
+        let (title, body) = ("The pump has stopped", "The beds are dry since the morning");
+        let alert = view::alert(grown(body)).title(grown(title)).build();
+        let layout = laid_out(&document(view::column().child(alert)));
+        let [title, body] = [title, body].map(|text| rect_of(&layout, text));
+        for [[_, top], [right, bottom]] in [title, body] {
+            assert!(near(bottom - top, LINE) && right > 0.9 * WIDTH, "{title:?} {body:?}");
         }
     }
 
