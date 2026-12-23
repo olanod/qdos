@@ -8,6 +8,7 @@ mod clipboard;
 mod front;
 mod keys;
 mod look;
+mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
@@ -39,7 +40,8 @@ pub struct Settings {
     /// The name of the program's `.desktop` file, without that ending: the desktop has the
     /// window's icon from there, and groups its windows by it.
     pub id: String,
-    /// Its size as it opens, and the least it may have, in the desktop's own pixels.
+    /// Its size as it first opens, and then as it was last; and the least it may have. In the
+    /// desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
     /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
@@ -63,7 +65,8 @@ impl Settings {
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. Should one have crashed, this
 /// then fails, and the window says so once none is left.
-pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+    settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
@@ -179,7 +182,12 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.open = None;
+        let Some(closing) = self.open.take() else { return };
+        let window = &closing.window;
+        if !window.is_maximized() && window.fullscreen().is_none() {
+            let size = window.inner_size().to_logical::<u32>(window.scale_factor());
+            size::keep(&self.settings.id, size.into());
+        }
     }
 }
 

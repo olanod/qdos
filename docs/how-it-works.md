@@ -346,7 +346,8 @@ it out, as the VMs have no GPU it draws with.
   on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
   the last ended, the window closes, unless one crashed: then it says which, and stays. The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). In a field Ctrl+A selects all of the
+  ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
+  ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
   text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
   is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
   neither does so with a password; Ctrl+V pastes
