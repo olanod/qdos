@@ -3,14 +3,17 @@
 //! lowest and the highest of every few are drawn, and of bars the longest.
 
 use super::*;
-use crate::{CELL, DISC, LINE_HEIGHT, measure};
+use crate::{
+    DISC_CELL, LINE_HEIGHT, SPREAD,
+    layout::{Form, Plot, Series, Shape},
+    measure,
+};
 
 /// How wide a series' line is, the radius of what marks its points, and how far apart
-/// marks are at least; and how wide a grid's lines are; all in pixels.
-const WIDE: f32 = 3.0;
+/// marks are at least; all in pixels.
+const STROKE: f32 = 3.0;
 const MARK: f32 = 6.0;
 const APART: f32 = 40.0;
-const HAIRLINE: f32 = 2.0;
 /// The most steps a grid has, how high each is at least, in lines of its labels, and the
 /// most of the plot's width that these take.
 const STEPS: f32 = 4.0;
@@ -22,49 +25,6 @@ const AROUND: f32 = 0.6;
 /// How far apart points are drawn at least, in pixels, and how many of them at most, in all.
 const CLOSE: f32 = 3.0;
 const MAX_POINTS: usize = 1024;
-
-/// The values of a chart.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Plot {
-    pub form: Form,
-    pub series: Vec<Series>,
-    /// The em of its labels, in pixels.
-    pub size: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Form {
-    /// A line for each series, over each other, on a grid.
-    Lines,
-    /// The first series' bars, from zero: with their values, or on a grid.
-    Bars,
-    /// Lines alone, marked where they end.
-    Bare,
-}
-
-impl Plot {
-    /// The points of the series it shows.
-    fn points(&self) -> impl Iterator<Item = &f32> {
-        let shown = if self.form == Form::Bars { 1 } else { usize::MAX };
-        self.series.iter().take(shown).flat_map(|series| &series.points)
-    }
-}
-
-/// Points evenly apart, and how they look.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Series {
-    pub points: Vec<f32>,
-    pub role: Role,
-    pub shape: Shape,
-}
-
-/// What marks points, so that series are told apart by more than their colour.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Shape {
-    Disc,
-    Square,
-    Ring,
-}
 
 /// Where values are drawn: `low` at the bottom of `rect`, `high` at its top.
 struct Scale {
@@ -81,16 +41,14 @@ impl Scale {
 }
 
 impl Pen {
-    /// Draws `plot` in `rect`, on what is filled with `ground`: a line at its bottom if it
-    /// has no points, and nothing where not even a mark fits. None once the view is full.
+    /// Draws `plot` in `rect`, on what is filled with `ground`: nothing if it has no points,
+    /// or where not even a mark fits. None once the view is full.
     pub(super) fn plot(&mut self, plot: &Plot, rect: Rect, ground: Role) -> Option<()> {
-        let [[left, _], [right, bottom]] = rect;
-        if visible(inset(rect, MARK)).is_none() {
+        if plot.points().next().is_none() || visible(inset(rect, MARK)).is_none() {
             return Some(());
         }
         self.goes_over(rect);
         match plot.form {
-            _ if plot.points().next().is_none() => self.rule([left, right], bottom - HAIRLINE / 2.0, Role::Line),
             Form::Bars => self.bars(plot, rect),
             Form::Lines | Form::Bare => self.lines(plot, rect, ground),
         }?;
@@ -98,6 +56,7 @@ impl Pen {
         Some(())
     }
 
+    /// Draws a line for each series, all over the same places, and then their marks.
     fn lines(&mut self, plot: &Plot, rect: Rect, ground: Role) -> Option<()> {
         let scale = self.grid(plot, rect)?;
         let [[left, _], [right, _]] = scale.rect;
@@ -114,14 +73,14 @@ impl Pen {
         let points = |series: &Series| thinned(&series.points, most).into_iter().map(at).collect();
         let lines: Vec<Vec<_>> = plot.series.iter().map(points).collect();
         for (series, points) in plot.series.iter().zip(&lines) {
-            points.windows(2).try_for_each(|ends| self.stroke(ends, self.color(series.role)))?;
+            points.array_windows().try_for_each(|&ends| self.stroke(ends, self.color(series.role)))?;
         }
         // Where not each point has room for a mark, some have one, others for each series;
         // and none if there is but one.
         for (nth, (series, points)) in plot.series.iter().zip(&lines).enumerate() {
             let last = points.len().saturating_sub(1);
-            let across = last as f32 * APART / (series.points.len().saturating_sub(1) as f32 * apart);
-            let every = across.ceil().max(1.0) as usize;
+            let pitch = series.points.len().saturating_sub(1) as f32 * apart / last as f32;
+            let every = (APART / pitch).ceil().max(1.0) as usize;
             let first = match plot.form {
                 Form::Bare => last,
                 _ if every > 1 && count == 1 => points.len(),
@@ -132,20 +91,16 @@ impl Pen {
         Some(())
     }
 
+    /// Draws a bar for each point, or the longest of every few, with its value where all of
+    /// them have room for theirs.
     fn bars(&mut self, plot: &Plot, rect: Rect) -> Option<()> {
         let Some(Series { points, role, .. }) = plot.series.first() else { return Some(()) };
         let ([[left, top], [right, bottom]], line) = (rect, LINE_HEIGHT * plot.size);
         let [low, high] = range(plot);
-        // Three digits of the largest, and as many decimals of the others: none if there is
-        // room for no digit.
-        let finest = 10f64.powf(high.max(-low).log10().floor() - 2.0);
         let room = (right - left) / points.len() as f32;
-        let values = points.iter().take_while(|_| room > plot.size).map(|&value| short(&figure(value.into(), finest)));
-        let values: Vec<String> = values.collect();
-        let widest = values.iter().map(|value| measure(value)).reduce(f32::max);
-        let valued = bottom - top >= 3.0 * line && widest.is_some_and(|widest| (widest + AROUND) * plot.size <= room);
-        let scale = if valued {
-            let below = if low < 0.0 { line } else { HAIRLINE };
+        let values = if bottom - top >= 3.0 * line { values(points, room / plot.size) } else { None };
+        let scale = if values.is_some() {
+            let below = if low < 0.0 { line } else { BORDER };
             Scale { rect: [[left, top + line], [right, bottom - below]], low, high }
         } else {
             self.grid(plot, rect)?
@@ -154,12 +109,13 @@ impl Pen {
         let most = (((right - left) / CLOSE) as usize).clamp(1, MAX_POINTS);
         let bars = points.chunks(points.len().div_ceil(most).max(1)).map(farthest);
         let room = (right - left) / bars.len() as f32;
+        let mut values = values.into_iter().flatten();
         for (n, value) in bars.enumerate() {
             let (from, end) = (left + (n as f32 + (1.0 - BAR) / 2.0) * room, scale.y(value.into()));
             self.solid([[from, zero.min(end)], [from + BAR * room, zero.max(end)]], self.color(*role))?;
-            if let Some(text) = values.get(n).filter(|_| valued) {
-                let x = from + (BAR * room - measure(text) * plot.size) / 2.0;
-                self.label(text, plot.size, [x, if value < 0.0 { end } else { end - line }], Role::Text)?;
+            if let Some(text) = values.next() {
+                let x = from + (BAR * room - measure(&text) * plot.size) / 2.0;
+                self.label(&text, plot.size, [x, if value < 0.0 { end } else { end - line }], Role::Text)?;
             }
         }
         self.rule([left, right], zero, Role::Line)
@@ -176,7 +132,7 @@ impl Pen {
         if plot.form == Form::Bare || steps < 2.0 {
             return Some(alone);
         }
-        let (step, [first, last]) = round(low, high, steps.into());
+        let (step, [first, last]) = grid_step(low, high, steps.into());
         let width = |label: &str| measure(label) * plot.size;
         let labels: Vec<_> =
             (first as i64..=last as i64).map(|n| n as f64 * step).map(|t| (t, figure(t, step))).collect();
@@ -197,7 +153,7 @@ impl Pen {
 
     /// Draws a line of a grid, its middle at `y`.
     fn rule(&mut self, [left, right]: [f32; 2], y: f32, role: Role) -> Option<()> {
-        self.solid([[left, y - HAIRLINE / 2.0], [right, y + HAIRLINE / 2.0]], self.color(role))
+        self.solid([[left, y - BORDER / 2.0], [right, y + BORDER / 2.0]], self.color(role))
     }
 
     /// Draws `text`, a line of it, its top left `at`.
@@ -213,7 +169,7 @@ impl Pen {
             Shape::Disc => self.ink(mark(MARK, ROUND, color)),
             Shape::Ring => {
                 self.ink(mark(MARK, ROUND, color))?;
-                self.ink(mark(MARK - WIDE, ROUND, ground))
+                self.ink(mark(MARK - STROKE, ROUND, ground))
             }
             // As large as a disc.
             Shape::Square => self.ink(mark(0.9 * MARK, SOLID, color)),
@@ -222,12 +178,11 @@ impl Pen {
 
     /// Draws a line between `ends`, as much of it as is in the clip: the middle of the
     /// atlas's disc, drawn out, so that its edges are as smooth as a text's.
-    fn stroke(&mut self, ends: &[[f32; 2]], color: Color) -> Option<()> {
-        let &[from, to] = ends else { return Some(()) };
-        let Some([[x, y], [to_x, to_y]]) = between([from, to], inset(self.clip, WIDE)) else { return Some(()) };
+    fn stroke(&mut self, ends: [[f32; 2]; 2], color: Color) -> Option<()> {
+        let Some([[x, y], [to_x, to_y]]) = between(ends, inset(self.clip, STROKE)) else { return Some(()) };
         let (across, down) = (to_x - x, to_y - y);
-        let half = WIDE / 2.0 * CELL * across.hypot(down) / across.max(down.abs());
-        let [[u, v], [to_u, to_v]] = DISC;
+        let half = STROKE / 2.0 * SPREAD * across.hypot(down) / across.max(down.abs());
+        let [[u, v], [to_u, to_v]] = DISC_CELL;
         let [middle_u, middle_v] = [(u + to_u) / 2.0, (v + to_v) / 2.0];
         // Its ends are cut down or across, whichever is nearer to square.
         let (rect, slant, uv) = if across >= down.abs() {
@@ -256,13 +211,24 @@ fn range(plot: &Plot) -> [f64; 2] {
 
 /// The least step, of 1, 2 or 5 times a power of ten, whose multiples go from `low` or below
 /// to `high` or above in at most `steps`, 2 or more; and the first and the last multiple.
-fn round(low: f64, high: f64, steps: f64) -> (f64, [f64; 2]) {
+fn grid_step(low: f64, high: f64, steps: f64) -> (f64, [f64; 2]) {
     let power = 10f64.powf(((high - low) / steps).log10().floor());
     // A value that is one but for its last digits is one.
     let ends = |step: f64| [(low / step + 1e-4).floor(), (high / step - 1e-4).ceil()];
     let mut round = [1.0, 2.0, 5.0, 10.0].into_iter().map(|times| times * power);
     let step = round.find(|&step| ends(step)[1] - ends(step)[0] <= steps).unwrap_or(20.0 * power);
     (step, ends(step))
+}
+
+/// What the bars of `points` say, if each has room for its own, in ems: with four digits of
+/// the largest, or else three, and as many decimals of the others.
+fn values(points: &[f32], room: f32) -> Option<Vec<String>> {
+    let largest = f64::from(farthest(points).abs());
+    [3.0, 2.0].into_iter().find_map(|further| {
+        let finest = 10f64.powf(largest.log10().floor() - further);
+        let value = |&point: &f32| short(&figure(point.into(), finest));
+        points.iter().map(value).map(|value| (measure(&value) + AROUND <= room).then_some(value)).collect()
+    })
 }
 
 /// `value` to as many decimals as `step` has, in thousands if it is as much.
@@ -272,6 +238,9 @@ fn figure(value: f64, step: f64) -> String {
     }
     let (value, step, unit) = if step >= 1000.0 { (value / 1000.0, step / 1000.0, "k") } else { (value, step, "") };
     let decimals = (-step.log10() - 1e-9).ceil().max(0.0) as usize;
+    // A half is rounded up, as a person does: 8.25 is 8.3, where `format` has 8.2.
+    let tens = 10f64.powi(decimals as i32);
+    let value = (value * tens).round() / tens;
     format!("{value:.decimals$}{unit}").replace('-', "−")
 }
 
@@ -329,7 +298,7 @@ mod tests {
             ends.into_iter().flat_map(|low| ends.map(|high| (low, high))).filter(|(low, high)| low < high)
         {
             for steps in [2.0, 3.0, 4.0] {
-                let (step, [first, last]) = round(low, high, steps);
+                let (step, [first, last]) = grid_step(low, high, steps);
                 let slack = 1e-3 * step;
                 assert!(first * step <= low + slack && last * step >= high - slack, "{low}..{high} by {step}");
                 assert!(last - first <= steps && last - first > steps / 5.0, "{low}..{high} by {step}, {steps}");
@@ -343,6 +312,15 @@ mod tests {
         let figures = [(0.0, 5.0), (-20.0, 10.0), (0.30000001, 0.1), (15000.0, 5000.0), (0.002, 0.001)];
         assert_eq!(figures.map(|(value, step)| figure(value, step)), ["0", "−20", "0.3", "15k", "0.002"]);
         assert_eq!(["12.50", "100", "3.00", "−0.0", "20k"].map(short), ["12.5", "100", "3", "0", "20k"]);
+    }
+
+    /// A bar's value is as true as there is room for, and none is where one has too little.
+    #[test]
+    fn values_are_as_true_as_their_room() {
+        let said = |widest| values(&[20.0, 8.25, 1.0], measure(widest) + AROUND).map(|values| values.join(" "));
+        assert_eq!(said("8.25").as_deref(), Some("20 8.25 1"));
+        assert_eq!(said("8.3").as_deref(), Some("20 8.3 1"));
+        assert_eq!(said("8"), None);
     }
 
     /// Of many points as many are drawn as there is room for, in order, the lowest and the

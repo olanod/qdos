@@ -23,6 +23,7 @@
 //! clip's right, so a drawing walks at most the layout's text, `MAX_TEXT` bytes. A target
 //! shows where it is drawn, and a point finds what is drawn on top there.
 
+mod plot;
 mod scroll;
 
 use std::mem;
@@ -674,7 +675,6 @@ fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
     [[left, top - up], [right, bottom - up]]
 }
 
-pub(crate) mod plot;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]

@@ -46,7 +46,7 @@ pub use font::SOLID;
 pub use font::{ASCENDER, CH, LINE_HEIGHT};
 /// The disc, whose quarters are a surface's corners, that with the field around it, how many
 /// times larger that is; and the icons, each a square an em a side (`build.rs`).
-use font::{CELL, DISC, Icon, ROUND};
+use font::{DISC_CELL, Icon, ROUND, SPREAD};
 /// The reticle: a ring, and its rim, a wider ring to draw under it, three quarters of its
 /// square across.
 pub use font::{RIM, RING};
@@ -73,7 +73,8 @@ pub static ATLAS: Atlas =
 
 /// One quad to draw: a rectangle of the panel in the shape the atlas has in `uv`. One that
 /// slants has its bottom `slant[0]` further right than its top, and its right side
-/// `slant[1]` further down than its left, in pixels.
+/// `slant[1]` further down than its left, in pixels: `rect` is where it would be upright,
+/// which doesn't bound it, so it is cut to its clip before it is made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     pub rect: Rect,

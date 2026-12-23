@@ -49,7 +49,6 @@ use crate::{
     CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure,
     over::{EDGE, Over},
     press::Press,
-    view::plot::Plot,
     wrap,
 };
 
@@ -391,6 +390,48 @@ impl fmt::Debug for Field {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Field").field("secret", &self.secret).finish_non_exhaustive()
     }
+}
+
+/// The values of a chart.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Plot {
+    pub form: Form,
+    pub series: Vec<Series>,
+    /// The em of its labels, in pixels.
+    pub size: f32,
+}
+
+impl Plot {
+    /// The points of all its series.
+    pub fn points(&self) -> impl Iterator<Item = &f32> {
+        self.series.iter().flat_map(|series| &series.points)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Form {
+    /// A line for each series, over each other, on a grid.
+    Lines,
+    /// The bars of its one series, from zero: with their values, or on a grid.
+    Bars,
+    /// A line alone, marked where it ends.
+    Bare,
+}
+
+/// Points evenly apart, and how they look.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Series {
+    pub points: Vec<f32>,
+    pub role: Role,
+    pub shape: Shape,
+}
+
+/// What marks points, so that series are told apart by more than their colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shape {
+    Disc,
+    Square,
+    Ring,
 }
 
 /// What an item of a layout is: what every kind of widget is made of.

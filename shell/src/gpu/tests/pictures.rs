@@ -588,12 +588,7 @@ fn small_charts() -> Node<()> {
         .child(small(ChartKind::Line, points(3), 5.0))
         .child(small(ChartKind::Bar, vec![3.0, 5.0, 4.0], 5.0))
         .child(small(ChartKind::Bar, points(2), 3.0));
-    page("Small")
-        .child(spark("Moisture", 1, "42 %"))
-        .child(spark("Light", 4, "310 lx"))
-        .child(cards)
-        .child(view::chart(ChartKind::Line, vec![]).height_units(3.0))
-        .into()
+    page("Small").child(spark("Moisture", 1, "42 %")).child(spark("Light", 4, "310 lx")).child(cards).into()
 }
 
 fn alerts() -> Node<()> {

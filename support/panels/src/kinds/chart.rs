@@ -1,7 +1,7 @@
-//! `s4.chart`: its series as lines, on a grid with values; the first as bars, with their
-//! values, or a grid where they have no room; or the first as a line alone, a sparkline, as
-//! large as a text's line, whose name is dropped: what is beside it says what it is. Over
-//! the others are the names of their series, each with its mark if there are several.
+//! `s4.chart`. A line chart is its series as lines, on a grid with values, under their names
+//! and marks. A bar chart is its first series as bars, each with its value, or on a grid if
+//! they have no room for theirs. A sparkline is its first series as a line alone, as large
+//! as a line of text, and its name is dropped: what is beside it says what it is.
 //!
 //! S4 has no names for points, no units, and nothing to press.
 
@@ -11,8 +11,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Size, Style};
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Item, Metrics, Tree, What},
-    view::plot::{Form, Plot, Series, Shape},
+    layout::{At, Form, Item, Metrics, Plot, Series, Shape, Tree, What},
 };
 
 /// How high a chart's plot is and how wide a sparkline, with nothing to say so, in lines and
@@ -37,20 +36,23 @@ impl Tree {
         let (names, series): (Vec<_>, Vec<_>) = (0..).zip(node.list("series")).take(shown).map(read).unzip();
         let size = SMALL * em;
         let (wide, high) = if form == Form::Bare { (SPARK, 1.0) } else { (WIDE, HIGH) };
-        let whole =
-            Style { flex_direction: FlexDirection::Column, gap: gap(0.0, ABOVE * line), ..self.style(node.layout, at) };
-        let whole = Style { min_size: Size::zero(), ..whole };
+        let whole = Style {
+            flex_direction: FlexDirection::Column,
+            gap: gap(0.0, ABOVE * line),
+            min_size: Size::zero(),
+            ..self.style(node.layout, at)
+        };
         let inside = self.add(Item::new(Some(node.id), ROOM), whole, at)?;
         if form != Form::Bare && names.iter().any(|name| !name.is_empty()) {
             let row =
                 Style { flex_wrap: FlexWrap::Wrap, gap: gap(GAP * ch, 0.0), flex_shrink: 0.0, ..Style::default() };
             let row = self.group(row, inside)?;
-            for (name, series) in names.into_iter().zip(&series) {
+            for (name, one) in names.into_iter().zip(&series) {
                 let style =
                     Style { gap: gap(ICON_GAP * em, 0.0), align_items: Some(AlignItems::CENTER), ..Style::default() };
                 let entry = self.group(style, row)?;
-                if shown > 1 && node.list("series").len() > 1 {
-                    let mark = Series { points: vec![0.0], role: series.role, shape: series.shape };
+                if series.len() > 1 {
+                    let mark = Series { points: vec![0.0], role: one.role, shape: one.shape };
                     self.icon(What::Plot(Plot { form: Form::Bare, series: vec![mark], size }), size, entry)?;
                 }
                 let name = self.text(name, size, Role::Muted);
@@ -87,7 +89,7 @@ fn read((nth, series): (usize, &Value)) -> (&str, Series) {
         1 => Role::Text,
         _ => Role::Muted,
     };
-    let role = toned(text("tone")).map_or(role, |(_, role)| role);
+    let role = tone_of(text("tone")).map_or(role, |(_, role)| role);
     (text("label"), Series { points: points.collect(), role, shape })
 }
 
@@ -97,7 +99,7 @@ mod tests {
     use s4_rui::{ChartKind, ChartSeries, Node, Tone, view};
 
     use super::*;
-    use crate::{Layout, Quad, ROUND, Rect, View, view::testing::*};
+    use crate::{Color, Layout, Quad, ROUND, Rect, View, view::testing::*};
 
     fn chart(kind: ChartKind, series: &[&[f32]]) -> Node<()> {
         let series = (0..).zip(series).map(|(n, points)| ChartSeries::new(format!("Bed {n}"), points.to_vec()));
@@ -110,22 +112,25 @@ mod tests {
         quads.map(|quad| quad.rect).collect()
     }
 
-    /// The slanting lines of `view` in the colour of `role`: where each starts and ends, from
-    /// left to right.
+    /// The lines between points in `view`: the colour of each, and where it starts and ends,
+    /// from left to right.
+    fn strokes(view: &View) -> impl Iterator<Item = (Color, [[f32; 2]; 2])> {
+        level(view).ink.iter().filter_map(|&Quad { rect, slant: [right_by, down_by], uv: [from, to], color }| {
+            let [[left, top], [right, bottom]] = rect;
+            let [middle_x, middle_y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+            // Only a line is a single column of the atlas, or a single row.
+            let ends = match [from[0] == to[0], from[1] == to[1]] {
+                [true, false] => [[left, middle_y], [right, middle_y + down_by]],
+                [false, true] if right_by < 0.0 => [[middle_x + right_by, bottom], [middle_x, top]],
+                [false, true] => [[middle_x, top], [middle_x + right_by, bottom]],
+                _ => return None,
+            };
+            Some((color, ends))
+        })
+    }
+
     fn lines(view: &View, role: Role) -> Vec<[[f32; 2]; 2]> {
-        let slants = |quad: &&Quad| quad.color == role.color() && quad.slant != [0.0; 2];
-        let ends = |quad: &Quad| {
-            let ([[left, top], [right, bottom]], [right_by, down_by]) = (quad.rect, quad.slant);
-            if down_by != 0.0 {
-                let middle = (top + bottom) / 2.0;
-                [[left, middle], [right, middle + down_by]]
-            } else {
-                let middle = (left + right) / 2.0;
-                let ends = [[middle, top], [middle + right_by, bottom]];
-                if right_by > 0.0 { ends } else { [ends[1], ends[0]] }
-            }
-        };
-        level(view).ink.iter().filter(slants).map(ends).collect()
+        strokes(view).filter(|&(color, _)| color == role.color()).map(|(_, ends)| ends).collect()
     }
 
     /// Bars stand on zero, or hang from it, each as long as its value; and each says it where
@@ -170,8 +175,8 @@ mod tests {
         let (_, _, view) = shown(chart(ChartKind::Line, &[&steep]));
         let lines = lines(&view, Role::Accent);
         assert_eq!(lines.len(), 59);
-        let meet = |[[_, a], [b, _]]: [[[f32; 2]; 2]; 2]| (a[0] - b[0]).abs() < 0.1 && (a[1] - b[1]).abs() < 0.1;
-        assert!(lines.windows(2).all(|pair| meet([pair[0], pair[1]])), "{lines:?}");
+        let meet = |[[_, a], [b, _]]: &[[[f32; 2]; 2]; 2]| (a[0] - b[0]).abs() < 0.1 && (a[1] - b[1]).abs() < 0.1;
+        assert!(lines.array_windows().all(meet), "{lines:?}");
     }
 
     /// Series of the same tone are told apart by their marks, on the lines and by the names;
@@ -217,24 +222,41 @@ mod tests {
         let beside = view::row().child(chart(ChartKind::Sparkline, &[&[1.0, 2.0]])).button("Water", ());
         let [[_, top], [_, bottom]] = plot(view::column().child(beside).into());
         assert!(near(bottom - top, ROW));
-        // Three give way for what is under them, and a narrow one has no labels.
+        // Three give way for what is under them.
         let three = [(); 3].map(|()| line()).into_iter().fold(view::column(), |column, line| column.child(line));
         let layout = laid_out(&document(three.button("Under them", ())));
         assert!(rect_of(&layout, "Under them")[1][1] <= HEIGHT);
-        let narrow = |width| {
+    }
+
+    /// Where a grid's labels would take much of a chart's width, it has none.
+    #[test]
+    fn a_narrow_chart_has_no_grid() {
+        let grid = |width| {
             let chart = chart(ChartKind::Line, &[&[1e6, 5e5]]).width_units(width);
             solid(&shown(view::column().align(CrossAlign::Start).child(chart)).2, Role::Raised).len()
         };
-        assert!(narrow(8.0) == 0 && narrow(30.0) > 0);
+        assert!(grid(8.0) == 0 && grid(30.0) > 0);
     }
 
-    /// A chart over text hides it.
+    /// With no points there is nothing to see: a line alone would look like a separator.
+    #[test]
+    fn a_chart_of_nothing_is_empty() {
+        for kind in [ChartKind::Line, ChartKind::Bar, ChartKind::Sparkline] {
+            let (_, _, view) = shown(view::chart(kind, vec![ChartSeries::new("", vec![])]));
+            assert_eq!(all(&view), all(&shown(view::column()).2), "{kind:?}");
+        }
+    }
+
+    /// A chart over a text hides it: its bars are ink too then, which is over the solid.
     #[test]
     fn a_chart_over_text_is_over_it() {
-        let mut layout = laid_out(&document(view::column().text("Under it").child(chart(ChartKind::Bar, &[&[1.0]]))));
-        let plot = layout.items.iter_mut().find(|item| matches!(item.what, What::Plot(_))).unwrap();
-        plot.content[0] = [0.0; 2];
-        assert!(solid(&drawn(&layout, None), Role::Accent).is_empty());
+        let solid_bars = |high| {
+            // A button that is higher than its column goes on under what comes next.
+            let under = view::column().button("Under it", ()).build().height_units(high);
+            let (_, _, view) = shown(view::column().child(under).child(chart(ChartKind::Bar, &[&[1.0]])));
+            solid(&view, Role::Accent).len()
+        };
+        assert_eq!([solid_bars(3.0), solid_bars(0.0)], [1, 0]);
     }
 
     /// Whatever its values, and however little room it has, a chart is drawn whole, and within
@@ -311,13 +333,11 @@ mod tests {
         for tone in TONES {
             let series = ChartSeries::new("Bed", vec![1.0, 2.0, 2.0, 3.0]).tone(tone);
             let (_, _, view) = shown(view::chart(ChartKind::Line, vec![series]));
-            let flat = |quad: &&Quad| quad.slant == [0.0; 2] && quad.rect[1][0] - quad.rect[0][0] > 100.0;
-            let line = level(&view).ink.iter().find(flat).unwrap();
-            let y = (line.rect[0][1] + line.rect[1][1]) / 2.0;
+            let (color, [[_, y], _]) = strokes(&view).find(|(_, [from, to])| from[1] == to[1]).unwrap();
             let grid = level(&view).solid.iter().rfind(|quad| (quad.rect[0][1]..quad.rect[1][1]).contains(&y));
             let ground = grid.unwrap().color;
             assert_ne!(ground, Role::Panel.color());
-            assert!(contrast(line.color, ground) >= 3.0, "{tone:?} on {ground:?}");
+            assert!(contrast(color, ground) >= 3.0, "{tone:?} on {ground:?}");
         }
     }
 }
