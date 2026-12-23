@@ -713,21 +713,25 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 /// from `now`, and a level that is new rise from the panel: the places now.
 fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
-    // How what is `at` a place came there: if it is new, from as far away as `first`.
-    let mut came = |of, at, first| {
+    // How what is `at` a place came there: if it is new, from as far away as `first`; and from
+    // no further than `most`.
+    let mut came = |of, at, first, most: f32| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
             Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
             None => Went { from: first, since: now },
         };
+        let went = Went { from: went.from.min(most), ..went };
         there.push(Place { of, at, went });
         went
     };
     for (level, on) in levels.iter_mut().zip(view.levels()) {
-        level.rose = on.node.map_or(level.rose, |node| came((node, true), on.raise, -on.raise));
+        level.rose = on.node.map_or(level.rose, |node| came((node, true), on.raise, -on.raise, f32::INFINITY));
         for (moving, goes) in &mut level.moving {
             if let Motion::Goes(node) = moving.motion {
-                *goes = came((node, false), moving.left, 0.0);
+                // Nothing cuts it, so it sets out in its box: to the left it does anyway, as no
+                // place is left of a box.
+                *goes = came((node, false), moving.left, 0.0, moving.right);
             }
         }
     }
@@ -789,6 +793,7 @@ pub(crate) mod tests {
     use super::*;
     use std::ops::ControlFlow;
 
+    use glasses::Quat;
     use panels::{Part, Rect, Way};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
@@ -799,6 +804,8 @@ pub(crate) mod tests {
         },
         s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
     };
+
+    use crate::scene::{Scene, tests::on};
 
     /// A count, a + button, and a text of `long` bytes, if any.
     #[derive(Default)]
@@ -2252,6 +2259,57 @@ pub(crate) mod tests {
         let mut levels = levels(0, "app", &views[0], None);
         go(&mut levels, &views[0], &places, Duration::from_secs(1));
         assert_eq!(levels[0].moving[0].1.from, 0.0);
+    }
+
+    /// What is chosen goes over within its box, however wide it is by then and whichever row
+    /// it comes from, and also if the box is narrower in another drawing.
+    #[test]
+    fn what_goes_over_stays_in_its_box() {
+        let laid_out = |root: s4_rui::Node<()>| {
+            let root = Box::new(s4_rui::View::new(root).into_protocol());
+            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
+        };
+        let tabs = |on, _| {
+            let labels = vec!["Conversations and threads", "Files", "Info"];
+            let tabs = view::tabs(labels, on, view::text("Seeds"), |_| ()).build();
+            laid_out(view::column().child(view::dialog().body(tabs).build()).into())
+        };
+        let segmented = |on, wide| {
+            let options = ["A rather long name"; 5];
+            laid_out(view::column().child(view::segmented(options, on, |_| ()).width_units(wide)).into())
+        };
+        // From the least to the greatest of the pixels across, of what has one of `roles`.
+        let across = |levels: &[Level], now, roles: &[Role]| {
+            let mut shown: [Option<Shown>; PANELS] = Default::default();
+            shown[0] = Some(Shown { levels: levels.into(), boxes: Default::default() });
+            let scene = Scene::new(now, Quat::IDENTITY, 1.0, None, &shown);
+            let colors: Vec<_> = roles.iter().map(|role| role.color()).collect();
+            let vertices = scene.runs().into_iter().flat_map(|run| run.parts.concat());
+            let at = vertices.filter(|vertex| colors.contains(&vertex.color)).map(|vertex| on(0, vertex.at)[0]);
+            at.fold([f32::MAX, f32::MIN], |[least, most], x| [least.min(x), most.max(x)])
+        };
+        let goes_over = |view: &dyn Fn(u32, f64) -> View, drawn: [(u32, f64); 3]| {
+            let (mut places, mut last) = (Vec::new(), Vec::new());
+            for (late, (on, wide)) in (0..).zip(drawn) {
+                let view = view(on, wide);
+                last = levels(0, "app", &view, None);
+                places = go(&mut last, &view, &places, late * Duration::from_millis(10));
+            }
+            let (levels, since) = (last, Duration::from_millis(20));
+            let [from, to] = across(&levels, since, &[Role::Surface]);
+            for late in 0..=13 {
+                let [left, right] = across(&levels, since + late * Duration::from_millis(10), &[Role::Accent]);
+                assert!(from - 3.0 < left && right < to + 3.0, "{drawn:?}, {late}: {left} {right} in {from} {to}");
+            }
+        };
+        goes_over(&tabs, [(2, 0.0), (2, 0.0), (0, 0.0)]);
+        goes_over(&tabs, [(0, 0.0), (0, 0.0), (2, 0.0)]);
+        goes_over(&segmented, [(3, 82.0), (3, 82.0), (4, 82.0)]);
+        goes_over(&segmented, [(4, 82.0), (4, 82.0), (3, 82.0)]);
+        goes_over(&segmented, [(1, 82.0), (1, 82.0), (1, 30.0)]);
+        // On its way as the box gets narrower, and at the left of both.
+        goes_over(&segmented, [(3, 82.0), (0, 82.0), (0, 30.0)]);
     }
 
     /// How the knob of the one switch of a view, as last handed over, came where it is, if it

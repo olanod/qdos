@@ -101,6 +101,8 @@ pub struct Moving {
     /// How far they are from the left of that box, in pixels: the place of what goes over, and
     /// the room of what swings; what turns needs none.
     pub left: f32,
+    /// And from its right: how far to that side what goes over may come from.
+    pub right: f32,
 }
 
 /// Where the user looks on a panel: where the look meets its plane, in its pixels, and how
@@ -409,7 +411,7 @@ struct Inside {
     target: Option<Target>,
 }
 
-/// How much was drawn before something to press, which is drawn whole or not at all.
+/// How much was drawn before what is drawn whole or not at all, as something to press.
 #[derive(Default)]
 struct Before {
     solid: usize,
@@ -465,7 +467,7 @@ impl Layout {
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,
             inside: vec![None; self.items.len()],
-            early: Vec::new(),
+            early: None,
         };
         drawing.full =
             visible(self.panel).is_none() || drawing.pen.surface(around, &PANEL, Role::Panel, false).is_none();
@@ -492,8 +494,8 @@ struct Drawing<'a> {
     full: bool,
     /// How what is in each item drawn is drawn.
     inside: Vec<Option<Inside>>,
-    /// The items whose surface is drawn, and they not yet, by index: the next one last.
-    early: Vec<usize>,
+    /// The item whose surface is drawn, and it not yet, by index.
+    early: Option<usize>,
 }
 
 impl Drawing<'_> {
@@ -566,7 +568,7 @@ impl Drawing<'_> {
         for (i, item) in layout.on(stand) {
             self.close(&mut open, i);
             let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
-            let early = self.early.pop_if(|&mut early| early == i).is_some();
+            let early = self.early.take_if(|&mut early| early == i).is_some();
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
@@ -656,7 +658,8 @@ impl Drawing<'_> {
             _ => None,
         });
         let (Some((n, one, surface)), false) = (one, self.full) else { return };
-        self.early.push(n);
+        self.early = Some(n);
+        let before = Before::now(&self.pen, &self.view);
         let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
         self.pen.clip = within.clip;
         let mut draw = || {
@@ -669,7 +672,10 @@ impl Drawing<'_> {
         };
         match draw() {
             Some(drawn) => self.moves(one, motion, drawn, within),
-            None => (self.full, self.view.cut) = (true, true),
+            None => {
+                (self.full, self.view.cut) = (true, true);
+                before.restore(&mut self.pen, &mut self.view);
+            }
         }
     }
 
@@ -686,7 +692,9 @@ impl Drawing<'_> {
         if (solid.is_empty() && ink.is_empty()) || !whole {
             return;
         }
-        moving.push(Moving { solid, ink, motion, left: item.rect[0][0] - around.rect[0][0] });
+        let left = item.rect[0][0] - around.rect[0][0];
+        let right = (around.rect[1][0] - item.rect[1][0]).max(0.0);
+        moving.push(Moving { solid, ink, motion, left, right });
         self.pen.inked.push(box_around);
     }
 

@@ -907,7 +907,7 @@ pub(crate) mod tests {
     #[test]
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let time = Duration::from_secs(9);
-        let knob = Moving { solid: 0..1, ink: 0..1, motion: Motion::Goes(7), left: 5.0 };
+        let knob = Moving { solid: 0..1, ink: 0..1, motion: Motion::Goes(7), left: 5.0, right: 5.0 };
         let quads = |panel, raise, uv| {
             placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], slant: [0.0; 2], uv, color: [255; 4] }])
         };
@@ -953,7 +953,7 @@ pub(crate) mod tests {
         let since = 2000 * SWING;
         let motions = [(Motion::Turns, 30.0), (Motion::Swings, 30.0), (Motion::Swings, 900.0), (Motion::Goes(7), 30.0)];
         let moving = motions.iter().zip(1..).map(|(&(motion, left), n)| {
-            (Moving { solid: 0..0, ink: n..n + 1, motion, left }, Went { from: -60.0, since })
+            (Moving { solid: 0..0, ink: n..n + 1, motion, left, right: 0.0 }, Went { from: -60.0, since })
         });
         let moving: Vec<_> = moving.collect();
         for panel in 0..PANELS {
@@ -1006,7 +1006,7 @@ pub(crate) mod tests {
 
     /// Where on `panel` a point is, in its pixels from its top left, and how far in
     /// front of it, in metres.
-    fn on(panel: usize, at: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn on(panel: usize, at: [f32; 3]) -> [f32; 3] {
         let (top_left, [x, _, z]) = frame(panel);
         let off: [f32; 3] = std::array::from_fn(|i| at[i] - top_left[i]);
         [(off[0] * x + off[2] * z) / PIXEL, -off[1] / PIXEL, off[0] * -z + off[2] * x]

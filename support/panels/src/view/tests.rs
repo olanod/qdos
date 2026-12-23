@@ -412,12 +412,16 @@ fn what_is_chosen_goes_over_under_the_labels() {
         for focus in [None, ash.target(), around(&layout, "Oak").target()] {
             let view = drawn(&layout, focus);
             let Level { solid, ink, moving, .. } = level(&view);
-            let [Moving { solid: middle, ink: ends, motion: Motion::Goes(_), left }] = &moving[..] else {
+            let [Moving { solid: middle, ink: ends, motion: Motion::Goes(_), left, .. }] = &moving[..] else {
                 panic!("{moving:?}")
             };
             assert!(near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(is_corner), "{moving:?}");
             let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
             assert!(quads.all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)), "{focus:?}");
+            // Within the ring, if that is around it.
+            let clear = if focus == ash.target() { inset(ash.rect, RING + RING_GAP) } else { ash.rect };
+            let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
+            assert!(quads.all(|quad| intersect(quad.rect, inset(clear, -0.01)) == quad.rect), "{focus:?}");
             let ringed = all(&view).iter().any(|quad| quad.color == Role::Focus.color());
             assert_eq!(ringed, focus.is_some());
         }
@@ -426,7 +430,8 @@ fn what_is_chosen_goes_over_under_the_labels() {
     for options in 2..20 {
         let last = view::segmented(vec!["a"; options], options as u32 - 1, |_| ());
         let view = drawn(&laid_out(&document(view::column().child(last))), None);
-        assert_eq!(level(&view).moving.len(), 1, "{options}");
+        let [last] = &level(&view).moving[..] else { panic!("{options}") };
+        assert!((0.0..0.01).contains(&last.right), "{options}: {last:?}");
     }
     // With any other motion it is drawn where it is, and stays there.
     let mut layout = laid_out(&document(view::column().child(view::segmented(["Oak", "Ash"], 1, |_| ()))));
@@ -478,6 +483,34 @@ fn the_quads_are_capped() {
         let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
         assert!(0 < shown && shown < 12 && level(&view).moving.len() == shown, "{most}: {shown}");
     }
+}
+
+/// The surface of the one chosen is drawn whole or not at all, and not once the view is full.
+#[test]
+fn what_is_chosen_is_drawn_whole_or_not_at_all() {
+    let pill = |view: &View| {
+        let chosen = |quad: &&Quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color);
+        (all(view).iter().filter(chosen).count(), level(view).moving.len())
+    };
+    let segmented = || view::segmented(["Oak", "Pine", "Ash"], 2, |_| ());
+    let mut layout = laid_out(&document(view::column().child(segmented())));
+    let whole = pill(&drawn(&layout, None));
+    let pills = (0..60).map(|most| {
+        layout.max_quads = most + PILL_QUADS;
+        pill(&drawn(&layout, None))
+    });
+    let pills: Vec<_> = pills.collect();
+    assert!(pills.is_sorted() && pills.iter().all(|&pill| pill == (0, 0) || pill == whole), "{pills:?}");
+    assert!(pills.contains(&(0, 0)) && pills.contains(&whole));
+
+    // Full of cards in cards, there is room left for less than one more of them.
+    let card = |body: Node<()>| view::card().body(body).build().padding(0.5).grow(1.0);
+    let cards = |count| (0..count).fold(segmented().into(), |body: Node<()>, _| card(body).into());
+    let of = |count| drawn(&laid_out(&document(cards(count))), None);
+    assert_eq!(pill(&of(1)), whole);
+    let full = of(12);
+    assert!(full.cut());
+    assert_eq!(pill(&full), (0, 0));
 }
 
 /// The app's focus, on a full document, is a target if it names one: on a list,
