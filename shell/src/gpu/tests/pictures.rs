@@ -1013,15 +1013,17 @@ pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> 
     png.write_header().unwrap().write_image_data(&pixels).unwrap();
 }
 
-/// A page with what stands out, one with the focus: from ahead, and a part of
-/// it as each eye sees it.
+/// A page with what stands out, one with the focus, and that pressed: from ahead, and a part
+/// of it as each eye sees it.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn what_stands_out_is_drawn_as_pictures() {
     let (card, gpu) = open();
-    let shown = drawn_as(library(), Some(2));
-    picture(&card, &gpu, "raised", shown.clone(), SWING.as_secs_f32());
-    eyes(&card, &gpu, "raised-eyes", shown);
+    for (name, keys) in [("raised", &[][..]), ("raised-pressed", &[Key::Enter])] {
+        let shown = typed(library(), Some(2), keys);
+        picture(&card, &gpu, name, shown.clone(), SWING.as_secs_f32());
+        eyes(&card, &gpu, &format!("{name}-eyes"), shown);
+    }
 }
 
 /// What to look at things that stand out in: cards, with what is to press on them and beside

@@ -12,12 +12,14 @@
 pub(crate) const PLATE: f32 = 1.6;
 pub(crate) const PRESS: f32 = 1.1;
 pub(crate) const FOCUS: f32 = 1.6;
+/// And how far what is pressed goes below what it is on.
+pub const DIP: f32 = 0.5;
 /// What opens over the rest, as a dialog, which is a plate itself: in front of all that stands
 /// out of the panel.
 pub(crate) const LEVEL: f32 = 5.4;
 /// How much further what opens over that is, as a menu in it: in front of all that stands out
 /// there.
 pub(crate) const NEXT: f32 = PRESS + FOCUS + 0.3;
-/// The most, whatever a thing is on.
+/// The most at rest, whatever a thing is on.
 pub(crate) const MOST: f32 = 9.5;
 const _: () = assert!(PLATE + PRESS + FOCUS < LEVEL && LEVEL + NEXT < MOST);
