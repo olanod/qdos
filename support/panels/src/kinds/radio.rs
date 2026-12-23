@@ -21,8 +21,8 @@ impl Tree {
         let Metrics { line, em, .. } = self.metrics;
         let choice = Choice::new(node, "s4.select", "index");
         let inside = self.add(choice.all(ROOM), self.style(node.layout, at), at)?;
-        let ring = |role| What::Box(Surface { fill: None, border: Some(role), radius: line / 2.0 });
-        let dot = What::Box(Surface { fill: Some(Role::Text), border: None, radius: DOT / 2.0 * line });
+        let ring = |role| What::Box(Surface { border: Some(role), radius: line / 2.0, ..Surface::default() });
+        let dot = What::Box(Surface { fill: Some(Role::Text), radius: DOT / 2.0 * line, ..Surface::default() });
         (0..).zip(node.texts("options")).try_for_each(|(index, label)| {
             let row = choice.one(index, ROW_RADIUS * line);
             let row = self.add(row, self.control(LayoutSpec::default(), inside), inside)?;

@@ -34,7 +34,7 @@ impl Tree {
         let widest = labels.iter().map(|(.., label)| wide(label)).fold(0.0, f32::max) + 2.0 * BESIDE * ch;
         (0..).zip(labels).try_for_each(|(index, (option, role, label))| {
             let item = if role == Role::Faint {
-                let surface = |border| What::Box(Surface { fill: None, border, radius });
+                let surface = |border| What::Box(Surface { border, radius, ..Surface::default() });
                 chosen(index, surface(None), surface(Some(Role::Border)))
             } else {
                 choice.beside(index, radius)

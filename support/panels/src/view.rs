@@ -24,6 +24,7 @@
 //! shows where it is drawn, and a point finds what is drawn on top there.
 
 mod plot;
+mod raised;
 mod scroll;
 
 use std::{mem, ops::Range};
@@ -31,12 +32,16 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
-    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph, height,
+    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Stands, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
-    quads, typing,
+    quads,
+    typing::{self, Caret},
 };
+
+pub use raised::Raised;
+use raised::Rising;
 
 /// How many times its panel's area a view's ink and its solid quads cover at most,
 /// each in all, so that a hostile document cannot have the GPU fill the panel
@@ -46,13 +51,16 @@ const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
 /// How much of each is kept for the pills of scrolls, which may take of the rest too.
 const PANELS_OF_PILLS: f32 = 0.25;
+/// How much ink may be drawn before what stands out has no shade: a view so full does without,
+/// rather than without what comes last in it. Half of its quads may, too.
+const PANELS_SHADED: f32 = 0.5;
 
 /// The panel's own surface, and how far beyond the panel it goes, so that a view that
 /// leaves no room around its text has it clear of the edge and of the round corners;
 /// how wide borders are, and the focus's ring and the gap in it; all in pixels. The
 /// ring is within its target's box, whose own surface is drawn smaller for it, so that
 /// neither the layout nor what is around it changes.
-const PANEL: Surface = Surface { fill: Some(Role::Panel), border: None, radius: 24.0 };
+const PANEL: Surface = Surface { fill: Some(Role::Panel), radius: 24.0, ..Surface::NONE };
 const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
@@ -91,6 +99,8 @@ pub struct Level {
     pub ink: Vec<Quad>,
     /// Which of them move, in the order they are in.
     pub moving: Vec<Moving>,
+    /// Which of them stand out of it, those in others first.
+    pub raised: Vec<Raised>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
@@ -194,14 +204,18 @@ struct Pen {
     dimmed: bool,
     /// The line drawn that the caret is on.
     caret: Option<Rect>,
+    /// What stands out of the level and is not all drawn yet, each in those before it.
+    rising: Vec<Rising>,
     left: Left,
     /// How much of that is to stay: what is kept for the pills of scrolls, for a view that is
     /// full to scroll all the same.
     floor: Left,
+    /// And how much for a shade to be drawn.
+    shaded: Left,
 }
 
 /// What is left to draw: quads, and the area of ink and of solid quads, in pixels.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Left {
     quads: usize,
     ink: f32,
@@ -211,7 +225,7 @@ struct Left {
 impl Left {
     /// Takes a quad of this area of `ink`, or of what is `solid`, if the `floor` stays; or
     /// else nothing.
-    fn spend(&mut self, ink: f32, solid: f32, floor: &Left) -> Option<()> {
+    fn spend(&mut self, ink: f32, solid: f32, floor: Left) -> Option<()> {
         let left = Left { quads: self.quads.checked_sub(1)?, ink: self.ink - ink, solid: self.solid - solid };
         let stays = left.quads >= floor.quads && left.ink >= floor.ink && left.solid >= floor.solid;
         if !stays {
@@ -245,19 +259,20 @@ impl Pen {
         }
     }
 
-    /// Draws `text`, that of `field`, in `rect`, and the caret, if it is there, before its last
-    /// `caret` bytes. A line is moved left as far as shows the caret, and what is after it; with
-    /// no caret it shows from its start, cut.
-    fn field(&mut self, field: &Field, text: &str, caret: Option<usize>, rect: Rect) -> Option<()> {
+    /// Draws `text`, that of `field`, in `rect`, and the `caret`, if it is there. A line is moved
+    /// left as far as shows the caret, and what is after it; with no caret it shows from its
+    /// start, cut.
+    fn field(&mut self, field: &Field, text: &str, caret: Option<Caret>, rect: Rect) -> Option<()> {
         let &Field { size, role, holds, .. } = field;
         let (shown, role) = match role {
             _ if !text.is_empty() => (text, role),
             Role::Faint => (field.placeholder.as_str(), role),
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
-        let at = caret.map(|after| typing::caret(text, after));
+        let at = caret.map(|caret| typing::caret(text, caret.after));
+        let selected = caret.is_some_and(|caret| caret.selected && !text.is_empty());
         if holds == Holds::Lines {
-            return self.field_lines(shown, field.width, (size, role), at, rect);
+            return self.field_lines(shown, field.width, (size, role), at, selected, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
@@ -270,37 +285,58 @@ impl Pen {
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
-        self.line(&shown, (size, role), past, at, rect)
+        self.line(&shown, (size, role), past, at, selected, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`.
-    fn field_lines(&mut self, text: &str, width: f32, look: (f32, Role), at: Option<usize>, rect: Rect) -> Option<()> {
+    /// byte `at`, those around the one with it, on as many as show whole of `rect`. If it
+    /// is `selected`, that is brighter behind it.
+    fn field_lines(
+        &mut self,
+        text: &str,
+        width: f32,
+        look: (f32, Role),
+        at: Option<usize>,
+        selected: bool,
+        rect: Rect,
+    ) -> Option<()> {
         let ([[left, top], [right, _]], high) = (rect, LINE_HEIGHT * look.0);
         let [[_, from], [_, to]] = if at.is_some() { intersect(rect, self.clip) } else { rect };
         let above = ((from - top - LAP) / high).ceil() as usize;
         let fit = (((to - top + LAP) / high) as usize).saturating_sub(above).max(1);
-        let all: Vec<_> = lines::of(text, width).collect();
-        let caret_on = at.map(|at| lines::on(&all, at));
-        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(all.len().saturating_sub(fit)));
-        for (nth, line) in all.into_iter().enumerate().skip(first).take(fit) {
+        let lines: Vec<_> = lines::of(text, width).collect();
+        let caret_on = at.map(|at| lines::on(&lines, at));
+        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(lines.len().saturating_sub(fit)));
+        for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
             let y = top + (above + nth - first) as f32 * high;
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, [[left, y], [right, y + high]])?;
+            self.line(shown, look, 0.0, before, selected, [[left, y], [right, y + high]])?;
         }
         Some(())
     }
 
     /// Draws `text`, of a size and a role, on the line `rect`, moved left by `past`, and the
     /// caret, if it is there, `at` pixels along it. Only the characters that show whole are
-    /// drawn.
-    fn line(&mut self, text: &str, (size, role): (f32, Role), past: f32, at: Option<f32>, rect: Rect) -> Option<()> {
+    /// drawn. If it is `selected`, that is brighter behind it.
+    fn line(
+        &mut self,
+        text: &str,
+        (size, role): (f32, Role),
+        past: f32,
+        at: Option<f32>,
+        selected: bool,
+        rect: Rect,
+    ) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
+        if selected {
+            let end = left - past + measure(text) * size;
+            self.solid([[left, top], [end.min(right), bottom]], self.color(Role::Chosen))?;
+        }
         let (mut pen, before) = (left - past, self.level.ink.len());
         for c in text.chars() {
             let from = pen;
@@ -329,7 +365,7 @@ impl Pen {
     /// as that one is to show. If `focused`, the focus's ring is the first, whatever
     /// else it has.
     fn surface(&mut self, rect: Rect, surface: &Surface, ground: Role, focused: bool) -> Option<()> {
-        let &Surface { fill, border, radius } = surface;
+        let &Surface { fill, border, radius, .. } = surface;
         let ring = |role| focused.then_some(role);
         let fill = fill.or(border.map(|_| ground));
         // Most boxes only hold others: these need not look for ink under them.
@@ -352,7 +388,7 @@ impl Pen {
     fn disc(&mut self, disc: &Disc, rect: Rect, ground: Role, focused: bool) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
         let ([x, y], radius) = ([(left + right) / 2.0, (top + bottom) / 2.0], (right - left) / 2.0);
-        let surface = Surface { fill: Some(Role::Raised), border: disc.ring, radius };
+        let surface = Surface { fill: Some(Role::Raised), border: disc.ring, radius, ..Surface::default() };
         self.surface(rect, &surface, ground, focused)?;
         let size = INITIALS * 2.0 * radius;
         let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
@@ -436,7 +472,7 @@ impl Pen {
             return self.mark(quad);
         }
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        self.left.spend(0.0, area(quad.rect), &self.floor)?;
+        self.left.spend(0.0, area(quad.rect), self.floor)?;
         self.level.solid.push(quad);
         Some(())
     }
@@ -450,8 +486,13 @@ impl Pen {
     /// Adds `quad` to the ink, as much of it as shows. None once the view is full: of
     /// quads, or of the area inked.
     fn ink(&mut self, quad: Quad) -> Option<()> {
+        self.ink_above(quad, self.floor)
+    }
+
+    /// The same, but as much as the `floor` is to stay.
+    fn ink_above(&mut self, quad: Quad, floor: Left) -> Option<()> {
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        self.left.spend(area(quad.rect), 0.0, &self.floor)?;
+        self.left.spend(area(quad.rect), 0.0, floor)?;
         self.level.ink.push(quad);
         Some(())
     }
@@ -464,7 +505,7 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
 /// How the items in an item are drawn: how far up they are moved, their clip, whether they
 /// are in a scroll, from where to where down the panel the pills of those around leave free,
 /// how high a pill in there is at most, what is behind them, the value they go by, if any,
-/// and what one presses there, if anything.
+/// what one presses there, if anything, and whether they are on a plate.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
@@ -475,6 +516,7 @@ struct Inside {
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
+    plated: bool,
 }
 
 /// How much was drawn before what is drawn whole or not at all, as something to press.
@@ -483,15 +525,24 @@ struct Before {
     solid: usize,
     ink: usize,
     moving: usize,
+    raised: usize,
+    rising: usize,
     hits: usize,
     targets: usize,
 }
 
 impl Before {
     fn now(pen: &Pen, view: &View) -> Before {
-        let Level { solid, ink, moving, hits, .. } = &pen.level;
-        let [solid, ink, moving, hits] = [solid.len(), ink.len(), moving.len(), hits.len()];
-        Before { solid, ink, moving, hits, targets: view.targets.len() }
+        let Level { solid, ink, moving, raised, hits, .. } = &pen.level;
+        Before {
+            solid: solid.len(),
+            ink: ink.len(),
+            moving: moving.len(),
+            raised: raised.len(),
+            rising: pen.rising.len(),
+            hits: hits.len(),
+            targets: view.targets.len(),
+        }
     }
 
     /// Takes back what was drawn since: none of its targets show.
@@ -499,6 +550,8 @@ impl Before {
         pen.level.solid.truncate(self.solid);
         pen.level.ink.truncate(self.ink);
         pen.level.moving.truncate(self.moving);
+        pen.level.raised.truncate(self.raised);
+        pen.rising.truncate(self.rising);
         pen.level.hits.truncate(self.hits);
         view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
     }
@@ -528,8 +581,10 @@ impl Layout {
                 over_ink: false,
                 dimmed: stands.first().is_some_and(|panel| panel.under),
                 caret: None,
+                rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
+                shaded: Left { quads: self.max_quads / 2, ink: (MAX_PANELS_INKED - PANELS_SHADED) * area, solid: 0.0 },
             },
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,
@@ -580,7 +635,8 @@ impl Drawing<'_> {
             // Its boxes may stand further out than the level, which an eye aside sees aside.
             let shows = inset(self.pen.level.rect, -self.layout.line);
             self.view.volumes.retain(|&(_, volume)| visible(intersect(volume, shows)).is_none());
-            placed = Some((at, place));
+            // What opens is a plate itself.
+            placed = Some((at, Inside { plated: true, ..place }));
         }
         self.items(stand, placed);
         let mut level = mem::take(&mut self.pen.level);
@@ -629,7 +685,17 @@ impl Drawing<'_> {
         let clip = self.layout.panel;
         let free = [clip[0][1], clip[1][1]];
         let pill = f32::INFINITY;
-        Inside { up: 0.0, clip, scrolled: false, free, pill, ground: Role::Panel, value: None, target: None }
+        Inside {
+            up: 0.0,
+            clip,
+            scrolled: false,
+            free,
+            pill,
+            ground: Role::Panel,
+            value: None,
+            target: None,
+            plated: false,
+        }
     }
 
     /// Draws the items on `stand`, its root, if it has one, as `placed` says.
@@ -650,14 +716,23 @@ impl Drawing<'_> {
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             // A disc is pressed where it shows.
             let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
+            let inner = i < pressed_end;
             // What is in one that goes around others may show with some of them.
-            if target.is_some_and(|target| target.part != Part::Around) && i >= pressed_end {
+            if target.is_some_and(|target| target.part != Part::Around) && !inner {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 self.pen.clip = clip;
+                let raised = self.stands_out(i, item, what, rect, within, inner).filter(|_| !self.full);
+                // One whose surface is drawn has its shade.
+                let shaded = match what {
+                    What::Box(surface) if !early => Some((rect, surface.radius)),
+                    _ => None,
+                };
+                let raised = raised.map(|raised| self.pen.rise(raised, shaded));
+                self.pen.rising.extend(raised.map(|raised| Rising { at: i, end: item.end, raised }));
                 let mut draw = || match (what, item.node) {
                     (What::Field(field), Some(node)) => {
                         let (text, caret) = (self.kept.text(node, &field.value), self.kept.caret(node));
@@ -708,6 +783,7 @@ impl Drawing<'_> {
                 (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
+                    plated: within.plated || surface.stands == Stands::Plate,
                     clip: if holds { intersect(clip, rect) } else { clip },
                     ground: surface.fill.unwrap_or(ground),
                     ..within
@@ -740,13 +816,17 @@ impl Drawing<'_> {
         let before = Before::now(&self.pen, &self.view);
         let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
         self.pen.clip = within.clip;
-        let mut draw = || {
+        let raised = self.stands_out(n, one, &What::Box(surface), rect, within, false);
+        let draw = || {
+            let raised = raised.map(|raised| self.pen.rise(raised, Some((rect, radius))));
             if self.focused == Some(n) {
                 self.pen.surface(rect, &Surface { radius, ..Surface::default() }, within.ground, true)?;
                 (rect, radius) = (inset(rect, RING + RING_GAP), radius - RING - RING_GAP);
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
-            self.pen.surface(rect, &Surface { radius, ..surface }, within.ground, false).map(|()| drawn)
+            self.pen.surface(rect, &Surface { radius, ..surface }, within.ground, false)?;
+            raised.into_iter().for_each(|raised| self.pen.risen(raised));
+            Some(drawn)
         };
         match draw() {
             Some(drawn) => self.moves(one, motion, drawn, within),
@@ -781,6 +861,7 @@ impl Drawing<'_> {
         while let Some(scroll) =
             open.pop_if(|&mut scroll| self.layout.items.get(scroll).is_none_or(|item| item.end <= at))
         {
+            self.pen.all_risen(Some(scroll), at);
             let (Some(item), Some(&Some(within))) = (self.layout.items.get(scroll), self.inside.get(scroll)) else {
                 continue;
             };
@@ -793,6 +874,7 @@ impl Drawing<'_> {
             self.view.cut |= self.layout.pills(item, within, around, pen, &mut self.view, self.kept).is_none();
             pen.floor = floor;
         }
+        self.pen.all_risen(None, at);
     }
 }
 
