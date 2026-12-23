@@ -30,7 +30,7 @@ use std::{
 use qdos::{
     CONNECTION_FD, Event, FromUser, System, Update, VERSION, apps,
     conduits::{self, Conduit, Message, TrySend},
-    display, glasses, input, network, storage, system,
+    display, glasses, input, network, sound, storage, system,
 };
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -424,6 +424,7 @@ fn line(update: &Update) -> String {
         Update::Input { info, .. } => return added(info),
         Update::Display { info, .. } => return ready(info),
         Update::Glasses { info, .. } => return plugged(info),
+        Update::Sound { info, .. } => return heard(info),
         Update::Conduit { app, .. } => return format!("conduit {app} opened"),
         Update::Reply { id, reply } => return format!("reply {id}: {reply:?}"),
         Update::Lagged => return "lagged".into(),
@@ -444,6 +445,8 @@ fn line(update: &Update) -> String {
         Event::Input(input::Event::DeviceRemoved(id)) => format!("input {} removed", id.0),
         Event::Glasses(glasses::Event::Added(info)) => plugged(info),
         Event::Glasses(glasses::Event::Removed { name }) => format!("glasses {name} removed"),
+        Event::Sound(sound::Event::Added(info)) => heard(info),
+        Event::Sound(sound::Event::Removed(id)) => format!("sound {id} removed"),
         Event::Apps(apps::Event::Running(app)) => format!("app {app} running"),
         Event::Apps(apps::Event::Ended(app)) => format!("app {app} ended"),
     }
@@ -456,6 +459,12 @@ fn added(device: &input::DeviceInfo) -> String {
 
 fn plugged(glasses: &glasses::GlassesInfo) -> String {
     format!("glasses {} added: {:04x}:{:04x}", glasses.name, glasses.vendor, glasses.product)
+}
+
+fn heard(stream: &sound::StreamInfo) -> String {
+    let way = format!("{:?}", stream.id.way).to_lowercase();
+    let glasses = stream.glasses.as_ref().map(|name| format!(", of glasses {name}")).unwrap_or_default();
+    format!("sound {} added: {way} of {:?}{glasses}", stream.id, stream.card)
 }
 
 fn ready(display: &display::DisplayInfo) -> String {

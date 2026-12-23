@@ -6,8 +6,10 @@
 //! An app gets no event of a kind it was not granted. Each input device's
 //! `DeviceAdded` goes to an app granted `input` as an `Update::Input`, with a
 //! descriptor of the device, each display card's `Ready` to one granted `display`
-//! as an `Update::Display`, with a lease, and each glasses' `Added` to one granted
-//! `glasses` as an `Update::Glasses`, with a file of their device. The connection
+//! as an `Update::Display`, with a lease, each glasses' `Added` to one granted
+//! `glasses` as an `Update::Glasses`, with a file of their device, and each sound
+//! stream's to one granted `microphone` or `speaker`, by its way, as an
+//! `Update::Sound`, with the stream's file. The connection
 //! holds an open file of each to take it back.
 //!
 //! The app's ends of new conduits to other apps come through its [`Mailbox`], under
@@ -27,8 +29,11 @@ use conduits::{
 use qdos::{
     Event, FromUser, Reply, Request, SystemEnd, ToUser, Update, VERSION,
     apps::{App, Grant, Name},
-    display, glasses, input, system,
+    display, glasses, input,
+    sound::{self, Way},
+    system,
 };
+use rustix::fs::fstat;
 use tokio::{
     io::unix::AsyncFd,
     sync::{
@@ -54,6 +59,7 @@ pub enum Device {
     Card(String),
     /// Glasses, by their device's name.
     Glasses(String),
+    Sound(sound::StreamId),
 }
 
 impl fmt::Display for Device {
@@ -62,6 +68,7 @@ impl fmt::Display for Device {
             Device::Input(id) => write!(f, "input event{}", id.0),
             Device::Card(card) => write!(f, "display {card}"),
             Device::Glasses(name) => write!(f, "glasses {name}"),
+            Device::Sound(id) => write!(f, "sound {id}"),
         }
     }
 }
@@ -87,10 +94,23 @@ pub type Open = Box<dyn FnMut(&Device) -> io::Result<(OwnedFd, OwnedFd)> + Send>
 ///   it ends the lease and leaves the card without a master.
 /// - Glasses' is a copy of this open file, which claimed their model's interfaces.
 ///   Dropped, it releases them, and no copy may claim one again.
+/// - A sound stream's is a copy of this open file. The kernel has no revoke for it, only
+///   the card's end, and refuses a second open while any copy is open. So this one is
+///   kept as long as the stream is there ([`Held::stays`]), for the app to be sent a copy
+///   of it again. Dropped, at the end of the app's run, it leaves the app's own copy to
+///   the kill that follows; one passed on to another app keeps the stream busy.
 struct Held {
     app: Name,
     device: Device,
     file: OwnedFd,
+}
+
+impl Held {
+    /// Whether it cannot be taken back: a sound stream, whose card is there as long as
+    /// its node is.
+    fn stays(&self) -> bool {
+        matches!(self.device, Device::Sound(_)) && fstat(&self.file).is_ok_and(|stat| stat.st_nlink > 0)
+    }
 }
 
 impl Drop for Held {
@@ -102,7 +122,7 @@ impl Drop for Held {
                 Ok(()) | Err(rusty_input::Error::Disconnected) => Ok(()),
                 Err(e) => Err(e.to_string()),
             },
-            Device::Card(_) => Ok(()),
+            Device::Card(_) | Device::Sound(_) => Ok(()),
             Device::Glasses(_) => super::glasses::revoke(&self.file).map_err(|e| e.to_string()),
         };
         if let Err(e) = revoked {
@@ -161,7 +181,8 @@ pub struct Connection {
     /// The devices the app holds, or is about to. One is opened when its
     /// `DeviceAdded` or `Ready` is about to go out, and none is held past its
     /// event: it is dropped before its `DeviceRemoved` or `Lost` goes out,
-    /// when the event is dropped, at `Lagged`, and at the connection's end.
+    /// when the event is dropped, at `Lagged`, and at the connection's end. Only a sound
+    /// stream that is still there stays past its event and `Lagged`.
     held: HashMap<Device, Held>,
     open: Open,
     /// The app, and what its distro grants it.
@@ -303,8 +324,8 @@ impl Connection {
 
     fn queue_lagged(&mut self, bus: &Bus) {
         // While events were dropped a device may have gone and another taken its
-        // number: the state opens each afresh, once all it holds is dropped.
-        self.held.clear();
+        // number: the state opens each afresh, once all that can be is dropped.
+        self.held.retain(|_, held| held.stays());
         self.queue(Update::Lagged);
         self.queue_state(bus);
     }
@@ -339,7 +360,7 @@ impl Connection {
     }
 
     /// `update` as one datagram, with what goes with it: a device announced is
-    /// opened and held, and goes as `Input` or `Display` with its descriptor; one
+    /// opened and held, and goes as `Input`, for one, with its descriptor; one
     /// taken back is dropped before the event goes out. None if it is not to be
     /// sent:
     ///
@@ -362,7 +383,10 @@ impl Connection {
             return None;
         }
         if let Some(device) = taken(&update) {
-            drop(self.held.remove(&device)?);
+            let held = self.held.remove(&device)?;
+            if held.stays() {
+                self.held.insert(device, held);
+            }
         }
         let (update, held) = match update {
             Update::Event(Event::Input(input::Event::DeviceAdded(info))) => {
@@ -377,6 +401,10 @@ impl Connection {
                 let (held, fd) = self.give(Device::Glasses(info.name.clone()))?;
                 (Update::Glasses { info, fd }, Some(held))
             }
+            Update::Event(Event::Sound(sound::Event::Added(info))) => {
+                let (held, fd) = self.give(Device::Sound(info.id))?;
+                (Update::Sound { info, fd }, Some(held))
+            }
             update => (update, None),
         };
         // One that cannot be announced is dropped, not held.
@@ -389,13 +417,16 @@ impl Connection {
 
     /// Opens `device` for the app: the file to hold, and the descriptor to send.
     /// What it replaces is dropped first: an input device's number may be
-    /// another's by now, and a card's second open would not be its master.
+    /// another's by now, and a card's second open would not be its master. One that
+    /// stays is held on, and a copy of it is sent.
     fn give(&mut self, device: Device) -> Option<(Held, OwnedFd)> {
-        self.held.remove(&device);
         let app = &self.app.name;
-        let opened = (self.open)(&device).inspect_err(|e| warn!("App {app} is not given {device}: {e}"));
-        let (file, sent) = opened.ok()?;
-        Some((Held { app: app.clone(), device, file }, sent))
+        let opened = match self.held.remove(&device).filter(Held::stays) {
+            Some(held) => held.file.try_clone().map(|sent| (held, sent)),
+            None => (self.open)(&device)
+                .map(|(file, sent)| (Held { app: app.clone(), device: device.clone(), file }, sent)),
+        };
+        opened.inspect_err(|e| warn!("App {app} is not given {device}: {e}")).ok()
     }
 }
 
@@ -405,6 +436,7 @@ fn taken(update: &Update) -> Option<Device> {
         Update::Event(Event::Input(input::Event::DeviceRemoved(id))) => Some(Device::Input(*id)),
         Update::Event(Event::Display(display::Event::Lost { card })) => Some(Device::Card(card.clone())),
         Update::Event(Event::Glasses(glasses::Event::Removed { name })) => Some(Device::Glasses(name.clone())),
+        Update::Event(Event::Sound(sound::Event::Removed(id))) => Some(Device::Sound(*id)),
         _ => None,
     }
 }
@@ -415,6 +447,12 @@ fn event_needs(event: &Event) -> Option<Grant> {
         Event::Display(_) => Some(Grant::Display),
         Event::Input(_) => Some(Grant::Input),
         Event::Glasses(_) => Some(Grant::Glasses),
+        Event::Sound(sound::Event::Added(sound::StreamInfo { id, .. }) | sound::Event::Removed(id)) => {
+            Some(match id.way {
+                Way::Microphone => Grant::Microphone,
+                Way::Speaker => Grant::Speaker,
+            })
+        }
         Event::System(_) | Event::Storage(_) | Event::Network(_) | Event::Apps(_) => None,
     }
 }
@@ -446,12 +484,14 @@ mod tests {
         io::{IoSlice, Write},
         mem::MaybeUninit,
         os::fd::{AsFd, BorrowedFd},
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
         time::Duration,
     };
 
     use conduits::{DecodeError, Message, encode};
     use qdos::{AppEnd, apps};
+    use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, Shutdown, sendmsg, shutdown};
     use tokio::{task::JoinHandle, time::timeout};
 
@@ -465,7 +505,15 @@ mod tests {
     }
 
     /// Every grant there is.
-    const ALL: [Grant; 5] = [Grant::Display, Grant::Input, Grant::Power, Grant::Gpu, Grant::Glasses];
+    const ALL: [Grant; 7] = [
+        Grant::Display,
+        Grant::Input,
+        Grant::Power,
+        Grant::Gpu,
+        Grant::Glasses,
+        Grant::Microphone,
+        Grant::Speaker,
+    ];
 
     fn pair(open: Open, granted: &[Grant]) -> (Connection, Peer) {
         connected(open, granted, watch::channel(Essential::of(&[])).0)
@@ -497,7 +545,9 @@ mod tests {
     /// end of a new pipe as the held file, and keeps the writing end. It sends a
     /// copy of that file for an input device, and for a card the reading end of
     /// another pipe, as a lease is another open file. As the kernel would, it
-    /// fails a card whose last held file is still open: it has a master. It cannot
+    /// fails a card whose last held file is still open: it has a master; and a sound
+    /// stream of which any copy is: it is busy. A stream's pipe is a named one, whose
+    /// name goes with the device, as a node's. It cannot
     /// revoke a pipe: these tests show which copies are left open, not that a
     /// revoke works.
     fn pipes(broken: &[Device]) -> (Open, Opened) {
@@ -508,19 +558,34 @@ mod tests {
                 return Err(io::ErrorKind::NotFound.into());
             }
             let mut opened = keep.lock().unwrap();
-            let master = opened.iter_mut().rev().find(|(d, _)| matches!(d, Device::Card(_)) && d == device);
-            if master.is_some_and(|(_, writer)| !closed_soon(writer)) {
-                return Err(io::Error::other("the card has a master"));
+            let once = matches!(device, Device::Card(_) | Device::Sound(_));
+            let last = opened.iter_mut().rev().find(|(d, _)| once && d == device);
+            if last.is_some_and(|(_, writer)| !closed_soon(writer)) {
+                return Err(io::Error::other("it has a master, or is busy"));
             }
-            let (file, writer) = io::pipe()?;
+            let (file, writer): (OwnedFd, io::PipeWriter) = match device {
+                Device::Sound(id) => {
+                    let node = node(*id);
+                    let _ = std::fs::remove_file(&node);
+                    mknodat(CWD, &node, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
+                    let open = |flags| rustix::fs::open(&node, flags | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty());
+                    (open(OFlags::RDONLY)?, open(OFlags::WRONLY)?.into())
+                }
+                _ => io::pipe().map(|(file, writer)| (file.into(), writer))?,
+            };
             let sent = match device {
-                Device::Input(_) | Device::Glasses(_) => file.try_clone()?,
-                Device::Card(_) => io::pipe()?.0,
+                Device::Card(_) => io::pipe()?.0.into(),
+                _ => file.try_clone()?,
             };
             opened.push((device.clone(), writer));
-            Ok((file.into(), sent.into()))
+            Ok((file, sent))
         };
         (Box::new(open), opened)
+    }
+
+    /// The named pipe that stands for the stream `id`: a test uses cards of its own.
+    fn node(id: sound::StreamId) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/test-{id}"))
     }
 
     /// Whether a copy of the pipe's reading end is still open: a write fails
@@ -649,6 +714,7 @@ mod tests {
                 Update::Input { fd, .. }
                 | Update::Display { lease: fd, .. }
                 | Update::Glasses { fd, .. }
+                | Update::Sound { fd, .. }
                 | Update::Conduit { socket: fd, .. },
             ) = msg
             else {
@@ -682,8 +748,10 @@ mod tests {
             Update::Input { info, .. } => format!("added {}", info.id.0),
             Update::Display { info, .. } => format!("ready {}", info.card),
             Update::Glasses { info, .. } => format!("glasses {}", info.name),
+            Update::Sound { info, .. } => format!("sound {}", info.id),
             Update::Conduit { app, .. } => format!("opened {app}"),
             Update::Event(Event::Glasses(glasses::Event::Removed { name })) => format!("unplugged {name}"),
+            Update::Event(Event::Sound(sound::Event::Removed(id))) => format!("silent {id}"),
             Update::Event(Event::System(event)) => format!("{event:?}"),
             Update::Event(Event::Display(display::Event::Lost { card })) => format!("lost {card}"),
             Update::Event(Event::Display(display::Event::ConnectorChanged(c))) => format!("changed {}", c.name),
@@ -719,6 +787,19 @@ mod tests {
 
     fn unplugged(bus: &Bus, name: &str) {
         bus.lock().forget(&format!("glasses/{name}"), glasses::Event::Removed { name: name.into() });
+    }
+
+    fn stream(card: u32, way: Way) -> sound::StreamId {
+        sound::StreamId { card, device: 0, way }
+    }
+
+    fn sounds(bus: &Bus, id: sound::StreamId) {
+        let info = sound::StreamInfo { id, card: "Pro".into(), glasses: None };
+        bus.lock().retain(format!("sound/{id}"), sound::Event::Added(info));
+    }
+
+    fn silent(bus: &Bus, id: sound::StreamId) {
+        bus.lock().forget(&format!("sound/{id}"), sound::Event::Removed(id));
     }
 
     /// `times` events that give or take back nothing.
@@ -862,7 +943,7 @@ mod tests {
     /// it. The events of the system and of the apps reach every app.
     #[tokio::test]
     async fn an_app_gets_only_what_it_was_granted() {
-        let cases: [(&[Grant], [&[&str]; 3], usize); 5] = [
+        let cases: [(&[Grant], [&[&str]; 3], usize); 7] = [
             (&[], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (&[Grant::Power], [&["hello", "running ui", "Ready"], &["ended ui"], &["lagged", "ended ui", "Ready"]], 0),
             (
@@ -892,12 +973,33 @@ mod tests {
                 ],
                 3,
             ),
+            // One still there is sent again, not opened again.
+            (
+                &[Grant::Microphone],
+                [
+                    &["hello", "running ui", "sound pcmC0D0c +fd", "Ready"],
+                    &["sound pcmC1D0c +fd", "silent pcmC0D0c", "ended ui"],
+                    &["lagged", "ended ui", "sound pcmC1D0c +fd", "Ready"],
+                ],
+                2,
+            ),
+            (
+                &[Grant::Speaker],
+                [
+                    &["hello", "running ui", "sound pcmC0D0p +fd", "Ready"],
+                    &["silent pcmC0D0p", "ended ui"],
+                    &["lagged", "ended ui", "Ready"],
+                ],
+                1,
+            ),
         ];
         for (granted, [initial, live, lagged], opened) in cases {
             let t = self::granted(granted, &[]);
             ready(&t.bus, "card0");
             added(&t.bus, 3);
             plugged(&t.bus, "1-1");
+            sounds(&t.bus, stream(0, Way::Microphone));
+            sounds(&t.bus, stream(0, Way::Speaker));
             system_ready(&t.bus);
             running(&t.bus, "ui");
             t.peer.hello();
@@ -905,9 +1007,12 @@ mod tests {
             ready(&t.bus, "card1");
             added(&t.bus, 4);
             plugged(&t.bus, "1-2");
+            sounds(&t.bus, stream(1, Way::Microphone));
             changed(&t.bus, 1);
             removed(&t.bus, 3);
             unplugged(&t.bus, "1-1");
+            silent(&t.bus, stream(0, Way::Microphone));
+            silent(&t.bus, stream(0, Way::Speaker));
             lost(&t.bus, "card0");
             ended(&t.bus, "ui");
             assert_eq!(t.peer.all().await, live, "{granted:?}");
@@ -916,6 +1021,40 @@ mod tests {
             assert_eq!(t.opened.lock().unwrap().len(), opened, "{granted:?}");
             t.served.abort();
         }
+    }
+
+    /// A sound stream opens once, and nothing takes back the app's copy. While its node
+    /// is there it comes again, after lost events, as the same open file, though the app
+    /// still holds its copy. Once the node is gone, the daemon lets go of it, and the
+    /// stream that comes next under its number is opened.
+    #[tokio::test]
+    async fn a_sound_stream_that_is_there_comes_again_as_the_same_file() {
+        let id = stream(7, Way::Microphone);
+        let t = granted(&[Grant::Microphone], &[]);
+        sounds(&t.bus, id);
+        t.peer.hello();
+        assert_eq!(t.peer.all().await, ["hello", "sound pcmC7D0c +fd"]);
+        // Taken back and announced afresh, as after lost uevents.
+        silent(&t.bus, id);
+        sounds(&t.bus, id);
+        assert_eq!(t.peer.all().await, ["silent pcmC7D0c", "sound pcmC7D0c +fd"]);
+        changed(&t.bus, 20);
+        assert_eq!(t.peer.all().await, ["lagged", "sound pcmC7D0c +fd"]);
+        assert_read_ends(&t.opened, &[true]);
+        // Unplugged: the app lets go of its copies, and plugged in again.
+        std::fs::remove_file(node(id)).unwrap();
+        silent(&t.bus, id);
+        assert_eq!(t.peer.all().await, ["silent pcmC7D0c"]);
+        t.peer.fds.borrow_mut().clear();
+        sounds(&t.bus, id);
+        assert_eq!(t.peer.all().await, ["sound pcmC7D0c +fd"]);
+        assert_read_ends(&t.opened, &[false, true]);
+        // Its connection's end leaves only the app's copy.
+        t.served.abort();
+        let _ = t.served.await;
+        assert_read_ends(&t.opened, &[false, true]);
+        t.peer.fds.borrow_mut().clear();
+        assert_read_ends(&t.opened, &[false, false]);
     }
 
     /// Without `power` a request is refused, and does not reach the system.
