@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use s4_protocol::NodeId;
 
 use crate::{
-    Color, DARK, Quad, ROUND, Rect, Role, SOLID,
+    Color, Quad, ROUND, Rect, Role, SOLID,
     layout::{Item, Layout, Surface, Target, Text, What},
     quads,
 };
@@ -164,15 +164,16 @@ impl Pen {
     /// filled with `ground`. None once the view is full.
     fn draw(&mut self, item: &Item, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match &item.what {
-            What::Scroll | What::Volume | What::Box(None) => Some(()),
-            What::Box(Some(surface)) => self.surface(rect, surface, ground, focused),
+            What::Scroll | What::Volume => Some(()),
+            What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
-            What::Icon(icon, role) => self.ink(Quad { rect, uv: icon.uv(), color: DARK(*role) }),
+            What::Icon(icon, role) => self.ink(Quad { rect, uv: icon.uv(), color: role.color() }),
         }
     }
 
     /// Draws `surface` at `rect`: its coats, each over the last and as far within it
-    /// as that one is to show. If `focused`, the focus's ring is the first.
+    /// as that one is to show. If `focused`, the focus's ring is the first, whatever
+    /// else it has.
     fn surface(&mut self, rect: Rect, surface: &Surface, ground: Role, focused: bool) -> Option<()> {
         let &Surface { fill, border, radius } = surface;
         let ring = |role| focused.then_some(role);
@@ -190,7 +191,7 @@ impl Pen {
     /// its middle, either side between the corners, and the corners, quarters of the
     /// atlas's disc.
     fn round(&mut self, rect: Rect, radius: f32, role: Role) -> Option<()> {
-        let ([[left, top], [right, bottom]], color) = (rect, DARK(role));
+        let ([[left, top], [right, bottom]], color) = (rect, role.color());
         let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0);
         let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
         let sides = [[left, from_x + LAP], [to_x - LAP, right]];
@@ -222,7 +223,7 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [left, line_top], DARK(text.role));
+            let glyphs = quads(at, text.size, [left, line_top], text.role.color());
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }
@@ -327,7 +328,8 @@ impl Layout {
                     }
                 }
             }
-            if let Some(rect) = shown.filter(|_| item.target.is_some() || matches!(item.what, What::Box(Some(_)))) {
+            let covers = matches!(item.what, What::Box(surface) if surface.fill.or(surface.border).is_some());
+            if let Some(rect) = shown.filter(|_| item.target.is_some() || covers) {
                 pen.level.hits.push((rect, item.target));
             }
             if let Some(target) = item.target {
@@ -350,7 +352,7 @@ impl Layout {
                     let up = up + offsets.get(i).copied().unwrap_or_default();
                     Inside { up, clip: intersect(clip, rect), scrolled: true, ground }
                 }
-                (What::Box(Some(Surface { fill: Some(fill), .. })), _) => Inside { ground: *fill, ..within },
+                (What::Box(Surface { fill: Some(fill), .. }), _) => Inside { ground: *fill, ..within },
                 _ => within,
             });
         }
@@ -476,5 +478,7 @@ fn moved([[left, top], [right, bottom]]: Rect, up: f32) -> Rect {
     [[left, top - up], [right, bottom - up]]
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

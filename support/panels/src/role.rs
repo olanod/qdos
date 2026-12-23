@@ -1,0 +1,68 @@
+//! The colours of what the shell draws, by what they are for. A layout names a [`Role`],
+//! and a quad has its colour: deep pine greens, leaf green, brass and warm white, as
+//! Virto's site has them. Dark, as the glasses add their light to the room's: a bright
+//! panel would glare.
+
+use crate::Color;
+
+/// What a colour is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A panel.
+    Panel,
+    /// A surface on a panel that asks for little notice.
+    Surface,
+    /// A surface to press, or that is chosen.
+    Raised,
+    /// The border of what is raised.
+    Border,
+    /// Text to read.
+    Text,
+    /// Text beside it that matters less.
+    Muted,
+    /// Text of what is disabled, and small text for the curious.
+    Faint,
+    /// What to notice first, and what is chosen.
+    Accent,
+    /// What destroys.
+    Danger,
+    /// Text on an accent or on danger.
+    OnAccent,
+    /// Where the user is: the focus's ring, and the reticle.
+    Focus,
+}
+
+impl Role {
+    /// Its colour, opaque.
+    pub const fn color(self) -> Color {
+        let rgb: u32 = match self {
+            Role::Panel => 0x10201b,
+            Role::Surface => 0x182e27,
+            Role::Raised => 0x23443a,
+            Role::Border => 0x558f79,
+            Role::Text => 0xfffaf1,
+            Role::Muted => 0xa9bbaf,
+            Role::Faint => 0x86998d,
+            Role::Accent => 0x74bb63,
+            Role::Danger => 0xe88f7e,
+            Role::OnAccent => 0x0c2a1f,
+            Role::Focus => 0xffae00,
+        };
+        let [_, r, g, b] = rgb.to_be_bytes();
+        [r, g, b, u8::MAX]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::testing::contrast;
+
+    /// The focus's ring has a contrast of at least 3 to 1 with what it can be on.
+    #[test]
+    fn the_focus_is_seen_on_any_surface() {
+        for ground in [Role::Panel, Role::Surface, Role::Raised] {
+            assert!(contrast(Role::Focus.color(), ground.color()) >= 3.0, "{ground:?}");
+        }
+    }
+}

@@ -1,6 +1,5 @@
 //! Panels: what the shell shows on a panel, in the panel's pixels, x right and y
-//! down: an app's S4 document as a [`Layout`], drawn as a [`View`] in the colours of
-//! a [`Theme`]. Text and icons are drawn from a signed distance field atlas of
+//! down: an app's S4 document as a [`Layout`], drawn as a [`View`], coloured by [`Role`]. Text and icons are drawn from a signed distance field atlas of
 //! Atkinson Hyperlegible Regular and the icons' strokes that the build script bakes:
 //! no font is read at run time.
 //!
@@ -17,12 +16,12 @@
 use std::iter;
 
 pub use layout::{Layout, MAX_QUADS, Target, max_quads};
-pub use theme::{DARK, Role, Theme};
+pub use role::Role;
 pub use view::{Level, Scrolls, View};
 
 mod kinds;
 mod layout;
-mod theme;
+mod role;
 mod view;
 
 mod font {

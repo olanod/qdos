@@ -24,7 +24,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, DARK, DISC, LINE_HEIGHT, Level, Quad, Role, SOLID, Uv};
+use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, Role, SOLID, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -131,16 +131,16 @@ pub struct Vertex {
 /// A level of what a panel shows, placed in the world: the vertices of its solid
 /// quads, and of its ink, over them.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Layer {
+pub struct Level {
     pub solid: Vec<Vertex>,
     pub ink: Vec<Vertex>,
 }
 
-impl Layer {
+impl Level {
     /// `level` on `panel`, as far in front of it as it is raised.
-    pub fn new(panel: usize, level: &Level) -> Layer {
+    pub fn new(panel: usize, level: &panels::Level) -> Level {
         let [solid, ink] = [&level.solid, &level.ink].map(|quads| placed(panel, level.raise, quads));
-        Layer { solid, ink }
+        Level { solid, ink }
     }
 }
 
@@ -148,7 +148,7 @@ impl Layer {
 /// the viewer last, and the boxes of its volumes.
 #[derive(Clone, Debug)]
 pub struct Shown {
-    pub layers: Arc<[Layer]>,
+    pub levels: Arc<[Level]>,
     pub boxes: Arc<[Cuboid]>,
 }
 
@@ -183,7 +183,7 @@ pub struct Scene<'a> {
     /// another size is one picture to both.
     pub stereo: Option<[u32; 2]>,
     /// What each panel shows, as `Ring::world` gives it.
-    pub world: Vec<&'a [Layer]>,
+    pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,
 }
@@ -191,7 +191,7 @@ pub struct Scene<'a> {
 /// The reticle, the atlas's disc, ahead of the eyes.
 static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
     let (across, down) = ([2.0 * RETICLE_HALF_SIDE, 0.0, 0.0], [0.0, -2.0 * RETICLE_HALF_SIDE, 0.0]);
-    quad([-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT], across, down, [DARK(Role::Focus); 2], DISC)
+    quad([-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT], across, down, [Role::Focus.color(); 2], DISC)
 });
 
 impl<'a> Scene<'a> {
@@ -223,11 +223,11 @@ impl Scene<'_> {
     /// another, so only a panel's own levels need be in order, and a frame has two
     /// runs for each level of the panel with the most, not of every panel.
     pub fn runs(&self) -> Vec<Run<'_>> {
-        let levels = self.world.iter().map(|layers| layers.len()).max().unwrap_or(0);
+        let most = self.world.iter().map(|levels| levels.len()).max().unwrap_or(0);
         let mut runs = Vec::new();
-        for level in 0..levels {
-            let layers = self.world.iter().filter_map(|layers| layers.get(level));
-            let (solid, ink) = layers.map(|Layer { solid, ink }| (&solid[..], &ink[..])).unzip();
+        for nth in 0..most {
+            let levels = self.world.iter().filter_map(|levels| levels.get(nth));
+            let (solid, ink) = levels.map(|Level { solid, ink }| (&solid[..], &ink[..])).unzip();
             runs.push(Run { blended: false, on_head: false, parts: solid });
             runs.push(Run { blended: true, on_head: false, parts: ink });
         }
@@ -268,7 +268,7 @@ impl Scene<'_> {
 
 /// The ring's panels, each with its label, for when no app's view shows on it.
 pub struct Ring {
-    panels: [Layer; PANELS],
+    panels: [Level; PANELS],
 }
 
 impl Ring {
@@ -286,15 +286,15 @@ impl Ring {
             let (top_left, across) = frame(panel);
             let (across, down) = (across.map(|a| a * 2.0 * HALF_WIDTH), [0.0, -2.0 * HALF_HEIGHT, 0.0]);
             let solid = quad(top_left, across, down, [lit(1.0), lit(0.6)], SOLID).to_vec();
-            Layer { solid, ink: placed(panel, 0.0, &label(panel, gpu)) }
+            Level { solid, ink: placed(panel, 0.0, &label(panel, gpu)) }
         });
         Ring { panels }
     }
 
     /// What each panel shows: an app's view, as `shown` has it, or else its own label.
-    pub fn world<'a>(&'a self, shown: &'a [Option<Shown>; PANELS]) -> Vec<&'a [Layer]> {
+    pub fn world<'a>(&'a self, shown: &'a [Option<Shown>; PANELS]) -> Vec<&'a [Level]> {
         let own = self.panels.iter().map(slice::from_ref);
-        shown.iter().zip(own).map(|(shown, own)| shown.as_ref().map_or(own, |shown| &shown.layers)).collect()
+        shown.iter().zip(own).map(|(shown, own)| shown.as_ref().map_or(own, |shown| &shown.levels)).collect()
     }
 }
 
@@ -850,7 +850,7 @@ pub(crate) mod tests {
     fn the_ring_turns_left_around_the_viewer() {
         let ring = Ring::new("A GPU");
         assert!(ring.panels[0].solid.iter().all(|Vertex { color: [r, g, b, _], .. }| r == g && g == b));
-        for (panel, Layer { solid: vertices, .. }) in ring.panels.iter().enumerate() {
+        for (panel, Level { solid: vertices, .. }) in ring.panels.iter().enumerate() {
             assert_eq!(vertices.len(), 6);
             let (sin, cos) = (panel as f32 * TAU / PANELS as f32).sin_cos();
             // The two corners of the diagonal twice, the others once: the centre.
@@ -871,8 +871,8 @@ pub(crate) mod tests {
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let quads =
             |panel, raise, uv| placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], uv, color: [255; 4] }]);
-        let layer = |panel, raise| Layer { solid: quads(panel, raise, SOLID), ink: quads(panel, raise, DISC) };
-        let views = [vec![layer(0, 0.0), layer(0, 40.0)], vec![layer(3, 0.0)]];
+        let level = |panel, raise| Level { solid: quads(panel, raise, SOLID), ink: quads(panel, raise, DISC) };
+        let views = [vec![level(0, 0.0), level(0, 40.0)], vec![level(3, 0.0)]];
         let scene = Scene { world: views.iter().map(Vec::as_slice).collect(), ..looking(Quat::IDENTITY) };
         let [a, b] = &views;
         let expected = [
@@ -914,7 +914,7 @@ pub(crate) mod tests {
     fn the_labels_are_on_their_panels() {
         let ring = Ring::new("A GPU");
         let size = PANEL_PIXELS.map(|side| side as f32);
-        for (panel, Layer { ink, .. }) in ring.panels.iter().enumerate() {
+        for (panel, Level { ink, .. }) in ring.panels.iter().enumerate() {
             let label = label(panel, "A GPU");
             let quads: Vec<_> = ink.chunks(6).collect();
             assert!(!quads.is_empty() && quads.len() == label.len());
@@ -952,13 +952,13 @@ pub(crate) mod tests {
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
         let ring = Ring::new("A GPU");
         let mut shown: [Option<Shown>; PANELS] = Default::default();
-        let layer = Layer { solid: placed(2, 0.0, &quads), ink: Vec::new() };
-        shown[2] = Some(Shown { layers: [layer].into(), boxes: Arc::default() });
+        let level = Level { solid: placed(2, 0.0, &quads), ink: Vec::new() };
+        shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
         let world = ring.world(&shown);
         assert_eq!(world.len(), PANELS);
-        for (panel, layers) in world.iter().enumerate() {
+        for (panel, levels) in world.iter().enumerate() {
             let own = slice::from_ref(&ring.panels[panel]);
-            assert_eq!(*layers, if panel == 2 { &shown[2].as_ref().unwrap().layers[..] } else { own });
+            assert_eq!(*levels, if panel == 2 { &shown[2].as_ref().unwrap().levels[..] } else { own });
         }
         for (vertices, Quad { rect: [top_left, bottom_right], .. }) in world[2][0].solid.chunks(6).zip(&quads) {
             let [[x, y, depth], [right, bottom, _]] = [on(2, vertices[5].at), on(2, vertices[1].at)];
@@ -994,7 +994,7 @@ pub(crate) mod tests {
         for Vertex { at: [x, y, z], uv, color } in *RETICLE {
             assert_eq!([x.abs(), y.abs(), z], [RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT]);
             assert_eq!(uv, [DISC[usize::from(x > 0.0)][0], DISC[usize::from(y < 0.0)][1]]);
-            assert_eq!(color, DARK(Role::Focus));
+            assert_eq!(color, Role::Focus.color());
         }
     }
 }

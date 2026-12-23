@@ -42,7 +42,7 @@ const DISC: f32 = 24.0;
 const DISC_CELL: usize = 64;
 /// The icons: the name of each, and its strokes, each a line through points of a
 /// square `GRID` a side, y down, and `STROKE` wide, about a stem of the font, with
-/// round ends and corners. One more is a line here.
+/// round ends and corners. One more is a line here, by name.
 const ICONS: &[(&str, &[&[Point]])] = &[
     ("Check", &[&[[5.0, 12.5], [9.75, 17.25], [19.0, 7.0]]]),
     ("ChevronDown", &[&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]]]),

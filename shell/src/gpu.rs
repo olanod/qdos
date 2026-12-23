@@ -966,7 +966,7 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
 mod tests {
     use super::*;
     use glasses::Quat;
-    use panels::{DARK, Role};
+    use panels::Role;
     use rustix::{
         event::{PollFd, PollFlags, Timespec, poll},
         mm::{MapFlags, ProtFlags, mmap},
@@ -976,7 +976,7 @@ mod tests {
 
     use spatial::{Cuboid, VIEW_BOXES};
 
-    use crate::scene::{Layer, PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
+    use crate::scene::{Level, PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
 
     mod pictures;
 
@@ -1092,7 +1092,7 @@ mod tests {
         // Its colour in the middle; its quad's corner shows the panel, as beside it
         // on its row; and on the way out, the one blended into the other by how much
         // of a pixel the disc covers, falling over about a pixel, half at its edge.
-        let [r, g, b, _] = DARK(Role::Focus);
+        let [r, g, b, _] = Role::Focus.color();
         let reticle = [r, g, b];
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         assert_eq!(pixel(middle + 16, row - 16), pixel(middle + 40, row - 16), "the reticle's corner");
@@ -1116,7 +1116,7 @@ mod tests {
         let ahead = scene(&ring, Quat::IDENTITY, None, &none, &[]);
         let eyes = ahead.eyes([width, height]);
         let [eye] = &eyes[..] else { panic!("{eyes:?}") };
-        let [Layer { solid: first, ink }] = ahead.world[0] else { panic!("{:?}", ahead.world[0]) };
+        let [Level { solid: first, ink }] = ahead.world[0] else { panic!("{:?}", ahead.world[0]) };
         let d = ink.chunks(6).nth(1).unwrap();
         let screen = |at| screen(eye, height, at);
         let ([left, top], [right, bottom]) = (screen(d[5].at), screen(d[1].at));
@@ -1163,10 +1163,10 @@ mod tests {
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
         let view = layout.draw(None, &mut panels::Scrolls::default());
-        let layers = view.levels().iter().map(|level| Layer::new(0, level)).collect();
-        shown[0] = Some(Shown { layers, boxes: Arc::default() });
+        let levels = view.levels().iter().map(|level| Level::new(0, level)).collect();
+        shown[0] = Some(Shown { levels, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
-        let [r, g, b, _] = DARK(Role::Panel);
+        let [r, g, b, _] = Role::Panel.color();
         let dark = [r, g, b];
         assert!(near(pixel(middle, row + 100), dark), "the view's background {:?}", pixel(middle, row + 100));
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
@@ -1178,14 +1178,14 @@ mod tests {
         assert!(text.clone().map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
         // A second level, raised over that text: its solid quad hides it, though the
         // text is blended, and its own ink, a disc, shows over that.
-        let quads = |rect, uv, role| placed(0, 40.0, &[panels::Quad { rect, uv, color: DARK(role) }]);
+        let quads = |rect, uv, role: Role| placed(0, 40.0, &[panels::Quad { rect, uv, color: role.color() }]);
         let solid = quads([[-60.0, -60.0], [600.0, 300.0]], panels::SOLID, Role::Accent);
         let ink = quads([[300.0, 100.0], [400.0, 200.0]], panels::DISC, Role::Danger);
         let [x, y] = screen(std::array::from_fn(|i| (ink[1].at[i] + ink[5].at[i]) / 2.0)).map(|at| at as u32);
         let view = shown[0].as_mut().unwrap();
-        view.layers = [view.layers[0].clone(), Layer { solid, ink }].into();
+        view.levels = [view.levels[0].clone(), Level { solid, ink }].into();
         draw(Quat::IDENTITY, &shown, &[]);
-        let [accent, danger] = [Role::Accent, Role::Danger].map(|role| [0, 1, 2].map(|c| DARK(role)[c]));
+        let [accent, danger] = [Role::Accent, Role::Danger].map(|role| [0, 1, 2].map(|c| role.color()[c]));
         assert!(text.clone().all(|(x, y)| near(pixel(x, y), accent)), "the text shows through the level over it");
         assert!(near(pixel(x, y), danger), "the raised level's ink {:?}", pixel(x, y));
         // A box ahead, nearer than the reticle and in front of the first panel,
@@ -1331,7 +1331,7 @@ mod tests {
         let [left_eye, right_eye] = &eyes[..] else { panic!("{eyes:?}") };
         assert_eq!([left_eye.x, left_eye.width, right_eye.x, right_eye.width], [0, 640, 640, 640]);
         let row = height / 2;
-        let [r, g, b, _] = DARK(Role::Focus);
+        let [r, g, b, _] = Role::Focus.color();
         for eye in &eyes {
             for (x, y) in [(eye.x, 0), (eye.x + eye.width - 1, height - 1)] {
                 assert!(near(pixel(x, y), [5, 5, 20]), "background {x} {y}: {:?}", pixel(x, y));

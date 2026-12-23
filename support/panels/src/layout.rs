@@ -285,7 +285,8 @@ impl Text {
 /// A rectangle with round corners behind what is in a box: what it is filled with,
 /// or else see-through; its border, if it has one, within it; and its corners'
 /// radius, in pixels, as far as its size allows. What is in it keeps off its corners.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// None, by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Surface {
     pub fill: Option<Role>,
     pub border: Option<Role>,
@@ -295,8 +296,8 @@ pub(crate) struct Surface {
 /// What an item of a layout is: what every kind of widget is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum What {
-    /// A box of others, on a surface if it has one.
-    Box(Option<Surface>),
+    /// A box of others, on a surface.
+    Box(Surface),
     /// A box whose children are clipped to it and scrolled.
     Scroll,
     /// A volume, whose boxes the shell draws in 3D.
@@ -358,17 +359,10 @@ impl Item {
 /// and whether its parent sets its children down.
 #[derive(Clone, Copy)]
 pub(crate) struct At {
-    pub parent: Option<usize>,
-    pub depth: usize,
-    pub in_scroll: bool,
-    pub vertical: bool,
-}
-
-impl At {
-    /// In the item `parent`, which is here, and sets its children down or across.
-    pub fn inside(self, parent: usize, vertical: bool) -> Self {
-        At { parent: Some(parent), depth: self.depth + 1, vertical, ..self }
-    }
+    parent: Option<usize>,
+    depth: usize,
+    in_scroll: bool,
+    vertical: bool,
 }
 
 /// A node of the tree taffy lays out, at the index of its item.
@@ -414,14 +408,20 @@ impl Tree {
         What::Text(Text::new([kept, CUT].concat(), size, role))
     }
 
-    /// Adds an item `at` its parent's end, measured as its text if it has one. None if
-    /// the layout is full.
-    pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<usize> {
+    /// Adds an item `at` its parent's end, measured as its text if it has one: where
+    /// what is in it goes. None if the layout is full, or as deep as it may be.
+    pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<At> {
         let item = self.items.len();
-        if item >= MAX_ITEMS {
+        if item >= MAX_ITEMS || at.depth > MAX_DEPTH {
             self.cut += 1;
             return None;
         }
+        let inside = At {
+            parent: Some(item),
+            depth: at.depth + 1,
+            in_scroll: at.in_scroll || entry.what == What::Scroll,
+            vertical: style.flex_direction == FlexDirection::Column,
+        };
         self.items.push(Item { parent: at.parent, end: item + 1, ..entry });
         let placed = Placed::with_order(0);
         self.nodes.push(Node {
@@ -435,7 +435,7 @@ impl Tree {
         if let Some(parent) = at.parent.and_then(|parent| self.nodes.get_mut(parent)) {
             parent.children.push(taffy::NodeId::from(item));
         }
-        Some(item)
+        Some(inside)
     }
 
     /// Ends each item after the last in it, once all are added. A box with a scroll in

@@ -19,14 +19,13 @@ const SIZE: [u32; 2] = [1388, 1008];
 const ABOVE: f32 = 100.0;
 const BELOW: u32 = 64;
 
-/// One picture a line: its name, its view, and which of the view's targets has the
+/// One picture a line, by name: its view, and which of the view's targets has the
 /// focus, if any.
 #[test]
 #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
-        ("text", drawn_as(text(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
@@ -34,6 +33,7 @@ fn views_are_drawn_as_pictures() {
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
         ("others", drawn_as(others(), None)),
+        ("text", drawn_as(text(), None)),
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
@@ -106,8 +106,8 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
     let [_, top, z] = panel.top_left;
     // Up, for the panel's top to be `ABOVE` pixels below the frame's.
     let up = (frame[1] as f32 / 2.0 - ABOVE) * panel.pixel - top;
-    let mut layers = shown.layers.to_vec();
-    layers.iter_mut().flat_map(|layer| layer.solid.iter_mut().chain(&mut layer.ink)).for_each(|v| v.at[1] += up);
+    let mut levels = shown.levels.to_vec();
+    levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink)).for_each(|v| v.at[1] += up);
     let raised =
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up, c, d]], rgb };
     let boxes: Vec<_> = shown.boxes.iter().map(raised).collect();
@@ -117,7 +117,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
         orientation: Quat::IDENTITY,
         fov: 2.0 * (diagonal / 2.0 / far).atan(),
         stereo: None,
-        world: vec![&layers],
+        world: vec![&levels],
         boxes: vec![&boxes],
     };
     drawn(gpu.draw(&mut target, &scene).unwrap());
