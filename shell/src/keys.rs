@@ -49,9 +49,9 @@ impl Keyboards {
     }
 
     /// The keys typed on the keyboards `ready` says, in the order of `files`: of
-    /// each, what one read gives. A keyboard whose file fails, as one taken back
-    /// does, is dropped.
-    pub fn read(&mut self, ready: impl IntoIterator<Item = bool>) -> Vec<Key> {
+    /// each, what one read gives, and whether it is the repeat of a key held. A
+    /// keyboard whose file fails, as one taken back does, is dropped.
+    pub fn read(&mut self, ready: impl IntoIterator<Item = bool>) -> Vec<(Key, bool)> {
         let (mut keys, mut ready) = (Vec::new(), ready.into_iter());
         self.keyboards.retain_mut(|keyboard| {
             if !ready.next().unwrap_or_default() {
@@ -59,7 +59,10 @@ impl Keyboards {
             }
             match rusty_input::read(&keyboard.file) {
                 Ok(events) => {
-                    keys.extend(events.into_iter().filter_map(|event| keyboard.key(event, &mut self.keymap)));
+                    keys.extend(events.into_iter().filter_map(|event| {
+                        let held = KeyState::from_value(event.value) == Some(KeyState::Repeat);
+                        Some((keyboard.key(event, &mut self.keymap)?, held))
+                    }));
                     true
                 }
                 Err(e) => {
@@ -311,10 +314,11 @@ mod tests {
         assert_eq!(keyboards.files().count(), 0);
         let (file, writer) = pipe();
         keyboards.add(&info(DeviceKind::Keyboard), file);
-        let typed = records(&[(codes::KEY_TAB, 1), (codes::KEY_TAB, 0), (codes::KEY_ENTER, 1)]);
+        let tab = [1, 2, 0].map(|value| (codes::KEY_TAB, value));
+        let typed = records(&[&tab[..], &[(codes::KEY_ENTER, 1)]].concat());
         rustix::io::write(&writer, &typed).unwrap();
         assert_eq!(keyboards.read([false]), []);
-        assert_eq!(keyboards.read([true]), [Key::Tab, Key::Enter]);
+        assert_eq!(keyboards.read([true]), [(Key::Tab, false), (Key::Tab, true), (Key::Enter, false)]);
         assert_eq!(keyboards.read([true]), [], "none waiting");
         rustix::io::write(&writer, &records(&[(codes::KEY_UP, 1)])[..10]).unwrap();
         assert_eq!(keyboards.read([true]), []);

@@ -261,8 +261,8 @@ fn run(connection: OwnedFd) -> Result<End> {
                 views.select(ahead, gaze);
             }
         }
-        for key in keyboards.read(typed) {
-            views.key(ahead, key);
+        for (key, held) in keyboards.read(typed) {
+            views.key(ahead, key, held);
         }
         if let Screen::Shown { display, due } = &mut screen {
             if flipped.contains(PollFlags::IN) {
