@@ -247,6 +247,39 @@ mod tests {
         assert_eq!([lines("", 1.0), lines(&many, 1.0), lines(&many, 9.0)], [3.0, 3.0, 8.0]);
     }
 
+    /// A pasted text goes in at the caret, all at once: a line break in it submits nothing, and
+    /// is a space where there is one line.
+    #[test]
+    fn a_paste_is_one_text() {
+        for (kind, value) in [("text", "onea b cd two"), ("textarea", "onea\nb\ncd two")] {
+            let (layout, mut kept) = typing(view::column().child(field(kind, "one two")));
+            let view = typed(&layout, &mut kept, &[Key::Left; 4]);
+            layout.paste(&view, &mut kept, "a\r\nb\rc\u{1b}d");
+            assert!(kept.typing());
+            let node = kept.focus().unwrap().node;
+            assert_eq!(kept.report(), Some(UiEvent::Input { node, value: value.into() }));
+        }
+    }
+
+    /// All of a text that is selected shows so, on each of its lines, and may be copied, but for
+    /// a password; until a select, or Escape.
+    #[test]
+    fn what_is_selected_may_be_copied() {
+        let chosen = |view: &View| level(view).solid.iter().filter(|quad| quad.color == Role::Chosen.color()).count();
+        for (kind, lines, copied) in
+            [("text", 1, Some("Beans\nPeas")), ("textarea", 2, Some("Beans\nPeas")), ("password", 1, None)]
+        {
+            let (layout, mut kept) = typing(view::column().child(field(kind, "Beans\nPeas")));
+            for ends in [Key::Select, Key::Escape] {
+                assert_eq!(layout.selected(&kept), None);
+                assert_eq!(chosen(&typed(&layout, &mut kept, &[Key::All])), lines, "{kind}");
+                assert_eq!(layout.selected(&kept), copied, "{kind}");
+                assert_eq!(chosen(&typed(&layout, &mut kept, &[ends])), 0, "{kind}");
+            }
+            assert_eq!(layout.selected(&kept), None);
+        }
+    }
+
     /// A password is a dot for each character, whether the app has it or not, and whether it
     /// can be typed in; but what it is for, while it is empty, is said in letters.
     #[test]

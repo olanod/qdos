@@ -20,6 +20,9 @@
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
 //!   field again. In one of several lines Enter begins a line, and while the user types there
 //!   ↑ and ↓ go from line to line, and Home and End to the ends of one.
+//! - **A desktop's Ctrl+A** selects all of the text in such a field: the next that is typed takes
+//!   its place. Ctrl+C and Ctrl+X copy it, but not a password, and Ctrl+V puts a text at the
+//!   caret, as one that is typed at once.
 //! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
 //!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
 //!   there is.
@@ -50,7 +53,7 @@ use s4_protocol::{NodeId, UiEvent};
 
 use crate::{
     Kept, Layout, Part, Target, View, Way,
-    layout::{Item, first},
+    layout::{Field, Item, first},
     over::Over,
     press::{Does, Press},
 };
@@ -91,6 +94,13 @@ pub enum Key {
     /// No keyboard's, but the glasses': presses the target with the focus, or starts typing
     /// in it if it is a field.
     Select,
+    /// A desktop's Ctrl+A: selects all of a field's text.
+    All,
+    /// Its Ctrl+C, Ctrl+X and Ctrl+V. In [`Layout::key`] they do nothing, as the text is for a
+    /// clipboard, or from one: [`Layout::selected`], [`Layout::paste`].
+    Copy,
+    Cut,
+    Paste,
 }
 
 impl Key {
@@ -112,9 +122,7 @@ impl Layout {
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         let focus = kept.focus();
         let shown = focus.filter(|&target| view.shows(target));
-        let field = shown.or(focus.filter(|_| kept.typing()));
-        let field = field.and_then(|target| Some((target.node, self.field(target.node)?)));
-        match (field, key) {
+        match (self.typed_in(view, kept), key) {
             (Some(_), Key::Select) if shown.is_some() => {
                 kept.set_typing(true);
                 return None;
@@ -164,7 +172,7 @@ impl Layout {
                 return None;
             }
             Key::Escape => return self.dismissed(kept)?.event(None),
-            Key::Char(_) | Key::Backspace | Key::Delete => return None,
+            Key::Char(_) | Key::Backspace | Key::Delete | Key::All | Key::Copy | Key::Cut | Key::Paste => return None,
             Key::Tab => (self.stop(kept, Way::Down), None),
             Key::BackTab => (self.stop(kept, Way::Up), None),
             Key::Left => (self.walk(view, kept, Way::Up), None),
@@ -185,6 +193,25 @@ impl Layout {
         }
         kept.focus_on(to);
         None
+    }
+
+    /// The field that has the focus, if it shows or the user is typing in it.
+    fn typed_in(&self, view: &View, kept: &Kept) -> Option<(NodeId, &Field)> {
+        let Target { node, .. } = kept.focus().filter(|&target| kept.typing() || view.shows(target))?;
+        Some((node, self.field(node)?))
+    }
+
+    /// The text selected in the field with the focus, which may be copied: none of a password.
+    pub fn selected<'a>(&'a self, kept: &'a Kept) -> Option<&'a str> {
+        let node = kept.focus()?.node;
+        kept.selected(node, self.field(node)?)
+    }
+
+    /// Puts `text` in the field with the focus, at once, as if typed there.
+    pub fn paste(&self, view: &View, kept: &mut Kept, text: &str) {
+        if let Some((node, field)) = self.typed_in(view, kept) {
+            kept.paste(node, field, self.version, text);
+        }
     }
 
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
