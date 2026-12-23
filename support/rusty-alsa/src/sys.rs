@@ -197,8 +197,10 @@ pub struct SwParams {
     pub start_threshold: usize,
     /// Room for as many frames as this ends the stream: it ran out.
     pub stop_threshold: usize,
-    _silence_threshold: usize,
-    _silence_size: usize,
+    /// Fewer frames left than this, and the kernel writes silence after them, of
+    /// `silence_size` frames at most.
+    pub silence_threshold: usize,
+    pub silence_size: usize,
     _boundary: usize,
     _proto: u32,
     _tstamp_type: u32,

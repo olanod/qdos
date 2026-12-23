@@ -2,7 +2,12 @@
 //! privileged process opened and passed on, which this sets up afresh, whatever it did
 //! before. From then on it does not block, and nor do its copies.
 
-use std::{fmt, ops::RangeInclusive, slice, time::Duration};
+use std::{
+    fmt,
+    ops::RangeInclusive,
+    slice,
+    time::{Duration, Instant},
+};
 
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -236,7 +241,16 @@ impl Stream {
 /// [`Player::drain`]. Dropped, it ends at once if no copy of its file is open, or else
 /// once it has played what was written.
 #[derive(Debug)]
-pub struct Player(Stream);
+pub struct Player {
+    stream: Stream,
+    /// The most a drain takes, and by when the one under way must have ended.
+    drains_in: Duration,
+    drained_by: Option<Instant>,
+}
+
+/// What a drain takes at most, beside what the stream holds: a device begins and ends in
+/// its own time, some 20 ms over USB.
+const DRAINS: Duration = Duration::from_millis(100);
 
 impl Player {
     /// Sets the stream `file` up as `config` says, through a copy of it. What any other
@@ -248,34 +262,39 @@ impl Player {
         // With one period, it would run out before a writer that waits for room is back.
         sw.start_threshold = (2 * stream.period).min(stream.buffer);
         sw.stop_threshold = stream.buffer;
+        // A device plays whole periods: after the last sample comes silence, and not what
+        // the buffer held before.
+        (sw.silence_threshold, sw.silence_size) = (stream.period, stream.period);
         sys::sw_params(&stream.file, &mut sw)?;
         sys::prepare(&stream.file)?;
-        Ok(Player(stream))
+        let holds = Duration::from_secs(stream.buffer as u64).checked_div(config.rate).ok_or(Error::InvalidParam)?;
+        Ok(Player { stream, drains_in: holds + DRAINS, drained_by: None })
     }
 
     /// The frames in a period.
     pub fn period_frames(&self) -> usize {
-        self.0.period
+        self.stream.period
     }
 
     /// Writes what there is room for of `samples`, those of a frame side by side, and
     /// returns how many frames that was; [`Error::WouldBlock`] if none. It does not tell
     /// that the player then failed to start.
     pub fn write<S: Sample>(&mut self, samples: &[S]) -> Result<usize> {
-        let frame = self.0.frame(samples)?;
-        Ok(io::write(&self.0.file, bytes(samples))? / frame)
+        let frame = self.stream.frame(samples)?;
+        Ok(io::write(&self.stream.file, bytes(samples))? / frame)
     }
 
     /// Writes all of `samples`, waiting for room up to `timeout` each time. If the player
     /// ran out before, as between two sentences, it begins afresh. If this fails, a part may
     /// be written: with [`Error::WouldBlock`], as there was no room in time, or, up to all
     /// of it, with [`Error::Xrun`]: the player ran out meanwhile, or could not start, and it
-    /// is not known what was heard.
+    /// is not known what was heard. It may have been all, if that was short: do not play it
+    /// again for this.
     pub fn write_all<S: Sample>(&mut self, mut samples: &[S], timeout: Duration) -> Result<()> {
         let mut begun = false;
         while !samples.is_empty() {
             match self.write(samples) {
-                Ok(frames) => samples = samples.get(frames * self.0.channels..).unwrap_or_default(),
+                Ok(frames) => samples = samples.get(frames * self.stream.channels..).unwrap_or_default(),
                 // If it runs out before it took any of these, that is as if it had before.
                 Err(Error::WouldBlock) if self.wait(timeout)? => continue,
                 Err(Error::Xrun) if !begun => self.recover()?,
@@ -285,39 +304,58 @@ impl Player {
         }
         // A write says how much it took even if the player then fails to start. A USB
         // player's failed start is an xrun; another driver's may not show here.
-        Ok(sys::sync(&self.0.file)?)
+        Ok(sys::sync(&self.stream.file)?)
     }
 
     /// Waits until there is room for a period, or the stream failed, as the next write
     /// tells; false if neither came in time.
     pub fn wait(&self, timeout: Duration) -> Result<bool> {
-        self.0.wait(PollFlags::OUT, timeout)
+        self.stream.wait(PollFlags::OUT, timeout)
     }
 
     /// Plays all that was written, however little, and returns once it was heard: the
     /// next write begins afresh. If that takes longer than `timeout`, which may be none,
-    /// it plays on, and this is [`Error::WouldBlock`]: drain again to wait on.
+    /// it plays on, and this is [`Error::WouldBlock`]: drain again to wait on. A drain that
+    /// takes longer than all the stream holds never ends, as the player could not start: it
+    /// is stopped, and this is [`Error::Xrun`], as for [`Player::write_all`].
+    ///
+    /// A USB device may not be sent the last millisecond.
     pub fn drain(&mut self, timeout: Duration) -> Result<()> {
         // Of a file that does not block the kernel only begins it, and says so. A stream
         // that drains is never ready; one that is done, or failed, always is.
-        match sys::drain(&self.0.file) {
+        match sys::drain(&self.stream.file) {
             Err(Errno::AGAIN) => {}
             Err(Errno::BADFD) => return Err(Error::Suspended),
             drained => drained?,
         }
-        if self.wait(timeout)? { self.recover() } else { Err(Error::WouldBlock) }
+        if self.drained(timeout)? {
+            self.recover()
+        } else {
+            self.stop()?;
+            Err(Error::Xrun)
+        }
+    }
+
+    /// Whether the drain under way ended within `timeout`; false if it never will.
+    fn drained(&mut self, timeout: Duration) -> Result<bool> {
+        let by = *self.drained_by.get_or_insert_with(|| Instant::now() + self.drains_in);
+        let left = by.saturating_duration_since(Instant::now());
+        let ended = self.wait(timeout.min(left))?;
+        if ended || timeout >= left { Ok(ended) } else { Err(Error::WouldBlock) }
     }
 
     /// Ends the sound at once. The next write begins afresh.
     pub fn stop(&mut self) -> Result<()> {
-        sys::stop(&self.0.file)?;
+        sys::stop(&self.stream.file)?;
         self.recover()
     }
 
     /// After [`Error::Xrun`], it ran out, or [`Error::Suspended`]: the next write begins
     /// afresh.
     pub fn recover(&mut self) -> Result<()> {
-        Ok(sys::prepare(&self.0.file)?)
+        sys::prepare(&self.stream.file)?;
+        self.drained_by = None;
+        Ok(())
     }
 }
 
@@ -374,9 +412,31 @@ mod tests {
         Stream { file: file.into(), format, channels, period: 0, buffer: 0 }
     }
 
+    fn player(stream: Stream) -> Player {
+        Player { stream, drains_in: Duration::from_millis(500), drained_by: None }
+    }
+
+    #[test]
+    fn a_drain_that_never_ends_is_told_from_one_that_goes_on() {
+        // A pipe that is full is never ready, as a stream that drains.
+        let (_reader, writer) = std::io::pipe().unwrap();
+        fcntl_setfl(&writer, OFlags::NONBLOCK).unwrap();
+        while io::write(&writer, &[0; 4096]).is_ok() {}
+        let mut player = player(Stream { file: writer.into(), ..stream(1, Format::S16Le) });
+        assert_eq!(player.drained(Duration::ZERO), Err(Error::WouldBlock));
+        assert_eq!(player.drained(Duration::from_millis(5)), Err(Error::WouldBlock));
+        let from = Instant::now();
+        assert_eq!(player.drained(Duration::from_secs(60)), Ok(false));
+        assert!(from.elapsed() < Duration::from_secs(30));
+        assert_eq!(player.drained(Duration::ZERO), Ok(false));
+        // One that has ended is ready, however late it is asked.
+        player.stream = stream(1, Format::S16Le);
+        assert_eq!(player.drained(Duration::ZERO), Ok(true));
+    }
+
     #[test]
     fn samples_that_are_no_whole_frames_are_refused() {
-        let mut player = Player(stream(2, Format::S16Le));
+        let mut player = player(stream(2, Format::S16Le));
         assert_eq!(player.write(&[0i16; 3]), Err(Error::InvalidParam));
         assert_eq!(player.write(&[0i16; 4]), Ok(2));
         assert_eq!(player.write_all(&[0i16; 3], Duration::ZERO), Err(Error::InvalidParam));
@@ -388,7 +448,7 @@ mod tests {
 
     #[test]
     fn samples_of_another_format_are_refused() {
-        let mut player = Player(stream(1, Format::S32Le));
+        let mut player = player(stream(1, Format::S32Le));
         assert_eq!(player.write(&[0i16; 4]), Err(Error::WrongType));
         assert_eq!(player.write(&[[0u8; 3]; 4]), Err(Error::WrongType));
         let mut recorder = Recorder(stream(1, Format::S32Le));

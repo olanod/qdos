@@ -23,8 +23,8 @@ pub enum Error {
     WrongWay,
     /// A player that drains takes no samples, and a recorder has none before its start.
     WrongState,
-    /// A player ran out of samples, or what was recorded was not read in time: nothing
-    /// is played or recorded until [`Player::recover`](crate::Player::recover) or
+    /// A player ran out of samples or could not start, or what was recorded was not read in
+    /// time: nothing is played or recorded until [`Player::recover`](crate::Player::recover) or
     /// [`Recorder::start`](crate::Recorder::start).
     Xrun,
     /// The machine slept meanwhile: go on as after [`Error::Xrun`].
