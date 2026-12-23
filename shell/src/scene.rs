@@ -166,6 +166,11 @@ impl Level {
         Level { panel, solid, ink, moving, rose: Went::default() }
     }
 
+    /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
+    fn moves(&self, time: Duration) -> bool {
+        self.rose.away(time) != 0.0 || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
+    }
+
     /// The vertices of its ink, if `blended`, or else of its solid quads, where they are at
     /// `time`: in parts, copied only where they are not at rest.
     fn parts(&self, blended: bool, time: Duration) -> Vec<Cow<'_, [Vertex]>> {
@@ -176,8 +181,8 @@ impl Level {
             [TURN, SWING].map(|period| (TAU * time.div_duration_f64(period).fract() as f32).sin_cos());
         let (mut parts, mut rest) = (Vec::new(), 0);
         for (moving, went) in &self.moving {
-            let (away, quads) = (went.away(time), if blended { &moving.ink } else { &moving.solid });
-            if quads.is_empty() || (away == 0.0 && matches!(moving.motion, Motion::Goes(_))) {
+            let quads = if blended { &moving.ink } else { &moving.solid };
+            if quads.is_empty() || rests(moving.motion, *went, time) {
                 continue;
             }
             let [start, end] = [quads.start, quads.end].map(|quad| 6 * quad);
@@ -187,7 +192,7 @@ impl Level {
             match moving.motion {
                 Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned)),
                 Motion::Swings => shift(&mut moved, [x, z], (moving.left / 2.0).min(SWAY) * swung),
-                Motion::Goes(_) => shift(&mut moved, [x, z], away),
+                Motion::Goes(_) => shift(&mut moved, [x, z], went.away(time)),
             }
             parts.extend([Cow::Borrowed(still), Cow::Owned(moved)]);
             rest = end;
@@ -199,6 +204,11 @@ impl Level {
         }
         parts
     }
+}
+
+/// Whether what has this `motion`, and `went` over so, is where it rests at `time`.
+fn rests(motion: Motion, went: Went, time: Duration) -> bool {
+    matches!(motion, Motion::Goes(_)) && went.away(time) == 0.0
 }
 
 /// Moves `vertices` by so many `pixels`, each `[x, z]` of the world.
@@ -226,6 +236,13 @@ fn turn(quad: &mut [Vertex], (sin, cos): (f32, f32)) {
 pub struct Shown {
     pub levels: Arc<[Level]>,
     pub boxes: Arc<[Cuboid]>,
+}
+
+impl Shown {
+    /// Whether it is `other`, and not another handed over since.
+    pub fn is(&self, other: &Shown) -> bool {
+        Arc::ptr_eq(&self.levels, &other.levels) && Arc::ptr_eq(&self.boxes, &other.boxes)
+    }
 }
 
 /// Quads a frame draws at once: blended, or opaque; in the head's frame, or the
@@ -294,6 +311,11 @@ impl<'a> Scene<'a> {
 }
 
 impl Scene<'_> {
+    /// Whether anything in it moves by the time, and so is elsewhere in a frame after it.
+    pub fn moves(&self) -> bool {
+        self.world.iter().copied().flatten().any(|level| level.moves(self.time))
+    }
+
     /// The boxes a frame draws, in the world, of at most `MAX_BOXES`: a bound of
     /// the frame's own, on top of the share `spatial` gives each view.
     pub(crate) fn instances(&self) -> impl Iterator<Item = Instance> {
@@ -993,6 +1015,17 @@ pub(crate) mod tests {
             assert_eq!((corners(TURN / 4)[1], corners(SWING / 4)), (at(120.0, 50.0), quarter), "{panel}");
             // Half of the time, and an eighth of the way to go.
             assert_eq!(corners(GOES / 2)[4], [392.5, 50.0, 35.0], "{panel}");
+            // What goes over is at rest once it is there; what turns or swings never is.
+            for (moving, rose, moves) in [
+                (&moving[..], Went::default(), [true, true]),
+                (&moving[3..], Went::default(), [true, false]),
+                (&[], rose, [true, false]),
+                (&[], Went::default(), [false, false]),
+            ] {
+                let level = Level { moving: moving.to_vec(), rose, ..Level::default() };
+                let at = |time| Scene { world: vec![std::slice::from_ref(&level)], time, ..looking(Quat::IDENTITY) };
+                assert_eq!([GOES / 2, GOES].map(|after| at(since + after).moves()), moves, "{moving:?} {rose:?}");
+            }
         }
         // It goes fastest in the middle.
         let fastest = SWAY * PIXEL / RADIUS * TAU / SWING.as_secs_f32();

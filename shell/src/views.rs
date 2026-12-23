@@ -47,7 +47,7 @@
 //! or the document, or a layout puts another target under the gaze. So a gaze held still
 //! never takes the focus: not back from a key, not as the view scrolls under it, and not
 //! from where a layout puts it. A window's pointer that stands for the gaze moves the focus
-//! neither into a field nor out of one (`Views::for_pointer`).
+//! neither into a field nor out of one (`Views::for_window`).
 //!
 //! While the user types in a view (`Typing::on` in `panels` says from when until when), the
 //! keys go to it, not to the one ahead. `Views` says which that is, in the order the user did
@@ -162,7 +162,11 @@ pub struct Views {
     lost: bool,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
+    /// What each view's thread calls once it handed over anything, for a shell that waits.
+    wake: Option<Wake>,
 }
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// An app's view, kept by its thread.
 struct AppView {
@@ -258,10 +262,12 @@ impl AppView {
 }
 
 impl Views {
-    /// None yet, for a pointer in place of the gaze. Where it rests, the focus goes neither
-    /// into a field nor out of one: what is typed goes where a click or a key put it.
-    pub fn for_pointer() -> Views {
-        Views { pointer: true, ..Views::default() }
+    /// None yet, for a window. A pointer stands for the gaze there: where it rests, the focus
+    /// goes neither into a field nor out of one, so that what is typed goes where a click or a
+    /// key put it. And each view calls `wake` once what it shows changed, from a thread of its
+    /// own.
+    pub fn for_window(wake: impl Fn() + Send + Sync + 'static) -> Views {
+        Views { pointer: true, wake: Some(Arc::new(wake)), ..Views::default() }
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -276,7 +282,7 @@ impl Views {
             eprintln!("App {app}: no panel is free for its view");
             return;
         };
-        let viewer = Viewer { pointer: self.pointer, ..Viewer::new(panel, app) };
+        let viewer = Viewer { pointer: self.pointer, wake: self.wake.clone(), ..Viewer::new(panel, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -344,8 +350,10 @@ impl Views {
     /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
     /// other view that it is not on its panel: each once
     /// the gaze came or left, or moved `GAZE_MOVES` pixels since it was told. A
-    /// view whose thread has many inputs waiting is told later, as it is that the user left.
-    pub fn gaze(&mut self, ahead: usize, gaze: Option<Gaze>) {
+    /// view whose thread has many inputs waiting is told later, as it is that the user left:
+    /// at the next call, which is due if this is false.
+    pub fn gaze(&mut self, ahead: usize, gaze: Option<Gaze>) -> bool {
+        let mut told = true;
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
@@ -357,7 +365,9 @@ impl Views {
             if moved && view.inputs.give(Input::Gaze(gaze)) {
                 view.told = gaze;
             }
+            told &= !view.left && (!moved || view.told == gaze);
         }
+        told
     }
 
     /// What each panel shows, placed in the world: the newest its view's thread handed
@@ -387,8 +397,9 @@ struct Viewer {
     panel: usize,
     app: String,
     shared: Arc<Shared>,
-    /// Whether a pointer stands for the gaze.
+    /// As of the `Views`.
     pointer: bool,
+    wake: Option<Wake>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
@@ -444,6 +455,7 @@ impl Viewer {
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
+            wake: None,
             shown: None,
             kept: Kept::default(),
             lost: false,
@@ -748,6 +760,7 @@ impl Viewer {
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
+        self.wakes();
     }
 
     /// Draws the volumes again, of their latest poses, and hands them over with
@@ -763,6 +776,14 @@ impl Viewer {
         let last = mem::replace(&mut lock(&self.shared).shown.boxes, boxes);
         // Freed once the lock is not held.
         drop(last);
+        self.wakes();
+    }
+
+    /// Wakes a shell that waits, once something was handed over.
+    fn wakes(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
     }
 
     /// The boxes of the volumes that show in the view as last drawn, on its panel.
@@ -1636,7 +1657,7 @@ pub(crate) mod tests {
         // Full, then emptied.
         let tab = faced(Key::Tab);
         while views.views[3].as_ref().unwrap().inputs.give(tab) {}
-        views.gaze(3, ten);
+        assert!(!views.gaze(3, ten));
         let mut waiting = Vec::new();
         while let inputs @ [_, ..] = &three.take().unwrap()[..] {
             waiting.extend_from_slice(inputs);
@@ -2146,7 +2167,7 @@ pub(crate) mod tests {
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_pointer(), ["text"; 2]);
+        let mut two = Two::of(Views::for_window(|| ()), ["text"; 2]);
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);
