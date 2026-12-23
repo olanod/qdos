@@ -1,6 +1,13 @@
-Teaches sun8i-mixer the A733's scaler on the primary plane, an ASU, with the registers
-of Allwinner's de35x driver, and says so by a property; boards/a7z.toml says why and
-until when.
+Teaches sun8i-mixer the scaler of the A733's first plane, an ASU, which the driver takes
+for a VSU, and says so by the plane's property SCALING_FILTER; boards/a7z.toml
+says why and until when.
+
+To make it anew: the mixer's table for the A733 says that VI channel 0 has an ASU, the
+scaler's setup writes the ASU's registers there, and the layer adds the property. The
+registers are those of Allwinner's driver: struct asu_reg and de_asu_set_para() in
+drivers/video/sunxi/disp2/disp/de/lowlevel_v35x/de35x/de_vsu_type.h and de_vsu.c of
+https://github.com/radxa/allwinner-bsp, branch cubie-aiot-v1.4.6, commit 2045a3ca2a01.
+Only a board shows whether it scales.
 
 --- a/drivers/gpu/drm/sun4i/sun8i_mixer.c
 +++ b/drivers/gpu/drm/sun4i/sun8i_mixer.c

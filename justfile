@@ -205,7 +205,7 @@ dtb tree board="a7z":
 # DockSeed's own build.sh, in target/a7z/dp-module, a checkout of the commit of the
 # release boards/a7z.toml pins, runs their stages in their build container (podman or
 # docker): fetch and verify kernel.org's tarball, unpack it afresh with their
-# patches, configure as their release r1. Then our two patches, and their two modules,
+# patches, configure as their release. Then our two patches, and their two modules,
 # with their release name and path maps. Without the kernel built, modpost cannot see
 # the symbols a module takes from it and other modules: they are warnings, and the
 # module names no dependencies, which the kernel's modules.dep gives. The risk: a
@@ -214,6 +214,7 @@ dtb tree board="a7z":
 display_modules:
     let repo = ("target/a7z/dp-module" | path expand); \
     let commit = "c4c04908f9eba50aaf8e47ec8c61cf996f976d5f"; \
+    let revision = "r1"; \
     if not ($repo | path exists) { git clone -q https://github.com/DockSeed/a7s-linux-mainline $repo }; \
     if (git -C $repo status --porcelain --untracked-files=no | is-not-empty) { \
         error make { msg: $"($repo) has changes to DockSeed's files: undo them, or remove the checkout" } \
@@ -221,7 +222,7 @@ display_modules:
     git -C $repo fetch -q origin $commit; \
     git -C $repo checkout -q --detach $commit; \
     hide-env -i A7S_WORK A7S_OUT A7S_CONFIG_FRAGMENT A7S_KERNEL_MIRROR A7S_LOCALVERSION A7S_W1 SOURCE_DATE_EPOCH; \
-    $env.A7S_KERNEL_REVISION = "r1"; \
+    $env.A7S_KERNEL_REVISION = $revision; \
     ^$"($repo)/build.sh" fetch verify prepare config; \
     for patch in [a7z-dp-pixel-clock.patch a7z-asu-scaler.patch] { \
         cp $"boards/($patch)" $"($repo)/work/"; \
@@ -230,7 +231,7 @@ display_modules:
     let modules = [sun60i_dp.ko sun8i-mixer.ko]; \
     let maps = "-fdebug-prefix-map=/work/src= -fdebug-prefix-map=/work/obj=."; \
     ^$"($repo)/build.sh" shell make -C /work/src O=/work/obj ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-        LOCALVERSION=-a7s-r1 $"KCFLAGS=($maps)" $"KAFLAGS=($maps)" KBUILD_MODPOST_WARN=1 $"-j(sys cpu | length)" \
+        $"LOCALVERSION=-a7s-($revision)" $"KCFLAGS=($maps)" $"KAFLAGS=($maps)" KBUILD_MODPOST_WARN=1 $"-j(sys cpu | length)" \
         ...($modules | each { $"drivers/gpu/drm/sun4i/($in)" }); \
     for module in $modules { \
         cp $"($repo)/work/obj/drivers/gpu/drm/sun4i/($module)" target/a7z/; \
