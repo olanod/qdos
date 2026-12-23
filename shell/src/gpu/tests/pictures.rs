@@ -902,17 +902,13 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink)).for_each(|v| v.at[1] += up);
     let raised =
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up, c, d]], rgb };
-    let boxes: Vec<_> = shown.boxes.iter().map(raised).collect();
+    let boxes = shown.boxes.iter().map(raised).collect();
+    let mut panels = Panels::default();
+    panels[0] = Some(Shown { levels: levels.into(), boxes });
     let far = NECK.to_eye[2] - z;
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
-    let scene = Scene {
-        time: Duration::from_secs_f32(time),
-        orientation: Quat::IDENTITY,
-        fov: 2.0 * (diagonal / 2.0 / far).atan(),
-        stereo: None,
-        world: vec![&levels],
-        boxes: vec![&boxes],
-    };
+    let fov = 2.0 * (diagonal / 2.0 / far).atan();
+    let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
     drawn(gpu.draw(&mut target, &scene).unwrap());
     write(name, SIZE, pixel);
 }

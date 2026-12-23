@@ -180,6 +180,8 @@ enum Input {
     Select(Gaze),
     /// Where the gaze is on the view's panel; none once it left.
     Gaze(Option<Gaze>),
+    /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
+    Scroll(Gaze, f64),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
 }
@@ -318,6 +320,14 @@ impl Views {
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
                 view.left = !view.inputs.give(Input::StopTyping);
             }
+        }
+    }
+
+    /// Scrolls what is under the `gaze` in the view on the panel `ahead`, if any, `by` so many
+    /// pixels, down or, if negative, up: a mouse's wheel turned.
+    pub fn scroll(&mut self, ahead: usize, gaze: Gaze, by: f64) {
+        if let Some(view) = self.views.get(ahead).and_then(Option::as_ref) {
+            view.inputs.give(Input::Scroll(gaze, by));
         }
     }
 
@@ -572,6 +582,15 @@ impl Viewer {
                     self.dwell = None;
                     let on = self.gazed();
                     drawn |= self.does(client, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
+                }
+                Input::Scroll(gaze, by) => {
+                    drawn |= self.look(Some(gaze), now);
+                    // What is under the pointer then takes no focus as it holds still.
+                    self.dwell = None;
+                    if let Some(shown) = &self.shown {
+                        shown.view.scroll(&mut self.kept, gaze, by);
+                    }
+                    drawn |= self.draw();
                 }
                 Input::StopTyping => {
                     self.kept.set_typing(false);
@@ -2413,6 +2432,19 @@ pub(crate) mod tests {
         steps.gaze(Some(at), start + 2 * DWELL);
         steps.dwell(start + 10 * DWELL);
         assert_eq!(steps.viewer.kept.focus(), last);
+    }
+
+    /// A wheel scrolls the list under the pointer, and leaves the focus: neither what the
+    /// pointer was about to have dwelt on takes it, nor what comes under it.
+    #[test]
+    fn a_wheel_scrolls_and_leaves_the_focus() {
+        let mut steps = Steps::new(Rows);
+        let ((first, at), start) = (steps.target(0), Instant::now());
+        steps.gaze(Some(at), start);
+        steps.viewer.input(&mut steps.client, [Input::Scroll(straight(at), 200.0)], start + DWELL / 2).unwrap();
+        assert!(steps.viewer.gazed().is_some_and(|under| under != first), "scrolled");
+        steps.dwell(start + 10 * DWELL);
+        assert_eq!(steps.viewer.kept.focus(), None);
     }
 
     /// A key that scrolls a list from under a gaze that is about to have dwelt is not undone

@@ -33,9 +33,11 @@ build_musl board profile package:
     load-env {$"CARGO_TARGET_($target | str uppercase | str replace -a '-' '_')_RUSTFLAGS": ($flags | str join " ")}; \
     cargo build -p {{ package }} --profile {{ profile }} --target $target
 
-# Draw the shell's views as pictures, to look at, with this machine's GPU through its Vulkan `driver`.
+# Draw the shell's views as pictures, to look at, with this machine's GPU through its Vulkan `driver`;
+# and check that it draws into a window as that changes its size.
 pictures driver="/usr/lib/libvulkan_intel.so":
     $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell views_are_drawn_as_pictures -- --ignored
+    cargo test -p qdos-shell a_window_changes_its_size -- --ignored
 
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc. qdos and conduits are tested apart, with their
