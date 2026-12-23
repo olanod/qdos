@@ -78,7 +78,7 @@ use std::{
     io, mem,
     os::fd::OwnedFd,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -403,9 +403,11 @@ impl Views {
     /// over, if it has a view; with no view at all, on the first, that there is none; and with
     /// none on the panel ahead, that the keys go nowhere, if so.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
+        // One for good, for a shell that draws only what changed.
+        static NOTHING: LazyLock<Shown> = LazyLock::new(|| notice(0, "Nothing is open yet"));
         let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
         if shown.iter().all(Option::is_none) {
-            shown[0] = Some(notice(0, "Nothing is open yet"));
+            shown[0] = Some(NOTHING.clone());
         }
         if let Some((panel, line)) = &self.empty
             && self.views[*panel].is_none()
@@ -939,7 +941,7 @@ fn nowhere(pointer: bool) -> &'static str {
 
 /// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
 /// across and `CLEAR` above it; `CHROME_QUADS` at most.
-fn notice(panel: usize, text: &str) -> Shown {
+pub fn notice(panel: usize, text: &str) -> Shown {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;

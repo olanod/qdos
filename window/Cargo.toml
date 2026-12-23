@@ -15,7 +15,7 @@ glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
 qdos = { path = "../qdos" }
 qdos-shell = { path = "../shell" }
-rustix = { workspace = true, features = ["net", "time"] }
+rustix = { workspace = true, features = ["net", "process", "time"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
 [dev-dependencies]
