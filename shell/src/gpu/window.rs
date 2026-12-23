@@ -46,7 +46,8 @@ pub struct Window {
 impl Window {
     /// The window whose surface `surface` makes, of an instance of Vulkan with the
     /// `extensions` it needs, on the first GPU that shows in it, with `atlas` for the quads,
-    /// and with a `world` behind the scenes or none.
+    /// and with a `world` behind the scenes or none; none either if that GPU is the processor,
+    /// which would take a tenth of a second and more for each frame of it.
     /// As with [`Gpu::open`], little is destroyed: what a new size replaces and, as this is
     /// dropped, what is of the window; and the loader that `entry` is of is never unloaded.
     ///
@@ -83,6 +84,8 @@ impl Window {
                 Some((physical, family?.0))
             };
             let (physical, family) = gpus.iter().find_map(shows).ok_or("no GPU shows in a window")?;
+            let is = instance.get_physical_device_properties(physical).device_type;
+            let world = world && is != vk::PhysicalDeviceType::CPU;
             let gpu = Gpu::new(&instance, physical, family, &EXTENSIONS, atlas)?;
             let swapchains = khr::swapchain::Device::new(&instance, &gpu.device);
             let next = gpu.semaphore()?;
@@ -105,6 +108,11 @@ impl Window {
     /// The GPU, as its driver names it.
     pub fn gpu_name(&self) -> &str {
         &self.gpu.name
+    }
+
+    /// Whether there is a world behind the scenes, or will be: it goes on by itself.
+    pub fn has_world(&self) -> bool {
+        self.world.is_some() || self.textures.is_some()
     }
 
     /// Draws `scene`, the world, if any, behind it, into the window, now of `size`, for its next

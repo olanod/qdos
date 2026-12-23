@@ -110,16 +110,15 @@ struct Mesh {
 }
 
 impl Mesh {
-    /// Binds the corners as the first vertex buffer, and draws so many `instances`.
+    /// Binds the corners as the first vertex buffer, and the indices, to draw `indices` of them.
     ///
     /// # Safety
-    /// It is of `device`, as `commands` are, in a render pass, with a pipeline for it bound.
-    unsafe fn draw(&self, device: &ash::Device, commands: vk::CommandBuffer, instances: u32) {
+    /// It is of `device`, as `commands` are, which are being recorded.
+    unsafe fn bind(&self, device: &ash::Device, commands: vk::CommandBuffer) {
         // SAFETY: as the caller ensures.
         unsafe {
             device.cmd_bind_vertex_buffers(commands, 0, &[self.buffer], &[0]);
             device.cmd_bind_index_buffer(commands, self.buffer, self.indices_at, vk::IndexType::UINT16);
-            device.cmd_draw_indexed(commands, self.indices, instances, 0, 0, 0);
         }
     }
 }
@@ -225,7 +224,7 @@ impl Gpu {
             let commands = device.create_command_pool(&pool, None).map_err(failed("creating the command pool"))?;
             let size = [atlas.width, atlas.height];
             let view = upload(&device, &memory, queue, commands, ATLAS_FORMAT, size, &[atlas.texels])?;
-            let (texture_layout, texture_set) = descriptors(&device, &[view], vk::SamplerAddressMode::CLAMP_TO_EDGE)?;
+            let (texture_layout, texture_set) = descriptors(&device, &[view], &linear(vk::SamplerAddressMode::CLAMP_TO_EDGE))?;
             let render_pass = render_pass(&device)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));
@@ -511,11 +510,12 @@ impl Gpu {
             }
             if instances > 0 {
                 device.cmd_bind_pipeline(commands, graphics, self.boxes.handle);
+                self.cube.bind(device, commands);
                 device.cmd_bind_vertex_buffers(commands, 1, &[target.buffer], &[0]);
                 for eye in &eyes {
                     view(eye);
                     device.cmd_push_constants(commands, self.boxes.layout, vertex, 0, bytes(&eye.world));
-                    self.cube.draw(device, commands, instances);
+                    device.cmd_draw_indexed(commands, self.cube.indices, instances, 0, 0, 0);
                 }
             }
             // Then the quads: each run's after the last's, drawn over them, as many as
@@ -829,24 +829,24 @@ unsafe fn upload<L: AsRef<[u8]>>(
     }
 }
 
+/// A sampler that filters a picture linearly, of its first level, and past its edges goes on as
+/// `address` says.
+fn linear(address: vk::SamplerAddressMode) -> vk::SamplerCreateInfo<'static> {
+    let linear = vk::SamplerCreateInfo::default().mag_filter(vk::Filter::LINEAR).min_filter(vk::Filter::LINEAR);
+    linear.address_mode_u(address).address_mode_v(address)
+}
+
 /// The layout of a fragment shader's descriptor set, as `quads.wgsl` and `world.wgsl`
-/// have it, and the set: the images of `views`, one a binding from 0 on, and at the next a
-/// sampler that filters them linearly, and past their edges goes on as `address` says.
+/// have it, and the set: the images of `views`, one a binding from 0 on, and at the next the
+/// `sampler` of them all.
 ///
 /// # Safety
 /// `device` is valid, and `views` its.
 unsafe fn descriptors(
     device: &ash::Device,
     views: &[vk::ImageView],
-    address: vk::SamplerAddressMode,
+    sampler: &vk::SamplerCreateInfo,
 ) -> Result<(vk::DescriptorSetLayout, vk::DescriptorSet)> {
-    let sampler = vk::SamplerCreateInfo::default()
-        .mag_filter(vk::Filter::LINEAR)
-        .min_filter(vk::Filter::LINEAR)
-        .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-        .max_lod(vk::LOD_CLAMP_NONE)
-        .address_mode_u(address)
-        .address_mode_v(address);
     let fragment = vk::ShaderStageFlags::FRAGMENT;
     let (image, filter) = (vk::DescriptorType::SAMPLED_IMAGE, vk::DescriptorType::SAMPLER);
     let count = views.len() as u32;
@@ -857,7 +857,7 @@ unsafe fn descriptors(
         views.iter().map(|&view| [vk::DescriptorImageInfo::default().image_view(view).image_layout(read)]).collect();
     // SAFETY: as the caller ensures.
     unsafe {
-        let samplers = [device.create_sampler(&sampler, None).map_err(failed("creating the sampler"))?];
+        let samplers = [device.create_sampler(sampler, None).map_err(failed("creating the sampler"))?];
         let binding = |binding| vk::DescriptorSetLayoutBinding::default().binding(binding).stage_flags(fragment);
         let mut bindings: Vec<_> = (0..count).map(|n| binding(n).descriptor_type(image).descriptor_count(1)).collect();
         bindings.push(binding(count).descriptor_type(filter).immutable_samplers(&samplers));

@@ -69,7 +69,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, settings.world, wake.clone()),
+        front: Front::new(settings.size, wake.clone()),
         settings,
         apps: Apps::default(),
         open: None,
@@ -126,7 +126,8 @@ impl ApplicationHandler for Shell {
                 }
             }
             WindowEvent::Resized(size) => front.resize(size.into()),
-            // Only on X11. On Wayland, no frame is asked for of a window that is out of sight.
+            // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
+            // is out of sight.
             WindowEvent::Occluded(hidden) => front.hidden(hidden),
             // Of a button let go of elsewhere nothing is told.
             WindowEvent::Focused(false) => front.release(),
@@ -151,7 +152,7 @@ impl ApplicationHandler for Shell {
     }
 
     /// After whatever happened: closes the window once all apps ended, or says that one crashed;
-    /// and asks for a frame if one is due, but of a window with no size.
+    /// and asks for a frame if one is due, but of a window that is minimised or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         if self.apps.reap() {
             match self.apps.went() {
@@ -159,9 +160,11 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
-        let Some(Open { window, .. }) = &self.open else { return };
+        let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
-        let due = self.front.due().filter(|_| !size.contains(&0));
+        // X11 doesn't say that a window is hidden as it is minimised.
+        let unseen = size.contains(&0) || window.is_minimized() == Some(true);
+        let due = self.front.due(gpu.has_world()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
                 window.request_redraw();

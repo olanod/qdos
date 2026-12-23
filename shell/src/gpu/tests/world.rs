@@ -76,15 +76,16 @@ fn the_world_is_drawn_as_pictures() {
     let stopped = std::array::from_fn(|panel| (panel == 0).then(stopped));
     let empty = Views::default().shown();
     let views = [
-        ("world-stopped", &stopped, 0.0),
-        ("world-empty", &empty, 0.0),
-        ("world-aside", &stopped, ASIDE),
-        ("world-right", &nothing, -FRAC_PI_2),
-        ("world-behind", &nothing, PI),
-        ("world-left", &nothing, FRAC_PI_2),
+        ("world-stopped", &stopped, turned(0.0)),
+        ("world-empty", &empty, turned(0.0)),
+        ("world-aside", &stopped, turned(ASIDE)),
+        ("world-right", &nothing, turned(-FRAC_PI_2)),
+        ("world-behind", &nothing, turned(PI)),
+        ("world-left", &nothing, turned(FRAC_PI_2)),
+        ("world-above", &nothing, Quat::from_rotation_vector([1.4, 0.0, 0.0])),
     ];
-    for (name, panels, left) in views {
-        let scene = Scene { reticle: false, ..Scene::new(Duration::ZERO, turned(left), FOV, None, panels) };
+    for (name, panels, head) in views {
+        let scene = Scene { reticle: false, ..Scene::new(Duration::ZERO, head, FOV, None, panels) };
         write(name, SIZE, shown(&card, &gpu, &scene, Some(&world)));
     }
 }

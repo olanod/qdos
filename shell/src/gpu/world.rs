@@ -13,7 +13,7 @@ use ash::vk;
 use scenery::{HIGHEST, HORIZON, LOWEST, TILES, Texture, Textures};
 use spatial::Matrix;
 
-use super::{Binding, Draws, Gpu, Mesh, Pipeline, bytes, descriptors, mesh, pipeline, upload};
+use super::{Binding, Draws, Gpu, Mesh, Pipeline, bytes, descriptors, linear, mesh, pipeline, upload};
 use crate::{Result, scene::Eye};
 
 const SHADERS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/world.spv"));
@@ -71,7 +71,8 @@ impl World {
                 device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
                 device.cmd_bind_descriptor_sets(commands, graphics, pipeline.layout, 0, &[*pictures], &[]);
                 device.cmd_push_constants(commands, pipeline.layout, vk::ShaderStageFlags::VERTEX, 0, bytes(&told));
-                mesh.draw(device, commands, 1);
+                mesh.bind(device, commands);
+                device.cmd_draw_indexed(commands, mesh.indices, 1, 0, 0, 0);
             }
         }
     }
@@ -106,7 +107,10 @@ impl Part {
                 upload(&gpu.device, &gpu.memory, gpu.queue, gpu.commands, vk::Format::R8G8B8A8_UNORM, *size, levels)
             };
             let views = [uploaded(pictures[0])?, uploaded(pictures[1])?];
-            let (layout, pictures) = descriptors(&gpu.device, &views, vk::SamplerAddressMode::REPEAT)?;
+            let sampler = linear(vk::SamplerAddressMode::REPEAT)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                .max_lod(vk::LOD_CLAMP_NONE);
+            let (layout, pictures) = descriptors(&gpu.device, &views, &sampler)?;
             let draws = Draws {
                 shaders: SHADERS,
                 vertex,
