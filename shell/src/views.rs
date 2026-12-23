@@ -38,14 +38,15 @@
 //! The gaze, where the head looks on the panel ahead, if glasses track it, goes to its
 //! view's thread too, once it moved a few pixels, came or left; while too many inputs
 //! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
-//! row, counted from when the thread takes it, it moves the focus there, as a key does,
-//! but never presses: the glasses' select does, at the point looked at as it was read, and
-//! nothing if no target is there, nor while the head isn't tracked. What is looked at shows
-//! already, so nothing scrolls under the gaze for the focus. Whichever moved the focus last
-//! wins: the gaze moves it only once it comes on a target anew, and a dwell under way ends
-//! as the focus moves, by a key or the document, or a layout puts another target under the
-//! gaze. So a gaze held still never takes the focus: not back from a key, not as the view
-//! scrolls under it, and not from where a layout puts it.
+//! row, counted from when the thread takes it, it moves the focus there, but not out of an
+//! open menu, and it never presses: the glasses' select does, the target at the point
+//! looked at as it was read, if any; out of an open menu it only closes that, and while the
+//! head isn't tracked it does nothing. What is looked at shows already, so nothing scrolls
+//! under the gaze for the focus. Whichever moved the focus last wins: the gaze moves it only
+//! once it comes on a target anew, and a dwell under way ends as the focus moves, by a key
+//! or the document, or a layout puts another target under the gaze. So a gaze held still
+//! never takes the focus: not back from a key, not as the view scrolls under it, and not
+//! from where a layout puts it.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
 //! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
