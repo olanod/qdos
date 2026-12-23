@@ -7,21 +7,33 @@
 //! it has one, and what is in it.
 
 use s4_protocol::{CoreWidget, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
-use taffy::{Dimension, FlexDirection, JustifyContent, Overflow, Style};
+use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
 
 use crate::{
-    Role,
+    Icon, Role,
     layout::{At, Item, Slice, Surface, Tree, What},
 };
 pub(crate) use looks::CONTROL_LINES;
-use looks::{HEADING, SMALL, role};
+use looks::{HEADING, SMALL, shown_as};
 use props::Props;
 
+mod alert;
+mod app_shell;
+mod avatar;
+mod badge;
 mod button;
+mod card;
+mod form_field;
 mod listbox;
 mod looks;
+mod progress;
 mod props;
+mod skeleton;
+mod status_bar;
 mod toggle;
+
+/// How wide a separator is, in pixels: as a border.
+const HAIRLINE: f32 = 2.0;
 
 impl Tree {
     /// Adds `node`, `at` its place, and what is in it, unless it is too deep. None once the
@@ -36,7 +48,7 @@ impl Tree {
             return if volume { self.volume(node, at) } else { self.other(node, at) };
         };
         match kind {
-            CoreWidget::AppShell => self.other(node, at),
+            CoreWidget::AppShell => self.app_shell(node, at),
             CoreWidget::Column => self.column(node, FlexDirection::Column, at),
             CoreWidget::Row => self.column(node, FlexDirection::Row, at),
             CoreWidget::Scroll => {
@@ -57,26 +69,26 @@ impl Tree {
             CoreWidget::Segmented => self.other(node, at),
             CoreWidget::Menu => self.other(node, at),
             CoreWidget::Pagination => self.other(node, at),
-            CoreWidget::Badge => self.other(node, at),
-            CoreWidget::Spinner => self.other(node, at),
-            CoreWidget::Progress => self.other(node, at),
-            CoreWidget::Skeleton => self.other(node, at),
-            CoreWidget::Avatar => self.other(node, at),
+            CoreWidget::Badge => self.badge(node, at),
+            CoreWidget::Spinner => self.spinner(node, at),
+            CoreWidget::Progress => self.progress(node, at),
+            CoreWidget::Skeleton => self.skeleton(node, at),
+            CoreWidget::Avatar => self.avatar(node, at),
             CoreWidget::Chart => self.other(node, at),
-            CoreWidget::Alert => self.other(node, at),
-            CoreWidget::StatusBar => self.other(node, at),
-            CoreWidget::Separator => self.other(node, at),
+            CoreWidget::Alert => self.alert(node, at),
+            CoreWidget::StatusBar => self.status_bar(node, at),
+            CoreWidget::Separator => self.line(Some(node), at),
             CoreWidget::Dialog => self.other(node, at),
             CoreWidget::Drawer => self.other(node, at),
             CoreWidget::Toast => self.other(node, at),
             CoreWidget::Popover => self.other(node, at),
             CoreWidget::Tooltip => self.other(node, at),
-            CoreWidget::FormField => self.other(node, at),
+            CoreWidget::FormField => self.form_field(node, at),
             CoreWidget::Accordion => self.other(node, at),
             CoreWidget::Tree => self.other(node, at),
             CoreWidget::Breadcrumb => self.other(node, at),
             CoreWidget::Steps => self.other(node, at),
-            CoreWidget::Card => self.other(node, at),
+            CoreWidget::Card => self.card(node, at),
             CoreWidget::Splitter => self.other(node, at),
             CoreWidget::Tabs => self.other(node, at),
             CoreWidget::Table => self.other(node, at),
@@ -118,15 +130,40 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, a heading if it is a header or a title.
+    /// A text, faint if it is disabled.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
         }
-        let heading = matches!(node.slot.as_ref().map(|slot| slot.as_str()), Some("header" | "title"));
-        let size = if heading { HEADING * self.metrics.em } else { self.metrics.em };
-        let text = self.text(node.text("text").unwrap_or_default(), size, role(node));
+        let text = node.text("text").unwrap_or_default();
+        let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
+    }
+
+    /// What is in `node`'s slot `name`, if anything is, its text of `size`, in ems, and `role`.
+    fn slot(&mut self, node: &WidgetInstance, name: &str, size: f32, role: Role, at: At) -> Option<()> {
+        node.child_in(name).map_or(Some(()), |child| self.node(child, at.look(size, role)))
+    }
+
+    /// A line across a column, or down a row, as long as there is room unless it is a
+    /// separator, `node`, with a size: the node's padding and its growing are dropped, as they
+    /// would make it thick.
+    fn line(&mut self, node: Option<&WidgetInstance>, at: At) -> Option<()> {
+        let style = Style {
+            size: node.map_or(Size::auto(), |node| self.style(node.layout, at).size),
+            min_size: Size::from_lengths(HAIRLINE, HAIRLINE),
+            align_self: Some(AlignSelf::STRETCH),
+            flex_shrink: 0.0,
+            ..Style::default()
+        };
+        let line = What::Box(Surface { fill: Some(Role::Line), ..Surface::default() });
+        self.add(Item::new(node.map(|node| node.id), line), style, at).map(drop)
+    }
+
+    /// An open ring, a line high, as one that turns: it stands still, as nothing moves yet.
+    fn spinner(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let seat = self.seat(node, at)?;
+        self.icon(What::Icon(Icon::CircleOpen, Role::Accent), self.metrics.line, seat)
     }
 
     /// A volume, which keeps its size where there is no room.
@@ -148,15 +185,24 @@ impl Tree {
         let tag = self.text(tag, SMALL * self.metrics.em, Role::Faint);
         self.part(tag, inside)?;
         if let Some(shown) = shown {
-            let shown = self.text(shown, self.metrics.em, role(node));
+            let shown = self.text(shown, at.size * self.metrics.em, shown_as(node, at.role));
             self.part(shown, inside)?;
         }
         self.children(node, inside)
     }
 
-    /// Adds what is in `node`, `at` their place. None once the layout is full.
+    /// Adds what is in `node`, `at` their place, a header as a heading. None once the
+    /// layout is full.
     fn children(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        node.children.iter().try_for_each(|child| self.node(child, at))
+        node.children.iter().try_for_each(|child| {
+            let header = child.slot.as_ref().is_some_and(|slot| slot.as_str() == "header");
+            self.node(child, if header { at.look(HEADING, Role::Text) } else { at })
+        })
+    }
+
+    /// Adds a box set by `style`, a part of a widget that only groups others.
+    fn group(&mut self, style: Style, at: At) -> Option<At> {
+        self.add(Item::new(None, What::Box(Surface::default())), style, at)
     }
 
     /// Adds `what`, a part of a widget with no node of its own.

@@ -38,7 +38,7 @@ fn the_focus_is_a_ring_within_its_target() {
     let expected = [Role::Panel, Role::Focus, Role::Panel, Role::Border, Role::Raised, Role::Border, Role::Raised];
     assert_eq!(fills(&with), expected.map(Role::color));
     let ring: Vec<_> = all(&with).into_iter().filter(|quad| quad.color == Role::Focus.color()).collect();
-    assert_eq!(ring.len(), PILL);
+    assert_eq!(ring.len(), RIM);
     assert!(ring.iter().all(|quad| intersect(quad.rect, on.rect) == quad.rect), "{ring:?} not in {:?}", on.rect);
     let glyphs = |view: &View| {
         let ink = level(view).ink.iter().filter(|quad| quad.color == Role::Text.color());
@@ -52,18 +52,21 @@ fn the_focus_is_a_ring_within_its_target() {
     assert_eq!(fills(&view), [Role::Panel, Role::Focus, Role::Panel].map(Role::color));
 }
 
-/// A round surface's quads cover it, all but outside its corners, and nothing else:
-/// each point in it is in a solid quad or in a quarter of the disc, which goes round
-/// the corner's centre; and neighbours go over each other.
+/// A round surface's quads are its shape, and nothing else: each point in it shows its
+/// border's colour near its edge, and its fill's further in, from a solid quad or from a
+/// quarter of the disc, which goes round the corner's centre. A border fills no more than
+/// its rim.
 #[test]
 fn a_surface_s_quads_are_its_shape() {
     let full = [[0.0; 2], [200.0, 200.0]];
-    for (rect, radius) in [
+    let shapes = [
         ([[10.0, 20.0], [110.0, 80.0]], 16.0),
         ([[10.0, 20.0], [110.0, 60.0]], 90.0),
         ([[10.0, 20.0], [30.0, 80.0]], 90.0),
         ([[10.0, 20.0], [110.0, 80.0]], 0.0),
-    ] {
+        ([[10.0, 20.0], [110.0, 23.0]], 0.0),
+    ];
+    for ((rect, radius), border) in shapes.into_iter().flat_map(|shape| [(shape, None), (shape, Some(Role::Border))]) {
         let mut pen = Pen {
             level: Level::default(),
             clip: full,
@@ -72,8 +75,12 @@ fn a_surface_s_quads_are_its_shape() {
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),
         };
-        pen.round(rect, radius, Role::Accent).unwrap();
+        pen.surface(rect, &Surface { fill: Some(Role::Accent), border, radius }, Role::Panel, false).unwrap();
         let [[left, top], [right, bottom]] = rect;
+        let area = |[[left, top], [right, bottom]]: Rect| (right - left) * (bottom - top);
+        let rim = border.map_or(0.0, |_| 2.0 * (right - left + bottom - top) * (BORDER + LAP));
+        let laps = 4.0 * (right - left + bottom - top) * LAP;
+        assert!(pen.level.solid.iter().map(|quad| area(quad.rect)).sum::<f32>() <= area(rect) + rim + laps);
         let r = radius.min((right - left) / 2.0).min((bottom - top) / 2.0);
         for (x, y) in (0..200).flat_map(|x| (0..200).map(move |y| (x as f32 + 0.5, y as f32 + 0.5))) {
             // How far in the surface's edge the point is: less than 0, outside.
@@ -88,9 +95,17 @@ fn a_surface_s_quads_are_its_shape() {
                 });
                 contains(&quad.rect, [x, y]) && u.hypot(v) < 24.0
             };
-            let covered = pen.level.solid.iter().any(|quad| contains(&quad.rect, [x, y]))
-                || pen.level.ink.iter().any(|quad| inked(&quad));
-            assert!(covered == (inside > 0.0) || inside.abs() < 0.01, "{x} {y} of {rect:?}: {inside} {covered}");
+            let ink = pen.level.ink.iter().rfind(inked);
+            let shown = ink.or(pen.level.solid.iter().rfind(|quad| contains(&quad.rect, [x, y])));
+            let edge = border.map_or(0.0, |_| BORDER);
+            let expected = match inside {
+                _ if inside < 0.0 => None,
+                _ if inside < edge => border,
+                _ => Some(Role::Accent),
+            };
+            let on_an_edge = inside.abs() < 0.01 || (inside - edge).abs() < 0.01;
+            let shown = shown.map(|quad| quad.color);
+            assert!(on_an_edge || shown == expected.map(Role::color), "{x} {y} of {rect:?}: {inside} {shown:?}");
         }
     }
 }
@@ -330,6 +345,19 @@ fn a_clipped_quad_keeps_its_shape() {
     assert_eq!(clipped(quad, [[f32::NAN, 0.0], [20.0, 20.0]]).map(|quad| quad.rect), Some([[0.0, 0.0], [10.0, 20.0]]));
 }
 
+/// A page of cards in a card, with alerts in one, is drawn whole, down to what it ends with.
+#[test]
+fn cards_in_cards_are_drawn_whole() {
+    let alert = |n| view::alert(view::text("The soil is dry")).title(view::text(format!("Bed {n}"))).build();
+    let alerts = (0..6).fold(view::column(), |column, n| column.child(alert(n)));
+    let section = view::card().header(view::text("Alerts")).body(alerts).build();
+    let page = view::column().child(section).row(|row| row.button("Water all", ()).button("Later", ()));
+    let view = Layout::new(&document(view::card().header(view::text("Garden")).body(page).build()), SHELL);
+    let view = drawn(&view, None);
+    assert!(!view.cut());
+    assert!(view.targets().len() == 2 && view.targets().iter().all(|(_, shown)| shown.is_some()));
+}
+
 /// No more than `max_quads` are made, whatever a document holds, and the view says
 /// it was cut; an item that does not fit is left out whole: a button shows with
 /// its label, or not at all, and is a target only if it shows.
@@ -353,7 +381,7 @@ fn the_quads_are_capped() {
     let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
-    assert_eq!(all(&view).len(), SURFACE + shown * (2 * PILL + label.len()));
+    assert_eq!(all(&view).len(), SURFACE + shown * (RIM + PILL + label.len()));
     let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
     let mut pressed: Vec<_> = (0..VIEWPORT.pixel_height).filter_map(targets).collect();
     pressed.dedup();
@@ -537,7 +565,7 @@ fn inked(count: u64) -> WidgetInstance {
     let line = "W".repeat(30) + "\n";
     for flat in &mut root.children {
         let mut heading = text(flat.children[0].id, &line.repeat(20));
-        heading.slot = Some(Identifier::new("title").unwrap());
+        heading.slot = Some(Identifier::new("header").unwrap());
         flat.children = vec![heading];
     }
     root
