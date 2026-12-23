@@ -9,6 +9,12 @@
 //! is the key nearest to the look, which has the ring, so that none is missed by a little. A
 //! press that misses them all by no more than a key does nothing, nor is it the view's.
 //!
+//! They are a document that the shell writes itself (`Page::keys`), laid out and drawn by `panels`
+//! as an app's is, in a viewport of their own (`scene::PAD`): each key is a button, and `does` says
+//! what each does, in the order of the layout's targets. So a pixel is counted from the corner of
+//! the panel, where the look and the view are, or of the room for the keys, where they are laid
+//! out: `Pad::point` goes there, and `Pad::level` back. Their surface goes `MARGIN` beyond the room.
+//!
 //! Which key is pressed is never logged. An app may draw keys that look like these, and gains
 //! nothing by it: these type only in its own fields.
 
@@ -31,6 +37,7 @@ use crate::{
 const SIZE: [f32; 2] = [PAD.pixel_width as f32, PAD.pixel_height as f32];
 /// How wide a key is that types a character, one that has a name, and Space, and how
 /// far they are apart, in `ch`; and how high a row is, and how far they are apart, in lines.
+/// `scene::PAD` is as wide as the widest row, and as high as five of them.
 const KEY: f64 = 5.0;
 const NAMED: f64 = 7.75;
 const SPACE: f64 = 29.75;
@@ -57,7 +64,7 @@ enum Does {
     /// Shifts the next character, or not after all.
     Shift,
     /// Shows the digits and signs, or the letters again.
-    Turn,
+    Signs,
 }
 
 /// Which keys there are.
@@ -154,7 +161,8 @@ impl Pad {
             Does::Types(Key::Backspace) => self.page.shift,
             _ => false,
         };
-        self.show(Page { shift, signs: self.page.signs != (does == Does::Turn), ..self.page.clone() });
+        let signs = self.page.signs != (does == Does::Signs);
+        self.show(Page { shift, signs, ..self.page.clone() });
         if let Does::Types(key) = does { Some(key) } else { None }
     }
 
@@ -230,7 +238,7 @@ impl Page {
             rows = rows.child(keys);
         }
         let last = [
-            (if signs { "abc" } else { "123" }, Does::Turn, NAMED),
+            (if signs { "abc" } else { "123" }, Does::Signs, NAMED),
             ("Space", Does::Types(Key::Char(' ')), SPACE),
             ("Enter", Does::Types(Key::Enter), NAMED),
             ("Done", Does::Types(Key::Escape), NAMED),
@@ -256,7 +264,7 @@ pub(crate) mod tests {
     fn middle(pad: &Pad, label: &str) -> [f32; 2] {
         let does = match label {
             "Shift" => Does::Shift,
-            "123" | "abc" => Does::Turn,
+            "123" | "abc" => Does::Signs,
             "Delete" => Does::Types(Key::Backspace),
             "Enter" => Does::Types(Key::Enter),
             "Done" => Does::Types(Key::Escape),

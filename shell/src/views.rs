@@ -257,10 +257,9 @@ enum Input {
     /// A key, whether the view is the one ahead, as if not it is only for typing, and whether
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
-    /// The glasses' select: a press of the target looked at on the view's panel, if any is
-    /// there; the layout of the keys to show on the screen if it begins typing, if any; and
-    /// when it was made.
-    Select([f32; 2], Option<Keymap>, Instant),
+    /// The glasses' select, made `at` a time: a press of the target looked at on the view's panel,
+    /// if any is there. If it begins typing, keys of the layout `keymap` show on the screen, if any.
+    Select { gaze: [f32; 2], keymap: Option<Keymap>, at: Instant },
     /// Where the gaze is on the view's panel; none once it left.
     Gaze(Option<[f32; 2]>),
     /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
@@ -439,15 +438,15 @@ impl Views {
     /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the
     /// `gaze` is on it. It ends typing in another: the next keys are not for that one, whatever
     /// it has yet to take. One there is no room for is lost as a key is. If it begins typing,
-    /// keys on the screen show, of the layout `pad`, if any.
-    pub fn select(&mut self, ahead: usize, gaze: [f32; 2], pad: Option<Keymap>) {
+    /// keys on the screen show, of the layout `keymap`, if any.
+    pub fn select(&mut self, ahead: usize, gaze: [f32; 2], keymap: Option<Keymap>) {
         self.goes_on();
         let last = self.last.take();
         self.lost = false;
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
-                view.left = !view.give(Input::Select(gaze, pad, Instant::now()));
+                view.left = !view.give(Input::Select { gaze, keymap, at: Instant::now() });
                 self.lost = view.left;
                 self.last = Some(view.shared.clone()).filter(|_| !self.lost);
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
@@ -789,8 +788,6 @@ impl Viewer {
             self.places.clear();
         }
         self.shown = Some(Laid { layout, drawing, view });
-        self.keep_pad();
-        // If the keys went with their field, nothing is flat for them.
         self.draw();
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
@@ -843,8 +840,8 @@ impl Viewer {
                     self.taken();
                     drawn |= self.draw();
                 }
-                Input::Select(.., at) if self.deaf.is_some_and(|until| at < until) => self.taken(),
-                Input::Select(gaze, pad, at) => {
+                Input::Select { at, .. } if self.deaf.is_some_and(|until| at < until) => self.taken(),
+                Input::Select { gaze, keymap, at } => {
                     drawn |= self.look(Some(gaze), now);
                     self.dwell = None;
                     if self.press_pad(client, gaze, at, now)? {
@@ -855,10 +852,9 @@ impl Viewer {
                     drawn |=
                         self.does(client, now, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
                     // The keys stay as they are while it is the same field.
-                    if self.pad.is_none() || pad.is_none() || self.typed_in() != typed_in {
+                    if self.pad.is_none() || keymap.is_none() || self.typed_in() != typed_in {
                         let was = self.pad.take();
-                        self.pad = pad.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line));
-                        self.keep_pad();
+                        self.pad = keymap.zip(self.typed_on()).map(|(keymap, line)| Pad::new(keymap, line));
                         drawn |= was.is_some() || self.pad.is_some();
                         self.draw();
                     }
@@ -1054,11 +1050,11 @@ impl Viewer {
     fn draw(&mut self) -> bool {
         let mut drawn = false;
         loop {
+            self.keep_pad();
             self.kept.look_at(self.gazed());
             self.kept.flatten(self.pad.is_some());
             let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return drawn };
             shown.view = shown.layout.draw(&mut self.kept);
-            self.keep_pad();
             drawn = true;
         }
     }
@@ -1743,7 +1739,11 @@ pub(crate) mod tests {
         /// Presses the glasses' select with the gaze at `point`.
         fn select(&mut self, point: [u16; 2]) {
             self.viewer
-                .input(&mut self.client, [Input::Select(gaze_at(point), None, Instant::now())], Instant::now())
+                .input(
+                    &mut self.client,
+                    [Input::Select { gaze: gaze_at(point), keymap: None, at: Instant::now() }],
+                    Instant::now(),
+                )
                 .unwrap();
             self.viewer.report(&mut self.client).unwrap();
         }
@@ -2294,7 +2294,10 @@ pub(crate) mod tests {
         let mut steps = Steps::new(demo.clone());
         let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
         let select = |steps: &mut Steps, point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point), None, now)], now).unwrap();
+            steps
+                .viewer
+                .input(&mut steps.client, [Input::Select { gaze: gaze_at(point), keymap: None, at: now }], now)
+                .unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
@@ -2322,7 +2325,10 @@ pub(crate) mod tests {
             targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
         };
         let mut select = |point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point), None, now)], now).unwrap();
+            steps
+                .viewer
+                .input(&mut steps.client, [Input::Select { gaze: gaze_at(point), keymap: None, at: now }], now)
+                .unwrap();
             steps.settle();
             shown(&steps)
         };
@@ -2606,7 +2612,10 @@ pub(crate) mod tests {
             steps.viewer.kept.focus()
         };
         let select = |steps: &mut Steps, at| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(at), None, start)], start).unwrap();
+            steps
+                .viewer
+                .input(&mut steps.client, [Input::Select { gaze: gaze_at(at), keymap: None, at: start }], start)
+                .unwrap();
             steps.settle();
             steps.viewer.kept.focus()
         };
@@ -2725,7 +2734,7 @@ pub(crate) mod tests {
 
         /// The same, looking there, at this time.
         fn press_at(&mut self, gaze: [f32; 2], now: Instant) {
-            let select = Input::Select(gaze, Some(Keymap::default()), now);
+            let select = Input::Select { gaze, keymap: Some(Keymap::default()), at: now };
             self.viewer.shared.waiting.store(1, Ordering::Relaxed);
             self.viewer.input(&mut self.client, [select], now).unwrap();
             assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), 0);
@@ -2785,7 +2794,8 @@ pub(crate) mod tests {
         let ended = steps.viewer.deaf.unwrap() - DEAF;
         for (after, typing) in [(DEAF / 2, false), (DEAF, true)] {
             // However late its thread takes it.
-            let select = Input::Select(gaze_at(at_field), Some(Keymap::default()), ended + after);
+            let gaze = gaze_at(at_field);
+            let select = Input::Select { gaze, keymap: Some(Keymap::default()), at: ended + after };
             steps.viewer.input(&mut steps.client, [select], ended + 2 * DEAF).unwrap();
             assert_eq!((steps.viewer.kept.typing(), steps.viewer.kept.focus()), (typing, Some(field)));
         }
@@ -3372,7 +3382,7 @@ pub(crate) mod tests {
             views.gaze(1, None);
             let given = inputs.take().unwrap();
             assert!(match given[..] {
-                [Input::Select(gaze, None, _)] => back && gaze == at,
+                [Input::Select { gaze, keymap: None, .. }] => back && gaze == at,
                 [Input::StopTyping] => !back,
                 _ => false,
             });
@@ -4585,7 +4595,9 @@ pub(crate) mod tests {
         };
         let (start, (_, at)) = (Instant::now(), steps.target(0));
         for (n, inputs) in
-            [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select(gaze_at(at), None, start)]].iter().enumerate()
+            [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select { gaze: gaze_at(at), keymap: None, at: start }]]
+                .iter()
+                .enumerate()
         {
             let pressed = start + 10 * HELD * n as u32;
             steps.viewer.input(&mut steps.client, inputs.iter().copied(), pressed).unwrap();
