@@ -2,9 +2,20 @@
 //! surface, and what has the focus, further. A level says which of its quads stand out, and how
 //! far ([`Raised`]), and has them all where they are laid out: each covers that as a whole, so
 //! what is under a gaze goes by no height.
-//! What only comes nearer for the focus, as a row, is back at once as that goes, as its ring is.
+//!
+//! So little is hardly seen by its place alone. So what stands out by itself also has a weak
+//! shade on all its sides, wider the further it does, and an edge that catches the light. What
+//! only comes nearer for the focus, as a row, has its ring, and is back at once as that goes: its
+//! shade would be a band over the row beside it.
 
 use super::*;
+use crate::{DISC_CELL, FALL, SPREAD};
+
+/// How many pixels wide the shade around a thing is for how far it stands out, and how dark it
+/// is at its edge, or less around large round corners: the darker and wider of those tried was
+/// ugly.
+const SHADE: f32 = 3.0;
+const DARK: f32 = 0.3;
 
 /// Quads of a level that stand out of it together, by index: solid ones, and ink. What is in
 /// them may stand out further.
@@ -15,6 +26,9 @@ pub struct Raised {
     /// Where it shows, and how far it is in front of its level there, with what it is on.
     pub rect: Rect,
     pub height: f32,
+    /// How many of its ink, the first, are the shade around it: as dark as they are to be when it
+    /// stands out by `out`, and on its way there as much less as it stands out less.
+    pub shade: usize,
     /// Its middle, if it stands out with no focus on it: with that, it comes straight to the
     /// viewer from there, and so is larger. What does not, as a row, stays in line with those
     /// beside it: it covers what it did.
@@ -33,7 +47,7 @@ impl Raised {
         let [[left, top], [right, bottom]] = rect;
         let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
         let out = rest + lift;
-        Raised { solid: 0..0, ink: 0..0, rect, height: out, middle, target, out, rest }
+        Raised { solid: 0..0, ink: 0..0, rect, height: out, shade: 0, middle, target, out, rest }
     }
 }
 
@@ -46,14 +60,22 @@ pub(super) struct Rising {
 
 impl Pen {
     /// Begins what is `raised`, no further in front of the panel than anything may be, with what
-    /// it is on.
-    pub fn rise(&mut self, raised: Raised) -> Raised {
+    /// it is on. It has its shade, if it stands out at rest, is at a `rect` with corners of a
+    /// radius, and the view is not so full that it does without.
+    pub fn rise(&mut self, raised: Raised, shaded: Option<(Rect, f32)>) -> Raised {
         let on = self.rising.last().map_or(0.0, |on| on.raised.height);
         let room = (height::MOST - self.level.height - on).max(0.0);
         let [out, rest] = [raised.out, raised.rest].map(|by| by.min(room));
         let [solid, ink] = [self.level.solid.len(), self.level.ink.len()];
-        let rect = intersect(raised.rect, self.clip);
-        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, out, rest, ..raised }
+        mem::swap(&mut self.floor, &mut self.shaded);
+        if let Some((rect, radius)) = shaded.filter(|_| rest > 0.0)
+            && self.shade(rect, radius, out * SHADE).is_none()
+        {
+            self.level.ink.truncate(ink);
+        }
+        mem::swap(&mut self.floor, &mut self.shaded);
+        let (rect, shade) = (intersect(raised.rect, self.clip), self.level.ink.len() - ink);
+        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, shade, out, rest, ..raised }
     }
 
     /// Ends what stands out.
@@ -67,6 +89,43 @@ impl Pen {
         while let Some(rising) = self.rising.pop_if(|rising| Some(rising.at) > after && rising.end <= at) {
             self.risen(rising.raised);
         }
+    }
+
+    /// Draws the shade around what is at `rect`, its corners round by `radius`: `wide` pixels
+    /// from its edge it is gone. What is at `rect` covers what of it is under its corners. None
+    /// once the view is full.
+    fn shade(&mut self, rect: Rect, radius: f32, wide: f32) -> Option<()> {
+        let [[left, top], [right, bottom]] = rect;
+        let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0);
+        let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
+        let [[out_left, out_top], [out_right, out_bottom]] = inset(rect, -wide);
+        // The disc's field falls from all to nothing as far to either side of its edge as `fall`
+        // of its radius: it is to be gone where the shade is.
+        let far = radius + wide;
+        let half = far * SPREAD / (1.0 + FALL);
+        let edge = ((1.0 - radius / far) * (1.0 + FALL) / (2.0 * FALL)).min(1.0);
+        let color = [0, 0, 0, (DARK / edge).min(1.0).mul_add(255.0, 0.5) as u8];
+        let [[u, v], [to_u, to_v]] = DISC_CELL.map(|at| at.map(|t| -t));
+        let (mid_u, mid_v) = ((u + to_u) / 2.0, (v + to_v) / 2.0);
+        let mut quad = |rect, uv, shows| match clipped(Quad { rect, slant: [0.0; 2], uv, color }, shows) {
+            Some(quad) => self.ink(quad),
+            None => Some(()),
+        };
+        for (x, shows_x) in [(from_x, [out_left, from_x]), (to_x, [to_x, out_right])] {
+            for (y, shows_y) in [(from_y, [out_top, from_y]), (to_y, [to_y, out_bottom])] {
+                let corner = [[shows_x[0], shows_y[0]], [shows_x[1], shows_y[1]]];
+                quad(inset([[x, y]; 2], -half), [[u, v], [to_u, to_v]], corner)?;
+            }
+        }
+        for (x, shows) in [(from_x, [out_left, left]), (to_x, [right, out_right])] {
+            let side = [[x - half, from_y], [x + half, to_y]];
+            quad(side, [[u, mid_v], [to_u, mid_v]], [[shows[0], from_y], [shows[1], to_y]])?;
+        }
+        for (y, shows) in [(from_y, [out_top, top]), (to_y, [bottom, out_bottom])] {
+            let side = [[from_x, y - half], [to_x, y + half]];
+            quad(side, [[mid_u, v], [mid_u, to_v]], [[from_x, shows[0]], [to_x, shows[1]]])?;
+        }
+        Some(())
     }
 }
 
@@ -112,6 +171,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        ATLAS,
         height::{FOCUS, PLATE, PRESS},
         view::testing::*,
     };
@@ -141,11 +201,11 @@ mod tests {
         assert!(card.solid.start < button.solid.start && button.solid.end <= card.solid.end);
         assert_eq!([button.height, card.height], [PRESS + FOCUS + PLATE, PLATE]);
         assert_eq!([button.rect, card.rect], ["Inner", "Beans"].map(|label| around(&layout, label).rect));
-        assert!(card.ink.start <= button.ink.start && button.ink.end <= card.ink.end);
+        assert!(card.ink.start + card.shade <= button.ink.start && button.ink.end <= card.ink.end);
     }
 
     /// Of those beside each other to choose from, the one with the focus stands out, with the
-    /// surface that goes over, if that is there, and is no larger, over those beside it.
+    /// surface that goes over, if that is there; and with no shade on those beside it.
     #[test]
     fn one_of_a_choice_stands_out() {
         let segmented = view::segmented(["Oak", "Pine"], 0, |_| ());
@@ -158,7 +218,7 @@ mod tests {
             assert_eq!(out(&view), [(oak, FOCUS); 2]);
             let [surface, label] = &level(&view).raised[..] else { panic!() };
             let moving = &level(&view).moving[0];
-            assert_eq!(surface.middle.or(label.middle), None);
+            assert!(surface.shade + label.shade == 0 && surface.middle.or(label.middle).is_none());
             assert!(surface.solid.start <= moving.solid.start && moving.solid.end <= surface.solid.end);
             assert_eq!(out(&drawn(&layout, pine)), [(pine, FOCUS)]);
         }
@@ -204,6 +264,56 @@ mod tests {
             }
             assert!((furthest - expected).abs() < 0.01, "{furthest}");
         }
+    }
+
+    /// A shade goes from as dark at any part of the edge to nothing, and none of it is on what
+    /// it is around, but under its corners, which are drawn over it. It makes no surface ink.
+    #[test]
+    fn a_shade_is_around_what_stands_out() {
+        let card = view::card().header(view::text("Beans")).body(view::button("Sow", ()));
+        let page = view::column().padding(2.0).child(card.build()).button("Beside", ());
+        let layout = laid_out(&document(page));
+        let view = drawn(&layout, None);
+        let Level { solid, ink, raised, .. } = level(&view);
+        let [button, card, _] = &raised[..] else { panic!() };
+        for (raised, high, quads) in [(button, PRESS, SHADED - 2), (card, PLATE, SHADED)] {
+            let shade = &ink[raised.ink.clone()][..raised.shade];
+            assert!(shade.len() == quads && shade.iter().all(is_soft));
+            let fill = solid[raised.solid.clone()].iter().map(|quad| quad.rect);
+            for rect in fill {
+                assert!(shade.iter().all(|quad| visible(intersect(quad.rect, inset(rect, LAP))).is_none()));
+            }
+            let [from, to] = shade.iter().fold([[f32::MAX; 2], [f32::MIN; 2]], |[from, to], quad| {
+                [[0, 1].map(|i| from[i].min(quad.rect[0][i])), [0, 1].map(|i| to[i].max(quad.rect[1][i]))]
+            });
+            let wide = inset([from, to], high * SHADE);
+            let middle = [0, 1].map(|i| (wide[0][i] + wide[1][i]) / 2.0);
+            let [x, y] = raised.middle.unwrap();
+            assert!(near(middle[0], x) && near(middle[1], y), "{middle:?}");
+            // How dark it is as far from the right edge as these parts of its width.
+            let dark = [0.02, 0.5, 0.98].map(|part| {
+                let at = [wide[1][0] + part * high * SHADE, y];
+                let quad = shade.iter().find(|quad| contains(&quad.rect, at)).unwrap();
+                f32::from(quad.color[3]) / 255.0 * sampled(quad, at)
+            });
+            assert!((0.7 * DARK..=DARK).contains(&dark[0]) && dark[2] < 0.03, "{dark:?}");
+            assert!((dark[1] - dark[0] / 2.0).abs() < 0.03, "{dark:?}");
+        }
+        let areas = |quads: &[Quad]| quads.iter().map(|quad| area(quad.rect)).sum::<f32>();
+        assert!(solid.iter().any(|quad| quad.color == Role::Surface.color()));
+        assert!(areas(ink) < 0.4 * area(layout.panel), "{}", areas(ink));
+    }
+
+    /// What the atlas has at a point of `quad`, from none to all, between its texels as the GPU
+    /// has it.
+    fn sampled(Quad { rect: [from, to], uv: [start, end], .. }: &Quad, at: [f32; 2]) -> f32 {
+        let [x, y] = [0, 1].map(|i| {
+            let part = (at[i] - from[i]) / (to[i] - from[i]);
+            (start[i] + part * (end[i] - start[i])).abs() * [ATLAS.width, ATLAS.height][i] as f32 - 0.5
+        });
+        let texel = |x: f32, y: f32| f32::from(ATLAS.texels[y as usize * ATLAS.width as usize + x as usize]) / 255.0;
+        let row = |y| texel(x.floor(), y) + x.fract() * (texel(x.floor() + 1.0, y) - texel(x.floor(), y));
+        row(y.floor()) + y.fract() * (row(y.floor() + 1.0) - row(y.floor()))
     }
 
     /// Where the view gets full, what stands out is of quads that are drawn, and of what is to

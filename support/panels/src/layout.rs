@@ -283,7 +283,7 @@ pub(crate) fn first<'a>(mut presses: impl Iterator<Item = &'a Press> + Clone) ->
 /// The most quads any panel draws.
 pub const MAX_QUADS: usize = 1 << 16;
 /// The quads a panel draws for itself and its marks and boxes, beyond its glyphs; and
-/// those kept for the pills of its scrolls, of which one takes 15, or 29 with the focus.
+/// those kept for the pills of its scrolls, of which one takes 21, or 35 with the focus.
 const CHROME_QUADS: usize = 64;
 pub(crate) const PILL_QUADS: usize = 128;
 

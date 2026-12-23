@@ -50,6 +50,9 @@ const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
 /// How much of each is kept for the pills of scrolls, which may take of the rest too.
 const PANELS_OF_PILLS: f32 = 0.25;
+/// How much ink may be drawn before what stands out has no shade: a view so full does without,
+/// rather than without what comes last in it. Half of its quads may, too.
+const PANELS_SHADED: f32 = 0.5;
 
 /// The panel's own surface, and how far beyond the panel it goes, so that a view that
 /// leaves no room around its text has it clear of the edge and of the round corners;
@@ -198,6 +201,8 @@ struct Pen {
     /// How much of that is to stay: what is kept for the pills of scrolls, for a view that is
     /// full to scroll all the same.
     floor: Left,
+    /// And how much for a shade to be drawn.
+    shaded: Left,
 }
 
 /// What is left to draw: quads, and the area of ink and of solid quads, in pixels.
@@ -541,6 +546,7 @@ impl Layout {
                 rising: Vec::new(),
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
+                shaded: Left { quads: self.max_quads / 2, ink: (MAX_PANELS_INKED - PANELS_SHADED) * area, solid: 0.0 },
             },
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,
@@ -681,7 +687,12 @@ impl Drawing<'_> {
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 self.pen.clip = clip;
                 let raised = self.stands_out(i, item, what, rect, within, inner).filter(|_| !self.full);
-                let raised = raised.map(|raised| self.pen.rise(raised));
+                // One whose surface is drawn has its shade.
+                let shaded = match what {
+                    What::Box(surface) if !early => Some((rect, surface.radius)),
+                    _ => None,
+                };
+                let raised = raised.map(|raised| self.pen.rise(raised, shaded));
                 self.pen.rising.extend(raised.map(|raised| Rising { at: i, end: item.end, raised }));
                 let mut draw = || match (what, item.node) {
                     (What::Field(field), Some(node)) => {
@@ -768,7 +779,7 @@ impl Drawing<'_> {
         self.pen.clip = within.clip;
         let raised = self.stands_out(n, one, &What::Box(surface), rect, within, false);
         let draw = || {
-            let raised = raised.map(|raised| self.pen.rise(raised));
+            let raised = raised.map(|raised| self.pen.rise(raised, Some((rect, radius))));
             if self.focused == Some(n) {
                 self.pen.surface(rect, &Surface { radius, ..Surface::default() }, within.ground, true)?;
                 (rect, radius) = (inset(rect, RING + RING_GAP), radius - RING - RING_GAP);

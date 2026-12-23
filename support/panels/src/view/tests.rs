@@ -35,7 +35,7 @@ fn the_focus_is_a_ring_within_its_target() {
     let on = around(&layout, "On");
     let (without, with) = (drawn(&layout, None), drawn(&layout, on.target()));
     assert_eq!(without.targets(), with.targets());
-    let expected = [Role::Panel, Role::Focus, Role::Panel, Role::Border, Role::Raised, Role::Border, Role::Raised];
+    let expected = [Role::Panel, Role::Focus, Role::Panel, Role::Muted, Role::Raised, Role::Muted, Role::Raised];
     assert_eq!(fills(&with), expected.map(Role::color));
     let ring: Vec<_> = all(&with).into_iter().filter(|quad| quad.color == Role::Focus.color()).collect();
     assert_eq!(ring.len(), RIM);
@@ -76,6 +76,7 @@ fn a_surface_s_quads_are_its_shape() {
             rising: Vec::new(),
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
             floor: Left::default(),
+            shaded: Left::default(),
         };
         let surface = Surface { fill: Some(Role::Accent), border, radius, ..Surface::default() };
         pen.surface(rect, &surface, Role::Panel, false).unwrap();
@@ -151,7 +152,7 @@ fn what_covers_a_target_hides_it() {
     let quads = all(&view);
     let last = |role: Role| quads.iter().rposition(|quad| quad.color == role.color()).unwrap();
     let surface = quads.iter().position(|quad| quad.color == Role::Surface.color()).unwrap();
-    assert!([Role::Border, Role::Raised, Role::Text].into_iter().all(|role| last(role) < surface), "{quads:?}");
+    assert!([Role::Muted, Role::Raised, Role::Text].into_iter().all(|role| last(role) < surface), "{quads:?}");
     assert!(last(Role::Surface) < quads.iter().position(|quad| quad.color == Role::Faint.color()).unwrap());
 }
 
@@ -427,7 +428,10 @@ fn what_is_chosen_goes_over_under_the_labels() {
             let [Moving { solid: middle, ink: ends, motion: Motion::Goes(_), left, .. }] = &moving[..] else {
                 panic!("{moving:?}")
             };
-            assert!(near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(is_corner), "{moving:?}");
+            assert!(
+                near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(|quad| is_corner(quad) || is_soft(quad)),
+                "{moving:?}"
+            );
             let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
             assert!(
                 quads.clone().all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)),
@@ -483,7 +487,8 @@ fn the_quads_are_capped() {
     let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
-    assert_eq!(all(&view).len(), SURFACE + shown * (RIM + PILL + label.len()));
+    let shaded = level(&view).ink.iter().filter(|quad| is_soft(quad)).count();
+    assert_eq!(all(&view).len(), SURFACE + shaded + shown * (RIM + PILL + label.len()));
     let targets = |y: u32| view.target([WIDTH / 2.0, y as f32]);
     let mut pressed: Vec<_> = (0..VIEWPORT.pixel_height).filter_map(targets).collect();
     pressed.dedup();

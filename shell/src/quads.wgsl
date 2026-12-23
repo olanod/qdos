@@ -31,10 +31,11 @@ fn fs_main(corner: Corner) -> @location(0) vec4<f32> {
     // The edge fades over about a pixel: over half as much of the field as a pixel
     // spans, on either side of it, so that a stem of text two pixels wide is solid;
     // never over none, where the field is flat.
-    let field = textureSample(distances, filtered, corner.uv).r;
+    let field = textureSample(distances, filtered, abs(corner.uv)).r;
     let half_pixel = max(0.5 * fwidth(field), 1e-3);
     let inside = smoothstep(0.5 - half_pixel, 0.5 + half_pixel, field);
-    return vec4(corner.color.rgb, corner.color.a * inside);
+    // What is soft has no edge: it is as see-through as the field says.
+    return vec4(corner.color.rgb, corner.color.a * select(inside, field, corner.uv.x < 0.0));
 }
 
 // An opaque quad, solid: its colour, as `fs_main` would blend it, all of it.

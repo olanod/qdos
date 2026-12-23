@@ -188,8 +188,9 @@ it out, as the VMs have no GPU it draws with.
   ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
   glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
   with the focus has a brass ring within its box. What is a thing of its own, as a card or
-  what is to press on its own surface, stands out of the panel towards the viewer, and with
-  the focus it comes nearer ([raised.rs](../support/panels/src/view/raised.rs)). What opens
+  what is to press on its own surface, stands out of the panel towards the viewer, with a
+  weak shade around it and an edge that catches the light, and with the focus it comes nearer
+  ([raised.rs](../support/panels/src/view/raised.rs)). What opens
   over the rest, as a menu or a dialog, stands further in front. How far is said by what it
   does: a card is 1.6 of the panel's pixels between where the two eyes see it, a button on it
   2.7, a dialog 5.4, and nothing is over 9.5; each is drawn as much smaller as it is nearer, so

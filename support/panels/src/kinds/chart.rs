@@ -341,7 +341,7 @@ mod tests {
     fn a_pill_is_over_a_chart() {
         let high = chart(ChartKind::Line, &[&[1.0, 3.0, 2.0]]).height_units(20.0);
         let (_, _, view) = shown(view::scroll().child(high));
-        let pill = |quad: &Quad| quad.color == Role::Border.color();
+        let pill = |quad: &Quad| quad.color == Role::Muted.color();
         assert!(level(&view).ink.iter().any(pill) && !level(&view).solid.iter().any(pill));
     }
 
