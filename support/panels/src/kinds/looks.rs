@@ -66,7 +66,12 @@ impl Tree {
 
     /// Adds an icon, or its room, an em a side.
     pub(super) fn icon(&mut self, icon: What, at: At) -> Option<()> {
-        self.add(Item::new(None, icon), square(self.metrics.em), at).map(drop)
+        self.icon_of(icon, self.metrics.em, at)
+    }
+
+    /// Adds an icon, `side` pixels a side.
+    pub(super) fn icon_of(&mut self, icon: What, side: f32, at: At) -> Option<()> {
+        self.add(Item::new(None, icon), square(side), at).map(drop)
     }
 }
 

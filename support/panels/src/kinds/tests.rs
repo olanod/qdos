@@ -81,3 +81,14 @@ fn a_separator_goes_across_a_column_and_down_a_row() {
     let [_, [cut, bottom]] = around(&layout, "Cut").rect;
     assert_eq!(lines, [[[0.0, LINE], [WIDTH, LINE + HAIRLINE]], [[cut, LINE + HAIRLINE], [cut + HAIRLINE, bottom]]]);
 }
+
+/// A spinner is as high as the text beside it, and can be seen.
+#[test]
+fn a_spinner_is_as_high_as_a_line() {
+    let row = || view::row::<()>().child(view::spinner()).text("Connecting");
+    let layout = laid_out(&document(view::column().child(row())));
+    let spinner = layout.items.iter().find(|item| matches!(item.what, What::Icon(..))).unwrap();
+    assert_eq!(spinner.rect, [[0.0; 2], [LINE; 2]]);
+    assert_eq!(rect_of(&layout, "Connecting")[0], [LINE, 0.0]);
+    assert_readable(row());
+}

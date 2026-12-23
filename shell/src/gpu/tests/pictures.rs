@@ -39,6 +39,7 @@ fn views_are_drawn_as_pictures() {
         ("others", drawn_as(others(), None)),
         ("progress", drawn_as(progress(), None)),
         ("separators", drawn_as(separators(), None)),
+        ("spinners", drawn_as(spinners(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
@@ -188,6 +189,14 @@ fn progress() -> Node<()> {
     let page =
         tasks.into_iter().fold(page("Downloading 5 folders"), |page, (name, value)| page.child(task(name, value)));
     page.row(|row| row.gap(1.0).text("In a row").child(view::progress(Some(0.4))).text("8 MB left")).into()
+}
+
+fn spinners() -> Node<()> {
+    page("Music player")
+        .row(|row| row.gap(1.0).child(view::spinner()).text("Connecting to the speaker…"))
+        .row(|row| row.gap(1.0).button("Cancel", ()).child(view::spinner()))
+        .child(view::spinner())
+        .into()
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a

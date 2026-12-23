@@ -10,7 +10,7 @@ use s4_protocol::{CoreWidget, LayoutSpec, Length, NodeId, WidgetInstance, spatia
 use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
 
 use crate::{
-    Role,
+    Icon, Role,
     layout::{At, Item, Surface, Tree, What},
 };
 use looks::{HEADING, SMALL, role};
@@ -58,7 +58,7 @@ impl Tree {
             CoreWidget::Menu => self.other(node, at),
             CoreWidget::Pagination => self.other(node, at),
             CoreWidget::Badge => self.badge(node, at),
-            CoreWidget::Spinner => self.other(node, at),
+            CoreWidget::Spinner => self.spinner(node, at),
             CoreWidget::Progress => self.progress(node, at),
             CoreWidget::Skeleton => self.other(node, at),
             CoreWidget::Avatar => self.other(node, at),
@@ -137,6 +137,12 @@ impl Tree {
         };
         let line = What::Box(Surface { fill: Some(Role::Raised), ..Surface::default() });
         self.add(Item::new(node, line), style, at).map(drop)
+    }
+
+    /// An open ring, a line high, as one that turns: it stands still, as nothing moves yet.
+    fn spinner(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let seat = self.seat(node, at)?;
+        self.icon_of(What::Icon(Icon::CircleOpen, Role::Accent), self.metrics.line, seat)
     }
 
     /// A volume, which keeps its size where there is no room.
