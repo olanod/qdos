@@ -27,7 +27,10 @@
 //!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
-use std::ops::{Range, RangeInclusive};
+use std::{
+    iter,
+    ops::{Range, RangeInclusive},
+};
 
 use s4_protocol::{
     CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
@@ -169,6 +172,11 @@ impl Layout {
         self.presses().find(|press| press.target == target)
     }
 
+    /// The item at `at`, and those it is in, from the innermost out.
+    pub(crate) fn around(&self, at: usize) -> impl Iterator<Item = &Item> {
+        iter::successors(self.items.get(at), |item| self.items.get(item.parent?))
+    }
+
     /// The index of the item that is `target`, or that is the scroll it scrolls.
     pub(crate) fn place(&self, target: Target) -> Option<usize> {
         let is = |item: &Item| match target.part {
@@ -193,15 +201,17 @@ impl Layout {
 
 /// The most quads any panel draws.
 pub const MAX_QUADS: usize = 1 << 16;
-/// The quads a panel draws for itself and its marks and boxes, beyond its glyphs.
+/// The quads a panel draws for itself and its marks and boxes, beyond its glyphs; and
+/// those kept for the pills of its scrolls, of which one takes 15, or 29 with the focus.
 const CHROME_QUADS: usize = 64;
+pub(crate) const PILL_QUADS: usize = 128;
 
 /// The most quads drawn of a panel of `viewport`: two a cell, more glyphs than
 /// show, and the panel's own, at most [`MAX_QUADS`]. The shell sizes its buffers
 /// for it.
 pub const fn max_quads(viewport: Viewport) -> usize {
     let cells = (viewport.columns as usize).saturating_mul(viewport.rows as usize);
-    let quads = cells.saturating_mul(2).saturating_add(CHROME_QUADS);
+    let quads = cells.saturating_mul(2).saturating_add(CHROME_QUADS + PILL_QUADS);
     if quads < MAX_QUADS { quads } else { MAX_QUADS }
 }
 

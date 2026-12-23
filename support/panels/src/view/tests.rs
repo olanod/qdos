@@ -69,9 +69,8 @@ fn a_surface_s_quads_are_its_shape() {
             clip: full,
             inked: Vec::new(),
             over_ink: false,
-            quads_left: 99,
-            ink_left: 1e9,
-            solid_left: 1e9,
+            left: Left { quads: 99, ink: 1e9, solid: 1e9 },
+            for_pills: Left { quads: 0, ink: 0.0, solid: 0.0 },
         };
         pen.round(rect, radius, Role::Accent).unwrap();
         let [[left, top], [right, bottom]] = rect;
@@ -336,10 +335,11 @@ fn a_clipped_quad_keeps_its_shape() {
 /// its label, or not at all, and is a target only if it shows.
 #[test]
 fn the_quads_are_capped() {
-    assert_eq!(max_quads(VIEWPORT), 2 * 40 * 12 + 64);
+    let most = 2 * 40 * 12 + 64;
+    assert_eq!(max_quads(VIEWPORT), most + PILL_QUADS);
     let layout = laid_out(&document((0..12).fold(view::column(), |column, _| column.text("i".repeat(200)))));
     let view = drawn(&layout, None);
-    assert_eq!(all(&view).len(), max_quads(VIEWPORT));
+    assert_eq!(all(&view).len(), most);
     assert!(view.cut());
     assert_in_panel(&view);
 
@@ -347,7 +347,7 @@ fn the_quads_are_capped() {
     let buttons = (0..12).fold(view::column(), |column, _| column.button(label, ()));
     let mut layout = laid_out(&document(buttons));
     assert!(!drawn(&layout, None).cut());
-    layout.max_quads = 200;
+    layout.max_quads = 200 + PILL_QUADS;
     let view = drawn(&layout, None);
     assert!(view.cut());
     let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
@@ -619,7 +619,7 @@ fn hostile_documents_are_bounded() {
         panels_covered(&view, SHELL)
     };
     let ([_, filled], [inked, _]) = (covered(stacked(1000), SHELL.pixel_height.into()), covered(inked(20), 0.0));
-    assert!(filled > MAX_PANELS_FILLED - 1.0 && inked > MAX_PANELS_INKED - 0.1, "{filled} {inked}");
+    assert!(filled > MAX_PANELS_FILLED - 1.0 && inked > MAX_PANELS_INKED - PANELS_OF_PILLS - 0.1, "{filled} {inked}");
 }
 
 /// A panel full of text, and buttons, one focused, is not cut for the area it

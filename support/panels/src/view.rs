@@ -23,11 +23,13 @@
 
 mod scroll;
 
+use std::mem;
+
 use s4_protocol::NodeId;
 
 use crate::{
     Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    layout::{Layout, Surface, Text, What},
+    layout::{Layout, PILL_QUADS, Surface, Text, What},
     quads,
 };
 
@@ -37,6 +39,8 @@ use crate::{
 /// by its background; what is on surfaces in surfaces, a few times.
 const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
+/// How much of each is kept for the pills of scrolls.
+const PANELS_OF_PILLS: f32 = 0.25;
 
 /// The panel's own surface, and how far beyond the panel it goes, so that a view that
 /// leaves no room around its text has it clear of the edge and of the round corners;
@@ -114,8 +118,7 @@ impl View {
     }
 }
 
-/// A level as it is drawn, clipped to `clip`, and what is left to draw of its view:
-/// quads, and the area of ink and of solid quads, in pixels.
+/// A level as it is drawn, clipped to `clip`, and what is left to draw of its view.
 struct Pen {
     level: Level,
     clip: Rect,
@@ -124,9 +127,16 @@ struct Pen {
     inked: Vec<Rect>,
     /// Whether the surface being drawn is over ink.
     over_ink: bool,
-    quads_left: usize,
-    ink_left: f32,
-    solid_left: f32,
+    left: Left,
+    /// What is left for the pills of scrolls: a view that is full still scrolls.
+    for_pills: Left,
+}
+
+/// What is left to draw: quads, and the area of ink and of solid quads, in pixels.
+struct Left {
+    quads: usize,
+    ink: f32,
+    solid: f32,
 }
 
 impl Pen {
@@ -221,7 +231,7 @@ impl Pen {
             return self.mark(quad);
         }
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        spend(&mut self.quads_left, &mut self.solid_left, quad.rect)?;
+        spend(&mut self.left.quads, &mut self.left.solid, quad.rect)?;
         self.level.solid.push(quad);
         Some(())
     }
@@ -236,7 +246,7 @@ impl Pen {
     /// quads, or of the area inked.
     fn ink(&mut self, quad: Quad) -> Option<()> {
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        spend(&mut self.quads_left, &mut self.ink_left, quad.rect)?;
+        spend(&mut self.left.quads, &mut self.left.ink, quad.rect)?;
         self.level.ink.push(quad);
         Some(())
     }
@@ -249,14 +259,16 @@ fn spend(quads: &mut usize, area: &mut f32, [[left, top], [right, bottom]]: Rect
     (*area >= 0.0).then_some(())
 }
 
-/// How the items in an item are drawn: how far up they are moved, their clip,
-/// whether they are in a scroll, what is behind them, the value they go by, if any, and
-/// what one presses there, if anything.
+/// How the items in an item are drawn: how far up they are moved, their clip, whether they
+/// are in a scroll, from where to where down the panel the pills of those around leave free,
+/// what is behind them, the value they go by, if any, and what one presses there, if
+/// anything.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
     clip: Rect,
     scrolled: bool,
+    free: [f32; 2],
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
@@ -301,30 +313,45 @@ impl Layout {
             clip: around,
             inked: Vec::new(),
             over_ink: false,
-            quads_left: self.max_quads,
-            ink_left: MAX_PANELS_INKED * area,
-            solid_left: MAX_PANELS_FILLED * area,
+            left: Left {
+                quads: self.max_quads.saturating_sub(PILL_QUADS),
+                ink: (MAX_PANELS_INKED - PANELS_OF_PILLS) * area,
+                solid: (MAX_PANELS_FILLED - PANELS_OF_PILLS) * area,
+            },
+            for_pills: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
         };
         let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
-        let offsets = self.offsets(focused.filter(|_| kept.moved), &mut kept.scrolls);
-        (kept.moved, kept.redraw) = (false, false);
+        let offsets = self.offsets(focused, kept);
+        kept.drawn(self);
         let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
         let (mut before, mut pressed_end) = (Before::default(), 0);
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
+        let on_panel = Inside {
+            up: 0.0,
+            clip: panel,
+            scrolled: false,
+            free: [top, bottom],
+            ground: Role::Panel,
+            value: None,
+            target: None,
+        };
         // The scrolls that what is drawn is in, for what goes over all that is in them.
         let mut open: Vec<usize> = Vec::new();
         for i in 0..=self.items.len() {
             let ends = |&mut scroll: &mut usize| self.items.get(scroll).is_none_or(|scroll| scroll.end <= i);
             while let Some(scroll) = open.pop_if(ends) {
-                let Some(within) = inside.get(scroll).filter(|_| !full) else { continue };
-                if self.close(scroll, within, &mut pen, &mut view, kept).is_none() {
+                let (Some(item), Some(&within)) = (self.items.get(scroll), inside.get(scroll)) else { continue };
+                pen.clip = within.clip;
+                if !full && self.bars(scroll, item, within, &mut pen).is_none() {
                     (full, view.cut) = (true, true);
                 }
+                let around = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
+                mem::swap(&mut pen.left, &mut pen.for_pills);
+                view.cut |= self.pills(item, within, around.free, &mut pen, &mut view, kept).is_none();
+                mem::swap(&mut pen.left, &mut pen.for_pills);
             }
             let Some(item) = self.items.get(i) else { break };
-            let on_panel =
-                Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None, target: None };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
@@ -333,7 +360,6 @@ impl Layout {
             let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            let target = item.target();
             if target.is_some() && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&pen, &view), item.end);
             }
@@ -370,7 +396,8 @@ impl Layout {
                 (What::Scroll, _) => {
                     open.push(i);
                     let up = up + offsets.get(i).copied().unwrap_or_default() as f32;
-                    Inside { up, clip: intersect(clip, rect), scrolled: true, ..within }
+                    let clip = intersect(clip, rect);
+                    Inside { up, clip, scrolled: true, free: self.free(item, clip, within.free, kept), ..within }
                 }
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {

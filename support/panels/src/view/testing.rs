@@ -71,6 +71,16 @@ pub(crate) fn redrawn(layout: &Layout, focus: Option<Target>, kept: &mut Kept) -
     layout.draw(kept)
 }
 
+/// `layout` drawn after each of `keys`, none of which sends anything, the last time.
+pub(crate) fn typed(layout: &Layout, kept: &mut Kept, keys: &[Key]) -> View {
+    let mut view = layout.draw(kept);
+    for &key in keys {
+        assert_eq!(layout.key(&view, kept, key), None);
+        view = layout.draw(kept);
+    }
+    view
+}
+
 /// `root` laid out, and drawn.
 pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
     let (layout, mut kept) = (laid_out(&document(root)), Kept::default());

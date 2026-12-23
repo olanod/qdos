@@ -14,14 +14,18 @@ use std::collections::BTreeMap;
 use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
-    Target, Way,
-    layout::{Item, Layout},
+    Part, Target, Way,
+    layout::{Item, Layout, What},
 };
 
 /// What is kept of one view; see [`Layout::draw`] and [`Layout::key`].
 #[derive(Debug, Default)]
 pub struct Kept {
     focus: Option<Target>,
+    /// The scroll it was in, if any, as the view was last drawn.
+    around: Option<NodeId>,
+    /// The target the user looks at, if any.
+    gazed: Option<Target>,
     /// The node the document last put the focus on, and where the app was last told it is,
     /// or asked it to be; and whether that may not have reached it.
     asked: Option<NodeId>,
@@ -83,8 +87,9 @@ pub(crate) struct Scrolled {
     pub past: f64,
     /// The row it has selected, which it showed once it was.
     pub selected: Option<u64>,
-    /// Whether there is more above, and below.
+    /// Whether there is more above, and below, and which way the user last scrolled it.
     pub more: [bool; 2],
+    pub way: Way,
     /// What the app is to know shows, and what it was told.
     pub seen: Option<Seen>,
     pub told: Option<(Seen, Sent)>,
@@ -105,7 +110,7 @@ pub(crate) struct Seen {
 impl Seen {
     /// Whether the items are the same.
     fn is(&self, other: &Seen) -> bool {
-        (self.epoch, self.first, self.last) == (other.epoch, other.first, other.last)
+        (self.node, self.epoch, self.first, self.last) == (other.node, other.epoch, other.first, other.last)
     }
 }
 
@@ -128,6 +133,34 @@ impl Kept {
     pub fn focus_on(&mut self, to: Option<Target>) {
         self.moved |= self.focus != to;
         self.focus = to;
+    }
+
+    /// Moves the focus `to` a target the user looks at: as it shows there, nothing scrolls
+    /// to show it, which would put another there.
+    pub fn focus_on_seen(&mut self, to: Target) {
+        self.redraw |= self.focus != Some(to);
+        (self.focus, self.moved) = (Some(to), false);
+    }
+
+    /// Takes it that the user looks `at` a target, or at none.
+    pub fn look_at(&mut self, at: Option<Target>) {
+        if self.gazed != at {
+            // A pill that goes no further goes once it is not looked at.
+            self.redraw |= self.gazed.is_some_and(|was| self.is_spent(was));
+            self.gazed = at;
+        }
+    }
+
+    /// Whether `target` is a pill that goes no further.
+    fn is_spent(&self, target: Target) -> bool {
+        matches!(target.part, Part::Scroll(way) if !self.more(target.node, way))
+    }
+
+    /// Whether the pill of the scroll `node` that goes `way` shows: if there is more there,
+    /// or while the user looks at it, unless there is no more either way.
+    pub(crate) fn has_pill(&self, node: NodeId, way: Way) -> bool {
+        let looked_at = self.gazed == Some(Target { node, part: Part::Scroll(way) });
+        self.more(node, way) || (looked_at && [Way::Up, Way::Down].iter().any(|&way| self.more(node, way)))
     }
 
     /// Whether anything changed since the view was last drawn.
@@ -170,6 +203,7 @@ impl Kept {
                 Way::Up => -by,
                 Way::Down => by,
             };
+            scroll.way = way;
             self.redraw = true;
         }
     }
@@ -187,7 +221,9 @@ impl Kept {
 
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the layout has
-    /// it. The app is not told of what it asked for, but of what came of it otherwise.
+    /// it, and then with the scroll it was in, if that is of a collection, whose items come
+    /// and go: on the pill that goes on. The app is not told of what it asked for, but of
+    /// what came of it otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
@@ -196,9 +232,24 @@ impl Kept {
                 (self.told, self.lost) = (Told { node: Some(node), ..Told::default() }, false);
                 layout.entry(node)
             }
-            None => self.focus.filter(|&target| layout.place(target).is_some()),
+            None => self.focus.filter(|&target| layout.place(target).is_some()).or_else(|| self.pill_around(layout)),
         };
         self.focus_on(to);
+    }
+
+    /// The pill, of the scroll the focus was in, that goes the way the user went, if
+    /// `layout` still has the scroll and it is of a collection.
+    fn pill_around(&self, layout: &Layout) -> Option<Target> {
+        let node = self.around.filter(|_| self.focus.is_some())?;
+        layout.items.iter().find(|item| item.what == What::Scroll && item.node == Some(node))?.slice?;
+        Some(Target { node, part: Part::Scroll(self.scrolls.get(&node)?.way) })
+    }
+
+    /// Takes it that the focus is in the scroll that `layout` has around it, if any.
+    pub(crate) fn drawn(&mut self, layout: &Layout) {
+        let mut around = self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
+        self.around = around.find(|item| item.what == What::Scroll).and_then(|item| item.node);
+        (self.moved, self.redraw) = (false, false);
     }
 
     /// What the app is to know that it was not told, one thing at a time: the node the
