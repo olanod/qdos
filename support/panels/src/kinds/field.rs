@@ -181,7 +181,8 @@ mod tests {
             typed(&asks, &mut kept, &[Up, Up, Home, Char('2'), Down, Down, Home, Char('3'), Enter, Char('4')]);
             assert!(kept.typing() && kept.focus() == focus);
             typed(&asks, &mut kept, &[ends]);
-            assert_eq!((kept.typing(), kept.text(focus.unwrap().node, "")), (false, "2Beans\n3\n4Peas"), "{ends:?}");
+            assert_eq!((kept.typing(), kept.focus()), (false, None), "{ends:?}");
+            assert_eq!(kept.text(focus.unwrap().node, ""), "2Beans\n3\n4Peas");
         }
     }
 

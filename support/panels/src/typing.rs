@@ -5,8 +5,6 @@
 //!
 //! What is typed is the user's own, and never logged.
 
-use std::collections::BTreeMap;
-
 use s4_protocol::NodeId;
 
 use crate::{
@@ -20,11 +18,9 @@ use crate::{
 /// which the app's whole document is to fit, the text in it.
 pub(crate) const MAX_TYPED: usize = 4096;
 
-/// What [`Kept`] keeps of it.
+/// What [`Kept`] keeps of it, beside the texts.
 #[derive(Default)]
 pub(crate) struct Typing {
-    /// The text of each field typed in.
-    pub texts: BTreeMap<NodeId, Given<String>>,
     /// Where the caret is, in the field with the focus.
     pub caret: Caret,
     /// Whether the user is typing: from a select of a field, or the first key that types or
@@ -62,7 +58,7 @@ impl Kept {
     /// The text of the field `node`: what was typed in it, or else its `value` in the
     /// document.
     pub(crate) fn text<'a>(&'a self, node: NodeId, value: &'a str) -> &'a str {
-        self.typing.texts.get(&node).map_or(value, |given| &given.value)
+        self.texts.get(&node).map_or(value, |given| &given.value)
     }
 
     /// How many bytes of its text are after the caret of `node`, if the user is typing there.
@@ -81,7 +77,7 @@ impl Kept {
         let width = (field.holds == Holds::Lines).then_some(field.width);
         let Some((text, caret)) = edited(was, self.typing.caret, width, key) else { return false };
         if text != was {
-            self.typing.texts.insert(node, Given::new(text, typed_in));
+            self.texts.insert(node, Given::new(text, typed_in));
         }
         (self.typing.caret, self.typing.on, self.moved) = (caret, true, true);
         true

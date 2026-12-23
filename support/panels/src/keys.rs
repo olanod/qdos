@@ -32,7 +32,9 @@
 //!
 //! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)), but
 //! for those typed in a field that it came over: they go on there until the user is done, by
-//! Escape, Tab, or Enter where it begins no line, none of which does more there.
+//! Escape, Tab, or Enter where it begins no line, none of which does more there. Nothing has the
+//! focus then, until the gaze or Tab puts it in what came over: so the next key, as a second
+//! Enter or a Space, does not press there what they had not seen.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
@@ -118,8 +120,7 @@ impl Layout {
                 return None;
             }
             (Some((node, field)), _) if kept.type_key(node, field, self.version, key) => return None,
-            // In a field that something came over, these only end the typing, as Escape does: the
-            // focus goes in that as it is drawn.
+            // In a field that something came over, these only end the typing, as Escape does.
             (Some(_), Key::Enter) | (_, Key::Tab | Key::BackTab)
                 if kept.typing() && !self.presses(kept).iter().any(|press| Some(press.target) == focus) =>
             {
