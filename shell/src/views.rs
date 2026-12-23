@@ -85,7 +85,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Gaze, Kept, Key, Layout, Motion, Quad, Role, Target, View};
+use panels::{Gaze, Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -122,13 +122,17 @@ const GAZE_MOVES: f32 = 4.0;
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
 const CHROME: f32 = 24.0;
-const ABOVE: f32 = 64.0;
+const ABOVE: f32 = 68.0;
 /// What a view says while the keys are for none.
 const LOST: &str = "keys go nowhere: press Escape";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 const NOTICE: f32 = 28.0;
 const CLEAR: f32 = 40.0;
+/// How far the plates that chrome and notices are on go beyond their text: left and right, and
+/// above and below; and how round their corners are.
+const PLATE: [f32; 2] = [16.0, 2.0];
+const PLATE_RADIUS: f32 = 12.0;
 
 /// What a view's thread hands over: the newest levels it made and boxes it drew, or a
 /// notice before it made any, and whether the view ended.
@@ -902,24 +906,36 @@ fn status(ended: bool, lost: bool, cut: bool) -> Option<&'static str> {
     [(ended, "stopped"), (lost, LOST), (cut, "content left out")].into_iter().find_map(|(is, says)| is.then_some(says))
 }
 
-/// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
-/// across and `CLEAR` above it; `CHROME_QUADS` at most.
+/// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
+/// panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
 pub fn notice(panel: usize, text: &str) -> Shown {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
-    let line: Vec<_> = panels::quads(text, NOTICE, [left, top], Role::Muted.color()).take(CHROME_QUADS).collect();
+    let [below, right] = [top + panels::LINE_HEIGHT * NOTICE, width - left];
+    let plate = plate([[left, top], [right, below]]);
+    let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
+    let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
     let level = Level { panel, ink: placed(panel, 0.0, &line), ..Level::default() };
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
-/// The chrome above a panel, in its pixels: the name of its `app`, quiet, then its
+/// The chrome above a panel, in its pixels, on its plate: the name of its `app`, quiet, then its
 /// `status`, if any, which is not; `CHROME_QUADS` at most.
 fn chrome(app: &str, status: Option<&str>) -> Vec<Quad> {
     let status = status.map(|status| format!(" · {status}")).unwrap_or_default();
-    let after = [panels::measure(app) * CHROME, -ABOVE];
-    let name = panels::quads(app, CHROME, [0.0, -ABOVE], Role::Muted.color());
-    name.chain(panels::quads(&status, CHROME, after, Role::Text.color())).take(CHROME_QUADS).collect()
+    let [left, after] = [PLATE[0], PLATE[0] + panels::measure(app) * CHROME];
+    let right = after + panels::measure(&status) * CHROME;
+    let name = panels::quads(app, CHROME, [left, -ABOVE], Role::Muted.color());
+    let status = panels::quads(&status, CHROME, [after, -ABOVE], Role::Text.color());
+    let plate = plate([[left, -ABOVE], [right, panels::LINE_HEIGHT * CHROME - ABOVE]]);
+    plate.into_iter().chain(name).chain(status).take(CHROME_QUADS).collect()
+}
+
+/// The plate of a text that takes up `rect`, to be read whatever is behind it.
+fn plate([[left, top], [right, bottom]]: Rect) -> [Quad; 6] {
+    let [aside, above] = PLATE;
+    panels::plate([[left - aside, top - above], [right + aside, bottom + above]], PLATE_RADIUS, Role::Panel.color())
 }
 
 /// What ended a view, in a few words.
@@ -3389,15 +3405,17 @@ pub(crate) mod tests {
         keyed(&mut views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
-    /// The chrome is above its panel: the app's name, then its status after it, bright.
+    /// The chrome is above its panel, on its plate: the app's name, then its status after it,
+    /// bright.
     #[test]
     fn the_chrome_is_above_the_panel() {
-        let name = chrome("demo", None);
-        let both = chrome("demo", Some("stopped"));
-        assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == name);
-        for Quad { rect: [[left, top], [_, bottom]], .. } in &both {
-            // A glyph's quad reaches a little past its pen.
-            assert!(*left >= -0.2 * CHROME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
+        let [name, both] = [None, Some("stopped")].map(|status| chrome("demo", status));
+        let ((_, name), (plate, both)) = (name.split_at(6), both.split_at(6));
+        assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == *name);
+        let ([[from, _], [to, _]], [[_, high], [_, low]]) = (plate[0].rect, plate[1].rect);
+        assert!(low < -24.0, "clear of the panel's surface");
+        for Quad { rect: [[left, top], [right, bottom]], .. } in both {
+            assert!(from <= *left && *right <= to && high <= *top && *bottom <= low, "{both:?}");
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         let status = &both[name.len()..];
