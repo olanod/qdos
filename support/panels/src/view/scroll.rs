@@ -4,11 +4,13 @@
 //! as a target ([`Part::Scroll`]): pressing it goes on by a page, which is what shows
 //! between the two pills, less a line. One that the user looks at stays once there is no
 //! more, dimmed, so that one press too many is not of what was under it. A scroll in
-//! another has none where the other's would lie on it, which shows its edge once pressed.
+//! another has no pill where the other's would lie on it: pressing the other's brings its
+//! edge into view.
 //!
-//! When the focus moves, each scroll it is in moves as little as shows it clear of the
-//! pills, the innermost first; when the row a list has selected changes, or a scroll first
-//! shows, as little as shows that row.
+//! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
+//! as little as shows it clear of the pills, the innermost first. When the app selects
+//! another row of a list, or the list first shows, it moves as little as shows that row,
+//! unless the focus is on it. For what the user looks at nothing moves.
 //!
 //! Of a collection's items, the document may have only a [`Slice`]. It scrolls as if all
 //! were here, each as high as those that are on average, with bars where the others will
@@ -129,7 +131,7 @@ impl Layout {
     /// item as it shows in them. Keeps in `kept` where they are now.
     pub(super) fn offsets(&self, focused: Option<usize>, kept: &mut Kept) -> Vec<f64> {
         let (mut offsets, mut new) = (vec![0.0; self.items.len()], None);
-        let (moved, focus, mut were) = (focused.filter(|_| kept.moved), kept.focus(), mem::take(&mut kept.scrolls));
+        let (moved, focus, mut were) = (focused.filter(|_| kept.reveals()), kept.focus(), mem::take(&mut kept.scrolls));
         for (scroll, item) in self.items.iter().enumerate().rev() {
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
             let inside = [moved, new].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
@@ -215,7 +217,7 @@ impl Layout {
 
     /// Whether the collection that the scroll of `list` is of goes on that `way`, past the
     /// items that are here.
-    pub(crate) fn goes_on(&self, list: NodeId, way: Way) -> bool {
+    pub(crate) fn is_cut(&self, list: NodeId, way: Way) -> bool {
         let is = |(_, item): &(usize, &Item)| item.slice.is_some() && item.node == Some(list);
         self.items.iter().enumerate().find(is).is_some_and(|(at, item)| {
             let rows = self.rows(at, item);
@@ -309,10 +311,8 @@ impl Layout {
             let (more, focused) = (kept.more(node, way), kept.focus() == Some(target));
             let before = Before::now(pen, view);
             // Dimmed as a disabled button is.
-            let (fill, border, role) = match more {
-                true => (Role::Raised, Some(Role::Border), Role::Text),
-                false => (Role::Surface, None, Role::Faint),
-            };
+            let (fill, border, role) =
+                if more { (Role::Raised, Some(Role::Border), Role::Text) } else { (Role::Surface, None, Role::Faint) };
             let surface = Surface { fill: Some(fill), border, radius: high };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
             let drawn = pen

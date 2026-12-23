@@ -22,10 +22,10 @@ pub enum Part {
     Scroll(Way),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A way along what is one after another, as a scroll goes: up is to what is before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     Up,
-    #[default]
     Down,
 }
 

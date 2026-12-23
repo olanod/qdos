@@ -449,7 +449,7 @@ impl Viewer {
                     drawn |= self.look(Some(point), now);
                     if let Some(on) = self.gazed() {
                         self.dwell = None;
-                        self.kept.focus_on_seen(on);
+                        self.kept.focus_on(Some(on));
                         drawn |= self.key(client, Key::Enter)?;
                     }
                 }
@@ -496,7 +496,7 @@ impl Viewer {
             && now >= at
         {
             self.dwell = None;
-            self.kept.focus_on_seen(on);
+            self.kept.focus_on(Some(on));
             if self.draw() {
                 self.hand_over(None);
             }
@@ -804,8 +804,8 @@ pub(crate) mod tests {
         shown.levels[0].ink.ends_with(&placed(panel, 0.0, &chrome(app, status)))
     }
 
-    /// A view with as many quads as there may be, but for the pills of scrolls, under as long
-    /// a chrome, is within its panel's share of a frame's vertices.
+    /// A view with as many quads as there may be, under as long a chrome, has its panel's
+    /// share of a frame's vertices, but for the 128 quads kept for the pills of scrolls.
     #[test]
     fn a_full_panel_is_within_its_share() {
         let dots = |_| view::column::<()>().text(".".repeat(300)).build().height_units(0.0);
@@ -816,8 +816,7 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), Some(&view), None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        let share = (scene::MAX_VERTICES - 6) / PANELS;
-        assert!((share * 19 / 20..=share).contains(&vertices), "{vertices} of {share}");
+        assert_eq!(vertices + 6 * 128, (scene::MAX_VERTICES - 6) / PANELS);
     }
 
     /// An app's view says it is connecting, on an empty panel, until its first

@@ -70,7 +70,7 @@ fn a_surface_s_quads_are_its_shape() {
             inked: Vec::new(),
             over_ink: false,
             left: Left { quads: 99, ink: 1e9, solid: 1e9 },
-            for_pills: Left { quads: 0, ink: 0.0, solid: 0.0 },
+            floor: Left::default(),
         };
         pen.round(rect, radius, Role::Accent).unwrap();
         let [[left, top], [right, bottom]] = rect;

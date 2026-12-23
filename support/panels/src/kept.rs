@@ -32,7 +32,7 @@ pub struct Kept {
     told: Told,
     lost: bool,
     /// Whether the focus moved since the view was last drawn.
-    pub(crate) moved: bool,
+    moved: bool,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
     /// The value the user last gave each node by each of its actions, until the app answers.
@@ -87,9 +87,8 @@ pub(crate) struct Scrolled {
     pub past: f64,
     /// The row it has selected, which it showed once it was.
     pub selected: Option<u64>,
-    /// Whether there is more above, and below, and which way the user last scrolled it.
+    /// Whether there is more above, and below.
     pub more: [bool; 2],
-    pub way: Way,
     /// What the app is to know shows, and what it was told.
     pub seen: Option<Seen>,
     pub told: Option<(Seen, Sent)>,
@@ -135,11 +134,10 @@ impl Kept {
         self.focus = to;
     }
 
-    /// Moves the focus `to` a target the user looks at: as it shows there, nothing scrolls
-    /// to show it, which would put another there.
-    pub fn focus_on_seen(&mut self, to: Target) {
-        self.redraw |= self.focus != Some(to);
-        (self.focus, self.moved) = (Some(to), false);
+    /// Whether the scrolls are to show the focus as the view is drawn: it moved, and not to
+    /// what the user looks at, where another would come under the gaze.
+    pub(crate) fn reveals(&self) -> bool {
+        self.moved && self.focus != self.gazed
     }
 
     /// Takes it that the user looks `at` a target, or at none.
@@ -157,10 +155,9 @@ impl Kept {
     }
 
     /// Whether the pill of the scroll `node` that goes `way` shows: if there is more there,
-    /// or while the user looks at it, unless there is no more either way.
+    /// or while the user looks at it.
     pub(crate) fn has_pill(&self, node: NodeId, way: Way) -> bool {
-        let looked_at = self.gazed == Some(Target { node, part: Part::Scroll(way) });
-        self.more(node, way) || (looked_at && [Way::Up, Way::Down].iter().any(|&way| self.more(node, way)))
+        self.more(node, way) || self.gazed == Some(Target { node, part: Part::Scroll(way) })
     }
 
     /// Whether anything changed since the view was last drawn.
@@ -203,7 +200,6 @@ impl Kept {
                 Way::Up => -by,
                 Way::Down => by,
             };
-            scroll.way = way;
             self.redraw = true;
         }
     }
@@ -221,9 +217,8 @@ impl Kept {
 
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the layout has
-    /// it, and then with the scroll it was in, if that is of a collection, whose items come
-    /// and go: on the pill that goes on. The app is not told of what it asked for, but of
-    /// what came of it otherwise.
+    /// it, and then with the collection it was in ([`Kept::pill_around`]). The app is not
+    /// told of what it asked for, but of what came of it otherwise.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
@@ -237,12 +232,14 @@ impl Kept {
         self.focus_on(to);
     }
 
-    /// The pill, of the scroll the focus was in, that goes the way the user went, if
-    /// `layout` still has the scroll and it is of a collection.
+    /// The pill of the scroll the focus was in, if it has any and `layout` still has the
+    /// scroll and it is of a collection, whose items come and go: the one down, if there is
+    /// more there.
     fn pill_around(&self, layout: &Layout) -> Option<Target> {
         let node = self.around.filter(|_| self.focus.is_some())?;
         layout.items.iter().find(|item| item.what == What::Scroll && item.node == Some(node))?.slice?;
-        Some(Target { node, part: Part::Scroll(self.scrolls.get(&node)?.way) })
+        let way = [Way::Down, Way::Up].into_iter().find(|&way| self.more(node, way))?;
+        Some(Target { node, part: Part::Scroll(way) })
     }
 
     /// Takes it that the focus is in the scroll that `layout` has around it, if any.

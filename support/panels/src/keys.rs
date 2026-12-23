@@ -5,19 +5,22 @@
 //!   selected target, or else its first.
 //! - **The arrows** walk the targets of the focus's group, ↓ and → to the next, ↑ and ←
 //!   to the previous, stopping at the ends, where Home and End go. From a target that was
-//!   scrolled away, they go to the first of the group that shows, or the last.
+//!   scrolled away, or from a scroll's pill, they go to the first that shows of the group, or
+//!   in the scroll, or to the last.
 //! - **PageUp and PageDown** scroll the innermost scroll around the focus that has a pill
 //!   there, or with none around it, the first in the view that has. The focus stays. So do
 //!   ↑, ↓, Home and End, a step or to the end, where they leave the focus as it was: with
 //!   none, on what is alone, and at the end of a group; and Home and End in a list that goes
 //!   on past the rows that are here.
-//! - **Enter or Space** presses the focused target, if it shows.
+//! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
 //! stop of its own, for Tab to reach what is in it.
 //!
-//! The gaze moves the focus too ([`View::target`], [`Kept::focus_on_seen`]).
+//! The gaze moves the focus too ([`View::target`], [`Kept::focus_on`]), and only it to a
+//! pill; but for the focus on an item of a collection that goes as the app sends others: it
+//! goes to a pill of its scroll, if that has one, for the keys to go on from there.
 
 use std::collections::BTreeSet;
 
@@ -62,8 +65,8 @@ impl Layout {
         let focus = kept.focus();
         let (to, scrolls) = match key {
             Key::Enter | Key::Space => return self.enter(view, kept, focus?),
-            Key::Tab => (self.stop(view, focus, Way::Down), None),
-            Key::BackTab => (self.stop(view, focus, Way::Up), None),
+            Key::Tab => (self.stop(focus, Way::Down), None),
+            Key::BackTab => (self.stop(focus, Way::Up), None),
             Key::Left => (self.walk(view, focus, Way::Up), None),
             Key::Right => (self.walk(view, focus, Way::Down), None),
             Key::Up => (self.walk(view, focus, Way::Up), Some((Way::Up, By::Step))),
@@ -116,22 +119,19 @@ impl Layout {
             By::Page => self.page(scroll.rect),
             By::End => f64::MAX,
         };
-        scroll.node.into_iter().for_each(|node| kept.scroll_by(node, way, by));
+        if let Some(node) = scroll.node {
+            kept.scroll_by(node, way, by);
+        }
     }
 
     /// Where Tab goes from `focus`, `way` down or up: into the next stop, or round to the
-    /// first or the last; from the pill of what is no stop, to what shows there.
-    fn stop(&self, view: &View, focus: Option<Target>, way: Way) -> Option<Target> {
+    /// first or the last.
+    fn stop(&self, focus: Option<Target>, way: Way) -> Option<Target> {
         // Each group once, though another may be in it.
         let mut seen = BTreeSet::new();
         let stops: Vec<NodeId> = self.presses().map(|press| press.group).filter(|&group| seen.insert(group)).collect();
         let group = focus.map(|target| self.press(target).map_or(target.node, |press| press.group));
         let at = stops.iter().position(|&stop| Some(stop) == group);
-        if at.is_none()
-            && let Some(shown) = first_shown(view, &self.group(focus), way)
-        {
-            return Some(shown);
-        }
         let last = stops.len().checked_sub(1)?;
         let to = match way {
             Way::Up => at.and_then(|at| at.checked_sub(1)).unwrap_or(last),
@@ -150,11 +150,11 @@ impl Layout {
         scroll.into_iter().flatten().filter_map(Item::target).collect()
     }
 
-    /// Where an arrow goes `way` from `focus` in its group: to the next one there, or if it
-    /// does not show in `view`, to the first that does.
+    /// Where an arrow goes `way` from `focus` in its group: to the next one there, or from a
+    /// pill, or if it does not show in `view`, to the first that does.
     fn walk(&self, view: &View, focus: Option<Target>, way: Way) -> Option<Target> {
         let group = self.group(focus);
-        if !view.shows(focus?) {
+        if matches!(focus?.part, Part::Scroll(_)) || !view.shows(focus?) {
             return first_shown(view, &group, way);
         }
         let at = group.iter().position(|&target| Some(target) == focus)?;
@@ -168,7 +168,7 @@ impl Layout {
     /// The last target that `way` of the group of `focus`, if it does not go on there past
     /// what is here.
     fn end(&self, focus: Option<Target>, way: Way) -> Option<Target> {
-        let press = self.press(focus?).filter(|press| !self.goes_on(press.group, way))?;
+        let press = self.press(focus?).filter(|press| !self.is_cut(press.group, way))?;
         let group = self.group(Some(press.target));
         match way {
             Way::Up => group.first(),
@@ -348,15 +348,15 @@ mod tests {
         let view = redrawn(&layout, Some(row(list, 29)), &mut kept);
         assert_eq!((layout.key(&view, &mut kept, Key::Down), kept.focus()), (None, Some(row(list, 29))));
         assert!(rows(&layout.draw(&mut kept))[0] > rows(&view)[0]);
-        // From the pill of a scroll that is no stop, Tab goes to what shows there.
+        // From a pill, to what shows there.
         let buttons = (0..30).fold(view::scroll(), |scroll, n| scroll.button(format!("button {n}"), ()));
         let (layout, mut kept, _) = shown(buttons);
         let view = typed(&layout, &mut kept, &[Key::PageDown; 2]);
         let pill = view.targets().iter().find(|(target, _)| matches!(target.part, Part::Scroll(_))).unwrap().0;
         let seen: Vec<_> =
             view.targets().iter().filter(|(at, shown)| at.node != pill.node && shown.is_some()).collect();
-        for (key, to) in [(Key::Tab, seen[0]), (Key::BackTab, seen[seen.len() - 1])] {
-            kept.focus_on_seen(pill);
+        for (key, to) in [(Key::Down, seen[0]), (Key::Up, seen[seen.len() - 1])] {
+            kept.focus_on(Some(pill));
             layout.key(&view, &mut kept, key);
             assert_eq!(kept.focus(), Some(to.0));
         }

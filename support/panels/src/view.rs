@@ -39,7 +39,7 @@ use crate::{
 /// by its background; what is on surfaces in surfaces, a few times.
 const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
-/// How much of each is kept for the pills of scrolls.
+/// How much of each is kept for the pills of scrolls, which may take of the rest too.
 const PANELS_OF_PILLS: f32 = 0.25;
 
 /// The panel's own surface, and how far beyond the panel it goes, so that a view that
@@ -93,6 +93,7 @@ impl View {
         &self.targets
     }
 
+    /// Whether `target` shows, in part at least.
     pub(crate) fn shows(&self, target: Target) -> bool {
         self.targets.iter().any(|&(at, shown)| at == target && shown.is_some())
     }
@@ -128,15 +129,27 @@ struct Pen {
     /// Whether the surface being drawn is over ink.
     over_ink: bool,
     left: Left,
-    /// What is left for the pills of scrolls: a view that is full still scrolls.
-    for_pills: Left,
+    /// How much of that is to stay: what is kept for the pills of scrolls, for a view that is
+    /// full to scroll all the same.
+    floor: Left,
 }
 
 /// What is left to draw: quads, and the area of ink and of solid quads, in pixels.
+#[derive(Default)]
 struct Left {
     quads: usize,
     ink: f32,
     solid: f32,
+}
+
+impl Left {
+    /// Takes a quad of this area of `ink`, or of what is `solid`, if the `floor` stays.
+    fn spend(&mut self, ink: f32, solid: f32, floor: &Left) -> Option<()> {
+        self.quads = self.quads.checked_sub(1)?;
+        self.ink -= ink;
+        self.solid -= solid;
+        (self.quads >= floor.quads && self.ink >= floor.ink && self.solid >= floor.solid).then_some(())
+    }
 }
 
 impl Pen {
@@ -231,7 +244,7 @@ impl Pen {
             return self.mark(quad);
         }
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        spend(&mut self.left.quads, &mut self.left.solid, quad.rect)?;
+        self.left.spend(0.0, area(quad.rect), &self.floor)?;
         self.level.solid.push(quad);
         Some(())
     }
@@ -246,17 +259,14 @@ impl Pen {
     /// quads, or of the area inked.
     fn ink(&mut self, quad: Quad) -> Option<()> {
         let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
-        spend(&mut self.left.quads, &mut self.left.ink, quad.rect)?;
+        self.left.spend(area(quad.rect), 0.0, &self.floor)?;
         self.level.ink.push(quad);
         Some(())
     }
 }
 
-/// Takes a quad at `rect` from what is left of quads and of their area, if it fits.
-fn spend(quads: &mut usize, area: &mut f32, [[left, top], [right, bottom]]: Rect) -> Option<()> {
-    *quads = quads.checked_sub(1)?;
-    *area -= (right - left) * (bottom - top);
-    (*area >= 0.0).then_some(())
+fn area([[left, top], [right, bottom]]: Rect) -> f32 {
+    (right - left) * (bottom - top)
 }
 
 /// How the items in an item are drawn: how far up they are moved, their clip, whether they
@@ -300,25 +310,21 @@ impl Before {
 
 impl Layout {
     /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
-    /// if the layout is a newer one: the scrolls moved to show the focus if it moved, or a
-    /// list's selected row if it is another. Keeps how far they are now.
+    /// if the layout is a newer one, and scrolled to what is to show ([`scroll`]). Keeps how
+    /// far each scroll is now.
     pub fn draw(&self, kept: &mut Kept) -> View {
         kept.go_on(self);
         let panel = self.panel;
-        let [[left, top], [right, bottom]] = panel;
-        let area = (right - left) * (bottom - top);
+        let [[_, top], [_, bottom]] = panel;
+        let area = area(panel);
         let around = inset(panel, -MARGIN);
         let mut pen = Pen {
             level: Level::default(),
             clip: around,
             inked: Vec::new(),
             over_ink: false,
-            left: Left {
-                quads: self.max_quads.saturating_sub(PILL_QUADS),
-                ink: (MAX_PANELS_INKED - PANELS_OF_PILLS) * area,
-                solid: (MAX_PANELS_FILLED - PANELS_OF_PILLS) * area,
-            },
-            for_pills: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
+            left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
+            floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
         };
         let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
@@ -347,9 +353,9 @@ impl Layout {
                     (full, view.cut) = (true, true);
                 }
                 let around = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
-                mem::swap(&mut pen.left, &mut pen.for_pills);
+                let floor = mem::take(&mut pen.floor);
                 view.cut |= self.pills(item, within, around.free, &mut pen, &mut view, kept).is_none();
-                mem::swap(&mut pen.left, &mut pen.for_pills);
+                pen.floor = floor;
             }
             let Some(item) = self.items.get(i) else { break };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
