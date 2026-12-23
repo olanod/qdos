@@ -9,11 +9,11 @@
 //! ```no_run
 //! use rusty_alsa::pcm::{Pcm, Config, Format};
 //!
-//! let pcm = Pcm::playback(0, 0)?
+//! let mut pcm = Pcm::playback(0, 0)?
 //!     .configure(Config::new(48000, 2, Format::S16Le).period_size(1024).periods(4))?
-//!     .prepare()?
-//!     .start()?;
-//! // pcm.write(&samples)?;
+//!     .prepare()?;
+//! pcm.write(&[0i16; 2 * 1024])?;
+//! let pcm = pcm.start()?;
 //! # Ok::<(), rusty_alsa::Error>(())
 //! ```
 //!

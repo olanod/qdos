@@ -9,6 +9,7 @@
 use core::marker::PhantomData;
 
 use rustix::fd::{AsFd, OwnedFd};
+use rustix::fs::{OFlags, fcntl_setfl};
 
 use super::config::Config;
 use super::format::{Format, Sample};
@@ -98,7 +99,7 @@ impl Pcm<Open, Capture> {
 }
 
 fn open_pcm<D: Dir>(card: u32, device: u32) -> Result<Pcm<Open, D>> {
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{Mode, open};
     let path = sys::path(format_args!("/dev/snd/pcmC{card}D{device}{}", D::SUFFIX))?;
     let fd = open(
         path.as_bytes(),
@@ -150,7 +151,14 @@ impl<D: Dir> Pcm<Open, D> {
 
         let mut sw = SndPcmSwParams::zeroed();
         sw.avail_min = period_size;
-        sw.start_threshold = period_size;
+        // A reader starts at its first read, or by `start`; a player by `start` alone, once
+        // it wrote what to begin with: the kernel refuses to start one that has nothing,
+        // and compares the threshold as signed.
+        sw.start_threshold = if D::IS_PLAYBACK {
+            isize::MAX as usize
+        } else {
+            period_size
+        };
         sw.stop_threshold = buffer_size;
         sw.boundary = (usize::MAX)
             .checked_div(buffer_size)
@@ -195,7 +203,10 @@ impl<D: Dir> Pcm<Prepared, D> {
 impl<D: Dir> Pcm<Running, D> {
     /// Drain — block until all pending frames are played/captured.
     pub fn drain(self) -> Result<Pcm<Configured, D>> {
+        // Of a nonblocking file the kernel would only begin it, and say EAGAIN.
+        fcntl_setfl(&self.fd, OFlags::empty())?;
         unsafe { ioctl_none::<{ cmd::PCM_DRAIN }>(&self.fd) }?;
+        fcntl_setfl(&self.fd, OFlags::NONBLOCK)?;
         Ok(self.transition())
     }
 
@@ -205,21 +216,12 @@ impl<D: Dir> Pcm<Running, D> {
         Ok(self.transition())
     }
 
-    /// Recover from an xrun (underrun/overrun). Re-prepares and restarts.
-    ///
-    /// Consumes `self` — on failure, the device fd is closed.
-    pub fn recover(self) -> Result<Pcm<Running, D>> {
-        unsafe {
-            ioctl_none::<{ cmd::PCM_PREPARE }>(&self.fd)?;
-            ioctl_none::<{ cmd::PCM_START }>(&self.fd)?;
-        }
-        Ok(self.transition())
-    }
-
     /// Available frames in the ring buffer.
     pub fn avail(&self) -> Result<usize> {
         let mut sync = SndPcmSyncPtr {
-            flags: 1, // SNDRV_PCM_SYNC_PTR_HWSYNC
+            // HWSYNC, and APPL and AVAIL_MIN: without these two the kernel takes the
+            // zeros here for its own.
+            flags: 1 | 2 | 4,
             ..Default::default()
         };
         unsafe { ioctl_update::<{ cmd::PCM_SYNC_PTR }, _>(&self.fd, &mut sync) }?;
@@ -258,13 +260,36 @@ impl<D: Dir> Pcm<Running, D> {
 
 // -- Playback-only --
 
+impl Pcm<Prepared, Playback> {
+    /// Write what to begin with, before `start`. Returns number of frames written.
+    ///
+    /// Fails as [`write`](Pcm::<Running, Playback>::write) does.
+    pub fn write<S: Sample>(&mut self, data: &[S]) -> Result<usize> {
+        self.write_frames(data)
+    }
+}
+
 impl Pcm<Running, Playback> {
     /// Write interleaved audio samples. Returns number of frames written.
     ///
     /// Fails with [`Error::InvalidParam`] if `data` does not end with a whole frame, and
     /// with [`Error::WrongType`] if `S` is not the format configured.
     pub fn write<S: Sample>(&mut self, data: &[S]) -> Result<usize> {
-        let frames = self.frames::<S>(data.len())?;
+        self.write_frames(data)
+    }
+
+    /// Recover from an underrun: to be written to and started again.
+    ///
+    /// Consumes `self` — on failure, the device fd is closed.
+    pub fn recover(self) -> Result<Pcm<Prepared, Playback>> {
+        unsafe { ioctl_none::<{ cmd::PCM_PREPARE }>(&self.fd) }?;
+        Ok(self.transition())
+    }
+}
+
+impl<S> Pcm<S, Playback> {
+    fn write_frames<T: Sample>(&self, data: &[T]) -> Result<usize> {
+        let frames = self.frames::<T>(data.len())?;
         let mut xfer = SndXferi {
             result: 0,
             buf: data.as_ptr() as *const u8,
@@ -291,6 +316,14 @@ impl Pcm<Running, Capture> {
         };
         unsafe { ioctl_update::<{ cmd::PCM_READI_FRAMES }, _>(&self.fd, &mut xfer) }?;
         Ok(xfer.result as usize)
+    }
+
+    /// Recover from an overrun: starts again.
+    ///
+    /// Consumes `self` — on failure, the device fd is closed.
+    pub fn recover(self) -> Result<Pcm<Running, Capture>> {
+        unsafe { ioctl_none::<{ cmd::PCM_PREPARE }>(&self.fd) }?;
+        self.transition::<Prepared>().start()
     }
 }
 
@@ -344,7 +377,7 @@ impl<S, D: Dir> Pcm<S, D> {
 
 #[cfg(test)]
 mod tests {
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{Mode, open};
 
     use super::*;
 

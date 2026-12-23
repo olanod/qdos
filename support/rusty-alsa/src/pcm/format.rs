@@ -91,3 +91,8 @@ impl sealed::Sealed for i8 {}
 impl Sample for i8 {
     const FORMAT: Format = Format::S8;
 }
+/// 24 bits in three bytes, the lowest first.
+impl sealed::Sealed for [u8; 3] {}
+impl Sample for [u8; 3] {
+    const FORMAT: Format = Format::S24_3Le;
+}
