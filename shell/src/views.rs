@@ -2800,6 +2800,10 @@ pub(crate) mod tests {
                 two.keys(0, &[Key::Escape]);
             }
             assert_eq!(says_so(&mut two), [[false; 2]; 3], "{loss:?}");
+            // Nor as the next key is given, before its view took it.
+            two.keys(0, &[Key::Char('!')]);
+            two.views.gaze(0, None);
+            assert!(two.views.views[0].as_ref().is_none_or(|view| !view.says_lost), "{loss:?}");
         }
     }
 
