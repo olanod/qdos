@@ -8,14 +8,14 @@ mod front;
 mod keys;
 mod look;
 
-use std::{error::Error, path::Path, process::Command};
+use std::{error::Error, path::Path, process::Command, time::Instant};
 
 use qdos_shell::{Result, failed, gpu};
 use winit::{
     application::ApplicationHandler,
-    dpi::{LogicalSize, PhysicalSize},
+    dpi::LogicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::ModifiersState,
     raw_window_handle::{HasDisplayHandle, HasWindowHandle},
     window::{Window, WindowId},
@@ -33,9 +33,14 @@ const NOTCH: f32 = 3.0;
 /// Runs `apps`, and shows their views, each named as its program is, in a window until it is
 /// closed, which ends them.
 pub fn run(apps: Vec<Command>) -> Result<()> {
-    let events = EventLoop::new()?;
+    let events = EventLoop::with_user_event().build()?;
+    let views = events.create_proxy();
+    // It fails once the window has gone, and with it what would look again.
+    let wake = move || {
+        let _ = views.send_event(());
+    };
     let mut shell = Shell {
-        front: Front::new(SIZE.into()),
+        front: Front::new(SIZE.into(), wake),
         apps: Apps::default(),
         open: None,
         held: ModifiersState::empty(),
@@ -72,7 +77,6 @@ impl ApplicationHandler for Shell {
             match Open::new(desktop) {
                 Ok(open) => {
                     self.front.resize(open.window.inner_size().into());
-                    open.window.request_redraw();
                     self.open = Some(open);
                 }
                 Err(e) => self.fail(desktop, e),
@@ -89,10 +93,7 @@ impl ApplicationHandler for Shell {
                     self.fail(desktop, e);
                 }
             }
-            WindowEvent::Resized(size) => {
-                front.resize(size.into());
-                open.window.request_redraw();
-            }
+            WindowEvent::Resized(size) => front.resize(size.into()),
             // Of a button let go of elsewhere nothing is told.
             WindowEvent::Focused(false) => front.release(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
@@ -115,8 +116,20 @@ impl ApplicationHandler for Shell {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    /// After whatever happened: asks for a frame if one is due, but of a window with no size.
+    fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         self.apps.reap();
+        let Some(Open { window, .. }) = &self.open else { return };
+        let size: [u32; 2] = window.inner_size().into();
+        let due = self.front.due().filter(|_| !size.contains(&0));
+        desktop.set_control_flow(match due {
+            Some(at) if at <= Instant::now() => {
+                window.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
     }
 
     /// While the desktop is still connected to, which the window goes from.
@@ -149,16 +162,10 @@ impl Open {
         Ok(Open { gpu, window })
     }
 
-    /// Draws what `front` shows, and asks for the next frame, but of a window that has no size.
+    /// Draws what `front` shows.
     fn draw(&mut self, front: &mut Front) -> Result<()> {
-        let PhysicalSize { width, height } = self.window.inner_size();
-        let size = [width, height];
-        if size.contains(&0) {
-            return Ok(());
-        }
+        let size = self.window.inner_size().into();
         // Told of no frame that does not show, or the desktop would never ask for the next.
-        front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))?;
-        self.window.request_redraw();
-        Ok(())
+        front.frame(|scene| self.gpu.draw(size, scene, || self.window.pre_present_notify()))
     }
 }

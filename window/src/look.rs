@@ -14,7 +14,10 @@ const AROUND: [f32; 2] = [32.0, 76.0];
 /// How fast the eye turns to the panel it faces: how much of the way is left after a second,
 /// as a power of e.
 const TURNS: f32 = 10.0;
+/// How near it is to where it turns once it is there, in radians: a fraction of a pixel.
+const THERE: f32 = 1e-4;
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     /// The window's size, in its pixels.
     size: [f32; 2],
@@ -75,12 +78,26 @@ impl Look {
     /// Turns the eye on to the panel it is to face, `seconds` after it last did.
     pub fn turn(&mut self, seconds: f32) {
         self.face(self.yaw + self.off(self.panel) * (1.0 - (-TURNS * seconds).exp()));
+        if self.rests() {
+            self.face(self.yaw + self.off(self.panel));
+        }
     }
 
     /// Turns the eye to `yaw`, which is kept within a turn: after many the same way round, the
     /// last steps to a panel would be too small to add.
     fn face(&mut self, yaw: f32) {
         self.yaw = yaw.rem_euclid(TAU);
+    }
+
+    /// Whether the eye faces its panel, and need not turn.
+    pub fn rests(&self) -> bool {
+        self.off(self.panel).abs() < THERE
+    }
+
+    /// Whether any of `panel` may show, with all the room that is its own in the ring.
+    pub fn sees(&self, panel: usize) -> bool {
+        let half_width = self.half_height() * self.size[0] / self.size[1];
+        self.off(panel).abs() < half_width.atan() + PI / PANELS as f32
     }
 
     /// How far left the middle of `panel` is of where the eye looks.
@@ -148,6 +165,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the eye sees of the ring is all that shows in the window, and not all of the ring.
+    #[test]
+    fn the_eye_sees_the_panels_that_show() {
+        let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+        for size in SIZES {
+            for pull in [0.0, 500.0, 900.0] {
+                let mut look = Look::new(size);
+                look.pull(pull, [true; PANELS]);
+                let across = |panel| [0.0, width].map(|x| seen(&look, size, panel, [x, height / 2.0])[0]);
+                let shows = |panel| across(panel).iter().any(|x| (0.0..size[0] as f32).contains(x));
+                // Those that are not behind the eye.
+                for panel in [6, 7, 0, 1, 2] {
+                    assert!(look.sees(panel) || !shows(panel), "{size:?} {pull}: {panel}");
+                }
+                assert!(!look.sees(4), "{size:?} {pull}");
+            }
+        }
+        assert!(!Look::new([1280, 800]).sees(1));
+    }
+
     /// However many times it went round, the eye still comes to rest right ahead of a panel.
     #[test]
     fn the_eye_comes_to_rest_after_many_turns() {
@@ -155,7 +192,7 @@ pub(crate) mod tests {
             let mut look = Look::new([1280, 800]);
             (0..400).for_each(|_| look.pull(pull, [true; PANELS]));
             (0..500).for_each(|_| look.turn(1.0 / 144.0));
-            assert!(look.off(look.panel).abs() < 1e-5, "{pull}: {}", look.off(look.panel));
+            assert!(look.rests(), "{pull}: {}", look.off(look.panel));
         }
     }
 
@@ -173,6 +210,7 @@ pub(crate) mod tests {
             let middle = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32 / 2.0);
             let gaze = look.gaze([640.0, 400.0], panel).unwrap();
             assert!(gaze.at.iter().zip(middle).all(|(at, middle)| (at - middle).abs() < 1.0), "{gaze:?}");
+            assert!(look.rests());
         }
     }
 }
