@@ -1,4 +1,5 @@
 use std::{
+    iter,
     ops::ControlFlow,
     os::fd::OwnedFd,
     sync::mpsc::{Receiver, channel},
@@ -13,6 +14,7 @@ use qdos::{
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType, socketpair},
+    time::{ClockId, clock_gettime},
 };
 use s4_protocol::{Message, NodeId, Patch, PatchOp, TypeRef, UiEvent, Value, Viewport, WidgetInstance, decode};
 use s4_rui::{App, Command, Cx, ListItem, Subscriptions, View, ViewContext, view};
@@ -776,20 +778,23 @@ fn a_wake_the_app_did_not_ask_for_does_nothing() {
     assert_eq!(count(&client), 1);
 }
 
-/// An app looks at what another thread of its own has for it as that wakes it.
+/// An app looks at what another thread of its own has for it as that wakes it, rests in between,
+/// and lets go of the system once it ends, whoever could still wake it.
 #[test]
 fn a_thread_wakes_the_app() {
     let (app, system) = pair();
     let system = SystemEnd::try_from(system).unwrap();
     system.send(&ToUser::Hello { version: qdos::VERSION }).unwrap();
     let host = Host::new(System::connect(app).unwrap()).unwrap();
-    let (tell, told) = channel();
+    let (waker, (tell, told)) = (host.waker(), channel());
     let says = |count| {
         tell.send(count).unwrap();
-        host.wake();
+        waker.wake();
     };
-    let served = host.clone();
-    thread::spawn(move || served.serve("shell", Told { told, count: 0 }));
+    let served = thread::spawn(move || {
+        let ended = host.serve("shell", Told { told, count: 0 });
+        (ended, clock_gettime(ClockId::ThreadCPUTime))
+    });
     let (socket, view) = pair();
     let app = "shell".to_string().try_into().unwrap();
     system.send(&ToUser::Update(Update::Conduit { app, socket: view })).unwrap();
@@ -799,7 +804,18 @@ fn a_thread_wakes_the_app() {
         (last - 1..=last).for_each(says);
         until(&mut client, |client| count(client) == last);
     }
+    thread::sleep(REST);
+    assert_eq!(client.fail("the test is over").unwrap(), TrySend::Sent);
+    let (ended, worked) = served.join().unwrap();
+    assert!(matches!(ended, Err(Error::Failed(_))));
+    assert!(Duration::try_from(worked).unwrap() < REST / 2, "it spins: {worked:?}");
+    // After its hello, and that it is ready.
+    let last = iter::repeat_with(|| system.try_recv()).find(|got| !matches!(got, Ok(Some(_))));
+    assert!(matches!(last, Some(Err(conduits::Error::Closed))));
 }
+
+/// How long an app is left alone, to see that it rests.
+const REST: Duration = Duration::from_millis(300);
 
 /// xorshift64, from a fixed seed.
 fn randoms() -> impl FnMut() -> u64 {

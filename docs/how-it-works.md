@@ -69,8 +69,8 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 
 - **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
   is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
-  shell gives it. By a `Host` any thread of the app wakes it to look at what came from
-  elsewhere, as from a program of its own.
+  shell gives it. By a `Waker` of its `Host` any thread of the app wakes it to look at what
+  came from elsewhere, as from a program of its own.
 - **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
   volume, a rect of the view with boxes in it, shows its fallback where it is not.
   The app's pose flows move the boxes, one for each volume, on the conduit beside

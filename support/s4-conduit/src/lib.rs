@@ -297,8 +297,8 @@ pub fn serve<A: App + Send>(system: System, shell: &str, app: A) -> Result<(), E
     Host::new(system)?.serve(shell, app)
 }
 
-/// What runs an app's view, and by which any thread of the app has it look at what came from
-/// elsewhere, as over a conduit to a program of its own:
+/// What runs an app's view, for one that threads of its own wake, each by a [`Waker`], to look at
+/// what came from elsewhere, as over a conduit to a program of its own:
 ///
 /// ```no_run
 /// # use std::{sync::mpsc::{Receiver, channel}, thread};
@@ -330,29 +330,40 @@ pub fn serve<A: App + Send>(system: System, shell: &str, app: A) -> Result<(), E
 ///
 /// fn run(system: System, thermometer: Conduit<Degrees, Degrees>) -> Result<(), Error> {
 ///     let host = Host::new(system)?;
-///     let (wakes, (tell, told)) = (host.clone(), channel());
+///     let (waker, (tell, told)) = (host.waker(), channel());
 ///     thread::spawn(move || {
 ///         while thermometer.recv().is_ok_and(|now| tell.send(now).is_ok()) {
-///             wakes.wake();
+///             waker.wake();
 ///         }
 ///     });
 ///     host.serve("shell", Greenhouse { told, degrees: 0.0 })
 /// }
 /// ```
-#[derive(Clone)]
-pub struct Host(Arc<Hosted>);
-
-struct Hosted {
+pub struct Host {
     system: System,
-    /// An eventfd, which can be read once the app is to look.
-    wakes: OwnedFd,
+    waker: Waker,
 }
 
-/// What an app declares in `App::subscriptions` to get `look` once it is woken by [`Host::wake`].
+/// Has the app of a [`Host`] look, if it is to be [`woken`]: from any thread, at any time.
+#[derive(Clone)]
+pub struct Waker(
+    /// An eventfd, which can be read once the app is to look.
+    Arc<OwnedFd>,
+);
+
+impl Waker {
+    pub fn wake(&self) {
+        // It fails only if it was woken 2^64 times since it looked.
+        let _ = rustix::io::write(&self.0, &1_u64.to_ne_bytes());
+    }
+}
+
+/// What an app declares in `App::subscriptions` to get `look` once it is woken by a [`Waker`].
 /// However often that was since it last looked, it gets one; and it gets that only once the shell
-/// has its view.
+/// has its view. A wake that comes while the app does not declare this is dropped, so an app that
+/// begins to later looks by itself first.
 pub fn woken<M>(look: impl Fn() -> M + Send + 'static) -> Subscription<M> {
-    Subscription::new("woken", WOKEN, move |_| look())
+    Subscription::new("s4-conduit.woken", WOKEN, move |_| look())
 }
 
 /// S4 has nothing that a thread of the app wakes it by: this stands for a resource, of which an
@@ -363,13 +374,11 @@ impl Host {
     /// Runs the view of the app that `system` connects.
     pub fn new(system: System) -> Result<Host, Error> {
         let wakes = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(io)?;
-        Ok(Host(Arc::new(Hosted { system, wakes })))
+        Ok(Host { system, waker: Waker(Arc::new(wakes)) })
     }
 
-    /// Has the app look, if it is to be [`woken`]: from any thread, at any time.
-    pub fn wake(&self) {
-        // It fails only if it was woken 2^64 times since it looked.
-        let _ = rustix::io::write(&self.0.wakes, &1_u64.to_ne_bytes());
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
     }
 
     /// Says the app is ready, then runs `app` as the view of each conduit the app
@@ -380,8 +389,8 @@ impl Host {
     /// It runs the app's view, its events, its timers and its pose flows, and wakes it. An
     /// app that asks for another effect fails with [`Error::Effect`]. Fails once a session
     /// fails, or the connection to the system does.
-    pub fn serve<A: App + Send>(&self, shell: &str, app: A) -> Result<(), Error> {
-        let Hosted { system, wakes } = &*self.0;
+    pub fn serve<A: App + Send>(self, shell: &str, app: A) -> Result<(), Error> {
+        let Host { system, waker: Waker(wakes) } = &self;
         system.ready()?;
         let mut server = Server::new(conduit(system, shell)?, app)?;
         loop {

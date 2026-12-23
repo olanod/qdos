@@ -107,9 +107,9 @@ impl Server {
     }
 
     /// Runs the app's timers if they are due, or else takes the next message from
-    /// the shell if one is there, or else has the app look if it is to, and sends
-    /// what the app makes of it: breaks once the app exits. A turn takes one message, so S4 checks each event against
-    /// all that the app sent for those before it.
+    /// the shell if one is there, or else has the app look if it is to, and sends what
+    /// the app makes of it: breaks once the app exits. A turn takes one message, so S4
+    /// checks each event against all that the app sent for those before it.
     ///
     /// A stale event is dropped and acknowledged with a patch. A press or a
     /// selection is stale once a patch changes what its node means or removes it,
