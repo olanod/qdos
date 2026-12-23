@@ -66,6 +66,7 @@ fn a_surface_s_quads_are_its_shape() {
         let mut pen = Pen {
             level: Level::default(),
             clip: full,
+            inked: Vec::new(),
             over_ink: false,
             quads_left: 99,
             ink_left: 1e9,
@@ -131,31 +132,36 @@ fn what_covers_a_target_hides_it() {
     assert!(last(Role::Surface) < quads.iter().position(|quad| quad.color == Role::Faint.color()).unwrap());
 }
 
-/// Surfaces beside each other, or in each other, are solid but for their corners: only
-/// what is over ink is blended.
+/// Surfaces beside each other, in each other or over a text of a space are solid but for
+/// their corners: only what is over ink is blended.
 #[test]
 fn surfaces_are_solid_unless_over_ink() {
     let rows = view::list(["a", "b"].map(ListItem::new).to_vec(), |_| ()).selected(1).build();
-    let layout = laid_out(&document(view::column().row(|row| row.button("On", ()).button("Off", ())).child(rows)));
+    let space = view::column().text(" ").build().height_units(0.0);
+    let buttons = view::row().button("On", ()).button("Off", ());
+    let layout = laid_out(&document(view::column().child(space).child(buttons).child(rows)));
     for focus in layout.items.iter().map(|item| item.target) {
         let view = drawn(&layout, focus);
         assert!(level(&view).ink.iter().all(|quad| quad.uv[0] != quad.uv[1]));
     }
 }
 
-/// A label too long for its button does not show beside it, nor over the next one.
+/// A label too long for its button, disabled or not, does not show beside it, nor over
+/// the next one.
 #[test]
 fn a_label_stays_in_its_button() {
-    let button = |label: &str| view::button(label, ()).build().width_units(8.0);
-    let row = ["Save", "Configuration", "Close"].into_iter().fold(view::row(), |row, label| row.child(button(label)));
-    let layout = laid_out(&document(row));
-    let [[left, _], [right, _]] = around(&layout, "Configuration").rect;
-    assert!(rect_of(&layout, "Configuration")[1][0] > right);
-    let view = drawn(&layout, None);
-    let glyphs = level(&view).ink.iter().filter(|quad| quad.color == Role::Text.color()).skip("Save".len());
-    let (inside, after): (Vec<&Quad>, Vec<&Quad>) = glyphs.partition(|quad| quad.rect[0][0] < right);
-    assert!(inside.iter().all(|quad| quad.rect[0][0] >= left && quad.rect[1][0] <= right), "{inside:?}");
-    assert_eq!(after.len(), "Close".len());
+    for (disabled, role) in [(false, Role::Text), (true, Role::Faint)] {
+        let button = |label: &str| view::button(label, ()).disabled(disabled).build().width_units(8.0);
+        let labels = ["Save", "Configuration", "Close"];
+        let layout = laid_out(&document(labels.into_iter().fold(view::row(), |row, label| row.child(button(label)))));
+        let [[left, _], [right, _]] = around(&layout, "Configuration").rect;
+        assert!(rect_of(&layout, "Configuration")[1][0] > right);
+        let view = drawn(&layout, None);
+        let glyphs = level(&view).ink.iter().filter(|quad| quad.color == role.color()).skip("Save".len());
+        let (inside, after): (Vec<&Quad>, Vec<&Quad>) = glyphs.partition(|quad| quad.rect[0][0] < right);
+        assert!(inside.iter().all(|quad| quad.rect[0][0] >= left && quad.rect[1][0] <= right), "{inside:?}");
+        assert_eq!(after.len(), "Close".len());
+    }
 }
 
 /// The 100 planets of the demo's list, a list taller than the panel, with the 50th
