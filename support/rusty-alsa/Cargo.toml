@@ -2,11 +2,7 @@
 name = "rusty-alsa"
 version = "0.1.0"
 edition = "2024"
-
-[features]
-default = ["alloc"]
-alloc = []
-std = ["alloc"]
+license = "GPL-3.0-only"
 
 [dependencies]
 rustix = { workspace = true, features = ["fs", "event"] }
