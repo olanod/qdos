@@ -19,7 +19,7 @@ use crate::{
     scene::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as, keys_out, keys_out_of_none, stopped, typed, typing},
+        tests::{at_rest, drawn_as, keys_lost, stopped, typed, typing},
     },
 };
 
@@ -142,9 +142,7 @@ fn views_are_drawn_as_pictures() {
     seen(&card, &gpu, "seen-nothing", &Views::default().shown());
     seen(&card, &gpu, "seen-buttons", &ahead(drawn_as(buttons(), None)));
     seen(&card, &gpu, "seen-stopped", &ahead(stopped()));
-    seen(&card, &gpu, "seen-keys-out", &ahead(keys_out(false)));
-    seen(&card, &gpu, "seen-keys-out-stopped", &ahead(keys_out(true)));
-    seen(&card, &gpu, "seen-keys-out-nothing", &keys_out_of_none());
+    seen(&card, &gpu, "seen-keys-lost", &ahead(keys_lost()));
 }
 
 /// Writes what an eye of a wearer who faces the first panel sees of `panels` as the

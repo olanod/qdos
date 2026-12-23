@@ -252,6 +252,12 @@ impl Layout {
         self.field(target.node).is_some()
     }
 
+    /// Whether the user types on, as `kept` has it, in a field that this layout has no more: what
+    /// they type is for nothing in it.
+    pub fn field_gone(&self, kept: &Kept) -> bool {
+        kept.typing() && !kept.focus().is_some_and(|focus| self.is_field(focus))
+    }
+
     /// The field that `node` is, if it is one.
     pub(crate) fn field(&self, node: NodeId) -> Option<&Field> {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| match &item.what {
