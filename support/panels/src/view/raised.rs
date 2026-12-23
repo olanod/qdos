@@ -1,7 +1,8 @@
 //! What stands out of its level, towards the viewer: a plate, what is to press on its own
-//! surface, and what has the focus, further. A level says which of its quads stand out, and how
-//! far ([`Raised`]), and has them all where they are laid out: each covers that as a whole, so
-//! what is under a gaze goes by no height.
+//! surface, and what has the focus, further; and what is pressed is below its base until it is let
+//! go. A level says which of its quads stand out, and how far ([`Raised`]), and has them all
+//! where they are laid out: each covers that as a whole, so what is under a gaze goes by no
+//! height.
 //!
 //! So little is hardly seen by its place alone. So what stands out by itself also has a weak
 //! shade on all its sides, wider the further it does, and an edge that catches the light. What
@@ -27,7 +28,7 @@ pub struct Raised {
     pub rect: Rect,
     pub height: f32,
     /// How many of its ink, the first, are the shade around it: as dark as they are to be when it
-    /// stands out by `out`, and on its way there as much less as it stands out less.
+    /// stands out by `most`, and else as much less as it stands out less.
     pub shade: usize,
     /// Its middle, if it stands out with no focus on it: with that, it comes straight to the
     /// viewer from there, and so is larger. What does not, as a row, stays in line with those
@@ -35,19 +36,21 @@ pub struct Raised {
     pub middle: Option<[f32; 2]>,
     /// What it is, if it is to press.
     pub target: Option<Target>,
-    /// How far it stands out, and with no focus on it.
+    /// How far it stands out: now, with no focus on it, and when it is not pressed.
     pub out: f32,
     pub rest: f32,
+    pub most: f32,
 }
 
 impl Raised {
     /// What is at `rect`, to press if it is a `target`, and stands out by `rest`, and by
-    /// `lift` more for the focus.
-    fn new(rect: Rect, target: Option<Target>, rest: f32, lift: f32) -> Self {
+    /// `lift` more for the focus, unless it is what is `pressed`.
+    fn new(rect: Rect, target: Option<Target>, rest: f32, lift: f32, pressed: Option<Target>) -> Self {
         let [[left, top], [right, bottom]] = rect;
         let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
-        let out = rest + lift;
-        Raised { solid: 0..0, ink: 0..0, rect, height: out, shade: 0, middle, target, out, rest }
+        let most = rest + lift;
+        let out = if target.is_some() && target == pressed { -height::DIP } else { most };
+        Raised { solid: 0..0, ink: 0..0, rect, height: out, shade: 0, middle, target, out, rest, most }
     }
 }
 
@@ -65,17 +68,17 @@ impl Pen {
     pub fn rise(&mut self, raised: Raised, shaded: Option<(Rect, f32)>) -> Raised {
         let on = self.rising.last().map_or(0.0, |on| on.raised.height);
         let room = (height::MOST - self.level.height - on).max(0.0);
-        let [out, rest] = [raised.out, raised.rest].map(|by| by.min(room));
+        let [out, rest, most] = [raised.out, raised.rest, raised.most].map(|by| by.min(room));
         let [solid, ink] = [self.level.solid.len(), self.level.ink.len()];
         mem::swap(&mut self.floor, &mut self.shaded);
         if let Some((rect, radius)) = shaded.filter(|_| rest > 0.0)
-            && self.shade(rect, radius, out * SHADE).is_none()
+            && self.shade(rect, radius, most * SHADE).is_none()
         {
             self.level.ink.truncate(ink);
         }
         mem::swap(&mut self.floor, &mut self.shaded);
         let (rect, shade) = (intersect(raised.rect, self.clip), self.level.ink.len() - ink);
-        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, shade, out, rest, ..raised }
+        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, shade, out, rest, most, ..raised }
     }
 
     /// Ends what stands out.
@@ -154,15 +157,15 @@ impl Drawing<'_> {
         }
         // The boxes of a volume stand on the panel.
         let has_volume = self.layout.items.get(at..item.end)?.iter().any(|item| item.what == What::Volume);
-        (!has_volume).then(|| Raised::new(rect, target, rest, lift))
+        (!has_volume).then(|| Raised::new(rect, target, rest, lift, self.kept.pressed))
     }
 }
 
 /// How what scrolls a scroll stands out, at `rect`: over any plate in the scroll, unless that is
 /// on one itself.
-pub(super) fn pill(rect: Rect, target: Target, around: Inside, focused: bool) -> Raised {
+pub(super) fn pill(rect: Rect, target: Target, around: Inside, focused: bool, pressed: Option<Target>) -> Raised {
     let rest = if around.plated { height::PRESS } else { height::PLATE + height::PRESS };
-    Raised::new(rect, Some(target), rest, if focused { height::FOCUS } else { 0.0 })
+    Raised::new(rect, Some(target), rest, if focused { height::FOCUS } else { 0.0 }, pressed)
 }
 
 #[cfg(test)]
@@ -171,8 +174,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        ATLAS,
-        height::{FOCUS, PLATE, PRESS},
+        ATLAS, Key,
+        height::{DIP, FOCUS, PLATE, PRESS},
         view::testing::*,
     };
 
@@ -189,18 +192,26 @@ mod tests {
     }
 
     /// The outermost card stands out, what is to press on it further, and what has the focus
-    /// further still; each says where it is, and how far in front with what it is on.
+    /// further still; what is pressed is below its base until it is let go. Each says where it
+    /// is, and how far in front with what it is on.
     #[test]
     fn cards_and_what_is_to_press_stand_out() {
         let layout = page();
         let [inner, beside] = ["Inner", "Beside"].map(|label| around(&layout, label).target());
         assert_eq!(out(&drawn(&layout, None)), [(inner, PRESS), (None, PLATE), (beside, PRESS)]);
-        let view = drawn(&layout, inner);
+        let mut kept = Kept::default();
+        let view = redrawn(&layout, inner, &mut kept);
         assert_eq!(out(&view), [(inner, PRESS + FOCUS), (None, PLATE), (beside, PRESS)]);
         let [button, card, _] = &level(&view).raised[..] else { panic!() };
         assert!(card.solid.start < button.solid.start && button.solid.end <= card.solid.end);
         assert_eq!([button.height, card.height], [PRESS + FOCUS + PLATE, PLATE]);
         assert_eq!([button.rect, card.rect], ["Inner", "Beans"].map(|label| around(&layout, label).rect));
+
+        layout.key(&view, &mut kept, Key::Enter);
+        assert_eq!(out(&layout.draw(&mut kept)), [(inner, -DIP), (None, PLATE), (beside, PRESS)]);
+        kept.release();
+        assert!(kept.changed());
+        assert_eq!(out(&layout.draw(&mut kept)), out(&view));
         assert!(card.ink.start + card.shade <= button.ink.start && button.ink.end <= card.ink.end);
     }
 
@@ -264,6 +275,18 @@ mod tests {
             }
             assert!((furthest - expected).abs() < 0.01, "{furthest}");
         }
+    }
+
+    /// The pill of a scroll goes down as it is pressed.
+    #[test]
+    fn a_pill_is_pressed() {
+        let layout = laid_out(&document(more_lines(view::scroll(), 30)));
+        let mut kept = Kept::default();
+        let view = layout.draw(&mut kept);
+        let [.., (down, _)] = view.targets()[..] else { panic!() };
+        assert_eq!(out(&view).last(), Some(&(Some(down), PLATE + PRESS)));
+        layout.select(&view, &mut kept, Some(down));
+        assert_eq!(out(&layout.draw(&mut kept)).last(), Some(&(Some(down), -DIP)));
     }
 
     /// A shade goes from as dark at any part of the edge to nothing, and none of it is on what

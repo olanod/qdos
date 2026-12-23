@@ -12,6 +12,8 @@
 pub(crate) const PLATE: f32 = 1.6;
 pub(crate) const PRESS: f32 = 1.1;
 pub(crate) const FOCUS: f32 = 1.6;
+/// And how far what is pressed goes below what it is on.
+pub const DIP: f32 = 0.5;
 /// What opens over the rest, as a dialog, which is a plate itself: in front of all that stands
 /// out of the panel.
 pub(crate) const LEVEL: f32 = 5.4;

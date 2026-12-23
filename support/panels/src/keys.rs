@@ -211,7 +211,7 @@ impl Layout {
     /// it opens: what to send the app.
     fn enter(&self, kept: &mut Kept, press: &Press) -> Option<UiEvent> {
         let node = press.target.node;
-        kept.pressed = Some(press.target);
+        (kept.pressed, kept.redraw) = (Some(press.target), true);
         let event = press.event(self.value(node, kept));
         if press.does == Does::Open && !kept.opened(node) {
             kept.open(node);
@@ -238,6 +238,7 @@ impl Layout {
         if let Part::Scroll(way) = target.part
             && let Some(scroll) = self.place(target).and_then(|at| self.items.get(at))
         {
+            kept.pressed = Some(target);
             self.scroll(kept, scroll, way, By::Page);
         }
     }

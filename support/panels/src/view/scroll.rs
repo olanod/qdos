@@ -363,7 +363,7 @@ impl Layout {
             let surface = Surface { fill: Some(fill), border, radius: high, ..Surface::default() };
             let icon_at = inset([[middle, top + high / 2.0]; 2], -(line / LINE_HEIGHT).min(high - 2.0 * gap) / 2.0);
             let mut draw = || {
-                let raised = pen.rise(raised::pill(rect, target, around, focused), Some((rect, high)));
+                let raised = pen.rise(raised::pill(rect, target, around, focused, kept.pressed), Some((rect, high)));
                 pen.surface(rect, &surface, within.ground, focused)?;
                 pen.mark(Quad { rect: icon_at, slant: [0.0; 2], uv: icon.uv(), color: pen.color(role) })?;
                 pen.risen(raised);

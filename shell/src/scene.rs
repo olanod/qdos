@@ -29,7 +29,7 @@ use std::{
 
 use glasses::{NECK, Quat};
 use panels::{
-    CH, Color, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING, TURN, Uv,
+    CH, Color, DIP, GOES, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Raised, Rect, Role, SWAY, SWING, TURN, Uv,
 };
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
@@ -79,6 +79,8 @@ const STEEP: f32 = 60f32.to_radians();
 const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
 /// How much higher the reticle is than what it is on: a hair, to be over it.
 const HAIR: f32 = 0.2;
+/// How much nearer to white the face is of what is pressed down.
+const LIGHT: f32 = 0.35;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
@@ -149,6 +151,13 @@ impl Went {
         let to_go = 1.0 - time.saturating_sub(self.since).div_duration_f32(GOES).min(1.0);
         self.from * to_go.powi(3)
     }
+
+    /// The same, but it goes a little past where it goes, and back.
+    fn springs(self, time: Duration) -> f32 {
+        const PAST: f32 = 2.2;
+        let to_go = 1.0 - time.saturating_sub(self.since).div_duration_f32(GOES).min(1.0);
+        self.from * to_go * to_go * ((PAST + 1.0) * to_go - PAST)
+    }
 }
 
 /// A level of what a panel shows, placed in the world: the vertices of its solid
@@ -165,7 +174,7 @@ pub struct Level {
     /// in front of the panel.
     pub moving: Vec<(Moving, Went)>,
     pub rose: Went,
-    /// Which of its quads are on their way to where they stand out, or back.
+    /// Which of its quads are on their way to where they stand out, or back, or pressed.
     pub rising: Vec<(Raised, Went)>,
     /// Where it is, and what stands out of it, on the panel, and how high each is.
     pub surfaces: Vec<(Rect, f32)>,
@@ -231,21 +240,32 @@ impl Level {
         }
         parts.push(Cow::Borrowed(&vertices[rest..]));
         for (raised, went) in &self.rising {
-            let (away, quads) = (went.away(time), if blended { &raised.ink } else { &raised.solid });
-            if away == 0.0 || quads.is_empty() {
+            // What comes up, let go or with the focus, springs a little past where it goes.
+            let up = raised.out == raised.most && went.from < 0.0;
+            let away = if up { went.springs(time) } else { went.away(time) };
+            let quads = if blended { &raised.ink } else { &raised.solid };
+            if quads.is_empty() || (away == 0.0 && raised.out == raised.most) {
                 continue;
             }
             let [start, end] = [quads.start, quads.end].map(|quad| cut(&mut parts, 6 * quad));
             for part in parts.iter_mut().take(end).skip(start) {
                 lift(part.to_mut(), self.panel, away, raised.middle);
             }
-            if blended {
-                // As much of its shade as it stands out.
-                let shaded = cut(&mut parts, 6 * (quads.start + raised.shade));
-                let share = ((raised.out + away) / raised.out).clamp(0.0, 1.0);
-                for Vertex { color, .. } in parts.iter_mut().take(shaded).skip(start).flat_map(|part| part.to_mut()) {
-                    color[3] = (f32::from(color[3]) * share) as u8;
-                }
+            let out = raised.out + away;
+            // As much of its shade as it stands out.
+            let shade = if blended { raised.shade } else { 0 };
+            let shaded = cut(&mut parts, 6 * (quads.start + shade));
+            let share = (out / raised.most).clamp(0.0, 1.0);
+            for Vertex { color, .. } in parts.iter_mut().take(shaded).skip(start).flat_map(|part| part.to_mut()) {
+                color[3] = (f32::from(color[3]) * share) as u8;
+            }
+            // And as light as it is down from where it rests.
+            let light = LIGHT * ((raised.rest - out) / (raised.rest + DIP)).clamp(0.0, 1.0);
+            let end = cut(&mut parts, 6 * quads.end);
+            for Vertex { color: [rgb @ .., _], .. } in
+                parts.iter_mut().take(end).skip(shaded).flat_map(|part| part.to_mut())
+            {
+                *rgb = rgb.map(|of| of + (light * f32::from(255 - of)) as u8);
             }
         }
         let rises = self.rose.away(time);
@@ -1342,7 +1362,7 @@ pub(crate) mod tests {
             let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
             let (solid, ink) = (0..0, 1..4);
             let (rect, out) = (quad.rect, rest + 2.0);
-            let raised = Raised { solid, ink, rect, height: out, shade: 1, middle, target: None, out, rest };
+            let raised = Raised { solid, ink, rect, height: out, shade: 1, middle, target: None, out, rest, most: out };
             let mut drawn = panels::Level::default();
             (drawn.height, drawn.raised) = (5.0, vec![raised.clone()]);
             drawn.ink = [-60.0, 0.0, 0.0, 30.0, 60.0].map(beside_it).to_vec();
@@ -1376,6 +1396,35 @@ pub(crate) mod tests {
                 assert_eq!(scene.moves(), copied > 0);
             }
         }
+    }
+
+    /// What is pressed goes below its level, with no shade, and its face is lighter, and stays so;
+    /// let go, it springs up past where it rests, and back.
+    #[test]
+    fn what_is_pressed_goes_down_and_springs_up() {
+        let (rect, rest, most) = ([[600.0, 300.0], [700.0, 340.0]], 3.0, 5.0);
+        let quad = Quad { rect, slant: [0.0; 2], uv: SOLID, color: [100, 100, 100, 200] };
+        let mut drawn = panels::Level::default();
+        drawn.ink = vec![quad; 2];
+        let mut seen = |out, from, after| {
+            let (middle, target) = (Some([650.0, 320.0]), None);
+            let raised =
+                Raised { solid: 0..0, ink: 0..2, rect, height: out, shade: 1, middle, target, out, rest, most };
+            drawn.raised = vec![raised.clone()];
+            let mut level = Level::new(0, &drawn);
+            level.rising = vec![(raised, Went { from, since: Duration::ZERO })];
+            let ink = level.parts(true, after).concat();
+            (beside(0, &placed(0, &[quad]), &ink[6..]).2, ink[0].color, ink[6].color)
+        };
+        let (was, shade, face) = seen(-DIP, most + DIP, Duration::ZERO);
+        assert!((was - most).abs() < 0.02 && [shade, face] == [quad.color; 2], "{was} {shade:?} {face:?}");
+        for after in [GOES, 9 * GOES] {
+            let (down, shade, face) = seen(-DIP, most + DIP, after);
+            assert!((down + DIP).abs() < 0.02 && shade[3] == 0 && face == [154, 154, 154, 200], "{down} {face:?}");
+        }
+        let up = [GOES / 2, GOES].map(|after| seen(most, -DIP - most, after));
+        assert!(up[0].0 > most + 0.1 && (up[1].0 - most).abs() < 0.02, "{} {}", up[0].0, up[1].0);
+        assert!(up.iter().all(|&(_, shade, face)| [shade, face] == [quad.color; 2]));
     }
 
     /// A quad that slants has its corners where its slant says, its top left at its

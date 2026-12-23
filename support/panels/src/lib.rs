@@ -16,6 +16,7 @@
 
 use std::iter;
 
+pub use height::DIP;
 pub use kept::Kept;
 pub use keys::Key;
 pub use layout::{GOES, Layout, MAX_QUADS, Motion, SWAY, SWING, TURN, max_quads};
