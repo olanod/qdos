@@ -21,6 +21,7 @@
 //!         Update::Input { info, fd } => println!("{} to read from {fd:?}", info.name),
 //!         Update::Display { info, lease } => println!("{} to draw on through {lease:?}", info.card),
 //!         Update::Glasses { info, fd } => println!("glasses {} to use through {fd:?}", info.name),
+//!         Update::Sound { info, fd } => println!("{} to hear or play through {fd:?}", info.id),
 //!         Update::Conduit { app, socket } => {
 //!             // The two apps' own messages.
 //!             let greetings: Conduit<Greeting, Greeting> = socket.try_into()?;
@@ -62,12 +63,13 @@ pub mod display;
 pub mod glasses;
 pub mod input;
 pub mod network;
+pub mod sound;
 pub mod storage;
 pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -113,7 +115,7 @@ impl Message for ToUser {
     /// with its connectors, takes about 50 bytes a connector: this is room for a
     /// thousand.
     const MAX_LEN: usize = conduits::LEN_CEILING;
-    /// One: an input device, a card's lease, glasses, or a conduit's socket.
+    /// One: an input device, a card's lease, glasses, a sound stream, or a conduit's socket.
     const MAX_FDS: usize = 1;
 }
 
@@ -121,9 +123,9 @@ impl Message for ToUser {
 /// they happen, and the replies; and new conduits to other apps.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Update {
-    /// An event. The system sends an input device's `DeviceAdded`, a card's `Ready`
-    /// and glasses' `Added` as `Input`, `Display` and `Glasses`, with their
-    /// descriptors, never as events.
+    /// An event. The system sends an input device's `DeviceAdded`, a card's `Ready`,
+    /// and glasses' and a sound stream's `Added` as `Input`, `Display`, `Glasses` and
+    /// `Sound`, with their descriptors, never as events.
     Event(Event),
     /// An input device given to the app (`input::Event::DeviceAdded`), and its
     /// descriptor, opened read-only and non-blocking. It is revoked before the
@@ -150,6 +152,17 @@ pub enum Update {
         #[serde(with = "conduits::fd")]
         fd: OwnedFd,
     },
+    /// A stream of a sound card (`sound::Event::Added`), and its ALSA PCM file, opened
+    /// read-write and non-blocking, for the app to set up. It fails with `ENODEV` once
+    /// the card is gone. The kernel cannot revoke it, nor open most streams twice: when the
+    /// stream comes again, after `Lagged` for one, this is the same open file, as the
+    /// app left it. So an app that still uses the stream drops this copy: to set it up
+    /// anew would end what the first one plays or records.
+    Sound {
+        info: sound::StreamInfo,
+        #[serde(with = "conduits::fd")]
+        fd: OwnedFd,
+    },
     /// A new conduit to the app `app`, which replaces any earlier one to it: make it
     /// a `Conduit` of the two apps' own messages with `Conduit::try_from(socket)`
     /// ([`apps`], "Conduits").
@@ -160,9 +173,9 @@ pub enum Update {
     },
     /// The answer to the request `id`.
     Reply { id: u32, reply: Reply },
-    /// Events were lost, and the devices and leases given were taken back: the
-    /// state follows, as events, and replaces what was known. The conduits are not
-    /// events, and stay.
+    /// Events were lost, and the devices and leases given were taken back, but for
+    /// the sound streams: the state follows, as events, and replaces what was known. The
+    /// conduits are not events, and stay.
     Lagged,
 }
 
@@ -181,6 +194,7 @@ pub enum Event {
     Display(display::Event),
     Glasses(glasses::Event),
     Input(input::Event),
+    Sound(sound::Event),
     Apps(apps::Event),
 }
 
@@ -193,7 +207,10 @@ macro_rules! from {
         })*
     };
 }
-from!(System: system, Storage: storage, Network: network, Display: display, Glasses: glasses, Input: input, Apps: apps);
+from! {
+    System: system, Storage: storage, Network: network, Display: display,
+    Glasses: glasses, Input: input, Sound: sound, Apps: apps
+}
 
 #[cfg(test)]
 mod tests {
