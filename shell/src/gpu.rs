@@ -1162,7 +1162,7 @@ mod tests {
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
-        let view = layout.draw(None, &mut panels::Scrolls::default());
+        let view = layout.draw(&mut panels::Kept::default());
         let levels = view.levels().iter().map(|level| Level::new(0, level)).collect();
         shown[0] = Some(Shown { levels, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);

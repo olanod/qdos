@@ -2,13 +2,14 @@
 //! collection starts. The selected one is chosen, with a check at its end.
 //! The height of the collection's own scroll is dropped.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{Value, WidgetInstance};
 use taffy::Style;
 
 use super::{Props, looks::*};
 use crate::{
-    Icon, Role, Target,
+    Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
+    press::{Does, Press},
 };
 
 impl Tree {
@@ -19,20 +20,21 @@ impl Tree {
         let inside = self.add(Item::new(Some(node.id), What::Scroll), self.scroll(node, at), at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
         rows.try_for_each(|(row, index)| {
-            self.row(row, Target::Row { list: node.id, index }, selected == Some(index), inside)
+            let press = Press::new(node.id, Part::Item(index), Does::Act("selected", Value::from(index)));
+            self.row(row, Press { selected: selected == Some(index), ..press }, inside)
         })
     }
 
-    /// The row `target` of its list. The room for its check is kept while it is not
-    /// selected, so that a list does not widen as its selection moves.
-    fn row(&mut self, node: &WidgetInstance, target: Target, selected: bool, at: At) -> Option<()> {
+    /// A row of its list, which `press` selects. The room for its check is kept while it
+    /// is not selected, so that a list does not widen as its selection moves.
+    fn row(&mut self, node: &WidgetInstance, press: Press, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
-        let (surface, check) = match selected {
+        let (surface, check) = match press.selected {
             true => (CHOSEN, What::Icon(Icon::Check, Role::Accent)),
             false => (Surface::default(), What::Box(Surface::default())),
         };
         let what = What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
-        let row = Item { target: Some(target), selected, ..Item::new(Some(node.id), what) };
+        let row = Item { press: Some(press), ..Item::new(Some(node.id), what) };
         let inside = self.add(row, self.control(node, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, Role::Text);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
@@ -68,8 +70,8 @@ mod tests {
         assert!(near(ends[0], ends[1]) && ends[0] < *left && *right < WIDTH, "{ends:?} {checks:?}");
         let list = list_of(&layout);
         assert_eq!(rows(&view), [0, 1, 2]);
-        let targets: Vec<_> = view.targets().iter().map(|&(target, _)| target).collect();
-        assert_eq!(targets, (0..3).map(|index| Target::Row { list, index }).collect::<Vec<_>>());
+        let targets: Vec<_> = view.targets().iter().map(|spot| spot.target).collect();
+        assert_eq!(targets, (0..3).map(|index| row(list, index)).collect::<Vec<_>>());
     }
 
     /// Its rows can be read, chosen or not.

@@ -7,8 +7,9 @@ use taffy::{Dimension, JustifyContent, LengthPercentage};
 
 use super::{Props, looks::*};
 use crate::{
-    Icon, Role, Target,
+    Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
+    press::{Does, Press},
 };
 
 impl Tree {
@@ -41,8 +42,9 @@ impl Tree {
             style.min_size.width = Dimension::length(CONTROL_LINES * line);
         }
         let what = What::Box(Surface { radius: CONTROL_RADIUS * line, ..surface });
-        let target = (!disabled).then_some(Target::Button(node.id));
-        let inside = self.add(Item { target, ..Item::new(Some(node.id), what) }, style, at)?;
+        let press = Press { selected, ..Press::new(node.id, Part::Whole, Does::Activate) };
+        let inside =
+            self.add(Item { press: (!disabled).then_some(press), ..Item::new(Some(node.id), what) }, style, at)?;
         if let Some(chevron) = chevron {
             self.icon(chevron, inside)?;
         }
@@ -56,7 +58,7 @@ mod tests {
     use s4_rui::{ButtonVariant, view};
 
     use super::*;
-    use crate::{Rect, view::testing::*};
+    use crate::{Rect, Spot, view::testing::*};
 
     /// Buttons are targets where they show, but for a disabled one, which is dimmed.
     #[test]
@@ -64,12 +66,12 @@ mod tests {
         let layout =
             laid_out(&document(view::row().button("On", ()).child(view::button("Off", ()).disabled(true)).text("x")));
         let (on, off) = (around(&layout, "On"), around(&layout, "Off"));
-        let on_target = Target::Button(on.node.unwrap());
+        let node = on.node.unwrap();
         let middle = |[[left, _], [right, _]]: Rect| [(left + right) / 2.0, LINE];
         let view = drawn(&layout, None);
-        assert_eq!(view.target(middle(on.rect)), Some(on_target));
+        assert_eq!(view.target(middle(on.rect)), Some(whole(node)));
         assert_eq!(view.target(middle(off.rect)), None);
-        assert_eq!(view.targets(), [(on_target, Some(on.rect))]);
+        assert_eq!(view.targets(), [Spot { target: whole(node), group: node, shown: Some(on.rect) }]);
         assert_eq!(fills(&view), [Role::Panel, Role::Border, Role::Raised, Role::Surface].map(Role::color));
         let labels = |role: Role| level(&view).ink.iter().filter(|quad| quad.color == role.color()).count();
         assert_eq!((labels(Role::Text), labels(Role::Faint)), (2 + 1, 3));

@@ -19,10 +19,11 @@ use std::{
 };
 
 use glasses::{Event, Fusion, Mode, Model, Quat, usb::Endpoints};
+use panels::Key;
 use qdos::glasses::GlassesInfo;
 use rusty_usb::{Queue, Reader};
 
-use crate::{Result, failed, keys::Key};
+use crate::{Result, failed};
 
 /// The sensor's transfers kept queued: the reports of 64 ms at 1 kHz, more than a
 /// frame's work keeps the loop away.

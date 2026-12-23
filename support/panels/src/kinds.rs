@@ -24,6 +24,7 @@ mod props;
 impl Tree {
     /// Adds `node`, `at` its place, and what is in it. None once past the limits.
     pub fn node(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let at = at.zoned(node);
         let Some(kind) = CoreWidget::from_type(&node.kind) else {
             let volume = node.kind.major() == spatial::MAJOR && node.kind.as_str() == spatial::VOLUME;
             return if volume { self.volume(node, at) } else { self.other(node, at) };

@@ -15,12 +15,18 @@
 
 use std::iter;
 
-pub use layout::{Layout, MAX_QUADS, Target, max_quads};
+pub use kept::Kept;
+pub use keys::Key;
+pub use layout::{Layout, MAX_QUADS, max_quads};
+pub use press::{Part, Target};
 pub use role::Role;
-pub use view::{Level, Scrolls, View};
+pub use view::{Level, Spot, View};
 
+mod kept;
+mod keys;
 mod kinds;
 mod layout;
+mod press;
 mod role;
 mod view;
 

@@ -54,7 +54,22 @@ pub(crate) fn laid_out(document: &Document) -> Layout {
 
 /// `layout` drawn with `focus`, for the first time.
 pub(crate) fn drawn(layout: &Layout, focus: Option<Target>) -> View {
-    layout.draw(focus, &mut Scrolls::default())
+    redrawn(layout, focus, &mut Kept::default())
+}
+
+/// `layout` drawn with the focus moved to `focus`, and else as `kept` has it.
+pub(crate) fn redrawn(layout: &Layout, focus: Option<Target>, kept: &mut Kept) -> View {
+    kept.focus_on(focus);
+    layout.draw(kept)
+}
+
+/// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
+pub(crate) fn whole(node: NodeId) -> Target {
+    Target { node, part: Part::Whole }
+}
+
+pub(crate) fn row(list: NodeId, index: u64) -> Target {
+    Target { node: list, part: Part::Item(index) }
 }
 
 /// The item showing the text `value`.
@@ -76,8 +91,8 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
     layout
         .items
         .iter()
-        .find_map(|item| match item.target {
-            Some(Target::Row { list, .. }) => Some(list),
+        .find_map(|item| match item.target() {
+            Some(Target { node, part: Part::Item(_) }) => Some(node),
             _ => None,
         })
         .unwrap()
@@ -87,7 +102,7 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
 pub(crate) fn rows(view: &View) -> Vec<u64> {
     let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
         .filter_map(|y| match view.target([WIDTH / 2.0, y as f32 + 0.5]) {
-            Some(Target::Row { index, .. }) => Some(index),
+            Some(Target { part: Part::Item(index), .. }) => Some(index),
             _ => None,
         })
         .collect();
@@ -160,7 +175,7 @@ pub(crate) const PILL: usize = 1 + 4;
 /// every state.
 pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
     let layout = Layout::new(&document(root), SHELL);
-    let focuses = layout.items.iter().map(|item| item.target).filter(Option::is_some);
+    let focuses = layout.items.iter().map(Item::target).filter(Option::is_some);
     for focus in [None].into_iter().chain(focuses) {
         let view = drawn(&layout, focus);
         assert!(!view.cut());
