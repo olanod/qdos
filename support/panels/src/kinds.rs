@@ -27,6 +27,7 @@ mod card;
 mod choice;
 mod folds;
 mod form_field;
+mod link;
 mod listbox;
 mod looks;
 mod pagination;
@@ -143,10 +144,13 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, faint if it is disabled.
+    /// A text, faint if it is disabled, or else a link if it has an address.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
+        }
+        if let Some(href) = node.text("href").filter(|_| node.flag("disabled") != Some(true)) {
+            return self.link(node, href, at);
         }
         let text = node.text("text").unwrap_or_default();
         let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));

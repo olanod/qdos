@@ -54,7 +54,7 @@ pub(crate) struct Press {
 }
 
 /// What pressing a target does.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Does {
     /// Activates its node.
     Activate,
@@ -66,6 +66,8 @@ pub(crate) enum Does {
     /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
     /// down, unless it is at that end.
     Step(Step),
+    /// Follows its node's link, to this address.
+    Follow(String),
 }
 
 /// A step of a node's value to the next of the values it stops at.
@@ -120,20 +122,20 @@ impl Press {
     /// What `key` presses while the focus is on it: it, or a fine step up or down of its
     /// node's value.
     pub fn by(&self, key: Key) -> Option<Self> {
-        let (part, step, every) = match (key, self.does) {
+        let (part, step, every) = match (key, &self.does) {
             (Key::Enter | Key::Space, _) => return Some(self.clone()),
             (Key::Up, Does::Step(step)) => (Part::More, step, step.fine?),
             (Key::Down, Does::Step(step)) => (Part::Less, step, step.fine?),
             _ => return None,
         };
-        Some(Press::new(self.target.node, part, Does::Step(Step { every, ..step })))
+        Some(Press::new(self.target.node, part, Does::Step(Step { every, ..*step })))
     }
 
     /// What pressing it sends the app, while its node shows `value`, if any.
     pub fn event(&self, value: Option<f64>) -> Option<UiEvent> {
         let Target { node, part } = self.target;
-        let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
-        match (self.does, part) {
+        let act = |name: &str, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
+        match (&self.does, part) {
             (Does::Activate, _) => Some(UiEvent::Activate { node }),
             (Does::Choose(name), Part::Item(index) | Part::Column(index) | Part::Close(index)) => {
                 act(name, Value::from(index))
@@ -145,6 +147,7 @@ impl Press {
                 act(step.by, sent).filter(|_| value != Some(to))
             }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
+            (Does::Follow(href), _) => act("s4.link", Value::Text(href.clone())),
         }
     }
 }

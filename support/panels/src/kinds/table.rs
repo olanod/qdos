@@ -5,7 +5,8 @@
 //! chevron, up if they ascend.
 //!
 //! Each header asks the app to sort, as S4 does not say which apps do. S4 tells no numbers
-//! from texts either: all starts at the start.
+//! from texts either: all starts at the start. Dropped are the link of a text in a cell, as the
+//! row is what is pressed, and a row's own layout, as its columns set it.
 
 use s4_protocol::{CoreWidget, Integer, LayoutSpec, Value, WidgetInstance};
 use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, LengthPercentageAuto, Overflow, Size, Style};
@@ -162,7 +163,7 @@ fn wide(text: &str) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{CrossAlign, FiniteF64, Length, VirtualizationSpec};
+    use s4_protocol::{CrossAlign, Document, FiniteF64, Length, VirtualizationSpec};
     use s4_rui::{ListItem, SortDirection, Table, TableCell, TableRow, Tone, view};
 
     use super::*;
@@ -313,6 +314,17 @@ mod tests {
         };
         let mut app = Used::new(app);
         assert_eq!([1, 3].map(|target| app.press(target)), [Asked::Sort(1), Asked::Choose(101)].map(Some));
+    }
+
+    /// A cell with an address is no link: pressing it chooses its row.
+    #[test]
+    fn a_link_in_a_cell_is_no_target() {
+        let mut document = document(table(&["Tree", "Height"], TREES).build());
+        let targets = |document: &Document| drawn(&laid_out(document), None).targets().to_vec();
+        let before = targets(&document);
+        let cell = &mut document.root.children[0].children[1].children[0];
+        cell.props.insert("href".into(), Value::Text("s4:/birch".into()));
+        assert_eq!(targets(&document), before);
     }
 
     /// The headers and the rows are a stop each for Tab, which the arrows stay in, though the

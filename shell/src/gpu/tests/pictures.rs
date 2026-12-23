@@ -46,6 +46,8 @@ fn views_are_drawn_as_pictures() {
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
         ("form", drawn_as(form(), None)),
+        ("links", drawn_as(links(), None)),
+        ("links-focused", drawn_as(links(), Some(0))),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -249,6 +251,15 @@ fn tight() -> Node<()> {
 /// A column as an app's page is: a title, and what is under it.
 fn page(title: &str) -> NodeBuilder<()> {
     view::column().padding(1.0).gap(1.0).child_in("header", view::text(title)).unwrap()
+}
+
+fn links() -> Node<()> {
+    page("Trip to the coast")
+        .text("The train leaves at nine, from the second platform.")
+        .child(view::link("What to pack", "s4:/packing"))
+        .child(view::link("Where we stay", "s4:/house"))
+        .row(|row| row.align(CrossAlign::Center).text("Too early?").child(view::link("Later trains", "s4:/trains")))
+        .into()
 }
 
 fn separators() -> Node<()> {
