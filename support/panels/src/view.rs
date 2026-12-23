@@ -446,9 +446,13 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
 }
 
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of
-/// it is in the clip.
-fn clipped(Quad { rect, uv, color }: Quad, clip: Rect) -> Option<Quad> {
+/// it is in the clip. One that isn't cut stays as it is, with no rounding.
+fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
+    let Quad { rect, uv, color } = quad;
     let cut = visible(intersect(rect, clip))?;
+    if cut == rect {
+        return Some(quad);
+    }
     let ([[left, top], [right, bottom]], [[u, v], [to_u, to_v]]) = (rect, uv);
     let at =
         |[x, y]: [f32; 2]| [u + (to_u - u) * (x - left) / (right - left), v + (to_v - v) * (y - top) / (bottom - top)];
