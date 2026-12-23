@@ -9,7 +9,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, Style};
 use super::{Props, looks::*};
 use crate::{
     Icon, Part, Role,
-    layout::{At, Item, Surface, Tree, What},
+    layout::{At, Item, Motion, Surface, Tree, What},
     press::{Does, Press, TOGGLE},
 };
 
@@ -27,13 +27,15 @@ impl Tree {
         self.label(node, field, inside)
     }
 
-    /// A track with a knob, at its end while it is on, and else at its start.
+    /// A track with a knob, at its end while it is on, and else at its start: turned, it goes
+    /// over.
     pub(super) fn switch(&mut self, node: &WidgetInstance, field: Option<&WidgetInstance>, at: At) -> Option<()> {
         let [inside, mark] = self.toggle(node, node.flag("on"), TRACK, 0.5, at)?;
         let size = KNOB * self.metrics.line;
         let knob = |role| What::Box(Surface { fill: Some(role), border: None, radius: size / 2.0 });
-        self.add(turned(knob(Role::Text), ROOM), square(size), mark)?;
-        self.add(turned(ROOM, knob(Role::OnAccent)), square(size), mark)?;
+        for (off, on) in [(knob(Role::Text), ROOM), (ROOM, knob(Role::OnAccent))] {
+            self.add(Item { motion: Some(Motion::Goes(node.id)), ..turned(off, on) }, square(size), mark)?;
+        }
         self.label(node, field, inside)
     }
 

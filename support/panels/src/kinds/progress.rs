@@ -1,5 +1,6 @@
 //! `s4.progress`: a track, filled as far as things are. With no value nobody knows how
-//! far, and a stretch in the middle of the track is filled, which neither end holds.
+//! far, and a stretch in the middle of the track is filled, which swings a little and comes
+//! to neither end.
 
 use s4_protocol::WidgetInstance;
 use taffy::{Dimension, JustifyContent, Size, Style};
@@ -7,7 +8,7 @@ use taffy::{Dimension, JustifyContent, Size, Style};
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Item, Metrics, Motion, Surface, Tree, What},
 };
 
 /// How high the track is, in lines.
@@ -20,9 +21,9 @@ impl Tree {
         let Metrics { ch, line, .. } = self.metrics;
         let high = HIGH * line;
         let bar = |fill| Item::new(None, What::Box(Surface { fill: Some(fill), border: None, radius: high }));
-        let (share, justify) = match node.number("value") {
-            Some(value) => (value.clamp(0.0, 1.0) as f32, JustifyContent::FLEX_START),
-            None => (UNKNOWN, JustifyContent::CENTER),
+        let (share, justify, motion) = match node.number("value") {
+            Some(value) => (value.clamp(0.0, 1.0) as f32, JustifyContent::FLEX_START, None),
+            None => (UNKNOWN, JustifyContent::CENTER, Some(Motion::Swings)),
         };
         let track = Style {
             size: Size::from_lengths(WIDE * ch, high),
@@ -41,7 +42,7 @@ impl Tree {
             min_size: Size::from_lengths(high, 0.0),
             ..Style::default()
         };
-        self.add(bar(Role::Accent), filled, inside).map(drop)
+        self.add(Item { motion, ..bar(Role::Accent) }, filled, inside).map(drop)
     }
 }
 

@@ -38,7 +38,8 @@ pub struct Client {
 /// node from a drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Drawing {
-    document: u64,
+    /// Which document: in another one, a node is another too.
+    pub document: u64,
     revision: u64,
 }
 

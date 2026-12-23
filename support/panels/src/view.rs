@@ -26,13 +26,13 @@
 mod plot;
 mod scroll;
 
-use std::mem;
+use std::{mem, ops::Range};
 
 use s4_protocol::NodeId;
 
 use crate::{
     CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
-    layout::{Field, Item, Layout, PILL_QUADS, Surface, Text, What},
+    layout::{Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     measure,
     over::{EDGE, GAP, Over, Stand},
     quads, typing,
@@ -67,6 +67,10 @@ const DOT: &str = "•";
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
+/// The most items of a view that move: each is copied for every frame, by the one thread that
+/// draws all views, and must be in time for the display. Those past it stand still, or are at
+/// once where they go: more than one looks at, as it is.
+const MOVERS: usize = 64;
 
 /// What a view draws on one plane.
 #[derive(Debug, Default)]
@@ -80,9 +84,23 @@ pub struct Level {
     /// those drawn over them all, blended, in painter's order, some of them opaque.
     pub solid: Vec<Quad>,
     pub ink: Vec<Quad>,
+    /// Which of them move, in the order they are in.
+    pub moving: Vec<Moving>,
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
+}
+
+/// Quads of a level that move together, by index: solid ones, and ink. They move in the box
+/// they are in, which shows whole: they are drawn where they rest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moving {
+    pub solid: Range<usize>,
+    pub ink: Range<usize>,
+    pub motion: Motion,
+    /// How far they are from the left of that box, in pixels: the place of what goes over, and
+    /// the room of what swings; what turns needs none.
+    pub left: f32,
 }
 
 /// Where the user looks on a panel: where the look meets its plane, in its pixels, and how
@@ -396,20 +414,23 @@ struct Inside {
 struct Before {
     solid: usize,
     ink: usize,
+    moving: usize,
     hits: usize,
     targets: usize,
 }
 
 impl Before {
     fn now(pen: &Pen, view: &View) -> Before {
-        let Level { solid, ink, hits, .. } = &pen.level;
-        Before { solid: solid.len(), ink: ink.len(), hits: hits.len(), targets: view.targets.len() }
+        let Level { solid, ink, moving, hits, .. } = &pen.level;
+        let [solid, ink, moving, hits] = [solid.len(), ink.len(), moving.len(), hits.len()];
+        Before { solid, ink, moving, hits, targets: view.targets.len() }
     }
 
     /// Takes back what was drawn since: none of its targets show.
     fn restore(&self, pen: &mut Pen, view: &mut View) {
         pen.level.solid.truncate(self.solid);
         pen.level.ink.truncate(self.ink);
+        pen.level.moving.truncate(self.moving);
         pen.level.hits.truncate(self.hits);
         view.targets.iter_mut().skip(self.targets).for_each(|(_, shown)| *shown = None);
     }
@@ -547,6 +568,7 @@ impl Drawing<'_> {
             if target.is_some() && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
             }
+            let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 self.pen.clip = clip;
@@ -567,6 +589,9 @@ impl Drawing<'_> {
                         before.restore(&mut self.pen, &mut self.view);
                     }
                 }
+            }
+            if let Some(motion) = item.motion.filter(|_| shown.is_some()) {
+                self.moves(item, motion, drawn, within);
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
@@ -605,6 +630,24 @@ impl Drawing<'_> {
             }
         }
         self.close(&mut open, layout.items.len());
+    }
+
+    /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by
+    /// `motion`, if it shows whole, and so does the box it is in, `within` its own; and if no
+    /// more than [`MOVERS`] do. What comes over that box is ink, as it may be over what moves
+    /// there.
+    fn moves(&mut self, item: &Item, motion: Motion, drawn: [usize; 2], Inside { up, clip, .. }: Inside) {
+        let Some(around) = item.parent.and_then(|parent| self.layout.items.get(parent)) else { return };
+        let before: usize = self.view.levels.iter().map(|level| level.moving.len()).sum();
+        let Level { solid, ink, moving, .. } = &mut self.pen.level;
+        let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
+        let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
+        let whole = [own, box_around].iter().all(|&rect| intersect(rect, clip) == rect);
+        if (solid.is_empty() && ink.is_empty()) || !whole || before + moving.len() >= MOVERS {
+            return;
+        }
+        moving.push(Moving { solid, ink, motion, left: item.rect[0][0] - around.rect[0][0] });
+        self.pen.inked.push(box_around);
     }
 
     /// Ends the scrolls of `open` that end before the item `at`: draws what is over them.
