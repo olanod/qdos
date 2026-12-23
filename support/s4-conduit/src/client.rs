@@ -222,6 +222,13 @@ impl Client {
         self.link.state.documents()
     }
 
+    /// The sequence of the last event the app took, or dropped as stale, 0 before
+    /// any. Any call of [`Client::try_recv`] can raise it, whatever it returns. It is
+    /// the app's word: S4 checks only that it does not fall.
+    pub fn acknowledged(&self) -> u64 {
+        self.documents().document().map_or(0, |document| document.input_ack)
+    }
+
     /// What the shell draws from now, once it has a document.
     pub fn drawing(&self) -> Option<Drawing> {
         let document = self.documents().document()?;
@@ -233,7 +240,11 @@ impl Client {
     /// node. Fails with [`Error::Stale`], and sends nothing, if the shell's document
     /// is not the one drawn or is older, if the node is one the document no longer
     /// has or that changed since it was drawn, or if S4 calls the event stale.
-    pub fn try_send(&mut self, event: UiEvent, drawn: Drawing) -> Result<TrySend, Error> {
+    ///
+    /// Returns the event's sequence, or none if there was no room: the event is not
+    /// kept, and its sequence is skipped. The app took the event, or dropped it as
+    /// stale, once [`Client::acknowledged`] is at least its sequence.
+    pub fn try_send(&mut self, event: UiEvent, drawn: Drawing) -> Result<Option<u64>, Error> {
         let now = self.drawing().ok_or(Error::Stale)?;
         if now.document != drawn.document || now.revision < drawn.revision {
             return Err(Error::Stale);
@@ -243,7 +254,8 @@ impl Client {
         let target_generation = target(&event).map(|node| generation(node).ok_or(Error::Stale)).transpose()?;
         let context = EventContext { document: drawn.document, revision: drawn.revision, target_generation };
         let sequence = self.link.state.next_client_event_sequence().ok_or(Error::Protocol(StateError::Limit))?;
-        self.send(&Message::Event(Event { sequence, context, event }))
+        let sent = self.send(&Message::Event(Event { sequence, context, event }))?;
+        Ok((sent == TrySend::Sent).then_some(sequence))
     }
 
     /// Ends the session with a fatal error that says `why` the shell cannot go on,
