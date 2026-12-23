@@ -25,15 +25,10 @@
 
 mod device;
 mod display;
-mod gpu;
 mod keys;
-mod scene;
-mod views;
 
 use std::{
-    env,
-    error::Error,
-    fmt, mem,
+    env, mem,
     os::fd::{FromRawFd, OwnedFd},
     path::Path,
     process::ExitCode,
@@ -45,6 +40,12 @@ use qdos::{
     CONNECTION_FD, Event, System, Update, display::Event as DisplayEvent, glasses::Event as GlassesEvent,
     input::Event as InputEvent, system::Event as SystemEvent,
 };
+use qdos_shell::{
+    Result, clock, failed,
+    gpu::{self, Gpu},
+    scene::{self, PANELS, Scene, Shown},
+    views::Views,
+};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     time::ClockId,
@@ -52,10 +53,7 @@ use rustix::{
 
 use device::{Device, Told};
 use display::{Display, Found};
-use gpu::Gpu;
 use keys::Keyboards;
-use scene::{PANELS, Scene, Shown};
-use views::Views;
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
 const DRIVER: &str = "/usr/lib/libvulkan_powervr_mesa.so";
@@ -76,13 +74,6 @@ const AWAY: Duration = Duration::from_secs(15);
 const UNKNOWN_FOV: f32 = 60f32.to_radians();
 /// How often the pace of the frames is logged.
 const PACE: Duration = Duration::from_secs(30);
-
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
-/// The error of a call that `what`, failed with `e`.
-fn failed<E: fmt::Display>(what: &'static str) -> impl FnOnce(E) -> Box<dyn Error> {
-    move |e| format!("{what}: {e}").into()
-}
 
 /// How a run ends, but for a failure.
 enum End {
@@ -512,11 +503,6 @@ impl Spans {
 /// `time` in ms.
 fn ms(time: Duration) -> f64 {
     time.as_secs_f64() * 1000.0
-}
-
-/// The time on clock `id`.
-fn clock(id: ClockId) -> Duration {
-    Duration::try_from(rustix::time::clock_gettime(id)).unwrap_or_default()
 }
 
 /// How `glasses` turn the head's frame into the world's, if their motion sensor
