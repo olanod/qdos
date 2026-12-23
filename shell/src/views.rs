@@ -46,7 +46,8 @@
 //! once it comes on a target anew, and a dwell under way ends as the focus moves, by a key
 //! or the document, or a layout puts another target under the gaze. So a gaze held still
 //! never takes the focus: not back from a key, not as the view scrolls under it, and not
-//! from where a layout puts it.
+//! from where a layout puts it. A window's pointer that stands for the gaze moves the focus
+//! neither into a field nor out of one (`Views::for_pointer`).
 //!
 //! While the user types in a view (`Typing::on` in `panels` says from when until when), the
 //! keys go to it, not to the one ahead. `Views` says which that is, in the order the user did
@@ -159,6 +160,8 @@ pub struct Views {
     /// Whether there was no room for a key or a select: the next keys are for no view, until
     /// Escape or a select.
     lost: bool,
+    /// Whether a pointer stands for the gaze.
+    pointer: bool,
 }
 
 /// An app's view, kept by its thread.
@@ -255,6 +258,12 @@ impl AppView {
 }
 
 impl Views {
+    /// None yet, for a pointer in place of the gaze. Where it rests, the focus goes neither
+    /// into a field nor out of one: what is typed goes where a click or a key put it.
+    pub fn for_pointer() -> Views {
+        Views { pointer: true, ..Views::default() }
+    }
+
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
     /// else on the first panel free, or else on the first whose view ended; with
     /// none of these, closes the conduit.
@@ -267,7 +276,7 @@ impl Views {
             eprintln!("App {app}: no panel is free for its view");
             return;
         };
-        let viewer = Viewer::new(panel, app);
+        let viewer = Viewer { pointer: self.pointer, ..Viewer::new(panel, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -378,6 +387,8 @@ struct Viewer {
     panel: usize,
     app: String,
     shared: Arc<Shared>,
+    /// Whether a pointer stands for the gaze.
+    pointer: bool,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
@@ -432,6 +443,7 @@ impl Viewer {
                 holds: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
+            pointer: false,
             shown: None,
             kept: Kept::default(),
             lost: false,
@@ -657,14 +669,18 @@ impl Viewer {
         Ok(drawn)
     }
 
-    /// Moves the focus to the target the gaze is on, once it rested there for
-    /// `DWELL` by `now`, and hands the view over drawn so.
+    /// Moves the focus to the target the gaze is on, once it rested there for `DWELL` by
+    /// `now`, and hands the view over drawn so; a pointer moves it neither into a field
+    /// nor out of one.
     fn dwelt(&mut self, now: Instant) {
         if let Some((on, at)) = self.dwell
             && now >= at
         {
             self.dwell = None;
-            self.kept.rest_on(on);
+            let field = |at| self.shown.as_ref().is_some_and(|shown| shown.layout.is_field(at));
+            if !self.pointer || !(field(on) || self.kept.focus().is_some_and(field)) {
+                self.kept.rest_on(on);
+            }
             if self.draw() {
                 self.hand_over(false);
             }
@@ -2034,6 +2050,39 @@ pub(crate) mod tests {
         assert_eq!(look(&mut steps, at_next, 10), Some(next));
     }
 
+    /// A pointer that rests moves the focus among buttons, but neither into a field nor out of
+    /// one, typing or not: what is typed next is never in another field than the user chose.
+    #[test]
+    fn a_pointer_focuses_no_field_by_resting() {
+        let mut steps = Steps::new(Form);
+        steps.viewer.pointer = true;
+        let ([name, secret, send, clear], start) = ([0, 1, 2, 3].map(|n| steps.target(n)), Instant::now());
+        let rests = |steps: &mut Steps, (_, at): (Target, _), dwells: u32| {
+            steps.gaze(Some(at), start + dwells * DWELL);
+            steps.dwell(start + (dwells + 1) * DWELL);
+            steps.viewer.kept.focus()
+        };
+        let on = [(send, 0), (clear, 2), (name, 4)].map(|(on, at)| rests(&mut steps, on, at));
+        assert_eq!(on, [send, clear, clear].map(|(button, _)| Some(button)));
+        steps.select(secret.1);
+        steps.keys(&[Key::Char('x'), Key::Escape]);
+        assert_eq!([(name, 6), (send, 8)].map(|(on, at)| rests(&mut steps, on, at)), [Some(secret.0); 2]);
+    }
+
+    /// Two fields and two buttons.
+    struct Form;
+
+    impl App for Form {
+        type Message = ();
+
+        fn view(&self, _: &ViewContext) -> s4_rui::View<()> {
+            let field = || view::field("", |_| ());
+            s4_rui::View::new(view::column().child(field()).child(field()).button("Send", ()).button("Clear", ()))
+        }
+
+        fn update(&mut self, _: (), _: &mut Cx<()>) {}
+    }
+
     /// The views of two apps, each with a field, shown.
     struct Two {
         views: Views,
@@ -2045,12 +2094,11 @@ pub(crate) mod tests {
 
     impl Two {
         fn new() -> Two {
-            Two::of(["text"; 2])
+            Two::of(Views::default(), ["text"; 2])
         }
 
-        /// Their fields are of the types `kinds`.
-        fn of(kinds: [&'static str; 2]) -> Two {
-            let mut views = Views::default();
+        /// In `views`, their fields of the types `kinds`.
+        fn of(mut views: Views, kinds: [&'static str; 2]) -> Two {
             let apps = kinds.map(|kind| Names { kind, ..Names::new(|text| text) });
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
             let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
@@ -2093,6 +2141,19 @@ pub(crate) mod tests {
                 typed.last().map_or("", String::as_str) == text && all.len() == submitted
             });
         }
+    }
+
+    /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
+    #[test]
+    fn a_window_s_pointer_focuses_no_field() {
+        let mut two = Two::of(Views::for_pointer(), ["text"; 2]);
+        two.views.gaze(0, Some(two.field));
+        let rested = Instant::now() + 3 * DWELL;
+        two.until(|_, _| Instant::now() > rested);
+        two.keys(0, &typing("a"));
+        two.keys(0, &[Key::Tab]);
+        two.keys(0, &typing("b"));
+        two.gets(0, "b", 0);
     }
 
     /// The keys go to the view the user types in, wherever the head turns at once, from one of
@@ -2140,7 +2201,7 @@ pub(crate) mod tests {
     /// the head is, until Escape.
     #[test]
     fn a_new_line_ends_no_typing() {
-        let mut two = Two::of(["textarea"; 2]);
+        let mut two = Two::of(Views::default(), ["textarea"; 2]);
         two.on_fields();
         two.keys(0, &[Key::Char('a')]);
         two.keys(1, &[Key::Enter, Key::Char('b'), Key::Enter, Key::Char('c'), Key::Escape]);
@@ -2157,7 +2218,7 @@ pub(crate) mod tests {
     fn no_key_comes_to_a_view_it_is_not_for() {
         let mut random = 7u32;
         for _ in 0..12 {
-            let mut two = Two::of(["text", "textarea"]);
+            let mut two = Two::of(Views::default(), ["text", "textarea"]);
             two.on_fields();
             // Where the user types, and what they typed and submitted in each.
             let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
