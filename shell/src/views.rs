@@ -2759,7 +2759,7 @@ pub(crate) mod tests {
         typed(root, focus, &[])
     }
 
-    /// The same, once `keys` were typed.
+    /// The same, once `keys` were typed, all at once as the monotonic clock began.
     pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
         let root = Box::new(s4_rui::View::new(root).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
@@ -2769,11 +2769,14 @@ pub(crate) mod tests {
             kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
+        let places = go(&mut levels(0, "app", &view, None), &view, &[], Duration::ZERO);
         for &key in keys {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
-        Shown { levels: levels(0, "app", &view, status(false, view.cut())).into(), boxes: Arc::default() }
+        let mut levels = levels(0, "app", &view, status(false, view.cut()));
+        go(&mut levels, &view, &places, Duration::ZERO);
+        Shown { levels: levels.into(), boxes: Arc::default() }
     }
 
     /// A view on the first panel whose app stopped, as a frame shows it.

@@ -558,8 +558,8 @@ impl Drawing<'_> {
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let within = Inside { value, target: target.or(within.target), ..within };
-            let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
-            let what = on.map_or(&item.what, |(_, what)| what);
+            let on = item.turned_on(within.value);
+            let what = on.unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             if target.is_some() && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
@@ -573,6 +573,8 @@ impl Drawing<'_> {
                         let (text, caret) = (self.kept.text(node, &field.value), self.kept.caret(node));
                         self.pen.field(field, text, caret, rect)
                     }
+                    // Drawn by `chosen`, before those beside it.
+                    _ if on.is_some() && target.is_some() && item.motion.is_some() => Some(()),
                     _ => self.pen.draw(what, rect, content, ground, self.focused == Some(i)),
                 };
                 if self.full {
@@ -586,7 +588,7 @@ impl Drawing<'_> {
                     }
                 }
             }
-            if let Some(motion) = item.motion.filter(|_| shown.is_some()) {
+            if let Some(motion) = item.motion.filter(|_| shown.is_some() && target.is_none()) {
                 self.moves(item, motion, drawn, within);
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
@@ -621,11 +623,41 @@ impl Drawing<'_> {
                 },
                 _ => within,
             };
+            if item.value.is_some() {
+                self.chosen(i, item, inside);
+            }
             if let Some(at) = self.inside.get_mut(i) {
                 *at = Some(inside);
             }
         }
         self.close(&mut open, layout.items.len());
+    }
+
+    /// Draws the surface of the one chosen of those in the `item` at `at`, if it is to go over
+    /// from one to another: before them all, to pass under their labels, and apart from the
+    /// focus's ring, which stays.
+    fn chosen(&mut self, at: usize, item: &Item, within: Inside) {
+        let motion = item.node.map(Motion::Goes);
+        let mut items = self.layout.items.iter().enumerate().take(item.end).skip(at);
+        let one = items.find(|(_, one)| {
+            one.press.is_some() && one.motion == motion && one.turned_on(within.value).is_some() && !one.starved
+        });
+        let (Some((n, one)), Some(motion), false) = (one, motion, self.full) else { return };
+        let Some(&What::Box(surface)) = one.turned_on(within.value) else { return };
+        let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
+        self.pen.clip = within.clip;
+        let mut draw = || {
+            if self.focused == Some(n) {
+                self.pen.surface(rect, &Surface { radius, ..Surface::default() }, within.ground, true)?;
+                (rect, radius) = (inset(rect, RING + RING_GAP), radius - RING - RING_GAP);
+            }
+            let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
+            self.pen.surface(rect, &Surface { radius, ..surface }, within.ground, false).map(|()| drawn)
+        };
+        match draw() {
+            Some(drawn) => self.moves(one, motion, drawn, within),
+            None => (self.full, self.view.cut) = (true, true),
+        }
     }
 
     /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by
@@ -636,7 +668,8 @@ impl Drawing<'_> {
         let Level { solid, ink, moving, .. } = &mut self.pen.level;
         let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
         let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
-        let whole = [own, box_around].iter().all(|&rect| intersect(rect, clip) == rect);
+        // But for what rounding leaves.
+        let whole = [own, box_around].map(|rect| inset(rect, 0.01)).iter().all(|&rect| intersect(rect, clip) == rect);
         if (solid.is_empty() && ink.is_empty()) || !whole {
             return;
         }

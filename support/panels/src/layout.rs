@@ -515,6 +515,11 @@ impl Item {
         Item { on: Some((values, on)), ..Item::new(None, off) }
     }
 
+    /// What it is instead by `value`, if it is anything else.
+    pub fn turned_on(&self, value: Option<f64>) -> Option<&What> {
+        self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
+    }
+
     /// The target it is, if any.
     pub fn target(&self) -> Option<Target> {
         self.press.as_ref().map(|press| press.target)

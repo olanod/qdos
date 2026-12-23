@@ -399,6 +399,36 @@ fn what_moves_is_told() {
     assert_eq!([5, 8].map(|rows| movers(page(rows).child(dialog(row(3))))), [[60, 3], [MOVERS - 3, 3]]);
 }
 
+/// The surface of the one chosen of those beside each other moves, under all their labels, and
+/// the focus's ring does not.
+#[test]
+fn what_is_chosen_goes_over_under_the_labels() {
+    let segmented = view::segmented(["Oak", "Pine", "Ash"], 2, |_| ());
+    let tabs = view::tabs(vec!["Oak", "Pine", "Ash"], 2, view::text("Logs"), |_| ()).build();
+    for page in [document(view::column().child(segmented)), document(view::column().child(tabs))] {
+        let layout = Layout::new(&page, SHELL);
+        let ash = around(&layout, "Ash");
+        for focus in [None, ash.target(), around(&layout, "Oak").target()] {
+            let view = drawn(&layout, focus);
+            let Level { solid, ink, moving, .. } = level(&view);
+            let [Moving { solid: middle, ink: ends, motion: Motion::Goes(_), left }] = &moving[..] else {
+                panic!("{moving:?}")
+            };
+            assert!(near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(is_corner), "{moving:?}");
+            let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
+            assert!(quads.all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)), "{focus:?}");
+            let ringed = all(&view).iter().any(|quad| quad.color == Role::Focus.color());
+            assert_eq!(ringed, focus.is_some());
+        }
+    }
+    // Also the last, which may end a rounding past the end of all.
+    for options in 2..20 {
+        let last = view::segmented(vec!["a"; options], options as u32 - 1, |_| ());
+        let view = drawn(&laid_out(&document(view::column().child(last))), None);
+        assert_eq!(level(&view).moving.len(), 1, "{options}");
+    }
+}
+
 /// No more than `max_quads` are made, whatever a document holds, and the view says
 /// it was cut; an item that does not fit is left out whole: a button shows with
 /// its label, or not at all, and is a target only if it shows.
