@@ -192,9 +192,10 @@ pub(crate) fn is_corner(quad: &Quad) -> bool {
 }
 
 /// The quads of a surface with no border: down its middle and either side, and its
-/// corners; and of a pill, which has no sides.
+/// corners; of a pill, which has no sides; and of a pill's border.
 pub(crate) const SURFACE: usize = 3 + 4;
 pub(crate) const PILL: usize = 1 + 4;
+pub(crate) const RIM: usize = 2 + 4;
 
 /// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
 /// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
