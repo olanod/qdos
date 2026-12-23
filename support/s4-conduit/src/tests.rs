@@ -1,4 +1,10 @@
-use std::{ops::ControlFlow, os::fd::OwnedFd, thread};
+use std::{
+    ops::ControlFlow,
+    os::fd::OwnedFd,
+    sync::mpsc::{Receiver, channel},
+    thread,
+    time::Duration,
+};
 
 use qdos::{
     SystemEnd, ToUser, Update,
@@ -52,6 +58,28 @@ impl App for Counter {
             Msg::Hide => self.hidden = true,
             Msg::Grow => self.texts += 1,
         }
+    }
+}
+
+/// The last count another thread told, once the app looks.
+struct Told {
+    told: Receiver<i64>,
+    count: i64,
+}
+
+impl App for Told {
+    type Message = ();
+
+    fn view(&self, _context: &ViewContext) -> View<()> {
+        View::new(view::text(format!("count {}", self.count)))
+    }
+
+    fn update(&mut self, _look: (), _cx: &mut Cx<()>) {
+        self.count = self.told.try_iter().last().unwrap_or(self.count);
+    }
+
+    fn subscriptions(&self) -> Subscriptions<()> {
+        Subscriptions::new().with(woken(|| ()))
     }
 }
 
@@ -707,6 +735,70 @@ fn serve_goes_on_over_a_new_conduit_until_the_shell_fails() {
     assert_eq!(client.fail("the test is over").unwrap(), TrySend::Sent);
     let Err(Error::Failed(e)) = served.join().unwrap() else { panic!("serve went on") };
     assert_eq!((e.code.as_str(), e.message.as_str()), (code::SHELL, "the test is over"));
+}
+
+/// An app woken before the shell has its view looks once it has, and then only as it is woken.
+#[test]
+fn a_woken_app_looks_once_the_shell_sees_the_view() {
+    let (tell, told) = channel();
+    let (socket, view) = pair();
+    let mut server = Server::new(view, Told { told, count: 0 }).unwrap();
+    tell.send(1).unwrap();
+    server.look();
+    assert_eq!(server.timeout(), None);
+    turn(&mut server);
+    let mut client = shell(socket);
+    hello(&mut client, &mut server);
+    assert_eq!(count(&client), 0);
+    assert_eq!(server.timeout(), Some(Duration::ZERO));
+    turn(&mut server);
+    patch(&mut client);
+    assert_eq!(count(&client), 1);
+
+    tell.send(2).unwrap();
+    assert_eq!(server.timeout(), None);
+    turn(&mut server);
+    assert!(client.link.frames.try_recv().unwrap().is_none());
+}
+
+/// An app that did not ask to be woken gets nothing by it, and goes on.
+#[test]
+fn a_wake_the_app_did_not_ask_for_does_nothing() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    server.look();
+    turn(&mut server);
+    assert!(client.link.frames.try_recv().unwrap().is_none());
+    assert_eq!(server.timeout(), None);
+    press(&mut client, "+");
+    turn(&mut server);
+    patch(&mut client);
+    assert_eq!(count(&client), 1);
+}
+
+/// An app looks at what another thread of its own has for it as that wakes it.
+#[test]
+fn a_thread_wakes_the_app() {
+    let (app, system) = pair();
+    let system = SystemEnd::try_from(system).unwrap();
+    system.send(&ToUser::Hello { version: qdos::VERSION }).unwrap();
+    let host = Host::new(System::connect(app).unwrap()).unwrap();
+    let (tell, told) = channel();
+    let says = |count| {
+        tell.send(count).unwrap();
+        host.wake();
+    };
+    let served = host.clone();
+    thread::spawn(move || served.serve("shell", Told { told, count: 0 }));
+    let (socket, view) = pair();
+    let app = "shell".to_string().try_into().unwrap();
+    system.send(&ToUser::Update(Update::Conduit { app, socket: view })).unwrap();
+    let mut client = shell(socket);
+    until(&mut client, |client| client.documents().document().is_some());
+    for last in [3, 5] {
+        (last - 1..=last).for_each(says);
+        until(&mut client, |client| count(client) == last);
+    }
 }
 
 /// xorshift64, from a fixed seed.
