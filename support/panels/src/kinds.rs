@@ -22,6 +22,7 @@ mod avatar;
 mod badge;
 mod button;
 mod card;
+mod form_field;
 mod listbox;
 mod looks;
 mod progress;
@@ -77,7 +78,7 @@ impl Tree {
             CoreWidget::Toast => self.other(node, at),
             CoreWidget::Popover => self.other(node, at),
             CoreWidget::Tooltip => self.other(node, at),
-            CoreWidget::FormField => self.other(node, at),
+            CoreWidget::FormField => self.form_field(node, at),
             CoreWidget::Accordion => self.other(node, at),
             CoreWidget::Tree => self.other(node, at),
             CoreWidget::Breadcrumb => self.other(node, at),

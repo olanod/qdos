@@ -37,6 +37,7 @@ fn views_are_drawn_as_pictures() {
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
         ("cards", drawn_as(cards(), None)),
+        ("form", drawn_as(form(), None)),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -319,6 +320,27 @@ fn app() -> Node<()> {
     let navigation = navigation.navigation_region("Places").unwrap().navigation_home().unwrap();
     let footer = view::status_bar().start(view::text("Copying files")).end(view::text("Saved locally"));
     view::app_shell(content).header(header).navigation(navigation).footer(footer.build()).build()
+}
+
+fn form() -> Node<()> {
+    let field = |label: &'static str, control: Node<()>| view::form_field(control).label(view::text(label));
+    let ways = ["Train", "Bus", "Car", "Bike"]
+        .into_iter()
+        .fold(view::row().gap(1.0), |row, way| row.child(view::button(way, ()).selected(way == "Bus").grow(1.0)));
+    let place = |name: &'static str| view::button(name, ()).expanded(false).into();
+    page("Your trip")
+        .child(field("Travel by", ways.into()).hint(view::text("You can change it later.")).build())
+        .child(field("First night", place("Harbour hotel")).error(view::text("Choose one that is not full.")).build())
+        .child(
+            field("Second night", place("Station hotel"))
+                .invalid(true)
+                .error(view::text("This hotel is full."))
+                .build(),
+        )
+        .child(
+            field("Name", view::field("Ada Moss", |_| ()).into()).hint(view::text("As it is on your ticket.")).build(),
+        )
+        .into()
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a
