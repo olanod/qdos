@@ -2,6 +2,9 @@
 //! button is the glasses' select. The pointer beside the panels, or its other button anywhere,
 //! pulls the ring of them round, as a swipe sideways does; it comes to rest at the nearest
 //! that shows anything, where the keys go.
+//!
+//! Nothing is drawn while nothing changes: the views wake the window as they change, and
+//! [`Front::due`] says whether what is seen of them did.
 
 use std::{
     mem,
@@ -11,7 +14,7 @@ use std::{
 
 use panels::{Gaze, Key};
 use qdos_shell::{
-    clock,
+    Result, clock,
     scene::{PANELS, Scene, Shown, VIEWPORT},
     views::Views,
 };
@@ -24,6 +27,8 @@ use crate::look::Look;
 const SKY: [f32; 4] = [0.30, 0.38, 0.39, 1.0];
 /// How long after a swipe's last step the ring is still held where it is.
 const HELD: Duration = Duration::from_millis(150);
+/// How long until a view that could not be told where the pointer is, is told again.
+const AGAIN: Duration = Duration::from_millis(50);
 
 pub struct Front {
     views: Views,
@@ -35,25 +40,35 @@ pub struct Front {
     pointer: Option<[f32; 2]>,
     pulls: bool,
     held: Instant,
-    /// How far the wheel turned since the last frame, in a panel's pixels.
+    /// How far the wheel turned since the views were told, in a panel's pixels.
     turned: f64,
-    /// When the last frame was.
-    last: Instant,
+    /// When the last frame was that turned the ring, unless it rests.
+    turning: Option<Instant>,
+    drawn: Option<Drawn>,
+}
+
+/// What the window shows: from where, what is seen on each panel, and whether that moves by
+/// the time.
+struct Drawn {
+    look: Look,
+    seen: [Option<Shown>; PANELS],
+    moves: bool,
 }
 
 impl Front {
-    /// A window of `size`, with no views yet.
-    pub fn new(size: [u32; 2]) -> Front {
-        let now = Instant::now();
+    /// A window of `size`, with no views yet. Each calls `wake`, from a thread of its own, once
+    /// a frame may be due for it.
+    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static) -> Front {
         Front {
-            views: Views::for_pointer(),
+            views: Views::for_pointer(wake),
             look: Look::new(size),
             open: [false; PANELS],
             pointer: None,
             pulls: false,
-            held: now,
+            held: Instant::now(),
             turned: 0.0,
-            last: now,
+            turning: None,
+            drawn: None,
         }
     }
 
@@ -115,28 +130,56 @@ impl Front {
         self.views.key(self.look.panel, key);
     }
 
-    /// Gives `draw` what the window shows now.
-    pub fn frame<T>(&mut self, draw: impl FnOnce(&Scene) -> T) -> T {
-        let since = mem::replace(&mut self.last, Instant::now());
-        if !self.pulls && self.last >= self.held {
-            self.look.turn((self.last - since).as_secs_f32());
-        }
+    /// Tells the views what the pointer did, and when the next frame is due: now, if what the
+    /// window shows changed, or later; or not before something else happens.
+    pub fn due(&mut self) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
-        self.views.gaze(panel, gaze);
+        let told = self.views.gaze(panel, gaze);
         let turned = mem::take(&mut self.turned);
         if let Some(gaze) = gaze.filter(|_| turned != 0.0) {
             self.views.scroll(panel, gaze, turned);
         }
-        let shown = self.views.shown();
-        self.open = shown.each_ref().map(Option::is_some);
-        draw(&self.scene(&shown))
+        let now = Instant::now();
+        let seen = self.seen();
+        let same = |(one, other): (&Option<Shown>, &Option<Shown>)| match (one, other) {
+            (Some(one), Some(other)) => one.is(other),
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        let as_drawn =
+            |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
+        if !self.drawn.as_ref().is_some_and(as_drawn) {
+            return Some(now);
+        }
+        let turns = (!self.pulls && !self.look.rests()).then(|| now.max(self.held));
+        turns.into_iter().chain((!told).then(|| now + AGAIN)).min()
     }
 
-    fn scene<'a>(&self, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
-        let now = clock(ClockId::Monotonic);
-        let scene = Scene::new(now, self.look.orientation(), self.look.fov(), None, shown);
-        Scene { background: SKY, reticle: false, ..scene }
+    /// Gives `draw` what the window shows now; it says whether that was shown.
+    pub fn frame(&mut self, draw: impl FnOnce(&Scene) -> Result<bool>) -> Result<()> {
+        let now = Instant::now();
+        let turns = !self.pulls && now >= self.held && !self.look.rests();
+        if let Some(last) = self.turning.filter(|_| turns) {
+            self.look.turn((now - last).as_secs_f32());
+        }
+        self.turning = turns.then_some(now);
+        let seen = self.seen();
+        let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
+        let scene = Scene { background: SKY, reticle: false, ..scene };
+        let moves = scene.moves();
+        let shown = draw(&scene)?;
+        self.drawn = shown.then_some(Drawn { look: self.look, seen, moves });
+        Ok(())
+    }
+
+    /// What shows on the panels that are seen.
+    fn seen(&mut self) -> [Option<Shown>; PANELS] {
+        let mut shown = self.views.shown();
+        self.open = shown.each_ref().map(Option::is_some);
+        (0..).zip(&mut shown).for_each(|(panel, shown)| {
+            shown.take_if(|_| !self.look.sees(panel));
+        });
+        shown
     }
 
     /// The panel under the pointer, of those that show anything, and where on it.
@@ -159,7 +202,6 @@ pub(crate) mod tests {
     };
 
     use qdos::{CONNECTION_FD, System};
-    use qdos_shell::scene::Level;
     use s4_conduit::s4_rui::{self, App, Cx, ListItem, ViewContext, view};
 
     use crate::{apps::Apps, look::tests::seen};
@@ -170,19 +212,25 @@ pub(crate) mod tests {
     /// The longest an app takes to start, or to answer.
     pub const SOON: Duration = Duration::from_secs(20);
 
-    /// A list, which says which row is pressed.
-    struct Rows;
+    /// A list, which says which row is pressed, and has a spinner in its place after the first.
+    struct Rows {
+        waits: bool,
+    }
 
     impl App for Rows {
         type Message = u64;
 
         fn view(&self, _: &ViewContext) -> s4_rui::View<u64> {
+            if self.waits {
+                return s4_rui::View::new(view::column().child(view::spinner()));
+            }
             let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
             s4_rui::View::new(view::list(rows, std::convert::identity).build())
         }
 
         fn update(&mut self, row: u64, _: &mut Cx<u64>) {
             println!("pressed {row}");
+            self.waits = row == 0;
         }
     }
 
@@ -204,7 +252,7 @@ pub(crate) mod tests {
             let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
             // Until the window ends its connection, which it may have before this.
             if let Ok(system) = System::connect(connection) {
-                let _ = s4_conduit::serve(system, "shell", Rows);
+                let _ = s4_conduit::serve(system, "shell", Rows { waits: false });
             }
             if then == "stays" {
                 thread::sleep(Duration::from_secs(3600));
@@ -212,10 +260,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// As many of the app as there are `names`, in a window of `size`, once they show; and the
-    /// rows that each says are pressed.
-    fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Apps, [Receiver<u64>; N]) {
-        let (mut front, mut apps) = (Front::new(size), Apps::default());
+    /// As many of the app as there are `names`, in a window of `size`, once they show and rest;
+    /// when they wake the window; and the rows that each says are pressed.
+    fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
+        let (wake, woken) = channel();
+        let wake = move || {
+            let _ = wake.send(());
+        };
+        let (mut front, mut apps) = (Front::new(size, wake), Apps::default());
         let told = names.map(|name| {
             let (said, stdout) = pipe().unwrap();
             let mut app = app("ends");
@@ -231,14 +283,30 @@ pub(crate) mod tests {
             });
             told
         });
-        let start = Instant::now();
         // Those that only start have no surface yet.
-        let shows = |levels: &&&[Level]| levels.iter().any(|level| !level.solid.is_empty());
-        while front.frame(|scene| scene.world.iter().filter(shows).count()) < N {
-            assert!(start.elapsed() < SOON, "they do not show");
-            thread::sleep(Duration::from_millis(5));
+        let shows = |shown: &&Shown| shown.levels.iter().any(|level| !level.solid.is_empty());
+        while front.views.shown().iter().flatten().filter(shows).count() < N {
+            woken.recv_timeout(SOON).expect("they show");
         }
-        (front, apps, told)
+        rest(&mut front, &woken);
+        (front, woken, apps, told)
+    }
+
+    /// Draws each frame that is due, until none is and the app has not woken the window for a
+    /// while: how many.
+    fn rest(front: &mut Front, woken: &Receiver<()>) -> usize {
+        let mut frames = 0;
+        loop {
+            match front.due() {
+                Some(at) => {
+                    thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+                    front.frame(|_| Ok(true)).unwrap();
+                    frames += 1;
+                }
+                None if woken.recv_timeout(Duration::from_millis(400)).is_err() => return frames,
+                None => {}
+            }
+        }
     }
 
     /// How far down the panel the middle of the `nth` row that shows is.
@@ -249,7 +317,6 @@ pub(crate) mod tests {
     /// Presses what is at `at` on `panel`, in a window of `size`.
     fn click(front: &mut Front, size: [u32; 2], panel: usize, at: [f32; 2]) {
         front.point(Some(seen(&front.look, size, panel, at)));
-        front.frame(|_| ());
         front.press();
         front.release();
     }
@@ -259,11 +326,12 @@ pub(crate) mod tests {
     /// ends with the window.
     #[test]
     fn an_app_is_used_by_mouse_and_keys() {
-        let (mut front, apps, [pressed]) = rows(["rows"], SIZE);
+        let (mut front, _, apps, [pressed]) = rows(["rows"], SIZE);
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(1));
         // Six rows, of two lines each.
         front.wheel(12.0);
+        front.due();
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
         front.key(Key::Down);
@@ -277,7 +345,7 @@ pub(crate) mod tests {
     /// keys from then on.
     #[test]
     fn the_app_clicked_has_the_keys() {
-        let (mut front, _apps, pressed) = rows(["one", "two"], WIDE);
+        let (mut front, woken, _apps, pressed) = rows(["one", "two"], WIDE);
         let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
         for (app, panel) in [(0, 0), (1, beside), (0, 0)] {
             click(&mut front, WIDE, panel, row(1.0));
@@ -287,30 +355,66 @@ pub(crate) mod tests {
                 front.key(Key::Enter);
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
-            front.last -= Duration::from_secs(5);
-            front.frame(|_| ());
+            rest(&mut front, &woken);
             let [x, _] = seen(&front.look, WIDE, panel, [VIEWPORT.pixel_width as f32 / 2.0, 0.0]);
             assert!((x - WIDE[0] as f32 / 2.0).abs() < 1.0, "{app}: {x}");
         }
         assert!(pressed.iter().all(|pressed| pressed.try_recv().is_err()));
     }
 
+    /// Nothing is drawn of an app at rest, nor for a pointer that changes nothing. What it
+    /// rests on, a key, and a new size are drawn, and then nothing again.
+    #[test]
+    fn nothing_is_drawn_at_rest() {
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        assert_eq!(rest(&mut front, &woken), 0);
+        let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, [x, y])));
+        point(&mut front, 200.0, 100.0);
+        assert_eq!(front.due(), None);
+        woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
+        assert!(rest(&mut front, &woken) > 0);
+        point(&mut front, 210.0, 105.0);
+        assert_eq!(rest(&mut front, &woken), 0, "in the same row");
+        front.key(Key::Down);
+        woken.recv_timeout(SOON).expect("the next row has it");
+        assert!(rest(&mut front, &woken) > 0);
+        front.resize([800, 600]);
+        assert_eq!(rest(&mut front, &woken), 1);
+        front.frame(|_| Ok(false)).unwrap();
+        assert_eq!(rest(&mut front, &woken), 1, "as it did not show");
+    }
+
+    /// What moves by itself is drawn on and on, though its app changes nothing.
+    #[test]
+    fn a_spinner_turns() {
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        click(&mut front, SIZE, 0, row(0.0));
+        let mut frames = 0;
+        while frames < 20 {
+            front.frame(|_| Ok(true)).unwrap();
+            frames += 1;
+            if front.due().is_none() {
+                woken.recv_timeout(SOON).expect("it turns");
+                frames = 0;
+            }
+        }
+    }
+
     /// The pointer beside the panels pulls the ring round, and on a panel does not. Let go of,
-    /// it comes back to the one that shows.
+    /// it comes back to the one that shows, and rests.
     #[test]
     fn a_drag_pulls_the_ring() {
-        let (mut front, _apps, _) = rows(["rows"], SIZE);
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        let ahead = |front: &Front| front.look.orientation().rotate([0.0, 0.0, -1.0])[2];
         for (from, pulls) in [([640.0, 400.0], false), ([2.0, 2.0], true)] {
             front.point(Some(from));
             front.press();
             front.point(Some([from[0] + 300.0, from[1]]));
-            front.frame(|_| ());
-            let [_, _, z] = front.look.orientation().rotate([0.0, 0.0, -1.0]);
-            assert_eq!(z > -0.9999, pulls, "{from:?}: {z}");
+            rest(&mut front, &woken);
+            assert_eq!(ahead(&front) > -0.9999, pulls, "{from:?}");
             front.release();
         }
-        front.last -= Duration::from_secs(5);
-        front.frame(|_| ());
-        assert!(front.look.orientation().rotate([0.0, 0.0, -1.0])[2] < -0.9999);
+        assert!(rest(&mut front, &woken) > 10, "a step at a time, though it had rested");
+        assert!(ahead(&front) < -0.9999);
     }
 }
