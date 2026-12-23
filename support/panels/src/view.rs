@@ -286,13 +286,13 @@ impl Pen {
         let caret_on = at.map(|at| lines::on(&all, at));
         let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(all.len().saturating_sub(fit)));
         for (nth, line) in all.into_iter().enumerate().skip(first).take(fit) {
-            let from = top + (above + nth - first) as f32 * high;
+            let y = top + (above + nth - first) as f32 * high;
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, [[left, from], [right, from + high]])?;
+            self.line(shown, look, 0.0, before, [[left, y], [right, y + high]])?;
         }
         Some(())
     }
