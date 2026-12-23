@@ -631,7 +631,7 @@ enum Of {
 
 /// How far in front of the panel a level is, how far from the left what goes over in a node,
 /// or how far out of its level what is to press; and how it came there.
-struct Place {
+pub(crate) struct Place {
     of: Of,
     at: f32,
     went: Went,
@@ -924,6 +924,8 @@ impl Viewer {
             }
             asks
         })?;
+        // The key is down so long, which nothing waits for.
+        self.pressed = Some(now);
         self.deaf = (!self.kept.typing()).then_some(at + DEAF);
         Ok(true)
     }
@@ -992,9 +994,11 @@ impl Viewer {
         // What was pressed before is let go.
         self.kept.release();
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
-        self.pressed = self.kept.pressed().map(|_| now);
-        if self.pressed.is_some() && now >= self.up {
-            self.up = now + HELD;
+        if self.kept.pressed().is_some() {
+            self.pressed = Some(now);
+            if now >= self.up {
+                self.up = now + HELD;
+            }
         }
         self.lost = elsewhere && !self.kept.typing();
         self.taken();
@@ -1036,7 +1040,8 @@ impl Viewer {
     fn come_up(&mut self, now: Instant) {
         if self.pressed.take_if(|at| now >= *at + HELD).is_some() {
             self.kept.release();
-            if self.draw() {
+            let came_up = self.pad.as_mut().is_some_and(Pad::release);
+            if self.draw() || came_up {
                 self.hand_over(false);
             }
         }
@@ -1115,12 +1120,13 @@ impl Viewer {
             Some(Laid { view, .. }) => {
                 let status = status(ended, self.asked, self.says_lost, cut);
                 let mut levels = levels(self.panel, &self.app, view, status);
-                self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
+                let now = clock(ClockId::Monotonic);
+                self.places = go(&mut levels, view.levels(), &self.places, now);
                 if ended {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
-                levels.extend(self.pad.as_ref().map(|pad| pad.level(self.panel)));
+                levels.extend(self.pad.as_mut().map(|pad| pad.level(self.panel, now)));
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
             None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
@@ -1181,9 +1187,9 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Has what is elsewhere in `levels`, those of `view`, than in the `places` it had, go there
-/// from `now`, and a level that is new rise from the panel: the places now.
-fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
+/// Has what is elsewhere in `levels`, those `drawn`, than in the `places` it had, go there from
+/// `now`, and a level that is new rise from the panel: the places now.
+pub(crate) fn go(levels: &mut [Level], drawn: &[panels::Level], places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
     // How what is `at` a place came there: if it is new, from as far away as `first`; and from
     // no further to the right than `most`.
@@ -1197,7 +1203,7 @@ fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec
         there.push(Place { of, at, went });
         went
     };
-    for (level, on) in levels.iter_mut().zip(view.levels()) {
+    for (level, on) in levels.iter_mut().zip(drawn) {
         level.rose = on.node.map_or(level.rose, |node| came(Of::Level(node), on.height, -on.height, f32::INFINITY));
         for (moving, goes) in &mut level.moving {
             if let Motion::Goes(node) = moving.motion {
@@ -2760,10 +2766,13 @@ pub(crate) mod tests {
             }
         }
 
-        /// The keys on the screen, as handed over: the last level, if it is theirs.
-        fn pad(&self) -> Option<Level> {
-            let (last, pad) = (lock(&self.viewer.shared).shown.levels.last().cloned(), self.viewer.pad.as_ref()?);
-            last.filter(|last| *last == pad.level(0))
+        /// The keys on the screen, as handed over, each where it goes: the last level, if it is
+        /// theirs.
+        fn pad(&mut self) -> Option<Level> {
+            let there = |level| Level { rising: Vec::new(), ..level };
+            let last = lock(&self.viewer.shared).shown.levels.last().cloned().map(there);
+            let pad = there(self.viewer.pad.as_mut()?.level(0, clock(ClockId::Monotonic)));
+            last.filter(|last| *last == pad)
         }
     }
 
@@ -2792,6 +2801,41 @@ pub(crate) mod tests {
         assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
         steps.tap(&["Enter"]);
         assert!(steps.viewer.pad.is_none());
+    }
+
+    /// A key goes down as it is pressed, and comes up by itself. The next press waits for neither,
+    /// nor does what the app shows of them.
+    #[test]
+    fn a_key_goes_down_and_comes_up() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.press(0);
+        let start = steps.past_deaf() + 10 * HELD;
+        let rising = |steps: &Steps| {
+            let shown = &lock(&steps.viewer.shared).shown;
+            let keys = shown.levels.last().unwrap().rising.iter();
+            keys.map(|(key, went)| (key.is_down(), went.from > 0.0)).collect::<Vec<_>>()
+        };
+        let h = at(steps.viewer.pad.as_ref().unwrap(), "h");
+        steps.viewer.input(&mut steps.client, [Input::Gaze(Some(h))], start).unwrap();
+        // It comes nearer for the ring, and goes down from there.
+        assert_eq!(rising(&steps), [(false, false)]);
+        steps.press_at(h, start);
+        assert_eq!(rising(&steps), [(true, true)]);
+        // At once after the first: that comes up as this goes down.
+        steps.press_at(at(steps.viewer.pad.as_ref().unwrap(), "a"), start + HELD / 4);
+        let mut both = rising(&steps);
+        both.sort();
+        assert_eq!(both, [(false, false), (true, true)]);
+        assert!(steps.viewer.up <= start);
+        steps.settle();
+        steps.lay_out();
+        assert!(shows(&steps, "ha") && rising(&steps).contains(&(true, true)));
+        steps.viewer.come_up(start + HELD);
+        assert!(rising(&steps).contains(&(true, true)));
+        steps.viewer.come_up(start + HELD / 4 + HELD);
+        assert!(rising(&steps).iter().all(|&key| key == (false, false)));
+        assert_eq!(joins.0.lock().unwrap().name, "ha");
     }
 
     /// A word that is pressed completes the one typed, with a space, which goes again at the end;
@@ -3984,7 +4028,7 @@ pub(crate) mod tests {
         let left = |on: usize| views[on].levels()[0].moving[0].left;
         let mut went = |on: usize, now| {
             let mut levels = levels(0, "app", &views[on], None);
-            places = go(&mut levels, &views[on], &places, Duration::from_millis(now));
+            places = go(&mut levels, views[on].levels(), &places, Duration::from_millis(now));
             levels[0].moving[0].1
         };
         let far = left(1) - left(0);
@@ -3998,9 +4042,9 @@ pub(crate) mod tests {
 
         // It doesn't come from where a level of the same node was.
         let dialog = laid_out(view::dialog().header(view::text("Heater")).on_dismiss(()).build());
-        let places = go(&mut levels(0, "app", &dialog, None), &dialog, &[], Duration::ZERO);
+        let places = go(&mut levels(0, "app", &dialog, None), dialog.levels(), &[], Duration::ZERO);
         let mut levels = levels(0, "app", &views[0], None);
-        go(&mut levels, &views[0], &places, Duration::from_secs(1));
+        go(&mut levels, views[0].levels(), &places, Duration::from_secs(1));
         assert_eq!(levels[0].moving[0].1.from, 0.0);
     }
 
@@ -4033,7 +4077,7 @@ pub(crate) mod tests {
             for (late, (on, wide)) in (0..).zip(drawn) {
                 let view = view(on, wide);
                 last = levels(0, "app", &view, None);
-                places = go(&mut last, &view, &places, late * Duration::from_millis(10));
+                places = go(&mut last, view.levels(), &places, late * Duration::from_millis(10));
             }
             let (levels, since) = (last, Duration::from_millis(20));
             let [from, to] = across(&levels, since, &[Role::Surface]);
@@ -4577,26 +4621,34 @@ pub(crate) mod tests {
             kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
-        let places = go(&mut levels(0, "app", &view, None), &view, &[], Duration::ZERO);
+        let places = go(&mut levels(0, "app", &view, None), view.levels(), &[], Duration::ZERO);
         for &key in keys {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
         let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
-        go(&mut levels, &view, &places, Duration::ZERO);
+        go(&mut levels, view.levels(), &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
     }
 
     /// The keys on the screen over `Joins`: by its name or its password, once `labels` were
-    /// pressed, as `orientation` turns the head, all risen to where it rests.
-    pub(crate) fn tapped(field: usize, labels: &[&str], orientation: glasses::Quat) -> Shown {
+    /// pressed, the last still `down` or not, as `orientation` turns the head, all risen to where
+    /// it rests.
+    pub(crate) fn tapped(field: usize, labels: &[&str], down: bool, orientation: glasses::Quat) -> Shown {
         let mut steps = Steps::new(Joins::default());
         steps.press(field);
         steps.tap(labels);
+        if !down {
+            steps.viewer.come_up(Instant::now() + HELD);
+        }
         let gaze = Input::Gaze(scene::gaze(orientation, orientation, 0));
         steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
         let mut shown = lock(&steps.viewer.shared).shown.clone();
-        shown.levels = shown.levels.iter().map(|level| Level { rose: Went::default(), ..level.clone() }).collect();
+        let there = |level: &Level| {
+            let rising = level.rising.iter().map(|(raised, _)| (raised.clone(), Went::default())).collect();
+            Level { rose: Went::default(), rising, ..level.clone() }
+        };
+        shown.levels = shown.levels.iter().map(there).collect();
         shown
     }
 
@@ -4614,7 +4666,7 @@ pub(crate) mod tests {
             }
             view = layout.draw(&mut kept);
             let (mut levels, now) = (levels(0, "app", &view, None), Duration::from_millis(now));
-            places = go(&mut levels, &view, &places, now);
+            places = go(&mut levels, view.levels(), &places, now);
             levels[0].rising.iter().map(|(raised, went)| (raised.out, went.away(now))).collect::<Vec<_>>()
         };
         let [(high, lift)] = after(Some(Key::Tab), 1000)[..] else { panic!() };

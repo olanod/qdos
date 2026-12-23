@@ -164,6 +164,7 @@ fn the_keys_are_drawn_as_pictures() {
         ("keys-open", 0, &[][..], [0.0, 4.0]),
         ("keys-from-the-field", 0, &typed, [10.0, 4.0]),
         ("keys-words", 0, &typed, [0.0, 1.0]),
+        ("keys-down", 0, &typed, [2.0, -1.0]),
         ("keys-left", 0, &typed, [4.6, 0.0]),
         ("keys-middle", 0, &typed, [0.0, -1.0]),
         ("keys-right", 0, &typed, [-4.6, -1.0]),
@@ -173,7 +174,7 @@ fn the_keys_are_drawn_as_pictures() {
     ] {
         let turn = |v: [f32; 3]| Quat::from_rotation_vector(v.map(f32::to_radians));
         let orientation = turn([0.0, left, 0.0]) * turn([up, 0.0, 0.0]);
-        let shown = tapped(field, labels, orientation);
+        let shown = tapped(field, labels, name == "keys-down", orientation);
         let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
         seen(&card, &gpu, name, orientation, &panels);
     }
