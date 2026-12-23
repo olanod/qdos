@@ -1,10 +1,10 @@
 //! Pictures: the PNG files an app sends the shell, read as untrusted input into pixels a GPU can
 //! take.
 //!
-//! **Which PNG a picture may be:** grey, RGB, RGBA or with a palette, 8 bits a channel, not
-//! interlaced, each side at most [`MAX_SIDE`] pixels and [`MAX_PIXELS`] in all. A palette's colours
-//! may be see-through; a single colour that stands for it (`tRNS` without a palette) may not be there.
-//! Its colours are taken as sRGB, whatever it says of them.
+//! **Which PNG a picture may be:** grey or RGB, with alpha or not, or with a palette, 8 bits a
+//! channel, not interlaced, each side at most [`MAX_SIDE`] pixels and [`MAX_PIXELS`] in all. A
+//! palette's colours may be see-through; a single colour that stands for it (`tRNS` without a
+//! palette) may not be there. Its colours are taken as sRGB, whatever it says of them.
 //!
 //! No CRC is checked: whoever sent the file said its hash, which is for the caller to compare.
 
@@ -67,8 +67,9 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
     let bytes = match color {
         0 | 3 => 1,
         2 => 3,
+        4 => 2,
         6 => 4,
-        _ => return Err(Refused("is neither grey, RGB, RGBA nor with a palette")),
+        _ => return Err(Refused("is of no kind that PNG has")),
     };
 
     let (mut colors, mut opaque, mut data) = (None, None, Vec::new());
@@ -108,6 +109,7 @@ pub fn read(file: &[u8], [width, height]: [u32; 2]) -> Result<Picture, Refused> 
         match color {
             0 => pixels.extend(row.iter().map(|&grey| [grey, grey, grey, 255])),
             2 => pixels.extend(row.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 255])),
+            4 => pixels.extend(row.as_chunks().0.iter().map(|&[grey, a]| pixel([grey, grey, grey, a]))),
             6 => pixels.extend(row.as_chunks().0.iter().map(|&rgba| pixel(rgba))),
             _ => {
                 for &nth in &*row {

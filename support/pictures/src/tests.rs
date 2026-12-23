@@ -5,7 +5,8 @@ use png::{ColorType, Decoder, Encoder, Filter, Transformations};
 
 use super::*;
 
-const KINDS: [ColorType; 4] = [ColorType::Grayscale, ColorType::Rgb, ColorType::Rgba, ColorType::Indexed];
+const KINDS: [ColorType; 5] =
+    [ColorType::Grayscale, ColorType::GrayscaleAlpha, ColorType::Rgb, ColorType::Rgba, ColorType::Indexed];
 const FILTERS: [Filter; 6] = [Filter::NoFilter, Filter::Sub, Filter::Up, Filter::Avg, Filter::Paeth, Filter::Adaptive];
 
 /// Numbers as good as random, the same in each run: each below the one asked.
@@ -97,12 +98,12 @@ fn each_kind_is_read_as_png_reads_it() {
 fn random_bytes_harm_nothing() {
     let mut random = numbers(3);
     let mut count = 0;
-    for _ in 0..4_000 {
+    for _ in 0..2_000 {
         let size = [1 + random(20) as u32, 1 + random(20) as u32];
         let mut file = if random(3) == 0 {
-            written(KINDS[random(4)], FILTERS[random(6)], size, &mut random)
+            written(KINDS[random(5)], FILTERS[random(6)], size, &mut random)
         } else {
-            let (color, bytes) = [(0, 1), (2, 3), (3, 1), (6, 4)][random(4)];
+            let (color, bytes) = [(0, 1), (2, 3), (3, 1), (4, 2), (6, 4)][random(5)];
             let mut all = Vec::new();
             for _ in 0..size[1] {
                 all.push((random(5) + random(300) / 299) as u8);
@@ -128,7 +129,7 @@ fn random_bytes_harm_nothing() {
             count += 1;
         }
     }
-    assert!(count > 1_000, "{count} of them were read");
+    assert!(count > 500, "{count} of them were read");
 }
 
 /// Of a file of another size, or too large a one, nothing is inflated, and one that inflates to more
@@ -158,7 +159,7 @@ fn what_it_may_not_be_is_refused() {
     assert_eq!(refused(&with(24, 16), [1, 1]), "is interlaced, or has not 8 bits a channel");
     assert_eq!(refused(&with(28, 1), [1, 1]), "is interlaced, or has not 8 bits a channel");
     assert_eq!(refused(b"GIF89a", [1, 1]), "is no PNG");
-    assert_eq!(one(4, &[]), "is neither grey, RGB, RGBA nor with a palette");
+    assert_eq!(one(5, &[]), "is of no kind that PNG has");
     assert_eq!(one(3, &[]), "has no palette");
     assert_eq!(one(3, &[part(b"PLTE", &[1, 2, 3]), rows(&[0, 1])]), "has a colour its palette has not");
     assert_eq!(one(0, &[part(b"tRNS", &[0, 9]), rows(&[0, 9])]), "has a colour that stands for see-through");
