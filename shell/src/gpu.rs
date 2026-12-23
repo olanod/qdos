@@ -224,7 +224,8 @@ impl Gpu {
             let commands = device.create_command_pool(&pool, None).map_err(failed("creating the command pool"))?;
             let size = [atlas.width, atlas.height];
             let view = upload(&device, &memory, queue, commands, ATLAS_FORMAT, size, &[atlas.texels])?;
-            let (texture_layout, texture_set) = descriptors(&device, &[view], &linear(vk::SamplerAddressMode::CLAMP_TO_EDGE))?;
+            let sampler = linear(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+            let (texture_layout, texture_set) = descriptors(&device, &[view], &sampler)?;
             let render_pass = render_pass(&device)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));

@@ -4,8 +4,8 @@
 //! that shows anything, where the keys go.
 //!
 //! While nothing changes, only the world behind the panels, if there is one, goes on, a few
-//! pictures a second, and none while the window is hidden. The views wake the window as they change, and
-//! [`Front::due`] says whether what is seen of them did.
+//! pictures a second, and none while the window is hidden. The views wake the window as they
+//! change, and [`Front::due`] says whether what is seen of them did.
 
 use std::{
     array, mem,
@@ -23,7 +23,7 @@ use rustix::time::ClockId;
 
 use crate::look::Look;
 
-/// The colour behind the panels until the world is made: about its sky's.
+/// The colour behind the panels without a world, or until it is made: about its sky's.
 const SKY: [f32; 4] = [0.80, 0.90, 0.89, 1.0];
 /// How long until the world behind the panels is drawn again. Its clouds drift, and the shade on
 /// its floor sways, by a pixel or two at most in that time, and their edges are soft. It is also
