@@ -565,7 +565,7 @@ pub(crate) struct Item {
     /// What it is instead, while the value it goes by, as the user last gave it, is one of
     /// these.
     pub on: Option<(RangeInclusive<f64>, What)>,
-    /// How it moves, if it does.
+    /// How it moves, if it does: what is to press does not move itself, see [`Motion::Goes`].
     pub motion: Option<Motion>,
     /// The item it is in, and one past the last item in it.
     pub parent: Option<usize>,

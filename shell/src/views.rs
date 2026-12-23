@@ -714,7 +714,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
     // How what is `at` a place came there: if it is new, from as far away as `first`; and from
-    // no further than `most`.
+    // no further to the right than `most`.
     let mut came = |of, at, first, most: f32| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
@@ -799,7 +799,7 @@ pub(crate) mod tests {
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, NodeId, Route, Value, VirtualizationSpec,
+            Document, NodeId, Route, Value, VirtualizationSpec, WidgetInstance,
             spatial::{Transform, poses::Pose},
         },
         s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
@@ -1005,9 +1005,7 @@ pub(crate) mod tests {
     fn a_full_panel_is_within_its_share() {
         let dots = |_| view::column::<()>().text(".".repeat(300)).build().height_units(0.0);
         let root = (0..40).map(dots).fold(view::column(), |column, line| column.child(line));
-        let root = Box::new(s4_rui::View::new(root).into_protocol());
-        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let view = Layout::new(&document, VIEWPORT).draw(&mut Kept::default());
+        let view = drawn(s4_rui::View::new(root).into_protocol());
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
@@ -2231,10 +2229,9 @@ pub(crate) mod tests {
     #[test]
     fn a_knob_goes_over() {
         let laid_out = |child: s4_rui::Node<()>| {
-            let mut root = Box::new(s4_rui::View::new(view::column().child(child)).into_protocol());
+            let mut root = s4_rui::View::new(view::column().child(child)).into_protocol();
             root.children[0].id = 7;
-            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
+            drawn(root)
         };
         let switch = |on| laid_out(view::switch("Heater", on, |_| ()));
         let (views, mut places) = ([switch(false), switch(true)], Vec::new());
@@ -2265,19 +2262,15 @@ pub(crate) mod tests {
     /// it comes from, and also if the box is narrower in another drawing.
     #[test]
     fn what_goes_over_stays_in_its_box() {
-        let laid_out = |root: s4_rui::Node<()>| {
-            let root = Box::new(s4_rui::View::new(root).into_protocol());
-            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
-        };
+        let laid_out = |child| drawn(s4_rui::View::<()>::new(view::column().child(child)).into_protocol());
         let tabs = |on, _| {
             let labels = vec!["Conversations and threads", "Files", "Info"];
             let tabs = view::tabs(labels, on, view::text("Seeds"), |_| ()).build();
-            laid_out(view::column().child(view::dialog().body(tabs).build()).into())
+            laid_out(view::dialog().body(tabs).build())
         };
         let segmented = |on, wide| {
             let options = ["A rather long name"; 5];
-            laid_out(view::column().child(view::segmented(options, on, |_| ()).width_units(wide)).into())
+            laid_out(view::segmented(options, on, |_| ()).width_units(wide))
         };
         // From the least to the greatest of the pixels across, of what has one of `roles`.
         let across = |levels: &[Level], now, roles: &[Role]| {
@@ -2298,6 +2291,8 @@ pub(crate) mod tests {
             }
             let (levels, since) = (last, Duration::from_millis(20));
             let [from, to] = across(&levels, since, &[Role::Surface]);
+            // The box is a border wider than its fill, which is what is found here: 2 pixels, and
+            // 1 to spare.
             for late in 0..=13 {
                 let [left, right] = across(&levels, since + late * Duration::from_millis(10), &[Role::Accent]);
                 assert!(from - 3.0 < left && right < to + 3.0, "{drawn:?}, {late}: {left} {right} in {from} {to}");
@@ -2811,6 +2806,15 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&again.levels, &back.levels) && again.boxes[..] != back.boxes[..]);
     }
 
+    /// What `root` is laid out as, and as it is drawn at first.
+    fn laid_out(root: WidgetInstance) -> Layout {
+        let (route, root) = (Route::root(), Box::new(root));
+        Layout::new(&Document { document: 1, route, revision: 1, input_ack: 0, root, focus: None }, VIEWPORT)
+    }
+    fn drawn(root: WidgetInstance) -> View {
+        laid_out(root).draw(&mut Kept::default())
+    }
+
     /// The view `root` on the first panel, as a frame shows it, with the focus on the
     /// target `focus`, in their order, if any.
     pub(crate) fn drawn_as(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>) -> Shown {
@@ -2819,9 +2823,7 @@ pub(crate) mod tests {
 
     /// The same, once `keys` were typed, all at once as the monotonic clock began.
     pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
-        let root = Box::new(s4_rui::View::new(root).into_protocol());
-        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let (layout, mut kept) = (Layout::new(&document, VIEWPORT), Kept::default());
+        let (layout, mut kept) = (laid_out(s4_rui::View::new(root).into_protocol()), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
             kept.focus_on(Some(view.targets()[focus].0));

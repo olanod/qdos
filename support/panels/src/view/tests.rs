@@ -417,10 +417,12 @@ fn what_is_chosen_goes_over_under_the_labels() {
             };
             assert!(near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(is_corner), "{moving:?}");
             let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
-            assert!(quads.all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)), "{focus:?}");
+            assert!(
+                quads.clone().all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)),
+                "{focus:?}"
+            );
             // Within the ring, if that is around it.
             let clear = if focus == ash.target() { inset(ash.rect, RING + RING_GAP) } else { ash.rect };
-            let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
             assert!(quads.all(|quad| intersect(quad.rect, inset(clear, -0.01)) == quad.rect), "{focus:?}");
             let ringed = all(&view).iter().any(|quad| quad.color == Role::Focus.color());
             assert_eq!(ringed, focus.is_some());
