@@ -39,17 +39,17 @@ pub struct Settings {
     pub least: [u32; 2],
 }
 
-impl Default for Settings {
+impl Settings {
     /// Of a size where a panel's text is easy to read, and the least still is.
-    fn default() -> Settings {
-        Settings { title: "qdos".into(), id: "qdos".into(), size: [1280, 800], least: [800, 600] }
+    pub fn new(title: &str, id: &str) -> Settings {
+        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600] }
     }
 }
 
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
-/// window until it is closed, which ends them, or all have ended. Should one have crashed, the
-/// window then says so, and this fails once it is closed.
-pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl Into<String>, Command)>) -> Result<()> {
+/// window until it is closed, which ends them, or all have ended. Should one have crashed, this
+/// then fails, and the window says so once none is left.
+pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
@@ -65,11 +65,11 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl Into<String>
         failed: None,
     };
     for (name, app) in apps {
-        let name = name.into();
-        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
+        let name = name.as_ref();
+        shell.front.connect(name, shell.apps.start(name, app, wake.clone())?);
     }
     events.run_app(&mut shell)?;
-    shell.failed.map_or(Ok(()), Err)
+    shell.failed.map_or_else(|| shell.apps.went(), Err)
 }
 
 /// The shell, and its window once the desktop lets it open.
@@ -80,7 +80,7 @@ struct Shell {
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
-    /// What went wrong, if anything did.
+    /// What ended it, if not the user or its apps.
     failed: Option<Box<dyn Error>>,
 }
 
@@ -138,13 +138,11 @@ impl ApplicationHandler for Shell {
     /// After whatever happened: closes the window once all apps ended, or says that one crashed;
     /// and asks for a frame if one is due, but of a window with no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
-        match self.apps.reap() {
-            Some(Ok(())) => return desktop.exit(),
-            Some(Err(e)) if self.failed.is_none() => {
-                self.front.say(&e.to_string());
-                self.failed = Some(e);
+        if self.apps.reap() {
+            match self.apps.went() {
+                Ok(()) => return desktop.exit(),
+                Err(e) => self.front.say(&e.to_string()),
             }
-            _ => {}
         }
         let Some(Open { window, .. }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
@@ -176,7 +174,7 @@ impl Open {
     fn new(Settings { title, id, size, least }: &Settings, desktop: &ActiveEventLoop) -> Result<Open> {
         let [size, least] = [size, least].map(|&size| LogicalSize::<u32>::from(size));
         let window = Window::default_attributes().with_title(title).with_inner_size(size).with_min_inner_size(least);
-        // On X11 too.
+        // The class on X11 too.
         let window = window.with_name(id, id);
         let window = desktop.create_window(window).map_err(failed("opening a window"))?;
         let (display, handle) = (window.display_handle()?.as_raw(), window.window_handle()?.as_raw());

@@ -17,7 +17,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: qdos-window <an app's program>…");
         return ExitCode::FAILURE;
     }
-    match qdos_window::run(Settings::default(), apps) {
+    match qdos_window::run(Settings::new("qdos", "qdos"), apps) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

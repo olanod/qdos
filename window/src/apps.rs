@@ -75,23 +75,25 @@ impl Apps {
         Ok(view)
     }
 
-    /// Lets go of those that ended. Once none runs, says whether all ended well, or else
-    /// fails with which did not.
-    pub fn reap(&mut self) -> Option<Result<()>> {
-        let crashed = &mut self.crashed;
-        self.running.retain_mut(|App { name, process, .. }| match process.try_wait() {
-            Ok(Some(how)) if !how.success() => {
+    /// Lets go of those that ended, noting a crash: whether the last just did.
+    pub fn reap(&mut self) -> bool {
+        let ran = !self.running.is_empty();
+        self.running.retain_mut(|App { name, process, .. }| {
+            let ended = process.try_wait();
+            if let Ok(Some(how)) = ended
+                && !how.success()
+            {
                 eprintln!("App {name} ended: {how}");
-                crashed.get_or_insert(mem::take(name));
-                false
+                self.crashed.get_or_insert(mem::take(name));
             }
-            ended => matches!(ended, Ok(None)),
+            matches!(ended, Ok(None))
         });
-        let went = match &self.crashed {
-            Some(name) => Err(format!("{name} stopped unexpectedly").into()),
-            None => Ok(()),
-        };
-        self.running.is_empty().then_some(went)
+        ran && self.running.is_empty()
+    }
+
+    /// Whether all that ended did so well; or fails with the first that did not.
+    pub fn went(&self) -> Result<()> {
+        self.crashed.as_ref().map_or(Ok(()), |name| Err(format!("{name} stopped unexpectedly").into()))
     }
 }
 
@@ -99,8 +101,10 @@ impl Drop for Apps {
     fn drop(&mut self) {
         self.running.iter_mut().for_each(|app| app.system = None);
         let until = Instant::now() + ENDS;
-        while self.reap().is_none() && Instant::now() < until {
+        while !self.running.is_empty() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
+            // Not a crash, whatever it returns: it was asked to end.
+            self.running.retain_mut(|app| matches!(app.process.try_wait(), Ok(None)));
         }
         for App { process, .. } in &mut self.running {
             let _ = process.kill();
@@ -148,20 +152,21 @@ mod tests {
         assert!(start.elapsed() < ENDS);
     }
 
-    /// An app that ends by itself wakes the window, and leaves nothing behind while others run.
+    /// An app that crashes wakes the window, which knows, and leaves nothing behind while others
+    /// run.
     #[test]
-    fn an_app_that_ends_is_gone() {
+    fn an_app_that_crashes_is_gone() {
         let mut apps = Apps::default();
         let (wake, woken) = channel();
         let _long = apps.start("long", app("stays"), || ()).unwrap();
-        let _short = apps.start("short", short(), move || wake.send(()).unwrap()).unwrap();
+        let _short = apps.start("short", app("fails"), move || wake.send(()).unwrap()).unwrap();
         let processes = processes(&apps);
         woken.recv_timeout(SOON).unwrap();
-        assert!(apps.reap().is_none());
+        assert!(!apps.reap() && apps.went().is_err());
         assert_eq!([0, 1].map(|n| processes[n].exists()), [true, false]);
     }
 
-    /// Once the last ended, it is known whether one crashed, and which, whichever was last.
+    /// The last to end is told of once, and then which crashed first, whichever was last.
     #[test]
     fn the_last_to_end_tells_how_it_went() {
         for (programs, went) in [
@@ -174,9 +179,10 @@ mod tests {
                 let (wake, woken) = channel();
                 apps.start(&format!("app {n}"), program, move || wake.send(()).unwrap()).unwrap();
                 woken.recv_timeout(SOON).unwrap();
-                apps.reap();
+                assert!(apps.reap());
             }
-            assert_eq!(apps.reap().unwrap().err().map(|e| e.to_string()).as_deref(), went);
+            assert!(!apps.reap());
+            assert_eq!(apps.went().err().map(|e| e.to_string()).as_deref(), went);
         }
     }
 
