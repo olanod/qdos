@@ -134,8 +134,8 @@ pub enum Update {
         fd: OwnedFd,
     },
     /// A display card (`display::Event::Ready`), and a lease of it, which holds
-    /// every CRTC and connector the card had then. It ends before the card's `Lost`
-    /// comes.
+    /// every CRTC, connector and plane the card had then. It ends before the card's
+    /// `Lost` comes.
     Display {
         info: display::DisplayInfo,
         #[serde(with = "conduits::fd")]

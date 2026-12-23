@@ -394,9 +394,11 @@ fn render_nodes(dri: &Path) -> io::Result<Vec<PathBuf>> {
 /// Opens `device` for an app; returns the open file the daemon keeps and the
 /// descriptor to send. An input device is opened read-only and non-blocking, and a
 /// copy of that open file is sent. A card's open file is its master, which leases
-/// every CRTC and connector the card has, and the lessee is sent. Glasses' device
-/// is opened read-write and claims its model's interfaces ([`glasses::open`]), and a
-/// copy of that open file is sent.
+/// every CRTC, connector and overlay plane the card has, and the lessee is sent: as
+/// the master never turns the atomic API on, it is shown the overlay planes alone, and
+/// the kernel leases a CRTC with its primary and cursor planes. Glasses' device is
+/// opened read-write and claims its model's interfaces ([`glasses::open`]), and a copy
+/// of that open file is sent.
 fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
     match device {
         Device::Input(id) => {
@@ -406,7 +408,8 @@ fn open(device: &Device) -> io::Result<(OwnedFd, OwnedFd)> {
         Device::Card(card) => {
             let master = rusty_drm::open(format!("/dev/dri/{card}"))?;
             let rusty_drm::Resources { crtcs, connectors } = rusty_drm::resources(&master)?;
-            let lessee = rusty_drm::create_lease(&master, &[crtcs, connectors].concat())?;
+            let overlays = rusty_drm::planes(&master)?;
+            let lessee = rusty_drm::create_lease(&master, &[crtcs, connectors, overlays].concat())?;
             Ok((master, lessee))
         }
         Device::Glasses(name) => glasses::open(name),
