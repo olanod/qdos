@@ -38,7 +38,11 @@ impl Tree {
         };
         let content = self.group(content, middle)?;
         self.slot(node, "content", 1.0, Role::Text, content)?;
-        self.slot(node, "footer", SMALL, Role::Muted, inside)
+        if node.child_in("footer").is_some() {
+            self.line(None, inside)?;
+            self.slot(node, "footer", SMALL, Role::Muted, inside)?;
+        }
+        Some(())
     }
 }
 

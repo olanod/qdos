@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// What is between its parts, in lines.
-const GAP: f32 = 0.75;
+const GAP: f32 = 0.5;
 
 impl Tree {
     pub(super) fn card(&mut self, node: &WidgetInstance, at: At) -> Option<()> {

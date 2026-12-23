@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// How wide each bar is of the whole, in turn, as the lines of a paragraph are.
-const WIDTHS: [f32; 4] = [0.94, 1.0, 0.88, 0.6];
+const WIDTHS: [f32; 3] = [1.0, 0.85, 0.6];
 /// How high a bar is, in lines.
 const HIGH: f32 = 0.5;
 

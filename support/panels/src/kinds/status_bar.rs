@@ -1,4 +1,4 @@
-//! `s4.status-bar`: small text in a strip: at its start, in its middle, and at its end.
+//! `s4.status-bar`: small text in a row: at its start, in its middle, and at its end.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, Style};
@@ -6,26 +6,21 @@ use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercenta
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Item, Surface, Tree, What},
 };
 
-/// What is above and below its text, in lines, and beside it and between its parts, in `ch`.
-const ABOVE: f32 = 0.25;
-const BESIDE: f32 = 1.0;
+/// What is between its parts, in `ch`.
 const GAP: f32 = 2.0;
 
 impl Tree {
     pub(super) fn status_bar(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Metrics { ch, line, .. } = self.metrics;
         let mut style = Style {
             flex_direction: FlexDirection::Row,
             align_items: Some(AlignItems::CENTER),
-            padding: padding(BESIDE * ch, ABOVE * line),
             ..self.style(node.layout, at)
         };
-        style.gap.width = LengthPercentage::length(GAP * ch);
-        let strip = What::Box(Surface { fill: Some(Role::Surface), border: None, radius: ROW_RADIUS * line });
-        let inside = self.add(Item::new(Some(node.id), strip), style, at)?;
+        style.gap.width = LengthPercentage::length(GAP * self.metrics.ch);
+        let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
         // With a middle, its sides are as wide as each other, so that it is in the middle.
         let sides = if node.child_in("center").is_some() { Dimension::length(0.0) } else { Dimension::auto() };
         for (slot, grow, basis, justify) in [

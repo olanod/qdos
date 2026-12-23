@@ -1,4 +1,5 @@
-//! `s4.badge`: a small label in a pill, a line high, with its tone's icon before it.
+//! `s4.badge`: a small label in a pill, a line high, with its tone's icon before it,
+//! and quiet if it has none.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, LengthPercentage, Size, Style};
@@ -25,10 +26,12 @@ impl Tree {
         let seat = self.seat(node, at)?;
         let pill = What::Box(Surface { radius: line, ..PLATE });
         let inside = self.add(Item::new(None, pill), style, seat)?;
-        if let Some((icon, role)) = tone(node) {
+        let tone = tone(node);
+        if let Some((icon, role)) = tone {
             self.icon(What::Icon(icon, role), em, inside)?;
         }
-        let label = self.text(node.text("label").unwrap_or_default(), SMALL * em, Role::Text);
+        let role = if tone.is_some() { Role::Text } else { Role::Muted };
+        let label = self.text(node.text("label").unwrap_or_default(), SMALL * em, role);
         self.part(label, inside)
     }
 }
