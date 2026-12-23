@@ -3,18 +3,27 @@
 //! than a few lines a file of its own here, with its tests, which needs nothing of the
 //! drawing. What widgets have in common in how they look is in `looks`.
 //!
+//! A kind does nothing for the command its node may name (`commands`). [`Tree::add`] has the
+//! first item of the node run it, where pressing that would activate the node or do nothing;
+//! and be no target while the node or the command is disabled. A kind that does something else
+//! when it is pressed keeps that, and reads `disabled` itself; and one whose own press is to
+//! activate, as a field's is to type, is named in `commands::walk`, to keep it while only its
+//! command is disabled. To draw a node as disabled, a kind asks [`Tree::is_disabled`] before it
+//! adds the item; what it will not have pressed at all, it gives to [`Tree::disable`].
+//!
 //! A widget not drawn as itself yet is a column of its kind's name, faint, its text, if
 //! it has one, and what is in it.
 
-use s4_protocol::{CoreWidget, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
+use s4_protocol::{CoreWidget, Insets, LayoutSpec, Length, VirtualizationSpec, WidgetInstance, spatial};
 use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size, Style};
 
 use crate::{
     Icon, Role,
-    layout::{At, Item, Motion, Slice, Surface, Tree, What},
+    layout::{At, Item, Metrics, Motion, Slice, Surface, Tree, What},
+    press::Does,
 };
 pub(crate) use looks::CONTROL_LINES;
-use looks::{HEADING, SMALL, shown_as, square};
+use looks::{ABOVE, BESIDE, HEADING, ROW_RADIUS, SMALL, padding, shown_as, square};
 use props::Props;
 
 mod alert;
@@ -123,10 +132,20 @@ impl Tree {
         }
     }
 
-    /// A column, or a row, of what is in `node`.
+    /// A column, or a row, of what is in `node`. One that names a command has a list's row's
+    /// corners, and the room around what is in it, for the focus's ring to be clear of that,
+    /// unless the app gives it a padding: one of zero is none given.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
-        let style = Style { flex_direction: direction, ..self.style(node.layout, at) };
-        let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
+        let (mut surface, mut style) = (Surface::default(), self.style(node.layout, at));
+        style.flex_direction = direction;
+        if node.interaction.invoke.is_some() {
+            let Metrics { ch, line, .. } = self.metrics;
+            surface.radius = ROW_RADIUS * line;
+            if node.layout.padding == Insets::default() {
+                style.padding = padding(BESIDE * ch, ABOVE * line);
+            }
+        }
+        let inside = self.add(Item::new(Some(node.id), What::Box(surface)), style, at)?;
         self.children(node, inside)
     }
 
@@ -151,16 +170,18 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, faint if it is disabled, or else a link if it has an address.
+    /// A text, faint if it is disabled; or a link if it has an address, or names a command. Its
+    /// `align` is that of its lines.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
         }
-        if let Some(href) = node.text("href").filter(|_| node.flag("disabled") != Some(true)) {
-            return self.link(node, href, at);
+        let href = node.text("href").map(|href| Does::Follow(href.into()));
+        if let Some(does) = href.or(node.interaction.invoke.as_ref().map(|_| Does::Activate)) {
+            return self.link(node, does, at);
         }
         let text = node.text("text").unwrap_or_default();
-        let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));
+        let text = self.aligned(text, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
     }
 

@@ -31,11 +31,12 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
-    layout::{Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
+    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
-    quads, typing,
+    quads,
+    typing::{self, Caret},
 };
 
 /// How many times its panel's area a view's ink and its solid quads cover at most,
@@ -64,6 +65,8 @@ const CARET: f32 = 3.0;
 const CARET_AT: f32 = 0.75;
 const PLACEHOLDER: Role = Role::Muted;
 const DOT: &str = "•";
+/// How high a disc's initials are set, of its height: 12 of S4's 32 pixels.
+const INITIALS: f32 = 3.0 / 8.0;
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
@@ -236,29 +239,33 @@ impl Pen {
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
             // A field's text is not the layout's to say.
-            What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
+            What::Clip | What::Scroll | What::Volume | What::Field(_) => {
+                self.surface(rect, &Surface::default(), ground, focused)
+            }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
-            What::Text(text) => self.text(text, content[0]),
+            What::Text(text) => self.text(text, content),
             What::Plot(plot) => self.plot(plot, content, ground),
+            What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Icon(icon, role) => {
                 self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
             }
         }
     }
 
-    /// Draws `text`, that of `field`, in `rect`, and the caret, if it is there, before its last
-    /// `caret` bytes. A line is moved left as far as shows the caret, and what is after it; with
-    /// no caret it shows from its start, cut.
-    fn field(&mut self, field: &Field, text: &str, caret: Option<usize>, rect: Rect) -> Option<()> {
+    /// Draws `text`, that of `field`, in `rect`, and the `caret`, if it is there. A line is moved
+    /// left as far as shows the caret, and what is after it; with no caret it shows from its
+    /// start, cut.
+    fn field(&mut self, field: &Field, text: &str, caret: Option<Caret>, rect: Rect) -> Option<()> {
         let &Field { size, role, holds, .. } = field;
         let (shown, role) = match role {
             _ if !text.is_empty() => (text, role),
             Role::Faint => (field.placeholder.as_str(), role),
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
-        let at = caret.map(|after| typing::caret(text, after));
+        let at = caret.map(|caret| typing::caret(text, caret.after));
+        let selected = caret.is_some_and(|caret| caret.selected && !text.is_empty());
         if holds == Holds::Lines {
-            return self.field_lines(shown, field.width, (size, role), at, rect);
+            return self.field_lines(shown, field.width, (size, role), at, selected, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
@@ -271,37 +278,58 @@ impl Pen {
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
-        self.line(&shown, (size, role), past, at, rect)
+        self.line(&shown, (size, role), past, at, selected, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`.
-    fn field_lines(&mut self, text: &str, width: f32, look: (f32, Role), at: Option<usize>, rect: Rect) -> Option<()> {
+    /// byte `at`, those around the one with it, on as many as show whole of `rect`. If it
+    /// is `selected`, that is brighter behind it.
+    fn field_lines(
+        &mut self,
+        text: &str,
+        width: f32,
+        look: (f32, Role),
+        at: Option<usize>,
+        selected: bool,
+        rect: Rect,
+    ) -> Option<()> {
         let ([[left, top], [right, _]], high) = (rect, LINE_HEIGHT * look.0);
         let [[_, from], [_, to]] = if at.is_some() { intersect(rect, self.clip) } else { rect };
         let above = ((from - top - LAP) / high).ceil() as usize;
         let fit = (((to - top + LAP) / high) as usize).saturating_sub(above).max(1);
-        let all: Vec<_> = lines::of(text, width).collect();
-        let caret_on = at.map(|at| lines::on(&all, at));
-        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(all.len().saturating_sub(fit)));
-        for (nth, line) in all.into_iter().enumerate().skip(first).take(fit) {
+        let lines: Vec<_> = lines::of(text, width).collect();
+        let caret_on = at.map(|at| lines::on(&lines, at));
+        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(lines.len().saturating_sub(fit)));
+        for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
             let y = top + (above + nth - first) as f32 * high;
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, [[left, y], [right, y + high]])?;
+            self.line(shown, look, 0.0, before, selected, [[left, y], [right, y + high]])?;
         }
         Some(())
     }
 
     /// Draws `text`, of a size and a role, on the line `rect`, moved left by `past`, and the
     /// caret, if it is there, `at` pixels along it. Only the characters that show whole are
-    /// drawn.
-    fn line(&mut self, text: &str, (size, role): (f32, Role), past: f32, at: Option<f32>, rect: Rect) -> Option<()> {
+    /// drawn. If it is `selected`, that is brighter behind it.
+    fn line(
+        &mut self,
+        text: &str,
+        (size, role): (f32, Role),
+        past: f32,
+        at: Option<f32>,
+        selected: bool,
+        rect: Rect,
+    ) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
+        if selected {
+            let end = left - past + measure(text) * size;
+            self.solid([[left, top], [end.min(right), bottom]], self.color(Role::Chosen))?;
+        }
         let (mut pen, before) = (left - past, self.level.ink.len());
         for c in text.chars() {
             let from = pen;
@@ -348,6 +376,17 @@ impl Pen {
         Some(())
     }
 
+    /// Draws `disc` in the square `rect`, and its initials in its middle.
+    fn disc(&mut self, disc: &Disc, rect: Rect, ground: Role, focused: bool) -> Option<()> {
+        let [[left, top], [right, bottom]] = rect;
+        let ([x, y], radius) = ([(left + right) / 2.0, (top + bottom) / 2.0], (right - left) / 2.0);
+        let surface = Surface { fill: Some(Role::Raised), border: disc.ring, radius };
+        self.surface(rect, &surface, ground, focused)?;
+        let size = INITIALS * 2.0 * radius;
+        let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
+        quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
+    }
+
     /// Finds whether what is drawn next, in `rect`, is over ink.
     fn goes_over(&mut self, rect: Rect) {
         let shown = intersect(rect, self.clip);
@@ -388,9 +427,10 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `text`'s lines from `[left, top]`: only the lines and glyphs in the clip
-    /// are made, walked up to its right. None once the view is full.
-    fn text(&mut self, text: &Text, [left, top]: [f32; 2]) -> Option<()> {
+    /// Draws `text`'s lines down `rect`, each as far over in it as it is aligned: only the lines
+    /// and glyphs in the clip are made, walked up to its right. None once the view is full.
+    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect) -> Option<()> {
+        let from = |wide: f32| left + text.before * (right - left - wide).max(0.0);
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
         let before = self.level.ink.len();
@@ -401,13 +441,15 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [left, line_top], self.color(text.role));
+            let glyphs = quads(at, text.size, [from(measure(at) * text.size), line_top], self.color(text.role));
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }
         }
         // A text of spaces covers nothing.
         if self.level.ink.len() > before {
+            // The widest line goes over the least, and no other further to either side.
+            let left = from(text.widest);
             let end = [left + text.widest, top + text.lines.len() as f32 * line_height];
             self.inked.push(intersect([[left, top], end], self.clip));
         }
@@ -628,10 +670,13 @@ impl Drawing<'_> {
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
-            let within = Inside { value, target: target.or(within.target), ..within };
+            let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            if target.is_some() && i >= pressed_end {
+            // A disc is pressed where it shows.
+            let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
+            // What is in one that goes around others may show with some of them.
+            if target.is_some_and(|target| target.part != Part::Around) && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
@@ -662,7 +707,7 @@ impl Drawing<'_> {
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
-            if let Some(rect) = shown.filter(|_| holds) {
+            if let Some(rect) = shown.filter(|_| holds || item.disabled) {
                 self.pen.level.hits.push((rect, within.target));
             }
             self.view.targets.extend(target.map(|target| (target, shown)));
@@ -776,6 +821,12 @@ impl Drawing<'_> {
     }
 }
 
+/// The largest square in the middle of a rectangle.
+fn squared([[left, top], [right, bottom]]: Rect) -> Rect {
+    let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+    inset([[x, y]; 2], -(x - left).min(y - top))
+}
+
 /// Where `what`, its box at `rect` and inside its padding `content`, may draw: its
 /// box, and its text, which may go beyond it, with an em around for its glyphs.
 fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
@@ -783,7 +834,7 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
     let ([[left, top], [right, bottom]], [[from_x, from_y], _]) = (rect, content);
     let height = text.lines.len() as f32 * text.line_height();
     let [to_x, to_y] = [from_x + text.widest + text.size, from_y + height + text.size];
-    [[left.min(from_x - text.size), top.min(from_y - text.size)], [right.max(to_x), bottom.max(to_y)]]
+    [[left.min(from_x - text.size), top.min(from_y - text.size)], [(right + text.size).max(to_x), bottom.max(to_y)]]
 }
 
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of

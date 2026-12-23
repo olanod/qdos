@@ -38,6 +38,8 @@ modules = [
     # The display, out of J4: DisplayPort and its AUX PHY, the DE33 mixer, the TCON and
     # the display engine's top, then the driver that binds them.
     "phy_sun60i_a733_dp_aux", "sun60i_dp", "sun8i_mixer", "sun4i_tcon", "sun60i_de_top", "sun4i_drm",
+    # The sound of USB devices, the glasses' among them.
+    "snd_usb_audio",
     # The GPU, which loads its firmware from /lib/firmware/powervr.
     "powervr",
 ]
@@ -66,13 +68,15 @@ recipe = "dp_module"
 # Mesa checks in every fragment shader whether the pixel is discarded, also where
 # nothing can discard it, and the GPU then shades what is covered too. This build,
 # with a7z-mesa.patch, checks only where it must: a screen of one colour took 3.7 ms
-# with it in place of 8.4. When `alpine` above is raised or `just lock` moves Mesa,
-# rebuild it as a7z-mesa.containerfile says. Once Mesa has the change (issue #70), drop
-# this table, the recipe and a7z-mesa.*, and add to `libraries` what Alpine's own build
-# links besides: its window systems' libraries.
+# with it in place of 8.4. Nor does it set aside 32 KiB for each shader of each draw, for
+# registers that none of ours spills: recording a test's 3D picture took 3.5 ms in place
+# of 12.6. When `alpine` above is raised or `just lock` moves Mesa, rebuild it as
+# a7z-mesa.containerfile says. Once Mesa has both changes (issue #70), drop this table, the
+# recipe and a7z-mesa.*, and add to `libraries` what Alpine's own build links besides: its
+# window systems' libraries.
 [library_file."usr/lib/libvulkan_powervr_mesa.so"]
 file = "../target/a7z/mesa/libvulkan_powervr_mesa.so"
-sha256 = "d45376a6c1ab1287c1c296c203f5ff7c2a0d72d24d0a14cac511d70c60239300"
+sha256 = "00f391c8d4df404b4c922ad922e1667f61e5c1ca280885cdf6df52b75522224d"
 recipe = "mesa_driver"
 
 # The GPU's firmware, 1.1.OS@6976702, in Imagination's linux-firmware fork only (the

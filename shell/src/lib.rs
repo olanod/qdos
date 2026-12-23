@@ -1,8 +1,10 @@
 //! What the shell is made of, whatever it shows on: apps' views (`views`), where they stand
-//! around the viewer and how they are seen (`scene`), and the GPU that draws them (`gpu`).
+//! around the viewer and how they are seen (`scene`), the GPU that draws them (`gpu`), and what
+//! the keys of keyboards type (`keymap`).
 //! `main.rs` shows them on the glasses.
 
 pub mod gpu;
+pub mod keymap;
 pub mod scene;
 pub mod views;
 

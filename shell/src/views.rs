@@ -57,14 +57,15 @@
 //! the user types there. So no view gets a key that was not for it, but a key may be lost: any
 //! that the user presses with the head turned to another view before the last took all it was
 //! given, unless they are typing there; one for which there is no room, as may be a select; one
-//! that comes before its view's first layout; and one that no view is there for, as one ended or
-//! has yet to come.
+//! that comes before its view's first layout; one that is typed on once its field has gone; and
+//! one that no view is there for, as one ended or has yet to come.
 //!
 //! What follows a key that is lost, as a password after a Tab, would go in the wrong field. So
 //! from then on the keys are for no view, until a select, or an Escape, which does only that.
 //! And so they are after any key but Escape that ends typing in a view that is not the one
 //! ahead, as the user may go on for either. The loss of a key's repeat does not count, as of a
-//! held arrow while the head turns: who holds a key looks before typing on.
+//! held arrow while the head turns: who holds a key looks before typing on. While it is so, the
+//! view the head is on says it, if it shows, and to press Escape.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
 //! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
@@ -84,7 +85,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Gaze, Kept, Key, Layout, Motion, Quad, Role, Target, View};
+use panels::{Gaze, Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -121,11 +122,17 @@ const GAZE_MOVES: f32 = 4.0;
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
 const CHROME: f32 = 24.0;
-const ABOVE: f32 = 64.0;
+const ABOVE: f32 = 68.0;
+/// What a view says while the keys are for none.
+const LOST: &str = "keys go nowhere: press Escape";
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 const NOTICE: f32 = 28.0;
 const CLEAR: f32 = 40.0;
+/// How far the plates that chrome and notices are on go beyond their text: left and right, and
+/// above and below; and how round their corners are.
+const PLATE: [f32; 2] = [16.0, 2.0];
+const PLATE_RADIUS: f32 = 12.0;
 
 /// What a view's thread hands over: the newest levels it made and boxes it drew, or a
 /// notice before it made any, and whether the view ended.
@@ -135,19 +142,23 @@ struct Handover {
 }
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
-/// the next keys are for it alone after the last it took, as the user was typing in the view or
-/// they are for none, and the CPU time it took, in nanoseconds.
+/// after the last it took the user is typing in the view, or the next keys are for none, and the
+/// CPU time it took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
-    holds: AtomicBool,
+    typing: AtomicBool,
+    lost: AtomicBool,
     cpu: AtomicU64,
 }
 
 impl Shared {
-    /// Whether the next keys are for the view alone, or may be by what waits for its thread.
+    /// Whether the next keys are for the view alone or for none, or may be by what waits for its
+    /// thread.
     fn may_hold(&self) -> bool {
-        self.waiting.load(Ordering::Acquire) > 0 || self.holds.load(Ordering::Relaxed)
+        self.waiting.load(Ordering::Acquire) > 0
+            || self.typing.load(Ordering::Relaxed)
+            || self.lost.load(Ordering::Relaxed)
     }
 }
 
@@ -158,16 +169,25 @@ pub struct Views {
     /// Of the view last given a key or a select, which may have gone since: the next keys are
     /// for it alone while the user is typing in it, and for none once its thread says so.
     last: Option<Arc<Shared>>,
-    /// Whether there was no room for a key or a select: the next keys are for no view, until
-    /// Escape or a select.
+    /// Whether there was no view for a key, or no room for it or for a select: the next keys are
+    /// for no view, until Escape or a select.
     lost: bool,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A desktop's clipboard. A view's thread asks for it, and waits, so that the keys after a paste
+/// come after it.
+pub trait Clipboard: Send + Sync {
+    fn copy(&self, text: String);
+    /// The text there, if any comes soon.
+    fn paste(&self) -> Option<String>;
+}
 
 /// An app's view, kept by its thread.
 struct AppView {
@@ -178,6 +198,8 @@ struct AppView {
     told: Option<Gaze>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
+    /// Whether its thread was told last to say that the keys are for no view.
+    says_lost: bool,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
 }
@@ -197,6 +219,8 @@ enum Input {
     Scroll(Gaze, f64),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
+    /// Whether the view is to say that the keys are for none.
+    SayLost(bool),
 }
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
@@ -266,9 +290,10 @@ impl Views {
     /// None yet, for a window. A pointer stands for the gaze there: where it rests, the focus
     /// goes neither into a field nor out of one, so that what is typed goes where a click or a
     /// key put it. And each view calls `wake` once what it shows changed, from a thread of its
-    /// own.
-    pub fn for_window(wake: impl Fn() + Send + Sync + 'static) -> Views {
-        Views { pointer: true, wake: Some(Arc::new(wake)), ..Views::default() }
+    /// own. What is copied and pasted goes by the `clipboard`.
+    pub fn for_window(wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Views {
+        let (wake, clipboard) = (Some(Arc::new(wake) as Wake), Some(Arc::new(clipboard) as Arc<dyn Clipboard>));
+        Views { pointer: true, wake, clipboard, ..Views::default() }
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -283,7 +308,8 @@ impl Views {
             eprintln!("App {app}: no panel is free for its view");
             return;
         };
-        let viewer = Viewer { pointer: self.pointer, wake: self.wake.clone(), ..Viewer::new(panel, app) };
+        let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
+        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -293,7 +319,8 @@ impl Views {
             Ok(inputs) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
                 let (app, spent) = (app.into(), Duration::ZERO);
-                self.views[panel] = Some(AppView { app, shared, inputs, told: None, left: false, spent });
+                self.views[panel] =
+                    Some(AppView { app, shared, inputs, told: None, left: false, says_lost: false, spent });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
@@ -352,12 +379,13 @@ impl Views {
     }
 
     /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
-    /// other view that it is not on its panel: each once
-    /// the gaze came or left, or moved `GAZE_MOVES` pixels since it was told. A
-    /// view whose thread has many inputs waiting is told later, as it is that the user left:
-    /// at the next call, which is due if this is false.
+    /// other view that it is not on its panel: each once the gaze came or left, or moved
+    /// `GAZE_MOVES` pixels since it was told. And has the view on `ahead` say it while the keys
+    /// are for none. A view whose thread has many inputs waiting is told later, as it is that the
+    /// user left: at the next call, which is due if this is false.
     pub fn gaze(&mut self, ahead: usize, gaze: Option<Gaze>) -> bool {
         let mut told = true;
+        let lost = self.lost || self.last.as_ref().is_some_and(|last| last.lost.load(Ordering::Relaxed));
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
@@ -369,7 +397,11 @@ impl Views {
             if moved && view.inputs.give(Input::Gaze(gaze)) {
                 view.told = gaze;
             }
-            told &= !view.left && (!moved || view.told == gaze);
+            let lost = lost && panel == ahead;
+            if view.says_lost != lost && view.inputs.give(Input::SayLost(lost)) {
+                view.says_lost = lost;
+            }
+            told &= !view.left && (!moved || view.told == gaze) && view.says_lost == lost;
         }
         told
     }
@@ -406,12 +438,15 @@ struct Viewer {
     /// As of the `Views`.
     pointer: bool,
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
     lost: bool,
+    /// Whether this view is to say that the keys are for none, which another may have found.
+    says_lost: bool,
     /// Where the gaze is on the panel, if it is.
     gaze: Option<Gaze>,
     /// The target the gaze came on, and when the focus moves there, unless the
@@ -457,14 +492,17 @@ impl Viewer {
             shared: Arc::new(Shared {
                 handover: Mutex::new(handover),
                 waiting: AtomicU64::new(0),
-                holds: AtomicBool::new(false),
+                typing: AtomicBool::new(false),
+                lost: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
             wake: None,
+            clipboard: None,
             shown: None,
             kept: Kept::default(),
             lost: false,
+            says_lost: false,
             gaze: None,
             dwell: None,
             places: Vec::new(),
@@ -599,16 +637,34 @@ impl Viewer {
         for input in inputs {
             match input {
                 Input::Gaze(gaze) => drawn |= self.look(gaze, now),
-                Input::Key { key, faced, .. }
-                    if !self.lost && self.shown.is_some() && (faced || self.kept.typing()) =>
-                {
+                Input::Key { key, faced, .. } if !self.lost && self.takes_keys() && (faced || self.kept.typing()) => {
                     let elsewhere = !faced && key != Key::Escape;
+                    let clipboard = self.clipboard.clone();
                     drawn |=
-                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
+                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| match (key, clipboard) {
+                            (Key::Copy, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                None
+                            }
+                            (Key::Cut, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                layout.key(view, kept, Key::Delete)
+                            }
+                            (Key::Paste, Some(clipboard)) => {
+                                layout.paste(view, kept, || clipboard.paste());
+                                None
+                            }
+                            _ => layout.key(view, kept, key),
+                        })?;
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
+                    if !repeat {
+                        // In a field that has gone.
+                        self.kept.set_typing(false);
+                    }
                     self.taken();
+                    drawn |= self.draw();
                 }
                 Input::Select(gaze) => {
                     drawn |= self.look(Some(gaze), now);
@@ -629,8 +685,13 @@ impl Viewer {
                 Input::StopTyping => {
                     self.kept.set_typing(false);
                     self.lost = false;
-                    self.shared.holds.store(false, Ordering::Relaxed);
+                    self.tells();
                     drawn |= self.draw();
+                }
+                Input::SayLost(lost) => {
+                    self.says_lost = lost;
+                    // Until it shows, a notice is all there is.
+                    drawn |= self.shown.is_some();
                 }
             }
         }
@@ -652,11 +713,25 @@ impl Viewer {
         self.draw()
     }
 
-    /// Takes it that a key or a select was taken, once whether the next are for the view alone is
-    /// known.
+    /// Whether there is anything here for a key: the view shows, and what the user is typing in, if
+    /// they are, is still there.
+    fn takes_keys(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| !shown.layout.field_gone(&self.kept))
+    }
+
+    /// Takes it that a key or a select was taken, once whose the next are is known.
     fn taken(&self) {
-        self.shared.holds.store(self.kept.typing() || self.lost, Ordering::Relaxed);
+        self.tells();
         self.shared.waiting.fetch_sub(1, Ordering::Release);
+    }
+
+    /// Tells the shell whether the user is typing in the view, and whether the next keys are for
+    /// none: one that waits is woken to say so.
+    fn tells(&self) {
+        self.shared.typing.store(self.kept.typing(), Ordering::Relaxed);
+        if self.shared.lost.swap(self.lost, Ordering::Relaxed) != self.lost {
+            self.wakes();
+        }
     }
 
     /// Does what the user `asks` of the view as last drawn, which gives what to send, and
@@ -732,9 +807,14 @@ impl Viewer {
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
-    /// conduit has room; one that a patch since made stale is dropped. Whether it went.
+    /// conduit has room; one that a patch since made stale is dropped, and so is a
+    /// command if what was pressed to run it may be another by now. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
+        let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
+        if matches!(event, UiEvent::Invoke { .. }) && self.kept.pressed().is_some_and(stale) {
+            return Ok(false);
+        }
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.kept.sent(&event, sequence, &shown.layout);
@@ -752,7 +832,7 @@ impl Viewer {
         let cut = self.left_out(&drawn);
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
-                let mut levels = levels(self.panel, &self.app, view, status(ended, cut));
+                let mut levels = levels(self.panel, &self.app, view, status(ended, self.says_lost, cut));
                 self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
                 if ended {
                     // A spinner that turns would say that the app works.
@@ -785,7 +865,7 @@ impl Viewer {
         self.wakes();
     }
 
-    /// Wakes a shell that waits, once something was handed over.
+    /// Wakes a shell that waits, once there is something new to show or to be told of.
     fn wakes(&self) {
         if let Some(wake) = &self.wake {
             wake();
@@ -814,7 +894,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
     // How what is `at` a place came there: if it is new, from as far away as `first`; and from
-    // no further than `most`.
+    // no further to the right than `most`.
     let mut came = |of, at, first, most: f32| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
@@ -848,30 +928,42 @@ fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Lev
     levels
 }
 
-/// How a view is, if not plainly shown: whether it `ended`, why being for the log, or else
-/// whether content was left out of it.
-fn status(ended: bool, cut: bool) -> Option<&'static str> {
-    if ended { Some("stopped") } else { cut.then_some("content left out") }
+/// What there is to say of a view, if anything, in the order of these: that it `ended`, why
+/// being for the log; that the keys are `lost`; that content was left out of it, `cut`.
+fn status(ended: bool, lost: bool, cut: bool) -> Option<&'static str> {
+    [(ended, "stopped"), (lost, LOST), (cut, "content left out")].into_iter().find_map(|(is, says)| is.then_some(says))
 }
 
-/// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
-/// across and `CLEAR` above it; `CHROME_QUADS` at most.
+/// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
+/// panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
 pub fn notice(panel: usize, text: &str) -> Shown {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
-    let line: Vec<_> = panels::quads(text, NOTICE, [left, top], Role::Muted.color()).take(CHROME_QUADS).collect();
+    let [below, right] = [top + panels::LINE_HEIGHT * NOTICE, width - left];
+    let plate = plate([[left, top], [right, below]]);
+    let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
+    let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
     let level = Level { panel, ink: placed(panel, 0.0, &line), ..Level::default() };
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
-/// The chrome above a panel, in its pixels: the name of its `app`, quiet, then its
+/// The chrome above a panel, in its pixels, on its plate: the name of its `app`, quiet, then its
 /// `status`, if any, which is not; `CHROME_QUADS` at most.
 fn chrome(app: &str, status: Option<&str>) -> Vec<Quad> {
     let status = status.map(|status| format!(" · {status}")).unwrap_or_default();
-    let after = [panels::measure(app) * CHROME, -ABOVE];
-    let name = panels::quads(app, CHROME, [0.0, -ABOVE], Role::Muted.color());
-    name.chain(panels::quads(&status, CHROME, after, Role::Text.color())).take(CHROME_QUADS).collect()
+    let [left, after] = [PLATE[0], PLATE[0] + panels::measure(app) * CHROME];
+    let right = after + panels::measure(&status) * CHROME;
+    let name = panels::quads(app, CHROME, [left, -ABOVE], Role::Muted.color());
+    let status = panels::quads(&status, CHROME, [after, -ABOVE], Role::Text.color());
+    let plate = plate([[left, -ABOVE], [right, panels::LINE_HEIGHT * CHROME - ABOVE]]);
+    plate.into_iter().chain(name).chain(status).take(CHROME_QUADS).collect()
+}
+
+/// The plate of a text that takes up `rect`, to be read whatever is behind it.
+fn plate([[left, top], [right, bottom]]: Rect) -> [Quad; 6] {
+    let [aside, above] = PLATE;
+    panels::plate([[left - aside, top - above], [right + aside, bottom + above]], PLATE_RADIUS, Role::Panel.color())
 }
 
 /// What ended a view, in a few words.
@@ -899,10 +991,13 @@ pub(crate) mod tests {
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, NodeId, Route, Value, VirtualizationSpec,
+            Document, NodeId, Route, VirtualizationSpec, WidgetInstance,
             spatial::{Transform, poses::Pose},
         },
-        s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
+        s4_rui::{
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
+            view,
+        },
     };
 
     use crate::scene::{Scene, tests::on};
@@ -1105,9 +1200,7 @@ pub(crate) mod tests {
     fn a_full_panel_is_within_its_share() {
         let dots = |_| view::column::<()>().text(".".repeat(300)).build().height_units(0.0);
         let root = (0..40).map(dots).fold(view::column(), |column, line| column.child(line));
-        let root = Box::new(s4_rui::View::new(root).into_protocol());
-        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let view = Layout::new(&document, VIEWPORT).draw(&mut Kept::default());
+        let view = drawn(s4_rui::View::new(root).into_protocol());
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
@@ -1374,6 +1467,116 @@ pub(crate) mod tests {
         assert_eq!(*presses.0.lock().unwrap(), 2);
     }
 
+    /// What a press makes of the button of `Runs`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        /// It has another label; and it declares the command itself.
+        ChangedItsOwn,
+        Changed,
+        Disabled,
+        Gone,
+    }
+
+    /// A button that runs a command, declared by the column it is in or by itself, and how often
+    /// it was pressed.
+    #[derive(Clone)]
+    struct Runs(Then, Presses);
+
+    impl App for Runs {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let (Runs(then, presses), go) = (self, Command::new("go", "Go", ()).unwrap());
+            let (pressed, page) = (*presses.0.lock().unwrap(), view::column());
+            let button = view::button(format!("pressed {pressed}"), ());
+            let same = view::button("Go", ());
+            let button = match then {
+                Then::ChangedItsOwn => {
+                    let button = button.command(go).unwrap().invoke("go").unwrap();
+                    return s4_rui::View::new(page.child(button));
+                }
+                Then::Gone if pressed > 0 => return s4_rui::View::new(page.command(go).unwrap().text("Gone")),
+                Then::Changed => button,
+                Then::Disabled => same.disabled(pressed > 0),
+                Then::Gone => same,
+            };
+            s4_rui::View::new(page.command(go).unwrap().child(button.invoke("go").unwrap()))
+        }
+
+        fn update(&mut self, press: (), cx: &mut Cx<()>) {
+            self.1.update(press, cx);
+        }
+    }
+
+    /// Nor does a press run the command that another node declares, once what was pressed has
+    /// changed: it may mean something else by now, or nothing.
+    #[test]
+    fn a_stale_press_runs_no_command() {
+        for (then, again) in [(Then::ChangedItsOwn, 2), (Then::Changed, 2), (Then::Disabled, 1), (Then::Gone, 1)] {
+            let presses = Presses::default();
+            let mut steps = Steps::new(Runs(then, presses.clone()));
+            for _ in 0..2 {
+                steps.keys(&[Key::Tab, Key::Enter]);
+                steps.settle();
+                assert_eq!(*presses.0.lock().unwrap(), 1, "{then:?}");
+            }
+            steps.lay_out();
+            steps.keys(&[Key::Tab, Key::Enter]);
+            steps.settle();
+            assert_eq!(*presses.0.lock().unwrap(), again, "{then:?}");
+        }
+    }
+
+    /// Names in rows, each with a button that takes it away, all of these alike. Each says
+    /// which to take by its place; or, if they `run`, names the command of its place, which the
+    /// page declares.
+    #[derive(Clone)]
+    struct Taken {
+        run: bool,
+        names: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl App for Taken {
+        type Message = usize;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
+            let id = |place| format!("take-{place}");
+            let row = |(place, &name)| {
+                let take = view::button("Take", place);
+                let take = if self.run { take.invoke(&id(place)).unwrap() } else { take };
+                view::row().text(name).child(take)
+            };
+            let rows = self.names.lock().unwrap().iter().enumerate().map(row).fold(view::column(), NodeBuilder::child);
+            let take =
+                |page: NodeBuilder<_>, place| page.command(Command::new(&id(place), "Take", place).unwrap()).unwrap();
+            s4_rui::View::new((0..10).fold(view::column(), take).child(rows))
+        }
+
+        fn update(&mut self, place: usize, _cx: &mut Cx<usize>) {
+            self.names.lock().unwrap().remove(place);
+        }
+    }
+
+    /// Nor is a press on what is as it was, but may be in the place of another by now: the one
+    /// taken is the one that the user saw beside the button.
+    #[test]
+    fn a_press_on_a_row_that_moved_takes_no_other() {
+        for run in [false, true] {
+            let names = Arc::new(Mutex::new(vec!["Beans", "Peas", "Kale"]));
+            let mut steps = Steps::new(Taken { run, names: names.clone() });
+            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Enter]] {
+                steps.keys(keys);
+                steps.settle();
+                assert_eq!(*names.lock().unwrap(), ["Peas", "Kale"], "{run}");
+            }
+            assert!(steps.viewer.changed);
+            steps.lay_out();
+            steps.keys(&[Key::Enter]);
+            steps.settle();
+            assert_eq!(*names.lock().unwrap(), ["Kale"], "{run}");
+        }
+    }
+
     /// Two buttons, each named by how often it was pressed, and where the app was told the
     /// focus is, as the tests see it.
     #[derive(Clone, Default)]
@@ -1632,7 +1835,7 @@ pub(crate) mod tests {
     fn unserved(panel: usize, inputs: Giver) -> AppView {
         let shared = Viewer::new(panel, "app").shared;
         let (told, spent) = (None, Duration::ZERO);
-        AppView { app: "app".into(), shared, inputs, told, left: false, spent }
+        AppView { app: "app".into(), shared, inputs, told, left: false, says_lost: false, spent }
     }
 
     /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
@@ -1792,11 +1995,11 @@ pub(crate) mod tests {
     }
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
-    /// it: each text typed, and each submitted. Its fields are of the type `kind`. It takes a
+    /// it: each text typed, and each submitted. Its fields are as `kind` makes them. It takes a
     /// text as `takes` makes it, and may change what its field is for at the first.
     #[derive(Clone)]
     struct Names {
-        kind: &'static str,
+        kind: fn(Field<Got>) -> Field<Got>,
         got: Arc<Mutex<(Vec<String>, Vec<String>)>>,
         name: String,
         takes: fn(String) -> String,
@@ -1813,7 +2016,7 @@ pub(crate) mod tests {
 
     impl Names {
         fn new(takes: fn(String) -> String) -> Names {
-            Names { kind: "text", got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
+            Names { kind: |field| field, got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
         }
 
         /// The texts typed, and those submitted.
@@ -1826,14 +2029,12 @@ pub(crate) mod tests {
         type Message = Got;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Got> {
-            let text = |text: &str| Value::Text(text.into());
-            let field = |id, value| {
-                let field = s4_rui::extension::node(Id::root(id), "s4.field", 1).unwrap();
-                let field = field.prop("type", text(self.kind)).prop("value", text(value));
-                field.on_input(Got::Typed).on_activate(Got::Submitted)
+            let field = |id, value: &str| {
+                let field = view::field(value, Got::Typed).on_submit(Got::Submitted).with_id(Id::root(id));
+                (self.kind)(field)
             };
             let changed = self.changes && !self.got().0.is_empty();
-            let name = field("name", &self.name).prop("placeholder", text(if changed { "Town" } else { "Name" }));
+            let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
             s4_rui::View::new(view::column().child(name).button("Next", Got::Submitted).child(field("last", "")))
         }
 
@@ -1919,8 +2120,7 @@ pub(crate) mod tests {
         assert_eq!(names.got().0.last().unwrap(), "ADA!b");
     }
 
-    /// An app need not take a field's Enter, nor what is typed in it: the view goes on, and a
-    /// text not taken gives way to the app's.
+    /// An app need not take a field's Enter: the view goes on.
     #[test]
     fn a_field_need_not_be_submitted() {
         struct Plain(Arc<Mutex<Vec<String>>>);
@@ -1928,10 +2128,8 @@ pub(crate) mod tests {
             type Message = String;
 
             fn view(&self, _context: &ViewContext) -> s4_rui::View<String> {
-                let bare = s4_rui::extension::node(Id::root("bare"), "s4.field", 1).unwrap();
                 let text = self.0.lock().unwrap().last().cloned().unwrap_or_default();
-                let bare = bare.prop("value", Value::Text("".into()));
-                s4_rui::View::new(view::column().child(view::field(text, |text| text)).child(bare))
+                s4_rui::View::new(view::column().child(view::field(text, |text| text)))
             }
 
             fn update(&mut self, text: String, _cx: &mut Cx<String>) {
@@ -1940,15 +2138,15 @@ pub(crate) mod tests {
         }
         let got = Arc::default();
         let mut steps = Steps::new(Plain(Arc::clone(&got)));
-        for keys in [&[Key::Tab, Key::Char('A')][..], &[Key::Enter], &[Key::Char('d')], &[Key::Tab, Key::Char('x')]] {
+        for keys in [&[Key::Tab, Key::Char('A')][..], &[Key::Enter], &[Key::Char('d')]] {
             steps.keys(keys);
             steps.settle();
             steps.lay_out();
         }
-        steps.keys(&[Key::Enter, Key::BackTab, Key::Char('a')]);
+        steps.keys(&[Key::Enter, Key::Char('a')]);
         steps.settle();
         assert_eq!(*got.lock().unwrap(), ["A", "Ad", "Ada"]);
-        assert!(shows(&steps, "Ada") && !shows(&steps, "x"));
+        assert!(shows(&steps, "Ada"));
     }
 
     /// What there was no room to send is sent once there is, as it is then, and is not
@@ -2122,11 +2320,11 @@ pub(crate) mod tests {
 
     impl Two {
         fn new() -> Two {
-            Two::of(Views::default(), ["text"; 2])
+            Two::of(Views::default(), [|field| field; 2])
         }
 
-        /// In `views`, their fields of the types `kinds`.
-        fn of(mut views: Views, kinds: [&'static str; 2]) -> Two {
+        /// In `views`, their fields as `kinds` make them.
+        fn of(mut views: Views, kinds: [fn(Field<Got>) -> Field<Got>; 2]) -> Two {
             let apps = kinds.map(|kind| Names { kind, ..Names::new(|text| text) });
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
             let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
@@ -2174,7 +2372,7 @@ pub(crate) mod tests {
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_window(|| ()), ["text"; 2]);
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), [|field| field; 2]);
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);
@@ -2182,6 +2380,57 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab]);
         two.keys(0, &typing("b"));
         two.gets(0, "b", 0);
+    }
+
+    /// A clipboard with a text in it.
+    #[derive(Default)]
+    struct Board(Mutex<String>);
+
+    impl Clipboard for Board {
+        fn copy(&self, text: String) {
+            *self.0.lock().unwrap() = text;
+        }
+
+        fn paste(&self) -> Option<String> {
+            Some(self.0.lock().unwrap().clone())
+        }
+    }
+
+    /// In a window what is typed is cut and copied, and pasted in another view, in order with the
+    /// keys around it; but not a password, which stays as it is.
+    #[test]
+    fn a_window_s_fields_share_a_clipboard() {
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), [|field| field, Field::password]);
+        two.on_fields();
+        two.keys(0, &typing("seed"));
+        two.keys(0, &[Key::All, Key::Cut, Key::Char('x'), Key::Paste, Key::Char('y'), Key::Paste]);
+        two.gets(0, "xseedyseed", 0);
+        two.keys(0, &[Key::Escape]);
+        two.keys(1, &[Key::Paste, Key::Char('s'), Key::All, Key::Copy, Key::Cut, Key::Right, Key::Paste]);
+        two.gets(1, "seedsseed", 0);
+    }
+
+    /// A window, which looks again only as a view wakes it, sees that the keys are for none, and
+    /// that they are for a view again.
+    #[test]
+    fn a_window_that_waits_sees_that_the_keys_are_for_none() {
+        let (wake, woken) = mpsc::channel();
+        let wake = move || {
+            let _ = wake.send(());
+        };
+        let mut two = Two::of(Views::for_window(wake, Board::default()), [|field| field; 2]);
+        two.on_fields();
+        two.keys(0, &typing("al"));
+        two.taken();
+        for (key, status) in [(Key::Tab, Some(LOST)), (Key::Escape, None)] {
+            while woken.try_recv().is_ok() {}
+            two.keys(1, &[key]);
+            two.views.gaze(1, None);
+            while !says(&two.views.shown(), 1, "b", status) {
+                woken.recv_timeout(Duration::from_secs(10)).expect("it wakes");
+                two.views.gaze(1, None);
+            }
+        }
     }
 
     /// The keys go to the view the user types in, wherever the head turns at once, from one of
@@ -2229,7 +2478,7 @@ pub(crate) mod tests {
     /// the head is, until Escape.
     #[test]
     fn a_new_line_ends_no_typing() {
-        let mut two = Two::of(Views::default(), ["textarea"; 2]);
+        let mut two = Two::of(Views::default(), [Field::multiline; 2]);
         two.on_fields();
         two.keys(0, &[Key::Char('a')]);
         two.keys(1, &[Key::Enter, Key::Char('b'), Key::Enter, Key::Char('c'), Key::Escape]);
@@ -2246,7 +2495,7 @@ pub(crate) mod tests {
     fn no_key_comes_to_a_view_it_is_not_for() {
         let mut random = 7u32;
         for _ in 0..12 {
-            let mut two = Two::of(Views::default(), ["text", "textarea"]);
+            let mut two = Two::of(Views::default(), [|field| field, Field::multiline]);
             two.on_fields();
             // Where the user types, and what they typed and submitted in each.
             let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
@@ -2307,6 +2556,11 @@ pub(crate) mod tests {
         }
     }
 
+    /// Gives `view` as many inputs as there is room for.
+    fn fill(view: &AppView) {
+        while view.inputs.give(Input::Gaze(None)) {}
+    }
+
     /// A view whose thread had no room for a select, there or elsewhere, or for a key, is told
     /// later that the user stopped typing; but not once they are there again, by a select: where
     /// that or a key was lost, another key is for none.
@@ -2319,7 +2573,7 @@ pub(crate) mod tests {
             let ((giver, inputs), mut views) = (inputs().unwrap(), Views::default());
             let view = views.views[0].insert(unserved(0, giver));
             views.last = Some(view.shared.clone());
-            while view.inputs.give(Input::Gaze(None)) {}
+            fill(view);
             match key {
                 Some(key) => views.key(ahead, key, false),
                 None => views.select(ahead, at),
@@ -2349,7 +2603,12 @@ pub(crate) mod tests {
     impl Stepped {
         fn new() -> Stepped {
             let apps = [(); 2].map(|()| Names::new(|text| text));
-            let (steps, mut views) = (apps.clone().map(Steps::new), Views::default());
+            let steps = [0, 1].map(|n| {
+                let mut steps = Steps::connected_on(n, apps[n].clone());
+                steps.lay_out();
+                steps
+            });
+            let mut views = Views::default();
             let inputs = [0, 1].map(|n| {
                 let (giver, inputs) = inputs().unwrap();
                 let shared = steps[n].viewer.shared.clone();
@@ -2368,11 +2627,22 @@ pub(crate) mod tests {
             keys.iter().for_each(|&key| self.views.key(ahead, key, false));
         }
 
-        /// Has the views take all that they were given, and the apps what they send.
+        /// Leaves no room for a key to the first view, until it takes what it was given.
+        fn fill(&self) {
+            fill(self.views.views[0].as_ref().unwrap());
+        }
+
+        /// Has the views take all that they were given, and the apps what they send, with the
+        /// head on none of them.
         fn take(&mut self) {
+            self.face(2);
+        }
+
+        /// So with the head on the panel `ahead`.
+        fn face(&mut self, ahead: usize) {
             // Told as at each frame, and again once there is room.
             for _ in 0..2 {
-                self.views.gaze(2, None);
+                self.views.gaze(ahead, None);
                 for (steps, inputs) in self.steps.iter_mut().zip(&self.inputs) {
                     while let given @ [_, ..] = &inputs.take().unwrap()[..] {
                         steps.viewer.input(&mut steps.client, given.iter().copied(), Instant::now()).unwrap();
@@ -2401,7 +2671,7 @@ pub(crate) mod tests {
             two.keys(0, &[Key::Char('x')]);
             two.take();
             if full {
-                while two.views.views[0].as_ref().unwrap().inputs.give(Input::Gaze(None)) {}
+                two.fill();
             } else {
                 two.keys(1, &[Key::Enter]);
             }
@@ -2453,6 +2723,8 @@ pub(crate) mod tests {
             // Of a key held since before, it does not count.
             views.key(0, Key::Down, true);
             assert!(!views.lost);
+            views.key(0, Key::Escape, false);
+            assert!(!views.lost);
             views.key(0, Key::Char('x'), false);
             let app = Names::new(|text| text);
             let mut server = connect(&mut views, "a", app.clone());
@@ -2477,7 +2749,7 @@ pub(crate) mod tests {
                 if full {
                     two.keys(0, &[Char('x')]);
                     two.take();
-                    while two.views.views[0].as_ref().unwrap().inputs.give(Input::Gaze(None)) {}
+                    two.fill();
                 } else {
                     two.keys(0, &[Down]);
                 }
@@ -2538,6 +2810,168 @@ pub(crate) mod tests {
             steps.keys(&typing("ok"));
             steps.settle();
             assert_eq!(names.got().0, ["o", "ok"], "{meanwhile}");
+        }
+    }
+
+    /// How the keys come to be for none: a Tab ends typing elsewhere, there is no room for a key,
+    /// or the app typed in has gone.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Loss {
+        Ended,
+        NoRoom,
+        Gone,
+    }
+
+    /// While the keys are for none, and as soon as they are, the view the head is on says so,
+    /// wherever it turns, until Escape or a select. The loss of a repeat does not count.
+    #[test]
+    fn the_view_ahead_says_that_the_keys_are_for_none() {
+        // With the head on each panel, whether each view says it.
+        let says_so = |two: &mut Stepped| {
+            [0, 1, 2].map(|ahead| {
+                two.face(ahead);
+                [0, 1].map(|panel| says(&two.views.shown(), panel, "app", Some(LOST)))
+            })
+        };
+        for (loss, select) in
+            [Loss::Ended, Loss::NoRoom, Loss::Gone].into_iter().flat_map(|loss| [(loss, false), (loss, true)])
+        {
+            let mut two = Stepped::new();
+            two.keys(0, &typing("al"));
+            two.take();
+            if loss == Loss::Gone {
+                two.views.views[0] = None;
+            }
+            for (key, repeat) in [(Key::Down, true), (Key::Tab, false)] {
+                assert_eq!(says_so(&mut two), [[false; 2]; 3], "{loss:?}");
+                if loss == Loss::NoRoom {
+                    two.fill();
+                }
+                two.views.key(1, key, repeat);
+            }
+            assert_eq!(says_so(&mut two), [[loss != Loss::Gone, false], [false, true], [false; 2]], "{loss:?}");
+            if select {
+                two.views.select(2, straight([0; 2]));
+            } else {
+                two.keys(0, &[Key::Escape]);
+            }
+            assert_eq!(says_so(&mut two), [[false; 2]; 3], "{loss:?}");
+            // Nor as the next key is given, before its view took it.
+            two.keys(0, &[Key::Char('!')]);
+            two.views.gaze(0, None);
+            assert!(two.views.views[0].as_ref().is_none_or(|view| !view.says_lost), "{loss:?}");
+        }
+    }
+
+    /// Once an app stops whose view said that the keys are for none, they are so until Escape: then
+    /// they are for the view ahead.
+    #[test]
+    fn after_an_escape_no_key_is_lost_for_an_app_that_stopped() {
+        let mut two = Two::new();
+        two.on_fields();
+        two.keys(0, &typing("al"));
+        two.keys(1, &[Key::Tab]);
+        two.taken();
+        two.servers[0] = None;
+        two.until(|_, shown| says(shown, 0, "a", Some("stopped")));
+        for (keys, status) in [(vec![], Some(LOST)), (vec![Key::Escape], None)] {
+            two.keys(1, &keys);
+            two.views.gaze(1, None);
+            two.until(|_, shown| says(shown, 1, "b", status));
+        }
+        two.keys(1, &typing("ok"));
+        two.gets(1, "ok", 0);
+    }
+
+    /// Only a view that shows says it, as only there Escape gives the next key to anything: not
+    /// one that has yet to show, nor one that stopped.
+    #[test]
+    fn a_view_that_does_not_show_says_nothing_of_the_keys() {
+        let mut steps = Steps::connected(Demo::default());
+        let shown = |steps: &Steps| {
+            let mut shown = Frame::default();
+            shown[0] = Some(lock(&steps.viewer.shared).shown.clone());
+            shown
+        };
+        steps.viewer.input(&mut steps.client, [Input::SayLost(true)], Instant::now()).unwrap();
+        assert!(notes(&shown(&steps), 0, "app is starting…"));
+        steps.lay_out();
+        assert!(says(&shown(&steps), 0, "app", Some(LOST)));
+        steps.viewer.hand_over(true);
+        assert!(says(&shown(&steps), 0, "app", Some("stopped")));
+    }
+
+    /// A view with no room to be told that it is to say so is told later, which is due until then.
+    #[test]
+    fn a_busy_view_is_told_later_that_the_keys_are_for_none() {
+        let ((giver, inputs), mut views) = (inputs().unwrap(), Views::default());
+        fill(views.views[0].insert(unserved(0, giver)));
+        views.key(2, Key::Char('s'), false);
+        assert!(!views.gaze(0, None));
+        while !inputs.take().unwrap().is_empty() {}
+        assert!(views.gaze(0, None));
+        assert_eq!(inputs.take().unwrap(), [Input::SayLost(true)]);
+    }
+
+    /// A field for a PIN, which goes once anything is typed in it, and one for a name: the texts
+    /// typed in either.
+    #[derive(Clone, Default)]
+    struct Goes([Arc<Mutex<Vec<String>>>; 2]);
+
+    impl App for Goes {
+        type Message = (usize, String);
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<(usize, String)> {
+            let field = |id, n| view::field("", move |text| (n, text)).with_id(Id::root(id));
+            let pin = self.0[0].lock().unwrap().is_empty().then(|| field("pin", 0));
+            let page = pin.into_iter().fold(view::column(), |page, pin| page.child(pin));
+            s4_rui::View::new(page.child(field("name", 1)))
+        }
+
+        fn update(&mut self, (n, text): (usize, String), _cx: &mut Cx<(usize, String)>) {
+            self.0[n].lock().unwrap().push(text);
+        }
+    }
+
+    /// Once the field typed in has gone, what is typed on is for none, whether it types or is a
+    /// Tab, and so is what follows, until Escape; which ends the typing at once if nothing was.
+    #[test]
+    fn a_key_for_a_field_that_has_gone_is_lost() {
+        for on in [&[][..], &[Key::Char('2')], &[Key::Tab], &[Key::Enter]] {
+            let app = Goes::default();
+            let mut steps = Steps::new(app.clone());
+            steps.keys(&[Key::Tab, Key::Char('1')]);
+            steps.settle();
+            steps.lay_out();
+            let held = Input::Key { key: Key::Backspace, faced: true, repeat: true };
+            steps.viewer.input(&mut steps.client, [held], Instant::now()).unwrap();
+            assert!(!steps.viewer.lost && steps.viewer.kept.typing());
+            steps.keys(on);
+            assert!(!steps.viewer.kept.changed(), "it is drawn as it is");
+            if !on.is_empty() {
+                steps.keys(&[Key::Tab, Key::Char('3')]);
+                assert!(steps.viewer.shared.lost.load(Ordering::Relaxed), "{on:?}");
+            }
+            steps.keys(&[Key::Escape, Key::Tab]);
+            steps.keys(&typing("ok"));
+            steps.settle();
+            assert_eq!(app.0.map(|texts| texts.lock().unwrap().clone()), [vec!["1"], vec!["o", "ok"]], "{on:?}");
+        }
+    }
+
+    /// A shell that waits is woken once the next keys are for none, and once they are for a view.
+    #[test]
+    fn a_view_whose_keys_are_lost_wakes_the_shell() {
+        let mut steps = Steps::new(Names::new(|text| text));
+        let woken = Arc::new(AtomicU64::new(0));
+        let wakes = woken.clone();
+        steps.viewer.wake = Some(Arc::new(move || {
+            wakes.fetch_add(1, Ordering::Relaxed);
+        }));
+        for (key, times) in [(Key::Tab, 1), (Key::Char('p'), 1), (Key::Escape, 2)] {
+            let lost = Input::Key { key, faced: false, repeat: false };
+            steps.viewer.input(&mut steps.client, [lost], Instant::now()).unwrap();
+            assert_eq!(woken.load(Ordering::Relaxed), times, "{key:?}");
         }
     }
 
@@ -2703,10 +3137,9 @@ pub(crate) mod tests {
     #[test]
     fn a_knob_goes_over() {
         let laid_out = |child: s4_rui::Node<()>| {
-            let mut root = Box::new(s4_rui::View::new(view::column().child(child)).into_protocol());
+            let mut root = s4_rui::View::new(view::column().child(child)).into_protocol();
             root.children[0].id = 7;
-            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
+            drawn(root)
         };
         let switch = |on| laid_out(view::switch("Heater", on, |_| ()));
         let (views, mut places) = ([switch(false), switch(true)], Vec::new());
@@ -2737,19 +3170,15 @@ pub(crate) mod tests {
     /// it comes from, and also if the box is narrower in another drawing.
     #[test]
     fn what_goes_over_stays_in_its_box() {
-        let laid_out = |root: s4_rui::Node<()>| {
-            let root = Box::new(s4_rui::View::new(root).into_protocol());
-            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
-        };
+        let laid_out = |child| drawn(s4_rui::View::<()>::new(view::column().child(child)).into_protocol());
         let tabs = |on, _| {
             let labels = vec!["Conversations and threads", "Files", "Info"];
             let tabs = view::tabs(labels, on, view::text("Seeds"), |_| ()).build();
-            laid_out(view::column().child(view::dialog().body(tabs).build()).into())
+            laid_out(view::dialog().body(tabs).build())
         };
         let segmented = |on, wide| {
             let options = ["A rather long name"; 5];
-            laid_out(view::column().child(view::segmented(options, on, |_| ()).width_units(wide)).into())
+            laid_out(view::segmented(options, on, |_| ()).width_units(wide))
         };
         // From the least to the greatest of the pixels across, of what has one of `roles`.
         let across = |levels: &[Level], now, roles: &[Role]| {
@@ -2770,6 +3199,8 @@ pub(crate) mod tests {
             }
             let (levels, since) = (last, Duration::from_millis(20));
             let [from, to] = across(&levels, since, &[Role::Surface]);
+            // The box is a border wider than its fill, which is what is found here: 2 pixels, and
+            // 1 to spare.
             for late in 0..=13 {
                 let [left, right] = across(&levels, since + late * Duration::from_millis(10), &[Role::Accent]);
                 assert!(from - 3.0 < left && right < to + 3.0, "{drawn:?}, {late}: {left} {right} in {from} {to}");
@@ -3034,15 +3465,17 @@ pub(crate) mod tests {
         keyed(&mut views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
-    /// The chrome is above its panel: the app's name, then its status after it, bright.
+    /// The chrome is above its panel, on its plate: the app's name, then its status after it,
+    /// bright.
     #[test]
     fn the_chrome_is_above_the_panel() {
-        let name = chrome("demo", None);
-        let both = chrome("demo", Some("stopped"));
-        assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == name);
-        for Quad { rect: [[left, top], [_, bottom]], .. } in &both {
-            // A glyph's quad reaches a little past its pen.
-            assert!(*left >= -0.2 * CHROME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
+        let [name, both] = [None, Some("stopped")].map(|status| chrome("demo", status));
+        let ((_, name), (plate, both)) = (name.split_at(6), both.split_at(6));
+        assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == *name);
+        let ([[from, _], [to, _]], [[_, high], [_, low]]) = (plate[0].rect, plate[1].rect);
+        assert!(low < -24.0, "clear of the panel's surface");
+        for Quad { rect: [[left, top], [right, bottom]], .. } in both {
+            assert!(from <= *left && *right <= to && high <= *top && *bottom <= low, "{both:?}");
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         let status = &both[name.len()..];
@@ -3283,6 +3716,15 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&again.levels, &back.levels) && again.boxes[..] != back.boxes[..]);
     }
 
+    /// What `root` is laid out as, and as it is drawn at first.
+    fn laid_out(root: WidgetInstance) -> Layout {
+        let (route, root) = (Route::root(), Box::new(root));
+        Layout::new(&Document { document: 1, route, revision: 1, input_ack: 0, root, focus: None }, VIEWPORT)
+    }
+    fn drawn(root: WidgetInstance) -> View {
+        laid_out(root).draw(&mut Kept::default())
+    }
+
     /// The view `root` on the first panel, as a frame shows it, with the focus on the
     /// target `focus`, in their order, if any.
     pub(crate) fn drawn_as(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>) -> Shown {
@@ -3291,9 +3733,7 @@ pub(crate) mod tests {
 
     /// The same, once `keys` were typed, all at once as the monotonic clock began.
     pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
-        let root = Box::new(s4_rui::View::new(root).into_protocol());
-        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let (layout, mut kept) = (Layout::new(&document, VIEWPORT), Kept::default());
+        let (layout, mut kept) = (laid_out(s4_rui::View::new(root).into_protocol()), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
             kept.focus_on(Some(view.targets()[focus].0));
@@ -3304,7 +3744,7 @@ pub(crate) mod tests {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
-        let mut levels = levels(0, "app", &view, status(false, view.cut()));
+        let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
         go(&mut levels, &view, &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
     }
@@ -3313,6 +3753,13 @@ pub(crate) mod tests {
     pub(crate) fn stopped() -> Shown {
         let mut steps = Steps::new(Demo::default());
         steps.viewer.hand_over(true);
+        lock(&steps.viewer.shared).shown.clone()
+    }
+
+    /// A view on the first panel that says that the keys are for none, as a frame shows it.
+    pub(crate) fn keys_lost() -> Shown {
+        let mut steps = Steps::new(Demo::default());
+        steps.viewer.input(&mut steps.client, [Input::SayLost(true)], Instant::now()).unwrap();
         lock(&steps.viewer.shared).shown.clone()
     }
 

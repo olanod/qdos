@@ -20,7 +20,7 @@ pub(super) const SMALL: f32 = 0.85;
 /// below its text, so that one line of text is in its middle; what is either side, in
 /// `ch`; and what is between an icon and its text, in ems.
 pub(crate) const CONTROL_LINES: f32 = 2.0;
-const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
+pub(super) const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
 pub(super) const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
 /// How wide a bar is, or the text of a field, with nothing to say so, in `ch`.
@@ -125,8 +125,8 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
     }
 
-    /// Adds `node`, a button, on `surface`: to press, unless it is disabled, and where the
-    /// keys enter its group if it is `selected`. Where what is on it goes.
+    /// Adds `node`, a button, on `surface`: to press, and where the keys enter its group if it is
+    /// `selected`. Where what is on it goes.
     pub(super) fn pressed(
         &mut self,
         node: &WidgetInstance,
@@ -136,8 +136,7 @@ impl Tree {
         at: At,
     ) -> Option<At> {
         let press = Press::new(node.id, Part::Whole, Does::Activate).selected(selected);
-        let press = (node.flag("disabled") != Some(true)).then_some(press);
-        self.add(Item { press, ..Item::new(Some(node.id), What::Box(surface)) }, style, at)
+        self.add(Item { press: Some(press), ..Item::new(Some(node.id), What::Box(surface)) }, style, at)
     }
 
     /// Adds `item`, a box to press, as wide as a control is high, `icon` in its middle.

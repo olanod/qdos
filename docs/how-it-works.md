@@ -46,14 +46,26 @@ ends ("Health and the watchdog").
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
   their USB device that holds their model's interfaces, claimed from their drivers
-  (what else the file may do: `system/src/app/glasses.rs`). The events of the
-  system, storage, the network and the apps reach every app. Of `display`, `input`,
-  `gpu` and `glasses` there is one holder at most:
+  (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
+  `speaker`, the sound streams, described below. The events of the
+  system, storage, the network and the apps reach every app. Each grant but `power`
+  has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
   its master, and the glasses' file loses their interfaces and the right to claim
   one.
+- `microphone` gives an app the streams of every sound card that record, and `speaker`
+  those that play. Each comes as its ALSA PCM file, which the app sets up, and its event
+  names the glasses it is part of: an app that wants one stream takes theirs first. A
+  stream that another process has open as it comes is not announced, and the log says
+  so. No app gets a card's controls, which reach all its streams: volume and switches
+  are the system's, which leaves them as the card has them for now. A sound stream is
+  not taken back: the kernel ends its copies only with the card, and opens most, USB's
+  among them, only once at a time. So the system keeps the one open file as long as the
+  stream is there, and a holder that passes a copy on trusts the other app with it for
+  good: if the holder then starts again, the stream is busy, and comes to it only once
+  its card comes anew.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
@@ -183,10 +195,12 @@ it out, as the VMs have no GPU it draws with.
   and one not drawn as itself yet as its kind's name and its text. It draws them as
   quads clipped to the panel, what is blended at most twice its area and the solid
   quads six times, and says where its targets are
-  ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
-  add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
-  focus has a brass ring within its box. What opens over the rest, as a menu or a
-  dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
+  ([view.rs](../support/panels/src/view.rs)). A node that names a command, as a card
+  may, is one target around those in it
+  ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
+  glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
+  with the focus has a brass ring within its box. What opens over the rest, as a menu
+  or a dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
   is dimmed, and can't be looked at or pressed: the dialog's × stands for S4's backdrop,
   as a slip of the head beside it is no answer ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
@@ -202,7 +216,8 @@ it out, as the VMs have no GPU it draws with.
   the view placed in the world. Chrome above each panel has the app's name as the
   distro has it, muted, and after it, bright, "content left out", or "stopped" once its
   view ended; why is in the log. Until its view's first layout a panel has one quiet
-  line, that the app is starting, or that it stopped before it showed anything. A panel
+  line, that the app is starting, or that it stopped before it showed anything. Both are
+  on plates of the panels' colour, to be read whatever is behind them. A panel
   with no view is empty; with no view at all, the first says "Nothing is open yet", as
   the shell is not told which apps will have one, and cannot tell a late one from none.
 - **Volumes:** a view's `spatial.volume` is a rect of its panel, which `panels`
@@ -232,10 +247,11 @@ it out, as the VMs have no GPU it draws with.
   with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
   which in a field of several lines begins one instead, or until Tab goes on from a
   field to what is none; then they are for the panel the head faces again
-  ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
-  select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
-  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
-  first layout, one for which there is no room, or any with the head turned from the last
+  ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
+  Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
+  select, or an Escape, which does nothing else then; and the line above the view ahead
+  says so. Lost is one that comes with no view there or before its first layout, once the
+  field typed in has gone, with no room for it, or with the head turned from the last
   view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
   focus only once the gaze or Tab puts it there. A scroll with
@@ -317,13 +333,25 @@ it out, as the VMs have no GPU it draws with.
   pointer stands for the gaze, its button for the select, and the wheel scrolls what is
   under it; a drag beside the panels turns them, and they come to rest with one ahead
   ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
-  into a field nor out of one: that takes a click or a key. It draws only while something
-  that is seen changes or moves. Each app is a process, started with its connection as the
-  system does, and a conduit to the shell is all it gets on it
-  ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
+  into a field nor out of one: that takes a click or a key. Behind the panels is a world of a
+  floor and a sky ([world.rs](../shell/src/gpu/world.rs)), unless the window's `Settings` say
+  there is none, or the desktop has no GPU and draws with the processor: then a plain colour
+  is there. The world is drawn first and without depth, so that it hides nothing. Its four
+  pictures, 31 MB with their smaller levels, are computed as the window opens, on threads
+  of their own ([scenery](../support/scenery/src/lib.rs)), and the plain colour shows until
+  then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
+  pictures a second for them, and none while it is minimised, nor on Wayland while it is out
+  of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
+  started with its connection as the system does, and a conduit to the shell is all it gets
+  on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
   the last ended, the window closes, unless one crashed: then it says which, and stays. The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
+  ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
+  ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
+  text, until a click, Escape, or a key that types or moves the caret. Ctrl+C copies what
+  is selected to the desktop's clipboard, and Ctrl+X takes it out of the field too, but
+  neither does so with a password; Ctrl+V pastes
+  ([clipboard.rs](../window/src/clipboard.rs)). It composes no text, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.
 
