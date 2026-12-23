@@ -978,6 +978,8 @@ mod tests {
 
     use crate::scene::{Layer, PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
 
+    mod pictures;
+
     /// The light, and the ambient light, as `boxes.wgsl` has them, which lights by
     /// a wrapped Lambert.
     const LIGHT: [f32; 3] = [0.36, 0.8, 0.48];

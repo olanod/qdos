@@ -1671,6 +1671,19 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&again.layers, &back.layers) && again.boxes[..] != back.boxes[..]);
     }
 
+    /// The view `root` on the first panel, as a frame shows it, with the focus on the
+    /// target `focus`, in their order, if any.
+    pub(crate) fn drawn_as(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>) -> Shown {
+        let root = Box::new(s4_rui::View::new(root).into_protocol());
+        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+        let (layout, mut scrolls) = (Layout::new(&document, VIEWPORT), Scrolls::default());
+        let mut view = layout.draw(None, &mut scrolls);
+        if let Some(focus) = focus {
+            view = layout.draw(Some(view.targets()[focus].0), &mut scrolls);
+        }
+        Shown { layers: layers(0, "app", Some(&view), status(None, Some(view.cut()))).into(), boxes: Arc::default() }
+    }
+
     /// The demo-like view on the first panel, laid out, its box at rest, and the
     /// rect of its volume there.
     pub(crate) fn at_rest() -> (Shown, panels::Rect) {

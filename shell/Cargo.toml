@@ -23,6 +23,7 @@ s4-conduit = { path = "../support/s4-conduit" }
 spatial = { path = "../support/spatial" }
 
 [dev-dependencies]
+png = "0.18"
 rustix = { workspace = true, features = ["mm", "net"] }
 
 [build-dependencies]

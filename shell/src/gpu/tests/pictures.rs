@@ -1,0 +1,133 @@
+//! Pictures of views, drawn on a panel as the glasses show it, a pixel of the panel to
+//! a pixel, for someone to look at: `pictures/<name>.png` in the target folder.
+
+use std::{fs::File, io::BufWriter};
+
+use glasses::NECK;
+use s4_conduit::s4_rui::{ButtonVariant, ListItem, Node, view};
+
+use super::*;
+use crate::{
+    scene::panel,
+    views::tests::{at_rest, drawn_as},
+};
+
+/// A picture's size: the panel, what is above it, and a margin around both.
+const SIZE: [u32; 2] = [1388, 1008];
+/// How far below its top the panel is, and how much of a frame's lower half is under a
+/// picture, for the reticle, which is in the frame's middle, to stay out of it.
+const ABOVE: f32 = 100.0;
+const BELOW: u32 = 64;
+
+/// One picture a line: its name, its view, and which of the view's targets has the
+/// focus, if any.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn views_are_drawn_as_pictures() {
+    let (card, gpu) = open();
+    let views = [
+        ("text", drawn_as(text(), None)),
+        ("buttons", drawn_as(buttons(), None)),
+        ("buttons-focused", drawn_as(buttons(), Some(0))),
+        ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
+        ("list", drawn_as(list(12, 2), None)),
+        ("list-focused", drawn_as(list(12, 2), Some(4))),
+        ("list-scrolled", drawn_as(list(40, 30), Some(24))),
+        ("others", drawn_as(others(), None)),
+        ("volume", at_rest().0),
+    ];
+    for (name, shown) in views {
+        picture(&card, &gpu, name, shown);
+    }
+}
+
+fn text() -> Node<()> {
+    let long = "A panel of text wraps to its width, and is drawn from one atlas at every size: 0O 1lI, “quotes”, \
+                café, naïve — and … • ×. ";
+    view::column()
+        .padding(1.0)
+        .gap(1.0)
+        .child_in("header", view::text("A header"))
+        .unwrap()
+        .child(view::text(long.repeat(5)))
+        .into()
+}
+
+fn buttons() -> Node<()> {
+    use ButtonVariant::{Danger, Ghost, Primary, Secondary};
+    let variants = [("Secondary", Secondary), ("Primary", Primary), ("Danger", Danger), ("Ghost", Ghost)];
+    let button = |name, variant, state| {
+        let button = view::button(name, ()).variant(variant);
+        match state {
+            "selected" => button.selected(true),
+            "disabled" => button.disabled(true),
+            "expanded" => button.expanded(true),
+            "collapsed" => button.expanded(false),
+            _ => button,
+        }
+    };
+    let states = ["plain", "selected", "disabled", "expanded", "collapsed"].map(|state| {
+        let row = view::row().gap(1.0);
+        variants.into_iter().fold(row, |row, (name, variant)| row.child(button(name, variant, state)))
+    });
+    states
+        .into_iter()
+        .fold(view::column().padding(1.0).gap(1.0), |column, row| column.child(row))
+        .child(["−", "+", "‹", "›", "i", "OK"].iter().fold(view::row().gap(1.0), |row, name| row.button(*name, ())))
+        .into()
+}
+
+fn list(count: u64, selected: u64) -> Node<()> {
+    let row = |n| match n {
+        3 => ListItem::new("A row whose text is long enough to wrap to a second line, ".repeat(3)),
+        _ => ListItem::new(format!("Row {n}")),
+    };
+    let rows = (0..count).map(row).collect();
+    let list = view::list(rows, |_| ()).selected(selected).build();
+    view::column().padding(1.0).gap(1.0).text("A list").child(list).text("Under it").into()
+}
+
+fn others() -> Node<()> {
+    view::column()
+        .padding(1.0)
+        .gap(1.0)
+        .child(view::checkbox("A checkbox", true, |_| ()))
+        .child(view::card().header(view::text("A card")).body(view::text("What is in it")).build())
+        .into()
+}
+
+/// Draws `shown` on the first panel, seen from ahead of its middle at the distance a
+/// head facing it is, and writes it as the picture `name`.
+fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
+    let [width, height] = SIZE;
+    let frame = [width, 2 * (height + BELOW)];
+    let (mut target, pixel) = buffer(card, gpu, frame[0], frame[1]);
+    let panel = panel(0);
+    let [_, top, z] = panel.top_left;
+    // Up, for the panel's top to be `ABOVE` pixels below the frame's.
+    let up = (frame[1] as f32 / 2.0 - ABOVE) * panel.pixel - top;
+    let mut layers = shown.layers.to_vec();
+    layers.iter_mut().flat_map(|layer| layer.solid.iter_mut().chain(&mut layer.ink)).for_each(|v| v.at[1] += up);
+    let raised =
+        |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up, c, d]], rgb };
+    let boxes: Vec<_> = shown.boxes.iter().map(raised).collect();
+    let far = NECK.to_eye[2] - z;
+    let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
+    let scene = Scene {
+        orientation: Quat::IDENTITY,
+        fov: 2.0 * (diagonal / 2.0 / far).atan(),
+        stereo: None,
+        world: vec![&layers],
+        boxes: vec![&boxes],
+    };
+    drawn(gpu.draw(&mut target, &scene).unwrap());
+    // Beside `deps`, which the test is in.
+    let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
+    fs::create_dir_all(&folder).unwrap();
+    let file = BufWriter::new(File::create(folder.join(name).with_extension("png")).unwrap());
+    let mut png = png::Encoder::new(file, width, height);
+    png.set_color(png::ColorType::Rgb);
+    let pixels: Vec<u8> =
+        (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).flat_map(|(x, y)| pixel(x, y)).collect();
+    png.write_header().unwrap().write_image_data(&pixels).unwrap();
+}
