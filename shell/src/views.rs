@@ -57,7 +57,8 @@
 //! the user types there. So no view gets a key that was not for it, but a key may be lost: any
 //! that the user presses with the head turned to another view before the last took all it was
 //! given, unless they are typing there; one for which there is no room, as may be a select; one
-//! that comes before its view's first layout; and one for a view that ended.
+//! that comes before its view's first layout; and one that no view is there for, as one ended or
+//! has yet to come.
 //!
 //! What follows a key that is lost, as a password after a Tab, would go in the wrong field. So
 //! from then on the keys are for no view, until a select, or an Escape, which does only that.
@@ -300,7 +301,8 @@ impl Views {
 
     /// Gives `key`, or a `repeat` of it, to the view the user is typing in, or else to the one on
     /// the panel `ahead`, if any. Once that view ended, or a key may have been lost, it is for
-    /// none, and so is each after it, until a select, or an Escape, which does only that.
+    /// none, and so is each after it, until a select, or an Escape, which does only that. A press
+    /// is lost too with no view there, not yet or no more: the next one's isn't what it was for.
     pub fn key(&mut self, ahead: usize, key: Key, repeat: bool) {
         // It ends typing, whatever its thread has yet to take.
         let ends = key == Key::Escape;
@@ -309,6 +311,8 @@ impl Views {
             return;
         }
         self.last.take_if(|last| !last.may_hold());
+        // Until a view has room for it.
+        self.lost = !ends && !repeat;
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view.as_mut().filter(|view| !view.ended()) else { continue };
             let faced = panel == ahead;
@@ -1242,12 +1246,11 @@ pub(crate) mod tests {
 
     /// Through the view's thread: Tab and Shift+Tab move the focus among the
     /// buttons, and Enter presses the one focused, the app's count going up, then
-    /// down. A key for a panel with no view is dropped.
+    /// down.
     #[test]
     fn keys_press_the_buttons_of_the_view_ahead() {
         let (mut views, demo) = (Views::default(), Demo::default());
         let mut server = shown(&mut views, &demo);
-        views.key(1, Key::Tab, false);
         keyed(&mut views, &mut server, &[Key::Tab, Key::Tab, Key::Enter], &demo, (1, 0));
         keyed(&mut views, &mut server, &[Key::BackTab, Key::Enter, Key::Enter], &demo, (-1, 0));
     }
@@ -2431,6 +2434,33 @@ pub(crate) mod tests {
             let way = format!("full: {full}, late: {late}, tab: {tab}, back: {back}, select: {select:?}");
             assert_eq!(two.apps.each_ref().map(|app| app.got().0), texts, "{way}");
             assert_eq!(two.apps.map(|app| app.got().1), [submitted, vec![]], "{way}");
+        }
+    }
+
+    /// So it is with a key typed at a panel before its view is there, or once it ended.
+    #[test]
+    fn a_key_for_no_view_is_lost() {
+        for ended in [false, true] {
+            let mut views = Views::default();
+            if ended {
+                let mut server = connect(&mut views, "a", Names::new(|text| text));
+                until(&views, &mut [&mut server], |shown| says(shown, 0, "a", None));
+                drop(server);
+                until(&views, &mut [], |shown| says(shown, 0, "a", Some("stopped")));
+            }
+            // Of a key held since before, it does not count.
+            views.key(0, Key::Down, true);
+            assert!(!views.lost);
+            views.key(0, Key::Char('x'), false);
+            let app = Names::new(|text| text);
+            let mut server = connect(&mut views, "a", app.clone());
+            until(&views, &mut [&mut server], |shown| says(shown, 0, "a", None));
+            for (text, end) in [("pw", Key::Escape), ("ok", Key::Enter)] {
+                views.key(0, Key::Tab, false);
+                typing(text).into_iter().chain([end]).for_each(|key| views.key(0, key, false));
+            }
+            until(&views, &mut [&mut server], |_| !app.got().1.is_empty());
+            assert_eq!(app.got(), (vec!["o".into(), "ok".into()], vec!["ok".into()]));
         }
     }
 

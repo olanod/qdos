@@ -234,9 +234,9 @@ it out, as the VMs have no GPU it draws with.
   field to what is none; then they are for the panel the head faces again
   ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
   select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
-  the head turned elsewhere, or once a press of a key is lost: one that comes before the
-  app's first layout, one for which there is no room, or any with the head turned from
-  the last view before that took all it was given, unless the user types there
+  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
+  first layout, one for which there is no room, or any with the head turned from the last
+  view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
   focus only once the gaze or Tab puts it there. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
