@@ -174,13 +174,11 @@ draws with.
   beyond it. `panels::Layout` lays the app's document out once a revision, by taffy's
   flexbox in S4's units, with bounded work ([layout.rs](../support/panels/src/layout.rs)):
   each kind of widget as surfaces, texts and icons ([kinds.rs](../support/panels/src/kinds.rs)),
-  so far text, buttons, lists, scrolls, rows and columns, and any other as its kind's
-  name and its text. It draws them as quads clipped to the panel, the ink at most
-  three times its area and the solid quads six, and says where its targets, buttons
-  and list rows, are ([view.rs](../support/panels/src/view.rs)). Colours are by role,
-  in one theme, dark, as the glasses add light to the room
-  ([theme.rs](../support/panels/src/theme.rs)); the target with the focus has a brass
-  ring within its box.
+  and one not drawn as itself yet as its kind's name and its text. It draws them as quads clipped to the panel, the ink at most
+  three times its area and the solid quads six, and says where its targets are
+  ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
+  add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
+  focus has a brass ring within its box. `just pictures` draws views as PNGs, to look at.
   Each view has a thread of its own, apart from the frames: it takes in what the
   app sends, lays the document out at most once in 33 ms, always of the latest
   document (a layout takes up to about 65 ms on the A733), and hands the frames
