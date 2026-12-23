@@ -6,8 +6,6 @@ use std::{
     os::fd::AsFd,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::Duration,
 };
 
 use portal::Result;
@@ -18,12 +16,13 @@ use qdos::{
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, open},
+    io::retry_on_intr,
     net::{Shutdown, shutdown},
 };
 
-/// How long the user has peace from an app once they chose no file for it, to leave it if it asks
-/// again and again.
-const PEACE: Duration = Duration::from_secs(3);
+/// How long the user has peace from an app once its dialog went without a file, to leave it if it
+/// asks again and again.
+const PEACE: Timespec = Timespec { tv_sec: 3, tv_nsec: 0 };
 
 /// Answers the app `name`, one request after another, until its connection `system` ends. Only
 /// while the user faces it, as `faced` says, may it ask them, whom `choose` asks as
@@ -49,8 +48,8 @@ pub fn answer(
         let reply = match request {
             Request::Power(_) => Reply::Refused,
             Request::File(_) if !faced.load(Ordering::Relaxed) => Reply::File(Err(NoFile::Elsewhere)),
-            Request::File(endings) => {
-                Reply::File(match choose(&format!("A file for {name}"), &endings, &|| !ended(system)) {
+            Request::File(endings) => Reply::File(
+                match choose(&format!("A file for {name}"), &endings, &|| !ended(system, Timespec::default())) {
                     Ok(Some(path)) => file(&path).map_err(|e| {
                         eprintln!("The file chosen for {name} can't be read: {e}");
                         NoFile::Unreadable
@@ -60,23 +59,24 @@ pub fn answer(
                         eprintln!("No file can be chosen for {name}: {e}");
                         Err(NoFile::NoPicker)
                     }
-                })
-            }
+                },
+            ),
         };
-        let cancelled = matches!(reply, Reply::File(Err(NoFile::Cancelled)));
+        // Not every desktop says that it was the user who closed the dialog.
+        let none = matches!(reply, Reply::File(Err(NoFile::Cancelled | NoFile::NoPicker)));
         if system.send(&ToUser::Update(Update::Reply { id, reply })).is_err() {
             return;
         }
-        if cancelled {
-            thread::sleep(PEACE);
+        if none && ended(system, PEACE) {
+            return;
         }
     }
 }
 
-/// Whether the app closed its connection, or the window did.
-fn ended(system: &SystemEnd) -> bool {
+/// Whether the app closed its connection, or the window did, or does so `within` that time.
+fn ended(system: &SystemEnd, within: Timespec) -> bool {
     let mut end = [PollFd::from_borrowed_fd(system.as_fd(), PollFlags::empty())];
-    poll(&mut end, Some(&Timespec::default())).is_ok_and(|ended| ended > 0)
+    retry_on_intr(|| poll(&mut end, Some(&within))).is_ok_and(|ended| ended > 0)
 }
 
 /// The file at `path`, to be read. Another kind of file, such as a pipe, may never end, or hold
@@ -94,7 +94,13 @@ fn file(path: &Path) -> Result<Chosen> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, env, fs, io::Read, process, time::Instant};
+    use std::{
+        cell::Cell,
+        env, fs,
+        io::Read,
+        process, thread,
+        time::{Duration, Instant},
+    };
 
     use qdos::{AppEnd, Power};
     use rustix::{
@@ -184,20 +190,27 @@ mod tests {
         assert!(matches!(told(Request::Power(Power::Shutdown), true), Reply::Refused));
     }
 
-    /// The user who chose no file is not asked for the next one at once, though the app does so.
+    /// The user who chose no file is not asked for the next one at once, though the app does so;
+    /// nor if the desktop doesn't say that it was they who closed the dialog.
     #[test]
     fn an_app_asks_again_only_after_a_while() {
-        let (app, system) = AppEnd::pair().unwrap();
-        (0..2).for_each(|id| app.send(&FromUser::Request { id, request: text() }).unwrap());
-        let (app, asked) = (Cell::new(Some(app)), Cell::new(None));
-        answer("notes", &system, &AtomicBool::new(true), |_, _, _| {
-            if let Some(last) = asked.replace(Some(Instant::now())) {
-                assert!(last.elapsed() >= PEACE);
-                app.take();
-            }
-            Ok(None)
+        let asks_twice = |closed: fn() -> Result<Option<PathBuf>>| {
+            let (app, system) = AppEnd::pair().unwrap();
+            (0..2).for_each(|id| app.send(&FromUser::Request { id, request: text() }).unwrap());
+            let (app, asked) = (Cell::new(Some(app)), Cell::new(None));
+            answer("notes", &system, &AtomicBool::new(true), |_, _, _| {
+                if let Some(last) = asked.replace(Some(Instant::now())) {
+                    assert!(last.elapsed() >= Duration::try_from(PEACE).unwrap());
+                    app.take();
+                }
+                closed()
+            });
+            assert!(app.take().is_none(), "it was asked twice");
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| asks_twice(|| Ok(None)));
+            scope.spawn(|| asks_twice(|| Err("the dialog closed by itself".into())));
         });
-        assert!(app.take().is_none(), "it was asked twice");
     }
 
     /// An app that sends what is no message has its connection closed, rather than wait for good.

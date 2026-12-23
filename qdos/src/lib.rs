@@ -104,7 +104,8 @@ pub enum Request {
     /// Answered `Ok` once taken, or `Refused`.
     Power(Power),
     /// A file for the app to read, which the user is to choose: their answer may take
-    /// minutes. Answered `File`.
+    /// minutes. Answered `File`. For now it is enough that the user faces the app. As that is no
+    /// wish of theirs, a press or a key in it just before may come to be needed too: ask upon one.
     File(files::Endings),
 }
 

@@ -355,12 +355,13 @@ it out, as the VMs have no GPU it draws with.
   confined, as it runs as the user. The user chooses such a file in the desktop's own dialog,
   which names the app: the desktop's portal opens it over the session's bus
   ([portal](../support/portal/src/lib.rs)). An app gets none (`Elsewhere`) unless its view is
-  ahead, in a window in front; it has one dialog at a time, and no next one for 3 s after the user
-  cancelled. The window opens the file itself. Without a portal the answer is `NoPicker`. Once
-  the last app ended, the window closes, unless one crashed: then it says which, and stays. As
-  the user closes it, an app that says it has something unsaved
-  ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked to settle that and end itself, and the
-  line above its view says how to end it all the same ([views.rs](../shell/src/views.rs)). The
+  ahead, in a window in front, and not only passed by as the ring is pulled; it has one dialog at
+  a time, and no next one for 3 s after one that closed without a file. The window opens the file
+  itself. Without a portal the answer is `NoPicker`. Once the last app ended, the window closes,
+  unless one crashed: then it says which, and stays. As the user closes it, an app that says it
+  has something unsaved ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked to settle that and
+  end itself, and the line above its view says how to end it all the same
+  ([views.rs](../shell/src/views.rs)). The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the
