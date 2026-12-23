@@ -68,6 +68,12 @@ mod tests {
         Command::new(id, id, message).unwrap()
     }
 
+    /// `root` laid out, whether S4 would have it or not.
+    fn unchecked(root: WidgetInstance, viewport: Viewport) -> Layout {
+        let (route, root) = (Route::root(), Box::new(root));
+        Layout::new(&Document { document: 1, route, revision: 1, input_ack: 0, root, focus: None }, viewport)
+    }
+
     /// A card that opens a bed's page, with a button in it.
     fn bed(water: bool) -> NodeBuilder<&'static str> {
         let water = view::button("Water", "water").disabled(!water);
@@ -108,6 +114,41 @@ mod tests {
         assert_readable(
             view::card().body(view::text("Beans")).build().command(command("a", ())).unwrap().invoke("a").unwrap(),
         );
+    }
+
+    /// No kind of widget is a target while it is disabled, whatever it is made of; and what is
+    /// one has the ring while it has the focus.
+    #[test]
+    fn each_kind_is_disabled() {
+        let moons = view::tree_item("Io", 0).children([view::tree_item("Moon", 0)]);
+        let pages: [Node<u32>; 9] = [
+            view::button("Oak", 0).into(),
+            view::accordion().section("Oak", true, view::text("Hard"), 0).build(),
+            view::tree().node(moons.expanded(true)).build(),
+            view::steps(1).step("Oak", 0).step("Ash", 0).build(),
+            view::breadcrumb("Oak", 0).crumb("Ash", 0).build(),
+            view::text("Oak").invoke("go").unwrap(),
+            view::row().text("Oak").invoke("go").unwrap().into(),
+            view::avatar("Oak", Tone::Neutral, None).invoke("go").unwrap().into(),
+            view::scroll().text("Oak").invoke("go").unwrap().into(),
+        ];
+        fn disable(node: &mut WidgetInstance) {
+            node.props.insert("disabled".into(), Value::Bool(true));
+            node.children.iter_mut().for_each(disable);
+        }
+        for (n, page) in pages.into_iter().enumerate() {
+            let root = view::column().command(command("go", 0)).unwrap().child(page);
+            let mut root = s4_rui::View::new(root).into_protocol();
+            let layout = laid_out(&committed(root.clone()));
+            for &(target, _) in drawn(&layout, None).targets() {
+                let ringed = all(&drawn(&layout, Some(target))).iter().any(|quad| quad.color == Role::Focus.color());
+                assert!(ringed, "{n}: {target:?}");
+            }
+            assert!(!drawn(&layout, None).targets().is_empty(), "{n}");
+            root.children.iter_mut().for_each(disable);
+            let targets = drawn(&unchecked(root, VIEWPORT), None).targets().to_vec();
+            assert!(targets.is_empty(), "{n}: {targets:?}");
+        }
     }
 
     /// Any kind of node runs the command it names, instead of activating itself; but one that
@@ -183,11 +224,7 @@ mod tests {
     fn hostile_documents_name_commands() {
         let lay_out = |mut root: WidgetInstance, viewport| {
             root.interaction.invoke = Some(Identifier::new("go").unwrap());
-            let root = Box::new(root);
-            Layout::new(
-                &Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None },
-                viewport,
-            )
+            unchecked(root, viewport)
         };
         let row = || s4_rui::View::new(view::row::<()>().text("Beans")).into_protocol();
         assert!(drawn(&lay_out(row(), VIEWPORT), None).targets().is_empty());
