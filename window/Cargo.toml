@@ -1,0 +1,22 @@
+[package]
+name = "qdos-window"
+version = "0.1.0"
+edition = "2024"
+# Links S4, which is AGPL-3.0-or-later: GPLv3 §13 allows the combination, and the
+# program is under the AGPL's §13 as a whole.
+license = "GPL-3.0-only"
+publish = false
+
+# The shell in a window of a desktop (docs/how-it-works.md, "The shell").
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
+ash-window = "0.13"
+glasses = { path = "../support/glasses" }
+panels = { path = "../support/panels" }
+qdos = { path = "../qdos" }
+qdos-shell = { path = "../shell" }
+rustix = { workspace = true, features = ["net", "time"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[dev-dependencies]
+s4-conduit = { path = "../support/s4-conduit" }

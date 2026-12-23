@@ -306,6 +306,18 @@ it out, as the VMs have no GPU it draws with.
   or new lease, or no GPU at all ends it with a line that says why, and the system
   starts it again, as any app. A display given with no connector connected is looked
   at again every second; a mode it cannot show waits for a connector to change.
+- **In a window:** `just window` shows the demo's view in a window of a desktop
+  (`window/`). The views, the panels and the drawing are the shell's, as a library. The
+  pointer stands for the gaze, its button for the select, and the wheel scrolls what is
+  under it; a drag beside the panels turns them, and they come to rest with one ahead
+  ([front.rs](../window/src/front.rs)). Where the pointer rests, the focus goes neither
+  into a field nor out of one: that takes a click or a key. Each app is a process, started
+  with its connection as the system does, and a conduit to the shell is all it gets on it
+  ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. The
+  GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
+  ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
+  drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
+  the window, as GNOME.
 
 ## The image
 

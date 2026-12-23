@@ -32,6 +32,7 @@ members = [
   "demo",
   "stress",
   "shell",
+  "window",
 ]
 
 [workspace.dependencies]
