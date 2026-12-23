@@ -1,7 +1,6 @@
 //! Keys, from the keyboards the system gives the shell (the `input` grant), each
-//! as its device's file, read-only. They go to the view on the panel ahead, as the
-//! glasses' select does (`device`), whose thread does what they ask (`views`,
-//! `panels::Key`).
+//! as its device's file, read-only. They go to the view on the panel ahead, whose
+//! thread does what they ask (`views`, `panels::Key`).
 //!
 //! Those that move the focus repeat as the kernel repeats them; Enter and Space press once
 //! a press. With Ctrl, Alt or Meta down, no key is one of these, so Alt+Tab is not Tab.

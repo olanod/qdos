@@ -213,8 +213,9 @@ draws with.
   turning a switch, shows at once, until the app answers with its own. The gaze,
   the point of that panel under the reticle while glasses track the head, goes to
   the view too: once it comes on a target anew and rests there 150 ms, it moves the
-  focus there, but never presses. Held still, it never takes the focus, so
-  whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
+  focus there. It presses only by the glasses' select, which presses what it is on.
+  Held still, it never takes the focus, so whichever moved the focus last wins
+  ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it
@@ -240,8 +241,8 @@ draws with.
   brightness rocker asks something only in volume mode, which a long press of its
   down toggles: its up recenters (ahead becomes where the head faces, and the
   shell logs how far it faced from it, the yaw drifted), and its down selects,
-  pressing what is focused as Enter does, while a picture shows. The glasses
-  report no release, so leaving volume mode by that long press may select once
+  pressing what the gaze is on, or else what is focused, while a picture shows. The
+  glasses report no release, so leaving volume mode by that long press may select once
   first.
 - **The mode kept:** the glasses' display is kept in their model's stereo mode, if
   it has one, or else in one picture to both eyes. On the Air 2 Pro that is mode 3,

@@ -35,11 +35,12 @@
 //! view's thread too, once it moved a few pixels, came or left; while too many inputs
 //! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
 //! row, counted from when the thread takes it, it moves the focus there, as a key does,
-//! but never presses. Whichever moved the focus last wins: the gaze moves it only once it comes on a target anew, and a
-//! dwell under way ends as the focus moves, by a key or the document, or a
-//! layout puts another target under the gaze. So a gaze held still never takes
-//! the focus: not back from a key, not as the view scrolls under it, and not
-//! from where a layout puts it.
+//! but never presses: the glasses' select presses what the gaze is on, or else what the
+//! focus is on. Whichever moved the focus last wins: the gaze moves it only once it comes
+//! on a target anew, and a dwell under way ends as the focus moves, by a key or the
+//! document, or a layout puts another target under the gaze. So a gaze held still never
+//! takes the focus: not back from a key, not as the view scrolls under it, and not from
+//! where a layout puts it.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, and its chrome
 //! says it ended and how, in a few words of the shell's: what an app says is never
@@ -129,6 +130,8 @@ struct AppView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     Key(Key),
+    /// The glasses' select: a press of the target under the gaze, or else of the focused.
+    Select,
     /// Where the gaze is on the view's panel, in its whole pixels; none once it
     /// left.
     Gaze(Option<[u16; 2]>),
@@ -211,8 +214,17 @@ impl Views {
     /// Gives `key` to the view on `panel`, if any. A view whose thread has many
     /// inputs waiting drops it, as does one that ended.
     pub fn key(&self, panel: usize, key: Key) {
+        self.give(panel, Input::Key(key));
+    }
+
+    /// Gives the glasses' select to the view on `panel`, as a key.
+    pub fn select(&self, panel: usize) {
+        self.give(panel, Input::Select);
+    }
+
+    fn give(&self, panel: usize, input: Input) {
         if let Some(view) = self.views.get(panel).and_then(Option::as_ref) {
-            view.inputs.give(Input::Key(key));
+            view.inputs.give(input);
         }
     }
 
@@ -434,18 +446,13 @@ impl Viewer {
                         self.dwell = on.map(|on| (on, now + DWELL));
                     }
                 }
-                Input::Key(key) => {
-                    let Some(shown) = &self.shown else { continue };
-                    let focus = self.kept.focus();
-                    if let Some(event) = shown.layout.key(&shown.view, &mut self.kept, key) {
-                        self.report(client)?;
-                        self.send(client, event)?;
-                    }
-                    // A key's move holds until the gaze comes on a target anew.
-                    if self.kept.focus() != focus {
+                Input::Key(key) => drawn |= self.key(client, key)?,
+                Input::Select => {
+                    if let Some(on) = self.gazed() {
                         self.dwell = None;
+                        self.kept.focus_on(Some(on));
                     }
-                    drawn |= self.draw();
+                    drawn |= self.key(client, Key::Enter)?;
                 }
             }
         }
@@ -453,6 +460,22 @@ impl Viewer {
             self.hand_over(None);
         }
         Ok(())
+    }
+
+    /// Does what `key` asks of the view as last drawn, and draws it again if that changed
+    /// it: whether it did.
+    fn key(&mut self, client: &mut Client, key: Key) -> Result<bool, &'static str> {
+        let Some(shown) = &self.shown else { return Ok(false) };
+        let focus = self.kept.focus();
+        if let Some(event) = shown.layout.key(&shown.view, &mut self.kept, key) {
+            self.report(client)?;
+            self.send(client, event)?;
+        }
+        // A key's move holds until the gaze comes on a target anew.
+        if self.kept.focus() != focus {
+            self.dwell = None;
+        }
+        Ok(self.draw())
     }
 
     /// Moves the focus to the target the gaze is on, once it rested there for
@@ -1360,6 +1383,30 @@ pub(crate) mod tests {
         steps.keys(&[Key::Enter]);
         steps.settle();
         assert_eq!(*demo.0.lock().unwrap(), (0, 3));
+    }
+
+    /// The glasses' select presses the target under the gaze at once, with no dwell and
+    /// though a key moved the focus since; and what is focused if the gaze is on none.
+    #[test]
+    fn a_select_presses_what_is_looked_at() {
+        let demo = Demo::default();
+        let mut steps = Steps::new(demo.clone());
+        let ((minus, _), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
+        let select = |steps: &mut Steps| {
+            steps.viewer.input(&mut steps.client, [Input::Select], now).unwrap();
+            steps.settle();
+            (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
+        };
+        steps.keys(&[Key::Tab]);
+        steps.gaze(Some(at_plus), now);
+        assert_eq!(steps.viewer.kept.focus(), Some(minus));
+        assert_eq!(select(&mut steps), (Some(plus), 1));
+        steps.keys(&[Key::BackTab]);
+        assert_eq!(steps.viewer.kept.focus(), Some(minus));
+        assert_eq!(select(&mut steps), (Some(plus), 2));
+        steps.keys(&[Key::BackTab]);
+        steps.gaze(None, now);
+        assert_eq!(select(&mut steps), (Some(minus), 1));
     }
 
     /// A list of forty rows, more than the panel shows.
