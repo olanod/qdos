@@ -5,10 +5,12 @@
 //! They open as the glasses' select begins the typing in a field while there is no keyboard,
 //! and close as the typing ends, or a keyboard is used after all. They stand under the field,
 //! or above it if there is no room, on a level in front of all the view's, and stay there
-//! unless the field comes under them. What is pressed is the key nearest to the look, which has
-//! the ring, so that none is missed by a little.
+//! unless the field comes under them: of one of many lines, the line typed on. What is pressed
+//! is the key nearest to the look, which has the ring, so that none is missed by a little. A
+//! press that misses them all by no more than a key does nothing, nor is it the view's.
 //!
-//! Which key is pressed is never logged.
+//! Which key is pressed is never logged. An app may draw keys that look like these, and gains
+//! nothing by it: these type only in its own fields.
 
 use std::time::Duration;
 
@@ -39,6 +41,9 @@ const ROWS_APART: f64 = 0.25;
 /// field, in pixels.
 const MARGIN: f32 = 24.0;
 const CLEAR: f32 = 14.0;
+/// How far around the room what the user looks at is the keys', not the view's: a key's width
+/// beyond the surface.
+const AROUND: f32 = MARGIN + KEY as f32 * SIZE[0] / PAD.columns as f32;
 /// Half of the surface.
 const HALF: [f32; 2] = [SIZE[0] / 2.0 + MARGIN, SIZE[1] / 2.0 + MARGIN];
 /// How much nearer than the key with the ring another is to be to take it, in pixels of the
@@ -117,10 +122,10 @@ impl Pad {
         (0..2).all(|i| from[i] < self.middle[i] + HALF[i] && to[i] > self.middle[i] - HALF[i])
     }
 
-    /// Whether the user looks at the keys, or between them.
+    /// Whether the user looks at the keys, or so near them that they may mean one.
     pub fn holds(&self, gaze: [f32; 2]) -> bool {
         let point = self.point(gaze);
-        (0..2).all(|i| (-MARGIN..SIZE[i] + MARGIN).contains(&point[i]))
+        (0..2).all(|i| (-AROUND..SIZE[i] + AROUND).contains(&point[i]))
     }
 
     /// Where the user looks, in the room for the keys.
@@ -131,7 +136,7 @@ impl Pad {
     /// Puts the ring on the key the user looks at, if any: whether it moved.
     pub fn look(&mut self, gaze: Option<[f32; 2]>) -> bool {
         self.gaze = gaze;
-        self.kept.focus_on(gaze.filter(|&gaze| self.holds(gaze)).and_then(|gaze| self.nearest(gaze)));
+        self.kept.focus_on(gaze.and_then(|gaze| self.nearest(gaze)));
         let moved = self.kept.changed();
         if moved {
             self.view = self.layout.draw(&mut self.kept);
@@ -240,7 +245,7 @@ pub(crate) mod tests {
     use super::*;
 
     /// Where the user looks at `point`, of the room for the keys.
-    fn towards(pad: &Pad, point: [f32; 2]) -> [f32; 2] {
+    pub(crate) fn towards(pad: &Pad, point: [f32; 2]) -> [f32; 2] {
         std::array::from_fn(|i| point[i] - SIZE[i] / 2.0 + pad.middle[i])
     }
 
@@ -330,6 +335,23 @@ pub(crate) mod tests {
             pad.show(Page { on, ..Page::default() });
             let [(_, height)] = pad.level(0).surfaces[..] else { panic!() };
             assert!((height - is).abs() < 1e-4, "{on}: {height}");
+        }
+    }
+
+    /// A press that misses the outer keys, on any side, is still theirs up to a key's width beyond
+    /// their surface, but presses none, and changes nothing.
+    #[test]
+    fn a_near_miss_presses_nothing() {
+        let mut pad = pad(100.0);
+        pad.press(at(&pad, "Shift"));
+        for (i, side, out) in [(0, 0.0, -1.0), (0, SIZE[0], 1.0), (1, 0.0, -1.0), (1, SIZE[1], 1.0)] {
+            for (far, holds) in [(MARGIN + 6.0, true), (MARGIN + 77.0, true), (MARGIN + 79.0, false)] {
+                let mut point = SIZE.map(|side| side / 2.0);
+                point[i] = side + out * far;
+                let gaze = towards(&pad, point);
+                assert_eq!((pad.holds(gaze), pad.press(gaze)), (holds, None), "{point:?}");
+                assert!(pad.page.shift);
+            }
         }
     }
 

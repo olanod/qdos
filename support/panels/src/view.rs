@@ -119,6 +119,7 @@ pub struct View {
     targets: Vec<(Target, Option<Rect>)>,
     /// The volumes that show whole, and where.
     volumes: Vec<(NodeId, Rect)>,
+    caret: Option<Rect>,
     cut: bool,
 }
 
@@ -168,6 +169,11 @@ impl View {
         &self.volumes
     }
 
+    /// The line that the caret is on, as far as it shows, if the user is typing in a field.
+    pub fn caret(&self) -> Option<Rect> {
+        self.caret
+    }
+
     /// Whether anything was left out: a text cut, an item starved in the layout, or
     /// what was past the bounds of what is drawn. The chrome may say so.
     pub fn cut(&self) -> bool {
@@ -186,6 +192,8 @@ struct Pen {
     over_ink: bool,
     /// Whether what is drawn is under what is over all else.
     dimmed: bool,
+    /// The line drawn that the caret is on.
+    caret: Option<Rect>,
     left: Left,
     /// How much of that is to stay: what is kept for the pills of scrolls, for a view that is
     /// full to scroll all the same.
@@ -306,6 +314,7 @@ impl Pen {
             self.inked.push(intersect(rect, self.clip));
         }
         let Some(at) = at else { return Some(()) };
+        self.caret = Some(intersect(rect, self.clip));
         // Clear of the first character and of the last, and between two others.
         let back = match at {
             0.0 => CARET + 1.0,
@@ -518,6 +527,7 @@ impl Layout {
                 inked: Vec::new(),
                 over_ink: false,
                 dimmed: stands.first().is_some_and(|panel| panel.under),
+                caret: None,
                 left: Left { quads: self.max_quads, ink: MAX_PANELS_INKED * area, solid: MAX_PANELS_FILLED * area },
                 floor: Left { quads: PILL_QUADS, ink: PANELS_OF_PILLS * area, solid: PANELS_OF_PILLS * area },
             },
@@ -534,6 +544,7 @@ impl Layout {
             level.moving.truncate(left);
             left -= level.moving.len();
         }
+        drawing.view.caret = drawing.pen.caret;
         drawing.view
     }
 }
