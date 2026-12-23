@@ -1,15 +1,14 @@
 //! The shell in a window of a desktop, for its apps to be used there: the views, the panels
 //! and the GPU's work are the glasses' own (`qdos_shell`), and the mouse and the keyboard
-//! stand for the gaze, the select and the keys. It composes no text, as for Chinese, copies
-//! nothing, and a drag selects or slides nothing; an app is told nothing of the system; and
-//! on a desktop that leaves the title bar to the window, as GNOME, it has none.
+//! stand for the gaze, the select and the keys. What it cannot do is told in
+//! docs/how-it-works.md, "In a window".
 
 mod apps;
 mod front;
 mod keys;
 mod look;
 
-use std::{error::Error, process::Command};
+use std::{error::Error, path::Path, process::Command};
 
 use qdos_shell::{Result, failed, gpu};
 use winit::{
@@ -43,7 +42,7 @@ pub fn run(apps: Vec<Command>) -> Result<()> {
         failed: None,
     };
     for app in apps {
-        let name = app.get_program().to_string_lossy().rsplit('/').next().unwrap_or_default().to_string();
+        let name = Path::new(app.get_program()).file_name().unwrap_or_default().to_string_lossy().into_owned();
         shell.front.connect(&name, shell.apps.start(&name, app)?);
     }
     events.run_app(&mut shell)?;

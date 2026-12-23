@@ -631,16 +631,16 @@ impl Viewer {
         Ok(drawn)
     }
 
-    /// Moves the focus to the target the gaze is on, once it rested there for
-    /// `DWELL` by `now`, and hands the view over drawn so.
+    /// Moves the focus to the target the gaze is on, once it rested there for `DWELL` by
+    /// `now`, and hands the view over drawn so; a pointer moves it neither into a field
+    /// nor out of one.
     fn dwelt(&mut self, now: Instant) {
         if let Some((on, at)) = self.dwell
             && now >= at
         {
             self.dwell = None;
-            let is_field = |at| self.shown.as_ref().is_some_and(|shown| shown.layout.is_field(at));
-            let chosen = is_field(on) || self.kept.focus().is_some_and(is_field);
-            if !(self.pointer && chosen) {
+            let field = |at| self.shown.as_ref().is_some_and(|shown| shown.layout.is_field(at));
+            if !self.pointer || !(field(on) || self.kept.focus().is_some_and(field)) {
                 self.kept.rest_on(on);
             }
             if self.draw() {
