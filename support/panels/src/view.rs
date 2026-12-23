@@ -65,8 +65,8 @@ pub struct Level {
     /// those drawn over them all, blended, in painter's order, some of them opaque.
     pub solid: Vec<Quad>,
     pub ink: Vec<Quad>,
-    /// What is under a point, in painter's order: targets, and the surfaces that
-    /// cover them.
+    /// What is under a point, in painter's order: targets, each with the surfaces in it,
+    /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
 }
 
@@ -259,7 +259,8 @@ fn spend(quads: &mut usize, area: &mut f32, [[left, top], [right, bottom]]: Rect
 }
 
 /// How the items in an item are drawn: how far up they are moved, their clip,
-/// whether they are in a scroll, what is behind them, and the value they go by, if any.
+/// whether they are in a scroll, what is behind them, the value they go by, if any, and
+/// what one presses there, if anything.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
@@ -267,6 +268,7 @@ struct Inside {
     scrolled: bool,
     ground: Role,
     value: Option<f64>,
+    target: Option<Target>,
 }
 
 /// How much was drawn before something to press, which is drawn whole or not at all, and
@@ -307,14 +309,16 @@ impl Layout {
         let mut before = Before::default();
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
-            let on_panel = Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None };
+            let on_panel =
+                Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None, target: None };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
             let Inside { up, clip, scrolled, ground, .. } = within;
-            let within = Inside { value: kept.value(item).unwrap_or(within.value), ..within };
+            let target = item.target();
+            let value = kept.value(item).unwrap_or(within.value);
+            let within = Inside { value, target: target.or(within.target), ..within };
             let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            let target = item.target();
             if target.is_some() && i >= before.end {
                 let Level { solid, ink, hits, .. } = &pen.level;
                 let [solid, ink, hits, targets] = [solid.len(), ink.len(), hits.len(), view.targets.len()];
@@ -340,7 +344,7 @@ impl Layout {
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
             if let Some(rect) = shown.filter(|_| holds) {
-                pen.level.hits.push((rect, target));
+                pen.level.hits.push((rect, within.target));
             }
             view.targets.extend(target.map(|target| (target, shown)));
             inside.push(match (what, item.node) {
