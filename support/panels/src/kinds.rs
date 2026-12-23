@@ -16,6 +16,7 @@ use crate::{
 use looks::{HEADING, SMALL, role};
 use props::Props;
 
+mod avatar;
 mod badge;
 mod button;
 mod listbox;
@@ -62,7 +63,7 @@ impl Tree {
             CoreWidget::Spinner => self.spinner(node, at),
             CoreWidget::Progress => self.progress(node, at),
             CoreWidget::Skeleton => self.skeleton(node, at),
-            CoreWidget::Avatar => self.other(node, at),
+            CoreWidget::Avatar => self.avatar(node, at),
             CoreWidget::Chart => self.other(node, at),
             CoreWidget::Alert => self.other(node, at),
             CoreWidget::StatusBar => self.other(node, at),

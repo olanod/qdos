@@ -29,6 +29,7 @@ const BELOW: u32 = 64;
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
+        ("avatars", drawn_as(avatars(), None)),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
@@ -205,6 +206,19 @@ fn spinners() -> Node<()> {
         .row(|row| row.gap(1.0).child(view::spinner()).text("Connecting to the speaker…"))
         .row(|row| row.gap(1.0).button("Cancel", ()).child(view::spinner()))
         .child(view::spinner())
+        .into()
+}
+
+fn avatars() -> Node<()> {
+    let person = |name: &'static str, does: &'static str, tone| {
+        let row = view::row().gap(1.5).align(CrossAlign::Center);
+        row.child(view::avatar(name, tone, None)).column(|column| column.text(name).text(does))
+    };
+    page("Contacts")
+        .child(person("Ada Moss", "On the phone", Tone::Success))
+        .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
+        .child(person("Sam Carter", "Brings the wood", Tone::Info))
+        .child(person("Tom", "Left the group", Tone::Danger))
         .into()
 }
 
