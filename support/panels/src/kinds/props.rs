@@ -8,6 +8,7 @@ pub(super) trait Props {
     fn text(&self, name: &str) -> Option<&str>;
     fn flag(&self, name: &str) -> Option<bool>;
     fn count(&self, name: &str) -> Option<u64>;
+    fn number(&self, name: &str) -> Option<f64>;
 }
 
 impl Props for WidgetInstance {
@@ -28,6 +29,13 @@ impl Props for WidgetInstance {
     fn count(&self, name: &str) -> Option<u64> {
         match self.props.get(name) {
             Some(Value::Integer(Integer::Unsigned(count))) => Some(*count),
+            _ => None,
+        }
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        match self.props.get(name) {
+            Some(Value::Float(number)) => Some(number.get()),
             _ => None,
         }
     }

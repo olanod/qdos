@@ -20,6 +20,7 @@ mod badge;
 mod button;
 mod listbox;
 mod looks;
+mod progress;
 mod props;
 mod toggle;
 
@@ -58,7 +59,7 @@ impl Tree {
             CoreWidget::Pagination => self.other(node, at),
             CoreWidget::Badge => self.badge(node, at),
             CoreWidget::Spinner => self.other(node, at),
-            CoreWidget::Progress => self.other(node, at),
+            CoreWidget::Progress => self.progress(node, at),
             CoreWidget::Skeleton => self.other(node, at),
             CoreWidget::Avatar => self.other(node, at),
             CoreWidget::Chart => self.other(node, at),

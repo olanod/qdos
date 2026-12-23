@@ -5,7 +5,7 @@ use std::{fs::File, io::BufWriter};
 
 use glasses::NECK;
 use s4_conduit::{
-    s4_protocol::CrossAlign,
+    s4_protocol::{CrossAlign, MainAlign},
     s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, Tone, view},
 };
 
@@ -37,6 +37,7 @@ fn views_are_drawn_as_pictures() {
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
         ("others", drawn_as(others(), None)),
+        ("progress", drawn_as(progress(), None)),
         ("separators", drawn_as(separators(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
@@ -169,6 +170,24 @@ fn badges() -> Node<()> {
         .child(row("Garage door", "Offline", Tone::Danger))
         .row(|row| row.gap(1.0).button("Inspect", ()).child(view::badge("3 new", Tone::Info)))
         .into()
+}
+
+fn progress() -> Node<()> {
+    let task = |name: &'static str, value: Option<f32>| {
+        let share = value.map_or("Waiting".into(), |value| format!("{:.0}%", 100.0 * value));
+        let names = view::row().justify(MainAlign::SpaceBetween).text(name).text(share);
+        view::column().child(names).child(view::progress(value))
+    };
+    let tasks = [
+        ("Workshop log", Some(1.0)),
+        ("Tool shelf", Some(0.62)),
+        ("Road trip", Some(0.01)),
+        ("Evening jazz", Some(0.0)),
+        ("Seed library", None),
+    ];
+    let page =
+        tasks.into_iter().fold(page("Downloading 5 folders"), |page, (name, value)| page.child(task(name, value)));
+    page.row(|row| row.gap(1.0).text("In a row").child(view::progress(Some(0.4))).text("8 MB left")).into()
 }
 
 /// Draws `shown` on the first panel, seen from ahead of its middle at the distance a
