@@ -3,7 +3,7 @@
 //! there. The daemon reads none of them: the connection of an app granted
 //! `glasses` opens the device for it (`app::glasses`).
 
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 use glasses::Model;
 use qdos::{Event, glasses as api};
@@ -49,14 +49,16 @@ pub fn forget_all(bus: &Bus) {
 fn find(devices: &Path, name: &str) -> Option<(api::GlassesInfo, &'static Model)> {
     let (device, rest) = name.split_once(':')?;
     let interface: u8 = rest.split_once('.')?.1.parse().ok()?;
-    let id = |file| u16::from_str_radix(&read(&devices.join(device).join(file)).ok()?, 16).ok();
-    let (vendor, product) = (id("idVendor")?, id("idProduct")?);
-    let model = glasses::model(vendor, product).filter(|model| model.imu == interface)?;
-    Some((api::GlassesInfo { name: device.into(), vendor, product }, model))
+    known(&devices.join(device)).filter(|(_, model)| model.imu == interface)
 }
 
-fn read(path: &Path) -> io::Result<String> {
-    Ok(fs::read_to_string(path)?.trim().to_owned())
+/// The glasses whose USB device is the directory `device` in sysfs, and their model, if
+/// it is a known one.
+pub(super) fn known(device: &Path) -> Option<(api::GlassesInfo, &'static Model)> {
+    let id = |file| u16::from_str_radix(fs::read_to_string(device.join(file)).ok()?.trim(), 16).ok();
+    let (vendor, product) = (id("idVendor")?, id("idProduct")?);
+    let name = device.file_name()?.to_str()?.into();
+    Some((api::GlassesInfo { name, vendor, product }, glasses::model(vendor, product)?))
 }
 
 /// Where the bus retains the glasses of device `name`.
