@@ -104,15 +104,15 @@ get the stop at once, and none is started again.
 
 ## The shell
 
-The shell (`shell/`, #41) is the app that draws with the GPU: for now a ring of
-panels around the viewer, in the world, showing the apps' views and the lit boxes
-of their volumes, and a round reticle ahead of the eyes, on the head, as far as the
-panels, on the first display with a connected connector, seen as the head turns,
-tracked by the glasses' motion sensor. The `shell` distro runs it with `display`,
-`gpu`, `glasses` and `input`, as an optional app, beside the demo app, optional too,
-whose view it shows, and the stand-in with `power`; `stress` runs it with eight
-stress apps in place of the demo; `dev` leaves it out, as the VMs have no GPU it
-draws with.
+The shell (`shell/`, #41) is the app that draws with the GPU: a ring of panels
+around the viewer, in the world, each showing an app's view and the lit boxes of its
+volumes, with nothing where there is no view; and a round reticle ahead of the eyes,
+on the head, as far as the panels. It draws on the first display with a connected
+connector, seen as the head turns, tracked by the glasses' motion sensor. The `shell`
+distro runs it with `display`, `gpu`, `glasses` and `input`, as an optional app,
+beside the demo app, optional too, whose view it shows, and the stand-in with
+`power`; `stress` runs it with eight stress apps in place of the demo; `dev` leaves
+it out, as the VMs have no GPU it draws with.
 
 - **The driver:** Mesa's Vulkan driver for the A733's GPU, from the board's
   `libraries` (`musl = true` in its distro), loaded with no Vulkan loader: the shell
@@ -165,8 +165,7 @@ draws with.
   glyph, with no kerning or shaping. Text is measured and
   wrapped at spaces in ems, and a line set as quads in a panel's pixels, each
   about one of the glasses' at 2.5 m: body text, 24 pixels to an em, is about 23
-  on the glasses. A panel with no app's view has a label: qdos and the GPU's name
-  on the first, its slot on the others.
+  on the glasses.
 - **Views:** each app with a conduit to the shell (`conduits = ["shell"]`) gets a
   panel, the first ahead, and a new conduit replaces its view there; with no panel
   free, it takes one whose view ended, or else its conduit is closed

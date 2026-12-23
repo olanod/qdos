@@ -976,7 +976,7 @@ mod tests {
 
     use spatial::{Cuboid, VIEW_BOXES};
 
-    use crate::scene::{Level, PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
+    use crate::scene::{Level, PANELS, Shown, VIEWPORT, placed, tests::cuboid};
 
     mod pictures;
 
@@ -1028,17 +1028,36 @@ mod tests {
         (card, Gpu::open(Path::new(&driver), &panels::ATLAS).unwrap())
     }
 
-    /// The scene of `ring` through the Air 2 Pro's optics, by both eyes side by
+    /// The colour of the background, as a display buffer has it.
+    const DARK: [u8; 3] = [5, 5, 20];
+    /// The colours of the first panel and the second as `plain` has them.
+    const PLAIN: [[u8; 3]; 2] = [[150; 3], [180, 40, 80]];
+
+    /// The first two panels, each of its one colour from edge to edge, and near the top
+    /// left of the first, a word in black.
+    fn plain() -> Panels {
+        let side = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
+        let mut panels = Panels::default();
+        for (panel, [r, g, b]) in PLAIN.into_iter().enumerate() {
+            let ground = panels::Quad { rect: [[0.0; 2], side], uv: panels::SOLID, color: [r, g, b, 255] };
+            let word: Vec<_> = panels::quads("qdos", 48.0, [48.0; 2], [0, 0, 0, 255]).collect();
+            let ink = if panel == 0 { placed(panel, 0.0, &word) } else { Vec::new() };
+            let levels = [Level { solid: placed(panel, 0.0, &[ground]), ink }].into();
+            panels[panel] = Some(Shown { levels, boxes: Arc::default() });
+        }
+        panels
+    }
+
+    /// The scene of what is `shown` through the Air 2 Pro's optics, by both eyes side by
     /// side on a screen of the size `stereo`, if any, with the views' boxes, and
     /// `boxes`.
     fn scene<'a>(
-        ring: &'a Ring,
         orientation: Quat,
         stereo: Option<[u32; 2]>,
         shown: &'a Panels,
         boxes: &'a [&'a [Cuboid]],
     ) -> Scene<'a> {
-        let mut scene = Scene::new(orientation, glasses::MODELS[0].fov, stereo, ring, shown);
+        let mut scene = Scene::new(orientation, glasses::MODELS[0].fov, stereo, shown);
         scene.boxes.extend(boxes);
         scene
     }
@@ -1056,37 +1075,33 @@ mod tests {
 
     /// The scene seen ahead through the Air 2 Pro's optics drawn into a dumb buffer of
     /// the host's first card, read back through its dma-buf: the background in the
-    /// corners, the first panel, grey, in the middle, and over it the reticle, a
-    /// about a pixel; and the panel's title, its d upright and not mirrored. Then
-    /// turned, then with an app's view, then with a box before the panel, one behind
-    /// it, an app's view with a box in its volume, and the most boxes a frame draws.
-    /// The GPU's time is known of some of these frames.
+    /// corners, and with no view all round the reticle; a panel, grey, in the middle, and
+    /// over it the reticle, its edge about a pixel; and the panel's word, its d upright and
+    /// not mirrored. Then turned, then with an app's view, then with a box before the panel,
+    /// one behind it, an app's view with a box in its volume, and the most boxes a frame
+    /// draws. The GPU's time is known of some of these frames.
     #[test]
     #[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
     fn the_scene_is_drawn_into_a_display_buffer() {
         let (card, gpu) = open();
         let (width, height) = (640, 480);
         let (mut target, pixel) = buffer(&card, &gpu, width, height);
-        let ring = Ring::new(&gpu.name);
-        let none = Default::default();
+        let plain = plain();
         // The frames the GPU's time is known of.
         let mut timed = 0;
         let mut draw = |orientation, shown: &Panels, boxes: &[&[Cuboid]]| {
-            let frame = gpu.draw(&mut target, &scene(&ring, orientation, None, shown, boxes)).unwrap();
+            let frame = gpu.draw(&mut target, &scene(orientation, None, shown, boxes)).unwrap();
             timed += usize::from(drawn(frame).is_some());
         };
-        draw(Quat::IDENTITY, &none, &[]);
-        assert!(near(pixel(0, 0), [5, 5, 20]), "background {:?}", pixel(0, 0));
-        assert!(near(pixel(width - 1, height - 1), [5, 5, 20]), "background {:?}", pixel(width - 1, height - 1));
-        // The panel reaches 151 pixels down, below its label: grey, darker than at its
-        // top.
         let (middle, row) = (width / 2, height / 2);
-        let [r, g, b] = pixel(middle, row + 100);
-        assert!(
-            r == g && g == b && (145..165).contains(&r),
-            "the first panel {:?}",
-            [r, g, b]
-        );
+        draw(Quat::IDENTITY, &Panels::default(), &[]);
+        for (x, y) in [(0, 0), (width - 1, height - 1), (middle, row + 100), (middle + 200, row)] {
+            assert!(near(pixel(x, y), DARK), "with no view, {:?} at {x} {y}", pixel(x, y));
+        }
+        draw(Quat::IDENTITY, &plain, &[]);
+        assert!(near(pixel(0, 0), DARK), "background {:?}", pixel(0, 0));
+        // The panel reaches 151 pixels down.
+        assert!(near(pixel(middle, row + 100), PLAIN[0]), "the first panel {:?}", pixel(middle, row + 100));
         let beside = pixel(middle + 200, row);
         // The reticle's disc reaches 19 pixels across from the middle, its quad 25.
         // Its colour in the middle; its quad's corner shows the panel, as beside it
@@ -1110,10 +1125,9 @@ mod tests {
         assert!(covered.iter().filter(|c| (0.02..0.98).contains(*c)).count() <= 2, "a sharp edge {covered:?}");
         let edge = covered.iter().position(|&c| c < 0.5);
         assert!(edge.is_some_and(|edge| (18..=20).contains(&edge)), "the edge {covered:?}");
-        // The title's d, the second glyph of the first panel's label, after the
-        // panel, where the world's clip puts its quad: from its top left (its last
-        // corner) to its bottom right (its second).
-        let ahead = scene(&ring, Quat::IDENTITY, None, &none, &[]);
+        // The word's d, its second glyph, over the panel, where the world's clip puts its
+        // quad: from its top left (its last corner) to its bottom right (its second).
+        let ahead = scene(Quat::IDENTITY, None, &plain, &[]);
         let eyes = ahead.eyes([width, height]);
         let [eye] = &eyes[..] else { panic!("{eyes:?}") };
         let [Level { solid: first, ink }] = ahead.world[0] else { panic!("{:?}", ahead.world[0]) };
@@ -1134,7 +1148,7 @@ mod tests {
         let panel = f32::from(pixel(at([0.0, -0.6])[0] - 2, at([0.0, -0.6])[1])[0]);
         let coverage = |y: f32| {
             let ([from, row], [to, _]) = (at([0.0, y]), at([advance, y]));
-            (from..=to).map(|x| (panel - f32::from(pixel(x, row)[0])) / (panel - 16.0)).collect::<Vec<_>>()
+            (from..=to).map(|x| 1.0 - f32::from(pixel(x, row)[0]) / panel).collect::<Vec<_>>()
         };
         // Above its bowl only its stem, on the right; across the bowl, the bowl's
         // left side and the stem, with a hole between. Mirrored or upside down, it
@@ -1148,12 +1162,11 @@ mod tests {
         assert!(parts[0].iter().any(|&c| c > 0.7) && parts[2].iter().any(|&c| c > 0.7), "{bowl:?}");
         assert!(parts[1].iter().any(|&c| c < 0.2), "{bowl:?}");
         // Drawn again into the same buffer, once its first frame is waited for, with
-        // the head turned 45° to the left: the second panel, of a red hue, is behind
-        // the reticle, which stays in the middle.
-        draw(Quat::from_rotation_vector([0.0, std::f32::consts::FRAC_PI_4, 0.0]), &none, &[]);
+        // the head turned 45° to the left: the second panel is behind the reticle, which
+        // stays in the middle.
+        draw(Quat::from_rotation_vector([0.0, std::f32::consts::FRAC_PI_4, 0.0]), &plain, &[]);
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
-        let [r, g, b] = pixel(middle + 40, row);
-        assert!(r > g + 80 && b > g + 50, "the second panel {:?}", [r, g, b]);
+        assert!(near(pixel(middle + 40, row), PLAIN[1]), "the second panel {:?}", pixel(middle + 40, row));
         // An app's view in place of the first panel, seen ahead: its background,
         // dark and opaque, and its text, light, at its top left: the count, in the
         // panel's first 90 pixels across and 30 down.
@@ -1195,7 +1208,7 @@ mod tests {
         let rotation = Quat::from_rotation_vector([0.0, 0.5, 0.0]) * Quat::from_rotation_vector([0.4, 0.0, 0.0]);
         let (at, half, rgb) = ([0.0, 0.0, -1.3], 0.12, [200, 120, 40]);
         let ahead = cuboid(at, rotation, [2.0 * half; 3], rgb);
-        draw(Quat::IDENTITY, &none, &[std::slice::from_ref(&ahead)]);
+        draw(Quat::IDENTITY, &plain, &[std::slice::from_ref(&ahead)]);
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         assert_eq!(pixel(middle + 200, row), beside, "the panel beside the box");
         let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
@@ -1227,7 +1240,7 @@ mod tests {
         assert!(seen.iter().all(|a| seen.iter().filter(|b| a[0].abs_diff(b[0]) > 20).count() == 2), "{seen:?}");
         // A box behind the first panel does not show through it.
         let (at, half) = ([-0.5, 0.0, -3.0], 0.15);
-        draw(Quat::IDENTITY, &none, &[&[cuboid(at, Quat::IDENTITY, [2.0 * half; 3], rgb)]]);
+        draw(Quat::IDENTITY, &plain, &[&[cuboid(at, Quat::IDENTITY, [2.0 * half; 3], rgb)]]);
         let [x, y] = screen([at[0], at[1], at[2] + half]).map(|at| at as u32);
         assert_eq!(pixel(x, y), pixel(middle + 100, y), "behind the panel");
         // An app's view with a box in its volume, at rest, turned to show three of
@@ -1283,7 +1296,7 @@ mod tests {
             ([x, y], lit(cuboid.rgb, unit(out)).map(|c| c.round() as u8))
         };
         let sampled = [0, VIEW_BOXES - 1, VIEW_BOXES, 1000, 1500, MAX_BOXES - 1];
-        draw(Quat::IDENTITY, &none, &[]);
+        draw(Quat::IDENTITY, &plain, &[]);
         let without = sampled.map(|n| {
             let ([x, y], _) = front(&grid[n]);
             pixel(x, y)
@@ -1292,12 +1305,12 @@ mod tests {
         let past = cuboid([first[0] * 0.95, first[1] * 0.95, -1.9], Quat::IDENTITY, [2.0 * half; 3], [255, 0, 255]);
         let mut parts: Vec<&[Cuboid]> = grid.chunks(VIEW_BOXES).collect();
         parts.push(std::slice::from_ref(&past));
-        draw(Quat::IDENTITY, &none, &parts);
+        draw(Quat::IDENTITY, &plain, &parts);
         for n in sampled {
             let ([x, y], lit) = front(&grid[n]);
             assert!(near(pixel(x, y), lit), "box {n}: {:?}, not {lit:?}", pixel(x, y));
         }
-        draw(Quat::IDENTITY, &none, &parts[..1]);
+        draw(Quat::IDENTITY, &plain, &parts[..1]);
         for (n, without) in sampled.into_iter().zip(without) {
             let ([x, y], lit) = front(&grid[n]);
             let expected = if n < VIEW_BOXES { lit } else { without };
@@ -1319,14 +1332,13 @@ mod tests {
         let (card, gpu) = open();
         let (width, height) = (1280, 480);
         let (mut target, pixel) = buffer(&card, &gpu, width, height);
-        let ring = Ring::new(&gpu.name);
-        let none = Default::default();
+        let plain = plain();
         let stereo = Some([width, height]);
         let mut draw = |boxes: &[&[Cuboid]]| {
-            drawn(gpu.draw(&mut target, &scene(&ring, Quat::IDENTITY, stereo, &none, boxes)).unwrap());
+            drawn(gpu.draw(&mut target, &scene(Quat::IDENTITY, stereo, &plain, boxes)).unwrap());
         };
         draw(&[]);
-        let ahead = scene(&ring, Quat::IDENTITY, stereo, &none, &[]);
+        let ahead = scene(Quat::IDENTITY, stereo, &plain, &[]);
         let eyes = ahead.eyes([width, height]);
         let [left_eye, right_eye] = &eyes[..] else { panic!("{eyes:?}") };
         assert_eq!([left_eye.x, left_eye.width, right_eye.x, right_eye.width], [0, 640, 640, 640]);
@@ -1334,12 +1346,12 @@ mod tests {
         let [r, g, b, _] = Role::Focus.color();
         for eye in &eyes {
             for (x, y) in [(eye.x, 0), (eye.x + eye.width - 1, height - 1)] {
-                assert!(near(pixel(x, y), [5, 5, 20]), "background {x} {y}: {:?}", pixel(x, y));
+                assert!(near(pixel(x, y), DARK), "background {x} {y}: {:?}", pixel(x, y));
             }
         }
-        let grey = pixel(320, row + 100);
-        assert!(grey[0] == grey[2] && (145..165).contains(&grey[0]), "the first panel {grey:?}");
-        assert_eq!(pixel(640 + 320, row + 100), grey, "the first panel on the right");
+        for x in [320, 640 + 320] {
+            assert!(near(pixel(x, row + 100), PLAIN[0]), "the first panel at {x}: {:?}", pixel(x, row + 100));
+        }
         // On row `y` of `eye`'s half, the first and the last pixel whose colour
         // `is`, if any.
         let span = |eye: &Eye, y: u32, is: &dyn Fn([u8; 3]) -> bool| {
@@ -1348,10 +1360,10 @@ mod tests {
             first.map(|first| [first, xs.last().unwrap_or(first)].map(|x| x as f32))
         };
         for eye in &eyes {
-            // Below its label, the panel's left edge: the middle of the first pixel
+            // Below its word, the panel's left edge: the middle of the first pixel
             // it covers is within a pixel of where the eye sees its top left corner
             // across.
-            let [edge, _] = span(eye, row + 100, &|rgb| !near(rgb, [5, 5, 20])).unwrap();
+            let [edge, _] = span(eye, row + 100, &|rgb| !near(rgb, DARK)).unwrap();
             let expected = screen(eye, height, ahead.world[0][0].solid[5].at)[0];
             assert!((edge + 0.5 - expected).abs() <= 1.0, "the panel's edge at {edge}, not {expected}");
             let [first, last] = span(eye, row, &|rgb| near(rgb, [r, g, b])).unwrap();

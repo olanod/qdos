@@ -11,20 +11,19 @@
 //! It shows boxes, drawn lit by `boxes.wgsl`, and quads, built here and drawn by
 //! `quads.wgsl` in the shapes of `panels`' atlas: a ring of panels in the world,
 //! which stays where it is as the head turns, each showing an app's view, with the
-//! boxes of its volumes in front of it, or else a label; and a round reticle on the
-//! head, which turns with it and shows over everything. Distances are in metres.
+//! boxes of its volumes in front of it, or else nothing at all; and a round reticle on
+//! the head, which turns with it and shows over everything. Distances are in metres.
 //!
 //! The head's eye, between the two, is where the gaze and the panel faced are
 //! seen from; `spatial` fits the boxes for wherever either eye may be.
 
 use std::{
     f32::consts::{PI, TAU},
-    slice,
     sync::{Arc, LazyLock},
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, Role, SOLID, Uv};
+use panels::{CH, Color, DISC, LINE_HEIGHT, Quad, Role, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -41,12 +40,8 @@ const HALF_HEIGHT: f32 = PANEL_PIXELS[1] as f32 * PIXEL / 2.0;
 /// A panel's pixel, in metres: about one of the Air 2 Pro's at the ring's distance,
 /// where they show 47 pixels a degree.
 const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
-/// The labels' margin, the sizes of their title and body, the em in pixels, and
-/// their colour.
-const MARGIN: f32 = 48.0;
-const TITLE: f32 = 48.0;
+/// The size of a view's body text, the em in pixels.
 const BODY: f32 = 24.0;
-const TEXT_COLOR: Color = [16, 16, 24, 255];
 /// What an app's view has of a panel: its pixels, and as many `ch` across and
 /// lines down of body text as fit.
 pub const VIEWPORT: Viewport = Viewport {
@@ -182,7 +177,7 @@ pub struct Scene<'a> {
     /// The size of a screen side by side, a half to each eye, if any: a screen of
     /// another size is one picture to both.
     pub stereo: Option<[u32; 2]>,
-    /// What each panel shows, as `Ring::world` gives it.
+    /// What each panel with a view shows.
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,
@@ -191,22 +186,16 @@ pub struct Scene<'a> {
 /// The reticle, the atlas's disc, ahead of the eyes.
 static RETICLE: LazyLock<[Vertex; 6]> = LazyLock::new(|| {
     let (across, down) = ([2.0 * RETICLE_HALF_SIDE, 0.0, 0.0], [0.0, -2.0 * RETICLE_HALF_SIDE, 0.0]);
-    quad([-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT], across, down, [Role::Focus.color(); 2], DISC)
+    quad([-RETICLE_HALF_SIDE, RETICLE_HALF_SIDE, -RETICLE_AT], across, down, Role::Focus.color(), DISC)
 });
 
 impl<'a> Scene<'a> {
-    /// The scene of `ring`, each panel as `shown` has it, and the boxes of its
-    /// view, seen as `orientation` turns the head, through `fov`, by both eyes
-    /// side by side on a screen of the size `stereo`, if any.
-    pub fn new(
-        orientation: Quat,
-        fov: f32,
-        stereo: Option<[u32; 2]>,
-        ring: &'a Ring,
-        shown: &'a [Option<Shown>; PANELS],
-    ) -> Scene<'a> {
-        let boxes = shown.iter().flatten().map(|shown| &shown.boxes[..]).collect();
-        Scene { orientation, fov, stereo, world: ring.world(shown), boxes }
+    /// The scene of what is `shown` on each panel, seen as `orientation` turns the
+    /// head, through `fov`, by both eyes side by side on a screen of the size
+    /// `stereo`, if any.
+    pub fn new(orientation: Quat, fov: f32, stereo: Option<[u32; 2]>, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
+        let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
+        Scene { orientation, fov, stereo, world, boxes }
     }
 }
 
@@ -266,38 +255,6 @@ impl Scene<'_> {
     }
 }
 
-/// The ring's panels, each with its label, for when no app's view shows on it.
-pub struct Ring {
-    panels: [Level; PANELS],
-}
-
-impl Ring {
-    /// The panels, opaque: the first white, the others round the hues, each lighter
-    /// at its top; over each, its label, of the GPU named `gpu` on the first.
-    pub fn new(gpu: &str) -> Ring {
-        let panels = std::array::from_fn(|panel| {
-            let hue = panel as f32 / PANELS as f32;
-            let color = |shift: f32| if panel == 0 { 0.9 } else { 0.5 + 0.5 * (TAU * (hue + shift)).cos() };
-            let color = [color(0.0), color(0.333), color(0.667)];
-            let lit = |light: f32| {
-                let [r, g, b] = color.map(|c| unorm(c * light));
-                [r, g, b, u8::MAX]
-            };
-            let (top_left, across) = frame(panel);
-            let (across, down) = (across.map(|a| a * 2.0 * HALF_WIDTH), [0.0, -2.0 * HALF_HEIGHT, 0.0]);
-            let solid = quad(top_left, across, down, [lit(1.0), lit(0.6)], SOLID).to_vec();
-            Level { solid, ink: placed(panel, 0.0, &label(panel, gpu)) }
-        });
-        Ring { panels }
-    }
-
-    /// What each panel shows: an app's view, as `shown` has it, or else its own label.
-    pub fn world<'a>(&'a self, shown: &'a [Option<Shown>; PANELS]) -> Vec<&'a [Level]> {
-        let own = self.panels.iter().map(slice::from_ref);
-        shown.iter().zip(own).map(|(shown, own)| shown.as_ref().map_or(own, |shown| &shown.levels)).collect()
-    }
-}
-
 /// Where `panel` is in the world, for `spatial` to fit its view's volumes to it,
 /// and where the eye may be as the head turns about the neck's pivot.
 pub fn panel(panel: usize) -> Panel {
@@ -321,7 +278,7 @@ pub fn placed(panel: usize, raise: f32, quads: &[Quad]) -> Vec<Vertex> {
     let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], uv, color }| {
         let top_left = [x + left * PIXEL * across[0], y - top * PIXEL, z + left * PIXEL * across[2]];
         let (across, down) = (across.map(|a| a * (right - left) * PIXEL), [0.0, (top - bottom) * PIXEL, 0.0]);
-        quad(top_left, across, down, [color; 2], uv)
+        quad(top_left, across, down, color, uv)
     });
     placed.collect()
 }
@@ -369,39 +326,17 @@ fn frame(panel: usize) -> ([f32; 3], [f32; 3]) {
     ([-sin * RADIUS - cos * HALF_WIDTH, HALF_HEIGHT, -cos * RADIUS + sin * HALF_WIDTH], [cos, 0.0, -sin])
 }
 
-/// What `panel` says, in its pixels: the system's name and the GPU's on the first;
-/// on the others their number, and that no app shows there.
-fn label(panel: usize, gpu: &str) -> Vec<panels::Quad> {
-    let (title, body) = match panel {
-        0 => ("qdos".to_string(), format!("{gpu}\nAtkinson Hyperlegible, {BODY} px: 0O 1lI … • ×")),
-        _ => (format!("Slot {}", panel + 1), "no view".to_string()),
-    };
-    let width = (PANEL_PIXELS[0] as f32 - 2.0 * MARGIN) / BODY;
-    let title = panels::quads(&title, TITLE, [MARGIN, MARGIN], TEXT_COLOR);
-    let lines = panels::wrap(&body, width).enumerate().flat_map(|(line, panels::Line { text, .. })| {
-        let top = MARGIN + LINE_HEIGHT * (TITLE + line as f32 * BODY);
-        panels::quads(text, BODY, [MARGIN, top], TEXT_COLOR)
-    });
-    title.chain(lines).collect()
-}
-
 /// A rectangle from `top_left`, `across` to its right and `down` to its bottom, as
-/// two triangles: coloured `top` at its top and `bottom` at its bottom, in the shape
-/// the atlas's distance field has in `uv`.
-fn quad(top_left: [f32; 3], across: [f32; 3], down: [f32; 3], [top, bottom]: [Color; 2], uv: Uv) -> [Vertex; 6] {
+/// two triangles of `color`, in the shape the atlas's distance field has in `uv`.
+fn quad(top_left: [f32; 3], across: [f32; 3], down: [f32; 3], color: Color, uv: Uv) -> [Vertex; 6] {
     let corner = |x: f32, y: f32| Vertex {
         at: std::array::from_fn(|i| top_left[i] + x * across[i] + y * down[i]),
         uv: std::array::from_fn(|i| uv[0][i] + [x, y][i] * (uv[1][i] - uv[0][i])),
-        color: if y > 0.0 { bottom } else { top },
+        color,
     };
     let [bottom_left, bottom_right, top_right, top_left] =
         [corner(0.0, 1.0), corner(1.0, 1.0), corner(1.0, 0.0), corner(0.0, 0.0)];
     [bottom_left, bottom_right, top_right, bottom_left, top_right, top_left]
-}
-
-/// `value`, from 0 to 1, in a byte.
-fn unorm(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// The perspective of `fov` across the diagonal of a screen `aspect` wide for 1
@@ -421,6 +356,8 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
 pub(crate) mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_4;
+
+    use panels::SOLID;
 
     /// A box in the world: the unit cube scaled by `size`, turned by `rotation`, and
     /// moved to `at`.
@@ -712,18 +649,16 @@ pub(crate) mod tests {
     }
 
     /// A quad is two triangles that share its diagonal from its bottom left to its
-    /// top right, coloured from its top to its bottom, in the atlas's rectangle
-    /// from its top left.
+    /// top right, in the atlas's rectangle from its top left.
     #[test]
     fn a_quad_is_two_triangles_over_its_rectangle() {
-        let (bottom, top) = ([1, 2, 3, 4], [5, 6, 7, 8]);
-        let uv = [[0.25, 0.5], [0.75, 1.0]];
-        let vertices = quad([-2.0, 1.0, -1.0], [4.0, 0.0, 0.0], [0.0, -2.0, 0.0], [top, bottom], uv);
+        let (color, uv) = ([1, 2, 3, 4], [[0.25, 0.5], [0.75, 1.0]]);
+        let vertices = quad([-2.0, 1.0, -1.0], [4.0, 0.0, 0.0], [0.0, -2.0, 0.0], color, uv);
         let corners = [[-2.0, -1.0], [2.0, -1.0], [2.0, 1.0], [-2.0, -1.0], [2.0, 1.0], [-2.0, 1.0]];
         for (vertex, [x, y]) in vertices.iter().zip(corners) {
             assert!(near(vertex.at, [x, y, -1.0]), "{vertex:?}");
             assert_eq!(vertex.uv, [if x < 0.0 { 0.25 } else { 0.75 }, if y > 0.0 { 0.5 } else { 1.0 }]);
-            assert_eq!(vertex.color, if y < 0.0 { bottom } else { top });
+            assert_eq!(vertex.color, color);
         }
     }
 
@@ -844,27 +779,6 @@ pub(crate) mod tests {
         assert!(shown_on > 2500 && worst < 1.6, "{shown_on}, {worst} px");
     }
 
-    /// The ring's panels are solid and opaque, the first grey and ahead, the next
-    /// ones an eighth of a turn further left each.
-    #[test]
-    fn the_ring_turns_left_around_the_viewer() {
-        let ring = Ring::new("A GPU");
-        assert!(ring.panels[0].solid.iter().all(|Vertex { color: [r, g, b, _], .. }| r == g && g == b));
-        for (panel, Level { solid: vertices, .. }) in ring.panels.iter().enumerate() {
-            assert_eq!(vertices.len(), 6);
-            let (sin, cos) = (panel as f32 * TAU / PANELS as f32).sin_cos();
-            // The two corners of the diagonal twice, the others once: the centre.
-            let centre = std::array::from_fn(|i| vertices.iter().map(|v| v.at[i]).sum::<f32>() / 6.0);
-            assert!(near(centre, [-sin * RADIUS, 0.0, -cos * RADIUS]), "{panel}: {centre:?}");
-            for vertex in vertices {
-                let [x, y, z] = vertex.at;
-                let across = (x - centre[0]).hypot(z - centre[2]);
-                assert!((across - HALF_WIDTH).abs() < 1e-5 && y.abs() == HALF_HEIGHT, "{vertex:?}");
-                assert_eq!((vertex.color[3], vertex.uv), (u8::MAX, SOLID[0]));
-            }
-        }
-    }
-
     /// A frame draws level by level, of each the solid quads of every panel, then
     /// their ink, whichever panels have it; and the reticle last, on the head.
     #[test]
@@ -907,76 +821,26 @@ pub(crate) mod tests {
         [(off[0] * x + off[2] * z) / PIXEL, -off[1] / PIXEL, off[0] * -z + off[2] * x]
     }
 
-    /// After each panel, its label is on it, read left to right and top down from
-    /// the middle of the ring: on the first, its title at its top left, within its
-    /// margin.
+    /// Of a ring with one view, a frame draws that view alone, its quads where they are in
+    /// its panel's pixels, above it too, as chrome is; and of an empty one, the reticle.
     #[test]
-    fn the_labels_are_on_their_panels() {
-        let ring = Ring::new("A GPU");
-        let size = PANEL_PIXELS.map(|side| side as f32);
-        for (panel, Level { ink, .. }) in ring.panels.iter().enumerate() {
-            let label = label(panel, "A GPU");
-            let quads: Vec<_> = ink.chunks(6).collect();
-            assert!(!quads.is_empty() && quads.len() == label.len());
-            // Each where its label's quad is: its top left its last corner, its
-            // bottom right its second.
-            let near = |[x, y, _]: [f32; 3], [ex, ey]: [f32; 2]| (x - ex).abs() < 0.01 && (y - ey).abs() < 0.01;
-            for (quad, panels::Quad { rect: [top_left, bottom_right], .. }) in quads.iter().zip(&label) {
-                assert!(
-                    near(on(panel, quad[5].at), *top_left) && near(on(panel, quad[1].at), *bottom_right),
-                    "{quad:?}"
-                );
-            }
-            for vertex in quads.concat() {
-                let [x, y, depth] = on(panel, vertex.at);
-                assert!((0.0..size[0]).contains(&x) && (0.0..size[1]).contains(&y), "{vertex:?}");
-                assert!(depth.abs() < 1e-5, "{vertex:?}");
-                assert_eq!(vertex.color, TEXT_COLOR);
-            }
-            // Each quad's top left, its last corner.
-            let corners: Vec<_> = quads.iter().map(|quad| on(panel, quad[5].at)).collect();
-            assert!(corners.windows(2).all(|pair| pair[0][0] < pair[1][0] || pair[0][1] < pair[1][1]), "{panel}");
-            if panel == 0 {
-                let [x, y, _] = corners[0];
-                assert!((MARGIN - 8.0..MARGIN).contains(&x) && (MARGIN..MARGIN + 0.5 * TITLE).contains(&y), "{x} {y}");
-            }
-        }
-    }
-
-    /// What an app's view shows of a panel replaces the panel's own, and quads are
-    /// placed where they are in the panel's pixels, above it too, as chrome is. The
-    /// panel's whole pixels are exactly where the panel is.
-    #[test]
-    fn an_app_s_view_replaces_its_panel() {
+    fn an_empty_place_shows_nothing() {
+        let reticle = |scene: &Scene| scene.runs().iter().all(|run| run.on_head);
+        let mut shown: [Option<Shown>; PANELS] = Default::default();
+        assert!(reticle(&Scene::new(Quat::IDENTITY, FOV, None, &shown)));
         let quad = |rect| Quad { rect, uv: SOLID, color: [1, 2, 3, 4] };
         let quads = [quad([[10.0, -40.0], [30.0, -20.0]]), quad([[100.0, 200.0], [300.0, 400.0]])];
-        let ring = Ring::new("A GPU");
-        let mut shown: [Option<Shown>; PANELS] = Default::default();
         let level = Level { solid: placed(2, 0.0, &quads), ink: Vec::new() };
         shown[2] = Some(Shown { levels: [level].into(), boxes: Arc::default() });
-        let world = ring.world(&shown);
-        assert_eq!(world.len(), PANELS);
-        for (panel, levels) in world.iter().enumerate() {
-            let own = slice::from_ref(&ring.panels[panel]);
-            assert_eq!(*levels, if panel == 2 { &shown[2].as_ref().unwrap().levels[..] } else { own });
-        }
-        for (vertices, Quad { rect: [top_left, bottom_right], .. }) in world[2][0].solid.chunks(6).zip(&quads) {
+        let scene = Scene::new(Quat::IDENTITY, FOV, None, &shown);
+        let [[Level { solid, .. }]] = scene.world[..] else { panic!("{:?}", scene.world) };
+        assert_eq!(solid.len(), 6 * quads.len());
+        for (vertices, Quad { rect: [top_left, bottom_right], .. }) in solid.chunks(6).zip(&quads) {
             let [[x, y, depth], [right, bottom, _]] = [on(2, vertices[5].at), on(2, vertices[1].at)];
             assert!((x - top_left[0]).abs() < 0.01 && (y - top_left[1]).abs() < 0.01, "{vertices:?}");
             assert!((right - bottom_right[0]).abs() < 0.01 && (bottom - bottom_right[1]).abs() < 0.01, "{vertices:?}");
             assert!(depth.abs() < 1e-5 && vertices.iter().all(|v| v.color == [1, 2, 3, 4]), "{vertices:?}");
         }
-        let background = placed(0, 0.0, &[quad([[0.0; 2], PANEL_PIXELS.map(|side| side as f32)])]);
-        for (corner, own) in background.iter().zip(&ring.panels[0].solid) {
-            assert!(near(corner.at, own.at), "{corner:?} {own:?}");
-        }
-    }
-
-    /// A panel's label, even of a GPU with the longest name a driver gives, is within
-    /// its share of a frame's vertices.
-    #[test]
-    fn a_label_is_within_its_panel_s_share() {
-        assert!(label(0, &"W".repeat(255)).len() < panels::max_quads(VIEWPORT));
     }
 
     /// An app's view has the whole panel, about 24 pixels to the em of body text.

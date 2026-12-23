@@ -1,14 +1,14 @@
-//! The shell, the system's UI (#41): for now a ring of panels around the viewer,
-//! showing the views of the apps that have a conduit to it (`views`) and the lit
-//! boxes of their volumes, and a reticle ahead of the eyes, on the display the
-//! system leases it, seen as the head turns, tracked by the glasses it is given, if
-//! any. The keys of the keyboards it is given, and the glasses' select, go to the view on
-//! the panel the head faces (`keys`), and so does the gaze, where the head looks on
-//! it, at each frame (`views`). An app granted `display`, `gpu`, `glasses` and
-//! `input` (docs/how-it-works.md, "Apps", "The shell"). A GPU, display or motion
-//! sensor that hangs, fails or is lost ends it, and the system starts it afresh; so
-//! does a GPU that is not there, after it says so. Glasses unplugged leave the view
-//! ahead.
+//! The shell, the system's UI (#41): a ring of panels around the viewer, each showing
+//! the view of an app that has a conduit to it (`views`) and the lit boxes of its
+//! volumes, with nothing where there is no view; and a reticle ahead of the eyes. They
+//! show on the display the system leases it, seen as the head turns, tracked by the
+//! glasses it is given, if any. The keys of the keyboards it is given, and the glasses'
+//! select, go to the view on the panel the head faces (`keys`), and so does the gaze,
+//! where the head looks on it, at each frame (`views`). An app granted `display`,
+//! `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The shell"). A GPU,
+//! display or motion sensor that hangs, fails or is lost ends it, and the system starts
+//! it afresh; so does a GPU that is not there, after it says so. Glasses unplugged leave
+//! the view ahead.
 //!
 //! The glasses' display is kept in their model's stereo mode, side by side, if it
 //! has one, or else in one picture to both eyes (`device`). The display is shown
@@ -54,7 +54,7 @@ use device::{Device, Told};
 use display::{Display, Found};
 use gpu::Gpu;
 use keys::Keyboards;
-use scene::{PANELS, Ring, Scene, Shown};
+use scene::{PANELS, Scene, Shown};
 use views::Views;
 
 /// Mesa's Vulkan driver for the A733's GPU, from the board's Alpine libraries.
@@ -189,7 +189,6 @@ fn main() -> ExitCode {
 fn run(connection: OwnedFd) -> Result<End> {
     let gpu = Gpu::open(Path::new(DRIVER), &panels::ATLAS)?;
     eprintln!("GPU: {}", gpu.name);
-    let ring = Ring::new(&gpu.name);
     // From the first frame shown.
     let mut pace = None::<Pace>;
     let (mut views, mut keyboards) = (Views::default(), Keyboards::default());
@@ -205,7 +204,7 @@ fn run(connection: OwnedFd) -> Result<End> {
             let head = tracked(glasses);
             views.gaze(ahead, head.and_then(|orientation| scene::gaze(orientation, ahead)));
             let shown = views.shown();
-            let frame = scene(glasses, &ring, &shown);
+            let frame = scene(glasses, &shown);
             // The frame committed last is shown now: the GPU drew it.
             let took = display.took();
             display.show(&gpu, &frame)?;
@@ -410,12 +409,12 @@ fn read(glasses: &mut Glasses) -> Result<Told> {
     }
 }
 
-/// The scene of `ring`, as each panel `shown` has it, with the boxes of its view,
-/// as `glasses` see it: through their optics, by both eyes on a screen of their
-/// stereo mode's size, and as their motion sensor turns, if it reads; or ahead.
-fn scene<'a>(glasses: Option<&Glasses>, ring: &'a Ring, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
+/// The scene of what is `shown` on each panel, as `glasses` see it: through their
+/// optics, by both eyes on a screen of their stereo mode's size, and as their motion
+/// sensor turns, if it reads; or ahead.
+fn scene<'a>(glasses: Option<&Glasses>, shown: &'a [Option<Shown>; PANELS]) -> Scene<'a> {
     let fov = glasses.map_or(UNKNOWN_FOV, |glasses| glasses.model.fov);
-    Scene::new(orientation(glasses), fov, stereo(glasses), ring, shown)
+    Scene::new(orientation(glasses), fov, stereo(glasses), shown)
 }
 
 /// The size of the stereo mode of `glasses`, if they have one.
