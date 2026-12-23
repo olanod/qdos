@@ -64,13 +64,15 @@
 //! from then on the keys are for no view, until a select, or an Escape, which does only that.
 //! And so they are after any key but Escape that ends typing in a view that is not the one
 //! ahead, as the user may go on for either. The loss of a key's repeat does not count, as of a
-//! held arrow while the head turns: who holds a key looks before typing on.
+//! held arrow while the head turns: who holds a key looks before typing on. Once a key is for no
+//! view so, the panel that was ahead says it, and what ends it: in the chrome of its view, or in
+//! the line that is there before it shows, or with no view.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
-//! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
-//! what an app says is never logged. A panic ends the shell, as the release profile
-//! aborts; what parses and lays out what apps send, `s4-conduit` and `panels`, may not
-//! panic.
+//! chrome says it stopped, which its thread stays for; how it ended is in the log, in a few
+//! words of the shell's: what an app says is never logged. A panic ends the shell, as the
+//! release profile aborts; what parses and lays out what apps send, `s4-conduit` and `panels`,
+//! may not panic.
 
 use std::{
     io, mem,
@@ -136,11 +138,13 @@ struct Handover {
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// the next keys are for it alone after the last it took, as the user was typing in the view or
-/// they are for none, and the CPU time it took, in nanoseconds.
+/// they are for none, whether that is why it took the last for none, and the CPU time it took, in
+/// nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
     holds: AtomicBool,
+    ignores: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -158,9 +162,13 @@ pub struct Views {
     /// Of the view last given a key or a select, which may have gone since: the next keys are
     /// for it alone while the user is typing in it, and for none once its thread says so.
     last: Option<Arc<Shared>>,
-    /// Whether there was no room for a key or a select: the next keys are for no view, until
-    /// Escape or a select.
+    /// Whether there was no view for a key, or no room for it or for a select: the next keys are
+    /// for no view, until Escape or a select.
     lost: bool,
+    /// The panel ahead as the last key or select came.
+    ahead: usize,
+    /// That panel, if it has no view and the keys are for none, with the line that says so.
+    empty: Option<(usize, Shown)>,
     /// Whether a pointer stands for the gaze.
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
@@ -178,6 +186,8 @@ struct AppView {
     told: Option<Gaze>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
+    /// Whether its thread was told last that it is to say that the keys are for no view.
+    keys_out: bool,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
 }
@@ -197,6 +207,8 @@ enum Input {
     Scroll(Gaze, f64),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
+    /// Whether the view is to say that the keys are for none.
+    KeysOut(bool),
 }
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
@@ -293,7 +305,8 @@ impl Views {
             Ok(inputs) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
                 let (app, spent) = (app.into(), Duration::ZERO);
-                self.views[panel] = Some(AppView { app, shared, inputs, told: None, left: false, spent });
+                self.views[panel] =
+                    Some(AppView { app, shared, inputs, told: None, left: false, keys_out: false, spent });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
@@ -304,6 +317,7 @@ impl Views {
     /// none, and so is each after it, until a select, or an Escape, which does only that. A press
     /// is lost too with no view there, not yet or no more: the next one's isn't what it was for.
     pub fn key(&mut self, ahead: usize, key: Key, repeat: bool) {
+        self.ahead = ahead;
         // It ends typing, whatever its thread has yet to take.
         let ends = key == Key::Escape;
         if self.lost {
@@ -330,7 +344,7 @@ impl Views {
     /// it has yet to take. One there is no room for is lost as a key is.
     pub fn select(&mut self, ahead: usize, gaze: Gaze) {
         let last = self.last.take();
-        self.lost = false;
+        (self.lost, self.ahead) = (false, ahead);
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
@@ -352,12 +366,19 @@ impl Views {
     }
 
     /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
-    /// other view that it is not on its panel: each once
-    /// the gaze came or left, or moved `GAZE_MOVES` pixels since it was told. A
-    /// view whose thread has many inputs waiting is told later, as it is that the user left:
-    /// at the next call, which is due if this is false.
+    /// other view that it is not on its panel: each once the gaze came or left, or moved
+    /// `GAZE_MOVES` pixels since it was told. And has the panel that was ahead at the last key
+    /// say it if the keys are for none. A view whose thread has many inputs waiting is told later,
+    /// as it is that the user left: at the next call, which is due if this is false.
     pub fn gaze(&mut self, ahead: usize, gaze: Option<Gaze>) -> bool {
         let mut told = true;
+        let ignored = self.last.as_ref().is_some_and(|last| last.ignores.load(Ordering::Relaxed));
+        let keys_out = self.lost || ignored;
+        let empty = Some(self.ahead).filter(|&panel| keys_out && matches!(self.views.get(panel), Some(None)));
+        // Made once, as a window draws again what is another.
+        if self.empty.as_ref().map(|&(panel, _)| panel) != empty {
+            self.empty = empty.map(|panel| (panel, notice(panel, nowhere(self.pointer))));
+        }
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
@@ -369,17 +390,27 @@ impl Views {
             if moved && view.inputs.give(Input::Gaze(gaze)) {
                 view.told = gaze;
             }
-            told &= !view.left && (!moved || view.told == gaze);
+            let keys_out = keys_out && panel == self.ahead;
+            if view.keys_out != keys_out && view.inputs.give(Input::KeysOut(keys_out)) {
+                view.keys_out = keys_out;
+            }
+            told &= !view.left && (!moved || view.told == gaze) && view.keys_out == keys_out;
         }
         told
     }
 
     /// What each panel shows, placed in the world: the newest its view's thread handed
-    /// over, if it has a view; and with no view at all, on the first, that there is none.
+    /// over, if it has a view; with no view at all, on the first, that there is none; and with
+    /// none on the panel ahead, that the keys go nowhere, if so.
     pub fn shown(&self) -> [Option<Shown>; PANELS] {
         let mut shown = self.views.each_ref().map(|view| Some(lock(&view.as_ref()?.shared).shown.clone()));
         if shown.iter().all(Option::is_none) {
             shown[0] = Some(notice(0, "Nothing is open yet"));
+        }
+        if let Some((panel, line)) = &self.empty
+            && self.views[*panel].is_none()
+        {
+            shown[*panel] = Some(line.clone());
         }
         shown
     }
@@ -410,6 +441,8 @@ struct Viewer {
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
     lost: bool,
+    /// Whether this view is to say that the keys are for none.
+    keys_out: bool,
     /// Where the gaze is on the panel, if it is.
     gaze: Option<Gaze>,
     /// The target the gaze came on, and when the focus moves there, unless the
@@ -456,6 +489,7 @@ impl Viewer {
                 handover: Mutex::new(handover),
                 waiting: AtomicU64::new(0),
                 holds: AtomicBool::new(false),
+                ignores: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -463,6 +497,7 @@ impl Viewer {
             shown: None,
             kept: Kept::default(),
             lost: false,
+            keys_out: false,
             gaze: None,
             dwell: None,
             places: Vec::new(),
@@ -480,6 +515,27 @@ impl Viewer {
         if let Err(why) = self.serve(socket, inputs) {
             self.hand_over(true);
             eprintln!("App {}: its view ended: {why}", self.app);
+            self.stay(inputs);
+        }
+    }
+
+    /// Once the view ended, has it say still whether the keys are for none, until the `inputs`
+    /// end.
+    fn stay(&mut self, inputs: &Inputs) {
+        loop {
+            let mut fds = [PollFd::new(&inputs.wake, PollFlags::IN)];
+            let waited = poll(&mut fds, None);
+            let [given] = fds.map(|fd| fd.revents());
+            if given.contains(PollFlags::HUP) || !matches!(waited, Ok(_) | Err(Errno::INTR)) {
+                return;
+            }
+            let Ok(given) = inputs.take() else { return };
+            for input in given {
+                if let Input::KeysOut(keys_out) = input {
+                    self.keys_out = keys_out;
+                    self.hand_over(true);
+                }
+            }
         }
     }
 
@@ -606,7 +662,7 @@ impl Viewer {
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
-                    self.taken();
+                    self.taken(self.lost);
                 }
                 Input::Select(gaze) => {
                     drawn |= self.look(Some(gaze), now);
@@ -628,7 +684,12 @@ impl Viewer {
                     self.kept.set_typing(false);
                     self.lost = false;
                     self.shared.holds.store(false, Ordering::Relaxed);
+                    self.shared.ignores.store(false, Ordering::Relaxed);
                     drawn |= self.draw();
+                }
+                Input::KeysOut(keys_out) => {
+                    self.keys_out = keys_out;
+                    drawn = true;
                 }
             }
         }
@@ -651,8 +712,11 @@ impl Viewer {
     }
 
     /// Takes it that a key or a select was taken, once whether the next are for the view alone is
-    /// known.
-    fn taken(&self) {
+    /// known; and whether it `ignores` this one and those, which a shell that waits is to say.
+    fn taken(&self, ignores: bool) {
+        if self.shared.ignores.swap(ignores, Ordering::Relaxed) != ignores {
+            self.wakes();
+        }
         self.shared.holds.store(self.kept.typing() || self.lost, Ordering::Relaxed);
         self.shared.waiting.fetch_sub(1, Ordering::Release);
     }
@@ -669,7 +733,7 @@ impl Viewer {
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
         self.lost = elsewhere && !self.kept.typing();
-        self.taken();
+        self.taken(false);
         let told = self.report(client)?;
         // Dropped if there was no room for all before it: a name is not to be submitted
         // without its end.
@@ -744,13 +808,15 @@ impl Viewer {
     }
 
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
-    /// notice, if it ended before it was drawn.
+    /// notice, if it was not drawn yet.
     fn hand_over(&mut self, ended: bool) {
         let drawn = self.volumes_drawn();
         let cut = self.left_out(&drawn);
+        let nowhere = self.keys_out.then(|| nowhere(self.pointer));
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
-                let mut levels = levels(self.panel, &self.app, view, status(ended, cut));
+                let how = if ended { Some("stopped") } else { cut.then_some("content left out") };
+                let mut levels = levels(self.panel, &self.app, view, said([how, nowhere]).as_deref());
                 self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
                 if ended {
                     // A spinner that turns would say that the app works.
@@ -758,7 +824,11 @@ impl Viewer {
                 }
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
-            None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
+            None => {
+                let how = if ended { "stopped before it showed anything" } else { "is starting…" };
+                let line = format!("{} {how}", self.app);
+                notice(self.panel, &said([Some(&line), nowhere]).unwrap_or_default())
+            }
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
@@ -783,7 +853,7 @@ impl Viewer {
         self.wakes();
     }
 
-    /// Wakes a shell that waits, once something was handed over.
+    /// Wakes a shell that waits, once there is something new to show or to be told of.
     fn wakes(&self) {
         if let Some(wake) = &self.wake {
             wake();
@@ -846,10 +916,15 @@ fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Lev
     levels
 }
 
-/// How a view is, if not plainly shown: whether it `ended`, why being for the log, or else
-/// whether content was left out of it.
-fn status(ended: bool, cut: bool) -> Option<&'static str> {
-    if ended { Some("stopped") } else { cut.then_some("content left out") }
+/// What is said of a view, one after the other; why it stopped is for the log.
+fn said(what: [Option<&str>; 2]) -> Option<String> {
+    let what: Vec<_> = what.into_iter().flatten().collect();
+    (!what.is_empty()).then(|| what.join(" · "))
+}
+
+/// That the keys are for no view, and what ends it: a select is a click with a `pointer`.
+fn nowhere(pointer: bool) -> &'static str {
+    if pointer { "keys go nowhere until Escape or a click" } else { "keys go nowhere until Escape or a select" }
 }
 
 /// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
@@ -1081,6 +1156,11 @@ pub(crate) mod tests {
             }
             thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Whether the views' threads took all they were given.
+    fn took_all(views: &Views) -> bool {
+        views.views.iter().flatten().all(|view| view.shared.waiting.load(Ordering::Acquire) == 0)
     }
 
     /// Whether panel `panel` shows the notice `text`, and nothing else.
@@ -1630,7 +1710,7 @@ pub(crate) mod tests {
     fn unserved(panel: usize, inputs: Giver) -> AppView {
         let shared = Viewer::new(panel, "app").shared;
         let (told, spent) = (None, Duration::ZERO);
-        AppView { app: "app".into(), shared, inputs, told, left: false, spent }
+        AppView { app: "app".into(), shared, inputs, told, left: false, keys_out: false, spent }
     }
 
     /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
@@ -2154,9 +2234,7 @@ pub(crate) mod tests {
 
         /// Waits until the views' threads took all they were given.
         fn taken(&mut self) {
-            self.until(|two, _| {
-                two.views.views.iter().flatten().all(|view| view.shared.waiting.load(Ordering::Acquire) == 0)
-            });
+            self.until(|two, _| took_all(&two.views));
         }
 
         /// Waits until the last text the app `n` got is `text`, and it had as many `submitted`.
@@ -2180,6 +2258,32 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab]);
         two.keys(0, &typing("b"));
         two.gets(0, "b", 0);
+    }
+
+    /// A window, which looks again only as a view wakes it, sees that the keys are for none, and
+    /// that they are for a view again.
+    #[test]
+    fn a_window_that_waits_sees_that_the_keys_are_for_none() {
+        let (wake, woken) = mpsc::channel();
+        let wake = move || {
+            let _ = wake.send(());
+        };
+        let mut two = Two::of(Views::for_window(wake), ["text"; 2]);
+        two.on_fields();
+        two.keys(0, &typing("al"));
+        two.keys(1, &[Key::Tab]);
+        two.taken();
+        two.gets(0, "al", 0);
+        for (key, status) in [(Key::Char('s'), Some(nowhere(true))), (Key::Escape, None)] {
+            // What came of the last is all told by then.
+            while woken.recv_timeout(4 * RELAYOUT).is_ok() {}
+            two.keys(1, &[key]);
+            two.views.gaze(1, None);
+            while !says(&two.views.shown(), 1, "b", status) {
+                woken.recv_timeout(Duration::from_secs(10)).expect("it wakes");
+                two.views.gaze(1, None);
+            }
+        }
     }
 
     /// The keys go to the view the user types in, wherever the head turns at once, from one of
@@ -2331,7 +2435,12 @@ pub(crate) mod tests {
             }
             views.gaze(1, None);
             views.gaze(1, None);
-            assert_eq!(inputs.take().unwrap(), [if back { Input::Select(at) } else { Input::StopTyping }]);
+            let told: &[Input] = match (back, lost) {
+                (true, _) => &[Input::Select(at)],
+                (_, true) => &[Input::StopTyping, Input::KeysOut(true)],
+                _ => &[Input::StopTyping],
+            };
+            assert_eq!(inputs.take().unwrap(), told);
         }
     }
 
@@ -2347,7 +2456,12 @@ pub(crate) mod tests {
     impl Stepped {
         fn new() -> Stepped {
             let apps = [(); 2].map(|()| Names::new(|text| text));
-            let (steps, mut views) = (apps.clone().map(Steps::new), Views::default());
+            let steps = [0, 1].map(|n| {
+                let mut steps = Steps::connected_on(n, apps[n].clone());
+                steps.lay_out();
+                steps
+            });
+            let mut views = Views::default();
             let inputs = [0, 1].map(|n| {
                 let (giver, inputs) = inputs().unwrap();
                 let shared = steps[n].viewer.shared.clone();
@@ -2451,6 +2565,8 @@ pub(crate) mod tests {
             // Of a key held since before, it does not count.
             views.key(0, Key::Down, true);
             assert!(!views.lost);
+            views.key(0, Key::Escape, false);
+            assert!(!views.lost);
             views.key(0, Key::Char('x'), false);
             let app = Names::new(|text| text);
             let mut server = connect(&mut views, "a", app.clone());
@@ -2536,6 +2652,137 @@ pub(crate) mod tests {
             steps.keys(&typing("ok"));
             steps.settle();
             assert_eq!(names.got().0, ["o", "ok"], "{meanwhile}");
+        }
+    }
+
+    /// Once a key is for no view, but not before, the panel that was ahead says so, with a view or
+    /// none, until Escape or a select: after a Tab that ended typing elsewhere, or once there was no
+    /// room for a key, or its app has gone.
+    #[test]
+    fn a_panel_says_that_the_keys_are_for_none() {
+        let says_so = |two: &mut Stepped| {
+            two.take();
+            let shown = two.views.shown();
+            let line = "keys go nowhere until Escape or a select";
+            [0, 1].map(|panel| says(&shown, panel, "app", Some(line)) || notes(&shown, panel, line))
+        };
+        for (way, select) in [0, 1, 2].into_iter().flat_map(|way| [(way, false), (way, true)]) {
+            let mut two = Stepped::new();
+            let fill = |two: &Stepped| while two.views.views[0].as_ref().unwrap().inputs.give(Input::Gaze(None)) {};
+            two.keys(0, &typing("al"));
+            two.take();
+            match way {
+                0 => two.keys(1, &[Key::Tab]),
+                1 => fill(&two),
+                _ => two.views.views[0] = None,
+            }
+            if way != 0 {
+                two.views.key(1, Key::Down, true);
+            }
+            assert_eq!(says_so(&mut two), [false; 2], "{way}");
+            if way == 1 {
+                fill(&two);
+            }
+            two.keys(1, &typing("s"));
+            assert_eq!(says_so(&mut two), [false, true], "{way}");
+            two.keys(0, &typing("s"));
+            assert_eq!(says_so(&mut two), [true, false], "{way}");
+            if select {
+                two.views.select(2, straight([0; 2]));
+            } else {
+                two.keys(0, &[Key::Escape]);
+            }
+            assert_eq!(says_so(&mut two), [false; 2], "{way}");
+        }
+    }
+
+    /// An app that stops once its view put the keys out leaves them so, until Escape: then they are
+    /// for the view ahead.
+    #[test]
+    fn an_app_that_stops_leaves_no_keys_out_after_an_escape() {
+        let mut two = Two::new();
+        two.on_fields();
+        two.keys(0, &typing("al"));
+        two.keys(1, &[Key::Tab, Key::Char('s')]);
+        two.taken();
+        two.servers[0] = None;
+        two.until(|_, shown| says(shown, 0, "a", Some("stopped")));
+        for (keys, line) in [(vec![], Some(nowhere(false))), (vec![Key::Escape], None)] {
+            two.keys(1, &keys);
+            two.views.gaze(1, None);
+            two.until(|_, shown| says(shown, 1, "b", line));
+        }
+        two.keys(1, &typing("ok"));
+        two.gets(1, "ok", 0);
+    }
+
+    /// So does a panel whatever it shows: before it has a view, before that shows, as it does, and
+    /// once it stopped.
+    #[test]
+    fn whatever_a_panel_shows_it_says_that_the_keys_are_for_none() {
+        let (mut views, mut server) = (Views::for_window(|| ()), None);
+        let line = "keys go nowhere until Escape or a click";
+        let out = |how: &str| [how, line].join(" · ");
+        for step in 0..4 {
+            match step {
+                1 => server = Some(connect(&mut views, "a", Counter::default())),
+                3 => server = None,
+                _ => {}
+            }
+            let mut turning: Vec<_> = server.iter_mut().filter(|_| step > 1).collect();
+            let mut is = |views: &Views, keys_out: bool| {
+                until(views, &mut turning, |shown| match (step, keys_out) {
+                    (0, false) => notes(shown, 0, "Nothing is open yet"),
+                    (0, true) => notes(shown, 0, line),
+                    (1, false) => notes(shown, 0, "a is starting…"),
+                    (1, true) => notes(shown, 0, &out("a is starting…")),
+                    (2, _) => says(shown, 0, "a", keys_out.then_some(line)),
+                    (_, false) => says(shown, 0, "a", Some("stopped")),
+                    _ => says(shown, 0, "a", Some(&out("stopped"))),
+                })
+            };
+            is(&views, false);
+            if step == 2 {
+                // Of a view that shows, one is lost only for want of room.
+                views.lost = true;
+            } else {
+                views.key(0, Key::Char('s'), false);
+            }
+            until(&views, &mut [], |_| took_all(&views));
+            assert!(views.gaze(0, None));
+            let [Some(shown), ..] = is(&views, true) else { panic!("{step}") };
+            assert!(views.gaze(0, None) && views.shown()[0].as_ref().is_some_and(|again| again.is(&shown)), "{step}");
+            views.key(0, Key::Escape, false);
+            views.gaze(0, None);
+            is(&views, false);
+        }
+    }
+
+    /// A view with no room to be told that it is to say so is told later, which is due until then.
+    #[test]
+    fn a_busy_view_is_told_later_that_the_keys_are_for_none() {
+        let ((giver, inputs), mut views) = (inputs().unwrap(), Views { lost: true, ..Views::default() });
+        let view = views.views[0].insert(unserved(0, giver));
+        while view.inputs.give(Input::Gaze(None)) {}
+        assert!(!views.gaze(0, None));
+        while !inputs.take().unwrap().is_empty() {}
+        assert!(views.gaze(0, None));
+        assert_eq!(inputs.take().unwrap(), [Input::KeysOut(true)]);
+    }
+
+    /// A shell that waits is woken as a view begins to ignore keys, and as it ends.
+    #[test]
+    fn a_view_that_ignores_keys_wakes_the_shell() {
+        let mut steps = Steps::new(Names::new(|text| text));
+        let woken = Arc::new(AtomicU64::new(0));
+        let wakes = woken.clone();
+        steps.viewer.wake = Some(Arc::new(move || {
+            wakes.fetch_add(1, Ordering::Relaxed);
+        }));
+        for (key, times) in [(Key::Tab, 1), (Key::Char('p'), 1), (Key::Escape, 2)] {
+            let lost = Input::Key { key, faced: false, repeat: false };
+            steps.viewer.input(&mut steps.client, [lost], Instant::now()).unwrap();
+            assert_eq!(woken.load(Ordering::Relaxed), times, "{key:?}");
         }
     }
 
@@ -3302,7 +3549,7 @@ pub(crate) mod tests {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
-        let mut levels = levels(0, "app", &view, status(false, view.cut()));
+        let mut levels = levels(0, "app", &view, view.cut().then_some("content left out"));
         go(&mut levels, &view, &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
     }
@@ -3312,6 +3559,23 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Demo::default());
         steps.viewer.hand_over(true);
         lock(&steps.viewer.shared).shown.clone()
+    }
+
+    /// A view on the first panel that says that the keys are for none, as a frame shows it, and
+    /// once it `ended`.
+    pub(crate) fn keys_out(ended: bool) -> Shown {
+        let mut steps = Steps::new(Demo::default());
+        steps.viewer.keys_out = true;
+        steps.viewer.hand_over(ended);
+        lock(&steps.viewer.shared).shown.clone()
+    }
+
+    /// The first panel with no view, which says it.
+    pub(crate) fn keys_out_of_none() -> [Option<Shown>; PANELS] {
+        let mut views = Views::default();
+        views.key(0, Key::Tab, false);
+        views.gaze(0, None);
+        views.shown()
     }
 
     /// The demo-like view on the first panel, laid out, its box at rest, and the
