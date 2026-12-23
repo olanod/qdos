@@ -84,7 +84,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Gaze, Kept, Key, Layout, Motion, Quad, Role, Target, View};
+use panels::{Gaze, Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -121,11 +121,15 @@ const GAZE_MOVES: f32 = 4.0;
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
 const CHROME: f32 = 24.0;
-const ABOVE: f32 = 64.0;
+const ABOVE: f32 = 68.0;
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 const NOTICE: f32 = 28.0;
 const CLEAR: f32 = 40.0;
+/// How far the plates that chrome and notices are on go beyond their text: left and right, and
+/// above and below; and how round their corners are.
+const PLATE: [f32; 2] = [16.0, 2.0];
+const PLATE_RADIUS: f32 = 12.0;
 
 /// What a view's thread hands over: the newest levels it made and boxes it drew, or a
 /// notice before it made any, and whether the view ended.
@@ -165,9 +169,18 @@ pub struct Views {
     pointer: bool,
     /// What each view's thread calls once it handed over anything, for a shell that waits.
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A desktop's clipboard. A view's thread asks for it, and waits, so that the keys after a paste
+/// come after it.
+pub trait Clipboard: Send + Sync {
+    fn copy(&self, text: String);
+    /// The text there, if any comes soon.
+    fn paste(&self) -> Option<String>;
+}
 
 /// An app's view, kept by its thread.
 struct AppView {
@@ -266,9 +279,10 @@ impl Views {
     /// None yet, for a window. A pointer stands for the gaze there: where it rests, the focus
     /// goes neither into a field nor out of one, so that what is typed goes where a click or a
     /// key put it. And each view calls `wake` once what it shows changed, from a thread of its
-    /// own.
-    pub fn for_window(wake: impl Fn() + Send + Sync + 'static) -> Views {
-        Views { pointer: true, wake: Some(Arc::new(wake)), ..Views::default() }
+    /// own. What is copied and pasted goes by the `clipboard`.
+    pub fn for_window(wake: impl Fn() + Send + Sync + 'static, clipboard: impl Clipboard + 'static) -> Views {
+        let (wake, clipboard) = (Some(Arc::new(wake) as Wake), Some(Arc::new(clipboard) as Arc<dyn Clipboard>));
+        Views { pointer: true, wake, clipboard, ..Views::default() }
     }
 
     /// Shows the view of `app` over its conduit `socket` in place of its last, or
@@ -283,7 +297,8 @@ impl Views {
             eprintln!("App {app}: no panel is free for its view");
             return;
         };
-        let viewer = Viewer { pointer: self.pointer, wake: self.wake.clone(), ..Viewer::new(panel, app) };
+        let (wake, clipboard) = (self.wake.clone(), self.clipboard.clone());
+        let viewer = Viewer { pointer: self.pointer, wake, clipboard, ..Viewer::new(panel, app) };
         let shared = viewer.shared.clone();
         let spawned = inputs().and_then(|(giver, inputs)| {
             thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
@@ -406,6 +421,7 @@ struct Viewer {
     /// As of the `Views`.
     pointer: bool,
     wake: Option<Wake>,
+    clipboard: Option<Arc<dyn Clipboard>>,
     /// Its last layout, as drawn.
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
@@ -462,6 +478,7 @@ impl Viewer {
             }),
             pointer: false,
             wake: None,
+            clipboard: None,
             shown: None,
             kept: Kept::default(),
             lost: false,
@@ -603,8 +620,23 @@ impl Viewer {
                     if !self.lost && self.shown.is_some() && (faced || self.kept.typing()) =>
                 {
                     let elsewhere = !faced && key != Key::Escape;
+                    let clipboard = self.clipboard.clone();
                     drawn |=
-                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
+                        self.does(client, elsewhere, |Laid { layout, view, .. }, kept| match (key, clipboard) {
+                            (Key::Copy, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                None
+                            }
+                            (Key::Cut, Some(clipboard)) => {
+                                clipboard.copy(layout.copied(kept)?.into());
+                                layout.key(view, kept, Key::Delete)
+                            }
+                            (Key::Paste, Some(clipboard)) => {
+                                layout.paste(view, kept, || clipboard.paste());
+                                None
+                            }
+                            _ => layout.key(view, kept, key),
+                        })?;
                 }
                 Input::Key { key, repeat, .. } => {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
@@ -732,9 +764,14 @@ impl Viewer {
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
-    /// conduit has room; one that a patch since made stale is dropped. Whether it went.
+    /// conduit has room; one that a patch since made stale is dropped, and so is a
+    /// command if what was pressed to run it may be another by now. Whether it went.
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
+        let stale = |pressed: Target| client.is_stale(pressed.node, shown.drawing);
+        if matches!(event, UiEvent::Invoke { .. }) && self.kept.pressed().is_some_and(stale) {
+            return Ok(false);
+        }
         match client.try_send(event.clone(), shown.drawing) {
             Ok(Some(sequence)) => {
                 self.kept.sent(&event, sequence, &shown.layout);
@@ -814,7 +851,7 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
     // How what is `at` a place came there: if it is new, from as far away as `first`; and from
-    // no further than `most`.
+    // no further to the right than `most`.
     let mut came = |of, at, first, most: f32| {
         let went = match places.iter().find(|was| was.of == of) {
             Some(was) if was.at == at => was.went,
@@ -854,24 +891,36 @@ fn status(ended: bool, cut: bool) -> Option<&'static str> {
     if ended { Some("stopped") } else { cut.then_some("content left out") }
 }
 
-/// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
-/// across and `CLEAR` above it; `CHROME_QUADS` at most.
+/// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
+/// panel's middle across and `CLEAR` above it; `CHROME_QUADS` at most.
 pub fn notice(panel: usize, text: &str) -> Shown {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;
-    let line: Vec<_> = panels::quads(text, NOTICE, [left, top], Role::Muted.color()).take(CHROME_QUADS).collect();
+    let [below, right] = [top + panels::LINE_HEIGHT * NOTICE, width - left];
+    let plate = plate([[left, top], [right, below]]);
+    let text = panels::quads(text, NOTICE, [left, top], Role::Muted.color());
+    let line: Vec<_> = plate.into_iter().chain(text).take(CHROME_QUADS).collect();
     let level = Level { panel, ink: placed(panel, 0.0, &line), ..Level::default() };
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
-/// The chrome above a panel, in its pixels: the name of its `app`, quiet, then its
+/// The chrome above a panel, in its pixels, on its plate: the name of its `app`, quiet, then its
 /// `status`, if any, which is not; `CHROME_QUADS` at most.
 fn chrome(app: &str, status: Option<&str>) -> Vec<Quad> {
     let status = status.map(|status| format!(" · {status}")).unwrap_or_default();
-    let after = [panels::measure(app) * CHROME, -ABOVE];
-    let name = panels::quads(app, CHROME, [0.0, -ABOVE], Role::Muted.color());
-    name.chain(panels::quads(&status, CHROME, after, Role::Text.color())).take(CHROME_QUADS).collect()
+    let [left, after] = [PLATE[0], PLATE[0] + panels::measure(app) * CHROME];
+    let right = after + panels::measure(&status) * CHROME;
+    let name = panels::quads(app, CHROME, [left, -ABOVE], Role::Muted.color());
+    let status = panels::quads(&status, CHROME, [after, -ABOVE], Role::Text.color());
+    let plate = plate([[left, -ABOVE], [right, panels::LINE_HEIGHT * CHROME - ABOVE]]);
+    plate.into_iter().chain(name).chain(status).take(CHROME_QUADS).collect()
+}
+
+/// The plate of a text that takes up `rect`, to be read whatever is behind it.
+fn plate([[left, top], [right, bottom]]: Rect) -> [Quad; 6] {
+    let [aside, above] = PLATE;
+    panels::plate([[left - aside, top - above], [right + aside, bottom + above]], PLATE_RADIUS, Role::Panel.color())
 }
 
 /// What ended a view, in a few words.
@@ -899,10 +948,13 @@ pub(crate) mod tests {
     use s4_conduit::{
         Server,
         s4_protocol::{
-            Document, NodeId, Route, Value, VirtualizationSpec,
+            Document, NodeId, Route, VirtualizationSpec, WidgetInstance,
             spatial::{Transform, poses::Pose},
         },
-        s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
+        s4_rui::{
+            self, App, Command, Cx, Effect, Field, Id, ListItem, MenuItem, NodeBuilder, Subscriptions, ViewContext,
+            view,
+        },
     };
 
     use crate::scene::{Scene, tests::on};
@@ -1105,9 +1157,7 @@ pub(crate) mod tests {
     fn a_full_panel_is_within_its_share() {
         let dots = |_| view::column::<()>().text(".".repeat(300)).build().height_units(0.0);
         let root = (0..40).map(dots).fold(view::column(), |column, line| column.child(line));
-        let root = Box::new(s4_rui::View::new(root).into_protocol());
-        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let view = Layout::new(&document, VIEWPORT).draw(&mut Kept::default());
+        let view = drawn(s4_rui::View::new(root).into_protocol());
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
@@ -1372,6 +1422,116 @@ pub(crate) mod tests {
         steps.keys(&[Key::Enter]);
         steps.settle();
         assert_eq!(*presses.0.lock().unwrap(), 2);
+    }
+
+    /// What a press makes of the button of `Runs`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        /// It has another label; and it declares the command itself.
+        ChangedItsOwn,
+        Changed,
+        Disabled,
+        Gone,
+    }
+
+    /// A button that runs a command, declared by the column it is in or by itself, and how often
+    /// it was pressed.
+    #[derive(Clone)]
+    struct Runs(Then, Presses);
+
+    impl App for Runs {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let (Runs(then, presses), go) = (self, Command::new("go", "Go", ()).unwrap());
+            let (pressed, page) = (*presses.0.lock().unwrap(), view::column());
+            let button = view::button(format!("pressed {pressed}"), ());
+            let same = view::button("Go", ());
+            let button = match then {
+                Then::ChangedItsOwn => {
+                    let button = button.command(go).unwrap().invoke("go").unwrap();
+                    return s4_rui::View::new(page.child(button));
+                }
+                Then::Gone if pressed > 0 => return s4_rui::View::new(page.command(go).unwrap().text("Gone")),
+                Then::Changed => button,
+                Then::Disabled => same.disabled(pressed > 0),
+                Then::Gone => same,
+            };
+            s4_rui::View::new(page.command(go).unwrap().child(button.invoke("go").unwrap()))
+        }
+
+        fn update(&mut self, press: (), cx: &mut Cx<()>) {
+            self.1.update(press, cx);
+        }
+    }
+
+    /// Nor does a press run the command that another node declares, once what was pressed has
+    /// changed: it may mean something else by now, or nothing.
+    #[test]
+    fn a_stale_press_runs_no_command() {
+        for (then, again) in [(Then::ChangedItsOwn, 2), (Then::Changed, 2), (Then::Disabled, 1), (Then::Gone, 1)] {
+            let presses = Presses::default();
+            let mut steps = Steps::new(Runs(then, presses.clone()));
+            for _ in 0..2 {
+                steps.keys(&[Key::Tab, Key::Enter]);
+                steps.settle();
+                assert_eq!(*presses.0.lock().unwrap(), 1, "{then:?}");
+            }
+            steps.lay_out();
+            steps.keys(&[Key::Tab, Key::Enter]);
+            steps.settle();
+            assert_eq!(*presses.0.lock().unwrap(), again, "{then:?}");
+        }
+    }
+
+    /// Names in rows, each with a button that takes it away, all of these alike. Each says
+    /// which to take by its place; or, if they `run`, names the command of its place, which the
+    /// page declares.
+    #[derive(Clone)]
+    struct Taken {
+        run: bool,
+        names: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl App for Taken {
+        type Message = usize;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<usize> {
+            let id = |place| format!("take-{place}");
+            let row = |(place, &name)| {
+                let take = view::button("Take", place);
+                let take = if self.run { take.invoke(&id(place)).unwrap() } else { take };
+                view::row().text(name).child(take)
+            };
+            let rows = self.names.lock().unwrap().iter().enumerate().map(row).fold(view::column(), NodeBuilder::child);
+            let take =
+                |page: NodeBuilder<_>, place| page.command(Command::new(&id(place), "Take", place).unwrap()).unwrap();
+            s4_rui::View::new((0..10).fold(view::column(), take).child(rows))
+        }
+
+        fn update(&mut self, place: usize, _cx: &mut Cx<usize>) {
+            self.names.lock().unwrap().remove(place);
+        }
+    }
+
+    /// Nor is a press on what is as it was, but may be in the place of another by now: the one
+    /// taken is the one that the user saw beside the button.
+    #[test]
+    fn a_press_on_a_row_that_moved_takes_no_other() {
+        for run in [false, true] {
+            let names = Arc::new(Mutex::new(vec!["Beans", "Peas", "Kale"]));
+            let mut steps = Steps::new(Taken { run, names: names.clone() });
+            for keys in [&[Key::Tab, Key::Enter][..], &[Key::Enter]] {
+                steps.keys(keys);
+                steps.settle();
+                assert_eq!(*names.lock().unwrap(), ["Peas", "Kale"], "{run}");
+            }
+            assert!(steps.viewer.changed);
+            steps.lay_out();
+            steps.keys(&[Key::Enter]);
+            steps.settle();
+            assert_eq!(*names.lock().unwrap(), ["Kale"], "{run}");
+        }
     }
 
     /// Two buttons, each named by how often it was pressed, and where the app was told the
@@ -1792,11 +1952,11 @@ pub(crate) mod tests {
     }
 
     /// A field for a name, a button and another field, and what the app got, as the tests see
-    /// it: each text typed, and each submitted. Its fields are of the type `kind`. It takes a
+    /// it: each text typed, and each submitted. Its fields are as `kind` makes them. It takes a
     /// text as `takes` makes it, and may change what its field is for at the first.
     #[derive(Clone)]
     struct Names {
-        kind: &'static str,
+        kind: fn(Field<Got>) -> Field<Got>,
         got: Arc<Mutex<(Vec<String>, Vec<String>)>>,
         name: String,
         takes: fn(String) -> String,
@@ -1813,7 +1973,7 @@ pub(crate) mod tests {
 
     impl Names {
         fn new(takes: fn(String) -> String) -> Names {
-            Names { kind: "text", got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
+            Names { kind: |field| field, got: Arc::default(), name: String::new(), takes, changes: false, asks: false }
         }
 
         /// The texts typed, and those submitted.
@@ -1826,14 +1986,12 @@ pub(crate) mod tests {
         type Message = Got;
 
         fn view(&self, _context: &ViewContext) -> s4_rui::View<Got> {
-            let text = |text: &str| Value::Text(text.into());
-            let field = |id, value| {
-                let field = s4_rui::extension::node(Id::root(id), "s4.field", 1).unwrap();
-                let field = field.prop("type", text(self.kind)).prop("value", text(value));
-                field.on_input(Got::Typed).on_activate(Got::Submitted)
+            let field = |id, value: &str| {
+                let field = view::field(value, Got::Typed).on_submit(Got::Submitted).with_id(Id::root(id));
+                (self.kind)(field)
             };
             let changed = self.changes && !self.got().0.is_empty();
-            let name = field("name", &self.name).prop("placeholder", text(if changed { "Town" } else { "Name" }));
+            let name = field("name", &self.name).placeholder(if changed { "Town" } else { "Name" });
             s4_rui::View::new(view::column().child(name).button("Next", Got::Submitted).child(field("last", "")))
         }
 
@@ -1919,8 +2077,7 @@ pub(crate) mod tests {
         assert_eq!(names.got().0.last().unwrap(), "ADA!b");
     }
 
-    /// An app need not take a field's Enter, nor what is typed in it: the view goes on, and a
-    /// text not taken gives way to the app's.
+    /// An app need not take a field's Enter: the view goes on.
     #[test]
     fn a_field_need_not_be_submitted() {
         struct Plain(Arc<Mutex<Vec<String>>>);
@@ -1928,10 +2085,8 @@ pub(crate) mod tests {
             type Message = String;
 
             fn view(&self, _context: &ViewContext) -> s4_rui::View<String> {
-                let bare = s4_rui::extension::node(Id::root("bare"), "s4.field", 1).unwrap();
                 let text = self.0.lock().unwrap().last().cloned().unwrap_or_default();
-                let bare = bare.prop("value", Value::Text("".into()));
-                s4_rui::View::new(view::column().child(view::field(text, |text| text)).child(bare))
+                s4_rui::View::new(view::column().child(view::field(text, |text| text)))
             }
 
             fn update(&mut self, text: String, _cx: &mut Cx<String>) {
@@ -1940,15 +2095,15 @@ pub(crate) mod tests {
         }
         let got = Arc::default();
         let mut steps = Steps::new(Plain(Arc::clone(&got)));
-        for keys in [&[Key::Tab, Key::Char('A')][..], &[Key::Enter], &[Key::Char('d')], &[Key::Tab, Key::Char('x')]] {
+        for keys in [&[Key::Tab, Key::Char('A')][..], &[Key::Enter], &[Key::Char('d')]] {
             steps.keys(keys);
             steps.settle();
             steps.lay_out();
         }
-        steps.keys(&[Key::Enter, Key::BackTab, Key::Char('a')]);
+        steps.keys(&[Key::Enter, Key::Char('a')]);
         steps.settle();
         assert_eq!(*got.lock().unwrap(), ["A", "Ad", "Ada"]);
-        assert!(shows(&steps, "Ada") && !shows(&steps, "x"));
+        assert!(shows(&steps, "Ada"));
     }
 
     /// What there was no room to send is sent once there is, as it is then, and is not
@@ -2122,11 +2277,11 @@ pub(crate) mod tests {
 
     impl Two {
         fn new() -> Two {
-            Two::of(Views::default(), ["text"; 2])
+            Two::of(Views::default(), [|field| field; 2])
         }
 
-        /// In `views`, their fields of the types `kinds`.
-        fn of(mut views: Views, kinds: [&'static str; 2]) -> Two {
+        /// In `views`, their fields as `kinds` make them.
+        fn of(mut views: Views, kinds: [fn(Field<Got>) -> Field<Got>; 2]) -> Two {
             let apps = kinds.map(|kind| Names { kind, ..Names::new(|text| text) });
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
             let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
@@ -2174,7 +2329,7 @@ pub(crate) mod tests {
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_window(|| ()), ["text"; 2]);
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), [|field| field; 2]);
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);
@@ -2182,6 +2337,34 @@ pub(crate) mod tests {
         two.keys(0, &[Key::Tab]);
         two.keys(0, &typing("b"));
         two.gets(0, "b", 0);
+    }
+
+    /// A clipboard with a text in it.
+    #[derive(Default)]
+    struct Board(Mutex<String>);
+
+    impl Clipboard for Board {
+        fn copy(&self, text: String) {
+            *self.0.lock().unwrap() = text;
+        }
+
+        fn paste(&self) -> Option<String> {
+            Some(self.0.lock().unwrap().clone())
+        }
+    }
+
+    /// In a window what is typed is cut and copied, and pasted in another view, in order with the
+    /// keys around it; but not a password, which stays as it is.
+    #[test]
+    fn a_window_s_fields_share_a_clipboard() {
+        let mut two = Two::of(Views::for_window(|| (), Board::default()), [|field| field, Field::password]);
+        two.on_fields();
+        two.keys(0, &typing("seed"));
+        two.keys(0, &[Key::All, Key::Cut, Key::Char('x'), Key::Paste, Key::Char('y'), Key::Paste]);
+        two.gets(0, "xseedyseed", 0);
+        two.keys(0, &[Key::Escape]);
+        two.keys(1, &[Key::Paste, Key::Char('s'), Key::All, Key::Copy, Key::Cut, Key::Right, Key::Paste]);
+        two.gets(1, "seedsseed", 0);
     }
 
     /// The keys go to the view the user types in, wherever the head turns at once, from one of
@@ -2229,7 +2412,7 @@ pub(crate) mod tests {
     /// the head is, until Escape.
     #[test]
     fn a_new_line_ends_no_typing() {
-        let mut two = Two::of(Views::default(), ["textarea"; 2]);
+        let mut two = Two::of(Views::default(), [Field::multiline; 2]);
         two.on_fields();
         two.keys(0, &[Key::Char('a')]);
         two.keys(1, &[Key::Enter, Key::Char('b'), Key::Enter, Key::Char('c'), Key::Escape]);
@@ -2246,7 +2429,7 @@ pub(crate) mod tests {
     fn no_key_comes_to_a_view_it_is_not_for() {
         let mut random = 7u32;
         for _ in 0..12 {
-            let mut two = Two::of(Views::default(), ["text", "textarea"]);
+            let mut two = Two::of(Views::default(), [|field| field, Field::multiline]);
             two.on_fields();
             // Where the user types, and what they typed and submitted in each.
             let (mut on, mut texts, mut submitted) = (None, [const { String::new() }; 2], 0);
@@ -2703,10 +2886,9 @@ pub(crate) mod tests {
     #[test]
     fn a_knob_goes_over() {
         let laid_out = |child: s4_rui::Node<()>| {
-            let mut root = Box::new(s4_rui::View::new(view::column().child(child)).into_protocol());
+            let mut root = s4_rui::View::new(view::column().child(child)).into_protocol();
             root.children[0].id = 7;
-            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
+            drawn(root)
         };
         let switch = |on| laid_out(view::switch("Heater", on, |_| ()));
         let (views, mut places) = ([switch(false), switch(true)], Vec::new());
@@ -2737,19 +2919,15 @@ pub(crate) mod tests {
     /// it comes from, and also if the box is narrower in another drawing.
     #[test]
     fn what_goes_over_stays_in_its_box() {
-        let laid_out = |root: s4_rui::Node<()>| {
-            let root = Box::new(s4_rui::View::new(root).into_protocol());
-            let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-            Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
-        };
+        let laid_out = |child| drawn(s4_rui::View::<()>::new(view::column().child(child)).into_protocol());
         let tabs = |on, _| {
             let labels = vec!["Conversations and threads", "Files", "Info"];
             let tabs = view::tabs(labels, on, view::text("Seeds"), |_| ()).build();
-            laid_out(view::column().child(view::dialog().body(tabs).build()).into())
+            laid_out(view::dialog().body(tabs).build())
         };
         let segmented = |on, wide| {
             let options = ["A rather long name"; 5];
-            laid_out(view::column().child(view::segmented(options, on, |_| ()).width_units(wide)).into())
+            laid_out(view::segmented(options, on, |_| ()).width_units(wide))
         };
         // From the least to the greatest of the pixels across, of what has one of `roles`.
         let across = |levels: &[Level], now, roles: &[Role]| {
@@ -2770,6 +2948,8 @@ pub(crate) mod tests {
             }
             let (levels, since) = (last, Duration::from_millis(20));
             let [from, to] = across(&levels, since, &[Role::Surface]);
+            // The box is a border wider than its fill, which is what is found here: 2 pixels, and
+            // 1 to spare.
             for late in 0..=13 {
                 let [left, right] = across(&levels, since + late * Duration::from_millis(10), &[Role::Accent]);
                 assert!(from - 3.0 < left && right < to + 3.0, "{drawn:?}, {late}: {left} {right} in {from} {to}");
@@ -3034,15 +3214,17 @@ pub(crate) mod tests {
         keyed(&mut views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
-    /// The chrome is above its panel: the app's name, then its status after it, bright.
+    /// The chrome is above its panel, on its plate: the app's name, then its status after it,
+    /// bright.
     #[test]
     fn the_chrome_is_above_the_panel() {
-        let name = chrome("demo", None);
-        let both = chrome("demo", Some("stopped"));
-        assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == name);
-        for Quad { rect: [[left, top], [_, bottom]], .. } in &both {
-            // A glyph's quad reaches a little past its pen.
-            assert!(*left >= -0.2 * CHROME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
+        let [name, both] = [None, Some("stopped")].map(|status| chrome("demo", status));
+        let ((_, name), (plate, both)) = (name.split_at(6), both.split_at(6));
+        assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == *name);
+        let ([[from, _], [to, _]], [[_, high], [_, low]]) = (plate[0].rect, plate[1].rect);
+        assert!(low < -24.0, "clear of the panel's surface");
+        for Quad { rect: [[left, top], [right, bottom]], .. } in both {
+            assert!(from <= *left && *right <= to && high <= *top && *bottom <= low, "{both:?}");
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         let status = &both[name.len()..];
@@ -3283,6 +3465,15 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&again.levels, &back.levels) && again.boxes[..] != back.boxes[..]);
     }
 
+    /// What `root` is laid out as, and as it is drawn at first.
+    fn laid_out(root: WidgetInstance) -> Layout {
+        let (route, root) = (Route::root(), Box::new(root));
+        Layout::new(&Document { document: 1, route, revision: 1, input_ack: 0, root, focus: None }, VIEWPORT)
+    }
+    fn drawn(root: WidgetInstance) -> View {
+        laid_out(root).draw(&mut Kept::default())
+    }
+
     /// The view `root` on the first panel, as a frame shows it, with the focus on the
     /// target `focus`, in their order, if any.
     pub(crate) fn drawn_as(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>) -> Shown {
@@ -3291,9 +3482,7 @@ pub(crate) mod tests {
 
     /// The same, once `keys` were typed, all at once as the monotonic clock began.
     pub(crate) fn typed(root: impl Into<s4_rui::Node<()>>, focus: Option<usize>, keys: &[Key]) -> Shown {
-        let root = Box::new(s4_rui::View::new(root).into_protocol());
-        let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
-        let (layout, mut kept) = (Layout::new(&document, VIEWPORT), Kept::default());
+        let (layout, mut kept) = (laid_out(s4_rui::View::new(root).into_protocol()), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
             kept.focus_on(Some(view.targets()[focus].0));

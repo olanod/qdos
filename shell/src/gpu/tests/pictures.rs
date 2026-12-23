@@ -7,10 +7,10 @@ use std::{fs::File, io::BufWriter};
 use glasses::NECK;
 use panels::{Key, SWING};
 use s4_conduit::{
-    s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
+    s4_protocol::{CrossAlign, MainAlign, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection,
-        TableCell, TableRow, Tone, extension, view,
+        ButtonVariant, ChartKind, ChartSeries, Command, Field, ListItem, MenuItem, Node, NodeBuilder, Side,
+        SortDirection, TableCell, TableRow, Tone, view,
     },
 };
 
@@ -43,6 +43,7 @@ fn views_are_drawn_as_pictures() {
         ("app-shell", drawn_as(app(1), None)),
         ("app-shell-long", drawn_as(app(6), None)),
         ("avatars", drawn_as(avatars(), None)),
+        ("avatars-large", drawn_as(large_avatars(), None)),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
@@ -53,6 +54,9 @@ fn views_are_drawn_as_pictures() {
         ("chart-lines", drawn_as(lines(), None)),
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
+        ("commands-focused", drawn_as(beds(), Some(0))),
+        ("commands-row-focused", drawn_as(beds(), Some(2))),
+        ("commands-text-focused", drawn_as(beds(), Some(4))),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
@@ -73,6 +77,7 @@ fn views_are_drawn_as_pictures() {
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
         ("notes", drawn_as(notes(), None)),
+        ("notes-all", typed(notes(), Some(0), &[Key::All])),
         (
             "notes-typed",
             typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),
@@ -117,6 +122,8 @@ fn views_are_drawn_as_pictures() {
         ("tabs", drawn_as(tabs(), None)),
         ("tabs-focused", drawn_as(tabs(), Some(11))),
         ("text", drawn_as(text(), None)),
+        ("text-aligned", drawn_as(aligned_text(), None)),
+        ("text-long-words", drawn_as(long_words(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
         ("toggles-checkbox-focused", drawn_as(toggles(), Some(0))),
@@ -199,6 +206,36 @@ fn text() -> Node<()> {
         .child_in("header", view::text("A header"))
         .unwrap()
         .child(view::text(long.repeat(5)))
+        .into()
+}
+
+/// Texts of several lines, and a link, at the start, in the middle and at the end.
+fn aligned_text() -> Node<()> {
+    let story = "The beans were sown in May, along the wall, and came up in a week.";
+    let cards = [("Start", CrossAlign::Start), ("Center", CrossAlign::Center), ("End", CrossAlign::End)];
+    let row = cards.into_iter().fold(view::row().gap(1.0), |row, (name, align)| {
+        let link = view::link("The whole story", "s4:/beans").align(align);
+        let body = view::column().gap(0.5).child(view::text(story).align(align)).child(link);
+        let card = view::card().header(view::text(name).align(align)).body(body);
+        row.child(card.build().grow(1.0).width_units(20.0))
+    });
+    page("Three beds")
+        .child(row)
+        .child(view::text("Seeds for next year\nare on the shelf").align(CrossAlign::Center))
+        .into()
+}
+
+/// Words wider than the card, the row and the column of a table that they are in.
+fn long_words() -> Node<()> {
+    let address = "https://example.org/library/seeds/beans/climbing/sown-in-may/along-the-wall";
+    let card = |name, text| {
+        let card = view::card().header(view::text(name)).body(view::text(text)).build();
+        card.grow(1.0).width_units(20.0)
+    };
+    let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    page("Seeds")
+        .row(|row| row.gap(1.0).child(card("Address", address)).child(card("Fingerprint", hash)))
+        .row(|row| row.gap(1.0).text("Beans").text(format!("{address}/{hash}")).text("Harvested in September"))
         .into()
 }
 
@@ -347,8 +384,6 @@ fn fields() -> Node<()> {
     let labelled = |label: &str, field: Node<()>| view::form_field(field).label(view::text(label));
     let invalid = labelled("What you bring", field("Tomatoes, 2019").into()).invalid(true);
     let long = "The beans are in the jar by the window, and the squash is in a paper bag on the shelf over it";
-    let password = extension::node(Id::root("password"), "s4.field", 1).unwrap();
-    let password = password.prop("type", Value::Text("password".into())).prop("value", Value::Text("beanstalk".into()));
     let search = view::row().gap(1.0).child(field("").placeholder("Find a seed").grow(1.0));
     view::column()
         .padding(1.0)
@@ -356,7 +391,7 @@ fn fields() -> Node<()> {
         .child(labelled("Your name", field("").placeholder("As your neighbours know you").into()))
         .child(invalid.error(view::text("Seeds of 2019 no longer grow")))
         .child(labelled("Where it was kept", field(long).width_units(40.0).into()))
-        .child(labelled("Password", password.into()))
+        .child(labelled("Password", field("beanstalk").password().into()))
         .child(labelled("Member number", field("2041").disabled(true).into()))
         .child(search.child(view::button("Search", ())))
         .into()
@@ -364,19 +399,16 @@ fn fields() -> Node<()> {
 
 /// Fields of several lines: one with room, one with more in it than shows, and one empty.
 fn notes() -> Node<()> {
-    let area = |id: &str, value: &str| {
-        let area = extension::node(Id::root(id), "s4.field", 1).unwrap().prop("type", Value::Text("textarea".into()));
-        area.prop("value", Value::Text(value.into()))
-    };
-    let labelled = |label: &str, field: NodeBuilder<()>| view::form_field(field).label(view::text(label));
+    let area = |value: &str| view::field(value, |_| ()).multiline();
+    let labelled = |label: &str, field: Field<()>| view::form_field(field).label(view::text(label));
     let long = "Sow the beans once the last frost is over, a hand apart and two fingers deep, in rows that \
                 run north to south, so that all of them have the sun.\nWater them in the morning, at the root \
                 and not on the leaves, and less after rain, or the snails come for what is left of them by the \
                 next day.\nKeep some for next year.";
-    let empty = area("else", "").prop("placeholder", Value::Text("Anything your neighbours should know".into()));
+    let empty = area("").placeholder("Anything your neighbours should know");
     page("Garden notes")
-        .child(labelled("This week", area("week", "Turn the compost.\nMend the fence by the gate.")))
-        .child(labelled("Beans", area("beans", long)))
+        .child(labelled("This week", area("Turn the compost.\nMend the fence by the gate.")))
+        .child(labelled("Beans", area(long)))
         .child(labelled("Anything else", empty))
         .into()
 }
@@ -538,6 +570,30 @@ fn avatars() -> Node<()> {
         .into()
 }
 
+/// Avatars in boxes of other sizes, two of them wider or higher than the disc.
+fn large_avatars() -> Node<()> {
+    let avatar = |name, tone| view::avatar(name, tone, None);
+    let keeper = |name: &'static str, does: &'static str, avatar: Node<()>| {
+        let who = view::column().gap(0.5).align(CrossAlign::Center).child(avatar).text(name).text(does);
+        view::card().body(who).build().grow(1.0).width_units(20.0)
+    };
+    page("Keepers of the seed library")
+        .child(
+            view::row()
+                .gap(1.0)
+                .child(keeper("Ada Moss", "Beans and peas", avatar("Ada Moss", Tone::Success).width_units(16.0)))
+                .child(keeper("Nina Brook", "Herbs", avatar("Nina Brook", Tone::Neutral).height_units(8.0)))
+                .child(keeper("Tom", "Left the group", avatar("Tom", Tone::Danger).width_fraction(0.5))),
+        )
+        .row(|row| {
+            let row = row.gap(1.0).align(CrossAlign::Center).text("On the shelf today:");
+            let row = row.child(avatar("Sam Carter", Tone::Info).width_units(2.0));
+            let row = row.child(avatar("Sam Carter", Tone::Info).width_units(4.0));
+            row.child(avatar("Sam Carter", Tone::Info).width_units(16.0).height_units(3.0)).text("and Sam")
+        })
+        .into()
+}
+
 fn cards() -> Node<()> {
     let folder = |name: &'static str, does: &'static str, badge| {
         let header = view::row().justify(MainAlign::SpaceBetween).align(CrossAlign::Center);
@@ -562,6 +618,33 @@ fn cards() -> Node<()> {
                 .child(folder("Tool shelf", "Who has which tool, and until when", view::badge("New", Tone::Neutral)))
         })
         .row(|row| row.gap(1.0).child(download.build().grow(1.0)).child(loading.build().grow(1.0)))
+        .into()
+}
+
+/// Cards and rows that run a command, one with a button in it, and what is disabled.
+fn beds() -> Node<()> {
+    let command = |id: &str, on| Command::new(id, id, ()).unwrap().enabled(on);
+    let card = |name: &'static str, does: &'static str, runs| {
+        let water = view::button("Water", ()).disabled(runs == "closed").build();
+        let body = view::column().gap(0.5).text(does).child(view::row().child(water));
+        let card = view::card().header(view::text(name)).body(body).build();
+        card.grow(1.0).width_units(24.0).invoke(runs).unwrap()
+    };
+    let row = |name: &'static str, does: &'static str| {
+        let row = view::row().gap(1.5).align(CrossAlign::Center).invoke("open").unwrap();
+        row.child(view::avatar(name, Tone::Neutral, None)).column(|column| column.text(name).text(does))
+    };
+    page("Beds")
+        .command(command("open", true))
+        .unwrap()
+        .command(command("closed", false))
+        .unwrap()
+        .row(|row| {
+            row.gap(1.0).child(card("Beans", "Sown in May", "open")).child(card("Peas", "Not yet sown", "closed"))
+        })
+        .child(view::column().child(row("Ada Moss", "Keeps the beans")).child(row("Nina Brook", "Keeps the peas")))
+        .child(view::text("All that was sown").invoke("open").unwrap())
+        .child(view::text("All that was eaten").invoke("closed").unwrap())
         .into()
 }
 
@@ -914,7 +997,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
 }
 
 /// Writes the picture `name`, of this size and these pixels.
-fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
+pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();

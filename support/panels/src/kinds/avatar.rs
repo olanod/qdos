@@ -1,77 +1,126 @@
-//! `s4.avatar`: two initials at most on a disc two lines high, if it has no size of its
-//! own, ringed in its tone's colour. To warn and to tell of danger look the same: what a tone
-//! means is for the text beside it to say. Its photo is dropped, as panels draw no pictures
-//! yet.
+//! `s4.avatar`: two initials at most on a disc, as large as fits in its box and in its
+//! middle, ringed in its tone's colour. The box is two lines a side if the app gives it no
+//! size, and as high as it is wide if it gives one side; its padding is dropped. To warn and
+//! to tell of danger look the same: what a tone means is for the text beside it to say. Its
+//! photo is dropped, as panels draw no pictures yet.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, Dimension, JustifyContent, Size, Style};
+use taffy::Style;
 
 use super::{Props, looks::*};
-use crate::{
-    Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
-};
+use crate::layout::{At, Disc, Item, Tree, What};
 
-/// How high and how wide the disc is, in lines.
+/// How high and how wide the box is, in lines.
 const SIDE: f32 = 2.0;
 
 impl Tree {
     pub(super) fn avatar(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Metrics { line, em, .. } = self.metrics;
         let own = self.style(node.layout, at);
-        let side = |own: Dimension| if own.is_auto() { Dimension::length(SIDE * line) } else { own };
-        let style = Style {
-            size: Size { width: side(own.size.width), height: side(own.size.height) },
-            align_items: Some(AlignItems::CENTER),
-            justify_content: Some(JustifyContent::CENTER),
-            flex_shrink: 0.0,
-            ..own
+        let style = if own.size.width.is_auto() && own.size.height.is_auto() {
+            Style { size: square(SIDE * self.metrics.line).size, ..own }
+        } else {
+            at.unstretched(Style { aspect_ratio: Some(1.0), ..own })
         };
-        let border = tone(node).map(|(_, tone)| tone);
-        let disc = What::Box(Surface { fill: Some(Role::Raised), border, radius: f32::INFINITY });
-        let inside = self.add(Item::new(Some(node.id), disc), style, at)?;
-        let initials: String = node.text("initials").unwrap_or_default().chars().take(2).collect();
-        let initials = self.text(&initials, em, Role::Text);
-        self.part(initials, inside)
+        let initials = node.text("initials").unwrap_or_default().chars().take(2).collect();
+        let disc = What::Disc(Disc { initials, ring: tone(node).map(|(_, tone)| tone) });
+        self.add(Item::new(Some(node.id), disc), Style { flex_shrink: 0.0, ..style }, at).map(drop)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use s4_rui::{Tone, view};
+    use s4_protocol::CrossAlign;
+    use s4_rui::{Node, NodeBuilder, Tone, view};
 
     use super::*;
-    use crate::view::testing::*;
+    use crate::{Rect, Role, measure, view::testing::*};
 
-    /// An avatar is as wide as it is high, beside a text that needs all the width, and its
-    /// initials are in its middle.
+    fn avatar() -> Node<()> {
+        view::avatar("Ada Lovelace", Tone::Neutral, None)
+    }
+
+    /// The box of the first avatar in `page`, its disc as drawn, and its initials.
+    fn drawn_in(page: NodeBuilder<()>) -> [Rect; 3] {
+        let layout = laid_out(&document(page));
+        let view = drawn(&layout, None);
+        let avatar = layout.items.iter().find(|item| matches!(item.what, What::Disc(_))).unwrap();
+        let around = |role: Role| {
+            let quads = all(&view).into_iter().filter(|quad| quad.color == role.color()).map(|quad| quad.rect);
+            quads.reduce(|[a, b], [c, d]| [[a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])]])
+        };
+        [avatar.rect, around(Role::Raised).unwrap(), around(Role::Text).unwrap()]
+    }
+
+    fn size([from, to]: Rect) -> [f32; 2] {
+        [to[0] - from[0], to[1] - from[1]]
+    }
+
+    fn middle([from, to]: Rect) -> [f32; 2] {
+        [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0]
+    }
+
+    /// An avatar is as wide as it is high, beside a text that needs all the width.
     #[test]
-    fn an_avatar_is_a_disc_around_its_initials() {
+    fn an_avatar_is_two_lines_a_side() {
         let long = "A long story, told again. ".repeat(4);
-        let row = view::row().child(view::avatar("Ada Lovelace", Tone::Neutral, None)).text(long);
-        let layout = laid_out(&document(view::column().child(row)));
-        let ([from, to], [text_from, text_to]) = (around(&layout, "AL").rect, rect_of(&layout, "AL"));
-        assert_eq!((from, to), ([0.0; 2], [2.0 * LINE; 2]));
-        for side in [0, 1] {
-            assert!(near(text_from[side] - from[side], to[side] - text_to[side]), "{text_from:?} to {text_to:?}");
+        let [own, disc, _] = drawn_in(view::column().child(view::row().child(avatar()).text(long)));
+        assert_eq!((own, disc), ([[0.0; 2], [2.0 * LINE; 2]], [[0.0; 2], [2.0 * LINE; 2]]));
+    }
+
+    /// The disc is as large as fits in the box the app gives, in its middle; where that has
+    /// one side, the other is as long, in a column, a row, or one that stretches it.
+    #[test]
+    fn a_disc_is_as_large_as_fits() {
+        let page = |avatar: Node<()>| view::column().child(avatar);
+        let row = |avatar: Node<()>| page(view::row().child(avatar).child(lines(9)).into());
+        for (page, own, side) in [
+            (page(avatar().width_units(8.0)), [128.0; 2], 128.0),
+            (page(avatar().height_units(4.0)), [4.0 * LINE; 2], 4.0 * LINE),
+            (row(avatar().width_units(8.0)), [128.0; 2], 128.0),
+            (row(avatar().height_units(4.0)), [4.0 * LINE; 2], 4.0 * LINE),
+            (page(avatar().width_fraction(0.25)), [WIDTH / 4.0; 2], WIDTH / 4.0),
+            (page(avatar().width_units(20.0).height_units(3.0)), [320.0, 3.0 * LINE], 3.0 * LINE),
+            (page(avatar().width_units(2.0).height_units(3.0)), [32.0, 3.0 * LINE], 32.0),
+            (page(avatar().width_units(8.0).padding(1.0)), [128.0; 2], 128.0),
+            (page(avatar().width_units(8.0)).align(CrossAlign::End), [128.0; 2], 128.0),
+            (page(avatar().height_units(4.0)).align(CrossAlign::Stretch), [WIDTH, 4.0 * LINE], 4.0 * LINE),
+        ] {
+            let [rect, disc, _] = drawn_in(page);
+            assert!([0, 1].iter().all(|&n| near(size(rect)[n], own[n])), "{rect:?}, not {own:?}");
+            assert!([0, 1].iter().all(|&n| near(size(disc)[n], side)), "{disc:?}, not {side}");
+            assert!([0, 1].iter().all(|&n| near(middle(disc)[n], middle(rect)[n])), "{disc:?} in {rect:?}");
         }
     }
 
-    /// An avatar is a disc of the size the app gives it, if it does.
+    /// The initials are three eighths of the disc's height, in its middle.
     #[test]
-    fn an_avatar_has_the_app_s_size() {
-        let avatar = view::avatar::<()>("Ada Lovelace", Tone::Neutral, None).width_units(8.0);
-        let [from, to] = around(&laid_out(&document(view::column().child(avatar))), "AL").rect;
-        assert!(near(to[0] - from[0], 8.0 * 16.0), "{from:?} to {to:?}");
+    fn initials_are_as_large_as_the_disc_says() {
+        for high in [2.0f32, 6.0] {
+            let [_, disc, initials] = drawn_in(view::column().child(avatar().height_units(high.into())));
+            let em = 0.375 * high * LINE;
+            // Each glyph's quad has a sixth of an em around its shape.
+            assert!((size(initials)[0] - measure("AL") * em).abs() < 0.4 * em, "{initials:?}");
+            let off = [0, 1].map(|n| (middle(initials)[n] - middle(disc)[n]).abs());
+            assert!(off.iter().all(|&off| off < 0.1 * em), "{off:?} of {em}");
+        }
     }
 
-    /// Its tone is a ring of its colour, and its initials can be read.
+    /// An avatar in no room, or a huge one, is drawn as it can be.
+    #[test]
+    fn an_avatar_of_any_size_is_drawn() {
+        for [wide, high] in [[0.0, 0.0], [0.0, 3.0], [1e9, 1e9], [1e-9, 5.0]] {
+            let view = drawn(&laid_out(&document(avatar().width_units(wide).height_units(high))), None);
+            assert_in_panel(&view);
+        }
+    }
+
+    /// Its tone is a ring of its colour, and its initials, two at most, can be read.
     #[test]
     fn an_avatar_is_ringed_in_its_tone() {
         let rings = [None, Some(Role::Muted), Some(Role::Accent), Some(Role::Danger), Some(Role::Danger)];
         for (tone, ring) in TONES.into_iter().zip(rings) {
             let layout = laid_out(&document(view::avatar("Mae West", tone, None)));
-            assert_eq!(marks(&layout), [Mark::Surface(Some(Role::Raised), ring), Mark::Text("MW", Role::Text)]);
+            assert_eq!(marks(&layout), [Mark::Disc("MW", ring)]);
         }
         assert_readable(
             TONES.into_iter().fold(view::row(), |row, tone| row.child(view::avatar("Mae West", tone, None))),

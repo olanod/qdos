@@ -11,6 +11,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use panels::Key;
 use qdos::input::{DeviceId, DeviceInfo, DeviceKind};
+use qdos_shell::keymap::Keymap;
 use rusty_input::{InputEvent, KeyState, codes};
 
 /// The keyboards given, and what their keys type.
@@ -87,41 +88,6 @@ const MODIFIERS: [u16; 8] = [
 const SHIFT: u8 = 0b11;
 const META: u8 = 0b1100_0000;
 
-/// The keys that type a character: the code of the first of each row, the others' following
-/// it, and what they type as US has it, and as `us(colemak_dh_ortho)`, xkb's for keyboards of
-/// straight columns. The last is the keypad, whatever Num Lock says.
-const ROWS: [(u16, &str, &str); 5] = [
-    (codes::KEY_1, "1234567890-=", "1234567890-="),
-    (codes::KEY_Q, "qwertyuiop[]", "qwfpbjluy;[]"),
-    (codes::KEY_A, "asdfghjkl;'`", "arstgmneio'`"),
-    (codes::KEY_BACKSLASH, r"\zxcvbnm,./", r"\zxcdvkh,./"),
-    (codes::KEY_KP7, "789-456+1230.", "789-456+1230."),
-];
-/// What is no letter, and what Shift makes of each: the same in both.
-const SHIFTED: [&str; 2] = [r"1234567890-=[];'`\,./", "!@#$%^&*()_+{}:\"~|<>?"];
-
-/// What the keys of every keyboard type.
-#[derive(Default)]
-struct Keymap {
-    /// Whether they are Colemak-DH's, or else US.
-    colemak_dh: bool,
-}
-
-impl Keymap {
-    /// What the key `code` types, if a character.
-    fn character(&self, code: u16, shift: bool) -> Option<char> {
-        let plain = ROWS.iter().find_map(|&(first, us, colemak_dh)| {
-            let row = if self.colemak_dh { colemak_dh } else { us };
-            row.chars().nth(code.checked_sub(first)?.into())
-        })?;
-        if !shift || code >= codes::KEY_KP7 {
-            return Some(plain);
-        }
-        let mut others = SHIFTED[0].chars().zip(SHIFTED[1].chars());
-        Some(others.find(|&(other, _)| other == plain).map_or(plain.to_ascii_uppercase(), |(_, shifted)| shifted))
-    }
-}
-
 impl Keyboard {
     /// The key that `event` is, if any, with the modifiers down and `keymap`, which it may
     /// change; and whether it is a repeat.
@@ -142,7 +108,7 @@ impl Keyboard {
         let (shift, repeat) = (self.held & SHIFT != 0, state == KeyState::Repeat);
         let key = match event.code {
             codes::KEY_SPACE if state == KeyState::Pressed && self.held & META != 0 && self.held & !META == 0 => {
-                keymap.colemak_dh ^= true;
+                *keymap = keymap.other();
                 return None;
             }
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => return None,
@@ -281,8 +247,7 @@ mod tests {
     /// changes nothing on the keypad.
     #[test]
     fn signs_and_digits_are_typed() {
-        for colemak_dh in [false, true] {
-            let keymap = Keymap { colemak_dh };
+        for keymap in [Keymap::default(), Keymap::default().other()] {
             let typed = |code| Some((keymap.character(code, false)?, keymap.character(code, true)?));
             let mut signs: Vec<_> = (2..=53).filter_map(typed).filter(|(plain, _)| !plain.is_alphabetic()).collect();
             signs.sort();
