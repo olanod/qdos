@@ -360,7 +360,7 @@ fn cards_in_cards_are_drawn_whole() {
 }
 
 /// What moves is told of a level, and how, in the order it is drawn: it alone, and only if
-/// all of it shows, wherever it goes.
+/// all of it shows, wherever it goes, and no more than so many.
 #[test]
 fn what_moves_is_told() {
     let page = || {
@@ -380,8 +380,18 @@ fn what_moves_is_told() {
     let middle = (stretch[0].rect[0][0] + stretch[0].rect[1][0]) / 2.0;
     let [first, ..] = ends else { panic!("no ends") };
     assert!(near(middle, WIDTH / 2.0) && near(first.rect[0][0], moving[1].left), "{moving:?}");
-    let still = page().child(view::scroll().height_units(0.5).child(view::spinner()));
-    assert_eq!(level(&drawn(&laid_out(&document(still)), None)).moving.len(), 3);
+    let movers = |page: s4_rui::NodeBuilder<()>| {
+        let view = drawn(&laid_out(&document(page)), None);
+        view.levels().iter().map(|level| level.moving.len()).sum::<usize>()
+    };
+    let (low, narrow) = (view::scroll().height_units(0.5), view::scroll().width_units(0.5));
+    assert_eq!([low, narrow].map(|scroll| movers(page().child(scroll.child(view::spinner())))), [3; 2]);
+    // On all levels together.
+    let row = |_| (0..12).fold(view::row(), |row, _| row.child(view::spinner()));
+    let rows = |rows: usize| (0..rows).map(row).fold(view::column(), |column, row| column.child(row));
+    let dialog = |body| view::dialog().header(view::text("Seeds")).body(body).build();
+    assert_eq!([3, 8].map(|n| movers(rows(n))), [36, MOVERS]);
+    assert_eq!([2, 3].map(|n| movers(rows(3).child(dialog(rows(n))))), [60, MOVERS]);
 }
 
 /// No more than `max_quads` are made, whatever a document holds, and the view says
@@ -416,10 +426,12 @@ fn the_quads_are_capped() {
     // What moves in what is left out is not told of either.
     let switches = (0..12).fold(view::column(), |column, _| column.child(view::switch(label, true, |_| ())));
     let mut layout = laid_out(&document(switches));
-    layout.max_quads = 200 + PILL_QUADS;
-    let view = drawn(&layout, None);
-    let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
-    assert!(0 < shown && shown < 12 && level(&view).moving.len() == shown, "{shown} {:?}", level(&view).moving);
+    for most in 200..260 {
+        layout.max_quads = most + PILL_QUADS;
+        let view = drawn(&layout, None);
+        let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
+        assert!(0 < shown && shown < 12 && level(&view).moving.len() == shown, "{most}: {shown}");
+    }
 }
 
 /// The app's focus, on a full document, is a target if it names one: on a list,

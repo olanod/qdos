@@ -66,6 +66,10 @@ const DOT: &str = "•";
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
+/// The most items of a view that move: each is copied for every frame, by the one thread that
+/// draws all views, and must be in time for the display. Those past it stand still, or are at
+/// once where they go: more than one looks at, as it is.
+const MOVERS: usize = 64;
 
 /// What a view draws on one plane.
 #[derive(Debug, Default)]
@@ -620,17 +624,21 @@ impl Drawing<'_> {
     }
 
     /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by
-    /// `motion`, if the box it is in shows whole `within` its own. What comes over that box
-    /// is ink, as it may be over what moves there.
+    /// `motion`, if it shows whole, and so does the box it is in, `within` its own; and if no
+    /// more than [`MOVERS`] do. What comes over that box is ink, as it may be over what moves
+    /// there.
     fn moves(&mut self, item: &Item, motion: Motion, drawn: [usize; 2], Inside { up, clip, .. }: Inside) {
         let Some(around) = item.parent.and_then(|parent| self.layout.items.get(parent)) else { return };
-        let (rect, Level { solid, ink, moving, .. }) = (moved(around.rect, up), &mut self.pen.level);
+        let before: usize = self.view.levels.iter().map(|level| level.moving.len()).sum();
+        let Level { solid, ink, moving, .. } = &mut self.pen.level;
         let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
-        if (solid.is_empty() && ink.is_empty()) || intersect(rect, clip) != rect {
+        let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
+        let whole = [own, box_around].iter().all(|&rect| intersect(rect, clip) == rect);
+        if (solid.is_empty() && ink.is_empty()) || !whole || before + moving.len() >= MOVERS {
             return;
         }
         moving.push(Moving { solid, ink, motion, left: item.rect[0][0] - around.rect[0][0] });
-        self.pen.inked.push(rect);
+        self.pen.inked.push(box_around);
     }
 
     /// Ends the scrolls of `open` that end before the item `at`: draws what is over them.

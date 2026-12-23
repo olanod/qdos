@@ -356,8 +356,8 @@ struct Viewer {
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
-    /// Where a node's level, or what moves in it, was last handed over, and how it came there.
-    places: Vec<(NodeId, f32, Went)>,
+    /// Where what goes over, or rises, was last handed over.
+    places: Vec<Place>,
     /// The view's volumes, and whether its chrome says content was left out, as
     /// last handed over.
     volumes: Volumes,
@@ -367,6 +367,15 @@ struct Viewer {
     changed: bool,
     posed: bool,
     next_draw: Instant,
+}
+
+/// How far in front of the panel a level is, or from the left what goes over in a node; and
+/// how it came there.
+struct Place {
+    /// The node, and whether it is its level.
+    of: (NodeId, bool),
+    at: f32,
+    went: Went,
 }
 
 /// A layout, the drawing of the app's document it was laid out from, and the view drawn
@@ -502,6 +511,9 @@ impl Viewer {
         self.kept.settle(client.documents());
         self.kept.look_at(gazed);
         let view = layout.draw(&mut self.kept);
+        if self.shown.as_ref().is_some_and(|last| last.drawing.document != drawing.document) {
+            self.places.clear();
+        }
         self.shown = Some(Laid { layout, drawing, view });
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
@@ -651,6 +663,10 @@ impl Viewer {
             Some(Laid { view, .. }) => {
                 let mut levels = levels(self.panel, &self.app, view, status(ended, cut));
                 self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
+                if ended {
+                    // A spinner that turns would say that the app works.
+                    levels.iter_mut().for_each(|level| level.moving.clear());
+                }
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
             None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
@@ -695,22 +711,23 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 
 /// Has what is elsewhere in `levels`, those of `view`, than in the `places` it had, go there
 /// from `now`, and a level that is new rise from the panel: the places now.
-fn go(levels: &mut [Level], view: &View, places: &[(NodeId, f32, Went)], now: Duration) -> Vec<(NodeId, f32, Went)> {
+fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec<Place> {
     let mut there = Vec::new();
-    let mut went = |node, place, new| {
-        let went = match places.iter().find(|&&(of, ..)| of == node) {
-            Some(&(_, was, went)) if was == place => went,
-            Some(&(_, was, went)) => Went { from: was + went.away(now) - place, since: now },
-            None => Went { from: new - place, since: now },
+    // How what is `at` a place came there, and if it is new from its `first`.
+    let mut came = |of, at, first| {
+        let went = match places.iter().find(|was| was.of == of) {
+            Some(was) if was.at == at => was.went,
+            Some(was) => Went { from: was.at + was.went.away(now) - at, since: now },
+            None => Went { from: first - at, since: now },
         };
-        there.push((node, place, went));
+        there.push(Place { of, at, went });
         went
     };
     for (level, on) in levels.iter_mut().zip(view.levels()) {
-        level.rose = on.node.map_or(level.rose, |node| went(node, on.raise, 0.0));
+        level.rose = on.node.map_or(level.rose, |node| came((node, true), on.raise, 0.0));
         for (moving, goes) in &mut level.moving {
             if let Motion::Goes(node) = moving.motion {
-                *goes = went(node, moving.left, moving.left);
+                *goes = came((node, false), moving.left, moving.left);
             }
         }
     }
@@ -2140,6 +2157,7 @@ pub(crate) mod tests {
         }
         steps.viewer.gaze = None;
         steps.keys(&[Key::Tab]);
+        steps.viewer.hand_over(false);
         assert!(rose(&steps) == first && steps.viewer.kept.focus() != clear);
         steps.keys(&[Key::Escape]);
         steps.settle();
@@ -2152,13 +2170,14 @@ pub(crate) mod tests {
     /// is handed over meanwhile; and turned back on its way, from where it is then.
     #[test]
     fn a_knob_goes_over() {
-        let laid_out = |on| {
-            let root = view::column::<()>().child(view::switch("Heater", on, |_| ())).build();
-            let root = Box::new(s4_rui::View::new(root).into_protocol());
+        let laid_out = |child: s4_rui::Node<()>| {
+            let mut root = Box::new(s4_rui::View::new(view::column().child(child)).into_protocol());
+            root.children[0].id = 7;
             let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
             Layout::new(&document, VIEWPORT).draw(&mut Kept::default())
         };
-        let (views, mut places) = ([laid_out(false), laid_out(true)], Vec::new());
+        let switch = |on| laid_out(view::switch("Heater", on, |_| ()));
+        let (views, mut places) = ([switch(false), switch(true)], Vec::new());
         let left = |on: usize| views[on].levels()[0].moving[0].left;
         let mut went = |on: usize, now| {
             let mut levels = levels(0, "app", &views[on], None);
@@ -2173,6 +2192,38 @@ pub(crate) mod tests {
         let back = went(0, 2050);
         assert!(0.0 < back.from && back.from < far, "{back:?}");
         assert_eq!(went(1, 9000).from, -far);
+
+        // It doesn't come from where a level of the same node was.
+        let dialog = laid_out(view::dialog().header(view::text("Heater")).on_dismiss(()).build());
+        let places = go(&mut levels(0, "app", &dialog, None), &dialog, &[], Duration::ZERO);
+        let mut levels = levels(0, "app", &views[0], None);
+        go(&mut levels, &views[0], &places, Duration::from_secs(1));
+        assert_eq!(levels[0].moving[0].1.from, 0.0);
+    }
+
+    /// How the knob of the one switch of a view, as last handed over, came where it is, if it
+    /// moves.
+    fn knob(steps: &Steps) -> Option<Went> {
+        Some(lock(&steps.viewer.shared).shown.levels[0].moving.first()?.1)
+    }
+
+    /// A knob that is turned goes over, but not from where it was in another document, which
+    /// only looks the same; and nothing moves once the app stopped, as if it still worked.
+    #[test]
+    fn nothing_goes_over_from_another_document_or_once_the_app_stopped() {
+        let mut steps = Steps::new(Switch(Arc::new(Mutex::new((false, true, Vec::new())))));
+        steps.keys(&[Key::Tab]);
+        for other in [false, true] {
+            steps.keys(&[Key::Enter]);
+            steps.settle();
+            if other {
+                steps.viewer.shown.as_mut().unwrap().drawing.document += 1;
+            }
+            steps.lay_out();
+            assert_eq!(knob(&steps).unwrap().from == 0.0, other);
+        }
+        steps.viewer.hand_over(true);
+        assert_eq!(knob(&steps), None);
     }
 
     /// A gaze straight at `point`.

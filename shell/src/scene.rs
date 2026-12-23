@@ -26,7 +26,7 @@ use std::{
 };
 
 use glasses::{NECK, Quat};
-use panels::{CH, Color, GOES, Gaze, LINE_HEIGHT, Motion, Moving, Quad, REACH, RIM, RING, Role, SWING, TURN, Uv};
+use panels::{CH, Color, GOES, Gaze, LINE_HEIGHT, Motion, Moving, Quad, RIM, RING, Role, SWAY, SWING, TURN, Uv};
 use s4_conduit::s4_protocol::Viewport;
 use spatial::{Ball, Cuboid, Matrix, Panel, VIEW_BOXES};
 
@@ -146,6 +146,7 @@ impl Went {
 /// quads, and of its ink, over them, where they rest.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Level {
+    /// The panel it is on, by its place in the ring.
     pub panel: usize,
     pub solid: Vec<Vertex>,
     pub ink: Vec<Vertex>,
@@ -168,24 +169,26 @@ impl Level {
     fn parts(&self, blended: bool, time: Duration) -> Vec<Cow<'_, [Vertex]>> {
         let vertices = if blended { &self.ink } else { &self.solid };
         let [x, _, z] = frame(self.panel).1.map(|a| a * PIXEL);
-        // How far `period` is through, as a turn's sine and cosine.
-        let turned = |period| (TAU * time.div_duration_f64(period).fract() as f32).sin_cos();
+        // How far through each is, as the sine and the cosine of a turn.
+        let [turned, (swung, _)] =
+            [TURN, SWING].map(|period| (TAU * time.div_duration_f64(period).fract() as f32).sin_cos());
         let (mut parts, mut rest) = (Vec::new(), 0);
         for (moving, went) in &self.moving {
-            let away = went.away(time);
-            if away == 0.0 && matches!(moving.motion, Motion::Goes(_)) {
+            let (away, quads) = (went.away(time), if blended { &moving.ink } else { &moving.solid });
+            if quads.is_empty() || (away == 0.0 && matches!(moving.motion, Motion::Goes(_))) {
                 continue;
             }
-            let quads = if blended { &moving.ink } else { &moving.solid };
-            let quads = 6 * quads.start..6 * quads.end;
-            let mut moved = vertices[quads.clone()].to_vec();
+            let [start, end] = [quads.start, quads.end].map(|quad| 6 * quad);
+            // A panic here would end the shell.
+            let (Some(still), Some(moved)) = (vertices.get(rest..start), vertices.get(start..end)) else { continue };
+            let mut moved = moved.to_vec();
             match moving.motion {
-                Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned(TURN))),
-                Motion::Swings => shift(&mut moved, [x, z], (moving.left / 2.0).min(REACH) * turned(SWING).0),
+                Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned)),
+                Motion::Swings => shift(&mut moved, [x, z], (moving.left / 2.0).min(SWAY) * swung),
                 Motion::Goes(_) => shift(&mut moved, [x, z], away),
             }
-            parts.extend([Cow::Borrowed(&vertices[rest..quads.start]), Cow::Owned(moved)]);
-            rest = quads.end;
+            parts.extend([Cow::Borrowed(still), Cow::Owned(moved)]);
+            rest = end;
         }
         parts.push(Cow::Borrowed(&vertices[rest..]));
         let rises = self.rose.away(time);
@@ -961,13 +964,13 @@ pub(crate) mod tests {
             let at = |x, y| [x, y, 40.0];
             let start = [0.0, 100.0, 200.0, 300.0, 340.0].map(|x| [x, 50.0, 0.0]);
             assert_eq!(corners(Duration::ZERO), start, "{panel}");
-            let quarter = [at(0.0, 50.0), at(120.0, 70.0), at(215.0, 50.0), at(300.0 + REACH, 50.0), at(400.0, 50.0)];
+            let quarter = [at(0.0, 50.0), at(120.0, 70.0), at(215.0, 50.0), at(300.0 + SWAY, 50.0), at(400.0, 50.0)];
             assert_eq!((corners(TURN / 4)[1], corners(SWING / 4)), (at(120.0, 50.0), quarter), "{panel}");
-            let [.., [x, _, depth]] = corners(GOES / 2);
-            assert!((370.0..400.0).contains(&x) && (20.0..40.0).contains(&depth), "{x} {depth}");
+            // Half of the time, and an eighth of the way to go.
+            assert_eq!(corners(GOES / 2)[4], [392.5, 50.0, 35.0], "{panel}");
         }
         // It goes fastest in the middle.
-        let fastest = REACH * PIXEL / RADIUS * TAU / SWING.as_secs_f32();
+        let fastest = SWAY * PIXEL / RADIUS * TAU / SWING.as_secs_f32();
         assert!(fastest.to_degrees() < 5.0, "{}", fastest.to_degrees());
     }
 

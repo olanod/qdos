@@ -440,11 +440,10 @@ pub enum Motion {
     /// It turns round its middle, once in [`TURN`]: an icon, as what turns is a square quad.
     Turns,
     /// It goes to and fro around where it rests, once in [`SWING`]: either way half as far as it
-    /// is from the left of the box, or [`REACH`] if that is less.
+    /// is from the left of the box, or [`SWAY`] if that is less.
     Swings,
     /// Once it is further left or right in its box than it was, it goes over from there, in
-    /// [`GOES`]. It is known by this node: only one part of a node goes over, and none of a
-    /// node that opens over the rest, as that rises by the same.
+    /// [`GOES`]. It is known by this node: only one part of a node goes over.
     Goes(NodeId),
 }
 
@@ -455,7 +454,7 @@ pub const SWING: Duration = Duration::from_millis(2400);
 pub const GOES: Duration = Duration::from_millis(130);
 /// How far what swings goes at most, in pixels: no faster than 5° a second, to not pull the
 /// eye from what one reads.
-pub const REACH: f32 = 80.0;
+pub const SWAY: f32 = 80.0;
 
 /// One item of a layout, in the order of the tree, each before what is in it.
 #[derive(Clone, Debug, PartialEq)]
