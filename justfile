@@ -39,6 +39,11 @@ pictures driver="/usr/lib/libvulkan_intel.so":
     $env.QDOS_VULKAN_DRIVER = "{{ driver }}"; cargo test -p qdos-shell views_are_drawn_as_pictures -- --ignored
     cargo test -p qdos-shell a_window_changes_its_size -- --ignored
 
+# Show the view of `app`, an app of the workspace, in a window of this desktop.
+window app="qdos-demo":
+    cargo build -p {{ app }}
+    cargo run -p qdos-window -- $"($env.CARGO_TARGET_DIR? | default 'target')/debug/{{ app }}"
+
 # Two invocations: a workspace run would unify features and link eyra into
 # crates built for the regular libc. qdos and conduits are tested apart, with their
 # feature tokio.
@@ -83,6 +88,7 @@ test:
     cargo clippy -p panels -- -D warnings
     cargo clippy -p spatial -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
+    cargo clippy -p qdos-window --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings
     cargo clippy -p bootstate -- -D warnings
     cargo clippy -p companion -- -D warnings
