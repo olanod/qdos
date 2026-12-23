@@ -16,7 +16,7 @@ panels = { path = "../support/panels" }
 qdos = { path = "../qdos" }
 qdos-shell = { path = "../shell" }
 rustix = { workspace = true, features = ["net", "time"] }
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
 [dev-dependencies]
 s4-conduit = { path = "../support/s4-conduit" }
