@@ -94,6 +94,28 @@ impl Front {
         self.said = Some((self.look.panel, notice(self.look.panel, text)));
     }
 
+    /// The user closes the window: whether it may, as no app that `runs`, by its name, has something
+    /// to settle with them. Else it turns to one that is asked to (`Views::close`).
+    pub fn close(&mut self, runs: impl Fn(&str) -> bool) -> bool {
+        let waits = self.views.close(runs);
+        self.turns_to(&waits)
+    }
+
+    /// Whether the window closes by itself, as the apps it waited for have ended.
+    pub fn settled(&mut self, runs: impl Fn(&str) -> bool) -> bool {
+        self.views.settled(runs).is_some_and(|waits| self.turns_to(&waits))
+    }
+
+    /// Turns to one of the panels it `waits` for, unless that ahead is: whether it waits for none.
+    fn turns_to(&mut self, waits: &[usize]) -> bool {
+        if let Some(&first) = waits.first()
+            && !waits.contains(&self.look.panel)
+        {
+            self.look.panel = first;
+        }
+        waits.is_empty()
+    }
+
     pub fn resize(&mut self, size: [u32; 2]) {
         self.look.resize(size);
     }
@@ -238,7 +260,10 @@ pub(crate) mod tests {
 
     use qdos::{CONNECTION_FD, System};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
-    use s4_conduit::s4_rui::{self, App, Cx, ListItem, ViewContext, view};
+    use s4_conduit::{
+        CLOSE,
+        s4_rui::{self, App, Cx, ListItem, ViewContext, view},
+    };
 
     use crate::{apps::Apps, look::tests::seen};
 
@@ -262,7 +287,8 @@ pub(crate) mod tests {
     }
 
     /// A list, which says which row is pressed, and all that were. In its place it has a spinner
-    /// after the first, and after the fourth a switch, which counts as that row.
+    /// after the first, and after the fourth a switch, which counts as that row. After the sixth it
+    /// has something to settle before it is closed, and being asked to counts as the seventh.
     struct Rows(Vec<u64>);
 
     impl App for Rows {
@@ -273,6 +299,7 @@ pub(crate) mod tests {
             s4_rui::View::new(match self.0.last() {
                 Some(0) => view::column().child(view::spinner()).build(),
                 Some(3) => view::column().child(view::switch("Lamp", self.0.len().is_multiple_of(2), |_| 3)).build(),
+                Some(5) => view::column().command(s4_rui::Command::new(CLOSE, "Close", 6).unwrap()).unwrap().build(),
                 _ => view::list(rows, std::convert::identity).build(),
             })
         }
@@ -415,6 +442,23 @@ pub(crate) mod tests {
             assert!((x - WIDE[0] as f32 / 2.0).abs() < 1.0, "{app}: {x}");
         }
         assert!(pressed.iter().all(|pressed| pressed.try_recv().is_err()));
+    }
+
+    /// As the window closes it turns to the app that is asked to, where that asks the user.
+    #[test]
+    fn the_app_asked_to_close_is_seen() {
+        let (mut front, woken, _apps, [_, pressed]) = rows(["one", "two"], WIDE);
+        assert!(front.close(|_| true));
+        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        click(&mut front, WIDE, beside, row(5.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(5));
+        click(&mut front, WIDE, 0, row(1.0));
+        rest(&mut front, &woken);
+        assert_eq!((front.look.panel, front.close(|_| true)), (0, false));
+        assert_eq!(front.look.panel, beside);
+        rest(&mut front, &woken);
+        assert_eq!(pressed.recv_timeout(SOON), Ok(6));
+        assert!(!front.settled(|_| true) && front.settled(|_| false));
     }
 
     /// Nothing is drawn of an app at rest, nor for a pointer that changes nothing. What it

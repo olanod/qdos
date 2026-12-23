@@ -66,6 +66,17 @@
 //! ahead, as the user may go on for either. The loss of a key's repeat does not count, as of a
 //! held arrow while the head turns: who holds a key looks before typing on.
 //!
+//! A window is not closed over what an app has yet to settle with the user, as a text that isn't
+//! saved: the app declares the command `CLOSE` for as long as it has any. Then the user's first
+//! close (`Views::close`) asks each such app, by that command, to settle it and end, and its view
+//! says it is closing. The next asks again, and each says that one more ends it; and that one does.
+//! A close within `STANDS` of the last does nothing, as by a double click, so that no app ends but
+//! after what its view says could be read. What the app answers changes none of this. A key or a
+//! select in any view begins it anew, and so does an app that has something to settle only since:
+//! none is ended that was not asked twice. The window closes by itself (`Views::settled`) once the
+//! apps that were asked have ended, whatever the user did in them meanwhile, unless that took
+//! `WISH`. Whether an app ended is said of its process, as it may close its view and still save.
+//!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
 //! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
 //! what an app says is never logged. A panic ends the shell, as the release profile
@@ -92,7 +103,7 @@ use rustix::{
     time::ClockId,
 };
 use s4_conduit::{
-    Client, Drawing, Error, Received,
+    CLOSE, Client, Drawing, Error, Received,
     s4_protocol::{NodeId, UiEvent},
 };
 use spatial::{Cuboid, Volumes};
@@ -117,6 +128,12 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: f32 = 4.0;
+/// How long a close stands before the next one counts, and for how long the user still wants the
+/// window closed.
+const STANDS: Duration = Duration::from_secs(1);
+const WISH: Duration = Duration::from_mins(1);
+/// What a view says once its app was asked to close so many times: after the last it is ended.
+const CLOSING: [&str; 2] = ["closing", "close again to end it"];
 /// The size of the chrome, the em in pixels, a view's body text's, as its colour is what
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
@@ -140,11 +157,13 @@ struct Handover {
 
 /// What a view's thread shares: its handover, how many keys and selects wait for it, whether
 /// the next keys are for it alone after the last it took, as the user was typing in the view or
-/// they are for none, and the CPU time it took, in nanoseconds.
+/// they are for none; whether its app has yet to settle something with the user, as it last said;
+/// and the CPU time the thread took, in nanoseconds.
 struct Shared {
     handover: Mutex<Handover>,
     waiting: AtomicU64,
     holds: AtomicBool,
+    unsettled: AtomicBool,
     cpu: AtomicU64,
 }
 
@@ -170,6 +189,8 @@ pub struct Views {
     /// What each view's thread calls once it handed over anything, for a shell that waits.
     wake: Option<Wake>,
     clipboard: Option<Arc<dyn Clipboard>>,
+    /// When the user last closed the window, if that counted.
+    closed: Option<Instant>,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -191,6 +212,12 @@ struct AppView {
     told: Option<Gaze>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
+    /// How often its app was asked to close since the user last did anything in a view, if it was
+    /// asked at all; and as its thread was told last, or its panel says if that ended.
+    asked: Option<usize>,
+    told_asked: usize,
+    /// What its panel showed last if the view ended, while it says that its app is asked to close.
+    last: Option<Shown>,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
 }
@@ -210,6 +237,8 @@ enum Input {
     Scroll(Gaze, f64),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
+    /// How often the app was asked to close, for the view to say: once more, unless it is none.
+    Asked(usize),
 }
 
 /// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
@@ -273,6 +302,36 @@ impl AppView {
     fn ended(&self) -> bool {
         lock(&self.shared).ended
     }
+
+    /// Whether its app `runs` and has something to settle with the user.
+    fn unsettled(&self, runs: impl Fn(&str) -> bool) -> bool {
+        self.shared.unsettled.load(Ordering::Relaxed) && runs(&self.app)
+    }
+
+    /// Has the app asked to close if it is to be, and `panel`, its own, say so: false if there is no
+    /// room to tell its thread.
+    fn tell_asked(&mut self, panel: usize) -> bool {
+        let asked = self.asked.unwrap_or(0);
+        if self.told_asked == asked {
+            return true;
+        }
+        if self.ended() {
+            // Its thread is no more, which would say it.
+            let shown = &mut lock(&self.shared).shown;
+            let last = self.last.take().unwrap_or_else(|| shown.clone());
+            *shown = match status(false, asked, false) {
+                Some(status) => {
+                    self.last = Some(last);
+                    notice(panel, &format!("{} · {status}", self.app))
+                }
+                None => last,
+            };
+        } else if !self.inputs.give(Input::Asked(asked)) {
+            return false;
+        }
+        self.told_asked = asked;
+        true
+    }
 }
 
 impl Views {
@@ -308,7 +367,9 @@ impl Views {
             Ok(inputs) => {
                 eprintln!("App {app}: its view has slot {}", panel + 1);
                 let (app, spent) = (app.into(), Duration::ZERO);
-                self.views[panel] = Some(AppView { app, shared, inputs, told: None, left: false, spent });
+                let (told, asked, last) = (None, None, None);
+                self.views[panel] =
+                    Some(AppView { app, shared, inputs, told, left: false, asked, told_asked: 0, last, spent });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
@@ -319,6 +380,7 @@ impl Views {
     /// none, and so is each after it, until a select, or an Escape, which does only that. A press
     /// is lost too with no view there, not yet or no more: the next one's isn't what it was for.
     pub fn key(&mut self, ahead: usize, key: Key, repeat: bool) {
+        self.goes_on();
         // It ends typing, whatever its thread has yet to take.
         let ends = key == Key::Escape;
         if self.lost {
@@ -344,6 +406,7 @@ impl Views {
     /// `gaze` is on it. It ends typing in another: the next keys are not for that one, whatever
     /// it has yet to take. One there is no room for is lost as a key is.
     pub fn select(&mut self, ahead: usize, gaze: Gaze) {
+        self.goes_on();
         let last = self.last.take();
         self.lost = false;
         for (panel, view) in self.views.iter_mut().enumerate() {
@@ -358,6 +421,53 @@ impl Views {
         }
     }
 
+    /// The user closes the window: has each app asked that `runs`, by its name, and has something to
+    /// settle with them. The panels of those to wait for; none if all may be ended now.
+    pub fn close(&mut self, runs: impl Fn(&str) -> bool) -> Vec<usize> {
+        if self.closed.is_some_and(|last| last.elapsed() < STANDS) {
+            let waits = |view: &Option<AppView>| view.as_ref().is_some_and(|view| view.unsettled(&runs));
+            return (0..PANELS).filter(|&panel| waits(&self.views[panel])).collect();
+        }
+        self.ask(runs)
+    }
+
+    /// Whether the window closes by itself, as the apps it waited for have ended and the user still
+    /// wants it: then as `close` does, for others that have something to settle by now.
+    pub fn settled(&mut self, runs: impl Fn(&str) -> bool) -> Option<Vec<usize>> {
+        for view in self.views.iter_mut().flatten() {
+            view.asked.take_if(|_| !runs(&view.app));
+        }
+        let waits = self.views.iter().flatten().any(|view| view.asked.is_some());
+        let wanted = self.closed.is_some_and(|last| last.elapsed() < WISH);
+        (wanted && !waits).then(|| self.ask(runs))
+    }
+
+    /// Asks the apps that `runs` and have something to settle, once more than any of them was, and
+    /// gives their panels; or none if that was as often as they are.
+    fn ask(&mut self, runs: impl Fn(&str) -> bool) -> Vec<usize> {
+        let mut unsettled = Vec::new();
+        for (panel, view) in self.views.iter_mut().enumerate() {
+            let Some(view) = view else { continue };
+            let asked = view.asked.take().unwrap_or(0);
+            if view.unsettled(&runs) {
+                unsettled.push((panel, view, asked));
+            }
+        }
+        let times = unsettled.iter().map(|&(.., asked)| asked + 1).min().filter(|&times| times <= CLOSING.len());
+        self.closed = times.map(|_| Instant::now());
+        let Some(times) = times else { return Vec::new() };
+        let asks = |(panel, view, _): (_, &mut AppView, _)| {
+            view.asked = Some(times);
+            panel
+        };
+        unsettled.into_iter().map(asks).collect()
+    }
+
+    /// The user goes on in a view: no app counts as asked to close before.
+    fn goes_on(&mut self) {
+        self.views.iter_mut().flatten().for_each(|view| view.asked = view.asked.map(|_| 0));
+    }
+
     /// Scrolls what is under the `gaze` in the view on the panel `ahead`, if any, `by` so many
     /// pixels, down or, if negative, up: a mouse's wheel turned.
     pub fn scroll(&mut self, ahead: usize, gaze: Gaze, by: f64) {
@@ -369,8 +479,8 @@ impl Views {
     /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
     /// other view that it is not on its panel: each once
     /// the gaze came or left, or moved `GAZE_MOVES` pixels since it was told. A
-    /// view whose thread has many inputs waiting is told later, as it is that the user left:
-    /// at the next call, which is due if this is false.
+    /// view whose thread has many inputs waiting is told later, as it is that the user left,
+    /// or closes the window: at the next call, which is due if this is false.
     pub fn gaze(&mut self, ahead: usize, gaze: Option<Gaze>) -> bool {
         let mut told = true;
         for (panel, view) in self.views.iter_mut().enumerate() {
@@ -384,7 +494,8 @@ impl Views {
             if moved && view.inputs.give(Input::Gaze(gaze)) {
                 view.told = gaze;
             }
-            told &= !view.left && (!moved || view.told == gaze);
+            let asked = view.tell_asked(panel);
+            told &= !view.left && (!moved || view.told == gaze) && asked;
         }
         told
     }
@@ -428,6 +539,8 @@ struct Viewer {
     kept: Kept,
     /// Whether the next keys are for no view, until Escape or a select.
     lost: bool,
+    /// How often its app was asked to close since the user last did anything in a view.
+    asked: usize,
     /// Where the gaze is on the panel, if it is.
     gaze: Option<Gaze>,
     /// The target the gaze came on, and when the focus moves there, unless the
@@ -474,6 +587,7 @@ impl Viewer {
                 handover: Mutex::new(handover),
                 waiting: AtomicU64::new(0),
                 holds: AtomicBool::new(false),
+                unsettled: AtomicBool::new(false),
                 cpu: AtomicU64::new(0),
             }),
             pointer: false,
@@ -482,6 +596,7 @@ impl Viewer {
             shown: None,
             kept: Kept::default(),
             lost: false,
+            asked: 0,
             gaze: None,
             dwell: None,
             places: Vec::new(),
@@ -557,6 +672,7 @@ impl Viewer {
                 Some(Received::Document) => {
                     self.volumes.changed(client.documents());
                     self.kept.received(client.documents());
+                    self.shared.unsettled.store(close(client).is_some(), Ordering::Relaxed);
                     self.changed = true;
                     break;
                 }
@@ -663,6 +779,16 @@ impl Viewer {
                     self.lost = false;
                     self.shared.holds.store(false, Ordering::Relaxed);
                     drawn |= self.draw();
+                }
+                Input::Asked(times) => {
+                    self.asked = times;
+                    // Only of what it was told all of: one with no room for that is asked again at
+                    // the next close.
+                    if times > 0 && self.report(client)? {
+                        self.ask(client)?;
+                    }
+                    // Until it shows, a notice is all there is.
+                    drawn |= self.shown.is_some();
                 }
             }
         }
@@ -782,6 +908,17 @@ impl Viewer {
         }
     }
 
+    /// Asks the app to close, if it still has something to settle and there is room to.
+    fn ask(&mut self, client: &mut Client) -> Result<(), &'static str> {
+        if let (Some(close), Some(drawing)) = (close(client), client.drawing()) {
+            match client.try_send(close, drawing) {
+                Ok(_) | Err(Error::Stale) => {}
+                Err(e) => return Err(ended(&e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
     /// notice, if it ended before it was drawn.
     fn hand_over(&mut self, ended: bool) {
@@ -789,7 +926,7 @@ impl Viewer {
         let cut = self.left_out(&drawn);
         let shown = match &self.shown {
             Some(Laid { view, .. }) => {
-                let mut levels = levels(self.panel, &self.app, view, status(ended, cut));
+                let mut levels = levels(self.panel, &self.app, view, status(ended, self.asked, cut));
                 self.places = go(&mut levels, view, &self.places, clock(ClockId::Monotonic));
                 if ended {
                     // A spinner that turns would say that the app works.
@@ -842,6 +979,13 @@ impl Viewer {
     }
 }
 
+/// What asks the app of `client` to close, if its document says that it has something to settle.
+fn close(client: &Client) -> Option<UiEvent> {
+    let root = &client.documents().document()?.root;
+    let close = root.interaction.commands.iter().find(|command| command.enabled && command.id.as_str() == CLOSE)?;
+    Some(UiEvent::Invoke { node: root.id, command: close.id.clone() })
+}
+
 fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -885,10 +1029,11 @@ fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Lev
     levels
 }
 
-/// How a view is, if not plainly shown: whether it `ended`, why being for the log, or else
-/// whether content was left out of it.
-fn status(ended: bool, cut: bool) -> Option<&'static str> {
-    if ended { Some("stopped") } else { cut.then_some("content left out") }
+/// How a view is, if not plainly shown, by the first of these: whether it `ended`, why being for the
+/// log; how often its app was `asked` to close; whether content was left out of it, `cut`.
+fn status(ended: bool, asked: usize, cut: bool) -> Option<&'static str> {
+    let closing = asked.checked_sub(1).and_then(|before| CLOSING.get(before).copied());
+    ended.then_some("stopped").or(closing).or(cut.then_some("content left out"))
 }
 
 /// What `panel` shows with no view drawn: a line of `text` alone, quiet, on its plate, in the
@@ -1097,6 +1242,33 @@ pub(crate) mod tests {
         fn subscriptions(&self) -> Subscriptions<()> {
             let subscriptions = Subscriptions::new();
             if self.0 < TICKS { subscriptions.timer("tick", 1, |_| ()) } else { subscriptions }
+        }
+    }
+
+    /// A page with the command `CLOSE` on its root, or in it, and whether that is enabled; and how
+    /// often the app was asked to close, which changes nothing in it: its question is up already.
+    #[derive(Clone, Default)]
+    struct Draft {
+        inside: bool,
+        disabled: bool,
+        asked: Arc<AtomicU64>,
+    }
+
+    impl App for Draft {
+        type Message = ();
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<()> {
+            let close = Command::new(CLOSE, "Close", ()).unwrap().enabled(!self.disabled);
+            let page = view::column().text("Save the list?");
+            s4_rui::View::new(if self.inside {
+                page.child(view::column().command(close).unwrap().build())
+            } else {
+                page.command(close).unwrap()
+            })
+        }
+
+        fn update(&mut self, _close: (), _cx: &mut Cx<()>) {
+            self.asked.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1791,8 +1963,8 @@ pub(crate) mod tests {
     /// A view on `panel` given its `inputs`, with no thread.
     fn unserved(panel: usize, inputs: Giver) -> AppView {
         let shared = Viewer::new(panel, "app").shared;
-        let (told, spent) = (None, Duration::ZERO);
-        AppView { app: "app".into(), shared, inputs, told, left: false, spent }
+        let (told, asked, last, spent) = (None, None, None, Duration::ZERO);
+        AppView { app: "app".into(), shared, inputs, told, left: false, asked, told_asked: 0, last, spent }
     }
 
     /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
@@ -2324,6 +2496,113 @@ pub(crate) mod tests {
                 typed.last().map_or("", String::as_str) == text && all.len() == submitted
             });
         }
+    }
+
+    /// Has `views` tell their threads all there is to, and waits until `done` says so.
+    fn told(views: &mut Views, servers: &mut [&mut Server], done: impl FnMut(&Frame) -> bool) {
+        while !views.gaze(0, None) {}
+        until(views, servers, done);
+    }
+
+    /// An app has something to settle if its root says so, and a window is closed over any other.
+    #[test]
+    fn only_an_app_whose_root_says_so_is_asked_to_close() {
+        let draft = Draft::default();
+        for (app, waits) in [
+            (Draft { inside: true, ..draft.clone() }, vec![]),
+            (Draft { disabled: true, ..draft.clone() }, vec![]),
+            (draft, vec![0]),
+        ] {
+            let mut views = Views::default();
+            let mut server = connect(&mut views, "notes", app);
+            assert_eq!(views.close(|_| true), [], "it has shown nothing");
+            until(&views, &mut [&mut server], |shown| says(shown, 0, "notes", None));
+            assert_eq!(views.close(|_| true), waits);
+        }
+    }
+
+    /// The first close asks, the next warns, and one more ends all; but one too soon after another
+    /// does nothing, and once the user goes on in an app it all begins anew.
+    #[test]
+    fn a_close_ends_no_app_before_it_was_warned_of() {
+        let apps = [(); 2].map(|()| Draft::default());
+        let mut views = Views::default();
+        let mut servers = [0, 1].map(|n| connect(&mut views, ["notes", "peas"][n], apps[n].clone()));
+        let mut both = |views: &mut Views, status| {
+            told(views, &mut servers.each_mut(), |shown| {
+                says(shown, 0, "notes", status) && says(shown, 1, "peas", status)
+            });
+        };
+        both(&mut views, None);
+        for goes_on in [true, false] {
+            for status in CLOSING {
+                for _double_click in 0..2 {
+                    assert_eq!(views.close(|_| true), [0, 1]);
+                }
+                both(&mut views, Some(status));
+                views.closed = views.closed.map(|last| last - STANDS);
+            }
+            if goes_on {
+                views.key(0, Key::Tab, false);
+                both(&mut views, None);
+            }
+        }
+        assert_eq!(views.close(|_| true), []);
+        assert_eq!(views.settled(|_| true), None, "nor asks again as they end");
+        let asked = || apps.each_ref().map(|app| app.asked.load(Ordering::Relaxed)) == [4; 2];
+        told(&mut views, &mut servers.each_mut(), |_| asked());
+    }
+
+    /// One that has something to settle only since the first close is warned of no sooner.
+    #[test]
+    fn a_later_app_is_asked_first() {
+        let mut views = Views::default();
+        let mut notes = connect(&mut views, "notes", Draft::default());
+        told(&mut views, &mut [&mut notes], |shown| says(shown, 0, "notes", None));
+        assert_eq!(views.close(|_| true), [0]);
+        let mut peas = connect(&mut views, "peas", Draft::default());
+        told(&mut views, &mut [&mut notes, &mut peas], |shown| says(shown, 1, "peas", None));
+        for status in CLOSING {
+            views.closed = views.closed.map(|last| last - STANDS);
+            assert_eq!(views.close(|_| true), [0, 1]);
+            told(&mut views, &mut [&mut notes, &mut peas], |shown| {
+                says(shown, 0, "notes", Some(status)) && says(shown, 1, "peas", Some(status))
+            });
+        }
+    }
+
+    /// The window closes by itself once the apps that were asked have ended, though the user went on
+    /// in one; not while one still runs whose view is closed, nor before another is asked that has
+    /// something to settle since, nor long after.
+    #[test]
+    fn a_window_closes_once_the_apps_it_waited_for_have_ended() {
+        let mut views = Views::default();
+        let mut first = connect(&mut views, "notes", Draft::default());
+        let mut peas = connect(&mut views, "peas", Draft { disabled: true, ..Draft::default() });
+        told(&mut views, &mut [&mut first, &mut peas], |shown| {
+            (0..2).all(|n| says(shown, n, ["notes", "peas"][n], None))
+        });
+        assert_eq!(views.settled(|_| true), None, "nobody closed it");
+        assert_eq!(views.close(|_| true), [0]);
+        views.key(0, Key::Enter, false);
+        drop(first);
+        told(&mut views, &mut [&mut peas], |shown| says(shown, 0, "notes", Some("stopped")));
+        assert_eq!(views.settled(|_| true), None, "it may still save");
+        views.closed = views.closed.map(|last| last - STANDS);
+        assert_eq!(views.close(|_| true), [0]);
+        told(&mut views, &mut [&mut peas], |shown| notes(shown, 0, "notes · closing"));
+
+        let mut peas = connect(&mut views, "peas", Draft::default());
+        told(&mut views, &mut [&mut peas], |shown| says(shown, 1, "peas", None));
+        assert_eq!(views.settled(|app| app != "notes"), Some(vec![1]));
+        told(&mut views, &mut [&mut peas], |shown| {
+            says(shown, 0, "notes", Some("stopped")) && says(shown, 1, "peas", Some("closing"))
+        });
+        let closed = views.closed;
+        views.closed = closed.map(|last| last - WISH);
+        assert_eq!(views.settled(|_| false), None);
+        views.closed = closed;
+        assert_eq!(views.settled(|_| false), Some(vec![]));
     }
 
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
@@ -3493,7 +3772,7 @@ pub(crate) mod tests {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
-        let mut levels = levels(0, "app", &view, status(false, view.cut()));
+        let mut levels = levels(0, "app", &view, status(false, 0, view.cut()));
         go(&mut levels, &view, &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
     }

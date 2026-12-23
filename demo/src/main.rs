@@ -1,6 +1,7 @@
 //! An app with a view for the shell to show: a title, a count with − and +
 //! buttons, a list, the item selected in it, and a box in 3D, which its pose flow
-//! turns, at an angle from the time elapsed, and ‹ and › move.
+//! turns, at an angle from the time elapsed, and ‹ and › move. A count is unsaved: it asks
+//! before its window is closed over one.
 
 use std::{
     f64::consts::TAU,
@@ -9,10 +10,13 @@ use std::{
 };
 
 use qdos::{CONNECTION_FD, System};
-use s4_conduit::s4_rui::{
-    App, Cx, Effect, EffectOutput, Id, ListItem, Subscriptions, View, ViewContext,
-    spatial::{self, Transform},
-    view,
+use s4_conduit::{
+    CLOSE,
+    s4_rui::{
+        App, Command, Cx, Effect, EffectOutput, Id, ListItem, Subscriptions, View, ViewContext,
+        spatial::{self, Transform},
+        view,
+    },
 };
 
 const ITEMS: [&str; 12] =
@@ -35,6 +39,8 @@ const AXIS: [f32; 3] = [0.36, 0.8, 0.48];
 
 struct Demo {
     count: i64,
+    /// Whether it asks the user about the count, to end.
+    asks: bool,
     selected: u64,
     /// Where the box is, in steps from the middle; whether the shell took its pose
     /// flow; and since when it turns.
@@ -50,6 +56,9 @@ enum Msg {
     Move(i8),
     Flowing(bool),
     Turn,
+    Close,
+    Stay,
+    End,
 }
 
 fn volume_id() -> Id {
@@ -69,16 +78,25 @@ impl App for Demo {
         let cube = spatial::cuboid_at(cube_id(), [SIDE; 3], ORANGE);
         let volume = spatial::volume_at(volume_id(), EXTENT).cuboid(cube).fallback(view::text("A turning box"));
         let moves = view::row().button("‹", Msg::Move(-1)).button("›", Msg::Move(1));
-        View::new(
-            view::column()
-                .text("qdos demo")
-                .row(|row| row.button("−", Msg::Add(-1)).text(self.count.to_string()).button("+", Msg::Add(1)))
-                .row(|row| {
-                    let list = view::list(items, Msg::Select).selected(self.selected).build();
-                    row.child(list).column(|column| column.child(volume).child(moves))
-                })
-                .text(format!("Selected: {selected}")),
-        )
+        let page = view::column()
+            .text("qdos demo")
+            .row(|row| row.button("−", Msg::Add(-1)).text(self.count.to_string()).button("+", Msg::Add(1)))
+            .row(|row| {
+                let list = view::list(items, Msg::Select).selected(self.selected).build();
+                row.child(list).column(|column| column.child(volume).child(moves))
+            })
+            .text(format!("Selected: {selected}"));
+        if self.count == 0 {
+            return View::new(page);
+        }
+        let close = Command::new(CLOSE, "Close", Msg::Close).expect("a valid id");
+        let page = page.command(close).expect("the page's only command");
+        if !self.asks {
+            return View::new(page);
+        }
+        let answers = view::row().gap(1.0).button("Stay", Msg::Stay).button("Close", Msg::End);
+        let asks = view::dialog().header(view::text("Close the demo?")).body(view::text("Its count will be lost."));
+        View::new(page.child(asks.footer(answers).on_dismiss(Msg::Stay).build()))
     }
 
     fn start(&mut self, cx: &mut Cx<Msg>) {
@@ -95,6 +113,9 @@ impl App for Demo {
                 cx.skip_redraw();
             }
             Msg::Flowing(flowing) => self.flowing = flowing,
+            Msg::Close => self.asks = true,
+            Msg::Stay => self.asks = false,
+            Msg::End => cx.exit(),
             // The box's pose now, at an angle from the time elapsed.
             Msg::Turn => {
                 let time = self.start.elapsed();
@@ -120,7 +141,7 @@ impl App for Demo {
 fn main() {
     // SAFETY: the system starts each app with its connection at CONNECTION_FD.
     let system = System::connect(unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) });
-    let demo = Demo { count: 0, selected: 0, at: 0, flowing: false, start: Instant::now() };
+    let demo = Demo { count: 0, asks: false, selected: 0, at: 0, flowing: false, start: Instant::now() };
     if let Err(e) = system.map_err(Into::into).and_then(|system| s4_conduit::serve(system, "shell", demo)) {
         eprintln!("{e}");
         std::process::exit(1);
