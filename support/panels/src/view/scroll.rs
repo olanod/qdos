@@ -9,6 +9,8 @@
 //! no room for two, a pill takes half of it, even alone, so that none moves as the other
 //! comes.
 //!
+//! A mouse's wheel scrolls what is under the pointer, by as much as it turns ([`View::scroll`]).
+//!
 //! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
 //! as little as shows it clear of all their pills, the innermost first. When the app selects
 //! another row of a list, or the list first shows, it moves as little as shows that row,

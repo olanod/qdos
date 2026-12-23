@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use s4_protocol::{Document, UiEvent, VirtualizationSpec};
-use s4_rui::{ListItem, view};
+use s4_rui::{ListItem, MenuItem, view};
 
 use super::{super::testing::*, *};
-use crate::{Key, layout::PILL_QUADS};
+use crate::{Gaze, Key, layout::PILL_QUADS};
 
 /// A list of `total` rows, `rows` of them here, with the one at `selected` selected.
 fn listed(rows: Range<u64>, total: u64, selected: Option<u64>) -> Document {
@@ -306,6 +306,50 @@ fn many_scrolls_have_their_pills() {
     let was = kept.scrolls[&outer].past;
     layout.key(&view, &mut kept, Key::PageDown);
     assert!(kept.scrolls[&outer].past > was);
+}
+
+/// A wheel scrolls the innermost scroll under the pointer that has more that way. The
+/// focus stays.
+#[test]
+fn a_wheel_scrolls_what_is_under_it() {
+    let page = more_lines(view::scroll().child(lines(10).height_units(4.0)), 30);
+    let layout = laid_out(&document(page));
+    let [outer, inner] = [0, 1].map(|n| layout.items.iter().filter(|item| item.what == What::Scroll).nth(n).unwrap());
+    let ([x, y], below) = (inner.rect[0], [inner.rect[0][0] + LINE, inner.rect[1][1] + LINE]);
+    let on_inner = [x + LINE, y + LINE];
+    let mut kept = Kept::default();
+    let mut turned = |at, lines: f32| {
+        let by = f64::from(lines * LINE);
+        layout.draw(&mut kept).scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, by);
+        layout.draw(&mut kept);
+        assert_eq!(kept.focus(), None);
+        [outer, inner].map(|scroll| scrolled(&layout, &kept, scroll.node.unwrap()).round())
+    };
+    assert_eq!(turned(on_inner, 2.0), [0.0, 2.0]);
+    assert_eq!(turned(on_inner, 99.0), [0.0, 6.0], "to its end, before the outer one goes on");
+    assert_eq!(turned(on_inner, 1.0), [1.0, 6.0]);
+    assert_eq!(turned(on_inner, -3.0), [1.0, 3.0]);
+    assert_eq!(turned(below, -99.0), [0.0, 3.0]);
+    assert_eq!(turned([-LINE; 2], 2.0), [0.0, 3.0], "beside the panel");
+}
+
+/// Nothing scrolls under an open menu, nor anywhere beside a dialog.
+#[test]
+fn a_wheel_scrolls_nothing_under_what_is_over_it() {
+    let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| ());
+    let dialog = view::dialog::<()>().header(view::text("Sure?")).build();
+    for (over, keys) in [(menu, &[Key::Tab, Key::Enter][..]), (dialog, &[])] {
+        let layout = laid_out(&document(view::column().child(over).child(lines(30))));
+        let mut kept = Kept::default();
+        let view = typed(&layout, &mut kept, keys);
+        assert_eq!(view.levels().len(), 2);
+        // On the menu's item, which has the focus, or in the panel's corner.
+        let on = view.targets().iter().find(|(at, _)| Some(*at) == kept.focus()).and_then(|(_, shown)| *shown);
+        let at = on.map_or([LINE; 2], |[[x, y], _]| [x + LINE, y + LINE]);
+        view.scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, 40.0);
+        let scroll = layout.items.iter().rfind(|item| item.what == What::Scroll).unwrap();
+        assert_eq!(scrolled(&layout, &kept, scroll.node.unwrap()), 0.0, "{at:?}");
+    }
 }
 
 /// A view that is full scrolls all the same, so that what was left out can be seen.
