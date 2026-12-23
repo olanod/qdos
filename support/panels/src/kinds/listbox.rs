@@ -19,10 +19,7 @@ pub(super) const SPREAD: Option<JustifyContent> = Some(JustifyContent::SPACE_BET
 impl Tree {
     pub(super) fn listbox(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let [rows] = node.children.as_slice() else { return self.other(node, at) };
-        self.rows(node, rows, self.scroll(node, at), at, |tree, row, inside| {
-            let text = tree.text(row.text("text").unwrap_or_default(), tree.metrics.em, inside.role);
-            tree.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside).map(drop)
-        })
+        self.rows(node, rows, self.scroll(node, at), at, Self::row_text)
     }
 
     /// The `rows` of `list`, a list or a table, in a scroll set by `style`: `fill` adds what is
@@ -39,14 +36,14 @@ impl Tree {
         let value = Some(("selected", list.count("selected").map(|index| index as f64)));
         let scroll = Item { value, slice: self.slice(rows), ..Item::new(Some(list.id), What::Scroll) };
         let inside = self.add(scroll, style, at)?;
-        rows.children.iter().zip(start..=u64::MAX).try_for_each(|(row, index)| {
-            let inside = self.row(list, row, index, inside)?;
-            fill(self, row, inside)?;
-            // The room for its check is kept while it is not chosen, so that a list does not
-            // widen as its selection moves.
-            let check = chosen(index, ROOM, What::Icon(Icon::Check, Role::Text));
-            self.row_end(check, inside)
-        })
+        let mut rows = rows.children.iter().zip(start..=u64::MAX);
+        rows.try_for_each(|(row, index)| self.row(list, "selected", row, index, inside, &fill))
+    }
+
+    /// Adds the text of `row`, across it.
+    pub(super) fn row_text(&mut self, row: &WidgetInstance, at: At) -> Option<()> {
+        let text = self.text(row.text("text").unwrap_or_default(), self.metrics.em, at.role);
+        self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, at).map(drop)
     }
 
     /// Adds a row's `check`, or its room, after all that is in the row.
@@ -54,13 +51,23 @@ impl Tree {
         self.add(check, square(self.metrics.em), at).map(drop)
     }
 
-    /// The row `node` of `list`, chosen while the list's value is its `index`; a scroll
-    /// reveals the one the app selects.
-    fn row(&mut self, list: &WidgetInstance, node: &WidgetInstance, index: u64, at: At) -> Option<At> {
+    /// The row `node` of `list`, whose value, by the name `by`, is the `index` of the one
+    /// that is chosen, with what `fill` adds; a scroll reveals the one the app selects. The
+    /// room for its check is kept while it is not chosen, so that a list does not widen as its
+    /// selection moves.
+    pub(super) fn row(
+        &mut self,
+        list: &WidgetInstance,
+        by: &'static str,
+        node: &WidgetInstance,
+        index: u64,
+        at: At,
+        fill: impl Fn(&mut Self, &WidgetInstance, At) -> Option<()>,
+    ) -> Option<()> {
         let line = self.metrics.line;
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
-        let selected = list.count("selected") == Some(index);
-        let press = Press::item(list.id, "selected", index).selected(selected);
+        let selected = list.count(by) == Some(index);
+        let press = Press::item(list.id, by, index).selected(selected);
         let (press, on, role) = match node.flag("disabled") {
             Some(true) => (None, QUIET, Role::Faint),
             _ => (Some(press), CHOSEN, Role::Text),
@@ -70,7 +77,9 @@ impl Tree {
         // A table's row, one of cells, is laid out by its columns alone, so that they line up.
         let layout = if node.children.is_empty() { node.layout } else { LayoutSpec::default() };
         let style = Style { justify_content: SPREAD, ..self.control(layout, at) };
-        Some(self.add(row, style, at)?.look(1.0, role))
+        let inside = self.add(row, style, at)?.look(1.0, role);
+        fill(self, node, inside)?;
+        self.row_end(chosen(index, ROOM, What::Icon(Icon::Check, Role::Text)), inside)
     }
 }
 

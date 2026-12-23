@@ -26,6 +26,9 @@
 //! The boxes in it are not laid out: the shell draws them in 3D on its rect. A
 //! fraction of a parent whose size is not definite is 0: such a volume is empty.
 //!
+//! What opens over the rest, as a dialog, is laid out on its own once the rest is, in the
+//! panel ([`over`](crate::over)).
+//!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
 use std::{
@@ -42,7 +45,12 @@ use taffy::{
     TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure, press::Press, wrap};
+use crate::{
+    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure,
+    over::{EDGE, Over},
+    press::Press,
+    wrap,
+};
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
 /// four for each node of the largest document an app may send.
@@ -152,21 +160,26 @@ impl Layout {
         let available =
             Size { width: AvailableSpace::Definite(metrics.width), height: AvailableSpace::Definite(metrics.height) };
         compute_root_layout(&mut tree, taffy::NodeId::from(0usize), available);
+        tree.lay_out_overs();
         let Tree { mut items, nodes, cut, work, .. } = tree;
         // Each item is placed in its parent, which is before it, and its text
         // wrapped to its box. One starved, or in one, is an empty box at its
         // parent's corner.
+        let mut corner = metrics.height - EDGE * metrics.line;
         for (i, Node { placed, starved, .. }) in nodes.iter().enumerate() {
             let parent = items.get(i).and_then(|item| item.parent).and_then(|parent| items.get(parent));
-            let ([x, y], parent_starved) = parent.map_or(([0.0; 2], false), |parent| (parent.rect[0], parent.starved));
+            let (around, parent_starved) =
+                parent.map_or(([[0.0; 2]; 2], false), |parent| (parent.rect, parent.starved));
             let Some(item) = items.get_mut(i) else { break };
             item.starved = *starved || parent_starved;
+            let Size { width, height } = placed.size;
+            let [x, y] = item.over.map_or(around[0], |over| over.place(placed.size, around, &mut corner, &metrics));
             if item.starved {
                 (item.rect, item.content) = ([[x, y]; 2], [[x, y]; 2]);
                 continue;
             }
             let [left, top] = [x + placed.location.x, y + placed.location.y];
-            let [right, bottom] = [left + placed.size.width, top + placed.size.height];
+            let [right, bottom] = [left + width, top + height];
             let padding = placed.padding;
             item.rect = [[left, top], [right, bottom]];
             item.content = [[left + padding.left, top + padding.top], [right - padding.right, bottom - padding.bottom]];
@@ -189,14 +202,19 @@ impl Layout {
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
 
-    /// What the user can press, in the order of the tree.
-    pub(crate) fn presses(&self) -> impl Iterator<Item = &Press> {
-        self.items.iter().filter_map(|item| item.press.as_ref())
+    /// What the user can press, as `kept` has what opens open, in the order of the tree.
+    pub(crate) fn presses(&self, kept: &Kept) -> Vec<&Press> {
+        self.live(&self.stands(kept).0).into_iter().filter_map(|item| item.press.as_ref()).collect()
+    }
+
+    /// What there is to press in `items`, by index, whether the user can get at it or not.
+    pub(crate) fn presses_in(&self, items: Range<usize>) -> impl Iterator<Item = &Press> + Clone {
+        self.items.get(items).into_iter().flatten().filter_map(|item| item.press.as_ref())
     }
 
     /// What pressing `target` does, if it is one of the layout's.
     pub(crate) fn press(&self, target: Target) -> Option<&Press> {
-        self.presses().find(|press| press.target == target)
+        self.items.iter().filter_map(|item| item.press.as_ref()).find(|press| press.target == target)
     }
 
     /// The item at `at`, and those it is in, from the innermost out.
@@ -206,11 +224,7 @@ impl Layout {
 
     /// The index of the item that is `target`, or that is the scroll it scrolls.
     pub(crate) fn place(&self, target: Target) -> Option<usize> {
-        let is = |item: &Item| match target.part {
-            Part::Scroll(_) => item.what == What::Scroll && item.node == Some(target.node),
-            _ => item.target() == Some(target),
-        };
-        self.items.iter().position(is)
+        self.items.iter().position(|item| item.is(target))
     }
 
     /// The value that `node` shows, if any.
@@ -229,13 +243,16 @@ impl Layout {
     /// Where the focus enters `node`, a group or what has targets of its own: its selected
     /// target, or else its first, if any. A node is a group before it is one with targets: so a
     /// table is entered at its rows, and its headers, targets of its own in another group, not.
-    pub(crate) fn entry(&self, node: NodeId) -> Option<Target> {
-        let enter = |of: fn(&Press) -> NodeId| {
-            let presses = || self.presses().filter(|press| of(press) == node);
-            presses().find(|press| press.selected).or_else(|| presses().next())
-        };
-        Some(enter(|press| press.group).or_else(|| enter(|press| press.target.node))?.target)
+    pub(crate) fn entry(&self, node: NodeId, kept: &Kept) -> Option<Target> {
+        let presses = self.presses(kept);
+        let enter = |of: fn(&Press) -> NodeId| first(presses.iter().copied().filter(move |press| of(press) == node));
+        enter(|press| press.group).or_else(|| enter(|press| press.target.node))
     }
+}
+
+/// Where the focus enters a group of these: the selected one, or else the first.
+pub(crate) fn first<'a>(mut presses: impl Iterator<Item = &'a Press> + Clone) -> Option<Target> {
+    Some(presses.clone().find(|press| press.selected).or_else(|| presses.next())?.target)
 }
 
 /// The most quads any panel draws.
@@ -421,6 +438,8 @@ pub(crate) struct Item {
     /// The node of the document it shows, if it is not a part of one.
     pub node: Option<NodeId>,
     pub what: What,
+    /// Where it goes if it is over the rest, and not among what is in its parent.
+    pub over: Option<Over>,
     /// What a user presses on it, if anything.
     pub press: Option<Press>,
     /// What the document has of the collection it scrolls, if it is a scroll of one: each
@@ -450,6 +469,7 @@ impl Item {
         Item {
             node,
             what,
+            over: None,
             press: None,
             slice: None,
             value: None,
@@ -471,6 +491,14 @@ impl Item {
     /// The target it is, if any.
     pub fn target(&self) -> Option<Target> {
         self.press.as_ref().map(|press| press.target)
+    }
+
+    /// Whether it is `target`, or the scroll that `target` scrolls.
+    pub fn is(&self, target: Target) -> bool {
+        match target.part {
+            Part::Scroll(_) => self.what == What::Scroll && self.node == Some(target.node),
+            _ => self.target() == Some(target),
+        }
     }
 }
 
@@ -504,6 +532,11 @@ impl At {
             style.max_size.width = Dimension::percent(1.0);
         }
         style
+    }
+
+    /// Here, where a scroll takes the room there is, as if it were in none.
+    pub fn unscrolled(self) -> Self {
+        At { in_scroll: false, ..self }
     }
 
     /// `style` of an item across all the room there is, as its parts have shares of it.
@@ -593,12 +626,14 @@ impl Tree {
             self.cut += 1;
             return None;
         }
+        let over = entry.over.is_some();
         let inside = At {
             parent: Some(item),
             depth: at.depth + 1,
-            in_scroll: at.in_scroll || entry.what == What::Scroll,
+            in_scroll: at.in_scroll && !over || entry.what == What::Scroll,
             vertical: style.flex_direction == FlexDirection::Column,
             aligned: style.align_items.is_some(),
+            group: at.group.filter(|_| !over),
             ..at
         };
         if let What::Text(text) = &mut entry.what {
@@ -618,7 +653,7 @@ impl Tree {
             asked: 0,
             starved: false,
         });
-        if let Some(parent) = at.parent.and_then(|parent| self.nodes.get_mut(parent)) {
+        if let Some(parent) = at.parent.filter(|_| !over).and_then(|parent| self.nodes.get_mut(parent)) {
             parent.children.push(taffy::NodeId::from(item));
         }
         Some(inside)
@@ -631,6 +666,23 @@ impl Tree {
         deep
     }
 
+    /// Lays out what is over the rest, each no larger than leaves `EDGE` around it, and as
+    /// wide as what it is beside at least.
+    fn lay_out_overs(&mut self) {
+        let Metrics { width, height, line, .. } = self.metrics;
+        let [width, height] = [width, height].map(|side| (side - 2.0 * EDGE * line).max(0.0));
+        for i in 0..self.items.len() {
+            let Some(Item { over: Some(over), parent, .. }) = self.items.get(i) else { continue };
+            let beside = parent.filter(|_| matches!(over, Over::Beside(_))).and_then(|parent| self.nodes.get(parent));
+            let least = beside.map_or(0.0, |beside| beside.placed.size.width);
+            let Some(node) = self.nodes.get_mut(i) else { break };
+            node.style.min_size.width = Dimension::length(least.min(width));
+            node.style.max_size = Size::from_lengths(width, height);
+            let available = Size { width: AvailableSpace::Definite(width), height: AvailableSpace::Definite(height) };
+            compute_root_layout(self, taffy::NodeId::from(i), available);
+        }
+    }
+
     /// Ends each item after the last in it, once all are added. A box with a scroll in
     /// it may be smaller than what is in it, as the scroll may: so a scroll takes no
     /// more than the panel leaves it, however deep it is.
@@ -638,14 +690,15 @@ impl Tree {
         let mut scrolls = vec![false; self.items.len()];
         for i in (0..self.items.len()).rev() {
             let (Some(item), Some(&holds)) = (self.items.get(i), scrolls.get(i)) else { continue };
-            let (end, parent, scroll) = (item.end, item.parent, holds || item.what == What::Scroll);
+            let (end, parent, over) = (item.end, item.parent, item.over.is_some());
+            let scroll = holds || item.what == What::Scroll;
             if let (What::Box(_) | What::Clip, true, Some(node)) = (&item.what, holds, self.nodes.get_mut(i)) {
                 node.style.min_size = Size::from_lengths(0.0, 0.0);
             }
             let Some(parent) = parent else { continue };
             if let (Some(item), Some(holds)) = (self.items.get_mut(parent), scrolls.get_mut(parent)) {
                 item.end = item.end.max(end);
-                *holds |= scroll;
+                *holds |= scroll && !over;
             }
         }
     }

@@ -57,6 +57,14 @@ impl Role {
         let [_, r, g, b] = rgb.to_be_bytes();
         [r, g, b, u8::MAX]
     }
+
+    /// Its colour under what is over all else, each byte a third of what it is: it is still
+    /// there, and asks for no notice.
+    pub fn dimmed(self) -> Color {
+        let [r, g, b, a] = self.color();
+        let [r, g, b] = [r, g, b].map(|c| c / 3);
+        [r, g, b, a]
+    }
 }
 
 #[cfg(test)]

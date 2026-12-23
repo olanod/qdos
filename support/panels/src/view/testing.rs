@@ -96,7 +96,7 @@ pub(crate) struct Used<M> {
     app: s4_rui::View<M>,
     document: Document,
     pub layout: Layout,
-    kept: Kept,
+    pub kept: Kept,
     sent: u64,
 }
 
@@ -108,24 +108,43 @@ impl<M: Clone + 'static> Used<M> {
         Self { app: s4_rui::View::new(root()), document, layout, kept: Kept::default(), sent: 0 }
     }
 
-    /// It as it shows now, with no focus.
+    /// It as it shows now.
     pub fn view(&mut self) -> View {
-        redrawn(&self.layout, None, &mut self.kept)
+        self.layout.draw(&mut self.kept)
     }
 
-    /// Presses its target at `index`, in the order of the tree: what the app is told, if
-    /// anything is sent, which it must understand.
+    /// Types `key`: what the app is told, if anything is sent, which it must understand.
+    pub fn key(&mut self, key: Key) -> Option<M> {
+        let event = sends(&self.layout, &mut self.kept, key, self.sent + 1)?;
+        self.told(event)
+    }
+
+    /// Presses what is `on` a target, or on nothing: what the app is told, as by a key.
+    pub fn select(&mut self, on: Option<Target>) -> Option<M> {
+        let view = self.view();
+        let event = self.layout.select(&view, &mut self.kept, on);
+        let event = reported(&mut self.kept, event, self.sent + 1)?;
+        self.told(event)
+    }
+
+    /// Presses its target at `index`, in the order of the tree, and has no focus then: what the
+    /// app is told, as by a key.
     pub fn press(&mut self, index: usize) -> Option<M> {
         let target = self.view().targets()[index].0;
         self.kept.focus_on(Some(target));
-        let event = sends(&self.layout, &mut self.kept, Key::Enter, self.sent + 1)?;
-        self.sent += 1;
-        Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
+        let told = self.key(Key::Enter);
+        self.kept.focus_on(None);
+        told
     }
 
     /// The app has had the first `events` that were sent, and takes none of them.
     pub fn refuse(&mut self, events: u64) {
         self.kept.settle(&stored(&self.document, 1, events));
+    }
+
+    fn told(&mut self, event: UiEvent) -> Option<M> {
+        self.sent += 1;
+        Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
     }
 }
 
@@ -133,12 +152,22 @@ impl<M: Clone + 'static> Used<M> {
 /// where the focus is.
 pub(crate) fn sends(layout: &Layout, kept: &mut Kept, key: Key, sequence: u64) -> Option<UiEvent> {
     let view = layout.draw(kept);
-    let mut sent = layout.key(&view, kept, key);
+    let event = layout.key(&view, kept, key);
+    reported(kept, event, sequence)
+}
+
+/// What the app is sent as the event `sequence`, `event` or else what `kept` is to report.
+fn reported(kept: &mut Kept, mut event: Option<UiEvent>, sequence: u64) -> Option<UiEvent> {
     while let Some(report) = kept.report() {
         kept.sent(&report, sequence, &DocumentStore::new(Limits::default()));
-        sent = sent.or(Some(report).filter(|report| !matches!(report, UiEvent::Focus { .. })));
+        event = event.or(Some(report).filter(|report| !matches!(report, UiEvent::Focus { .. })));
     }
-    sent
+    event
+}
+
+/// The target that who looks straight at `at` sees there in `view`, if any.
+pub(crate) fn target_at(view: &View, at: [f32; 2]) -> Option<Target> {
+    view.target(Gaze { at, nearer: [0.0; 2] })
 }
 
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
@@ -219,7 +248,7 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
 /// The rows of the view that show at their start, in part at least, from the top down.
 pub(crate) fn rows(view: &View) -> Vec<u64> {
     let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
-        .filter_map(|y| match view.target([EM, y as f32 + 0.5]) {
+        .filter_map(|y| match target_at(view, [EM, y as f32 + 0.5]) {
             Some(Target { part: Part::Item(index), .. }) => Some(index),
             _ => None,
         })
@@ -325,9 +354,15 @@ pub(crate) fn assert_document_readable(document: &Document) {
     let layout = Layout::new(document, SHELL);
     let focuses = layout.items.iter().map(Item::target).filter(Option::is_some);
     for focus in [None].into_iter().chain(focuses) {
-        let view = drawn(&layout, focus);
-        assert!(!view.cut());
-        let Level { solid, ink, .. } = level(&view);
+        assert_view_readable(&drawn(&layout, focus));
+    }
+}
+
+/// So can what is in `view`, but for what is dimmed.
+pub(crate) fn assert_view_readable(view: &View) {
+    assert!(!view.cut());
+    let dimmed = |level: &&Level| level.solid[0].color == Role::Panel.dimmed();
+    for Level { solid, ink, hits, .. } in view.levels().iter().skip_while(dimmed) {
         let (corners, marks): (Vec<&Quad>, Vec<&Quad>) = ink.iter().partition(|quad| is_corner(quad));
         assert!(!marks.is_empty());
         let middle = |[[left, top], [right, bottom]]: Rect| [(left + right) / 2.0, (top + bottom) / 2.0];
@@ -344,10 +379,11 @@ pub(crate) fn assert_document_readable(document: &Document) {
             let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));
         }
-        for [[left, top], [right, bottom]] in view.targets().iter().filter_map(|&(_, shown)| shown) {
+        for &([[left, top], [right, bottom]], _) in hits.iter().filter(|(_, target)| target.is_some()) {
             for (x, y) in (0..40).flat_map(|x| (0..12).map(move |y| (x as f32 + 0.5, y as f32 + 0.5))) {
                 let point = [left + (right - left) * x / 40.0, top + (bottom - top) * y / 12.0];
-                assert!(view.target(point).is_some(), "nothing to press at {point:?}");
+                let hit = hits.iter().rfind(|(rect, _)| contains(rect, point));
+                assert!(hit.is_some_and(|(_, target)| target.is_some()), "nothing to press at {point:?}");
             }
         }
     }

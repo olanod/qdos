@@ -39,14 +39,15 @@
 //! The gaze, where the head looks on the panel ahead, if glasses track it, goes to its
 //! view's thread too, once it moved a few pixels, came or left; while too many inputs
 //! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
-//! row, counted from when the thread takes it, it moves the focus there, as a key does,
-//! but never presses: the glasses' select does, at the point looked at as it was read, and
-//! nothing if no target is there, nor while the head isn't tracked. What is looked at shows
-//! already, so nothing scrolls under the gaze for the focus. Whichever moved the focus last
-//! wins: the gaze moves it only once it comes on a target anew, and a dwell under way ends
-//! as the focus moves, by a key or the document, or a layout puts another target under the
-//! gaze. So a gaze held still never takes the focus: not back from a key, not as the view
-//! scrolls under it, and not from where a layout puts it.
+//! row, counted from when the thread takes it, it moves the focus there, but not out of an
+//! open menu, and it never presses: the glasses' select does, the target at the point
+//! looked at as it was read, if any; out of an open menu it only closes that, and while the
+//! head isn't tracked it does nothing. What is looked at shows already, so nothing scrolls
+//! under the gaze for the focus. Whichever moved the focus last wins: the gaze moves it only
+//! once it comes on a target anew, and a dwell under way ends as the focus moves, by a key
+//! or the document, or a layout puts another target under the gaze. So a gaze held still
+//! never takes the focus: not back from a key, not as the view scrolls under it, and not
+//! from where a layout puts it.
 //!
 //! While the user types in a view (`Typing::on` in `panels` says from when until when), the
 //! keys go to it, not to the one ahead. `Views` says which that is, in the order the user did
@@ -60,7 +61,7 @@
 //! panic.
 
 use std::{
-    io, mem,
+    io, iter, mem,
     os::fd::OwnedFd,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -71,14 +72,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Quad, Role, Target, View};
+use panels::{Gaze, Kept, Key, Layout, Quad, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
     pipe::{PipeFlags, pipe_with},
     time::ClockId,
 };
-use s4_conduit::{Client, Drawing, Error, Received, s4_protocol::UiEvent};
+use s4_conduit::{
+    Client, Drawing, Error, Received,
+    s4_protocol::{NodeId, UiEvent},
+};
 use spatial::{Cuboid, Volumes};
 
 use crate::{
@@ -88,10 +92,12 @@ use crate::{
 
 /// The least time between the end of a view's layout and the start of its next.
 const RELAYOUT: Duration = Duration::from_millis(33);
-/// The least time between two drawings of a view's volumes for their poses: at
-/// least a vblank, as no frame shows more. The shell's `Client` does not pace the
-/// app's poses, so this bounds the drawings a flooding app makes its view's
-/// thread do.
+/// How long what opens over the rest takes to rise to its level from the panel.
+const RISE: Duration = Duration::from_millis(150);
+/// The least time between two drawings of a view's volumes for their poses, or of its levels
+/// as they rise: at least a vblank, as no frame shows more. The shell's `Client` does not
+/// pace the app's poses, so this bounds the drawings a flooding app makes its view's thread
+/// do.
 const REDRAW: Duration = Duration::from_millis(17);
 /// The most changes a view's thread takes from its conduit at a time, before it
 /// looks at its input and its timers again: so that an app that floods it with
@@ -100,7 +106,7 @@ const RECEIVES: usize = 16;
 /// How long the gaze rests on a target before the focus moves there, and how
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
-const GAZE_MOVES: u16 = 4;
+const GAZE_MOVES: f32 = 4.0;
 /// The size of the chrome, the em in pixels, a view's body text's, as its colour is what
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
@@ -150,7 +156,7 @@ struct AppView {
     shared: Arc<Shared>,
     inputs: Giver,
     /// Where the gaze is on its panel, as its thread was told last.
-    told: Option<[u16; 2]>,
+    told: Option<Gaze>,
     /// Whether its thread is still to be told that the user types no more in it.
     left: bool,
     /// The CPU time its thread took, as `Views::spent` saw it last.
@@ -161,12 +167,11 @@ struct AppView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     Key(Key),
-    /// The glasses' select: a press of the target at a point of the view's panel, in its
-    /// whole pixels, if any is there.
-    Select([u16; 2]),
-    /// Where the gaze is on the view's panel, in its whole pixels; none once it
-    /// left.
-    Gaze(Option<[u16; 2]>),
+    /// The glasses' select: a press of the target looked at on the view's panel, if any is
+    /// there.
+    Select(Gaze),
+    /// Where the gaze is on the view's panel; none once it left.
+    Gaze(Option<Gaze>),
     /// The user types no more in the view, as after a select in another.
     StopTyping,
 }
@@ -282,15 +287,15 @@ impl Views {
         self.last.take_if(|_| ends);
     }
 
-    /// Gives the glasses' select to the view on the panel `ahead`, if any, with `point`
-    /// looked at, in the panel's pixels. It ends typing in another: the next keys are not for
-    /// that one, whatever it has yet to take.
-    pub fn select(&mut self, ahead: usize, point: [f32; 2]) {
+    /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the
+    /// `gaze` is on it. It ends typing in another: the next keys are not for that one, whatever
+    /// it has yet to take.
+    pub fn select(&mut self, ahead: usize, gaze: Gaze) {
         let last = self.last.take();
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
-                view.give(Input::Select(point.map(|at| at as u16)));
+                view.give(Input::Select(gaze));
                 self.last = Some(view.shared.clone());
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
                 view.left = !view.inputs.give(Input::StopTyping);
@@ -298,22 +303,21 @@ impl Views {
         }
     }
 
-    /// Tells the view on `ahead` where the gaze is on its panel, `point` in its
-    /// pixels, and each other view that the gaze is not on its panel: each once
+    /// Tells the view on `ahead` where the `gaze` is on its panel, if it is, and each
+    /// other view that it is not on its panel: each once
     /// the gaze came or left, or moved `GAZE_MOVES` pixels since it was told. A
     /// view whose thread has many inputs waiting is told later, as it is that the user left.
-    pub fn gaze(&mut self, ahead: usize, point: Option<[f32; 2]>) {
-        let point = point.map(|point| point.map(|at| at as u16));
+    pub fn gaze(&mut self, ahead: usize, gaze: Option<Gaze>) {
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             view.left = view.left && !view.inputs.give(Input::StopTyping);
-            let point = point.filter(|_| panel == ahead);
-            let moved = match (view.told, point) {
-                (Some(was), Some(now)) => was.iter().zip(now).any(|(was, now)| was.abs_diff(now) >= GAZE_MOVES),
+            let gaze = gaze.filter(|_| panel == ahead);
+            let moved = match (view.told, gaze) {
+                (Some(was), Some(now)) => was.at.iter().zip(now.at).any(|(was, now)| (was - now).abs() >= GAZE_MOVES),
                 (was, now) => was != now,
             };
-            if moved && view.inputs.give(Input::Gaze(point)) {
-                view.told = point;
+            if moved && view.inputs.give(Input::Gaze(gaze)) {
+                view.told = gaze;
             }
         }
     }
@@ -349,11 +353,14 @@ struct Viewer {
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
     kept: Kept,
-    /// Where the gaze is on the panel, in its whole pixels, if it is.
-    gaze: Option<[u16; 2]>,
+    /// Where the gaze is on the panel, if it is.
+    gaze: Option<Gaze>,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
+    /// The levels that show, by node, and since when; and whether any still rises.
+    levels: Vec<(Option<NodeId>, Instant)>,
+    rising: bool,
     /// The view's volumes, and whether its chrome says content was left out, as
     /// last handed over.
     volumes: Volumes,
@@ -390,6 +397,8 @@ impl Viewer {
             kept: Kept::default(),
             gaze: None,
             dwell: None,
+            levels: Vec::new(),
+            rising: false,
             volumes: Volumes::default(),
             cut: false,
             changed: false,
@@ -409,14 +418,15 @@ impl Viewer {
 
     /// Takes the `inputs` given and what the app sends over `socket`, lays its document out
     /// again once it changed, at most once in `RELAYOUT`, draws its volumes again once poses
-    /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
-    /// inputs end; or fails with why the view ended.
+    /// came, and its levels as they rise, at most once in `REDRAW`, and moves the focus once
+    /// the gaze dwelt, until the inputs end; or fails with why the view ended.
     fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
         // When the document may be laid out next.
         let mut next_layout = Instant::now();
         loop {
-            let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
+            let layout = self.changed.then_some(next_layout);
+            let draw = (self.posed || self.rising).then_some(self.next_draw);
             // One there was no room for.
             let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
             let due = [layout, draw, self.dwell.map(|(_, at)| at), report].into_iter().flatten().min();
@@ -441,8 +451,8 @@ impl Viewer {
                 self.lay_out(&mut client, inputs)?;
                 next_layout = Instant::now() + RELAYOUT;
             }
-            if self.posed && Instant::now() >= self.next_draw {
-                self.draw_volumes();
+            if (self.posed || self.rising) && Instant::now() >= self.next_draw {
+                if self.rising { self.hand_over(false) } else { self.draw_volumes() }
             }
             self.dwelt(Instant::now());
             self.report(&mut client)?;
@@ -517,17 +527,15 @@ impl Viewer {
         let mut drawn = false;
         for input in inputs {
             match input {
-                Input::Gaze(point) => drawn |= self.look(point, now),
-                Input::Key(key) => drawn |= self.key(client, key)?,
-                Input::Select(point) => {
-                    drawn |= self.look(Some(point), now);
-                    if let Some(on) = self.gazed() {
-                        self.dwell = None;
-                        self.kept.focus_on(Some(on));
-                        drawn |= self.key(client, Key::Select)?;
-                    } else {
-                        self.taken();
-                    }
+                Input::Gaze(gaze) => drawn |= self.look(gaze, now),
+                Input::Key(key) => {
+                    drawn |= self.does(client, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
+                }
+                Input::Select(gaze) => {
+                    drawn |= self.look(Some(gaze), now);
+                    self.dwell = None;
+                    let on = self.gazed();
+                    drawn |= self.does(client, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
                 }
                 Input::StopTyping => {
                     self.kept.set_typing(false);
@@ -542,11 +550,11 @@ impl Viewer {
         Ok(())
     }
 
-    /// Takes the gaze at `point`, if any, by `now`, and dwells on the target it comes on.
+    /// Takes the `gaze`, if any, by `now`, and dwells on the target it comes on.
     /// Whether the view is drawn again, without what stays only while it is looked at.
-    fn look(&mut self, point: Option<[u16; 2]>, now: Instant) -> bool {
+    fn look(&mut self, gaze: Option<Gaze>, now: Instant) -> bool {
         let gazed = self.gazed();
-        self.gaze = point;
+        self.gaze = gaze;
         let on = self.gazed();
         if on != gazed {
             self.dwell = on.map(|on| (on, now + DWELL));
@@ -560,11 +568,15 @@ impl Viewer {
         self.shared.waiting.fetch_sub(1, Ordering::Release);
     }
 
-    /// Does what `key` asks of the view as last drawn, and draws it again if that changed
-    /// it: whether it did.
-    fn key(&mut self, client: &mut Client, key: Key) -> Result<bool, &'static str> {
+    /// Does what the user `asks` of the view as last drawn, which gives what to send, and
+    /// draws it again if that changed it: whether it did.
+    fn does(
+        &mut self,
+        client: &mut Client,
+        asks: impl FnOnce(&Laid, &mut Kept) -> Option<UiEvent>,
+    ) -> Result<bool, &'static str> {
         let (focus, gazed) = (self.kept.focus(), self.gazed());
-        let event = self.shown.as_ref().and_then(|shown| shown.layout.key(&shown.view, &mut self.kept, key));
+        let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
         self.taken();
         let told = self.report(client)?;
         // Dropped if there was no room for all before it: a name is not to be submitted
@@ -573,7 +585,7 @@ impl Viewer {
             self.send(client, event)?;
         }
         let drawn = self.draw();
-        // What a key moved, the focus or what is under the gaze, stays so until the gaze
+        // What that moved, the focus or what is under the gaze, stays so until the gaze
         // comes on a target anew.
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
@@ -597,7 +609,7 @@ impl Viewer {
 
     /// The target under the gaze, in the view as last drawn.
     fn gazed(&self) -> Option<Target> {
-        self.shown.as_ref()?.view.target(self.gaze?.map(|at| f32::from(at) + 0.5))
+        self.shown.as_ref()?.view.target(self.gaze?)
     }
 
     /// Draws the view again if what is kept of it changed: whether it did.
@@ -635,19 +647,27 @@ impl Viewer {
         }
     }
 
-    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
-    /// notice, if it ended before it was drawn.
+    /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it, and
+    /// its levels as far as they rose since each first showed; or a notice, if it ended
+    /// before it was drawn.
     fn hand_over(&mut self, ended: bool) {
         let drawn = self.volumes_drawn();
         let cut = self.left_out(&drawn);
+        let (now, showed) = (Instant::now(), mem::take(&mut self.levels));
         let shown = match &self.shown {
-            Some(Laid { view, .. }) => Shown {
-                levels: levels(self.panel, &self.app, view, status(ended, cut)).into(),
-                boxes: drawn.boxes.into(),
-            },
+            Some(Laid { view, .. }) => {
+                let since = |node| showed.iter().find(|(of, _)| *of == node).map_or(now, |&(_, since)| since);
+                self.levels = view.levels().iter().map(|level| (level.node, since(level.node))).collect();
+                let risen: Vec<f32> = self.levels.iter().map(|&(_, since)| risen(now - since)).collect();
+                self.rising = risen.iter().skip(1).any(|&risen| risen < 1.0);
+                Shown {
+                    levels: levels(self.panel, &self.app, view, &risen, status(ended, cut)).into(),
+                    boxes: drawn.boxes.into(),
+                }
+            }
             None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
         };
-        (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
+        (self.cut, self.posed, self.next_draw) = (cut, false, now + REDRAW);
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
@@ -685,10 +705,18 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
     shared.handover.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
-/// chrome above it, saying `status`.
-fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
-    let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, level)).collect();
+/// How much of the way to its level what opened `ago` rose, slower towards the end.
+fn risen(ago: Duration) -> f32 {
+    let left = 1.0 - ago.div_duration_f32(RISE).min(1.0);
+    1.0 - left * left * left
+}
+
+/// What `panel` shows of `app`'s `view`, placed in the world, each of its levels `risen` so
+/// much of its way, and on its first level the chrome above it, saying `status`.
+fn levels(panel: usize, app: &str, view: &View, risen: &[f32], status: Option<&str>) -> Vec<Level> {
+    let risen = risen.iter().copied().chain(iter::repeat(1.0));
+    let raised = view.levels().iter().zip(risen);
+    let mut levels: Vec<_> = raised.map(|(level, risen)| Level::new(panel, risen * level.raise, level)).collect();
     if let Some(first) = levels.first_mut() {
         first.ink.extend(placed(panel, 0.0, &chrome(app, status)));
     }
@@ -748,7 +776,7 @@ pub(crate) mod tests {
             Document, NodeId, Route, Value, VirtualizationSpec,
             spatial::{Transform, poses::Pose},
         },
-        s4_rui::{self, App, Cx, Effect, Id, ListItem, Subscriptions, ViewContext, view},
+        s4_rui::{self, App, Cx, Effect, Id, ListItem, MenuItem, Subscriptions, ViewContext, view},
     };
 
     /// A count, a + button, and a text of `long` bytes, if any.
@@ -927,7 +955,7 @@ pub(crate) mod tests {
         let root = Box::new(s4_rui::View::new(root).into_protocol());
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let view = Layout::new(&document, VIEWPORT).draw(&mut Kept::default());
-        let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
+        let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, &[], None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
         assert_eq!(vertices + 6 * 128, (scene::MAX_VERTICES - 12) / PANELS);
@@ -977,7 +1005,7 @@ pub(crate) mod tests {
         // and its label.
         let [shown] = levels_on(&shown, 0).unwrap() else { panic!("{shown:?}") };
         let empty = Layout::empty(VIEWPORT).draw(&mut Kept::default());
-        let [empty] = &levels(0, "demo", &empty, None)[..] else { panic!("more than a level") };
+        let [empty] = &levels(0, "demo", &empty, &[], None)[..] else { panic!("more than a level") };
         assert_eq!(shown.ink.len(), 6 * (4 + 6 + 2 * 4 + 1 + chrome("demo", None).len()));
         assert!(shown.solid.len() > empty.solid.len() && shown.solid.starts_with(&empty.solid));
     }
@@ -1034,7 +1062,7 @@ pub(crate) mod tests {
         let root = Box::new(s4_rui::View::<()>::new(view::text(format!("ticks {TICKS}"))).into_protocol());
         let last = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let layout = Layout::new(&last, VIEWPORT);
-        let last = levels(0, "ticker", &layout.draw(&mut Kept::default()), None);
+        let last = levels(0, "ticker", &layout.draw(&mut Kept::default()), &[], None);
         let (start, mut views) = (Instant::now(), Views::default());
         let mut server = connect(&mut views, "ticker", Ticker::default());
         let (mut seen, mut handovers) = (views.shown()[0].clone(), 0);
@@ -1122,7 +1150,13 @@ pub(crate) mod tests {
 
         /// Gives the view the gaze at `point`, by `now`.
         fn gaze(&mut self, point: Option<[u16; 2]>, now: Instant) {
-            self.viewer.input(&mut self.client, [Input::Gaze(point)], now).unwrap();
+            self.viewer.input(&mut self.client, [Input::Gaze(point.map(straight))], now).unwrap();
+        }
+
+        /// Presses the glasses' select with the gaze at `point`.
+        fn select(&mut self, point: [u16; 2]) {
+            self.viewer.input(&mut self.client, [Input::Select(straight(point))], Instant::now()).unwrap();
+            self.viewer.report(&mut self.client).unwrap();
         }
 
         /// Lets the gaze dwell until `now`.
@@ -1452,30 +1486,28 @@ pub(crate) mod tests {
         });
         views.gaze(2, None);
         assert_eq!(two.take().unwrap(), []);
-        for point in [[100.7, 200.2], [103.9, 197.5], [97.0, 203.0]] {
-            views.gaze(2, Some(point));
+        let at = |at: [f32; 2]| Some(Gaze { at, nearer: [0.0; 2] });
+        for point in [[100.0, 200.0], [103.9, 197.5], [97.0, 203.0], [104.0, 200.0]] {
+            views.gaze(2, at(point));
         }
-        views.gaze(2, Some([104.0, 200.0]));
-        assert_eq!(two.take().unwrap(), [Input::Gaze(Some([100, 200])), Input::Gaze(Some([104, 200]))]);
-        views.gaze(3, Some([10.0, 10.0]));
-        assert_eq!(
-            (two.take().unwrap(), three.take().unwrap()),
-            (vec![Input::Gaze(None)], vec![Input::Gaze(Some([10, 10]))])
-        );
+        assert_eq!(two.take().unwrap(), [[100.0, 200.0], [104.0, 200.0]].map(|point| Input::Gaze(at(point))));
+        let ten = at([10.0; 2]);
+        views.gaze(3, ten);
+        assert_eq!((two.take().unwrap(), three.take().unwrap()), (vec![Input::Gaze(None)], vec![Input::Gaze(ten)]));
         views.gaze(3, None);
         views.gaze(3, None);
         assert_eq!(three.take().unwrap(), [Input::Gaze(None)]);
         // Full, then emptied.
         let tab = Input::Key(Key::Tab);
         while views.views[3].as_ref().unwrap().inputs.give(tab) {}
-        views.gaze(3, Some([10.0, 10.0]));
+        views.gaze(3, ten);
         let mut waiting = Vec::new();
         while let inputs @ [_, ..] = &three.take().unwrap()[..] {
             waiting.extend_from_slice(inputs);
         }
         assert!(waiting.iter().all(|&input| input == tab), "the gaze did not fit");
-        views.gaze(3, Some([10.0, 10.0]));
-        assert_eq!(three.take().unwrap(), [Input::Gaze(Some([10, 10]))]);
+        views.gaze(3, ten);
+        assert_eq!(three.take().unwrap(), [Input::Gaze(ten)]);
     }
 
     /// The gaze moves the focus to a target it rests on for `DWELL`, which is
@@ -1548,8 +1580,8 @@ pub(crate) mod tests {
         let demo = Demo::default();
         let mut steps = Steps::new(demo.clone());
         let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
-        let select = |steps: &mut Steps, point| {
-            steps.viewer.input(&mut steps.client, [Input::Select(point)], now).unwrap();
+        let select = |steps: &mut Steps, point: [u16; 2]| {
+            steps.viewer.input(&mut steps.client, [Input::Select(straight(point))], now).unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
@@ -1576,8 +1608,8 @@ pub(crate) mod tests {
             let targets = steps.viewer.shown.as_ref().unwrap().view.targets().iter();
             targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
         };
-        let mut select = |point| {
-            steps.viewer.input(&mut steps.client, [Input::Select(point)], now).unwrap();
+        let mut select = |point: [u16; 2]| {
+            steps.viewer.input(&mut steps.client, [Input::Select(straight(point))], now).unwrap();
             steps.settle();
             shown(&steps)
         };
@@ -1803,7 +1835,7 @@ pub(crate) mod tests {
             steps.viewer.kept.focus()
         };
         let select = |steps: &mut Steps, at| {
-            steps.viewer.input(&mut steps.client, [Input::Select(at)], start).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(straight(at))], start).unwrap();
             steps.settle();
             steps.viewer.kept.focus()
         };
@@ -1827,14 +1859,14 @@ pub(crate) mod tests {
         servers: [Option<Server>; 2],
         apps: [Names; 2],
         /// Where the first field of each is.
-        field: [f32; 2],
+        field: Gaze,
     }
 
     impl Two {
         fn new() -> Two {
             let (mut views, apps) = (Views::default(), ["a", "b"].map(|_| Names::new(|text| text)));
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
-            let field = Steps::new(Names::new(|text| text)).target(0).1.map(f32::from);
+            let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
             let mut two = Two { views, servers, apps, field };
             two.until(|_, shown| says(shown, 0, "a", None) && says(shown, 1, "b", None));
             two
@@ -1943,7 +1975,7 @@ pub(crate) mod tests {
         let view = AppView { app: "a".into(), shared, inputs: giver, told, left: false, spent };
         let mut views = Views::default();
         views.views[0] = Some(view);
-        let leave: [fn(&mut Views); 2] = [|views| views.select(1, [0.0; 2]), |views| views.key(0, Key::Enter)];
+        let leave: [fn(&mut Views); 2] = [|views| views.select(1, straight([0; 2])), |views| views.key(0, Key::Enter)];
         for leave in leave {
             for back in [false, true] {
                 views.last = views.views[0].as_ref().map(|view| view.shared.clone());
@@ -1951,11 +1983,14 @@ pub(crate) mod tests {
                 leave(&mut views);
                 emptied();
                 if back {
-                    views.select(0, [0.0; 2]);
+                    views.select(0, straight([0; 2]));
                 }
                 views.gaze(1, None);
                 views.gaze(1, None);
-                assert_eq!(inputs.take().unwrap(), [if back { Input::Select([0, 0]) } else { Input::StopTyping }]);
+                assert_eq!(
+                    inputs.take().unwrap(),
+                    [if back { Input::Select(straight([0; 2])) } else { Input::StopTyping }]
+                );
             }
         }
     }
@@ -2036,6 +2071,105 @@ pub(crate) mod tests {
         assert_ne!(paged, first);
         steps.dwell(start + DWELL);
         assert_eq!((row(&steps), steps.viewer.kept.focus()), (paged, None));
+    }
+
+    /// A button that opens a dialog, which its × closes.
+    #[derive(Default)]
+    struct Asks(bool);
+
+    impl App for Asks {
+        type Message = bool;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<bool> {
+            let page = view::column().button("Clear", true);
+            let ask = || view::dialog().header(view::text("Clear the bench?")).on_dismiss(false).build();
+            s4_rui::View::new(if self.0 { page.child(ask()) } else { page })
+        }
+
+        fn update(&mut self, open: bool, _cx: &mut Cx<bool>) {
+            self.0 = open;
+        }
+    }
+
+    /// A dialog rises from the panel to its level as it opens, once, handed over anew at each
+    /// step; Escape has the app close it, and the focus is back on what opened it.
+    #[test]
+    fn a_dialog_rises_and_is_dismissed() {
+        let mut steps = Steps::new(Asks::default());
+        steps.keys(&[Key::Tab, Key::Enter]);
+        let clear = steps.viewer.kept.focus();
+        steps.settle();
+        steps.lay_out();
+        let raise = steps.viewer.shown.as_ref().unwrap().view.levels()[1].raise;
+        // The panel faces +z.
+        let raised = |steps: &Steps| {
+            let shown = lock(&steps.viewer.shared).shown.clone();
+            (shown.levels[1].solid[0].at[2] - shown.levels[0].solid[0].at[2]) / scene::panel(0).pixel
+        };
+        let first = raised(&steps);
+        assert!(steps.viewer.rising && first < raise / 2.0, "{first}");
+        // It is nearer than the panel, and the gaze meets it there.
+        let (close, [x, y]) = steps.target(1);
+        for (nearer, on) in [([0.0; 2], None), ([-1.0, 0.0], Some(close))] {
+            let gaze = Gaze { at: [f32::from(x) + raise, y.into()], nearer };
+            steps.viewer.gaze = Some(gaze);
+            assert_eq!(steps.viewer.gazed().filter(|&on| on == close), on);
+        }
+        steps.viewer.gaze = None;
+        thread::sleep(RISE);
+        steps.viewer.hand_over(false);
+        assert!(!steps.viewer.rising && (raised(&steps) - raise).abs() < 0.01, "{}", raised(&steps));
+        steps.keys(&[Key::Tab]);
+        assert!(!steps.viewer.rising && steps.viewer.kept.focus() != clear);
+        steps.keys(&[Key::Escape]);
+        steps.settle();
+        steps.lay_out();
+        assert_eq!(steps.viewer.shown.as_ref().unwrap().view.levels().len(), 1);
+        assert_eq!(steps.viewer.kept.focus(), clear);
+    }
+
+    /// A gaze straight at `point`.
+    fn straight(point: [u16; 2]) -> Gaze {
+        Gaze { at: point.map(f32::from), nearer: [0.0; 2] }
+    }
+
+    /// A menu beside a button, and how often that was pressed.
+    #[derive(Default)]
+    struct Tools(Presses);
+
+    impl App for Tools {
+        type Message = u32;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<u32> {
+            let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| 0);
+            s4_rui::View::new(view::row().gap(20.0).child(menu).button("Sharpen", 1))
+        }
+
+        fn update(&mut self, more: u32, _cx: &mut Cx<u32>) {
+            *self.0.0.lock().unwrap() += more;
+        }
+    }
+
+    /// While a menu is open, the gaze that rests out of it leaves the focus in it, and a press
+    /// there only closes it: the next one presses what is there.
+    #[test]
+    fn a_menu_closes_by_a_press_elsewhere() {
+        let presses = Presses::default();
+        let mut steps = Steps::new(Tools(presses.clone()));
+        let ([(menu, at_menu), (_, at_button)], start) = ([0, 1].map(|n| steps.target(n)), Instant::now());
+        let levels = |steps: &Steps| steps.viewer.shown.as_ref().unwrap().view.levels().len();
+        steps.select(at_menu);
+        assert_eq!(levels(&steps), 2);
+        let (item, _) = steps.target(2);
+        steps.gaze(Some(at_button), start);
+        steps.dwell(start + DWELL);
+        assert_eq!((levels(&steps), steps.viewer.kept.focus()), (2, Some(item)));
+        for pressed in [0, 1] {
+            steps.select(at_button);
+            steps.settle();
+            assert_eq!((levels(&steps), *presses.0.lock().unwrap()), (1, pressed));
+            assert_eq!(steps.viewer.kept.focus() == Some(menu), pressed == 0);
+        }
     }
 
     /// A list of 300 rows, of which rui sends as many as it is told show, and some around.
@@ -2212,14 +2346,14 @@ pub(crate) mod tests {
         let (mut views, demo) = (Views::default(), Demo::default());
         let mut server = shown(&mut views, &demo);
         let drawn = views.shown()[0].clone().unwrap();
-        views.gaze(0, Some(at.map(f32::from)));
+        views.gaze(0, Some(straight(at)));
         until(&views, &mut [&mut server], |shown| {
             shown[0].as_ref().is_some_and(|now| !Arc::ptr_eq(&now.levels, &drawn.levels))
         });
         keyed(&mut views, &mut server, &[Key::Enter], &demo, (1, 0));
     }
 
-    /// The chrome is above its panel: the app's name, then its status after it.
+    /// The chrome is above its panel: the app's name, then its status after it, bright.
     #[test]
     fn the_chrome_is_above_the_panel() {
         let name = chrome("demo", None);
@@ -2230,7 +2364,8 @@ pub(crate) mod tests {
             assert!(*left >= -0.2 * CHROME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
-        assert!(both[name.len()..].iter().all(|quad| quad.rect[0][0] > name_right));
+        let status = &both[name.len()..];
+        assert!(status.iter().all(|quad| quad.rect[0][0] > name_right && quad.color == Role::Text.color()));
     }
 
     /// A demo-like view: a volume of one box, which its pose flow turns a step at
@@ -2487,7 +2622,7 @@ pub(crate) mod tests {
             layout.key(&view, &mut kept, key);
             view = layout.draw(&mut kept);
         }
-        Shown { levels: levels(0, "app", &view, status(false, view.cut())).into(), boxes: Arc::default() }
+        Shown { levels: levels(0, "app", &view, &[], status(false, view.cut())).into(), boxes: Arc::default() }
     }
 
     /// A view on the first panel whose app stopped, as a frame shows it.

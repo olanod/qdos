@@ -62,7 +62,7 @@ mod tests {
     use s4_rui::{Node, view};
 
     use super::*;
-    use crate::{Rect, view::testing::*};
+    use crate::{Kept, Rect, view::testing::*};
 
     /// A field that is `invalid`, or not yet.
     fn field(invalid: bool) -> Node<()> {
@@ -109,7 +109,8 @@ mod tests {
                 assert!(near(hint[1][1], error[0][1]) && error[1][0] < WIDTH, "{hint:?} {error:?}");
                 assert!(next[0][1] - error[1][1] > 0.9 * LINE, "{error:?} {next:?}");
                 let view = drawn(&layout, None);
-                let target = |rect: Rect| view.target([rect[0][0] + 1.0, (rect[0][1] + rect[1][1]) / 2.0]).unwrap();
+                let target =
+                    |rect: Rect| target_at(&view, [rect[0][0] + 1.0, (rect[0][1] + rect[1][1]) / 2.0]).unwrap();
                 assert!(target(label) == target(hint) && target(label) != target(next));
                 assert_readable(view::column().child(field("Reminders", "An hour before", "Not now").build()));
             }
@@ -135,7 +136,7 @@ mod tests {
         let group = toggle().navigation_composite("Choices").unwrap();
         let form = view::column().child(view::form_field(group).build()).navigation_composite("Form").unwrap();
         let layout = laid_out(&document(view::column().child(form)));
-        let press = layout.presses().next().unwrap();
+        let press = layout.presses(&Kept::default())[0];
         assert_eq!(press.group, press.target.node);
     }
 

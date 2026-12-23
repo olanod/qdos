@@ -51,10 +51,24 @@ const PLATE_RADIUS: f32 = 0.6;
 const PLATE_ABOVE: f32 = 0.75;
 const PLATE_BESIDE: f32 = 1.5;
 
+/// The surface of what opens over the rest, but for its radius; and its radius and what is
+/// around what is in it, in lines, but for lists of rows and what is only read.
+pub(super) const OVER: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Border), radius: 0.0 };
+const OVER_RADIUS: f32 = 0.8;
+pub(super) const OVER_PADDING: f32 = 1.0;
+
 /// Nothing, where something may be: its room.
 pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
 
 impl Tree {
+    /// What opens over the rest, but for lists of rows, and its style, with so many lines of
+    /// `padding` around what is in it.
+    pub(super) fn over(&self, padding: f32) -> (What, Style) {
+        let line = self.metrics.line;
+        let style = Style { padding: self::padding(padding * line, padding * line), ..Style::default() };
+        (What::Box(Surface { radius: OVER_RADIUS * line, ..OVER }), style)
+    }
+
     /// The style of a control, its icons and its text across it, in its middle: `layout` is
     /// its node's, or the default one if it is a part of a widget.
     pub(super) fn control(&self, layout: LayoutSpec, at: At) -> Style {
@@ -68,6 +82,16 @@ impl Tree {
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
         style.min_size.height = Dimension::length(CONTROL_LINES * line);
         style
+    }
+
+    /// Adds the × that asks the app to take `node` away.
+    pub(super) fn dismiss(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let radius = CONTROL_RADIUS * self.metrics.line;
+        let close = Item {
+            press: Some(Press::new(node.id, Part::Whole, Does::Dismiss)),
+            ..Item::new(Some(node.id), What::Box(Surface { radius, ..CONTROL }))
+        };
+        self.icon_control(close, Item::new(None, What::Icon(Icon::Cross, Role::Text)), at)
     }
 
     /// Adds a box for `node`, a line high at least, where what is put keeps its own size, at

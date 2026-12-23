@@ -15,7 +15,9 @@ use s4_protocol::{DocumentStore, Identifier, NodeId, UiEvent, Value};
 
 use crate::{
     Part, Target, Way,
-    layout::{Item, Layout, Version, What},
+    layout::{Item, Layout, Version, What, first},
+    over::Over,
+    press::Does,
     typing::Typing,
 };
 
@@ -26,8 +28,9 @@ pub struct Kept {
     focus: Option<Target>,
     /// The id of the document it goes on with.
     document: u64,
-    /// The scroll the focus was in, if any, as the view was last drawn.
+    /// The scroll the focus was in, if any, as the view was last drawn, and what it was beside.
     around: Option<NodeId>,
+    beside: Option<NodeId>,
     /// The target the user looks at, if any.
     gazed: Option<Target>,
     /// The node the document last put the focus on, and where the app was last told it is,
@@ -37,13 +40,18 @@ pub struct Kept {
     lost: bool,
     /// Whether the focus moved, or anything was typed there, since the view was last drawn.
     pub(crate) moved: bool,
+    /// The node beside which the user has something open, as a menu, for the focus to be in.
+    open: Option<NodeId>,
+    /// What was over all else as last drawn, and the target the focus was on before.
+    over_all: Option<NodeId>,
+    before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
     /// The value the user last gave each node by each of its actions.
     values: BTreeMap<(NodeId, Identifier), Given<Value>>,
     pub(crate) typing: Typing,
-    /// Whether one was given, or answered, or a scroll scrolled, or the user began to type or
-    /// stopped, since the view was last drawn.
+    /// Whether one was given, or answered, or a scroll scrolled, or something opened or
+    /// closed, or the user began to type or stopped, since the view was last drawn.
     pub(crate) redraw: bool,
 }
 
@@ -162,12 +170,22 @@ impl Kept {
         self.focus
     }
 
-    /// Moves the focus `to` a target, or to none.
+    /// Moves the focus `to` a target, or to none; out of what is open, it closes that.
     pub fn focus_on(&mut self, to: Option<Target>) {
         if self.focus != to {
-            (self.moved, self.typing.after) = (true, 0);
+            (self.focus, self.moved, self.typing.after) = (to, true, 0);
+            if !to.is_some_and(|to| self.holds(to)) {
+                self.open = None;
+            }
         }
-        self.focus = to;
+    }
+
+    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing, or has
+    /// something open that it is not in.
+    pub fn rest_on(&mut self, target: Target) {
+        if !self.typing.on && (!self.any_opened() || self.holds(target)) {
+            self.focus_on(Some(target));
+        }
     }
 
     /// Whether the scrolls are to show the focus as the view is drawn: it moved, and not to
@@ -199,6 +217,36 @@ impl Kept {
     /// Whether anything changed since the view was last drawn.
     pub fn changed(&self) -> bool {
         self.moved || self.redraw
+    }
+
+    /// Whether the user has what is beside `node` open; and beside any.
+    pub(crate) fn opened(&self, node: NodeId) -> bool {
+        self.open == Some(node)
+    }
+
+    pub(crate) fn any_opened(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Whether `target` is in what is open: a part of the node that opened it, but not the
+    /// whole, which is what is pressed to open it.
+    pub(crate) fn holds(&self, target: Target) -> bool {
+        self.opened(target.node) && target.part != Part::Whole
+    }
+
+    /// Opens what is beside `node`, and closes what was open.
+    pub(crate) fn open(&mut self, node: NodeId) {
+        self.close();
+        (self.open, self.redraw) = (Some(node), true);
+    }
+
+    /// Closes what is open, if anything: the focus goes back from there to what opened it.
+    pub(crate) fn close(&mut self) {
+        let Some(node) = self.open.take() else { return };
+        self.redraw = true;
+        if self.focus.is_some_and(|focus| focus.node == node) {
+            self.focus_on(Some(Target { node, part: Part::Whole }));
+        }
     }
 
     /// The value `item` has, if its node takes one: what the user gave it, until the app
@@ -268,24 +316,54 @@ impl Kept {
     }
 
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
-    /// says once it moves it to a node, and else stays on its target while the layout has
-    /// it, and then with the collection it was in ([`Kept::pill_around`]). The app is not
-    /// told of what it asked for, but of what came of it otherwise. While the user is typing
-    /// no app moves the focus, by asking, by another document or by what goes: what they type
-    /// there shows and goes nowhere else.
+    /// says once it moves it to a node, and else stays on its target while the user can get
+    /// at it there; and then with the collection it was in ([`Kept::pill_around`]), or on
+    /// what opened what it was in. Once something is over all else, what was open closes, and
+    /// the focus goes in that, to its close, or else its first target; and once nothing is,
+    /// back to where it was. The app is not told of what it asked for, but of what came of it
+    /// otherwise. While the user is typing no app moves the focus, by asking, by another
+    /// document, by what goes or by what comes over the rest: what they type there shows and
+    /// goes nowhere else, and the focus goes in what came over once they are done.
     pub(crate) fn go_on(&mut self, layout: &Layout) {
+        let stands = layout.stands(self).0;
+        let (over_all, on_it) = layout.over_all(&stands).unzip();
+        let changes = !self.typing.on && self.over_all != over_all;
+        if changes {
+            self.over_all = over_all;
+            self.close();
+        }
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
         if asks {
             (self.told, self.lost) = (Told { node: layout.asked, ..Told::default() }, false);
         }
         let other = mem::replace(&mut self.document, layout.version.document) != layout.version.document;
-        let here = self.focus.filter(|&target| layout.place(target).is_some());
+        let still = self.focus.filter(|&target| layout.place(target).is_some());
+        if self.typing.on {
+            // `self.over_all` stays as it was, for the change to be seen once they are done; the
+            // focus may already have gone in what came over then.
+            self.before = over_all.or(self.over_all).and(self.before.or(self.focus));
+            return self.focus_on(still.filter(|_| !other));
+        }
         let to = match layout.asked {
-            _ if self.typing.on => here.filter(|_| !other),
-            Some(node) if asks => layout.entry(node),
-            _ => here.or_else(|| self.pill_around(layout)),
+            Some(node) if asks => layout.entry(node, self),
+            _ => still.or_else(|| self.pill_around(layout)).or_else(|| self.opener(layout)),
         };
+        let live = layout.live(&stands);
+        let here = |target: &Target| live.iter().any(|item| item.is(*target));
+        let mut to = to.filter(here);
+        if changes {
+            let before = self.before.take().or(self.focus);
+            to = to.or_else(|| match over_all {
+                Some(node) => {
+                    let inside = layout.presses_in(on_it?).filter(|press| here(&press.target));
+                    let close = inside.clone().find(|press| press.does == Does::Dismiss && press.target.node == node);
+                    close.map(|press| press.target).or_else(|| first(inside))
+                }
+                None => before.filter(here),
+            });
+            self.before = before.filter(|_| over_all.is_some());
+        }
         self.focus_on(to);
     }
 
@@ -299,10 +377,22 @@ impl Kept {
         Some(Target { node, part: Part::Scroll(way) })
     }
 
-    /// Takes it that the focus is in the scroll that `layout` has around it, if any.
+    /// What opened what the focus was in, if the focus was in what is beside something and
+    /// `layout` still has that.
+    fn opener(&self, layout: &Layout) -> Option<Target> {
+        let node = self.beside.filter(|_| self.focus.is_some())?;
+        let at = layout.items.iter().position(|item| item.node == Some(node))?;
+        Some(layout.presses_in(at..layout.items.get(at)?.end).next()?.target)
+    }
+
+    /// Takes it that the focus is in the scroll that `layout` has around it, if any, and in
+    /// what is beside something.
     pub(crate) fn drawn(&mut self, layout: &Layout) {
-        let mut around = self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
-        self.around = around.find(|item| item.what == What::Scroll).and_then(|item| item.node);
+        let around = || self.focus.and_then(|focus| layout.place(focus)).into_iter().flat_map(|at| layout.around(at));
+        let scroll = around().find(|item| item.what == What::Scroll).and_then(|item| item.node);
+        let over = around().find(|item| item.over.is_some());
+        let beside = over.filter(|over| matches!(over.over, Some(Over::Beside(_)))).and_then(|over| over.parent);
+        (self.around, self.beside) = (scroll, beside.and_then(|at| layout.items.get(at)?.node));
         (self.moved, self.redraw) = (false, false);
     }
 

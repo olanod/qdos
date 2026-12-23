@@ -156,7 +156,8 @@ mod tests {
     /// One disabled, or with a text too long to be sent back whole, is not typed in.
     #[test]
     fn a_field_is_typed_in_only_whole() {
-        let targets = |field| Layout::new(&document(view::column().child(field)), SHELL).presses().count();
+        let targets =
+            |field| Layout::new(&document(view::column().child(field)), SHELL).presses(&Kept::default()).len();
         assert_eq!(targets(view::field("on", |_| ()).disabled(true).into()), 0);
         assert_eq!([0, 1].map(|more| targets(field("text", &"x".repeat(MAX_TYPED + more)))), [1, 0]);
         assert_eq!(targets(field("textarea", "")), 0);

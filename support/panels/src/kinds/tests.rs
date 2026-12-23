@@ -28,11 +28,9 @@ fn columns_stack_and_rows_go_across() {
 /// Any other widget is a column of its kind, faint, its text, and what is in it.
 #[test]
 fn other_widgets_fall_back_to_a_column() {
-    let layout = laid_out(&document(
-        view::column()
-            .child(view::menu("Wi-Fi", Vec::new(), |_| ()))
-            .child(view::dialog().header(view::text("Dialog")).body(view::text("Body")).build()),
-    ));
+    let bed = view::column().child_in("header", view::text("Kale")).unwrap().text("Sown in May");
+    let beds = view::window_workspace().window(view::window("Beds", bed)).build();
+    let layout = laid_out(&document(view::column().child(view::window_controls()).child(beds)));
     let texts: Vec<_> = layout
         .items
         .iter()
@@ -42,11 +40,12 @@ fn other_widgets_fall_back_to_a_column() {
     assert_eq!(
         texts,
         [
-            ("menu", Role::Faint, SMALL * EM),
-            ("Wi-Fi", Role::Text, EM),
-            ("dialog", Role::Faint, SMALL * EM),
-            ("Dialog", Role::Text, HEADING * EM),
-            ("Body", Role::Text, EM),
+            ("window-controls", Role::Faint, SMALL * EM),
+            ("window-workspace", Role::Faint, SMALL * EM),
+            ("window", Role::Faint, SMALL * EM),
+            ("Beds", Role::Text, EM),
+            ("Kale", Role::Text, HEADING * EM),
+            ("Sown in May", Role::Text, EM),
         ]
     );
     assert_in_panel(&drawn(&layout, None));
@@ -55,8 +54,8 @@ fn other_widgets_fall_back_to_a_column() {
 /// Text, a heading, and a widget not drawn as itself can be read.
 #[test]
 fn text_can_be_read() {
-    let dialog = view::dialog().header(view::text("Dialog")).body(view::text("Body"));
-    assert_readable(view::column().text("text").child(dialog.build()));
+    let page = view::column().child_in("header", view::text("Seeds")).unwrap();
+    assert_readable(page.text("text").field("Buy twine", |_| ()));
 }
 
 /// A separator is a thin line across a column, and down a row, whatever is beside it.

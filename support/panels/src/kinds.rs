@@ -25,18 +25,22 @@ mod breadcrumb;
 mod button;
 mod card;
 mod choice;
+mod dialog;
 mod field;
 mod folds;
 mod form_field;
 mod link;
 mod listbox;
 mod looks;
+mod menu;
 mod pagination;
+mod popover;
 mod progress;
 mod props;
 mod radio;
 mod rating;
 mod segmented;
+mod select;
 mod skeleton;
 mod slider;
 mod splitter;
@@ -45,6 +49,7 @@ mod stepper;
 mod steps;
 mod table;
 mod tabs;
+mod toast;
 mod toggle;
 
 /// How wide a separator is, in pixels: as a border.
@@ -80,9 +85,9 @@ impl Tree {
             CoreWidget::Radio => self.radio(node, at),
             CoreWidget::Slider => self.slider(node, at),
             CoreWidget::Rating => self.rating(node, at),
-            CoreWidget::Select => self.other(node, at),
+            CoreWidget::Select => self.select(node, at),
             CoreWidget::Segmented => self.segmented(node, at),
-            CoreWidget::Menu => self.other(node, at),
+            CoreWidget::Menu => self.menu(node, at),
             CoreWidget::Pagination => self.pagination(node, at),
             CoreWidget::Badge => self.badge(node, at),
             CoreWidget::Spinner => self.spinner(node, at),
@@ -93,11 +98,11 @@ impl Tree {
             CoreWidget::Alert => self.alert(node, at),
             CoreWidget::StatusBar => self.status_bar(node, at),
             CoreWidget::Separator => self.line(Some(node), at),
-            CoreWidget::Dialog => self.other(node, at),
-            CoreWidget::Drawer => self.other(node, at),
-            CoreWidget::Toast => self.other(node, at),
-            CoreWidget::Popover => self.other(node, at),
-            CoreWidget::Tooltip => self.other(node, at),
+            CoreWidget::Dialog => self.dialog(node, at),
+            CoreWidget::Drawer => self.drawer(node, at),
+            CoreWidget::Toast => self.toast(node, at),
+            CoreWidget::Popover => self.popover(node, at),
+            CoreWidget::Tooltip => self.tooltip(node, at),
             CoreWidget::FormField => self.form_field(node, at),
             CoreWidget::Accordion => self.accordion(node, at),
             CoreWidget::Tree => self.tree(node, at),

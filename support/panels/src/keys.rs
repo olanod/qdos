@@ -19,6 +19,18 @@
 //!   Escape leaves what was typed as it is. Until when they are typed there: `Typing::on`. ↑,
 //!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
 //!   field again.
+//! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
+//!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
+//!   there is.
+//!
+//! A press on a menu or a select opens it, and the focus goes in it, to its selected target,
+//! or else its first. While it is open, a press on what is in it does what that does and
+//! closes it; one anywhere else only closes it, whatever is there; and the gaze that rests
+//! elsewhere leaves the focus in it. Escape closes it too, and so do a key that moves the
+//! focus out of it, and a dialog that comes over it.
+//!
+//! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)), but
+//! for those typed in a field that it came over: they go on there until the user is done.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
@@ -32,7 +44,12 @@ use std::collections::BTreeSet;
 
 use s4_protocol::{NodeId, UiEvent};
 
-use crate::{Kept, Layout, Part, Target, View, Way, layout::Item, press::Press};
+use crate::{
+    Kept, Layout, Part, Target, View, Way,
+    layout::{Item, first},
+    over::Over,
+    press::{Does, Press},
+};
 
 /// How far an arrow scrolls, in lines: about a row.
 const STEP: f32 = 2.0;
@@ -107,8 +124,7 @@ impl Layout {
         }
         if let Some(press) = shown.and_then(|target| self.press(target)?.by(key)) {
             kept.set_typing(false);
-            let event = press.event(self.value(press.target.node, kept))?;
-            return if self.gives_value(&event) { kept.give(event, self.version) } else { Some(event) };
+            return self.enter(kept, &press);
         }
         let (to, scrolls) = match key {
             Key::Enter | Key::Space | Key::Select => {
@@ -116,19 +132,32 @@ impl Layout {
                 self.turn_page(kept, shown?);
                 return None;
             }
-            Key::Escape => {
+            Key::Escape if kept.typing() => {
                 kept.set_typing(false);
                 return None;
             }
+            // In a field that something came over, Tab only ends the typing, as Escape does: the
+            // focus goes in that as it is drawn.
+            Key::Tab | Key::BackTab
+                if kept.typing() && !self.presses(kept).iter().any(|press| Some(press.target) == focus) =>
+            {
+                kept.set_typing(false);
+                return None;
+            }
+            Key::Escape if kept.any_opened() => {
+                kept.close();
+                return None;
+            }
+            Key::Escape => return self.dismissed(kept)?.event(None),
             Key::Char(_) | Key::Backspace | Key::Delete => return None,
-            Key::Tab => (self.stop(focus, Way::Down), None),
-            Key::BackTab => (self.stop(focus, Way::Up), None),
-            Key::Left => (self.walk(view, focus, Way::Up), None),
-            Key::Right => (self.walk(view, focus, Way::Down), None),
-            Key::Up => (self.walk(view, focus, Way::Up), Some((Way::Up, By::Step))),
-            Key::Down => (self.walk(view, focus, Way::Down), Some((Way::Down, By::Step))),
-            Key::Home => (self.end(focus, Way::Up), Some((Way::Up, By::End))),
-            Key::End => (self.end(focus, Way::Down), Some((Way::Down, By::End))),
+            Key::Tab => (self.stop(kept, Way::Down), None),
+            Key::BackTab => (self.stop(kept, Way::Up), None),
+            Key::Left => (self.walk(view, kept, Way::Up), None),
+            Key::Right => (self.walk(view, kept, Way::Down), None),
+            Key::Up => (self.walk(view, kept, Way::Up), Some((Way::Up, By::Step))),
+            Key::Down => (self.walk(view, kept, Way::Down), Some((Way::Down, By::Step))),
+            Key::Home => (self.end(kept, Way::Up), Some((Way::Up, By::End))),
+            Key::End => (self.end(kept, Way::Down), Some((Way::Down, By::End))),
             Key::PageUp => (focus, Some((Way::Up, By::Page))),
             Key::PageDown => (focus, Some((Way::Down, By::Page))),
         };
@@ -141,6 +170,42 @@ impl Layout {
         }
         kept.focus_on(to);
         None
+    }
+
+    /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
+    /// layout: the focus of `kept` goes there. Or if something is open and that is not in it,
+    /// only closes it. What to send the app, as by a key.
+    pub fn select(&self, view: &View, kept: &mut Kept, on: Option<Target>) -> Option<UiEvent> {
+        if kept.any_opened() && !on.is_some_and(|on| kept.holds(on)) {
+            kept.close();
+            return None;
+        }
+        kept.focus_on(Some(on?));
+        self.key(view, kept, Key::Select)
+    }
+
+    /// What asks the app to take away what the focus is in, or else the last that can be.
+    fn dismissed(&self, kept: &Kept) -> Option<&Press> {
+        let mut can = self.presses(kept).into_iter().filter(|press| press.does == Does::Dismiss);
+        let focus = kept.focus().and_then(|focus| self.place(focus));
+        let mut around = focus.into_iter().flat_map(|at| self.around(at)).filter_map(|item| item.node);
+        around.find_map(|node| can.clone().find(|press| press.target.node == node)).or_else(|| can.next_back())
+    }
+
+    /// Does what `press`, on which the focus is, does, and closes what was open, or opens what
+    /// it opens: what to send the app.
+    fn enter(&self, kept: &mut Kept, press: &Press) -> Option<UiEvent> {
+        let node = press.target.node;
+        let event = press.event(self.value(node, kept));
+        if press.does == Does::Open && !kept.opened(node) {
+            kept.open(node);
+            let inside = first(self.presses(kept).into_iter().filter(|press| kept.holds(press.target)));
+            kept.focus_on(inside.or(Some(press.target)));
+        } else {
+            kept.close();
+        }
+        let event = event?;
+        if self.gives_value(&event) { kept.give(event, self.version) } else { Some(event) }
     }
 
     /// Whether `event` gives its node a value that shows there, which the app may be told
@@ -162,16 +227,18 @@ impl Layout {
     }
 
     /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that has a
-    /// pill there in `view`; or if none around it has any, the first that has. The focus
-    /// stays.
+    /// pill there in `view`; or if none around it has any, the first that has, but for a
+    /// focus in what is beside something. The focus stays.
     fn scroll_around(&self, view: &View, kept: &mut Kept, way: Way, by: By) {
         let shows =
             |item: &Item, way| item.node.is_some_and(|node| view.shows(Target { node, part: Part::Scroll(way) }));
         let more = |item: &&Item| shows(item, way) && item.node.is_some_and(|node| kept.more(node, way));
         let focus = kept.focus().and_then(|focus| self.place(focus));
         let around = || focus.into_iter().flat_map(|at| self.around(at));
-        let in_one = around().any(|item| [Way::Up, Way::Down].iter().any(|&way| shows(item, way)));
-        let scroll = if in_one { around().find(more) } else { self.items.iter().find(more) };
+        let is_in = |item: &Item| {
+            matches!(item.over, Some(Over::Beside(_))) || [Way::Up, Way::Down].iter().any(|&way| shows(item, way))
+        };
+        let scroll = if around().any(is_in) { around().find(more) } else { self.items.iter().find(more) };
         if let Some(scroll) = scroll {
             self.scroll(kept, scroll, way, by);
         }
@@ -189,40 +256,44 @@ impl Layout {
         }
     }
 
-    /// Where Tab goes from `focus`, `way` down or up: into the next stop, or round to the
+    /// Where Tab goes from the focus, `way` down or up: into the next stop, or round to the
     /// first or the last.
-    fn stop(&self, focus: Option<Target>, way: Way) -> Option<Target> {
+    fn stop(&self, kept: &Kept, way: Way) -> Option<Target> {
         // Each group once, though another may be in it.
         let mut seen = BTreeSet::new();
-        let stops: Vec<NodeId> = self.presses().map(|press| press.group).filter(|&group| seen.insert(group)).collect();
-        let group = focus.map(|target| self.press(target).map_or(target.node, |press| press.group));
+        let groups = self.presses(kept).into_iter().map(|press| press.group);
+        let stops: Vec<NodeId> = groups.filter(|&group| seen.insert(group)).collect();
+        let group = kept.focus().map(|target| self.press(target).map_or(target.node, |press| press.group));
         let at = stops.iter().position(|&stop| Some(stop) == group);
         let last = stops.len().checked_sub(1)?;
         let to = match way {
             Way::Up => at.and_then(|at| at.checked_sub(1)).unwrap_or(last),
             Way::Down => at.filter(|&at| at < last).map_or(0, |at| at + 1),
         };
-        self.entry(*stops.get(to)?)
+        self.entry(*stops.get(to)?, kept)
     }
 
-    /// The targets of the group of `focus`, or those in the scroll whose pill it is.
-    fn group(&self, focus: Option<Target>) -> Vec<Target> {
-        let Some(focus) = focus else { return Vec::new() };
+    /// The targets of the group the focus is in, but not what opened it if it is open; or
+    /// those in the scroll whose pill it is on.
+    fn group(&self, kept: &Kept) -> Vec<Target> {
+        let Some(focus) = kept.focus() else { return Vec::new() };
         if let Some(Press { group, .. }) = self.press(focus) {
-            return self.presses().filter(|press| press.group == *group).map(|press| press.target).collect();
+            let presses = self.presses(kept).into_iter();
+            let targets = presses.filter(|press| press.group == *group).map(|press| press.target);
+            return targets.filter(|&target| kept.holds(target) == kept.holds(focus)).collect();
         }
         let scroll = self.place(focus).and_then(|at| self.items.get(at..self.items.get(at)?.end));
         scroll.into_iter().flatten().filter_map(Item::target).collect()
     }
 
-    /// Where an arrow goes `way` from `focus` in its group: to the next one there, or from a
+    /// Where an arrow goes `way` from the focus in its group: to the next one there, or from a
     /// pill, or if it does not show in `view`, to the first that does.
-    fn walk(&self, view: &View, focus: Option<Target>, way: Way) -> Option<Target> {
-        let group = self.group(focus);
-        if matches!(focus?.part, Part::Scroll(_)) || !view.shows(focus?) {
+    fn walk(&self, view: &View, kept: &Kept, way: Way) -> Option<Target> {
+        let (focus, group) = (kept.focus()?, self.group(kept));
+        if matches!(focus.part, Part::Scroll(_)) || !view.shows(focus) {
             return first_shown(view, &group, way);
         }
-        let at = group.iter().position(|&target| Some(target) == focus)?;
+        let at = group.iter().position(|&target| target == focus)?;
         let to = match way {
             Way::Up => at.checked_sub(1)?,
             Way::Down => at + 1,
@@ -230,11 +301,11 @@ impl Layout {
         group.get(to).copied()
     }
 
-    /// The last target that `way` of the group of `focus`, if it does not go on there past
-    /// what is here.
-    fn end(&self, focus: Option<Target>, way: Way) -> Option<Target> {
-        let press = self.press(focus?).filter(|press| !self.is_cut(press.group, way))?;
-        let group = self.group(Some(press.target));
+    /// The last target that `way` of the group the focus is in, if it does not go on there
+    /// past what is here.
+    fn end(&self, kept: &Kept, way: Way) -> Option<Target> {
+        self.press(kept.focus()?).filter(|press| !self.is_cut(press.group, way))?;
+        let group = self.group(kept);
         match way {
             Way::Up => group.first(),
             Way::Down => group.last(),
