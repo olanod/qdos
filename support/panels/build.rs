@@ -50,6 +50,7 @@ const RIM: f32 = 9.0;
 const ICONS: &[(&str, &[&[Point]])] = &[
     ("Check", &[&[[5.0, 12.5], [9.75, 17.25], [19.0, 7.0]]]),
     ("ChevronDown", &[&[[6.0, 9.5], [12.0, 15.5], [18.0, 9.5]]]),
+    ("ChevronLeft", &[&[[14.5, 6.0], [8.5, 12.0], [14.5, 18.0]]]),
     ("ChevronRight", &[&[[9.5, 6.0], [15.5, 12.0], [9.5, 18.0]]]),
     ("ChevronUp", &[&[[6.0, 14.5], [12.0, 8.5], [18.0, 14.5]]]),
     ("CircleCheck", &[CIRCLE, &[[8.0, 12.5], [11.0, 15.25], [16.0, 9.25]]]),
@@ -57,6 +58,11 @@ const ICONS: &[(&str, &[&[Point]])] = &[
     ("CircleInfo", &[CIRCLE, &[[12.0, 11.5], [12.0, 16.5]], &[[12.0, 7.75], [12.0, 8.0]]]),
     ("CircleOpen", &[CIRCLE.split_at(13).0]),
     ("Cross", &[&[[7.0, 7.0], [17.0, 17.0]], &[[17.0, 7.0], [7.0, 17.0]]]),
+    ("Minus", &[&[[5.5, 12.0], [18.5, 12.0]]]),
+    ("Plus", &[&[[5.5, 12.0], [18.5, 12.0]], &[[12.0, 5.5], [12.0, 18.5]]]),
+    ("Star", &[&STAR]),
+    // Smaller ones in it, near enough to each other to leave nothing between them.
+    ("StarFull", &[&STAR, &smaller(STAR, 0.72), &smaller(STAR, 0.44), &smaller(STAR, 0.16)]),
     (
         "TriangleAlert",
         &[
@@ -86,6 +92,29 @@ const CIRCLE: &[Point] = &[
     [8.56, 3.69],
     [12.0, 3.0],
 ];
+/// A star, from its top round to it again, and one `by` as large around the same middle.
+const STAR: [Point; 11] = [
+    [12.0, 4.0],
+    [14.35, 9.56],
+    [20.37, 10.08],
+    [15.8, 14.04],
+    [17.17, 19.92],
+    [12.0, 16.8],
+    [6.83, 19.92],
+    [8.2, 14.04],
+    [3.63, 10.08],
+    [9.65, 9.56],
+    [12.0, 4.0],
+];
+const fn smaller(mut star: [Point; 11], by: f32) -> [Point; 11] {
+    let mut i = 0;
+    while i < star.len() {
+        let [x, y] = star[i];
+        star[i] = [12.0 + (x - 12.0) * by, 12.8 + (y - 12.8) * by];
+        i += 1;
+    }
+    star
+}
 const GRID: f32 = 24.0;
 const STROKE: f32 = 2.0;
 

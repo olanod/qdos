@@ -30,10 +30,11 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    layout::{Item, Layout, PILL_QUADS, Surface, Text, What},
+    CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
+    layout::{Field, Item, Layout, PILL_QUADS, Surface, Text, What},
+    measure,
     over::{EDGE, GAP, Over, Stand},
-    quads,
+    quads, typing,
 };
 
 /// How many times its panel's area a view's ink and its solid quads cover at most,
@@ -55,6 +56,13 @@ const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
+/// How wide a field's caret is, in pixels, and how far along the field it is, of its width,
+/// while there is more text after it than shows; the role of a placeholder; and what shows for
+/// a character of a password.
+const CARET: f32 = 3.0;
+const CARET_AT: f32 = 0.75;
+const PLACEHOLDER: Role = Role::Muted;
+const DOT: &str = "•";
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
@@ -214,11 +222,55 @@ impl Pen {
     /// filled with `ground`. None once the view is full.
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
-            What::Scroll | What::Volume => Some(()),
+            // A field's text is not the layout's to say.
+            What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
             What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: self.color(*role) }),
         }
+    }
+
+    /// Draws `text`, that of `field`, in `rect`, a line high, and the caret, if it is there,
+    /// before its last `caret` bytes: moved left as far as shows it, and what is after it.
+    /// Only the characters that show whole are drawn; with no caret, those from its start.
+    fn field(&mut self, field: &Field, text: &str, caret: Option<usize>, rect: Rect) -> Option<()> {
+        let &Field { size, role, secret, .. } = field;
+        let [[left, top], [right, bottom]] = rect;
+        let masked = |text: &str| if secret { DOT.repeat(text.chars().count()) } else { text.into() };
+        let wide = |text: &str| measure(text) * size;
+        let at = caret.map(|after| wide(&masked(text.get(..typing::caret(text, after)).unwrap_or_default())));
+        let (text, role) = match role {
+            _ if !text.is_empty() => (masked(text), role),
+            Role::Faint => (field.placeholder.clone(), role),
+            _ => (field.placeholder.clone(), PLACEHOLDER),
+        };
+        let text = match cut(&text, (right - left) / size) {
+            Some(kept) if at.is_none() => [kept, CUT].concat(),
+            _ => text,
+        };
+        let beyond = (wide(&text) + CARET - (right - left)).max(0.0);
+        let past = at.map_or(0.0, |at| (at - CARET_AT * (right - left)).clamp(0.0, beyond));
+        let (mut pen, before) = (left - past, self.level.ink.len());
+        for c in text.chars() {
+            let from = pen;
+            pen += glyph(c).advance * size;
+            if from > left - LAP && pen < right + LAP {
+                quads(c.encode_utf8(&mut [0; 4]), size, [from, top], self.color(role))
+                    .try_for_each(|quad| self.ink(quad))?;
+            }
+        }
+        if self.level.ink.len() > before {
+            self.inked.push(intersect(rect, self.clip));
+        }
+        let Some(at) = at else { return Some(()) };
+        // Clear of the first character and of the last, and between two others.
+        let back = match at {
+            0.0 => CARET + 1.0,
+            _ if at < wide(&text) => CARET / 2.0,
+            _ => 0.0,
+        };
+        let from = left - past + at - back;
+        self.solid([[from, top], [from + CARET, bottom]], self.color(Role::Focus))
     }
 
     /// Draws `surface` at `rect`: its coats, each over the last and as far within it
@@ -434,7 +486,7 @@ struct Drawing<'a> {
 }
 
 impl Drawing<'_> {
-    /// Draws the level `stand`, unless what it is beside does not show.
+    /// Draws the level `stand`, unless what it is beside is not drawn or does not show.
     fn level(&mut self, stand: Stand) {
         let targets = self.view.targets.len();
         self.pen.dimmed = stand.under;
@@ -467,7 +519,7 @@ impl Drawing<'_> {
         let Inside { clip, free, pill, target, .. } = self.on_panel();
         let on_panel = Inside { clip, free, pill, target, ..self.around(item) };
         let Some(Over::Beside(_)) = item.over else { return Some(Inside { up: 0.0, ..on_panel }) };
-        let Inside { up, clip, .. } = self.around(item);
+        let Inside { up, clip, .. } = (*self.inside.get(item.parent?)?)?;
         let beside = moved(self.layout.items.get(item.parent?)?.rect, up);
         let [[_, top], [_, bottom]] = visible(intersect(beside, clip)).map(|_| beside)?;
         let [[_, from], [_, to]] = item.rect;
@@ -517,9 +569,16 @@ impl Drawing<'_> {
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 self.pen.clip = clip;
+                let mut draw = || match (what, item.node) {
+                    (What::Field(field), Some(node)) => {
+                        let (text, caret) = (self.kept.text(node, &field.value), self.kept.caret(node));
+                        self.pen.field(field, text, caret, rect)
+                    }
+                    _ => self.pen.draw(what, rect, content, ground, self.focused == Some(i)),
+                };
                 if self.full {
                     self.view.cut = true;
-                } else if self.pen.draw(what, rect, content, ground, self.focused == Some(i)).is_some() {
+                } else if draw().is_some() {
                     shown = visible(intersect(rect, clip));
                 } else {
                     (self.full, self.view.cut) = (true, true);
@@ -554,6 +613,7 @@ impl Drawing<'_> {
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
                     self.layout.within(item, offset, within, self.kept)
                 }
+                (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
                     clip: if holds { intersect(clip, rect) } else { clip },
@@ -628,7 +688,7 @@ fn clipped(quad: Quad, clip: Rect) -> Option<Quad> {
 }
 
 /// `rect`, unless it is empty.
-fn visible(rect: Rect) -> Option<Rect> {
+pub(crate) fn visible(rect: Rect) -> Option<Rect> {
     let [[left, top], [right, bottom]] = rect;
     (left < right && top < bottom).then_some(rect)
 }

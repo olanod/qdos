@@ -842,8 +842,40 @@ fn a_volume_under_a_level_does_not_show() {
     assert_eq!(view.volumes().len(), 2);
     layout.key(&view, &mut kept, Key::Enter);
     assert_eq!(layout.draw(&mut kept).volumes().iter().map(|(node, _)| *node).collect::<Vec<_>>(), [volume_node(1)]);
-    let layout = laid_out(&spatial_document(move || view::column().child(row()).child(view::dialog().build()).into()));
-    assert!(drawn(&layout, None).volumes().is_empty());
+    // At the panel's left edge, clear of the dialog, which is over all else.
+    let ask = || view::dialog().header(view::text("Sure?")).build().width_units(12.0);
+    let page = move |asks: bool| {
+        let page = view::column().child(volume(0).width_units(6.0).height_units(2.0));
+        if asks { page.child(ask()) } else { page }.into()
+    };
+    let volumes = [false, true].map(|asks| {
+        let view = drawn(&laid_out(&spatial_document(move || page(asks))), None);
+        (view.levels().len(), view.volumes().len())
+    });
+    assert_eq!(volumes, [(1, 1), (2, 0)]);
+}
+
+/// What opens under a dialog is dimmed as the panel is, and none of it can be pressed.
+#[test]
+fn a_level_under_a_dialog_is_dimmed() {
+    let open = view::popover(view::button("Tools", ())).content(view::button("Plane", ()));
+    let page = view::column().child(open.build()).child(view::dialog().header(view::text("Sure?")).build());
+    let (_, _, view) = shown(page);
+    let [panel, open, over] = view.levels() else { panic!("{:?}", view.levels()) };
+    let bright = |level: &Level| level.ink.iter().map(|quad| luminance(quad.color)).fold(0.0, f32::max);
+    assert!(bright(panel) < 0.1 && bright(open) < 0.1 && bright(over) > 0.9);
+    let shown: Vec<_> = view.targets().iter().map(|(_, shown)| shown.is_some()).collect();
+    assert_eq!(shown, [false, false, false, true]);
+}
+
+/// A list newly shown is scrolled to with its selected row, whatever a select before it has.
+#[test]
+fn a_select_does_not_hide_a_list_s_row() {
+    let select = view::select(["a", "b", "c"], 2, false, |_| ());
+    let page = (0..20).fold(view::scroll().child(select), |page, n| page.text(format!("line {n}")));
+    let (layout, _, view) = shown(page.child(planets(3)));
+    let list = layout.items.iter().rev().find(|item| item.what == What::Scroll).unwrap().node.unwrap();
+    assert!(view.shows(Target { node: list, part: crate::Part::Item(3) }), "{:?}", view.targets());
 }
 
 /// A volume that does not show whole has no rect: scrolled out, in part, or wider

@@ -14,7 +14,20 @@ use crate::{
 const BESIDE: f32 = 1.0;
 
 impl Tree {
+    /// How wide a badge is, its label being `label` ems wide at the body's size.
+    pub(super) fn badge_width(&self, node: &WidgetInstance, label: f32) -> f32 {
+        let Metrics { ch, em, .. } = self.metrics;
+        let icon = tone(node).map_or(0.0, |_| 1.0 + ICON_GAP);
+        (SMALL * label + icon) * em + 2.0 * BESIDE * ch
+    }
+
     pub(super) fn badge(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+        let seat = self.seat(node, at)?;
+        self.pill(node, seat)
+    }
+
+    /// Adds the pill of `node`, a badge, to its `seat`, a row that does not stretch it.
+    pub(super) fn pill(&mut self, node: &WidgetInstance, seat: At) -> Option<()> {
         let Metrics { ch, line, em, .. } = self.metrics;
         let mut style = Style {
             align_items: Some(AlignItems::CENTER),
@@ -23,7 +36,6 @@ impl Tree {
             ..Style::default()
         };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
-        let seat = self.seat(node, at)?;
         let pill = What::Box(Surface { radius: line, ..PLATE });
         let inside = self.add(Item::new(None, pill), style, seat)?;
         let tone = tone(node);

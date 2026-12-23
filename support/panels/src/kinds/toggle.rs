@@ -48,7 +48,7 @@ impl Tree {
             value: Some((TOGGLE, Some(f64::from(u8::from(on == Some(true)))))),
             ..Item::new(Some(node.id), What::Box(row))
         };
-        let style = Style { align_items: Some(AlignItems::FLEX_START), ..self.control(node, at) };
+        let style = Style { align_items: Some(AlignItems::FLEX_START), ..self.control(node.layout, at) };
         let inside = self.add(row, at.hug(style), at)?;
         let mut style = Style {
             flex_direction: FlexDirection::Row,
@@ -94,7 +94,7 @@ mod tests {
             let layout = laid_out(&document(both(on)));
             let view = drawn(&layout, None);
             assert_in_panel(&view);
-            let checks = level(&view).ink.iter().filter(|quad| quad.uv == Icon::Check.uv()).count();
+            let checks = icons(&view, Icon::Check).len();
             let role = if on { Role::OnAccent } else { Role::Text };
             let knob = level(&view).ink.iter().filter(|quad| quad.color == role.color() && is_corner(quad));
             (checks, fills(&view), knob.last().unwrap().rect[0][0])
@@ -133,8 +133,8 @@ mod tests {
     #[test]
     fn a_toggle_sends_what_it_turns_to() {
         for on in [false, true] {
-            assert_eq!(pressed(|| view::checkbox("Check", on, |on| on), 0), Some(!on));
-            assert_eq!(pressed(|| view::switch("Switch", on, |on| on), 0), Some(!on));
+            assert_eq!(Used::new(|| view::checkbox("Check", on, |on| on)).press(0), Some(!on));
+            assert_eq!(Used::new(|| view::switch("Switch", on, |on| on)).press(0), Some(!on));
         }
     }
 
@@ -151,14 +151,11 @@ mod tests {
         let document = document(both(false));
         let layout = laid_out(&document);
         let node = around(&layout, "Check").node.unwrap();
-        let store = stored(&document, 1, 0);
         let mut kept = Kept::default();
         let (off, on) = (fills(&layout.draw(&mut kept)), Role::Accent.color());
         kept.focus_on(Some(whole(node)));
         let press = |kept: &mut Kept, sequence| {
-            let view = layout.draw(kept);
-            let event = layout.key(&view, kept, Key::Space).unwrap();
-            kept.sent(&event, sequence, &store);
+            let event = sends(&layout, kept, Key::Space, sequence).unwrap();
             assert!(kept.changed());
             let UiEvent::Action { node: at, name, value: Value::Bool(value) } = event else { panic!("{event:?}") };
             assert_eq!((at, name.as_str()), (node, TOGGLE));

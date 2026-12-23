@@ -51,7 +51,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_rui::{Node, view};
+    use s4_rui::{MenuItem, Node, view};
 
     use crate::{Key, view::testing::*};
 
@@ -123,6 +123,37 @@ mod tests {
             view.levels().len()
         });
         assert_eq!(levels, [1, 2, 1]);
+    }
+
+    /// With a menu open, no tooltip shows, though the focus is in both.
+    #[test]
+    fn a_tooltip_waits_for_a_menu_to_close() {
+        let menu = || view::menu("Tools", vec![MenuItem::item("Plane")], |_| Did::Mend);
+        let mut app = Used::new(|| page(view::tooltip(menu()).content(view::text("Ash, 30 cm")).build()));
+        let levels = [Key::Tab, Key::Enter, Key::Escape].map(|key| {
+            app.key(key);
+            app.view().levels().iter().skip(1).filter_map(|level| level.node).collect::<Vec<_>>()
+        });
+        let [tip, menu, again] = &levels;
+        assert!(tip.len() == 1 && menu.len() == 1 && tip != menu && tip == again, "{levels:?}");
+    }
+
+    /// What is beside nothing, or beside what isn't drawn, isn't either, and takes no focus.
+    #[test]
+    fn a_popover_without_its_trigger_does_not_show() {
+        let inner = || view::popover(view::text("")).content(view::button("Mend", Did::Mend));
+        let mut app = Used::new(|| page(inner().build()));
+        let next = around(&app.layout, "Next").target();
+        app.key(Key::Tab);
+        assert_eq!((app.view().levels().len(), app.kept.focus()), (1, next));
+        let below = || view::column().build().height_units(20.0);
+        let mut app = Used::new(|| {
+            let outer = view::popover(view::button("Open", Did::Open)).content(popover(true));
+            view::scroll().child(outer.build()).child(below())
+        });
+        assert_eq!(app.view().levels().len(), 3);
+        app.key(Key::End);
+        assert_eq!(app.view().levels().len(), 1);
     }
 
     /// Nothing in a tooltip can be pressed, whatever the app has there: Tab goes on past it.

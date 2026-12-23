@@ -7,9 +7,8 @@ use taffy::{Dimension, JustifyContent, LengthPercentage};
 
 use super::{Props, looks::*};
 use crate::{
-    Icon, Part, Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
-    press::{Does, Press},
+    Role,
+    layout::{At, Metrics, Surface, Tree},
 };
 
 impl Tree {
@@ -19,21 +18,16 @@ impl Tree {
         let filled = |fill| Surface { fill: Some(fill), ..Surface::default() };
         let (surface, role) = match node.text("variant") {
             Some("ghost") if disabled => (Surface::default(), Role::Faint),
-            _ if disabled => (filled(Role::Surface), Role::Faint),
+            _ if disabled => (QUIET, Role::Faint),
             _ if selected => (CHOSEN, Role::Text),
             Some("primary") => (filled(Role::Accent), Role::OnAccent),
             Some("danger") => (filled(Role::Danger), Role::OnAccent),
             Some("ghost") => (Surface::default(), Role::Accent),
             _ => (CONTROL, Role::Text),
         };
-        let chevron = match (node.flag("has-children"), node.flag("expanded")) {
-            (Some(false), _) => Some(ROOM),
-            (_, Some(true)) => Some(What::Icon(Icon::ChevronDown, role)),
-            (_, Some(false)) => Some(What::Icon(Icon::ChevronRight, role)),
-            (_, None) => None,
-        };
+        let chevron = chevron(node, role);
         let label = node.text("label").unwrap_or_default();
-        let mut style = self.control(node, at);
+        let mut style = self.control(node.layout, at);
         // The labels of those that expand line up.
         let justify = if chevron.is_some() { JustifyContent::FLEX_START } else { JustifyContent::CENTER };
         style.justify_content = style.justify_content.or(Some(justify));
@@ -41,10 +35,8 @@ impl Tree {
             (style.padding.left, style.padding.right) = (LengthPercentage::length(0.0), LengthPercentage::length(0.0));
             style.min_size.width = Dimension::length(CONTROL_LINES * line);
         }
-        let what = What::Box(Surface { radius: CONTROL_RADIUS * line, ..surface });
-        let press = Press::new(node.id, Part::Whole, Does::Activate).selected(selected);
-        let inside =
-            self.add(Item { press: (!disabled).then_some(press), ..Item::new(Some(node.id), what) }, style, at)?;
+        let surface = Surface { radius: CONTROL_RADIUS * line, ..surface };
+        let inside = self.pressed(node, selected, surface, style, at)?;
         if let Some(chevron) = chevron {
             self.icon(chevron, em, inside)?;
         }
@@ -58,7 +50,7 @@ mod tests {
     use s4_rui::{ButtonVariant, view};
 
     use super::*;
-    use crate::{Rect, view::testing::*};
+    use crate::{Icon, Rect, view::testing::*};
 
     /// Buttons are targets where they show, but for a disabled one, which is dimmed.
     #[test]
@@ -79,7 +71,7 @@ mod tests {
 
     #[test]
     fn a_button_sends_its_message() {
-        assert_eq!(pressed(|| view::row().button("One", 1).button("Two", 2), 1), Some(2));
+        assert_eq!(Used::new(|| view::row().button("One", 1).button("Two", 2)).press(1), Some(2));
     }
 
     /// A button's variant, and its being selected, are its surface and its label's colour.
@@ -93,7 +85,7 @@ mod tests {
             (button().variant(ButtonVariant::Primary), &[Role::Accent], Role::OnAccent),
             (button().variant(ButtonVariant::Danger), &[Role::Danger], Role::OnAccent),
             (button().variant(ButtonVariant::Ghost), &[], ghost),
-            (button().variant(ButtonVariant::Primary).selected(true), &[Role::Accent, Role::Raised], Role::Text),
+            (button().variant(ButtonVariant::Primary).selected(true), &[Role::Accent, Role::Chosen], Role::Text),
             (button().variant(ButtonVariant::Primary).disabled(true), &[Role::Surface], Role::Faint),
             (button().variant(ButtonVariant::Ghost).disabled(true), &[], Role::Faint),
         ] {
@@ -118,9 +110,8 @@ mod tests {
         let left = |label| rect_of(&layout, label)[0][0];
         assert!(left("Open") > EM && left("Open") == left("Closed") && left("Open") == left("Leaf"));
         let view = drawn(&layout, None);
-        let icons: Vec<_> = [Icon::ChevronDown, Icon::ChevronRight].map(Icon::uv).to_vec();
-        let shown: Vec<_> = level(&view).ink.iter().map(|quad| quad.uv).filter(|uv| icons.contains(uv)).collect();
-        assert_eq!(shown, icons);
+        let rows = |icon| -> Vec<f32> { icons(&view, icon).iter().map(|rect| (rect[0][1] / ROW).floor()).collect() };
+        assert_eq!([Icon::ChevronDown, Icon::ChevronRight].map(rows), [[0.0], [1.0]]);
     }
 
     /// A glyph alone is in a round button.

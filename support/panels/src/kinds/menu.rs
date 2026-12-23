@@ -39,7 +39,7 @@ impl Tree {
             press: Some(Press::new(node.id, Part::Whole, Does::Open)),
             ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..CONTROL }))
         };
-        let opener = self.add(opener, at.hug(self.control(node, at)), at)?;
+        let opener = self.add(opener, at.hug(self.control(node.layout, at)), at)?;
         let label = self.text(label, em, Role::Text);
         self.add(Item::new(None, label), Style { flex_grow: 1.0, ..Style::default() }, opener)?;
         self.icon(What::Icon(Icon::ChevronDown, Role::Text), em, opener)?;
@@ -92,7 +92,7 @@ impl Tree {
         let (size, role) = if heads { (SMALL * em, Role::Muted) } else { (em, shown_as(item, Role::Text)) };
         let press = (!heads && item.flag("disabled") != Some(true)).then(|| Press::item(menu.id, "select", index));
         let row = What::Box(Surface { radius: ROW_RADIUS * line, ..Surface::default() });
-        let mut style = self.control(item, at);
+        let mut style = self.control(item.layout, at);
         style.padding.left = LengthPercentage::length((BESIDE + indent) * ch);
         style.gap.width = LengthPercentage::length(BESIDE * ch);
         let row = self.add(Item { press, ..Item::new(Some(item.id), row) }, style, at)?;
@@ -115,6 +115,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::{DocumentStore, Limits, UiEvent};
     use s4_rui::{MenuItem, Node, view};
 
     use super::*;
@@ -171,6 +172,24 @@ mod tests {
             assert_eq!(app.key(Key::Enter), Some(index));
             assert_eq!(app.kept.focus().map(|target| target.part), Some(Part::Whole));
             assert_eq!(app.view().levels().len(), 1, "closed");
+        }
+    }
+
+    /// What is chosen in a menu, and that a dialog is to go, is sent at once or never; what is
+    /// chosen in a select is a value, which waits for room.
+    #[test]
+    fn what_asks_something_does_not_wait() {
+        let dialog = view::dialog::<()>().header(view::text("Sure?")).build();
+        let select = view::select(["Clay", "Loam"], 1, false, |_| ());
+        let menu = view::menu("Tools", vec![MenuItem::item("Plane")], |_| ());
+        for (root, presses, at_once) in [(dialog, 1, true), (menu, 2, true), (select, 2, false)] {
+            let (layout, mut kept, view) = shown(view::column().child(root));
+            kept.focus_on(Some(view.targets()[0].0));
+            let sent = (0..presses).filter_map(|_| layout.key(&layout.draw(&mut kept), &mut kept, Key::Enter));
+            assert_eq!(sent.count(), usize::from(at_once));
+            let focus = UiEvent::Focus { node: kept.focus().map(|on| on.node) };
+            kept.sent(&focus, 1, &DocumentStore::new(Limits::default()));
+            assert_eq!(kept.report().is_some(), !at_once);
         }
     }
 

@@ -14,7 +14,7 @@ impl Tree {
         let chosen = options().find(|&(at, _)| Some(at) == index).and_then(|(_, option)| option.text("text"));
         let value = Some(("index", index.map(|index| index as f64)));
         let rows = self.opener(node, chosen.unwrap_or_default(), value, at)?;
-        options().try_for_each(|(index, option)| self.row(node, "index", option, index, rows))
+        options().try_for_each(|(index, option)| self.row(node, "index", option, index, rows, Self::row_text))
     }
 }
 

@@ -17,6 +17,7 @@ use taffy::Size;
 use crate::{
     Kept, Rect,
     layout::{Item, Layout, Metrics},
+    view::visible,
 };
 
 /// How far a level is in front of the one it opened from, in the panel's pixels: at the
@@ -24,7 +25,8 @@ use crate::{
 /// than 30 isn't seen, and more than 60 disagrees with the reticle, which is as far as the
 /// panel.
 const RAISE: f32 = 40.0;
-/// The most levels a view has, the panel's own with them: each costs a frame some draws.
+/// The most levels a view has, the panel's own with them: each costs a frame some draws. Of
+/// more, those under what is over all else go first, and then the last toasts.
 const LEVELS: usize = 8;
 /// How far from the panel's edges what is over the rest keeps, at least, unless what it is
 /// beside is nearer to them; and how far it is from that, in lines.
@@ -106,22 +108,23 @@ impl Layout {
     /// panel's own first. And whether there are more than a view may have.
     pub(crate) fn stands(&self, kept: &Kept) -> (Vec<Stand>, bool) {
         let panel = Stand { root: None, end: self.items.len(), over: None, raise: 0.0, rank: 0, under: false };
-        let (mut stands, mut more, mut at) = (vec![panel], false, 0);
+        let focus = kept.focus().filter(|_| !kept.any_opened()).and_then(|focus| self.place(focus));
+        let (mut stands, mut at) = (vec![panel], 0);
         while let Some(item) = self.items.get(at) {
             let Some(over) = item.over else {
                 at += 1;
                 continue;
             };
+            let around = item.parent.and_then(|parent| self.items.get(parent));
             let shows = match over {
+                Over::Beside(_) if around.is_none_or(|around| visible(around.rect).is_none()) => false,
                 Over::All { .. } | Over::Corner | Over::Beside(While::There) => true,
-                Over::Beside(While::Open) => self.parent(at).is_some_and(|node| kept.opened(node)),
-                Over::Beside(While::Focused) => {
-                    let focus = kept.focus().filter(|_| !kept.any_opened()).and_then(|focus| self.place(focus));
-                    focus.is_some_and(|focus| item.parent < Some(focus) && focus < at)
+                Over::Beside(While::Open) => {
+                    around.and_then(|around| around.node).is_some_and(|node| kept.opened(node))
                 }
+                Over::Beside(While::Focused) => focus.is_some_and(|focus| item.parent < Some(focus) && focus < at),
             };
-            more |= shows && stands.len() >= LEVELS;
-            if !shows || stands.len() >= LEVELS {
+            if !shows {
                 at = item.end.max(at + 1);
                 continue;
             }
@@ -141,7 +144,15 @@ impl Layout {
         // The last such, so that what is over it, or in it, is not under it.
         let top = stands.iter().rposition(is_top).unwrap_or_default();
         stands.iter_mut().take(top).for_each(|stand| stand.under = true);
-        (stands, more)
+        let more = stands.len().saturating_sub(LEVELS);
+        let mut left = more;
+        stands.retain(|stand| {
+            let goes = left > 0 && stand.under && stand.root.is_some();
+            left -= usize::from(goes);
+            !goes
+        });
+        stands.truncate(LEVELS);
+        (stands, more > 0)
     }
 
     /// The items that are on `stand`, by index, in the order of the tree.
@@ -170,11 +181,6 @@ impl Layout {
         let top = stands.iter().find(|stand| !stand.under)?;
         let root = top.root?;
         Some((self.items.get(root)?.node?, root..top.end))
-    }
-
-    /// The node of the item that `items[at]` is in.
-    fn parent(&self, at: usize) -> Option<NodeId> {
-        self.items.get(self.items.get(at)?.parent?)?.node
     }
 }
 

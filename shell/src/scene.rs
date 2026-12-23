@@ -910,12 +910,14 @@ pub(crate) mod tests {
     #[test]
     fn a_frame_draws_level_by_level_and_the_reticle_last() {
         let time = Duration::from_secs(9);
+        let knob = Moving { solid: 0..1, ink: 0..1, motion: Motion::Goes(7), left: 5.0 };
         let quads =
             |panel, raise, uv| placed(panel, raise, &[Quad { rect: [[0.0; 2], [9.0; 2]], uv, color: [255; 4] }]);
         let level = |panel, raise| Level {
             panel,
             solid: quads(panel, raise, SOLID),
             ink: quads(panel, raise, RING),
+            moving: vec![(knob.clone(), Went::default())],
             ..Level::default()
         };
         let views = [vec![level(0, 0.0), level(0, 40.0)], vec![level(3, 0.0)]];
@@ -928,7 +930,7 @@ pub(crate) mod tests {
             (true, false, vec![&a[1].ink]),
             (true, true, vec![&RETICLE[..]]),
         ];
-        // None of it copied, as nothing moves.
+        // None of it copied, as nothing moves: a knob is where it goes.
         for (Run { blended, on_head, parts }, expected) in scene.runs().iter().zip(&expected) {
             assert_eq!((*blended, *on_head, parts.len()), (expected.0, expected.1, expected.2.len()));
             assert!(parts.iter().zip(&expected.2).all(|(part, expected)| std::ptr::eq(&part[..], *expected)));
