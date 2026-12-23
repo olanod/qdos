@@ -27,8 +27,9 @@ pub(crate) struct Typing {
     /// moves the caret there, until Escape, Enter where it begins no line, a key or a select
     /// that takes the focus to what is no field, or a select in another view. Nothing else ends
     /// it, as they may not have seen it: until then the keys are for this view, wherever the head
-    /// turns, and neither the gaze nor the app moves the focus. If the field or the app has gone
-    /// the keys are for none, and Enter ends nothing, as it may be to begin a line.
+    /// turns, and neither the gaze nor the app moves the focus. Once the field has gone
+    /// ([`Layout::field_gone`](crate::Layout::field_gone)) the next press ends it, whichever it is,
+    /// and is lost.
     pub on: bool,
 }
 

@@ -118,7 +118,7 @@ impl Key {
 impl Layout {
     /// Does what `key` asks of `view`, drawn of this layout: moves the focus of `kept`, or
     /// presses the target it is on, if it shows. What to send the app, once it has all that
-    /// `kept` is to report.
+    /// `kept` is to report. Not for a key in a field that has gone (`Layout::field_gone`).
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         let focus = kept.focus();
         let shown = focus.filter(|&target| view.shows(target));
@@ -129,28 +129,12 @@ impl Layout {
             }
             (Some((node, field)), _) if kept.type_key(node, field, self.version, key) => return None,
             // In a field that something came over, these only end the typing, as Escape does.
-            (Some(_), Key::Enter) | (_, Key::Tab | Key::BackTab)
+            (Some(_), Key::Enter | Key::Tab | Key::BackTab)
                 if kept.typing() && !self.presses(kept).iter().any(|press| Some(press.target) == focus) =>
             {
                 kept.set_typing(false);
                 return None;
             }
-            // Those are for no other than a field, and once it has gone for none. Enter ends
-            // nothing then: it may be to begin a line, which is not to go elsewhere.
-            (
-                None,
-                Key::Char(_)
-                | Key::Space
-                | Key::Backspace
-                | Key::Delete
-                | Key::Up
-                | Key::Down
-                | Key::Left
-                | Key::Right
-                | Key::Home
-                | Key::End
-                | Key::Enter,
-            ) if kept.typing() => return None,
             _ => {}
         }
         if let Some(press) = shown.and_then(|target| self.press(target)?.by(key)) {
