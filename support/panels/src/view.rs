@@ -31,7 +31,7 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
     layout::{Disc, Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     measure,
     over::{EDGE, GAP, Over, Stand},
@@ -222,7 +222,9 @@ impl Pen {
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
             // A field's text is not the layout's to say.
-            What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
+            What::Clip | What::Scroll | What::Volume | What::Field(_) => {
+                self.surface(rect, &Surface::default(), ground, focused)
+            }
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content),
             What::Plot(plot) => self.plot(plot, content, ground),
@@ -590,10 +592,11 @@ impl Drawing<'_> {
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
-            let within = Inside { value, target: target.or(within.target), ..within };
+            let within = Inside { value, target: target.or(within.target.filter(|_| !item.off)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
-            if target.is_some() && i >= pressed_end {
+            // What is in one that goes around others may show with some of them.
+            if target.is_some_and(|target| target.part != Part::Around) && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
             }
             let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
@@ -624,7 +627,7 @@ impl Drawing<'_> {
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
-            if let Some(rect) = shown.filter(|_| holds) {
+            if let Some(rect) = shown.filter(|_| holds || item.off) {
                 self.pen.level.hits.push((rect, within.target));
             }
             self.view.targets.extend(target.map(|target| (target, shown)));

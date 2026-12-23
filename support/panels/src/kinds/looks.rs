@@ -125,8 +125,18 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
     }
 
-    /// Adds `node`, a button, on `surface`: to press, unless it is disabled, and where the
-    /// keys enter its group if it is `selected`. Where what is on it goes.
+    /// Gives `node`, on `surface` and set by `style`, a list's row's corners, and the room around
+    /// what is in it if the app does not say how much.
+    pub(super) fn as_row(&self, node: &WidgetInstance, surface: &mut Surface, style: &mut Style) {
+        let Metrics { ch, line, .. } = self.metrics;
+        surface.radius = ROW_RADIUS * line;
+        if node.layout.padding == Insets::default() {
+            style.padding = padding(BESIDE * ch, ABOVE * line);
+        }
+    }
+
+    /// Adds `node`, a button, on `surface`: to press, and where the keys enter its group if it is
+    /// `selected`. Where what is on it goes.
     pub(super) fn pressed(
         &mut self,
         node: &WidgetInstance,
@@ -136,8 +146,7 @@ impl Tree {
         at: At,
     ) -> Option<At> {
         let press = Press::new(node.id, Part::Whole, Does::Activate).selected(selected);
-        let press = (node.flag("disabled") != Some(true)).then_some(press);
-        self.add(Item { press, ..Item::new(Some(node.id), What::Box(surface)) }, style, at)
+        self.add(Item { press: Some(press), ..Item::new(Some(node.id), What::Box(surface)) }, style, at)
     }
 
     /// Adds `item`, a box to press, as wide as a control is high, `icon` in its middle.

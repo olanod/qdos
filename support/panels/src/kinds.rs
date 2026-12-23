@@ -12,6 +12,7 @@ use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size,
 use crate::{
     Icon, Role,
     layout::{At, Item, Motion, Slice, Surface, Tree, What},
+    press::Does,
 };
 pub(crate) use looks::CONTROL_LINES;
 use looks::{HEADING, SMALL, shown_as, square};
@@ -123,10 +124,15 @@ impl Tree {
         }
     }
 
-    /// A column, or a row, of what is in `node`.
+    /// A column, or a row, of what is in `node`: with room around that, as a list's row has, if
+    /// it is to press.
     fn column(&mut self, node: &WidgetInstance, direction: FlexDirection, at: At) -> Option<()> {
-        let style = Style { flex_direction: direction, ..self.style(node.layout, at) };
-        let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
+        let (mut surface, mut style) = (Surface::default(), self.style(node.layout, at));
+        style.flex_direction = direction;
+        if node.interaction.invoke.is_some() {
+            self.as_row(node, &mut surface, &mut style);
+        }
+        let inside = self.add(Item::new(Some(node.id), What::Box(surface)), style, at)?;
         self.children(node, inside)
     }
 
@@ -151,14 +157,16 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, faint if it is disabled, or else a link if it has an address. Its `align` is that
-    /// of its lines.
+    /// A text, faint if it is disabled, or else a link if it has an address; or one if it names a
+    /// command. Its `align` is that of its lines.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
         }
-        if let Some(href) = node.text("href").filter(|_| node.flag("disabled") != Some(true)) {
-            return self.link(node, href, at);
+        let href = node.text("href").filter(|_| node.flag("disabled") != Some(true));
+        let command = node.interaction.invoke.as_ref().map(|_| Does::Activate);
+        if let Some(does) = href.map(|href| Does::Follow(href.into())).or(command) {
+            return self.link(node, does, at);
         }
         let text = node.text("text").unwrap_or_default();
         let text = self.aligned(text, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);

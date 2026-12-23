@@ -9,7 +9,7 @@ use panels::{Key, SWING};
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
     s4_rui::{
-        ButtonVariant, ChartKind, ChartSeries, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection,
+        ButtonVariant, ChartKind, ChartSeries, Command, Id, ListItem, MenuItem, Node, NodeBuilder, Side, SortDirection,
         TableCell, TableRow, Tone, extension, view,
     },
 };
@@ -54,6 +54,9 @@ fn views_are_drawn_as_pictures() {
         ("chart-lines", drawn_as(lines(), None)),
         ("chart-series", drawn_as(many_series(), None)),
         ("chart-small", drawn_as(small_charts(), None)),
+        ("commands-focused", drawn_as(beds(), Some(0))),
+        ("commands-row-focused", drawn_as(beds(), Some(2))),
+        ("commands-text-focused", drawn_as(beds(), Some(4))),
         ("dialog", drawn_as(bench(), None)),
         ("dialog-high", drawn_as(terms(), None)),
         ("dialog-aside", aside(drawn_as(bench(), None))),
@@ -579,6 +582,33 @@ fn cards() -> Node<()> {
                 .child(folder("Tool shelf", "Who has which tool, and until when", view::badge("New", Tone::Neutral)))
         })
         .row(|row| row.gap(1.0).child(download.build().grow(1.0)).child(loading.build().grow(1.0)))
+        .into()
+}
+
+/// Cards and rows that run a command, one with a button in it, and what is disabled.
+fn beds() -> Node<()> {
+    let command = |id: &str, on| Command::new(id, id, ()).unwrap().enabled(on);
+    let card = |name: &'static str, does: &'static str, runs| {
+        let water = view::button("Water", ()).disabled(runs == "closed").build();
+        let body = view::column().gap(0.5).text(does).child(view::row().child(water));
+        let card = view::card().header(view::text(name)).body(body).build();
+        card.grow(1.0).width_units(24.0).invoke(runs).unwrap()
+    };
+    let row = |name: &'static str, does: &'static str| {
+        let row = view::row().gap(1.5).align(CrossAlign::Center).invoke("open").unwrap();
+        row.child(view::avatar(name, Tone::Neutral, None)).column(|column| column.text(name).text(does))
+    };
+    page("Beds")
+        .command(command("open", true))
+        .unwrap()
+        .command(command("closed", false))
+        .unwrap()
+        .row(|row| {
+            row.gap(1.0).child(card("Beans", "Sown in May", "open")).child(card("Peas", "Not yet sown", "closed"))
+        })
+        .child(view::column().child(row("Ada Moss", "Keeps the beans")).child(row("Nina Brook", "Keeps the peas")))
+        .child(view::text("All that was sown").invoke("open").unwrap())
+        .child(view::text("All that was eaten").invoke("closed").unwrap())
         .into()
 }
 

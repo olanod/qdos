@@ -1,6 +1,7 @@
-//! `s4.text` with an address, `href`: a link, a text to press, in the accent and with a
-//! chevron after it, so that it is not told by its colour alone. Pressed, it sends the app
-//! the address, as S4's own client does; one that is disabled is but a text.
+//! `s4.text` with an address, `href`, or that names a command: a link, a text to press, in the
+//! accent and with a chevron after it, so that it is not told by its colour alone. Pressed, it
+//! sends the app the address, as S4's own client does, or runs the command; one whose address
+//! is disabled is but a text, and one whose command is, a faint link.
 
 use s4_protocol::{CrossAlign, WidgetInstance};
 use taffy::{AlignItems, JustifyContent};
@@ -13,9 +14,10 @@ use crate::{
 };
 
 impl Tree {
-    pub(super) fn link(&mut self, node: &WidgetInstance, href: &str, at: At) -> Option<()> {
+    pub(super) fn link(&mut self, node: &WidgetInstance, does: Does, at: At) -> Option<()> {
         let link = What::Box(Surface { radius: CONTROL_RADIUS * self.metrics.line, ..Surface::default() });
-        let press = Some(Press::new(node.id, Part::Whole, Does::Follow(href.into())));
+        let press = Some(Press::new(node.id, Part::Whole, does));
+        let role = if self.is_off(node) { Role::Faint } else { Role::Accent };
         let mut style = at.hug(self.control(node.layout, at));
         // As a text's lines do, it goes over in the room there is: in its box, or else with it.
         let over = match node.layout.align {
@@ -31,9 +33,9 @@ impl Tree {
         }
         let inside = self.add(Item { press, ..Item::new(Some(node.id), link) }, style, at)?;
         let size = at.size * self.metrics.em;
-        let text = self.aligned(node.text("text").unwrap_or_default(), size, Role::Accent, node.layout.align);
+        let text = self.aligned(node.text("text").unwrap_or_default(), size, role, node.layout.align);
         self.part(text, inside)?;
-        self.icon(What::Icon(Icon::ChevronRight, Role::Accent), size, inside)
+        self.icon(What::Icon(Icon::ChevronRight, role), size, inside)
     }
 }
 

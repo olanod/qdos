@@ -47,9 +47,11 @@ use taffy::{
 };
 
 use crate::{
-    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure,
+    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
+    commands::{self, Commands},
+    cut, measure,
     over::{EDGE, Over},
-    press::Press,
+    press::{Does, Press},
     wrap,
 };
 
@@ -132,6 +134,7 @@ impl Layout {
             items: Vec::new(),
             nodes: Vec::new(),
             metrics,
+            commands: commands::named(&document.root),
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
             cut: 0,
@@ -569,6 +572,8 @@ pub(crate) struct Item {
     /// scroll.
     pub rect: Rect,
     pub content: Rect,
+    /// Whether it is no target, nor what it is in through it, as its node is disabled.
+    pub off: bool,
     pub starved: bool,
 }
 
@@ -589,6 +594,7 @@ impl Item {
             end: 0,
             rect: empty,
             content: empty,
+            off: false,
             starved: false,
         }
     }
@@ -710,6 +716,8 @@ pub(crate) struct Tree {
     items: Vec<Item>,
     nodes: Vec<Node>,
     pub metrics: Metrics,
+    /// Those not yet given to the first item of the node that names them.
+    commands: Commands,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,
@@ -746,7 +754,8 @@ impl Tree {
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where
     /// what is in it goes. None if the layout is full.
-    pub fn add(&mut self, mut entry: Item, style: Style, at: At) -> Option<At> {
+    pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<At> {
+        let mut entry = self.commanded(entry);
         let item = self.items.len();
         if item >= MAX_ITEMS {
             self.cut += 1;
@@ -766,7 +775,7 @@ impl Tree {
             text.one_line = at.one_line;
         }
         let press = entry.press.map(|press| match press.target.part {
-            Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
+            Part::Whole | Part::Around => Press { group: at.group.unwrap_or(press.group), ..press },
             _ => press,
         });
         self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
@@ -783,6 +792,26 @@ impl Tree {
             parent.children.push(taffy::NodeId::from(item));
         }
         Some(inside)
+    }
+
+    /// `item`, to press as the document says of its node, if it is the first of it and says so
+    /// at all: it runs a command where it would activate the node, or do nothing; or, if it is
+    /// disabled, neither. What else its kind of widget does, as to open, it still does.
+    fn commanded(&mut self, mut item: Item) -> Item {
+        let Some((node, runs)) = item.node.and_then(|node| self.commands.remove_entry(&node)) else { return item };
+        item.press = match (item.press.take(), runs) {
+            (Some(own), runs) if own.does == Does::Activate => runs.map(|does| Press { does, ..own }),
+            (None, Some(does)) => Some(Press::new(node, Part::Around, does)),
+            (own, _) => own,
+        };
+        // A text that is disabled is as any other.
+        item.off = item.press.is_none() && item.what.text().is_none();
+        item
+    }
+
+    /// Whether pressing `node`, not yet added, does nothing, as it is disabled or its command is.
+    pub fn is_off(&self, node: &WidgetInstance) -> bool {
+        self.commands.get(&node.id) == Some(&None)
     }
 
     /// Whether a node `at` its place is too deep to be added, with all that is in it.

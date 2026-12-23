@@ -23,6 +23,7 @@ pub use press::{Part, Target, Way};
 pub use role::Role;
 pub use view::{Gaze, Level, Moving, View};
 
+mod commands;
 mod kept;
 mod keys;
 mod kinds;
