@@ -1,10 +1,9 @@
 //! What the renderer keeps of a view from one layout of its document to the next: where
-//! the user is in it. The layout says what the app says, and this what the user does
-//! with it, which changes how the layout is drawn, never the layout.
+//! the user is in it. The layout is what the app says, and this is what the user does with
+//! it, which changes how the layout is drawn, never the layout.
 //!
-//! It is kept by node. A node's id is its place unless its app keys it, so after
-//! an item before it goes, it may name the next one: the focus's ring shows where the
-//! focus is. The focus and the scrolls stay all the same while the node's meaning, its
+//! It is kept by node. A node's id is its place unless its app keys it, so after an item
+//! before it goes, it may name the next one: the focus's ring shows where the focus is. The focus and the scrolls stay all the same while the node's meaning, its
 //! generation, changes, as a button's does when a press changes its label, and a list's
 //! when it gains a row. A value the user gave a node is another thing: it stays no
 //! longer than the node means the same.
@@ -42,11 +41,12 @@ struct Given {
     generation: Option<u64>,
 }
 
-/// How far a scroll is scrolled, in pixels, down, and the row of a list selected in it.
+/// How far a scroll is scrolled, in pixels, down, and what was last revealed in it, as the
+/// selected row of a list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Scrolled {
     pub offset: f32,
-    pub selected: Option<u64>,
+    pub revealed: Option<Target>,
 }
 
 impl Kept {
@@ -84,10 +84,13 @@ impl Kept {
     /// Goes on with `layout`, a newer one of the view: the focus is where the document
     /// says once it moves it to a node, and else stays on its target while the layout has
     /// it. The app is not told of what it did itself.
-    pub fn go_on(&mut self, layout: &Layout) {
+    pub(crate) fn go_on(&mut self, layout: &Layout) {
         let asks = layout.asked.is_some() && layout.asked != self.asked;
         self.asked = layout.asked;
-        let to = if asks { layout.focus } else { self.focus.filter(|&target| layout.press(target).is_some()) };
+        let to = match layout.asked.filter(|_| asks) {
+            Some(node) => layout.entry(node),
+            None => self.focus.filter(|&target| layout.press(target).is_some()),
+        };
         if to != self.focus {
             self.focus_on(to);
             self.told = to.map(|target| target.node);
@@ -95,7 +98,7 @@ impl Kept {
     }
 
     /// What the app is to know that it was not told: the node the focus is on.
-    pub fn reports(&self) -> Option<UiEvent> {
+    pub fn report(&self) -> Option<UiEvent> {
         let node = self.focus.map(|target| target.node);
         (node != self.told).then_some(UiEvent::Focus { node })
     }

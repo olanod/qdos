@@ -2,14 +2,14 @@
 //! collection starts. The selected one is chosen, with a check at its end.
 //! The height of the collection's own scroll is dropped.
 
-use s4_protocol::{Value, WidgetInstance};
+use s4_protocol::WidgetInstance;
 use taffy::Style;
 
 use super::{Props, looks::*};
 use crate::{
-    Icon, Part, Role,
+    Icon, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
-    press::{Does, Press},
+    press::Press,
 };
 
 impl Tree {
@@ -21,19 +21,20 @@ impl Tree {
         let inside = self.add(Item { value, ..Item::new(Some(node.id), What::Scroll) }, self.scroll(node, at), at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
         rows.try_for_each(|(row, index)| {
-            let press = Press::new(node.id, Part::Item(index), Does::Act("selected", Value::from(index)));
-            self.row(row, index as f64, Press { selected: selected == Some(index), ..press }, inside)
+            let press = Press::item(node.id, "selected", index).selected(selected == Some(index));
+            self.row(row, index as f64, press, inside)
         })
     }
 
-    /// A row of its list, which `press` selects, and which is selected while the list's
-    /// value is `index`. The room for its check is kept while it is not, so that a list does
+    /// A row of its list, which `press` selects, and which is chosen while the list's value
+    /// is `index`; a scroll reveals the one the app selects. The room for its check is kept while it is not, so that a list does
     /// not widen as its selection moves.
     fn row(&mut self, node: &WidgetInstance, index: f64, press: Press, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
         let on = Some((index..=index, surface(CHOSEN)));
-        let row = Item { press: Some(press), on, ..Item::new(Some(node.id), surface(Surface::default())) };
+        let what = surface(Surface::default());
+        let row = Item { reveal: press.selected, press: Some(press), on, ..Item::new(Some(node.id), what) };
         let inside = self.add(row, self.control(node, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, Role::Text);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
@@ -44,11 +45,11 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{DocumentStore, Limits};
+    use s4_protocol::{DocumentStore, Limits, UiEvent, Value, VirtualizationSpec};
     use s4_rui::{ListItem, view};
 
     use super::*;
-    use crate::{Kept, Key, Quad, view::testing::*};
+    use crate::{Kept, Key, Part, Quad, view::testing::*};
 
     /// A list's rows are two lines each, in order; the selected one has a check
     /// at its end, where the others leave room for one; and each row is a target at its
@@ -71,8 +72,26 @@ mod tests {
         assert!(near(ends[0], ends[1]) && ends[0] < *left && *right < WIDTH, "{ends:?} {checks:?}");
         let list = list_of(&layout);
         assert_eq!(rows(&view), [0, 1, 2]);
-        let targets: Vec<_> = view.targets().iter().map(|spot| spot.target).collect();
+        let targets: Vec<_> = view.targets().iter().map(|&(target, _)| target).collect();
         assert_eq!(targets, (0..3).map(|index| row(list, index)).collect::<Vec<_>>());
+    }
+
+    /// A row pressed sends its index in the whole collection, of which the list may have
+    /// only some, from where they start.
+    #[test]
+    fn a_row_sends_its_index() {
+        let items = || ["Mercury", "Venus", "Earth"].map(ListItem::new).to_vec();
+        assert_eq!(pressed(|| view::list(items(), std::convert::identity).build(), 2), Some(2));
+        let mut list = s4_rui::View::new(view::list(items(), |_| ()).build()).into_protocol();
+        let (start, total) = (1000, 5000);
+        list.children[0].virtualization =
+            Some(VirtualizationSpec { start, total, exact: true, estimated_item_extent: 2.0, epoch: 1 });
+        let layout = laid_out(&committed(list));
+        let mut kept = Kept::default();
+        let view = redrawn(&layout, Some(row(list_of(&layout), 1002)), &mut kept);
+        assert_eq!(view.targets()[2].0.part, Part::Item(1002));
+        let Some(UiEvent::Action { value, .. }) = layout.key(&view, &mut kept, Key::Enter) else { panic!() };
+        assert_eq!(value, Value::from(1002u64));
     }
 
     /// A row pressed is the one with the check, until the app answers.

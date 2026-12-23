@@ -38,7 +38,7 @@ use taffy::{
     TraversePartialTree, compute_cached_layout, compute_flexbox_layout, compute_leaf_layout, compute_root_layout,
 };
 
-use crate::{Icon, LINE_HEIGHT, Rect, Role, Target, press::Press, wrap};
+use crate::{Icon, LINE_HEIGHT, Part, Rect, Role, Target, press::Press, wrap};
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
 /// four for each node of the largest document an app may send.
@@ -73,10 +73,8 @@ pub struct Layout {
     /// The panel, from (0, 0) to its size in pixels, and the most quads drawn of it.
     pub(crate) panel: Rect,
     pub(crate) max_quads: usize,
-    /// The node the document puts the focus on, if any, and the target it means: on a
-    /// list, its selected row, or else its first.
+    /// The node the document puts the focus on, if any.
     pub(crate) asked: Option<NodeId>,
-    pub(crate) focus: Option<Target>,
     /// How many texts and nodes were cut, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
@@ -156,13 +154,11 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        let mut layout = Self { items, asked: document.focus, cut, starved, ..Self::empty(viewport) };
-        layout.focus = document.focus.and_then(|node| layout.entry(node));
-        (layout, work)
+        (Self { items, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
 
     /// What the user can press, in the order of the tree.
-    fn presses(&self) -> impl Iterator<Item = &Press> {
+    pub(crate) fn presses(&self) -> impl Iterator<Item = &Press> {
         self.items.iter().filter_map(|item| item.press.as_ref())
     }
 
@@ -311,12 +307,14 @@ pub(crate) struct Item {
     /// The node of the document it shows, if it is not a part of one.
     pub node: Option<NodeId>,
     pub what: What,
-    /// What a user presses on it, if anything.
+    /// What a user presses on it, if anything; and whether a scroll it is in shows it once
+    /// it is new there, as a list's selected row.
     pub press: Option<Press>,
+    pub reveal: bool,
     /// The value of its node, which the user gives it: by the action of this name, and
     /// what it is in the document. What is `on` in the item goes by it.
     pub value: Option<(&'static str, f64)>,
-    /// What it is instead while the value it goes by, as the user last gave it, is one of
+    /// What it is instead, while the value it goes by, as the user last gave it, is one of
     /// these.
     pub on: Option<(RangeInclusive<f64>, What)>,
     /// The item it is in, and one past the last item in it.
@@ -337,6 +335,7 @@ impl Item {
             node,
             what,
             press: None,
+            reveal: false,
             value: None,
             on: None,
             parent: None,
@@ -379,8 +378,7 @@ impl At {
 
     /// Here, in the zone `node` is for the keys, if it is one. In S4's composite all that
     /// is pressed is of its group, one stop for Tab, which the arrows walk; in a region,
-    /// and in the document's root whatever it says, as in S4's own navigator, each is its
-    /// own.
+    /// and in the document's root whatever it says, each is its own.
     pub fn zoned(self, node: &WidgetInstance) -> Self {
         let group = match node.interaction.navigation.as_ref().map(|zone| zone.mode) {
             Some(NavigationMode::Composite) if self.parent.is_some() => Some(node.id),
@@ -450,7 +448,10 @@ impl Tree {
             aligned: style.align_items.is_some(),
             ..at
         };
-        let press = entry.press.map(|press| Press { group: at.group.unwrap_or(press.group), ..press });
+        let press = entry.press.map(|press| match press.target.part {
+            Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
+            Part::Item(_) => press,
+        });
         self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
         let placed = Placed::with_order(0);
         self.nodes.push(Node {

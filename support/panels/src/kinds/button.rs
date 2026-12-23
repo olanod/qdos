@@ -42,7 +42,7 @@ impl Tree {
             style.min_size.width = Dimension::length(CONTROL_LINES * line);
         }
         let what = What::Box(Surface { radius: CONTROL_RADIUS * line, ..surface });
-        let press = Press { selected, ..Press::new(node.id, Part::Whole, Does::Activate) };
+        let press = Press::new(node.id, Part::Whole, Does::Activate).selected(selected);
         let inside =
             self.add(Item { press: (!disabled).then_some(press), ..Item::new(Some(node.id), what) }, style, at)?;
         if let Some(chevron) = chevron {
@@ -58,7 +58,7 @@ mod tests {
     use s4_rui::{ButtonVariant, view};
 
     use super::*;
-    use crate::{Rect, Spot, view::testing::*};
+    use crate::{Rect, view::testing::*};
 
     /// Buttons are targets where they show, but for a disabled one, which is dimmed.
     #[test]
@@ -71,10 +71,15 @@ mod tests {
         let view = drawn(&layout, None);
         assert_eq!(view.target(middle(on.rect)), Some(whole(node)));
         assert_eq!(view.target(middle(off.rect)), None);
-        assert_eq!(view.targets(), [Spot { target: whole(node), group: node, shown: Some(on.rect) }]);
+        assert_eq!(view.targets(), [(whole(node), Some(on.rect))]);
         assert_eq!(fills(&view), [Role::Panel, Role::Border, Role::Raised, Role::Surface].map(Role::color));
         let labels = |role: Role| level(&view).ink.iter().filter(|quad| quad.color == role.color()).count();
         assert_eq!((labels(Role::Text), labels(Role::Faint)), (2 + 1, 3));
+    }
+
+    #[test]
+    fn a_button_sends_its_message() {
+        assert_eq!(pressed(|| view::row().button("One", 1).button("Two", 2), 1), Some(2));
     }
 
     /// A button's variant, and its being selected, are its surface and its label's colour.

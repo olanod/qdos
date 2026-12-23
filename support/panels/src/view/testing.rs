@@ -7,7 +7,7 @@ use s4_protocol::{
 use s4_rui::Node;
 
 use super::*;
-use crate::{layout::Item, max_quads};
+use crate::{Key, Part, layout::Item, max_quads};
 
 /// A panel 40 `ch` across and 12 lines down: a `ch` is 16 pixels, a line 31, and the
 /// body's em 25.
@@ -61,6 +61,22 @@ pub(crate) fn drawn(layout: &Layout, focus: Option<Target>) -> View {
 pub(crate) fn redrawn(layout: &Layout, focus: Option<Target>, kept: &mut Kept) -> View {
     kept.focus_on(focus);
     layout.draw(kept)
+}
+
+/// `root` laid out, and drawn.
+pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
+    let (layout, mut kept) = (laid_out(&document(root)), Kept::default());
+    let view = layout.draw(&mut kept);
+    (layout, kept, view)
+}
+
+/// The message the app of `root` gets as the target `n` of it is pressed.
+pub(crate) fn pressed<M: Clone + 'static, N: Into<Node<M>>>(root: impl Fn() -> N, n: usize) -> Option<M> {
+    let app = || s4_rui::View::new(root());
+    let (layout, mut kept) = (laid_out(&committed(app().into_protocol())), Kept::default());
+    let (target, _) = layout.draw(&mut kept).targets()[n];
+    let view = redrawn(&layout, Some(target), &mut kept);
+    app().dispatch(layout.key(&view, &mut kept, Key::Enter)?)
 }
 
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.

@@ -28,10 +28,9 @@ use std::collections::BTreeMap;
 use s4_protocol::NodeId;
 
 use crate::{
-    Color, Kept, Part, Quad, ROUND, Rect, Role, SOLID, Target,
+    Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
     kept::Scrolled,
     layout::{Layout, Surface, Text, What},
-    press::Press,
     quads,
 };
 
@@ -74,20 +73,11 @@ pub struct Level {
     inked: Vec<Rect>,
 }
 
-/// A target as it is drawn: the node whose group it is of, which Tab stops at once, and
-/// where it shows, if it does.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Spot {
-    pub target: Target,
-    pub group: NodeId,
-    pub shown: Option<Rect>,
-}
-
 /// A layout drawn.
 #[derive(Debug, Default)]
 pub struct View {
     levels: Vec<Level>,
-    targets: Vec<Spot>,
+    targets: Vec<(Target, Option<Rect>)>,
     /// The volumes that show whole, and where.
     volumes: Vec<(NodeId, Rect)>,
     cut: bool,
@@ -99,8 +89,8 @@ impl View {
         &self.levels
     }
 
-    /// Every target, in the order of the tree.
-    pub fn targets(&self) -> &[Spot] {
+    /// Every target, in the order of the tree, and where it shows, if it does.
+    pub fn targets(&self) -> &[(Target, Option<Rect>)] {
         &self.targets
     }
 
@@ -260,10 +250,10 @@ struct Inside {
     value: Option<f64>,
 }
 
-/// Something to press, drawn whole or not at all: one past the last item in it, and
-/// how much was drawn before it.
+/// How much was drawn before something to press, which is drawn whole or not at all, and
+/// one past the last item in it.
 #[derive(Default)]
-struct Whole {
+struct Before {
     end: usize,
     solid: usize,
     ink: usize,
@@ -272,10 +262,11 @@ struct Whole {
 }
 
 impl Layout {
-    /// Draws the layout with the focus and the scrolls where `kept` has them, the scrolls
-    /// moved to show the focus if it moved, or a list's selected row if it is another,
-    /// and keeps how far they are now.
+    /// Draws the layout with the focus and the scrolls where `kept` has them, gone on with
+    /// if the layout is a newer one ([`Kept::go_on`]): the scrolls moved to show the focus
+    /// if it moved, or a list's selected row if it is another. Keeps how far they are now.
     pub fn draw(&self, kept: &mut Kept) -> View {
+        kept.go_on(self);
         let panel = self.panel;
         let [[left, top], [right, bottom]] = panel;
         let area = (right - left) * (bottom - top);
@@ -293,7 +284,7 @@ impl Layout {
         let offsets = self.offsets(focused.filter(|_| kept.moved), &mut kept.scrolls);
         (kept.moved, kept.given) = (false, false);
         let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
-        let mut whole = Whole::default();
+        let mut before = Before::default();
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
             let on_panel = Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None };
@@ -305,10 +296,10 @@ impl Layout {
             let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             let target = item.target();
-            if target.is_some() && i >= whole.end {
+            if target.is_some() && i >= before.end {
                 let Level { solid, ink, hits, .. } = &pen.level;
                 let [solid, ink, hits, targets] = [solid.len(), ink.len(), hits.len(), view.targets.len()];
-                whole = Whole { end: item.end, solid, ink, hits, targets };
+                before = Before { end: item.end, solid, ink, hits, targets };
             }
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
@@ -319,11 +310,11 @@ impl Layout {
                     shown = visible(intersect(rect, clip));
                 } else {
                     (full, view.cut) = (true, true);
-                    if i < whole.end {
-                        pen.level.solid.truncate(whole.solid);
-                        pen.level.ink.truncate(whole.ink);
-                        pen.level.hits.truncate(whole.hits);
-                        view.targets.iter_mut().skip(whole.targets).for_each(|spot| spot.shown = None);
+                    if i < before.end {
+                        pen.level.solid.truncate(before.solid);
+                        pen.level.ink.truncate(before.ink);
+                        pen.level.hits.truncate(before.hits);
+                        view.targets.iter_mut().skip(before.targets).for_each(|(_, shown)| *shown = None);
                     }
                 }
             }
@@ -331,9 +322,7 @@ impl Layout {
             if let Some(rect) = shown.filter(|_| target.is_some() || covers) {
                 pen.level.hits.push((rect, target));
             }
-            if let Some(&Press { target, group, .. }) = item.press.as_ref() {
-                view.targets.push(Spot { target, group, shown });
-            }
+            view.targets.extend(target.map(|target| (target, shown)));
             inside.push(match (what, item.node) {
                 (What::Volume, Some(node)) => {
                     if !item.starved && visible(rect).is_some_and(|rect| intersect(rect, clip) == rect) {
@@ -362,31 +351,27 @@ impl Layout {
     }
 
     /// How far each item's scroll is scrolled, by item, from where `scrolls` says;
-    /// moved to show the item `reveal` in it, or else the selected row in it if
+    /// moved to show the item `focused` in it, or else what is to be revealed in it if
     /// that changed. Inner scrolls move first, so that an outer one shows the item
     /// as it shows in them. Keeps in `scrolls` how far they are now.
-    fn offsets(&self, reveal: Option<usize>, scrolls: &mut BTreeMap<NodeId, Scrolled>) -> Vec<f32> {
+    fn offsets(&self, focused: Option<usize>, scrolls: &mut BTreeMap<NodeId, Scrolled>) -> Vec<f32> {
         let mut offsets = vec![0.0; self.items.len()];
         let mut kept = BTreeMap::new();
         for (scroll, item) in self.items.iter().enumerate().rev() {
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
             let range = scroll + 1..item.end;
             let was = scrolls.get(&node).copied();
-            let mut rows = self.items.get(range.clone()).unwrap_or_default().iter().enumerate();
-            let row = rows.find_map(|(i, item)| match item.press {
-                Some(Press { target: Target { part: Part::Item(index), .. }, selected: true, .. }) => {
-                    Some((range.start + i, index))
-                }
-                _ => None,
-            });
-            let changed = |(_, index): &(usize, u64)| was.is_none_or(|was| was.selected != Some(*index));
-            let anchor = reveal.filter(|item| range.contains(item)).or(row.filter(changed).map(|(item, _)| item));
+            let mut inside = range.clone().zip(self.items.get(range.clone()).unwrap_or_default());
+            let reveal = inside.find(|(_, item)| item.reveal);
+            let revealed = reveal.and_then(|(_, item)| item.target());
+            let new = reveal.filter(|_| was.is_none_or(|was| was.revealed != revealed)).map(|(at, _)| at);
+            let anchor = focused.filter(|item| range.contains(item)).or(new);
             let shown = anchor.and_then(|anchor| self.shown_in(anchor, scroll, &offsets));
             let offset = self.scrolled(scroll, was.map_or(0.0, |was| was.offset), shown);
             if let Some(at) = offsets.get_mut(scroll) {
                 *at = offset;
             }
-            kept.insert(node, Scrolled { offset, selected: row.map(|(_, index)| index) });
+            kept.insert(node, Scrolled { offset, revealed });
         }
         *scrolls = kept;
         offsets

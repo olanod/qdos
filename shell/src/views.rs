@@ -28,15 +28,14 @@
 //! comes of it is sent to the app, bound to the drawing its target came from, if the
 //! conduit has room. A press it has no room for is dropped, and so is one that a patch
 //! since made stale, as are keys before the first layout and keys left when the view is
-//! replaced; where the focus is is told again until it is sent. Keys typed while a layout
-//! is made are taken before it is shown, as the user saw the view.
+//! replaced; where the focus is is told again until it is sent. Keys typed while a layout is
+//! made are taken before it is shown, as the user saw the view.
 //!
-//! The gaze, where the head looks on the panel ahead, if glasses track it, goes
-//! to its view's thread too, over the same pipe, once it moved a few pixels, came
-//! or left; a full pipe has it told later. Resting `DWELL` on a target that
-//! shows, a button or a list's row, counted from when the thread takes it, it
-//! moves the focus there, as a key does, but never presses. Whichever moved the
-//! focus last wins: the gaze moves it only once it comes on a target anew, and a
+//! The gaze, where the head looks on the panel ahead, if glasses track it, goes to its
+//! view's thread too, once it moved a few pixels, came or left; while too many inputs
+//! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
+//! row, counted from when the thread takes it, it moves the focus there, as a key does,
+//! but never presses. Whichever moved the focus last wins: the gaze moves it only once it comes on a target anew, and a
 //! dwell under way ends as the focus moves, by a key or the document, or a
 //! layout puts another target under the gaze. So a gaze held still never takes
 //! the focus: not back from a key, not as the view scrolls under it, and not
@@ -53,6 +52,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -118,22 +118,11 @@ pub struct Views {
 struct AppView {
     app: String,
     shared: Arc<Shared>,
-    /// The end of a pipe its thread reads its input from: dropped, it stops the
-    /// thread.
-    input: OwnedFd,
+    inputs: Giver,
     /// Where the gaze is on its panel, as its thread was told last.
     told: Option<[u16; 2]>,
     /// The CPU time its thread took, as `Views::spent` saw it last.
     spent: Duration,
-}
-
-impl AppView {
-    /// Gives `input` to the thread: false if its pipe is full, for it to be given
-    /// later. One for a thread that ended is lost, as Rust's runtime ignores
-    /// SIGPIPE.
-    fn give(&self, input: Input) -> bool {
-        rustix::io::write(&self.input, &input.record()) != Err(Errno::AGAIN)
-    }
 }
 
 /// What the shell gives a view's thread.
@@ -145,53 +134,47 @@ enum Input {
     Gaze(Option<[u16; 2]>),
 }
 
-/// An input on the pipe: a key at its place in `KEYS`, or `TYPED` and what it types;
-/// or `GAZE` and where, x then y, or `LEFT`. A record is less than `PIPE_BUF`, so it is
-/// written whole or not at all.
-const RECORD: usize = 5;
-const KEYS: [Key; 12] = [
-    Key::Tab,
-    Key::BackTab,
-    Key::Up,
-    Key::Down,
-    Key::Left,
-    Key::Right,
-    Key::Home,
-    Key::End,
-    Key::Enter,
-    Key::Escape,
-    Key::Backspace,
-    Key::Delete,
-];
-const TYPED: u8 = 0xfd;
-const GAZE: u8 = 0xfe;
-const LEFT: u8 = 0xff;
+/// The most inputs that wait for a view's thread, and the bytes that woke it read at a time.
+const INPUTS: usize = 256;
 
-impl Input {
-    fn record(self) -> [u8; RECORD] {
-        match self {
-            Input::Key(Key::Char(typed)) => {
-                let [a, b, c, d] = u32::from(typed).to_le_bytes();
-                [TYPED, a, b, c, d]
-            }
-            Input::Key(key) => {
-                let at = KEYS.iter().position(|&named| named == key);
-                [at.unwrap_or(KEYS.len()) as u8, 0, 0, 0, 0]
-            }
-            Input::Gaze(Some([x, y])) => {
-                let ([x0, x1], [y0, y1]) = (x.to_le_bytes(), y.to_le_bytes());
-                [GAZE, x0, x1, y0, y1]
-            }
-            Input::Gaze(None) => [LEFT, 0, 0, 0, 0],
-        }
+/// The end of a view's inputs that the shell gives them at: a queue, and a pipe, a byte in
+/// it for each, for the thread to wait on with its conduit. Dropped, it stops the thread.
+struct Giver {
+    queue: SyncSender<Input>,
+    wake: OwnedFd,
+}
+
+/// The end that the thread takes them at.
+struct Inputs {
+    queue: Receiver<Input>,
+    wake: OwnedFd,
+}
+
+/// The two ends of a view's inputs, neither of which waits.
+fn inputs() -> io::Result<(Giver, Inputs)> {
+    let (read, write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)?;
+    let (give, take) = mpsc::sync_channel(INPUTS);
+    Ok((Giver { queue: give, wake: write }, Inputs { queue: take, wake: read }))
+}
+
+impl Giver {
+    /// Gives `input` to the thread: false if too many wait, for it to be given later. One
+    /// for a thread that ended is lost.
+    fn give(&self, input: Input) -> bool {
+        let given = !matches!(self.queue.try_send(input), Err(TrySendError::Full(_)));
+        // A pipe that is full wakes the thread as well, and Rust's runtime ignores SIGPIPE.
+        let _ = rustix::io::write(&self.wake, &[0]);
+        given
     }
+}
 
-    fn from_record([tag, x0, x1, y0, y1]: [u8; RECORD]) -> Option<Input> {
-        match tag {
-            TYPED => char::from_u32(u32::from_le_bytes([x0, x1, y0, y1])).map(|typed| Input::Key(Key::Char(typed))),
-            GAZE => Some(Input::Gaze(Some([u16::from_le_bytes([x0, x1]), u16::from_le_bytes([y0, y1])]))),
-            LEFT => Some(Input::Gaze(None)),
-            _ => KEYS.get(usize::from(tag)).copied().map(Input::Key),
+impl Inputs {
+    /// Those that wait, in order. The bytes are read first, so that an input given since
+    /// wakes the thread again.
+    fn take(&self) -> Result<Vec<Input>, &'static str> {
+        match rustix::io::read(&self.wake, &mut [0; INPUTS]) {
+            Ok(_) | Err(Errno::AGAIN | Errno::INTR) => Ok(self.queue.try_iter().take(INPUTS).collect()),
+            Err(_) => Err("failed"),
         }
     }
 }
@@ -211,17 +194,15 @@ impl Views {
         };
         let viewer = Viewer::new(panel, app);
         let shared = viewer.shared.clone();
-        // Neither end waits: a key for a thread that has many inputs waiting is
-        // dropped.
-        let pipe = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(io::Error::from);
-        let spawned = pipe.and_then(|(read, input)| {
-            thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, read))?;
-            Ok(input)
+        let spawned = inputs().and_then(|(giver, inputs)| {
+            thread::Builder::new().name(format!("view {app}")).spawn(move || viewer.run(socket, &inputs))?;
+            Ok(giver)
         });
         match spawned {
-            Ok(input) => {
+            Ok(inputs) => {
                 eprintln!("App {app}: its view shows in slot {}", panel + 1);
-                self.views[panel] = Some(AppView { app: app.into(), shared, input, told: None, spent: Duration::ZERO });
+                self.views[panel] =
+                    Some(AppView { app: app.into(), shared, inputs, told: None, spent: Duration::ZERO });
             }
             Err(e) => eprintln!("App {app}: no thread for its view: {e}"),
         }
@@ -231,7 +212,7 @@ impl Views {
     /// inputs waiting drops it, as does one that ended.
     pub fn key(&self, panel: usize, key: Key) {
         if let Some(view) = self.views.get(panel).and_then(Option::as_ref) {
-            view.give(Input::Key(key));
+            view.inputs.give(Input::Key(key));
         }
     }
 
@@ -248,7 +229,7 @@ impl Views {
                 (Some(was), Some(now)) => was.iter().zip(now).any(|(was, now)| was.abs_diff(now) >= GAZE_MOVES),
                 (was, now) => was != now,
             };
-            if moved && view.give(Input::Gaze(point)) {
+            if moved && view.inputs.give(Input::Gaze(point)) {
                 view.told = point;
             }
         }
@@ -327,21 +308,20 @@ impl Viewer {
         }
     }
 
-    /// Shows the app's view over its conduit `socket`, with the input that
-    /// comes on `input`, until the view ends, and says so, or `input` closes.
-    fn run(mut self, socket: OwnedFd, input: OwnedFd) {
-        if let Err(why) = self.serve(socket, &input) {
+    /// Shows the app's view over its conduit `socket`, with the `inputs` given, until the
+    /// view ends, and says so, or the inputs do.
+    fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
+        if let Err(why) = self.serve(socket, inputs) {
             self.hand_over(Some(why));
             eprintln!("App {}: its view ended: {why}", self.app);
         }
     }
 
-    /// Takes the input that comes on `input` and what the app sends over
-    /// `socket`, lays its document out again once it changed, at most once in
-    /// `RELAYOUT`, draws its volumes again once poses came, at most once in
-    /// `REDRAW`, and moves the focus once the gaze dwelt, until `input` closes; or
-    /// fails with why the view ended.
-    fn serve(&mut self, socket: OwnedFd, input: &OwnedFd) -> Result<(), &'static str> {
+    /// Takes the `inputs` given and what the app sends over `socket`, lays its document out
+    /// again once it changed, at most once in `RELAYOUT`, draws its volumes again once poses
+    /// came, at most once in `REDRAW`, and moves the focus once the gaze dwelt, until the
+    /// inputs end; or fails with why the view ended.
+    fn serve(&mut self, socket: OwnedFd, inputs: &Inputs) -> Result<(), &'static str> {
         let mut client = Client::connect(socket, VIEWPORT).map_err(|e| ended(&e))?;
         // When the document may be laid out next.
         let mut next_layout = Instant::now();
@@ -349,7 +329,7 @@ impl Viewer {
             let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
             let due = [layout, draw, self.dwell.map(|(_, at)| at)].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
-            let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(input, PollFlags::IN)];
+            let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
             match poll(&mut fds, wait.flatten().as_ref()) {
                 Ok(_) | Err(Errno::INTR) => {}
                 Err(_) => return Err("failed"),
@@ -360,13 +340,13 @@ impl Viewer {
             }
             // First, as the user saw the view as last drawn.
             if !given.is_empty() {
-                self.take(&mut client, input)?;
+                self.input(&mut client, inputs.take()?, Instant::now())?;
             }
             if !sent.is_empty() {
                 self.receive(&mut client)?;
             }
             if self.changed && Instant::now() >= next_layout {
-                self.lay_out(&mut client, input)?;
+                self.lay_out(&mut client, inputs)?;
                 next_layout = Instant::now() + RELAYOUT;
             }
             if self.posed && Instant::now() >= self.next_draw {
@@ -410,35 +390,16 @@ impl Viewer {
         Ok(())
     }
 
-    /// Takes the input waiting on `input` (`Viewer::input`).
-    fn take(&mut self, client: &mut Client, input: &OwnedFd) -> Result<(), &'static str> {
-        let mut bytes = [0; 16 * RECORD];
-        loop {
-            let read = match rustix::io::read(input, &mut bytes) {
-                Ok(read) => read,
-                Err(Errno::AGAIN | Errno::INTR) => 0,
-                Err(_) => return Err("failed"),
-            };
-            // Each write is a whole record, and so is each read of whole ones.
-            let (records, []) = bytes.get(..read).unwrap_or_default().as_chunks() else { return Err("failed") };
-            self.input(client, records.iter().filter_map(|&record| Input::from_record(record)), Instant::now())?;
-            if read < bytes.len() {
-                return Ok(());
-            }
-        }
-    }
-
-    /// Lays out the document `client` has, if any, draws it and hands it over;
-    /// the input that came on `input` meanwhile is taken first, as the user saw
-    /// the view before. A layout never starts a dwell: one under way goes on only if the
-    /// focus stayed and the same target is under the gaze.
-    fn lay_out(&mut self, client: &mut Client, input: &OwnedFd) -> Result<(), &'static str> {
+    /// Lays out the document `client` has, if any, draws it and hands it over; the `inputs`
+    /// given meanwhile are taken first, as the user saw the view before. A layout never
+    /// starts a dwell: one under way goes on only if the focus stayed and the same target is
+    /// under the gaze.
+    fn lay_out(&mut self, client: &mut Client, inputs: &Inputs) -> Result<(), &'static str> {
         self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let layout = Layout::new(document, VIEWPORT);
-        self.take(client, input)?;
+        self.input(client, inputs.take()?, Instant::now())?;
         let (focus, gazed) = (self.kept.focus(), self.gazed());
-        self.kept.go_on(&layout);
         self.kept.settle(client.documents());
         let view = layout.draw(&mut self.kept);
         self.shown = Some(Laid { layout, drawing, view });
@@ -520,7 +481,7 @@ impl Viewer {
 
     /// Tells the app what it is to know of what is kept, and was not told.
     fn report(&mut self, client: &mut Client) -> Result<(), &'static str> {
-        self.kept.reports().map_or(Ok(()), |event| self.send(client, event))
+        self.kept.report().map_or(Ok(()), |event| self.send(client, event))
     }
 
     /// Sends `client`'s app `event`, bound to the drawing its target came from, if the
@@ -943,8 +904,8 @@ pub(crate) mod tests {
         viewer: Viewer,
         client: Client,
         server: Server,
-        /// The pipe of the keys typed while a layout is made: its ends.
-        typing: (OwnedFd, OwnedFd),
+        /// The keys typed while a layout is made: both their ends.
+        typing: (Giver, Inputs),
     }
 
     impl Steps {
@@ -964,16 +925,14 @@ pub(crate) mod tests {
         fn connected_on(panel: usize, app: impl App + Send) -> Steps {
             let (shell, view) = pair(SocketType::SEQPACKET);
             let (server, client) = (Server::new(view, app).unwrap(), Client::connect(shell, VIEWPORT).unwrap());
-            let typing = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
-            let mut steps = Steps { viewer: Viewer::new(panel, "app"), client, server, typing };
+            let mut steps = Steps { viewer: Viewer::new(panel, "app"), client, server, typing: inputs().unwrap() };
             steps.settle();
             steps
         }
 
         /// Types `keys` while the next layout is made.
         fn type_meanwhile(&self, keys: &[Key]) {
-            let bytes: Vec<u8> = keys.iter().flat_map(|&key| Input::Key(key).record()).collect();
-            assert_eq!(rustix::io::write(&self.typing.1, &bytes).unwrap(), bytes.len());
+            assert!(keys.iter().all(|&key| self.typing.0.give(Input::Key(key))));
         }
 
         /// Gives the view `keys`, which must not end it.
@@ -994,9 +953,9 @@ pub(crate) mod tests {
         /// The `n`th target of the view as last drawn, in the order of the tree,
         /// and the middle of where it shows.
         fn target(&self, n: usize) -> (Target, [u16; 2]) {
-            let spot = self.viewer.shown.as_ref().unwrap().view.targets()[n];
-            let [[left, top], [right, bottom]] = spot.shown.unwrap();
-            (spot.target, [(left + right) / 2.0, (top + bottom) / 2.0].map(|at| at as u16))
+            let (target, shown) = self.viewer.shown.as_ref().unwrap().view.targets()[n];
+            let [[left, top], [right, bottom]] = shown.unwrap();
+            (target, [(left + right) / 2.0, (top + bottom) / 2.0].map(|at| at as u16))
         }
 
         /// Turns the server, the view taking what it sends, a turn for each event
@@ -1009,7 +968,7 @@ pub(crate) mod tests {
         }
 
         fn lay_out(&mut self) {
-            self.viewer.lay_out(&mut self.client, &self.typing.0).unwrap();
+            self.viewer.lay_out(&mut self.client, &self.typing.1).unwrap();
         }
 
         /// The last event the app acknowledged.
@@ -1065,7 +1024,7 @@ pub(crate) mod tests {
         steps.lay_out();
         assert!(shown(&steps));
         // Pressed twice before the app answers, it is turned and turned back.
-        steps.keys(&[Key::Enter, Key::Char(' ')]);
+        steps.keys(&[Key::Enter, Key::Space]);
         assert!(shown(&steps));
         steps.settle();
         assert_eq!(switch.0.lock().unwrap().2, [true, true, false, true]);
@@ -1237,67 +1196,52 @@ pub(crate) mod tests {
         steps.keys(&[Key::BackTab, Key::Enter]);
         steps.settle();
         let shown = steps.viewer.shown.as_ref().unwrap();
-        let last = shown.view.targets().last().unwrap();
-        assert_eq!((Some(last.target), last.shown), (steps.viewer.kept.focus(), None));
+        let (last, at) = *shown.view.targets().last().unwrap();
+        assert_eq!((Some(last), at), (steps.viewer.kept.focus(), None));
         assert_eq!(*buttons.0.lock().unwrap(), []);
         steps.keys(&[Key::Tab, Key::Enter]);
         steps.settle();
         assert_eq!(*buttons.0.lock().unwrap(), [0]);
     }
 
-    #[test]
-    fn an_input_is_a_record() {
-        let keys = KEYS.into_iter().chain([Key::Char(' '), Key::Char('\u{10ffff}')]).map(Input::Key);
-        let gazes = [Some([0, 0]), Some([1291, 860]), Some([u16::MAX; 2]), None].map(Input::Gaze);
-        for input in keys.chain(gazes) {
-            assert_eq!(Input::from_record(input.record()), Some(input));
-        }
-        assert_eq!(Input::from_record([KEYS.len() as u8, 1, 2, 3, 4]), None);
-        assert_eq!(Input::from_record([TYPED, 0xff, 0xff, 0xff, 0xff]), None);
-    }
-
-    /// The inputs waiting on the pipe's end `read`.
-    fn told(read: &OwnedFd) -> Vec<Input> {
-        let mut bytes = [0; 64 * RECORD];
-        let read = rustix::io::read(read, &mut bytes).unwrap_or(0);
-        bytes[..read].as_chunks().0.iter().map(|&record| Input::from_record(record).unwrap()).collect()
-    }
-
     /// The view ahead is told the gaze as it comes, leaves, or moves `GAZE_MOVES`
     /// pixels from where it was told; a view the gaze left is told it did; and a
-    /// view whose pipe was full is told once it has room.
+    /// view that had too many inputs waiting is told once it has room.
     #[test]
     fn the_gaze_is_told_as_it_moves() {
         let mut views = Views::default();
         let [two, three] = [2, 3].map(|panel| {
-            let (read, input) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+            let (inputs, taken) = inputs().unwrap();
             let shared = Viewer::new(panel, "app").shared;
-            views.views[panel] = Some(AppView { app: "app".into(), shared, input, told: None, spent: Duration::ZERO });
-            read
+            views.views[panel] = Some(AppView { app: "app".into(), shared, inputs, told: None, spent: Duration::ZERO });
+            taken
         });
         views.gaze(2, None);
-        assert_eq!(told(&two), []);
+        assert_eq!(two.take().unwrap(), []);
         for point in [[100.7, 200.2], [103.9, 197.5], [97.0, 203.0]] {
             views.gaze(2, Some(point));
         }
         views.gaze(2, Some([104.0, 200.0]));
-        assert_eq!(told(&two), [Input::Gaze(Some([100, 200])), Input::Gaze(Some([104, 200]))]);
+        assert_eq!(two.take().unwrap(), [Input::Gaze(Some([100, 200])), Input::Gaze(Some([104, 200]))]);
         views.gaze(3, Some([10.0, 10.0]));
-        assert_eq!((told(&two), told(&three)), (vec![Input::Gaze(None)], vec![Input::Gaze(Some([10, 10]))]));
+        assert_eq!(
+            (two.take().unwrap(), three.take().unwrap()),
+            (vec![Input::Gaze(None)], vec![Input::Gaze(Some([10, 10]))])
+        );
         views.gaze(3, None);
         views.gaze(3, None);
-        assert_eq!(told(&three), [Input::Gaze(None)]);
+        assert_eq!(three.take().unwrap(), [Input::Gaze(None)]);
         // Full, then emptied.
         let tab = Input::Key(Key::Tab);
-        while views.views[3].as_ref().unwrap().give(tab) {}
+        while views.views[3].as_ref().unwrap().inputs.give(tab) {}
         views.gaze(3, Some([10.0, 10.0]));
         let mut waiting = Vec::new();
-        while let inputs @ [_, ..] = &told(&three)[..] {
+        while let inputs @ [_, ..] = &three.take().unwrap()[..] {
             waiting.extend_from_slice(inputs);
         }
         assert!(waiting.iter().all(|&input| input == tab), "the gaze did not fit");
         views.gaze(3, Some([10.0, 10.0]));
-        assert_eq!(told(&three), [Input::Gaze(Some([10, 10]))]);
+        assert_eq!(three.take().unwrap(), [Input::Gaze(Some([10, 10]))]);
     }
 
     /// The gaze moves the focus to a target it rests on for `DWELL`, which is
@@ -1763,7 +1707,7 @@ pub(crate) mod tests {
         let (layout, mut kept) = (Layout::new(&document, VIEWPORT), Kept::default());
         let mut view = layout.draw(&mut kept);
         if let Some(focus) = focus {
-            kept.focus_on(Some(view.targets()[focus].target));
+            kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
         Shown { levels: levels(0, "app", Some(&view), status(None, Some(view.cut()))).into(), boxes: Arc::default() }

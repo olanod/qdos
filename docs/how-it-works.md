@@ -206,8 +206,8 @@ draws with.
   and › move it.
 - **Keys and gaze:** the shell reads the keyboards it is given (`rusty-input`),
   and each key goes to the view's thread on the panel the head faces, which moves
-  the focus or presses what it is on. The key model, the shell's own until S4's
-  keyboard navigator, is in [keys.rs](../support/panels/src/keys.rs), and what
+  the focus or presses what it is on. The key model, simpler than that of S4's own
+  client, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
   turning a switch, shows at once, until the app answers with its own. The gaze,

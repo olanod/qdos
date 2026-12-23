@@ -128,6 +128,14 @@ mod tests {
     }
 
     #[test]
+    fn a_toggle_sends_what_it_turns_to() {
+        for on in [false, true] {
+            assert_eq!(pressed(|| view::checkbox("Check", on, |on| on), 0), Some(!on));
+            assert_eq!(pressed(|| view::switch("Switch", on, |on| on), 0), Some(!on));
+        }
+    }
+
+    #[test]
     fn a_toggle_can_be_read() {
         assert_readable(both(false));
         assert_readable(both(true));
@@ -147,7 +155,7 @@ mod tests {
         kept.focus_on(Some(whole(node)));
         let press = |kept: &mut Kept, sequence| {
             let view = layout.draw(kept);
-            let event = layout.key(&view, kept, Key::Char(' ')).unwrap();
+            let event = layout.key(&view, kept, Key::Space).unwrap();
             kept.sent(&event, sequence, &store);
             assert!(kept.changed());
             let UiEvent::Action { node: at, name, value: Value::Bool(value) } = event else { panic!("{event:?}") };

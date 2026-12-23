@@ -3,9 +3,8 @@
 //! glasses' select does (`device`), whose thread does what they ask (`views`,
 //! `panels::Key`).
 //!
-//! Tab, the arrows and the keys that edit repeat as the kernel repeats them; Enter and
-//! Space press once a press. With Ctrl, Alt or Meta down, no key is one of these, so
-//! Alt+Tab is not Tab.
+//! Those that move the focus repeat as the kernel repeats them; Enter and Space press once
+//! a press. With Ctrl, Alt or Meta down, no key is one of these, so Alt+Tab is not Tab.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -108,11 +107,8 @@ impl Keyboard {
             (codes::KEY_RIGHT, _) => Some(Key::Right),
             (codes::KEY_HOME, _) => Some(Key::Home),
             (codes::KEY_END, _) => Some(Key::End),
-            (codes::KEY_BACKSPACE, _) => Some(Key::Backspace),
-            (codes::KEY_DELETE, _) => Some(Key::Delete),
-            (codes::KEY_ESC, KeyState::Pressed) => Some(Key::Escape),
             (codes::KEY_ENTER | codes::KEY_KPENTER, KeyState::Pressed) => Some(Key::Enter),
-            (codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Char(' ')),
+            (codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Space),
             _ => None,
         }
     }
@@ -142,20 +138,15 @@ mod tests {
         events.iter().filter_map(|&(code, value)| keyboard.key(event(codes::EV_KEY, code, value))).collect()
     }
 
-    /// Tab, the arrows and the like count on a press and on each repeat, Enter, Space
-    /// and Escape on a press alone; Tab with either Shift down goes back. Anything else, or a
-    /// value no key has, is no key.
+    /// Tab, the arrows and the like count on a press and on each repeat, Enter and Space
+    /// on a press alone; Tab with either Shift down goes back. Anything else, or a value no
+    /// key has, is no key.
     #[test]
     fn keys_are_read_as_the_model_has_them() {
         let mut keyboard = keyboard();
         let (tab, enter) = (codes::KEY_TAB, codes::KEY_ENTER);
         assert_eq!(typed(&mut keyboard, &[(tab, 1), (tab, 2), (tab, 0)]), [Key::Tab, Key::Tab]);
-        for (code, key) in [
-            (enter, Key::Enter),
-            (codes::KEY_KPENTER, Key::Enter),
-            (codes::KEY_SPACE, Key::Char(' ')),
-            (codes::KEY_ESC, Key::Escape),
-        ] {
+        for (code, key) in [(enter, Key::Enter), (codes::KEY_KPENTER, Key::Enter), (codes::KEY_SPACE, Key::Space)] {
             assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key]);
         }
         for (code, key) in [
@@ -165,8 +156,6 @@ mod tests {
             (codes::KEY_RIGHT, Key::Right),
             (codes::KEY_HOME, Key::Home),
             (codes::KEY_END, Key::End),
-            (codes::KEY_BACKSPACE, Key::Backspace),
-            (codes::KEY_DELETE, Key::Delete),
         ] {
             assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key; 2]);
         }

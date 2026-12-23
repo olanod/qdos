@@ -1,7 +1,8 @@
 //! Panels: what the shell shows on a panel, in the panel's pixels, x right and y
-//! down: an app's S4 document as a [`Layout`], drawn as a [`View`], coloured by [`Role`]. Text and icons are drawn from a signed distance field atlas of
-//! Atkinson Hyperlegible Regular and the icons' strokes that the build script bakes:
-//! no font is read at run time.
+//! down: an app's S4 document as a [`Layout`], drawn as a [`View`], coloured by [`Role`].
+//! Text and icons are drawn from a signed distance field atlas of Atkinson Hyperlegible
+//! Regular and the icons' strokes that the build script bakes: no font is read at run
+//! time.
 //!
 //! Text is measured and wrapped in ems; [`quads`] sets a line at a size, the em in
 //! pixels, as a quad of the panel and of the [`ATLAS`] for each glyph. A character
@@ -20,7 +21,7 @@ pub use keys::Key;
 pub use layout::{Layout, MAX_QUADS, max_quads};
 pub use press::{Part, Target};
 pub use role::Role;
-pub use view::{Level, Spot, View};
+pub use view::{Level, View};
 
 mod kept;
 mod keys;

@@ -261,9 +261,7 @@ fn a_scroll_in_a_scroll_shows_the_innermost_first() {
         };
         let layout = laid_out(&document(lead(5).child(inner).text("end")));
         let view = drawn(&layout, around(&layout, "Deep").target());
-        let [Spot { shown: Some([[_, top], [_, bottom]]), .. }] = view.targets()[..] else {
-            panic!("{:?}", view.targets())
-        };
+        let [(_, Some([[_, top], [_, bottom]]))] = view.targets()[..] else { panic!("{:?}", view.targets()) };
         assert!(0.0 <= top && bottom <= HEIGHT && near(bottom - top, ROW), "{top} {bottom}");
     }
 }
@@ -344,7 +342,7 @@ fn the_quads_are_capped() {
     layout.max_quads = 200;
     let view = drawn(&layout, None);
     assert!(view.cut());
-    let shown = view.targets().iter().filter(|spot| spot.shown.is_some()).count();
+    let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
     let fills = level(&view).solid.iter().filter(|quad| quad.color == Role::Raised.color()).count();
     assert!(0 < shown && shown < 12 && shown == fills, "{shown} {fills}");
     assert_eq!(all(&view).len(), SURFACE + shown * (2 * PILL + label.len()));
@@ -367,25 +365,29 @@ fn the_app_s_focus_is_a_target() {
             .child(view::list(items(), |_| ()).build()),
     );
     let layout = laid_out(&document);
+    let focus = |document: &Document| {
+        let mut kept = Kept::default();
+        laid_out(document).draw(&mut kept);
+        kept.focus()
+    };
     let b = around(&layout, "B").node;
-    assert_eq!(layout.focus, None);
+    assert_eq!(focus(&document), None);
     document.focus = b;
-    assert_eq!(laid_out(&document).focus, b.map(whole));
+    assert_eq!(focus(&document), b.map(whole));
     let lists: Vec<_> = layout.items.iter().filter(|item| item.what == What::Scroll).map(|item| item.node).collect();
     let [Some(selected), Some(first)] = lists[..] else { panic!("{lists:?}") };
     document.focus = Some(selected);
-    assert_eq!(laid_out(&document).focus, Some(row(selected, 1)));
+    assert_eq!(focus(&document), Some(row(selected, 1)));
     document.focus = Some(first);
-    assert_eq!(laid_out(&document).focus, Some(row(first, 0)));
+    assert_eq!(focus(&document), Some(row(first, 0)));
     document.focus = Some(document.root.id);
-    assert_eq!(laid_out(&document).focus, None);
-    // So it is on a list whose rows are of the group of a composite it is in.
+    assert_eq!(focus(&document), None);
+    // A list is a group, and so entered alone, though it is in a composite and says none.
     let list = &mut document.root.children[2];
     let (zone, inner) = (list.interaction.navigation.take(), list.clone());
     (list.id, list.kind, list.children) = (99, document.root.kind.clone(), vec![inner]);
     list.interaction.navigation = zone;
-    document.focus = Some(selected);
-    assert_eq!(laid_out(&document).focus, Some(row(selected, 1)));
+    assert_eq!(laid_out(&document).press(row(selected, 1)).unwrap().group, selected);
     let has = |target| layout.press(target).is_some();
     assert!(has(row(selected, 1)) && has(row(first, 0)) && !has(row(first, 2)) && !has(whole(first)));
 }
@@ -603,7 +605,7 @@ fn hostile_documents_are_bounded() {
     let covered = |root: WidgetInstance, scrolled| {
         let (node, layout) = (root.id, Layout::new(&committed(root), SHELL));
         let mut kept = Kept::default();
-        kept.scrolls.insert(node, Scrolled { offset: scrolled, selected: None });
+        kept.scrolls.insert(node, Scrolled { offset: scrolled, revealed: None });
         let view = layout.draw(&mut kept);
         assert!(view.cut());
         panels_covered(&view, SHELL)
@@ -633,7 +635,7 @@ fn many_buttons_and_rows_are_drawn_whole() {
     let line = |_| (0..14).fold(view::row(), |row, _| row.button("ab", ()));
     let buttons = (0..14).map(line).fold(view::column(), |column, row| column.child(row));
     let view = Layout::new(&document(buttons), SHELL).draw(&mut Kept::default());
-    assert!(!view.cut() && view.targets().iter().all(|spot| spot.shown.is_some()));
+    assert!(!view.cut() && view.targets().iter().all(|(_, shown)| shown.is_some()));
     let rows: Vec<_> = (0..4000).map(|row| ListItem::new(format!("row {row}"))).collect();
     let list = Layout::new(&document(view::list(rows, |_| ()).selected(3999).build()), SHELL);
     assert_eq!((list.cut, list.starved), (0, 0));
