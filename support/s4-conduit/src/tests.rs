@@ -516,8 +516,8 @@ fn a_press_from_an_older_drawing_does_not_reach_the_row_that_took_its_id() {
 }
 
 /// The shell has a whole document of another id, at the same revision, with a +
-/// of the same id: a press from a drawing of the document before is not sent,
-/// one from a drawing of this one is.
+/// of the same id: a press from a drawing of the document before is stale
+/// and not sent, one from a drawing of this one is.
 #[test]
 fn a_press_from_a_drawing_of_another_document_is_not_sent() {
     let (mut client, mut server) = connect(Counter::default());
@@ -528,6 +528,7 @@ fn a_press_from_a_drawing_of_another_document_is_not_sent() {
     let frame = s4_protocol::encode(&Message::Document(document), LIMITS).unwrap();
     assert_eq!(client.link.receive(&frame).unwrap().1, Observe::Apply);
     assert_eq!(button(&client, "+"), plus);
+    assert!(client.is_stale(plus, drawn) && !client.is_stale(plus, client.drawing().unwrap()));
     assert!(matches!(client.try_send(UiEvent::Activate { node: plus }, drawn), Err(Error::Stale)));
     send(&mut client, UiEvent::Activate { node: plus });
 }
