@@ -26,7 +26,7 @@ pub struct Kept {
     focus: Option<Target>,
     /// The id of the document it goes on with.
     document: u64,
-    /// The scroll it was in, if any, as the view was last drawn.
+    /// The scroll the focus was in, if any, as the view was last drawn.
     around: Option<NodeId>,
     /// The target the user looks at, if any.
     gazed: Option<Target>,

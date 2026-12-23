@@ -24,7 +24,7 @@
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
 //! stop of its own, for Tab to reach what is in it.
 //!
-//! The gaze moves the focus too ([`View::target`], [`Kept::focus_on`]). Only the gaze puts
+//! The gaze moves the focus too ([`View::target`], [`Kept::rest_on`]). Only the gaze puts
 //! it on a pill. But when the app sends other items and the focused one goes, the focus goes
 //! to a pill of its scroll, if it has one, for the keys to go on from there.
 
@@ -107,7 +107,8 @@ impl Layout {
         }
         if let Some(press) = shown.and_then(|target| self.press(target)?.by(key)) {
             kept.set_typing(false);
-            return kept.give(press.event(self.value(press.target.node, kept))?, self.version);
+            let event = press.event(self.value(press.target.node, kept))?;
+            return if self.gives_value(&event) { kept.give(event, self.version) } else { Some(event) };
         }
         let (to, scrolls) = match key {
             Key::Enter | Key::Space | Key::Select => {
@@ -140,6 +141,15 @@ impl Layout {
         }
         kept.focus_on(to);
         None
+    }
+
+    /// Whether `event` gives its node a value that shows there, which the app may be told
+    /// later. What only asks something of the app, as to close a tab, is sent now or never:
+    /// later its index may be another's.
+    fn gives_value(&self, event: &UiEvent) -> bool {
+        let UiEvent::Action { node, name, .. } = event else { return false };
+        let mut items = self.items.iter().filter(|item| item.node == Some(*node));
+        items.any(|item| item.value.is_some_and(|(by, _)| by == name.as_str()))
     }
 
     /// Scrolls a page, if `target` is a scroll's pill.
