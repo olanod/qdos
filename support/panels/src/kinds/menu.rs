@@ -154,7 +154,7 @@ mod tests {
         let first = view.targets()[2].1.unwrap();
         let middle = [first[0][0] + EM, (first[0][1] + first[1][1]) / 2.0];
         assert!(middle[1] > ROW && middle[1] < 2.0 * ROW + LINE, "over the button: {first:?}");
-        assert_eq!(target_at(&view, middle).map(|target| target.part), Some(items[0]));
+        assert_eq!(view.target(middle).map(|target| target.part), Some(items[0]));
         assert_in_panel(&view);
     }
 

@@ -15,17 +15,11 @@ use s4_protocol::NodeId;
 use taffy::Size;
 
 use crate::{
-    Kept, Rect,
+    Kept, Rect, height,
     layout::{Item, Layout, Metrics},
     view::visible,
 };
 
-/// How far what is over the rest is in front of the panel, how much further what is over that
-/// is, and the most, as a level says it ([`Level::height`](crate::Level)): the first was the
-/// nicest on the glasses, and a third more than the last was too near.
-const OVER: f32 = 5.4;
-const MORE: f32 = 2.1;
-const MOST: f32 = 9.5;
 /// The most levels a view has, the panel's own with them: each costs a frame some draws. Of
 /// more, those under what is over all else go first, and then the last ones.
 const LEVELS: usize = 8;
@@ -158,7 +152,7 @@ impl Layout {
             let Some(stand) = rest.first_mut() else { break };
             let on = under.iter().filter(|on| is_top(stand) || on.rank < stand.rank || stand.root < Some(on.end));
             let most = on.map(|on| on.height).fold(0.0, f32::max);
-            stand.height = if most == 0.0 { OVER } else { MOST.min(most + MORE) };
+            stand.height = if most == 0.0 { height::LEVEL } else { height::MOST.min(most + height::NEXT) };
         }
         (stands, more > 0)
     }
@@ -255,15 +249,18 @@ mod tests {
             }
             app.view().levels().iter().map(|level| level.height).collect::<Vec<_>>()
         };
-        let [first, next] = [OVER, OVER + MORE];
+        let [first, next] = [height::LEVEL, height::LEVEL + height::NEXT];
         assert_eq!(heights(&|| view::column().child(toast()).child(toast()).into()), [0.0, first, first]);
-        assert_eq!(heights(&|| view::column().child(toast()).child(ask(menu(2))).into()), [0.0, first, next, MOST]);
+        assert_eq!(
+            heights(&|| view::column().child(toast()).child(ask(menu(2))).into()),
+            [0.0, first, next, height::MOST]
+        );
         assert_eq!(
             heights(&|| view::column().child(ask(menu(2))).child(ask(toast())).into()),
-            [0.0, first, next, MOST]
+            [0.0, first, next, height::MOST]
         );
         let nested = heights(&|| (0..20).fold(toast(), |body, _| ask(body)));
-        assert!(nested.len() == LEVELS && nested.is_sorted() && nested.last() == Some(&MOST), "{nested:?}");
+        assert!(nested.len() == LEVELS && nested.is_sorted() && nested.last() == Some(&height::MOST), "{nested:?}");
     }
 
     /// A menu goes with what it is beside as that scrolls, is not a part of the scroll, and

@@ -77,8 +77,7 @@ const MOVERS: usize = 64;
 /// What a view draws on one plane.
 #[derive(Debug, Default)]
 pub struct Level {
-    /// How far the plane is in front of the panel, towards the viewer: how many of the panel's
-    /// pixels are between where their two eyes see on the panel what is there. Its quads are to
+    /// How far the plane is in front of the panel (`height.rs`). Its quads are to
     /// cover what they do in the layout, as much smaller as they are nearer: so what is under a
     /// point of the panel goes by no height.
     pub height: f32,
@@ -683,7 +682,7 @@ impl Drawing<'_> {
                         self.view.volumes.push((node, rect));
                     } else if !scrolled || visible(rect).is_none() || stand.root.is_some() {
                         // Cut by the panel rather than scrolled, or empty; or on a level that
-                        // is raised, as a volume's boxes stand on the panel.
+                        // is in front, as a volume's boxes stand on the panel.
                         self.view.cut = true;
                     }
                     within

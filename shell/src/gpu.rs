@@ -1250,7 +1250,7 @@ mod tests {
         draw(Quat::IDENTITY, &shown, &[]);
         let [accent, danger] = [Role::Accent, Role::Danger].map(|role| [0, 1, 2].map(|c| role.color()[c]));
         assert!(text.clone().all(|(x, y)| near(pixel(x, y), accent)), "the text shows through the level over it");
-        assert!(near(pixel(x, y), danger), "the raised level's ink {:?}", pixel(x, y));
+        assert!(near(pixel(x, y), danger), "the ink of the level over it {:?}", pixel(x, y));
         // A box ahead, in front of the first panel, turned to show three of its faces: the
         // middle of each is the box's colour as the light shades that face, the panel
         // behind it hidden, each face shaded apart; and beside it, the panel.

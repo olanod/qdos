@@ -42,7 +42,7 @@ mod tests {
         assert!(chosen.part == Part::Item(4) && view.shows(chosen));
         let checks: Vec<_> = view.levels()[1].ink.iter().filter(|quad| quad.uv == Icon::Check.uv()).collect();
         let [check] = checks[..] else { panic!("{checks:?}") };
-        assert_eq!(target_at(&view, [check.rect[0][0] - LINE, check.rect[0][1]]), Some(chosen));
+        assert_eq!(view.target([check.rect[0][0] - LINE, check.rect[0][1]]), Some(chosen));
         app.key(Key::Up);
         assert_eq!(app.key(Key::Enter), Some(3));
         assert_eq!((app.view().levels().len(), app.kept.focus().unwrap().part), (1, Part::Whole));

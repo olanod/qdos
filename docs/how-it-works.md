@@ -137,7 +137,7 @@ it out, as the VMs have no GPU it draws with.
   round corner's. Its edge fades over about a pixel, so that a stem of text two pixels
   wide is solid, and it blends by straight alpha. Solid quads are drawn by a pipeline
   that neither samples nor blends, over ten times as cheap by area. A panel's quads
-  are in levels, each on a plane of its own, raised from the panel towards the viewer,
+  are in levels, each on a plane of its own, in front of the panel,
   its solid quads under its ink: one, and one more for each thing open over the rest,
   eight at most. A frame draws a level of every panel at once, solid then ink, and the
   reticle last: three draws an eye with nothing open. The reticle is a brass ring from
@@ -305,7 +305,7 @@ it out, as the VMs have no GPU it draws with.
   view, from where `NECK.eyes` puts that eye: how far apart the eyes are is the
   wearer's, not the glasses'. The boxes and the quads' vertices are copied once a
   frame and drawn for each eye through its own clip. The reticle is as far as the
-  panel faced, so the eyes meet on it where they rest on the panel (`RETICLE_AT`
+  panel faced, so the eyes meet on it where they rest on the panel (`FAR`
   in [scene.rs](../shell/src/scene.rs)), and still shows over everything. The gaze
   and the panel faced are the head's eye's, between the two; the volumes are
   fitted for wherever either eye may be (`NECK.reach`). A picture of any other

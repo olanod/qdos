@@ -24,6 +24,7 @@ pub use role::Role;
 pub use view::{Level, Moving, View};
 
 mod commands;
+mod height;
 mod kept;
 mod keys;
 mod kinds;

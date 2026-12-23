@@ -166,11 +166,6 @@ fn reported(layout: &Layout, kept: &mut Kept, mut event: Option<UiEvent>, sequen
     event
 }
 
-/// The target that who looks straight at `at` sees there in `view`, if any.
-pub(crate) fn target_at(view: &View, at: [f32; 2]) -> Option<Target> {
-    view.target(at)
-}
-
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
 pub(crate) fn whole(node: NodeId) -> Target {
     Target { node, part: Part::Whole }
@@ -256,7 +251,7 @@ pub(crate) fn list_of(layout: &Layout) -> NodeId {
 /// The rows of the view that show at their start, in part at least, from the top down.
 pub(crate) fn rows(view: &View) -> Vec<u64> {
     let mut rows: Vec<u64> = (0..VIEWPORT.pixel_height)
-        .filter_map(|y| match target_at(view, [EM, y as f32 + 0.5]) {
+        .filter_map(|y| match view.target([EM, y as f32 + 0.5]) {
             Some(Target { part: Part::Item(index), .. }) => Some(index),
             _ => None,
         })

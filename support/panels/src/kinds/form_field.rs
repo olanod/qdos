@@ -109,8 +109,7 @@ mod tests {
                 assert!(near(hint[1][1], error[0][1]) && error[1][0] < WIDTH, "{hint:?} {error:?}");
                 assert!(next[0][1] - error[1][1] > 0.9 * LINE, "{error:?} {next:?}");
                 let view = drawn(&layout, None);
-                let target =
-                    |rect: Rect| target_at(&view, [rect[0][0] + 1.0, (rect[0][1] + rect[1][1]) / 2.0]).unwrap();
+                let target = |rect: Rect| view.target([rect[0][0] + 1.0, (rect[0][1] + rect[1][1]) / 2.0]).unwrap();
                 assert!(target(label) == target(hint) && target(label) != target(next));
                 assert_readable(view::column().child(field("Reminders", "An hour before", "Not now").build()));
             }

@@ -125,7 +125,7 @@ mod tests {
         assert!(under.height < over.height && bright(&over.ink) > 0.9);
         let shown: Vec<_> = view.targets().iter().map(|(_, shown)| shown.is_some()).collect();
         assert_eq!(shown, [false, true, true]);
-        assert_eq!(target_at(&view, around(&app.layout, "Under").rect[0].map(|at| at + LINE)), None);
+        assert_eq!(view.target(around(&app.layout, "Under").rect[0].map(|at| at + LINE)), None);
         assert_in_panel(&view);
     }
 

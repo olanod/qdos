@@ -1313,12 +1313,12 @@ pub(crate) mod tests {
 
         /// Gives the view the gaze at `point`, by `now`.
         fn gaze(&mut self, point: Option<[u16; 2]>, now: Instant) {
-            self.viewer.input(&mut self.client, [Input::Gaze(point.map(straight))], now).unwrap();
+            self.viewer.input(&mut self.client, [Input::Gaze(point.map(gaze_at))], now).unwrap();
         }
 
         /// Presses the glasses' select with the gaze at `point`.
         fn select(&mut self, point: [u16; 2]) {
-            self.viewer.input(&mut self.client, [Input::Select(straight(point))], Instant::now()).unwrap();
+            self.viewer.input(&mut self.client, [Input::Select(gaze_at(point))], Instant::now()).unwrap();
             self.viewer.report(&mut self.client).unwrap();
         }
 
@@ -1858,7 +1858,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(demo.clone());
         let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
         let select = |steps: &mut Steps, point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(straight(point))], now).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point))], now).unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
@@ -1886,7 +1886,7 @@ pub(crate) mod tests {
             targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
         };
         let mut select = |point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(straight(point))], now).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point))], now).unwrap();
             steps.settle();
             shown(&steps)
         };
@@ -2170,7 +2170,7 @@ pub(crate) mod tests {
             steps.viewer.kept.focus()
         };
         let select = |steps: &mut Steps, at| {
-            steps.viewer.input(&mut steps.client, [Input::Select(straight(at))], start).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(at))], start).unwrap();
             steps.settle();
             steps.viewer.kept.focus()
         };
@@ -2239,7 +2239,7 @@ pub(crate) mod tests {
         fn of(mut views: Views, kinds: [fn(Field<Got>) -> Field<Got>; 2]) -> Two {
             let apps = kinds.map(|kind| Names { kind, ..Names::new(|text| text) });
             let servers = [0, 1].map(|n| Some(connect(&mut views, ["a", "b"][n], apps[n].clone())));
-            let field = straight(Steps::new(Names::new(|text| text)).target(0).1);
+            let field = gaze_at(Steps::new(Names::new(|text| text)).target(0).1);
             let mut two = Two { views, servers, apps, field };
             two.until(|_, shown| says(shown, 0, "a", None) && says(shown, 1, "b", None));
             two
@@ -2422,7 +2422,7 @@ pub(crate) mod tests {
     /// that or a key was lost, another key is for none.
     #[test]
     fn a_view_left_is_told_once_there_is_room() {
-        let at = straight([0; 2]);
+        let at = gaze_at([0; 2]);
         // Where the head is, the key, or none for a select, and whether it is lost.
         let ways = [(1, None, false), (0, Some(Key::Escape), false), (0, None, true), (0, Some(Key::Tab), true)];
         for ((ahead, key, lost), back) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
@@ -2528,7 +2528,7 @@ pub(crate) mod tests {
                     two.take();
                 }
                 let at = two.steps[1].target(0).1;
-                two.views.select(on, straight(at));
+                two.views.select(on, gaze_at(at));
             } else {
                 two.keys(last, &[Key::Escape]);
                 assert_eq!(two.inputs[1].take().unwrap(), []);
@@ -2737,7 +2737,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(Rows);
         let ((first, at), start) = (steps.target(0), Instant::now());
         steps.gaze(Some(at), start);
-        steps.viewer.input(&mut steps.client, [Input::Scroll(straight(at), 200.0)], start + DWELL / 2).unwrap();
+        steps.viewer.input(&mut steps.client, [Input::Scroll(gaze_at(at), 200.0)], start + DWELL / 2).unwrap();
         assert!(steps.viewer.gazed().is_some_and(|under| under != first), "scrolled");
         steps.dwell(start + 10 * DWELL);
         assert_eq!(steps.viewer.kept.focus(), None);
@@ -2792,7 +2792,7 @@ pub(crate) mod tests {
         assert!(first.from == -height && first.since <= clock(ClockId::Monotonic), "{first:?}");
         // The gaze meets it where it is laid out.
         let (close, at) = steps.target(1);
-        steps.viewer.gaze = Some(straight(at));
+        steps.viewer.gaze = Some(gaze_at(at));
         assert_eq!(steps.viewer.gazed(), Some(close));
         steps.viewer.gaze = None;
         steps.keys(&[Key::Tab]);
@@ -2913,8 +2913,8 @@ pub(crate) mod tests {
         assert_eq!(knob(&steps), None);
     }
 
-    /// A gaze straight at `point`.
-    fn straight(point: [u16; 2]) -> [f32; 2] {
+    /// A gaze at `point`.
+    fn gaze_at(point: [u16; 2]) -> [f32; 2] {
         point.map(f32::from)
     }
 
@@ -3131,7 +3131,7 @@ pub(crate) mod tests {
         let (mut views, demo) = (Views::default(), Demo::default());
         let mut server = shown(&mut views, &demo);
         let drawn = views.shown()[0].clone().unwrap();
-        views.gaze(0, Some(straight(at)));
+        views.gaze(0, Some(gaze_at(at)));
         until(&views, &mut [&mut server], |shown| {
             shown[0].as_ref().is_some_and(|now| !Arc::ptr_eq(&now.levels, &drawn.levels))
         });
