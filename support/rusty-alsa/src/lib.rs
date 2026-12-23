@@ -2,18 +2,23 @@
 //! their streams, to play and to record.
 //!
 //! ```no_run
-//! use std::{fs::File, time::Duration};
-//! use rusty_alsa::{Capture, Config, Format, Playback};
+//! use std::{fs::File, os::unix::fs::OpenOptionsExt, time::Duration};
+//! use rustix::fs::OFlags;
+//! use rusty_alsa::{Config, Format, Player, Recorder};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let open = |stream| File::options().read(true).write(true).open(format!("/dev/snd/{stream}"));
+//! // Without the flag, to open a stream that is in use waits until it is free.
+//! let flags = OFlags::NONBLOCK.bits() as i32;
+//! let open = |stream| {
+//!     File::options().read(true).write(true).custom_flags(flags).open(format!("/dev/snd/{stream}"))
+//! };
 //! let speaker = open("pcmC0D0p")?;
 //! println!("it takes {}", rusty_alsa::takes(&speaker)?);
-//! let mut speaker = Playback::open(&speaker, &Config::new(48_000, 2, Format::S16Le))?;
+//! let mut speaker = Player::new(&speaker, &Config::new(48_000, 2, Format::S16Le))?;
 //! speaker.write_all(&[0i16; 2 * 48_000], Duration::from_secs(1))?;
 //! speaker.drain(Duration::from_secs(1))?;
 //!
-//! let mut microphone = Capture::open(&open("pcmC0D0c")?, &Config::new(48_000, 1, Format::S16Le))?;
+//! let mut microphone = Recorder::new(&open("pcmC0D0c")?, &Config::new(48_000, 1, Format::S16Le))?;
 //! microphone.start()?;
 //! let mut block = [0i16; 480];
 //! while microphone.wait(Duration::from_secs(1))? {
@@ -37,4 +42,4 @@ mod pcm;
 mod sys;
 
 pub use error::{Error, Result};
-pub use pcm::{Capture, Config, Format, Part, Playback, Sample, Takes, takes};
+pub use pcm::{Config, Format, Part, Player, Recorder, Sample, Takes, takes};

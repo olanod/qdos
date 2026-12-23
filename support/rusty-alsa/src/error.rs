@@ -6,7 +6,8 @@ use crate::pcm::{Part, Takes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// The stream is running.
+    /// [`Recorder::start`](crate::Recorder::start) of one that records, or
+    /// [`Player::recover`](crate::Player::recover) of one that plays.
     Busy,
     /// The device was unplugged.
     Gone,
@@ -23,9 +24,10 @@ pub enum Error {
     /// A player that drains takes no samples, and a recorder has none before its start.
     WrongState,
     /// A player ran out of samples, or what was recorded was not read in time: nothing
-    /// is played or recorded until the stream is recovered.
+    /// is played or recorded until [`Player::recover`](crate::Player::recover) or
+    /// [`Recorder::start`](crate::Recorder::start).
     Xrun,
-    /// The machine slept meanwhile.
+    /// The machine slept meanwhile: go on as after [`Error::Xrun`].
     Suspended,
     /// Nothing to read yet, or no room to write to.
     WouldBlock,
@@ -52,17 +54,17 @@ impl From<Errno> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Error::Busy => "the stream is running",
+            Error::Busy => "the stream is running already",
             Error::Gone => "the sound device is gone",
             Error::Refused { part, takes } => {
                 return write!(f, "the stream does not take this {part}: it takes {takes}");
             }
-            Error::InvalidParam => "invalid parameter",
-            Error::WrongType => "wrong type",
+            Error::InvalidParam => "samples that are no whole frames, or a period or buffer the stream cannot have",
+            Error::WrongType => "the samples are of another type than the stream's",
             Error::WrongWay => "the stream records, and does not play, or the other way round",
             Error::WrongState => "the player drains, or the recorder was not started",
             Error::Xrun => "the player ran out of samples, or the recording was not read in time",
-            Error::Suspended => "the stream is suspended",
+            Error::Suspended => "the machine slept, and the stream is to be started again",
             Error::WouldBlock => "the stream is not ready",
             Error::Os(e) => return e.fmt(f),
         };
