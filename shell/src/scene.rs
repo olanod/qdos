@@ -255,12 +255,13 @@ pub(crate) struct Run<'a> {
 }
 
 /// An eye a frame is drawn for: its part of the screen, the whole height of it,
-/// from `x` and `width` across, in pixels; and what takes the world, and the
-/// head's frame, to its clip space.
+/// from `x` and `width` across, in pixels; where it is in the world; and what takes the
+/// world, and the head's frame, to its clip space.
 #[derive(Debug)]
 pub struct Eye {
     pub x: u32,
     pub width: u32,
+    pub at: [f32; 3],
     pub world: Matrix,
     pub on_head: Matrix,
 }
@@ -352,7 +353,8 @@ impl Scene<'_> {
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
             let [world, on_head] = self.clips(aside, width as f32 / height as f32);
-            Eye { x: n * width, width, world, on_head }
+            let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
+            Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, on_head }
         });
         eyes.collect()
     }

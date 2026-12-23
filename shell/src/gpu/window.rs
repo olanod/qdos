@@ -4,13 +4,15 @@
 use std::{
     ffi::{CStr, c_char},
     mem, slice,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
 use ash::{khr, vk};
 use panels::Atlas;
+use scenery::Textures;
 
-use super::{Canvas, FORMAT, Gpu, Target};
+use super::{Canvas, FORMAT, Gpu, Target, world::World};
 use crate::{Result, failed, scene::Scene};
 
 /// What the GPU needs to show in a window.
@@ -35,6 +37,10 @@ pub struct Window {
     /// semaphore for the next image, as which that is is known only once it is asked for.
     images: Vec<(Target, vk::Semaphore)>,
     next: vk::Semaphore,
+    /// The world behind the scenes, or its pictures as they are made: until then the scene's
+    /// background shows.
+    world: Option<World>,
+    textures: Option<JoinHandle<Textures>>,
 }
 
 impl Window {
@@ -78,8 +84,19 @@ impl Window {
             let gpu = Gpu::new(&instance, physical, family, &EXTENSIONS, atlas)?;
             let swapchains = khr::swapchain::Device::new(&instance, &gpu.device);
             let next = gpu.semaphore()?;
-            let (swapchain, size, images) = (vk::SwapchainKHR::null(), None, Vec::new());
-            Ok(Window { gpu, physical, surfaces, surface, swapchains, swapchain, size, images, next })
+            Ok(Window {
+                gpu,
+                physical,
+                surfaces,
+                surface,
+                swapchains,
+                swapchain: vk::SwapchainKHR::null(),
+                size: None,
+                images: Vec::new(),
+                next,
+                world: None,
+                textures: Some(thread::spawn(Textures::compute)),
+            })
         }
     }
 
@@ -88,10 +105,14 @@ impl Window {
         &self.gpu.name
     }
 
-    /// Draws `scene` into the window, now of `size`, for its next refresh, and calls `shows`
-    /// just before the desktop is given it. False if it did not show, as in a window that is
-    /// minimised: whoever draws only what changed is to draw it again.
+    /// Draws `scene`, the world behind it, into the window, now of `size`, for its next refresh,
+    /// and calls `shows` just before the desktop is given it. False if it did not show, as in a
+    /// window that is minimised: whoever draws only what changed is to draw it again.
     pub fn draw(&mut self, size: [u32; 2], scene: &Scene, mut shows: impl FnMut()) -> Result<bool> {
+        if let Some(textures) = self.textures.take_if(|textures| textures.is_finished()) {
+            let textures = textures.join().map_err(|_| "making the world's pictures failed")?;
+            self.world = Some(World::new(&self.gpu, &textures)?);
+        }
         // Once more if the window changed since the swapchain was made.
         for _ in 0..2 {
             if self.size != Some(size) && !self.resize(size)? {
@@ -118,7 +139,8 @@ impl Window {
                 };
                 let (target, free) = &mut self.images[index as usize];
                 mem::swap(free, &mut self.next);
-                self.gpu.record(target, scene, vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family)?;
+                let (layout, family) = (vk::ImageLayout::PRESENT_SRC_KHR, self.gpu.family);
+                self.gpu.record(target, scene, self.world.as_ref(), layout, family)?;
                 self.gpu.submit(target, slice::from_ref(free))?;
                 let present = vk::PresentInfoKHR::default()
                     .wait_semaphores(slice::from_ref(&target.shown))

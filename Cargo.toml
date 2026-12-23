@@ -22,6 +22,7 @@ members = [
   "support/glasses",
   "support/panels",
   "support/spatial",
+  "support/scenery",
   "support/link",
   "support/esprom",
   "support/tty",
@@ -58,6 +59,11 @@ opt-level = 3
 [profile.dev.package.gpt]
 opt-level = 3
 
+# Computes 5 million pixels as a window opens: for size, or not at all, optimised, that takes
+# over ten times as long.
+[profile.dev.package.scenery]
+opt-level = 3
+
 [profile.release]
 strip = "symbols"
 panic = "abort"
@@ -65,6 +71,9 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 trim-paths = "object"
+
+[profile.release.package.scenery]
+opt-level = 3
 
 # Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").
 [profile.quick]
