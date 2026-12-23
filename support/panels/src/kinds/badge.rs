@@ -31,8 +31,11 @@ impl Tree {
             self.icon(What::Icon(icon, role), em, inside)?;
         }
         let role = if tone.is_some() { Role::Text } else { Role::Muted };
-        let label = self.text(node.text("label").unwrap_or_default(), SMALL * em, role);
-        self.part(label, inside)
+        let Some(label) = node.text("label").filter(|label| !label.is_empty()) else { return Some(()) };
+        let label = self.text(label, SMALL * em, role);
+        // Broken in a word too, if one is longer than there is room for.
+        let style = Style { min_size: Size::from_lengths(0.0, 0.0), ..Style::default() };
+        self.add(Item::new(None, label), style, inside).map(drop)
     }
 }
 
@@ -40,6 +43,7 @@ impl Tree {
 mod tests {
     use s4_rui::{Tone, view};
 
+    use super::*;
     use crate::{Icon, view::testing::*};
 
     /// A badge is as wide as its label, whatever stretches it, and in the middle of a row.
@@ -56,14 +60,43 @@ mod tests {
         assert!(near(beside[0][1] + beside[1][1], button_left[1] + button_right[1]), "{beside:?}");
     }
 
-    /// Each tone but the neutral one has an icon of its own, and can be read.
+    /// Each tone but the neutral one, which is quiet, has an icon of its own, and can be read.
     #[test]
     fn a_tone_is_told_by_its_icon() {
-        let badges = || TONES.into_iter().fold(view::row(), |row, tone| row.child(view::badge("Tone", tone)));
-        let view = drawn(&laid_out(&document(badges())), None);
-        let known = [Icon::CircleInfo, Icon::CircleCheck, Icon::TriangleAlert, Icon::CircleCross].map(Icon::uv);
-        let shown: Vec<_> = level(&view).ink.iter().map(|quad| quad.uv).filter(|uv| known.contains(uv)).collect();
-        assert_eq!(shown, known);
-        assert_readable(badges());
+        let badge = |tone| view::badge::<()>("Tone", tone);
+        let icons = [
+            None,
+            Some(Mark::Icon(Icon::CircleInfo, Role::Muted)),
+            Some(Mark::Icon(Icon::CircleCheck, Role::Accent)),
+            Some(Mark::Icon(Icon::TriangleAlert, Role::Danger)),
+            Some(Mark::Icon(Icon::CircleCross, Role::Danger)),
+        ];
+        for (tone, icon) in TONES.into_iter().zip(icons) {
+            let label = Mark::Text("Tone", if icon.is_some() { Role::Text } else { Role::Muted });
+            let expected: Vec<_> = [Some(A_PLATE), icon, Some(label)].into_iter().flatten().collect();
+            assert_eq!(marks(&laid_out(&document(badge(tone)))), expected);
+        }
+        assert_readable(TONES.into_iter().fold(view::row(), |row, tone| row.child(badge(tone))));
+    }
+
+    /// A label too long for the panel breaks within its pill, but not one in a crowded row; and
+    /// an icon with no label is in the middle of its pill.
+    #[test]
+    fn a_badge_holds_its_label() {
+        let long = "unbreakable".repeat(6);
+        let badge = view::badge::<()>(&long, Tone::Info);
+        let layout = laid_out(&document(view::column().child(badge).child(view::badge("", Tone::Info))));
+        let ([from, to], [text_from, text_to]) = (around(&layout, &long).rect, rect_of(&layout, &long));
+        assert!(
+            [0, 1].iter().all(|&side| from[side] <= text_from[side] && text_to[side] <= to[side]),
+            "{text_from:?} {text_to:?} in {from:?} {to:?}"
+        );
+        assert!(to[0] <= WIDTH, "{to:?}");
+        let row = view::row().child(view::badge("New", Tone::Info)).text("A long story, told again. ".repeat(4));
+        let [from, to] = rect_of(&laid_out(&document(view::column().child(row))), "New");
+        assert!(near(to[1] - from[1], SMALL * LINE), "{from:?} {to:?}");
+        let pill = filled(&layout)[1];
+        let icon = layout.items.iter().rfind(|item| matches!(item.what, What::Icon(..))).unwrap().rect;
+        assert!(near(pill[0][0] + pill[1][0], icon[0][0] + icon[1][0]), "{icon:?} in {pill:?}");
     }
 }

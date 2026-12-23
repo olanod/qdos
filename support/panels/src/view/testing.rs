@@ -139,6 +139,9 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
     marks.collect()
 }
 
+/// A plate, as [`marks`] has it.
+pub(crate) const A_PLATE: Mark = Mark::Surface(Some(Role::Surface), Some(Role::Raised));
+
 /// The button or the row that the text `value` is in.
 pub(crate) fn around<'a>(layout: &'a Layout, value: &str) -> &'a Item {
     &layout.items[item(layout, value).parent.unwrap()]

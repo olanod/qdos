@@ -56,10 +56,11 @@ mod tests {
             let tops =
                 ["Hotel", "Choose", "Near the station", "Choose a hotel"].map(|text| rect_of(&layout, text)[0][1]);
             assert!(tops.is_sorted_by(|above, below| above < below), "{tops:?}");
-            let roles =
-                ["Near the station", "Choose a hotel"].map(|text| item(&layout, text).what.text().unwrap().role);
-            assert_eq!(roles[0] != roles[1], invalid);
-            assert_eq!(layout.items.iter().any(|item| matches!(item.what, What::Icon(..))), invalid);
+            let hint = Mark::Text("Near the station", Role::Muted);
+            let error = |role| Mark::Text("Choose a hotel", role);
+            let quiet = [hint, error(Role::Muted)];
+            let loud = [hint, Mark::Icon(Icon::CircleCross, Role::Danger), error(Role::Danger)];
+            assert!(marks(&layout).ends_with(if invalid { &loud } else { &quiet }), "{:?}", marks(&layout));
         }
         assert_readable(view::column().child(field(false)).child(field(true)));
     }

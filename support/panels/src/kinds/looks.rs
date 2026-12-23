@@ -1,7 +1,7 @@
 //! What the widgets have in common in how they look: sizes, and surfaces. What is chosen
 //! looks the same in every widget, and so does what is to be pressed.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{Insets, WidgetInstance};
 use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Size, Style};
 
 use super::Props;
@@ -72,10 +72,11 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)
     }
 
-    /// Adds the plate `node` is, set by `style` but for its padding, which is its own.
+    /// Adds the plate `node` is, set by `style`, padded as a plate if the app does not say how.
     pub(super) fn plate(&mut self, node: &WidgetInstance, style: Style, at: At) -> Option<At> {
         let Metrics { ch, line, .. } = self.metrics;
-        let padding = padding(PLATE_BESIDE * ch, PLATE_ABOVE * line);
+        let bare = node.layout.padding == Insets::default();
+        let padding = if bare { padding(PLATE_BESIDE * ch, PLATE_ABOVE * line) } else { style.padding };
         let plate = What::Box(Surface { radius: PLATE_RADIUS * line, ..PLATE });
         self.add(Item::new(Some(node.id), plate), Style { padding, ..style }, at)
     }

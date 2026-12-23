@@ -30,7 +30,7 @@ impl Tree {
 mod tests {
     use s4_rui::{ButtonVariant, Tone, view};
 
-    use crate::view::testing::*;
+    use crate::{Role, view::testing::*};
 
     /// A card's parts go down in it, whatever order they come in, clear of its edges, its
     /// header larger than the rest.
@@ -46,8 +46,18 @@ mod tests {
         assert!(from[1] < parts[0][0][1] && parts[2][1][1] < to[1]);
         assert!(parts.is_sorted_by(|above, below| above[1][1] < below[0][1]), "{parts:?}");
         assert!(parts.iter().all(|part| from[0] < part[0][0] && part[1][0] < to[0]), "{parts:?}");
+        let texts = [("Rain", Role::Text), ("Due on Monday", Role::Muted), ("Radar", Role::Muted)];
+        assert_eq!(marks(&layout), [&[A_PLATE][..], &texts.map(|(text, role)| Mark::Text(text, role))].concat());
         let height = |part: usize| parts[part][1][1] - parts[part][0][1];
         assert!(height(0) > height(1) && height(1) > height(2));
+    }
+
+    /// A card's padding is the app's, if it gives one.
+    #[test]
+    fn a_card_has_the_app_s_padding() {
+        let card = view::card::<()>().body(view::text("Rain")).build().padding(4.0);
+        let layout = laid_out(&document(view::column().child(card)));
+        assert!(near(rect_of(&layout, "Rain")[0][0], 4.0 * 16.0));
     }
 
     /// A card, and what stands on it, can be read.
