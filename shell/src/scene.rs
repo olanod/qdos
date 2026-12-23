@@ -45,8 +45,8 @@ const HALF_HEIGHT: f32 = PANEL_PIXELS[1] as f32 * PIXEL / 2.0;
 const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
 /// How far a panel's middle is from the eye that faces it, 2.42 m.
 const FAR: f32 = RADIUS + NECK.to_eye[2];
-/// The height of what is half as far from the eyes as its panel (`panels`' `height.rs`), which
-/// the look of one eye and that of the other meet as far apart there as the eyes are.
+/// How far apart the eyes are, in a panel's pixels, 68: the height of what is half as far as its
+/// panel (`panels`' `height.rs`).
 const EYES: f32 = NECK.ipd / PIXEL;
 /// The size of a view's body text, the em in pixels.
 const BODY: f32 = 24.0;
@@ -224,8 +224,8 @@ fn rests(motion: Motion, went: Went, time: Duration) -> bool {
 fn shift(vertices: &mut [Vertex], panel: usize, pixels: f32) {
     let (_, across) = frame(panel);
     for Vertex { at, .. } in vertices {
-        let far = far(panel, *at);
-        *at = std::array::from_fn(|i| at[i] + pixels * PIXEL * far * across[i]);
+        let from = distance(panel, *at);
+        *at = std::array::from_fn(|i| at[i] + pixels * PIXEL * from * across[i]);
     }
 }
 
@@ -234,9 +234,9 @@ fn shift(vertices: &mut [Vertex], panel: usize, pixels: f32) {
 fn nearer(vertices: &mut [Vertex], panel: usize, height: f32) {
     let eye = facing_eye(panel);
     for Vertex { at, .. } in vertices {
-        let far = far(panel, *at);
-        let to = higher(far, height);
-        *at = std::array::from_fn(|i| eye[i] + (at[i] - eye[i]) * to / far);
+        let from = distance(panel, *at);
+        let to = higher(from, height);
+        *at = std::array::from_fn(|i| eye[i] + (at[i] - eye[i]) * to / from);
     }
 }
 
@@ -245,8 +245,8 @@ fn nearer(vertices: &mut [Vertex], panel: usize, height: f32) {
 fn come(vertices: &mut [Vertex], panel: usize, height: f32, middle: [f32; 2]) {
     let (eye, middle) = (facing_eye(panel), on_panel(panel, middle));
     for Vertex { at, .. } in vertices {
-        let far = far(panel, *at);
-        let by = higher(far, height) - far;
+        let from = distance(panel, *at);
+        let by = higher(from, height) - from;
         *at = std::array::from_fn(|i| at[i] + (middle[i] - eye[i]) * by);
     }
 }
@@ -258,7 +258,7 @@ fn higher(far: f32, height: f32) -> f32 {
 }
 
 /// How far `at` is from the eye that faces `panel`, as a part of how far the panel is.
-fn far(panel: usize, at: [f32; 3]) -> f32 {
+fn distance(panel: usize, at: [f32; 3]) -> f32 {
     (towards(panel, at) + NECK.to_eye[2]) / FAR
 }
 
