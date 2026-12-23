@@ -12,7 +12,7 @@ use crate::{
     scene::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as},
+        tests::{at_rest, drawn_as, stopped},
     },
 };
 
@@ -47,11 +47,10 @@ fn views_are_drawn_as_pictures() {
     for (name, shown) in views {
         picture(&card, &gpu, name, shown);
     }
-    let mut a_view = Panels::default();
-    a_view[0] = Some(drawn_as(buttons(), None));
-    for (name, panels) in [("seen-nothing", Views::default().shown()), ("seen-buttons", a_view)] {
-        seen(&card, &gpu, name, &panels);
-    }
+    let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
+    seen(&card, &gpu, "seen-nothing", &Views::default().shown());
+    seen(&card, &gpu, "seen-buttons", &ahead(drawn_as(buttons(), None)));
+    seen(&card, &gpu, "seen-stopped", &ahead(stopped()));
 }
 
 /// Writes what an eye of a wearer who faces the first panel sees of `panels` as the

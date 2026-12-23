@@ -46,9 +46,10 @@
 //! where a layout puts it.
 //!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
-//! chrome says it ended and how, in a few words of the shell's: what an app says is never
-//! logged. A panic ends the shell, as the release profile aborts; what parses and
-//! lays out what apps send, `s4-conduit` and `panels`, may not panic.
+//! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
+//! what an app says is never logged. A panic ends the shell, as the release profile
+//! aborts; what parses and lays out what apps send, `s4-conduit` and `panels`, may not
+//! panic.
 
 use std::{
     io, mem,
@@ -92,11 +93,11 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: u16 = 4;
-/// The chrome's sizes, the em in pixels, of the app's name and of what follows it, and
-/// how far above the panel its top is, clear of the panel's own surface.
-const NAME: f32 = 32.0;
-const STATUS: f32 = 24.0;
-const ABOVE: f32 = 72.0;
+/// The size of the chrome, the em in pixels, a view's body text's, as its colour is what
+/// makes the name quiet; and how far above the panel its top is, clear of the panel's own
+/// surface.
+const CHROME: f32 = 24.0;
+const ABOVE: f32 = 64.0;
 /// The size of a notice, the em in pixels, and how far above its panel's middle its bottom
 /// is, clear of the reticle of a head that faces it.
 const NOTICE: f32 = 28.0;
@@ -333,7 +334,7 @@ impl Viewer {
     /// view ends, and says so, or the inputs do.
     fn run(mut self, socket: OwnedFd, inputs: &Inputs) {
         if let Err(why) = self.serve(socket, inputs) {
-            self.hand_over(Some(why));
+            self.hand_over(true);
             eprintln!("App {}: its view ended: {why}", self.app);
         }
     }
@@ -409,7 +410,7 @@ impl Viewer {
         if !self.changed {
             self.kept.settle(client.documents());
             if self.draw() {
-                self.hand_over(None);
+                self.hand_over(false);
             }
         }
         Ok(())
@@ -431,7 +432,7 @@ impl Viewer {
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
-        self.hand_over(None);
+        self.hand_over(false);
         Ok(())
     }
 
@@ -466,7 +467,7 @@ impl Viewer {
             }
         }
         if drawn {
-            self.hand_over(None);
+            self.hand_over(false);
         }
         Ok(())
     }
@@ -496,7 +497,7 @@ impl Viewer {
             self.dwell = None;
             self.kept.focus_on(Some(on));
             if self.draw() {
-                self.hand_over(None);
+                self.hand_over(false);
             }
         }
     }
@@ -534,7 +535,7 @@ impl Viewer {
 
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
     /// notice, if it ended before it was drawn.
-    fn hand_over(&mut self, ended: Option<&str>) {
+    fn hand_over(&mut self, ended: bool) {
         let drawn = self.volumes_drawn();
         let cut = self.left_out(&drawn);
         let shown = match &self.shown {
@@ -545,7 +546,7 @@ impl Viewer {
             None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
         };
         (self.cut, self.posed, self.next_draw) = (cut, false, Instant::now() + REDRAW);
-        let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended: ended.is_some() });
+        let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
     }
@@ -556,7 +557,7 @@ impl Viewer {
     fn draw_volumes(&mut self) {
         let drawn = self.volumes_drawn();
         if self.left_out(&drawn) != self.cut {
-            return self.hand_over(None);
+            return self.hand_over(false);
         }
         (self.posed, self.next_draw) = (false, Instant::now() + REDRAW);
         let boxes: Arc<[Cuboid]> = drawn.boxes.into();
@@ -584,18 +585,18 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Handover> {
 
 /// What `panel` shows of `app`'s `view`, placed in the world, with on its first level the
 /// chrome above it, saying `status`.
-fn levels(panel: usize, app: &str, view: &View, status: Option<String>) -> Vec<Level> {
+fn levels(panel: usize, app: &str, view: &View, status: Option<&str>) -> Vec<Level> {
     let mut levels: Vec<_> = view.levels().iter().map(|level| Level::new(panel, level)).collect();
     if let Some(first) = levels.first_mut() {
-        first.ink.extend(placed(panel, 0.0, &chrome(app, status.as_deref())));
+        first.ink.extend(placed(panel, 0.0, &chrome(app, status)));
     }
     levels
 }
 
-/// How a view is, `ended` if it did, or else whether content was left out of it, unless
-/// plainly shown.
-fn status(ended: Option<&str>, cut: bool) -> Option<String> {
-    ended.map(|why| format!("ended: {why}")).or_else(|| cut.then(|| "content left out".into()))
+/// How a view is, if not plainly shown: whether it `ended`, why being for the log, or else
+/// whether content was left out of it.
+fn status(ended: bool, cut: bool) -> Option<&'static str> {
+    if ended { Some("stopped") } else { cut.then_some("content left out") }
 }
 
 /// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
@@ -609,13 +610,13 @@ fn notice(panel: usize, text: &str) -> Shown {
     Shown { levels: [level].into(), boxes: Arc::default() }
 }
 
-/// The chrome above a panel, in its pixels: the name of its `app`, then, smaller
-/// and dimmer, on the same baseline, its `status`, if any; `CHROME_QUADS` at most.
+/// The chrome above a panel, in its pixels: the name of its `app`, quiet, then its
+/// `status`, if any, which is not; `CHROME_QUADS` at most.
 fn chrome(app: &str, status: Option<&str>) -> Vec<Quad> {
-    let name = panels::quads(app, NAME, [0.0, -ABOVE], Role::Text.color());
-    let after = [(panels::measure(app) + 1.0) * NAME, panels::ASCENDER * (NAME - STATUS) - ABOVE];
-    let status = panels::quads(status.unwrap_or_default(), STATUS, after, Role::Muted.color());
-    name.chain(status).take(CHROME_QUADS).collect()
+    let status = status.map(|status| format!(" · {status}")).unwrap_or_default();
+    let after = [panels::measure(app) * CHROME, -ABOVE];
+    let name = panels::quads(app, CHROME, [0.0, -ABOVE], Role::Muted.color());
+    name.chain(panels::quads(&status, CHROME, after, Role::Text.color())).take(CHROME_QUADS).collect()
 }
 
 /// What ended a view, in a few words.
@@ -906,7 +907,7 @@ pub(crate) mod tests {
     }
 
     /// A view with text left out says so; one whose app closed its conduit stays
-    /// as last drawn, and says it ended.
+    /// as last drawn, and says it stopped.
     #[test]
     fn the_chrome_says_how_a_view_is() {
         let mut views = Views::default();
@@ -918,7 +919,7 @@ pub(crate) mod tests {
         let [view] = levels_on(&shown, 1).unwrap() else { panic!("{shown:?}") };
         let ink = &view.ink[..view.ink.len() - 6 * chrome("closing", None).len()];
         drop(closing);
-        let shown = until(&views, &mut [], |shown| says(shown, 1, "closing", Some("ended: closed")));
+        let shown = until(&views, &mut [], |shown| says(shown, 1, "closing", Some("stopped")));
         let [ended] = levels_on(&shown, 1).unwrap() else { panic!("{shown:?}") };
         assert!(ended.solid == view.solid && ended.ink.starts_with(ink));
     }
@@ -1609,11 +1610,11 @@ pub(crate) mod tests {
     #[test]
     fn the_chrome_is_above_the_panel() {
         let name = chrome("demo", None);
-        let both = chrome("demo", Some("ended: closed"));
+        let both = chrome("demo", Some("stopped"));
         assert!(!name.is_empty() && both.len() > name.len() && both[..name.len()] == name);
         for Quad { rect: [[left, top], [_, bottom]], .. } in &both {
             // A glyph's quad reaches a little past its pen.
-            assert!(*left >= -0.2 * NAME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
+            assert!(*left >= -0.2 * CHROME && -ABOVE <= *top && *bottom <= 0.0, "{both:?}");
         }
         let name_right = name.iter().map(|quad| quad.rect[1][0]).fold(0.0, f32::max);
         assert!(both[name.len()..].iter().all(|quad| quad.rect[0][0] > name_right));
@@ -1780,7 +1781,7 @@ pub(crate) mod tests {
         assert!(boxes_on(&views.shown(), 0).is_empty());
         let shown = until(&views, &mut [&mut server], |shown| boxes_on(shown, 0).len() == 1);
         drop(server);
-        let ended = until(&views, &mut [], |shown| says(shown, 0, "spinner", Some("ended: closed")));
+        let ended = until(&views, &mut [], |shown| says(shown, 0, "spinner", Some("stopped")));
         assert_eq!(boxes_on(&ended, 0), boxes_on(&shown, 0));
     }
 
@@ -1864,7 +1865,14 @@ pub(crate) mod tests {
             kept.focus_on(Some(view.targets()[focus].0));
             view = layout.draw(&mut kept);
         }
-        Shown { levels: levels(0, "app", &view, status(None, view.cut())).into(), boxes: Arc::default() }
+        Shown { levels: levels(0, "app", &view, status(false, view.cut())).into(), boxes: Arc::default() }
+    }
+
+    /// A view on the first panel whose app stopped, as a frame shows it.
+    pub(crate) fn stopped() -> Shown {
+        let mut steps = Steps::new(Demo::default());
+        steps.viewer.hand_over(true);
+        lock(&steps.viewer.shared).shown.clone()
     }
 
     /// The demo-like view on the first panel, laid out, its box at rest, and the
