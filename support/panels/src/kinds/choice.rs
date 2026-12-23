@@ -6,7 +6,7 @@ use taffy::{JustifyContent, Style};
 
 use super::{Props, looks::*};
 use crate::{
-    layout::{At, Item, Surface, Tree, What},
+    layout::{At, Item, Motion, Surface, Tree, What},
     press::Press,
 };
 
@@ -35,6 +35,12 @@ impl Choice {
         let press = Press::item(self.node, self.by, index).selected(self.chosen == Some(index));
         let surface = |surface| What::Box(Surface { radius, ..surface });
         Item { press: Some(press), ..chosen(index, surface(Surface::default()), surface(CHOSEN)) }
+    }
+
+    /// The same of those beside each other: once another is chosen, the surface goes over
+    /// there.
+    pub fn beside(self, index: u64, radius: f32) -> Item {
+        Item { motion: Some(Motion::Goes(self.node)), ..self.one(index, radius) }
     }
 }
 

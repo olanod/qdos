@@ -383,16 +383,65 @@ fn what_moves_is_told() {
     assert!(near(middle, WIDTH / 2.0) && near(first.rect[0][0], moving[1].left), "{moving:?}");
     let movers = |page: s4_rui::NodeBuilder<()>| {
         let view = drawn(&laid_out(&document(page)), None);
-        view.levels().iter().map(|level| level.moving.len()).sum::<usize>()
+        view.levels().iter().map(|level| level.moving.len()).collect::<Vec<_>>()
     };
     let (low, narrow) = (view::scroll().height_units(0.5), view::scroll().width_units(0.5));
-    assert_eq!([low, narrow].map(|scroll| movers(page().child(scroll.child(view::spinner())))), [3; 2]);
-    // On all levels together.
-    let row = |_| (0..12).fold(view::row(), |row, _| row.child(view::spinner()));
-    let rows = |rows: usize| (0..rows).map(row).fold(view::column(), |column, row| column.child(row));
+    assert_eq!([low, narrow].map(|scroll| movers(page().child(scroll.child(view::spinner())))), [[3]; 2]);
+    // Of the switch only the track is cut, and not the knob.
+    assert_eq!(
+        movers(view::column().child(view::scroll().height_units(1.42).child(view::switch("a", true, |_| ())))),
+        [0]
+    );
+    // On all levels together, and on what is on top first.
+    let row = |spinners| (0..spinners).fold(view::row(), |row, _| row.child(view::spinner()));
+    let page = |rows| (0..rows).fold(view::column(), |column, _| column.child(row(12)));
     let dialog = |body| view::dialog().header(view::text("Seeds")).body(body).build();
-    assert_eq!([3, 8].map(|n| movers(rows(n))), [36, MOVERS]);
-    assert_eq!([2, 3].map(|n| movers(rows(3).child(dialog(rows(n))))), [60, MOVERS]);
+    assert_eq!([5, 8].map(|rows| movers(page(rows))), [[60], [MOVERS]]);
+    assert_eq!([5, 8].map(|rows| movers(page(rows).child(dialog(row(3))))), [[60, 3], [MOVERS - 3, 3]]);
+}
+
+/// The surface of the one chosen of those beside each other moves, under all their labels, and
+/// the focus's ring does not.
+#[test]
+fn what_is_chosen_goes_over_under_the_labels() {
+    let segmented = view::segmented(["Oak", "Pine", "Ash"], 2, |_| ());
+    let tabs = view::tabs(vec!["Oak", "Pine", "Ash"], 2, view::text("Logs"), |_| ()).build();
+    for page in [document(view::column().child(segmented)), document(view::column().child(tabs))] {
+        let layout = Layout::new(&page, SHELL);
+        let ash = around(&layout, "Ash");
+        for focus in [None, ash.target(), around(&layout, "Oak").target()] {
+            let view = drawn(&layout, focus);
+            let Level { solid, ink, moving, .. } = level(&view);
+            let [Moving { solid: middle, ink: ends, motion: Motion::Goes(_), left, .. }] = &moving[..] else {
+                panic!("{moving:?}")
+            };
+            assert!(near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(is_corner), "{moving:?}");
+            let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
+            assert!(quads.all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)), "{focus:?}");
+            // Within the ring, if that is around it.
+            let clear = if focus == ash.target() { inset(ash.rect, RING + RING_GAP) } else { ash.rect };
+            let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
+            assert!(quads.all(|quad| intersect(quad.rect, inset(clear, -0.01)) == quad.rect), "{focus:?}");
+            let ringed = all(&view).iter().any(|quad| quad.color == Role::Focus.color());
+            assert_eq!(ringed, focus.is_some());
+        }
+    }
+    // Also the last, which may end a rounding past the end of all.
+    for options in 2..20 {
+        let last = view::segmented(vec!["a"; options], options as u32 - 1, |_| ());
+        let view = drawn(&laid_out(&document(view::column().child(last))), None);
+        let [last] = &level(&view).moving[..] else { panic!("{options}") };
+        assert!((0.0..0.01).contains(&last.right), "{options}: {last:?}");
+    }
+    // With any other motion it is drawn where it is, and stays there.
+    let mut layout = laid_out(&document(view::column().child(view::segmented(["Oak", "Ash"], 1, |_| ()))));
+    let (ash, chosen) = (item(&layout, "Ash").parent.unwrap(), drawn(&layout, None));
+    for motion in [None, Some(Motion::Turns), layout.items[0].node.map(Motion::Goes)] {
+        layout.items[ash].motion = motion;
+        let view = drawn(&layout, None);
+        assert_eq!((fills(&view), all(&view).len()), (fills(&chosen), all(&chosen).len()), "{motion:?}");
+        assert!(level(&view).moving.is_empty(), "{motion:?}");
+    }
 }
 
 /// No more than `max_quads` are made, whatever a document holds, and the view says
@@ -427,12 +476,41 @@ fn the_quads_are_capped() {
     // What moves in what is left out is not told of either.
     let switches = (0..12).fold(view::column(), |column, _| column.child(view::switch(label, true, |_| ())));
     let mut layout = laid_out(&document(switches));
+    // More of them than a switch has quads, so that one is cut at each, after its knob too.
     for most in 200..260 {
         layout.max_quads = most + PILL_QUADS;
         let view = drawn(&layout, None);
         let shown = view.targets().iter().filter(|(_, shown)| shown.is_some()).count();
         assert!(0 < shown && shown < 12 && level(&view).moving.len() == shown, "{most}: {shown}");
     }
+}
+
+/// The surface of the one chosen is drawn whole or not at all, and not once the view is full.
+#[test]
+fn what_is_chosen_is_drawn_whole_or_not_at_all() {
+    let pill = |view: &View| {
+        let chosen = |quad: &&Quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color);
+        (all(view).iter().filter(chosen).count(), level(view).moving.len())
+    };
+    let segmented = || view::segmented(["Oak", "Pine", "Ash"], 2, |_| ());
+    let mut layout = laid_out(&document(view::column().child(segmented())));
+    let whole = pill(&drawn(&layout, None));
+    let pills = (0..60).map(|most| {
+        layout.max_quads = most + PILL_QUADS;
+        pill(&drawn(&layout, None))
+    });
+    let pills: Vec<_> = pills.collect();
+    assert!(pills.is_sorted() && pills.iter().all(|&pill| pill == (0, 0) || pill == whole), "{pills:?}");
+    assert!(pills.contains(&(0, 0)) && pills.contains(&whole));
+
+    // Full of cards in cards, there is room left for less than one more of them.
+    let card = |body: Node<()>| view::card().body(body).build().padding(0.5).grow(1.0);
+    let cards = |count| (0..count).fold(segmented().into(), |body: Node<()>, _| card(body).into());
+    let of = |count| drawn(&laid_out(&document(cards(count))), None);
+    assert_eq!(pill(&of(1)), whole);
+    let full = of(12);
+    assert!(full.cut());
+    assert_eq!(pill(&full), (0, 0));
 }
 
 /// The app's focus, on a full document, is a target if it names one: on a list,

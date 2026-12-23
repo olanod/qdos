@@ -67,9 +67,9 @@ const DOT: &str = "•";
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
-/// The most items of a view that move: each is copied for every frame, by the one thread that
-/// draws all views, and must be in time for the display. Those past it stand still, or are at
-/// once where they go: more than one looks at, as it is.
+/// The most items of a view that move, those on top first: each is copied for every frame, by
+/// the one thread that draws all views, and must be in time for the display. Those past it
+/// stand still, or are at once where they go; 64 is already more than anyone looks at.
 const MOVERS: usize = 64;
 
 /// What a view draws on one plane.
@@ -101,6 +101,8 @@ pub struct Moving {
     /// How far they are from the left of that box, in pixels: the place of what goes over, and
     /// the room of what swings; what turns needs none.
     pub left: f32,
+    /// And from its right: how far to that side what goes over may come from.
+    pub right: f32,
 }
 
 /// Where the user looks on a panel: where the look meets its plane, in its pixels, and how
@@ -409,7 +411,7 @@ struct Inside {
     target: Option<Target>,
 }
 
-/// How much was drawn before something to press, which is drawn whole or not at all.
+/// How much was drawn before what is drawn whole or not at all, as something to press.
 #[derive(Default)]
 struct Before {
     solid: usize,
@@ -465,10 +467,16 @@ impl Layout {
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,
             inside: vec![None; self.items.len()],
+            early: None,
         };
         drawing.full =
             visible(self.panel).is_none() || drawing.pen.surface(around, &PANEL, Role::Panel, false).is_none();
         stands.into_iter().for_each(|stand| drawing.level(stand));
+        let mut left = MOVERS;
+        for level in drawing.view.levels.iter_mut().rev() {
+            level.moving.truncate(left);
+            left -= level.moving.len();
+        }
         drawing.view
     }
 }
@@ -486,6 +494,8 @@ struct Drawing<'a> {
     full: bool,
     /// How what is in each item drawn is drawn.
     inside: Vec<Option<Inside>>,
+    /// The item whose surface is drawn, and it not yet, by index.
+    early: Option<usize>,
 }
 
 impl Drawing<'_> {
@@ -558,12 +568,12 @@ impl Drawing<'_> {
         for (i, item) in layout.on(stand) {
             self.close(&mut open, i);
             let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
+            let early = self.early.take_if(|&mut early| early == i).is_some();
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let within = Inside { value, target: target.or(within.target), ..within };
-            let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
-            let what = on.map_or(&item.what, |(_, what)| what);
+            let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             if target.is_some() && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
@@ -577,6 +587,7 @@ impl Drawing<'_> {
                         let (text, caret) = (self.kept.text(node, &field.value), self.kept.caret(node));
                         self.pen.field(field, text, caret, rect)
                     }
+                    _ if early => Some(()),
                     _ => self.pen.draw(what, rect, content, ground, self.focused == Some(i)),
                 };
                 if self.full {
@@ -590,7 +601,7 @@ impl Drawing<'_> {
                     }
                 }
             }
-            if let Some(motion) = item.motion.filter(|_| shown.is_some()) {
+            if let Some(motion) = item.motion.filter(|_| shown.is_some() && target.is_none()) {
                 self.moves(item, motion, drawn, within);
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
@@ -625,6 +636,9 @@ impl Drawing<'_> {
                 },
                 _ => within,
             };
+            if item.value.is_some() {
+                self.chosen(i, item, inside);
+            }
             if let Some(at) = self.inside.get_mut(i) {
                 *at = Some(inside);
             }
@@ -632,21 +646,55 @@ impl Drawing<'_> {
         self.close(&mut open, layout.items.len());
     }
 
+    /// Draws the surface of the one chosen of those in the `item` at `at`, if it is to go over
+    /// from one to another: before them all, to pass under their labels, and apart from the
+    /// focus's ring, which stays.
+    fn chosen(&mut self, at: usize, item: &Item, within: Inside) {
+        let Some(motion) = item.node.map(Motion::Goes) else { return };
+        let items = self.layout.items.iter().enumerate().take(item.end).skip(at);
+        let mut going = items.filter(|(_, one)| one.press.is_some() && one.motion == Some(motion) && !one.starved);
+        let one = going.find_map(|(n, one)| match one.turned_on(within.value)? {
+            What::Box(surface) => Some((n, one, *surface)),
+            _ => None,
+        });
+        let (Some((n, one, surface)), false) = (one, self.full) else { return };
+        self.early = Some(n);
+        let before = Before::now(&self.pen, &self.view);
+        let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
+        self.pen.clip = within.clip;
+        let mut draw = || {
+            if self.focused == Some(n) {
+                self.pen.surface(rect, &Surface { radius, ..Surface::default() }, within.ground, true)?;
+                (rect, radius) = (inset(rect, RING + RING_GAP), radius - RING - RING_GAP);
+            }
+            let drawn = [self.pen.level.solid.len(), self.pen.level.ink.len()];
+            self.pen.surface(rect, &Surface { radius, ..surface }, within.ground, false).map(|()| drawn)
+        };
+        match draw() {
+            Some(drawn) => self.moves(one, motion, drawn, within),
+            None => {
+                (self.full, self.view.cut) = (true, true);
+                before.restore(&mut self.pen, &mut self.view);
+            }
+        }
+    }
+
     /// Has what `item` drew, since the level had `drawn` so many solid quads and ink, move by
-    /// `motion`, if it shows whole, and so does the box it is in, `within` its own; and if no
-    /// more than [`MOVERS`] do. What comes over that box is ink, as it may be over what moves
-    /// there.
+    /// `motion`, if it shows whole, and so does the box it is in, `within` its own. What comes
+    /// over that box is ink, as it may be over what moves there.
     fn moves(&mut self, item: &Item, motion: Motion, drawn: [usize; 2], Inside { up, clip, .. }: Inside) {
         let Some(around) = item.parent.and_then(|parent| self.layout.items.get(parent)) else { return };
-        let before: usize = self.view.levels.iter().map(|level| level.moving.len()).sum();
         let Level { solid, ink, moving, .. } = &mut self.pen.level;
         let (solid, ink) = (drawn[0]..solid.len(), drawn[1]..ink.len());
         let [own, box_around] = [item.rect, around.rect].map(|rect| moved(rect, up));
-        let whole = [own, box_around].iter().all(|&rect| intersect(rect, clip) == rect);
-        if (solid.is_empty() && ink.is_empty()) || !whole || before + moving.len() >= MOVERS {
+        // But for what rounding leaves.
+        let whole = [own, box_around].map(|rect| inset(rect, 0.01)).iter().all(|&rect| intersect(rect, clip) == rect);
+        if (solid.is_empty() && ink.is_empty()) || !whole {
             return;
         }
-        moving.push(Moving { solid, ink, motion, left: item.rect[0][0] - around.rect[0][0] });
+        let left = item.rect[0][0] - around.rect[0][0];
+        let right = (around.rect[1][0] - item.rect[1][0]).max(0.0);
+        moving.push(Moving { solid, ink, motion, left, right });
         self.pen.inked.push(box_around);
     }
 

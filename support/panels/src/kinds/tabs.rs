@@ -41,7 +41,7 @@ impl Tree {
                 style.padding = taffy::Rect { left: style.padding.left, ..padding(0.0, 0.0) };
             }
             let label = self.text(label, em, Role::Text);
-            let tab = self.labelled(choice.one(index, radius), label, style, strip)?;
+            let tab = self.labelled(choice.beside(index, radius), label, style, strip)?;
             if closable {
                 let press = Press::new(node.id, Part::Close(index), Does::Choose("close"));
                 let close =

@@ -5,7 +5,7 @@
 use std::{fs::File, io::BufWriter};
 
 use glasses::NECK;
-use panels::Key;
+use panels::{Key, SWING};
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
     s4_rui::{
@@ -122,10 +122,15 @@ fn views_are_drawn_as_pictures() {
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
-        picture(&card, &gpu, name, shown, 0.0);
+        // All that came has come, and a turn and a swing begin.
+        picture(&card, &gpu, name, shown, SWING.as_secs_f32());
     }
     for (name, time) in [("moving", 0.0), ("moving-on", 0.2), ("moving-further", 0.5)] {
         picture(&card, &gpu, name, drawn_as(moving(), None), time);
+    }
+    // On its way to what was chosen last.
+    for (name, page, one) in [("segmented-going", segmented(), 6), ("tabs-going", tabs(), 8)] {
+        picture(&card, &gpu, name, typed(page, Some(one), &[Key::Enter]), 0.03);
     }
     let ahead = |shown| std::array::from_fn(|panel| (panel == 0).then(|| Shown::clone(&shown)));
     seen(&card, &gpu, "seen-nothing", &Views::default().shown());

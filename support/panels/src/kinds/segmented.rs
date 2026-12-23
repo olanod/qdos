@@ -37,7 +37,7 @@ impl Tree {
                 let surface = |border| What::Box(Surface { fill: None, border, radius });
                 chosen(index, surface(None), surface(Some(Role::Border)))
             } else {
-                choice.one(index, radius)
+                choice.beside(index, radius)
             };
             let item = Item { node: Some(option.id), ..item };
             let mut style = Style { flex_grow: 1.0, ..self.control(option.layout, inside) };

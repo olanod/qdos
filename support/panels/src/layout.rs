@@ -508,7 +508,9 @@ pub enum Motion {
     /// is from the left of the box, or [`SWAY`] if that is less.
     Swings,
     /// Once it is further left or right in its box than it was, it goes over from there, in
-    /// [`GOES`]. It is known by this node: only one part of a node goes over.
+    /// [`GOES`]. It is known by this node: only one part of a node goes over. On what is to
+    /// press, it is the surface of the one chosen that goes over to it, from the one before; this
+    /// is the node that holds them all, and nothing else moves there.
     Goes(NodeId),
 }
 
@@ -578,6 +580,11 @@ impl Item {
     /// of `values`.
     pub fn turned(off: What, on: What, values: RangeInclusive<f64>) -> Self {
         Item { on: Some((values, on)), ..Item::new(None, off) }
+    }
+
+    /// What it is instead by `value`, if it is anything else.
+    pub fn turned_on(&self, value: Option<f64>) -> Option<&What> {
+        self.on.as_ref().filter(|(on, _)| value.is_some_and(|value| on.contains(&value))).map(|(_, what)| what)
     }
 
     /// The target it is, if any.
