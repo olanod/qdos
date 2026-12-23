@@ -41,6 +41,8 @@ pub(crate) struct Caret {
     pub after: usize,
     /// How far along the lines ↑ and ↓ keep it, in ems, once one of them moved it.
     pub along: Option<f32>,
+    /// Whether all of the text is selected, for the next that is typed to take its place.
+    pub selected: bool,
 }
 
 impl Kept {
@@ -53,7 +55,7 @@ impl Kept {
     pub fn set_typing(&mut self, on: bool) {
         self.redraw |= self.typing.on != on;
         self.moved |= on;
-        self.typing.on = on;
+        (self.typing.on, self.typing.caret.selected) = (on, false);
     }
 
     /// The text of the field `node`: what was typed in it, or else its `value` in the
@@ -62,9 +64,9 @@ impl Kept {
         self.texts.get(&node).map_or(value, |given| &given.value)
     }
 
-    /// How many bytes of its text are after the caret of `node`, if the user is typing there.
-    pub(crate) fn caret(&self, node: NodeId) -> Option<usize> {
-        self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.caret.after)
+    /// The caret of `node`, if the user is typing there.
+    pub(crate) fn caret(&self, node: NodeId) -> Option<Caret> {
+        self.focus().filter(|focus| self.typing.on && focus.node == node).map(|_| self.typing.caret)
     }
 
     /// Types `key` in `field`, the node `node`, which has the focus, in the document
@@ -77,11 +79,43 @@ impl Kept {
         let was = self.text(node, &field.value);
         let width = (field.holds == Holds::Lines).then_some(field.width);
         let Some((text, caret)) = edited(was, self.typing.caret, width, key) else { return false };
-        if text != was {
+        self.typed(node, field, typed_in, text, caret);
+        true
+    }
+
+    /// Puts `text` at the caret in `field`, all of it at once: the line breaks in it submit
+    /// nothing, and are spaces where the field has one line. With no text in it, it is no paste.
+    pub(crate) fn paste(&mut self, node: NodeId, field: &Field, typed_in: Version, text: &str) {
+        // No more of it than could fit, before any work on it.
+        let text = text.get(..text.floor_char_boundary(MAX_TYPED)).unwrap_or_default();
+        let text: String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .filter_map(|c| match c {
+                '\n' | '\r' if field.holds == Holds::Lines => Some('\n'),
+                '\n' | '\r' | '\t' => Some(' '),
+                _ => (!c.is_control()).then_some(c),
+            })
+            .collect();
+        if text.is_empty() {
+            return;
+        }
+        let (text, caret) = put(self.text(node, &field.value), self.typing.caret, &text);
+        self.typed(node, field, typed_in, text, caret);
+    }
+
+    /// Takes it that the user typed, for `text` to be in `field` with the caret there.
+    fn typed(&mut self, node: NodeId, field: &Field, typed_in: Version, text: String, caret: Caret) {
+        if text != self.text(node, &field.value) {
             self.texts.insert(node, Given::new(text, typed_in));
         }
         (self.typing.caret, self.typing.on, self.moved) = (caret, true, true);
-        true
+    }
+
+    /// The text selected in `field`, the node `node`, which may be copied: none of a password.
+    pub(crate) fn copied<'a>(&'a self, node: NodeId, field: &'a Field) -> Option<&'a str> {
+        self.caret(node).filter(|caret| caret.selected && field.holds != Holds::Secret)?;
+        Some(self.text(node, &field.value)).filter(|text| !text.is_empty())
     }
 }
 
@@ -89,6 +123,15 @@ impl Kept {
 /// starts.
 pub(crate) fn caret(text: &str, after: usize) -> usize {
     text.floor_char_boundary(text.len().saturating_sub(after))
+}
+
+/// `text` with `what` at the caret `from`, as much of it as there is room for, or in place of
+/// all if that is selected; and where the caret is then.
+fn put(text: &str, from: Caret, what: &str) -> (String, Caret) {
+    let (before, rest) = text.split_at_checked(caret(text, from.after)).filter(|_| !from.selected).unwrap_or_default();
+    let room = MAX_TYPED.saturating_sub(before.len() + rest.len());
+    let what = what.get(..what.floor_char_boundary(room)).unwrap_or_default();
+    ([before, what, rest].concat(), Caret { after: rest.len(), ..Caret::default() })
 }
 
 /// `text` once `key` is typed at the caret `from`, and where the caret is then; none if it is
@@ -100,18 +143,18 @@ fn edited(text: &str, from: Caret, width: Option<f32>, key: Key) -> Option<(Stri
     let mut but_first = rest.chars();
     but_first.next();
     let but_first = but_first.as_str();
-    let typed = |c: char| {
-        let room = text.len() + c.len_utf8() <= MAX_TYPED;
-        (if room { [before, c.encode_utf8(&mut [0; 4]), rest].concat() } else { text.into() }, rest.len())
-    };
+    let typed = |c: char| Some(put(text, from, c.encode_utf8(&mut [0; 4])));
     let (text, after) = match (key, width) {
+        (Key::All, _) => return Some((text.into(), Caret { selected: true, ..Caret::default() })),
         (Key::Up | Key::Down | Key::Home | Key::End, Some(width)) => {
             let (at, along) = lines::moved(text, width, at, from.along, key)?;
-            return Some((text.into(), Caret { after: text.len() - at, along }));
+            return Some((text.into(), Caret { after: text.len() - at, along, selected: false }));
         }
-        (Key::Enter, Some(_)) => typed('\n'),
-        (Key::Char(c), _) => typed(c),
-        (Key::Space, _) => typed(' '),
+        (Key::Enter, Some(_)) => return typed('\n'),
+        (Key::Char(c), _) => return typed(c),
+        (Key::Space, _) => return typed(' '),
+        (Key::Backspace | Key::Delete, _) if from.selected => (String::new(), 0),
+        (Key::Left, _) if from.selected => (text.into(), text.len()),
         (Key::Backspace, _) => ([but_last, rest].concat(), rest.len()),
         (Key::Delete, _) => ([before, but_first].concat(), but_first.len()),
         (Key::Left, _) => (text.into(), text.len() - but_last.len()),
@@ -120,7 +163,7 @@ fn edited(text: &str, from: Caret, width: Option<f32>, key: Key) -> Option<(Stri
         (Key::End, _) => (text.into(), 0),
         _ => return None,
     };
-    Some((text, Caret { after, along: None }))
+    Some((text, Caret { after, ..Caret::default() }))
 }
 
 #[cfg(test)]
@@ -160,6 +203,25 @@ mod tests {
         for key in [Key::Tab, Key::BackTab, Key::Up, Key::Down, Key::Enter, Key::Escape, Key::Select] {
             assert_eq!(edited("né€", Caret::default(), None, key), None);
         }
+    }
+
+    /// What is typed takes the place of all once that is selected; an arrow only goes to that end
+    /// of it, and it is selected no more.
+    #[test]
+    fn all_is_selected_until_the_next_key() {
+        use Key::{All, Backspace, Char, Delete, Left, Right, Space};
+        for (keys, text) in [
+            (&[All, Char('x'), Char('y')][..], "xy|"),
+            (&[Left, All, Space], " |"),
+            (&[All, Backspace], "|"),
+            (&[Left, All, Delete, Char('x')], "x|"),
+            (&[All, Left, Char('x')], "x|né€"),
+            (&[Left, All, Right, Char('x')], "né€x|"),
+        ] {
+            assert_eq!(typed("né€", keys), text, "{keys:?}");
+        }
+        let full = "x".repeat(MAX_TYPED);
+        assert_eq!(typed(&full, &[All, Char('y')]), "y|");
     }
 
     /// ↑ and ↓ keep to where the caret was along the lines only until another key types or moves

@@ -247,6 +247,58 @@ mod tests {
         assert_eq!([lines("", 1.0), lines(&many, 1.0), lines(&many, 9.0)], [3.0, 3.0, 8.0]);
     }
 
+    /// A pasted text goes in at the caret, all at once: a line break in it submits nothing, and
+    /// is a space where there is one line.
+    #[test]
+    fn a_paste_is_one_text() {
+        let one = || field("one two");
+        for (field, value) in [(one(), "onea b cd two"), (one().multiline(), "onea\nb\ncd two")] {
+            let (layout, mut kept) = typing(view::column().child(field));
+            let view = typed(&layout, &mut kept, &[Key::Left; 4]);
+            layout.paste(&view, &mut kept, || Some("a\r\nb\rc\u{1b}d".into()));
+            assert!(kept.typing());
+            let node = kept.focus().unwrap().node;
+            assert_eq!(kept.report(), Some(UiEvent::Input { node, value: value.into() }));
+        }
+    }
+
+    /// With nothing in it a paste leaves what is selected; and none is asked for with no field to
+    /// take it.
+    #[test]
+    fn a_paste_of_nothing_changes_nothing() {
+        let (layout, mut kept) = typing(view::column().child(field("peas")).button("Sow", ()));
+        let view = typed(&layout, &mut kept, &[Key::All]);
+        for nothing in [None, Some(""), Some("\u{1b}")] {
+            layout.paste(&view, &mut kept, || nothing.map(String::from));
+            assert_eq!(layout.copied(&kept), Some("peas"));
+        }
+        let view = typed(&layout, &mut kept, &[Key::Tab]);
+        layout.paste(&view, &mut kept, || panic!("a button takes no text"));
+    }
+
+    /// All of a text that is selected shows so, on each of its lines, and may be copied, but for
+    /// a password; until a select, or Escape.
+    #[test]
+    fn what_is_selected_may_be_copied() {
+        let chosen = |view: &View| level(view).solid.iter().filter(|quad| quad.color == Role::Chosen.color()).count();
+        let text = "Beans\nPeas";
+        for (field, lines, copied) in
+            [(field(text), 1, Some(text)), (field(text).multiline(), 2, Some(text)), (field(text).password(), 1, None)]
+        {
+            let (layout, mut kept) = typing(view::column().child(field));
+            for ends in [Key::Select, Key::Escape] {
+                assert_eq!(layout.copied(&kept), None);
+                assert_eq!(chosen(&typed(&layout, &mut kept, &[Key::All])), lines);
+                assert_eq!(layout.copied(&kept), copied);
+                assert_eq!(chosen(&typed(&layout, &mut kept, &[ends])), 0);
+            }
+            assert_eq!(layout.copied(&kept), None);
+        }
+        let (layout, mut kept) = typing(view::column().child(field("")));
+        typed(&layout, &mut kept, &[Key::All]);
+        assert_eq!(layout.copied(&kept), None, "nothing to copy");
+    }
+
     /// A password is a dot for each character, whether the app has it or not, and whether it
     /// can be typed in; but what it is for, while it is empty, is said in letters.
     #[test]
