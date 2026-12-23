@@ -143,12 +143,13 @@ struct Left {
 }
 
 impl Left {
-    /// Takes a quad of this area of `ink`, or of what is `solid`, if the `floor` stays.
+    /// Takes a quad of this area of `ink`, or of what is `solid`, if the `floor` stays; or
+    /// else nothing.
     fn spend(&mut self, ink: f32, solid: f32, floor: &Left) -> Option<()> {
-        self.quads = self.quads.checked_sub(1)?;
-        self.ink -= ink;
-        self.solid -= solid;
-        (self.quads >= floor.quads && self.ink >= floor.ink && self.solid >= floor.solid).then_some(())
+        let left = Left { quads: self.quads.checked_sub(1)?, ink: self.ink - ink, solid: self.solid - solid };
+        let stays = left.quads >= floor.quads && left.ink >= floor.ink && left.solid >= floor.solid;
+        *self = Some(left).filter(|_| stays)?;
+        Some(())
     }
 }
 

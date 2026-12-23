@@ -616,6 +616,7 @@ fn hostile_documents_are_bounded() {
         kept.scrolls.insert(node, Scrolled { past: scrolled, ..Scrolled::default() });
         let view = layout.draw(&mut kept);
         assert!(view.cut());
+        assert!(view.targets().iter().any(|(at, shown)| at.node == node && shown.is_some()), "it still scrolls");
         panels_covered(&view, SHELL)
     };
     let ([_, filled], [inked, _]) = (covered(stacked(1000), SHELL.pixel_height.into()), covered(inked(20), 0.0));
