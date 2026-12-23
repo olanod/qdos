@@ -997,7 +997,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
 }
 
 /// Writes the picture `name`, of this size and these pixels.
-fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
+pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();
