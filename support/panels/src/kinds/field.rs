@@ -320,45 +320,25 @@ mod tests {
         assert_eq!(kept.text(kept.focus().unwrap().node, ""), "Dills");
     }
 
-    /// Keys that edit a field that has gone are for none: they neither press nor leave what has
-    /// the focus then, nor end typing, Enter neither, as what comes after it is for none too.
+    /// A field typed in is there under a dialog too, and has gone once a button is in its place.
     #[test]
-    fn a_key_for_a_field_that_has_gone_presses_nothing() {
-        let (_, mut kept) = typing(view::column().child(field("")));
-        let (buttons, _, view) = shown(view::column().button("Next", ()).button("Last", ()));
-        kept.focus_on(Some(view.targets()[0].0));
-        let focus = kept.focus();
-        use Key::{Backspace, Char, End, Enter, Escape, Home, Left, Right, Space};
-        for key in [Space, Char('x'), Backspace, Left, Right, Home, End, Enter, Escape] {
-            let sent = buttons.key(&view, &mut kept, key);
-            assert_eq!((sent, kept.typing(), kept.focus()), (None, key != Escape, focus), "{key:?}");
-        }
-        assert!(buttons.key(&view, &mut kept, Key::Enter).is_some());
-    }
-
-    /// ↑ and ↓ for a field that has gone, from under a dialog too, or that is an item of a tree now,
-    /// put the focus on nothing that the next Enter would press.
-    #[test]
-    fn an_arrow_for_a_field_that_has_gone_moves_no_focus() {
-        let tree = ["Peas", "Dill", "Moss"].map(|name| view::tree_item(name, ()));
-        let tree = tree.into_iter().fold(view::tree(), |tree, item| tree.node(item));
-        let tree = laid_out(&document(view::column().child(tree.build())));
-        // In the middle, for both to have somewhere to go.
-        let item = tree.presses(&Kept::default())[1].target;
-        let mut page = document(view::column().child(field("Beans").multiline()));
-        page.root.children[0].id = item.node;
-        let dialog = view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();
-        let dialog = laid_out(&document(view::column().button("Next", ()).child(dialog)));
-        for (after, focus) in [(dialog, None), (tree, Some(item))] {
-            for arrow in [Key::Up, Key::Down] {
-                let mut kept = Kept::default();
-                laid_out(&page).draw(&mut kept);
-                kept.focus_on(Some(item));
-                kept.set_typing(true);
-                let view = after.draw(&mut kept);
-                assert_eq!([arrow, Key::Enter].map(|key| after.key(&view, &mut kept, key)), [None, None]);
-                assert_eq!((kept.typing(), kept.focus()), (true, focus), "{arrow:?}");
-            }
+    fn a_field_typed_in_may_go() {
+        let dialog = || view::dialog().header(view::text("Clear the bench?")).on_dismiss(()).build();
+        let typed_in = document(view::column().child(field("")));
+        for (page, gone) in [
+            (view::column().child(field("")).child(dialog()), false),
+            (view::column().child(dialog()), true),
+            (view::column().button("Next", ()), true),
+        ] {
+            let mut page = document(page);
+            page.root.children[0].id = typed_in.root.children[0].id;
+            let (page, mut kept) = (laid_out(&page), Kept::default());
+            let first = laid_out(&typed_in).draw(&mut kept).targets()[0].0;
+            kept.focus_on(Some(first));
+            assert!(!page.field_gone(&kept), "none is typed in");
+            kept.set_typing(true);
+            page.draw(&mut kept);
+            assert_eq!(page.field_gone(&kept), gone);
         }
     }
 

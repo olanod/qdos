@@ -247,10 +247,11 @@ it out, as the VMs have no GPU it draws with.
   with that view, wherever the head turns, until Escape, a select elsewhere, or Enter,
   which in a field of several lines begins one instead, or until Tab goes on from a
   field to what is none; then they are for the panel the head faces again
-  ([typing.rs](../support/panels/src/typing.rs)). But they are for no view, until a
-  select, or an Escape, which does nothing else then, once Enter or Tab ends typing with
-  the head turned elsewhere, or once a press of a key is lost: one with no view there, one that comes before the app's
-  first layout, one for which there is no room, or any with the head turned from the last
+  ([typing.rs](../support/panels/src/typing.rs)). But once a press of a key is lost, or
+  Enter or Tab ends typing with the head turned elsewhere, they are for no view, until a
+  select, or an Escape, which does nothing else then; and the line above the view ahead
+  says so. Lost is one that comes with no view there or before its first layout, once the
+  field typed in has gone, with no room for it, or with the head turned from the last
   view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
   focus only once the gaze or Tab puts it there. A scroll with
