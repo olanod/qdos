@@ -206,11 +206,12 @@ draws with.
   the focus or presses what it is on. The key model, the shell's own until S4's
   keyboard navigator, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
-  ([press.rs](../support/panels/src/press.rs)). The gaze, the point of that panel
-  under the reticle while glasses track the head, goes there too: once it comes on
-  a target anew and rests there 150 ms, it moves the focus there, but never
-  presses. Held still, it never takes the focus, so whichever moved the focus last
-  wins ([views.rs](../shell/src/views.rs)).
+  ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
+  turning a switch, shows at once, until the app answers with its own. The gaze,
+  the point of that panel under the reticle while glasses track the head, goes to
+  the view too: once it comes on a target anew and rests there 150 ms, it moves the
+  focus there, but never presses. Held still, it never takes the focus, so
+  whichever moved the focus last wins ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
   USB ids: its optics, its motion sensor's and its controller's interfaces, how to
   start the sensor, how to set its display to one picture, its stereo mode if it

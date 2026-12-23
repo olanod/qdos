@@ -26,7 +26,7 @@
 //!
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use s4_protocol::{
     CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
@@ -309,6 +309,12 @@ pub(crate) struct Item {
     pub what: What,
     /// What a user presses on it, if anything.
     pub press: Option<Press>,
+    /// The value of its node, which the user gives it: by the action of this name, and
+    /// what it is in the document. What is `on` in the item goes by it.
+    pub value: Option<(&'static str, f64)>,
+    /// What it is instead while the value it goes by, as the user last gave it, is one of
+    /// these.
+    pub on: Option<(RangeInclusive<f64>, What)>,
     /// The item it is in, and one past the last item in it.
     pub parent: Option<usize>,
     pub end: usize,
@@ -323,7 +329,18 @@ impl Item {
     /// Not placed yet.
     pub fn new(node: Option<NodeId>, what: What) -> Self {
         let empty = [[0.0; 2]; 2];
-        Item { node, what, press: None, parent: None, end: 0, rect: empty, content: empty, starved: false }
+        Item {
+            node,
+            what,
+            press: None,
+            value: None,
+            on: None,
+            parent: None,
+            end: 0,
+            rect: empty,
+            content: empty,
+            starved: false,
+        }
     }
 
     /// The target it is, if any.

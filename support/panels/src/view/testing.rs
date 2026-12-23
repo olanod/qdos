@@ -7,7 +7,7 @@ use s4_protocol::{
 use s4_rui::Node;
 
 use super::*;
-use crate::max_quads;
+use crate::{layout::Item, max_quads};
 
 /// A panel 40 `ch` across and 12 lines down: a `ch` is 16 pixels, a line 31, and the
 /// body's em 25.

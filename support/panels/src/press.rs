@@ -4,6 +4,8 @@
 
 use s4_protocol::{Identifier, NodeId, UiEvent, Value};
 
+use crate::Kept;
+
 /// A part of a node, for the gaze or the keys to be on and press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -40,21 +42,26 @@ pub(crate) enum Does {
     Activate,
     /// Sends its node's action of this name, with the value.
     Act(&'static str, Value),
+    /// Turns its node, which is on or not in the document, off or on, by [`TOGGLE`].
+    Toggle(bool),
 }
+
+/// The action of what is on or off, whose value is 1 or 0.
+pub(crate) const TOGGLE: &str = "s4.toggle";
 
 impl Press {
     pub fn new(node: NodeId, part: Part, does: Does) -> Self {
         Press { target: Target { node, part }, group: node, selected: false, does }
     }
 
-    /// What pressing it sends the app.
-    pub fn event(&self) -> Option<UiEvent> {
+    /// What pressing it sends the app, its node as `kept` has it.
+    pub fn event(&self, kept: &Kept) -> Option<UiEvent> {
         let node = self.target.node;
-        Some(match &self.does {
-            Does::Activate => UiEvent::Activate { node },
-            Does::Act(name, value) => {
-                UiEvent::Action { node, name: Identifier::new(*name).ok()?, value: value.clone() }
-            }
-        })
+        let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
+        match &self.does {
+            Does::Activate => Some(UiEvent::Activate { node }),
+            Does::Act(name, value) => act(*name, value.clone()),
+            Does::Toggle(on) => act(TOGGLE, Value::Bool(!kept.value(node, TOGGLE).map_or(*on, |value| value == 1.0))),
+        }
     }
 }

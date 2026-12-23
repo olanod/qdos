@@ -20,6 +20,7 @@ mod button;
 mod listbox;
 mod looks;
 mod props;
+mod toggle;
 
 impl Tree {
     /// Adds `node`, `at` its place, and what is in it. None once past the limits.
@@ -38,8 +39,8 @@ impl Tree {
             CoreWidget::Image => self.other(node, at),
             CoreWidget::Button => self.button(node, at),
             CoreWidget::Field => self.other(node, at),
-            CoreWidget::Checkbox => self.other(node, at),
-            CoreWidget::Switch => self.other(node, at),
+            CoreWidget::Checkbox => self.checkbox(node, at),
+            CoreWidget::Switch => self.switch(node, at),
             CoreWidget::Radio => self.other(node, at),
             CoreWidget::Slider => self.other(node, at),
             CoreWidget::Rating => self.other(node, at),

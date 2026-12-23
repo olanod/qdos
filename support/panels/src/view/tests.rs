@@ -7,7 +7,7 @@ use s4_rui::{Id, ListItem, Node, view};
 use super::{testing::*, *};
 use crate::{
     ATLAS, LINE_HEIGHT,
-    layout::{CHARS_PER_CELL, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
+    layout::{CHARS_PER_CELL, Item, LAYOUTS_PER_ITEM, MAX_ITEMS, MAX_MEASURED, MAX_TEXT, Metrics, TREE_LAYOUTS, Work},
     max_quads, wrap,
 };
 

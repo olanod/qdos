@@ -31,7 +31,7 @@ use s4_protocol::NodeId;
 use crate::{
     Color, Kept, Part, Quad, ROUND, Rect, Role, SOLID, Target,
     kept::Scrolled,
-    layout::{Item, Layout, Surface, Text, What},
+    layout::{Layout, Surface, Text, What},
     press::Press,
     quads,
 };
@@ -134,10 +134,10 @@ struct Pen {
 }
 
 impl Pen {
-    /// Draws `item`, its box at `rect` and inside its padding `content`, on what is
+    /// Draws `what`, its box at `rect` and inside its padding `content`, on what is
     /// filled with `ground`. None once the view is full.
-    fn draw(&mut self, item: &Item, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
-        match &item.what {
+    fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
+        match what {
             What::Scroll | What::Volume => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
@@ -232,13 +232,14 @@ fn spend(quads: &mut usize, area: &mut f32, [[left, top], [right, bottom]]: Rect
 }
 
 /// How the items in an item are drawn: how far up they are moved, their clip,
-/// whether they are in a scroll, and what is behind them.
+/// whether they are in a scroll, what is behind them, and the value they go by, if any.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
     clip: Rect,
     scrolled: bool,
     ground: Role,
+    value: Option<f64>,
 }
 
 /// Something to press, drawn whole or not at all: one past the last item in it, and
@@ -271,14 +272,18 @@ impl Layout {
         let mut view = View { cut: self.cut > 0 || self.starved > 0, ..View::default() };
         let focused = kept.focus().and_then(|focus| self.items.iter().position(|item| item.target() == Some(focus)));
         let offsets = self.offsets(focused.filter(|_| kept.moved), &mut kept.scrolls);
-        kept.moved = false;
+        (kept.moved, kept.given) = (false, false);
         let mut full = visible(panel).is_none() || pen.surface(around, &PANEL, Role::Panel, false).is_none();
         let mut whole = Whole::default();
         let mut inside: Vec<Inside> = Vec::with_capacity(self.items.len());
         for (i, item) in self.items.iter().enumerate() {
-            let on_panel = Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel };
+            let on_panel = Inside { up: 0.0, clip: panel, scrolled: false, ground: Role::Panel, value: None };
             let within = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
-            let Inside { up, clip, scrolled, ground } = within;
+            let Inside { up, clip, scrolled, ground, .. } = within;
+            let value = item.value.map(|(by, value)| item.node.and_then(|node| kept.value(node, by)).unwrap_or(value));
+            let within = Inside { value: value.or(within.value), ..within };
+            let on = item.on.as_ref().filter(|(on, _)| within.value.is_some_and(|value| on.contains(&value)));
+            let what = on.map_or(&item.what, |(_, what)| what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             let target = item.target();
             if target.is_some() && i >= whole.end {
@@ -287,11 +292,11 @@ impl Layout {
                 whole = Whole { end: item.end, solid, ink, hits, targets };
             }
             let mut shown = None;
-            if !item.starved && visible(intersect(reach(item, rect, content), clip)).is_some() {
+            if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 pen.clip = clip;
                 if full {
                     view.cut = true;
-                } else if pen.draw(item, rect, content, ground, focused == Some(i)).is_some() {
+                } else if pen.draw(what, rect, content, ground, focused == Some(i)).is_some() {
                     shown = visible(intersect(rect, clip));
                 } else {
                     (full, view.cut) = (true, true);
@@ -303,14 +308,14 @@ impl Layout {
                     }
                 }
             }
-            let covers = matches!(item.what, What::Box(surface) if surface.fill.or(surface.border).is_some());
+            let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             if let Some(rect) = shown.filter(|_| target.is_some() || covers) {
                 pen.level.hits.push((rect, target));
             }
             if let Some(&Press { target, group, .. }) = item.press.as_ref() {
                 view.targets.push(Spot { target, group, shown });
             }
-            inside.push(match (&item.what, item.node) {
+            inside.push(match (what, item.node) {
                 (What::Volume, Some(node)) => {
                     if !item.starved && visible(rect).is_some_and(|rect| intersect(rect, clip) == rect) {
                         view.volumes.push((node, rect));
@@ -322,7 +327,7 @@ impl Layout {
                 }
                 (What::Scroll, _) => {
                     let up = up + offsets.get(i).copied().unwrap_or_default();
-                    Inside { up, clip: intersect(clip, rect), scrolled: true, ground }
+                    Inside { up, clip: intersect(clip, rect), scrolled: true, ..within }
                 }
                 (What::Box(Surface { fill: Some(fill), .. }), _) => Inside { ground: *fill, ..within },
                 _ => within,
@@ -408,10 +413,10 @@ impl Layout {
     }
 }
 
-/// Where `item`, its box at `rect` and inside its padding `content`, may draw: its
+/// Where `what`, its box at `rect` and inside its padding `content`, may draw: its
 /// box, and its text, which may go beyond it, with an em around for its glyphs.
-fn reach(item: &Item, rect: Rect, content: Rect) -> Rect {
-    let Some(text) = item.what.text() else { return rect };
+fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
+    let Some(text) = what.text() else { return rect };
     let ([[left, top], [right, bottom]], [[from_x, from_y], _]) = (rect, content);
     let height = text.lines.len() as f32 * text.line_height();
     let [to_x, to_y] = [from_x + text.widest + text.size, from_y + height + text.size];

@@ -17,37 +17,38 @@ impl Tree {
         let [rows] = node.children.as_slice() else { return self.other(node, at) };
         let selected = node.count("selected");
         let start = rows.virtualization.map_or(0, |rows| rows.start);
-        let inside = self.add(Item::new(Some(node.id), What::Scroll), self.scroll(node, at), at)?;
+        let value = selected.map(|index| ("selected", index as f64));
+        let inside = self.add(Item { value, ..Item::new(Some(node.id), What::Scroll) }, self.scroll(node, at), at)?;
         let mut rows = rows.children.iter().zip(start..=u64::MAX);
         rows.try_for_each(|(row, index)| {
             let press = Press::new(node.id, Part::Item(index), Does::Act("selected", Value::from(index)));
-            self.row(row, Press { selected: selected == Some(index), ..press }, inside)
+            self.row(row, index as f64, Press { selected: selected == Some(index), ..press }, inside)
         })
     }
 
-    /// A row of its list, which `press` selects. The room for its check is kept while it
-    /// is not selected, so that a list does not widen as its selection moves.
-    fn row(&mut self, node: &WidgetInstance, press: Press, at: At) -> Option<()> {
+    /// A row of its list, which `press` selects, and which is selected while the list's
+    /// value is `index`. The room for its check is kept while it is not, so that a list does
+    /// not widen as its selection moves.
+    fn row(&mut self, node: &WidgetInstance, index: f64, press: Press, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
-        let (surface, check) = match press.selected {
-            true => (CHOSEN, What::Icon(Icon::Check, Role::Accent)),
-            false => (Surface::default(), What::Box(Surface::default())),
-        };
-        let what = What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
-        let row = Item { press: Some(press), ..Item::new(Some(node.id), what) };
+        let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
+        let on = Some((index..=index, surface(CHOSEN)));
+        let row = Item { press: Some(press), on, ..Item::new(Some(node.id), surface(Surface::default())) };
         let inside = self.add(row, self.control(node, at), at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, Role::Text);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
-        self.icon(check, inside)
+        let check = Some((index..=index, What::Icon(Icon::Check, Role::Accent)));
+        self.add(Item { on: check, ..Item::new(None, ROOM) }, square(em), inside).map(drop)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::{DocumentStore, Limits};
     use s4_rui::{ListItem, view};
 
     use super::*;
-    use crate::{Quad, view::testing::*};
+    use crate::{Kept, Key, Quad, view::testing::*};
 
     /// A list's rows are two lines each, in order; the selected one has a check
     /// at its end, where the others leave room for one; and each row is a target at its
@@ -72,6 +73,21 @@ mod tests {
         assert_eq!(rows(&view), [0, 1, 2]);
         let targets: Vec<_> = view.targets().iter().map(|spot| spot.target).collect();
         assert_eq!(targets, (0..3).map(|index| row(list, index)).collect::<Vec<_>>());
+    }
+
+    /// A row pressed is the one with the check, until the app answers.
+    #[test]
+    fn a_row_is_chosen_as_it_is_pressed() {
+        let items = ["Mercury", "Venus", "Earth"].map(ListItem::new).to_vec();
+        let layout = laid_out(&document(view::list(items, |_| ()).selected(1).build()));
+        let mut kept = Kept::default();
+        let view = redrawn(&layout, Some(row(list_of(&layout), 2)), &mut kept);
+        let press = layout.key(&view, &mut kept, Key::Enter).unwrap();
+        kept.sent(&press, 1, &DocumentStore::new(Limits::default()));
+        let view = layout.draw(&mut kept);
+        let checks = level(&view).ink.iter().filter(|quad| quad.uv == Icon::Check.uv());
+        let rows: Vec<_> = checks.map(|quad| (quad.rect[0][1] / ROW).floor()).collect();
+        assert_eq!(rows, [2.0]);
     }
 
     /// Its rows can be read, chosen or not.

@@ -45,7 +45,7 @@ impl Layout {
         match key {
             Key::Enter | Key::Char(' ') => {
                 let shows = |target| view.targets().iter().any(|spot| spot.target == target && spot.shown.is_some());
-                return self.press(focus.filter(|&target| shows(target))?)?.event();
+                return self.press(focus.filter(|&target| shows(target))?)?.event(kept);
             }
             Key::Escape | Key::Backspace | Key::Delete | Key::Char(_) => {}
             _ => kept.focus_on(self.moved(view.targets(), focus, key)),
@@ -87,7 +87,7 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{Identifier, Value};
+    use s4_protocol::{DocumentStore, Identifier, Limits, Value};
     use s4_rui::{ListItem, Node, view};
 
     use super::*;
@@ -204,7 +204,7 @@ mod tests {
         }
         let told = UiEvent::Focus { node: Some(row.target.node) };
         assert_eq!([kept.reports(), kept.reports()], [Some(told.clone()), Some(told.clone())]);
-        kept.sent(&told);
+        kept.sent(&told, 1, &DocumentStore::new(Limits::default()));
         kept.focus_on(Some(last.target));
         assert_eq!(kept.reports(), None, "the same list");
         assert_eq!((last.shown, layout.key(&view, &mut kept, Key::Enter)), (None, None), "it does not show");

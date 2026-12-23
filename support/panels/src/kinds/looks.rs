@@ -31,6 +31,9 @@ pub(super) const ROW_RADIUS: f32 = 0.4;
 pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), radius: 0.0 };
 pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
 
+/// Nothing, where something may be: its room.
+pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
+
 impl Tree {
     /// The style of `node`, a control: its icons and its text across it, in its middle.
     pub(super) fn control(&self, node: &WidgetInstance, at: At) -> Style {
@@ -49,10 +52,14 @@ impl Tree {
 
     /// Adds an icon, or its room, an em a side.
     pub(super) fn icon(&mut self, icon: What, at: At) -> Option<()> {
-        let side = Dimension::length(self.metrics.em);
-        let style = Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() };
-        self.add(Item::new(None, icon), style, at).map(drop)
+        self.add(Item::new(None, icon), square(self.metrics.em), at).map(drop)
     }
+}
+
+/// The style of a box `side` pixels a side, whatever room there is.
+pub(super) fn square(side: f32) -> Style {
+    let side = Dimension::length(side);
+    Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() }
 }
 
 /// The role of `node`'s text: faint if it is disabled.

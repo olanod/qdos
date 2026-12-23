@@ -365,7 +365,6 @@ impl Viewer {
                 self.receive(&mut client)?;
             }
             if self.changed && Instant::now() >= next_layout {
-                self.changed = false;
                 self.lay_out(&mut client, input)?;
                 next_layout = Instant::now() + RELAYOUT;
             }
@@ -380,7 +379,8 @@ impl Viewer {
 
     /// Takes what the app sent, up to `RECEIVES` changes of what is drawn: poses
     /// of the volumes' boxes, which are drawn later, until a document, whose
-    /// volumes are taken at once, and which is laid out later.
+    /// volumes are taken at once, and which is laid out later. A value the user gave that
+    /// the app answered with no change is drawn as it was at once.
     fn receive(&mut self, client: &mut Client) -> Result<(), &'static str> {
         for _ in 0..RECEIVES {
             match client.try_recv().map_err(|e| ended(&e))? {
@@ -398,6 +398,12 @@ impl Viewer {
                     self.volumes.rest(volume);
                     self.posed = true;
                 }
+            }
+        }
+        if !self.changed {
+            self.kept.settle(client.documents());
+            if self.draw(client)? {
+                self.hand_over(None);
             }
         }
         Ok(())
@@ -426,11 +432,13 @@ impl Viewer {
     /// the view before. A layout never starts a dwell: one under way goes on only if the
     /// focus stayed and the same target is under the gaze.
     fn lay_out(&mut self, client: &mut Client, input: &OwnedFd) -> Result<(), &'static str> {
+        self.changed = false;
         let (Some(document), Some(drawing)) = (client.documents().document(), client.drawing()) else { return Ok(()) };
         let layout = Layout::new(document, VIEWPORT);
         self.take(client, input)?;
         let (focus, gazed) = (self.kept.focus(), self.gazed());
         self.kept.go_on(&layout);
+        self.kept.settle(client.documents());
         let view = layout.draw(&mut self.kept);
         self.shown = Some(Laid { layout, drawing, view });
         if self.kept.focus() != focus || self.gazed() != gazed {
@@ -519,8 +527,8 @@ impl Viewer {
     fn send(&mut self, client: &mut Client, event: UiEvent) -> Result<(), &'static str> {
         let Some(shown) = &self.shown else { return Ok(()) };
         match client.try_send(event.clone(), shown.drawing) {
-            Ok(Some(_)) => {
-                self.kept.sent(&event);
+            Ok(Some(sequence)) => {
+                self.kept.sent(&event, sequence, client.documents());
                 Ok(())
             }
             Ok(None) | Err(Error::Stale) => Ok(()),
@@ -704,6 +712,27 @@ pub(crate) mod tests {
 
         fn update(&mut self, _press: (), _cx: &mut Cx<()>) {
             *self.0.lock().unwrap() += 1;
+        }
+    }
+
+    /// A switch, whether it is on, and whether the app lets it be turned; and what it was
+    /// turned to, each time.
+    #[derive(Clone, Default)]
+    struct Switch(Arc<Mutex<(bool, bool, Vec<bool>)>>);
+
+    impl App for Switch {
+        type Message = bool;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<bool> {
+            s4_rui::View::new(view::column().child(view::switch("on", self.0.lock().unwrap().0, |on| on)))
+        }
+
+        fn update(&mut self, on: bool, _cx: &mut Cx<bool>) {
+            let (is, lets, turned) = &mut *self.0.lock().unwrap();
+            turned.push(on);
+            if *lets {
+                *is = on;
+            }
         }
     }
 
@@ -995,6 +1024,36 @@ pub(crate) mod tests {
         steps.keys(&[Key::Enter]);
         steps.settle();
         assert_eq!(*presses.0.lock().unwrap(), 2);
+    }
+
+    /// A switch shows what it is turned to as it is pressed, and until its app answers.
+    /// Once the app lets it, it goes on so, with no moment between that shows it as it was;
+    /// if the app does not, it shows what it was, though the app sends no document.
+    #[test]
+    fn a_switch_turns_at_once() {
+        let switch = Switch::default();
+        let mut steps = Steps::new(switch.clone());
+        let shown = |steps: &Steps| {
+            let levels = lock(&steps.viewer.shared).shown.levels.clone();
+            levels.iter().flat_map(|level| &level.solid).any(|vertex| vertex.color == Role::Accent.color())
+        };
+        steps.keys(&[Key::Tab, Key::Enter]);
+        assert!(shown(&steps));
+        steps.settle();
+        assert!(!shown(&steps), "refused");
+        switch.0.lock().unwrap().1 = true;
+        steps.keys(&[Key::Enter]);
+        assert!(shown(&steps));
+        steps.settle();
+        assert!(steps.viewer.changed && shown(&steps), "answered, and not laid out");
+        steps.lay_out();
+        assert!(shown(&steps));
+        // Pressed twice before the app answers, it is turned and turned back.
+        steps.keys(&[Key::Enter, Key::Char(' ')]);
+        assert!(shown(&steps));
+        steps.settle();
+        assert_eq!(switch.0.lock().unwrap().2, [true, true, false, true]);
+        assert!(shown(&steps));
     }
 
     /// A list is one stop, entered at its selected row; the arrows walk its rows,

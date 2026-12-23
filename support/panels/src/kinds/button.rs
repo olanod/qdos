@@ -27,7 +27,7 @@ impl Tree {
             _ => (CONTROL, Role::Text),
         };
         let chevron = match (node.flag("has-children"), node.flag("expanded")) {
-            (Some(false), _) => Some(What::Box(Surface::default())),
+            (Some(false), _) => Some(ROOM),
             (_, Some(true)) => Some(What::Icon(Icon::ChevronDown, role)),
             (_, Some(false)) => Some(What::Icon(Icon::ChevronRight, role)),
             (_, None) => None,
