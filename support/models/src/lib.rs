@@ -153,10 +153,11 @@ pub struct Pose {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Role {
     /// Has the model's face, as a head has, or a body without one: it turns to who looks at it,
-    /// at most `within` so many radians from where the clip has it. A model has one at most.
+    /// at most `within` radians, up to a quarter turn, from where the clip has it. A model has
+    /// one at most.
     Face { within: f32 },
     /// Turns as a face does, by itself, and blinks: for a moment its height, along y, is `shut`
-    /// of what the clip has.
+    /// of what the clip has, from 0.01 to 1.
     Eye { within: f32, shut: f32 },
 }
 
@@ -324,13 +325,20 @@ impl Model {
 impl Part {
     fn check(&self) -> Result<()> {
         self.rest.check()?;
-        let (within, shut) = match self.role {
-            None => return Ok(()),
-            Some(Role::Face { within }) => (within, 1.0),
-            Some(Role::Eye { within, shut }) => (within, shut),
+        let turns = |within: f32| {
+            ensure((0.0..=FRAC_PI_2).contains(&within), "a part that turns by itself further than to its side")
         };
-        ensure((0.0..=FRAC_PI_2).contains(&within), "a part that turns by itself further than to its side")?;
-        ensure((*limits::SCALE.start()..=1.0).contains(&shut), "an eye that shuts to nothing, or opens to blink")
+        match self.role {
+            None => Ok(()),
+            Some(Role::Face { within }) => turns(within),
+            Some(Role::Eye { within, shut }) => {
+                turns(within)?;
+                ensure(
+                    (*limits::SCALE.start()..=1.0).contains(&shut),
+                    "an eye that shuts to nothing, or opens to blink",
+                )
+            }
+        }
     }
 }
 
@@ -428,31 +436,14 @@ fn encode(file: &impl Serialize) -> Result<Vec<u8>> {
 }
 
 fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
-    let Some((&VERSION, bytes)) = bytes.split_first() else {
+    let Some((&VERSION, fields)) = bytes.split_first() else {
         return Err(Error("not a version this reads"));
     };
-    let read = postcard::take_from_bytes(bytes).map_err(|e| match e {
+    let read = postcard::take_from_bytes(fields).map_err(|e| match e {
         postcard::Error::SerdeDeCustom => Error("more of something than there may be, or of a kind not known"),
         _ => Error("cut short, or not such a file"),
     });
     let (file, rest) = read?;
     ensure(rest.is_empty(), "more after its end")?;
-    let written = postcard::to_extend(&file, Compared { with: bytes, same: true });
-    ensure(written.is_ok_and(|bytes| bytes.same), "longer than it is written").map(|()| file)
-}
-
-/// Whether the bytes written to it are the next of `with`, each in turn.
-struct Compared<'a> {
-    with: &'a [u8],
-    same: bool,
-}
-
-impl Extend<u8> for Compared<'_> {
-    fn extend<I: IntoIterator<Item = u8>>(&mut self, bytes: I) {
-        for byte in bytes {
-            let next = self.with.split_first();
-            self.same &= next.is_some_and(|(next, _)| *next == byte);
-            self.with = next.map_or(&[], |(_, rest)| rest);
-        }
-    }
+    ensure(encode(&file)? == bytes, "longer than it is written").map(|()| file)
 }

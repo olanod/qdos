@@ -162,12 +162,21 @@ fn a_clip_begins_anew_without_a_jump() {
     // As exported: the first pose again at the end, if turned the other way about.
     ends(30, true, |_| ()).unwrap();
     ends(30, true, |pose| pose.turn = pose.turn.map(|along| -along)).unwrap();
+    ends(30, true, |pose| pose.at[0] = 0.00005).unwrap();
     ends(30, true, |pose| pose.at[0] = 0.01).unwrap_err();
     ends(30, true, |pose| pose.scale[1] = 1.01).unwrap_err();
     ends(30, true, |pose| pose.turn = [0.6, 0.0, 0.0, 0.8]).unwrap_err();
     // With a tick to do it in, or none to do.
     ends(31, true, |pose| pose.at[0] = 0.01).unwrap();
     ends(30, false, |pose| pose.at[0] = 0.01).unwrap();
+    // From its end to a first key that comes later.
+    model_as(|model| {
+        let clip = &mut model.clips[0];
+        (clip.length, clip.repeats) = (30, true);
+        clip.tracks[0].keys[0].tick = 5;
+        clip.tracks[0].keys[2].pose.at[0] = 0.01;
+    })
+    .unwrap();
 }
 
 /// A later version's material, say, is not taken for one of these.

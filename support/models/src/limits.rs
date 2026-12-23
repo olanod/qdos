@@ -27,7 +27,7 @@ pub const GROUP_TRIANGLES: usize = 24_000;
 /// that the longest can have 30 a second.
 pub const CLIPS: usize = 32;
 pub const LENGTH: u16 = 20 * TICKS;
-pub const KEYS: usize = 20 * 30 + 1;
+pub const KEYS: usize = LENGTH as usize * 30 / TICKS as usize + 1;
 /// The bytes of the name of a clip or a screen.
 pub const NAME: usize = 32;
 /// How far from its part's origin anything is along each axis, in metres.
