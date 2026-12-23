@@ -33,6 +33,7 @@ members = [
   "companion/bin",
   "firmware/app",
   "user-test",
+  "voice",
   "demo",
   "stress",
   "shell",
@@ -66,6 +67,10 @@ opt-level = 3
 [profile.dev.package.scenery]
 opt-level = 3
 
+# The model of its tests is small, but not that small.
+[profile.dev.package.voice]
+opt-level = 3
+
 [profile.release]
 strip = "symbols"
 panic = "abort"
@@ -73,6 +78,11 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 trim-paths = "object"
+
+# For `voice`, whose sums take some nine times as long when built for size.
+[profile.voice]
+inherits = "release"
+opt-level = 3
 
 # Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").
 [profile.quick]
