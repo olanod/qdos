@@ -153,7 +153,7 @@ impl Tree {
     /// An open ring, a line high, as one that turns: it stands still, as nothing moves yet.
     fn spinner(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let seat = self.seat(node, at)?;
-        self.icon_of(What::Icon(Icon::CircleOpen, Role::Accent), self.metrics.line, seat)
+        self.icon(What::Icon(Icon::CircleOpen, Role::Accent), self.metrics.line, seat)
     }
 
     /// A volume, which keeps its size where there is no room.
@@ -188,6 +188,11 @@ impl Tree {
             let header = child.slot.as_ref().is_some_and(|slot| slot.as_str() == "header");
             self.node(child, if header { at.look(HEADING, Role::Text) } else { at })
         })
+    }
+
+    /// Adds a box set by `style`, a part of a widget that only groups others.
+    fn group(&mut self, style: Style, at: At) -> Option<At> {
+        self.add(Item::new(None, What::Box(Surface::default())), style, at)
     }
 
     /// Adds `what`, a part of a widget with no node of its own.

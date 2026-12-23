@@ -55,9 +55,8 @@ mod tests {
     /// Its initials can be read on every tone.
     #[test]
     fn an_avatar_can_be_read() {
-        let tones = [Tone::Neutral, Tone::Info, Tone::Success, Tone::Warn, Tone::Danger];
         assert_readable(
-            tones.into_iter().fold(view::row(), |row, tone| row.child(view::avatar("Mae West", tone, None))),
+            TONES.into_iter().fold(view::row(), |row, tone| row.child(view::avatar("Mae West", tone, None))),
         );
     }
 }

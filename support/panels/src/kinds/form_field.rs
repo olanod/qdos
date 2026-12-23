@@ -27,8 +27,8 @@ impl Tree {
         }
         let mut style = Style { align_items: Some(AlignItems::FLEX_START), ..Style::default() };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
-        let row = self.add(Item::new(None, What::Box(Surface::default())), style, inside)?;
-        self.icon_of(What::Icon(Icon::CircleCross, Role::Danger), SMALL * line, row)?;
+        let row = self.group(style, inside)?;
+        self.icon(What::Icon(Icon::CircleCross, Role::Danger), SMALL * line, row)?;
         self.slot(node, "error", SMALL, Role::Danger, row)
     }
 }

@@ -4,7 +4,7 @@
 use s4_protocol::{
     Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, Value, Viewport, WidgetInstance,
 };
-use s4_rui::Node;
+use s4_rui::{Node, Tone};
 
 use super::*;
 use crate::{Key, Part, layout::Item, max_quads};
@@ -18,6 +18,9 @@ pub(crate) const EM: f32 = 25.0;
 pub(crate) const LINE: f32 = 31.0;
 /// How high a button and a list's row are.
 pub(crate) const ROW: f32 = 2.0 * LINE;
+
+/// Every tone a widget may have.
+pub(crate) const TONES: [Tone; 5] = [Tone::Neutral, Tone::Info, Tone::Success, Tone::Warn, Tone::Danger];
 
 /// The shell's panel: 1.2 m by 0.8 m at 2.5 m, at 47 pixels a degree, its body
 /// text 24 pixels to an em.
@@ -103,6 +106,12 @@ pub(crate) fn item<'a>(layout: &'a Layout, value: &str) -> &'a Item {
 
 pub(crate) fn rect_of(layout: &Layout, value: &str) -> Rect {
     item(layout, value).rect
+}
+
+/// The boxes that are filled, each before what is in it.
+pub(crate) fn filled(layout: &Layout) -> Vec<Rect> {
+    let filled = |item: &&Item| matches!(item.what, What::Box(Surface { fill: Some(_), .. }));
+    layout.items.iter().filter(filled).map(|item| item.rect).collect()
 }
 
 /// The button or the row that the text `value` is in.

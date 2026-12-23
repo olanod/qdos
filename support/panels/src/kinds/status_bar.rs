@@ -17,14 +17,13 @@ const GAP: f32 = 2.0;
 impl Tree {
     pub(super) fn status_bar(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
-        let [above, beside, gap] = [ABOVE * line, BESIDE * ch, GAP * ch].map(LengthPercentage::length);
         let mut style = Style {
             flex_direction: FlexDirection::Row,
             align_items: Some(AlignItems::CENTER),
-            padding: taffy::Rect { left: beside, right: beside, top: above, bottom: above },
+            padding: padding(BESIDE * ch, ABOVE * line),
             ..self.style(node.layout, at)
         };
-        style.gap.width = gap;
+        style.gap.width = LengthPercentage::length(GAP * ch);
         let strip = What::Box(Surface { fill: Some(Role::Surface), border: None, radius: ROW_RADIUS * line });
         let inside = self.add(Item::new(Some(node.id), strip), style, at)?;
         // With a middle, its sides are as wide as each other, so that it is in the middle.
@@ -41,7 +40,7 @@ impl Tree {
                 justify_content: Some(justify),
                 ..Style::default()
             };
-            let part = self.add(Item::new(None, What::Box(Surface::default())), style, inside)?;
+            let part = self.group(style, inside)?;
             self.slot(node, slot, SMALL, Role::Muted, part)?;
         }
         Some(())

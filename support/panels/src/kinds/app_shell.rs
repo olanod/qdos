@@ -11,29 +11,32 @@ use crate::{
     layout::{At, Item, Metrics, Surface, Tree, What},
 };
 
-/// What is between its parts, and the lines between them, in `ch` and in lines.
-const BESIDE: f32 = 1.5;
-const ABOVE: f32 = 0.5;
+/// What is between its parts and the lines between them, in `ch` across and in lines down.
+const GAP: [f32; 2] = [1.5, 0.5];
 
 impl Tree {
     pub(super) fn app_shell(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
-        let none = || What::Box(Surface::default());
-        let gap = Size { width: LengthPercentage::length(BESIDE * ch), height: LengthPercentage::length(ABOVE * line) };
-        let inside = self.add(Item::new(Some(node.id), none()), Style { gap, ..self.style(node.layout, at) }, at)?;
+        let [beside, above] = GAP;
+        let gap = Size { width: LengthPercentage::length(beside * ch), height: LengthPercentage::length(above * line) };
+        let style = Style { gap, ..self.style(node.layout, at) };
+        let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
         if node.child_in("header").is_some() {
             self.slot(node, "header", HEADING, Role::Text, inside)?;
             self.line(None, inside)?;
         }
-        let rest = Style { flex_grow: 1.0, flex_basis: Dimension::length(0.0), gap, ..Style::default() };
-        let middle = Style { flex_basis: Dimension::auto(), ..rest.clone() };
-        let middle = self.add(Item::new(None, none()), middle, inside)?;
+        let middle = self.group(Style { flex_grow: 1.0, gap, ..Style::default() }, inside)?;
         if node.child_in("navigation").is_some() {
             self.slot(node, "navigation", 1.0, Role::Text, middle)?;
             self.line(None, middle)?;
         }
-        let content = Style { flex_direction: FlexDirection::Column, ..rest };
-        let content = self.add(Item::new(None, none()), content, middle)?;
+        let content = Style {
+            flex_direction: FlexDirection::Column,
+            flex_grow: 1.0,
+            flex_basis: Dimension::length(0.0),
+            ..Style::default()
+        };
+        let content = self.group(content, middle)?;
         self.slot(node, "content", 1.0, Role::Text, content)?;
         self.slot(node, "footer", SMALL, Role::Muted, inside)
     }

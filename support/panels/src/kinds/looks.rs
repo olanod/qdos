@@ -22,6 +22,8 @@ pub(super) const CONTROL_LINES: f32 = 2.0;
 const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
 const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
+/// How wide a bar is with nothing to say so, in `ch`.
+pub(super) const WIDE: f32 = 24.0;
 
 /// The radii of corners, in lines: of a control, which is round at its ends if it is no
 /// higher than one is, and of a row.
@@ -33,7 +35,7 @@ pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: 
 pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
 /// The surface of what only shows, as a card: quieter, and with a quieter border.
 pub(super) const PLATE: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Raised), radius: 0.0 };
-/// A card's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
+/// A plate's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
 const PLATE_RADIUS: f32 = 0.6;
 const PLATE_ABOVE: f32 = 0.75;
 const PLATE_BESIDE: f32 = 1.5;
@@ -45,11 +47,10 @@ impl Tree {
     /// The style of `node`, a control: its icons and its text across it, in its middle.
     pub(super) fn control(&self, node: &WidgetInstance, at: At) -> Style {
         let Metrics { ch, line, em, .. } = self.metrics;
-        let [above, beside] = [ABOVE * line, BESIDE * ch].map(LengthPercentage::length);
         let mut style = Style {
             flex_direction: FlexDirection::Row,
             align_items: Some(AlignItems::CENTER),
-            padding: taffy::Rect { left: beside, right: beside, top: above, bottom: above },
+            padding: padding(BESIDE * ch, ABOVE * line),
             ..self.style(node.layout, at)
         };
         style.gap.width = LengthPercentage::length(ICON_GAP * em);
@@ -72,19 +73,13 @@ impl Tree {
     /// Adds the plate `node` is, set by `style` but for its padding, which is its own.
     pub(super) fn plate(&mut self, node: &WidgetInstance, style: Style, at: At) -> Option<At> {
         let Metrics { ch, line, .. } = self.metrics;
-        let [above, beside] = [PLATE_ABOVE * line, PLATE_BESIDE * ch].map(LengthPercentage::length);
-        let padding = taffy::Rect { left: beside, right: beside, top: above, bottom: above };
+        let padding = padding(PLATE_BESIDE * ch, PLATE_ABOVE * line);
         let plate = What::Box(Surface { radius: PLATE_RADIUS * line, ..PLATE });
         self.add(Item::new(Some(node.id), plate), Style { padding, ..style }, at)
     }
 
-    /// Adds an icon, or its room, an em a side.
-    pub(super) fn icon(&mut self, icon: What, at: At) -> Option<()> {
-        self.icon_of(icon, self.metrics.em, at)
-    }
-
-    /// Adds an icon, `side` pixels a side.
-    pub(super) fn icon_of(&mut self, icon: What, side: f32, at: At) -> Option<()> {
+    /// Adds an icon, or its room, `side` pixels a side.
+    pub(super) fn icon(&mut self, icon: What, side: f32, at: At) -> Option<()> {
         self.add(Item::new(None, icon), square(side), at).map(drop)
     }
 }
@@ -93,6 +88,12 @@ impl Tree {
 pub(super) fn square(side: f32) -> Style {
     let side = Dimension::length(side);
     Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() }
+}
+
+/// What is either side of what is in a box, and above and below it, in pixels.
+pub(super) fn padding(beside: f32, above: f32) -> taffy::Rect<LengthPercentage> {
+    let [beside, above] = [beside, above].map(LengthPercentage::length);
+    taffy::Rect { left: beside, right: beside, top: above, bottom: above }
 }
 
 /// The role of `node`'s text: `role`, or faint if it is disabled.
@@ -106,7 +107,7 @@ pub(super) fn tone(node: &WidgetInstance) -> Option<(Icon, Role)> {
     match node.text("tone")? {
         "info" => Some((Icon::CircleInfo, Role::Muted)),
         "success" => Some((Icon::CircleCheck, Role::Accent)),
-        "warn" => Some((Icon::Triangle, Role::Danger)),
+        "warn" => Some((Icon::TriangleAlert, Role::Danger)),
         "danger" => Some((Icon::CircleCross, Role::Danger)),
         _ => None,
     }

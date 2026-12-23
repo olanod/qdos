@@ -7,7 +7,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 use super::{Props, looks::*};
 use crate::{
     Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
+    layout::{At, Metrics, Tree, What},
 };
 
 /// What is between its icon, its text and its actions, in `ch`.
@@ -29,14 +29,14 @@ impl Tree {
         let rest = Style { flex_grow: 1.0, flex_basis: Dimension::length(0.0), ..Style::default() };
         let mut style = Style { align_items: Some(AlignItems::FLEX_START), ..rest.clone() };
         style.gap.width = gap;
-        let message = self.add(Item::new(None, What::Box(Surface::default())), style, inside)?;
+        let message = self.group(style, inside)?;
         match tone(node) {
             // As high as a line, so beside the first.
-            Some((icon, role)) => self.icon_of(What::Icon(icon, role), line, message)?,
+            Some((icon, role)) => self.icon(What::Icon(icon, role), line, message)?,
             None => self.slot(node, "icon", 1.0, Role::Muted, message)?,
         }
         let style = Style { flex_direction: FlexDirection::Column, ..rest };
-        let texts = self.add(Item::new(None, What::Box(Surface::default())), style, message)?;
+        let texts = self.group(style, message)?;
         let body = if node.child_in("title").is_some() { Role::Muted } else { Role::Text };
         self.slot(node, "title", 1.0, Role::Text, texts)?;
         self.slot(node, "body", 1.0, body, texts)?;
@@ -60,7 +60,7 @@ mod tests {
         let layout = laid_out(&document(view::column().child(alert.actions(view::button("Look", ())).build())));
         let icon = layout.items.iter().find(|item| matches!(item.what, What::Icon(Icon::CircleCross, _))).unwrap().rect;
         let (title, body) = (rect_of(&layout, "The pump has stopped"), rect_of(&layout, long.trim()));
-        let (plate, button) = (layout.items[1].rect, around(&layout, "Look").rect);
+        let [plate, button] = filled(&layout)[..] else { panic!("{:?}", layout.items) };
         let middle = |[[_, top], [_, bottom]]: crate::Rect| (top + bottom) / 2.0;
         assert!(near(middle(icon), middle(title)) && icon[1][0] < title[0][0], "{icon:?} {title:?}");
         assert!(near(title[0][0], body[0][0]) && body[1][1] - body[0][1] > 2.0 * LINE, "{title:?} {body:?}");
@@ -83,13 +83,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(marks(Tone::Neutral), [None]);
-        assert_eq!(marks(Tone::Warn), [Some(Icon::Triangle)]);
-        assert_readable(
-            view::column()
-                .child(alert(Tone::Neutral))
-                .child(alert(Tone::Info))
-                .child(alert(Tone::Success))
-                .child(alert(Tone::Warn)),
-        );
+        assert_eq!(marks(Tone::Warn), [Some(Icon::TriangleAlert)]);
+        assert_readable(TONES.into_iter().fold(view::column(), |column, tone| column.child(alert(tone))));
     }
 }

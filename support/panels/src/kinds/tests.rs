@@ -70,16 +70,13 @@ fn text_can_be_read() {
 /// A separator is a thin line across a column, and down a row, whatever is beside it.
 #[test]
 fn a_separator_goes_across_a_column_and_down_a_row() {
-    let row = view::row().button("Cut", ()).child(view::separator()).button("Paste", ());
+    let row = view::row().text("Cut\nCopy").child(view::separator()).text("Paste");
     let layout = laid_out(&document(view::column().text("Edit").child(view::separator()).child(row)));
-    let lines: Vec<_> = layout
-        .items
-        .iter()
-        .filter(|item| item.what == What::Box(Surface { fill: Some(Role::Raised), ..Surface::default() }))
-        .map(|item| item.rect)
-        .collect();
-    let [_, [cut, bottom]] = around(&layout, "Cut").rect;
-    assert_eq!(lines, [[[0.0, LINE], [WIDTH, LINE + HAIRLINE]], [[cut, LINE + HAIRLINE], [cut + HAIRLINE, bottom]]]);
+    let [_, [cut, bottom]] = rect_of(&layout, "Cut\nCopy");
+    assert_eq!(
+        filled(&layout),
+        [[[0.0, LINE], [WIDTH, LINE + HAIRLINE]], [[cut, LINE + HAIRLINE], [cut + HAIRLINE, bottom]]]
+    );
 }
 
 /// A spinner is as high as the text beside it, and can be seen.

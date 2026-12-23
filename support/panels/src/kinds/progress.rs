@@ -4,15 +4,14 @@
 use s4_protocol::WidgetInstance;
 use taffy::{Dimension, JustifyContent, Size, Style};
 
-use super::Props;
+use super::{Props, looks::*};
 use crate::{
     Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
 };
 
-/// How high the track is, in lines, and how wide with nothing to say so, in `ch`.
+/// How high the track is, in lines.
 const HIGH: f32 = 0.3;
-const WIDE: f32 = 24.0;
 /// How much of it is filled when nobody knows how far things are.
 const UNKNOWN: f32 = 0.3;
 
@@ -56,14 +55,8 @@ mod tests {
     /// The track, and what is filled of it.
     fn bars(value: Option<f32>) -> (Rect, Option<Rect>) {
         let layout = laid_out(&document(view::column().child(view::progress(value))));
-        let of = |role| {
-            let mut bars = layout
-                .items
-                .iter()
-                .filter(move |item| matches!(item.what, What::Box(Surface { fill: Some(fill), .. }) if fill == role));
-            bars.next().map(|item| item.rect)
-        };
-        (of(Role::Raised).unwrap(), of(Role::Accent))
+        let mut bars = filled(&layout).into_iter();
+        (bars.next().unwrap(), bars.next())
     }
 
     /// The track goes across its column, and is filled from its left as far as the value
