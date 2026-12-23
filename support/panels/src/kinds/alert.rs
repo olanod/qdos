@@ -1,12 +1,12 @@
-//! `s4.alert`: a plate with its tone's icon beside its title and its body, and its actions
-//! at its end. An icon of the app's own shows only if the tone is neutral, which has none.
+//! `s4.alert`: a plate with an icon beside its title and its body, and its actions at its
+//! end. The icon is the app's own if panels have it, or else its tone's, in its tone's colour.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
-    Role,
+    Icon, Role,
     layout::{At, Metrics, Tree, What},
 };
 
@@ -30,10 +30,11 @@ impl Tree {
         let mut style = Style { align_items: Some(AlignItems::FLEX_START), ..rest.clone() };
         style.gap.width = gap;
         let message = self.group(style, inside)?;
-        match tone(node) {
+        let own = node.child_in("icon").and_then(|icon| mark(icon.text("text")?));
+        let (tones, role) = tone(node).map_or((None, Role::Muted), |(icon, role)| (Some(icon), role));
+        if let Some(icon) = own.or(tones) {
             // As high as a line, so beside the first.
-            Some((icon, role)) => self.icon(What::Icon(icon, role), line, message)?,
-            None => self.slot(node, "icon", 1.0, Role::Muted, message)?,
+            self.icon(What::Icon(icon, role), line, message)?;
         }
         let style = Style { flex_direction: FlexDirection::Column, ..rest };
         let texts = self.group(style, message)?;
@@ -44,12 +45,23 @@ impl Tree {
     }
 }
 
+/// The icon for `mark`, one of the characters S4 has as an alert's icon, if panels have it.
+fn mark(mark: &str) -> Option<Icon> {
+    match mark {
+        "ℹ" => Some(Icon::CircleInfo),
+        "✓" => Some(Icon::CircleCheck),
+        "⚠" => Some(Icon::TriangleAlert),
+        "×" => Some(Icon::CircleCross),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use s4_rui::{Tone, view};
 
     use super::*;
-    use crate::{Icon, view::testing::*};
+    use crate::{layout::Item, view::testing::*};
 
     /// An alert's icon is beside the first line of its text, however long that is, and its
     /// actions after them, in the middle of its height.
@@ -67,23 +79,25 @@ mod tests {
         assert!(body[1][0] < button[0][0] && near(middle(button), middle(plate)), "{body:?} {button:?} in {plate:?}");
     }
 
-    /// The app's icon shows in a neutral alert, and the tone's in any other; all can be read.
+    /// An alert's own icon is in its tone's colour; one that panels do not have gives way to
+    /// its tone's, and a neutral alert has none then.
     #[test]
-    fn an_alert_has_one_icon() {
-        let alert = |tone| view::alert::<()>(view::text("Rain is due")).icon(view::text("!")).tone(tone).build();
-        let marks = |tone| {
-            laid_out(&document(alert(tone)))
-                .items
-                .iter()
-                .filter_map(|item| match &item.what {
-                    What::Text(text) if text.text == "!" => Some(None),
-                    What::Icon(icon, _) => Some(Some(*icon)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
+    fn an_alert_s_own_icon_comes_first() {
+        let icons = |mark: &'static str, tone| {
+            let alert = view::alert::<()>(view::text("Rain is due")).icon(view::text(mark)).tone(tone).build();
+            let icon = |item: &Item| if let What::Icon(icon, role) = item.what { Some((icon, role)) } else { None };
+            laid_out(&document(alert)).items.iter().filter_map(icon).collect::<Vec<_>>()
         };
-        assert_eq!(marks(Tone::Neutral), [None]);
-        assert_eq!(marks(Tone::Warn), [Some(Icon::TriangleAlert)]);
+        assert_eq!(icons("✓", Tone::Danger), [(Icon::CircleCheck, Role::Danger)]);
+        assert_eq!(icons("⚠", Tone::Neutral), [(Icon::TriangleAlert, Role::Muted)]);
+        assert_eq!(icons("☂", Tone::Warn), [(Icon::TriangleAlert, Role::Danger)]);
+        assert_eq!(icons("☂", Tone::Neutral), []);
+    }
+
+    /// An alert can be read in every tone.
+    #[test]
+    fn an_alert_can_be_read() {
+        let alert = |tone| view::alert(view::text("It is due at noon")).title(view::text("Rain")).tone(tone).build();
         assert_readable(TONES.into_iter().fold(view::column(), |column, tone| column.child(alert(tone))));
     }
 }
