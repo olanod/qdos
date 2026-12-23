@@ -197,7 +197,8 @@ impl Layout {
             };
             right > to_x + 1.0 || bottom > to_y + 1.0
         };
-        let cut = cut + items.iter().filter(past).count();
+        let squeezed = |item: &&Item| matches!(&item.what, What::Plot(plot) if plot.squeezed(item.content));
+        let cut = cut + items.iter().filter(past).count() + items.iter().filter(squeezed).count();
         let version = Version { document: document.document, revision: document.revision };
         (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
@@ -406,7 +407,15 @@ impl Plot {
     pub fn points(&self) -> impl Iterator<Item = &f32> {
         self.series.iter().flat_map(|series| &series.points)
     }
+
+    /// Whether it has points, and not even a mark has room in `rect`.
+    pub fn squeezed(&self, [[left, top], [right, bottom]]: Rect) -> bool {
+        (right - left).min(bottom - top) <= 2.0 * MARK && self.points().next().is_some()
+    }
 }
+
+/// The radius of what marks a chart's points, in pixels.
+pub(crate) const MARK: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Form {

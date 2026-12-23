@@ -5,7 +5,7 @@
 //!
 //! S4 has no names for points, no units, and nothing to press.
 
-use s4_protocol::{Value, WidgetInstance};
+use s4_protocol::{Length, Value, WidgetInstance};
 use taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, Size, Style};
 
 use super::{Props, looks::*};
@@ -18,6 +18,10 @@ use crate::{
 /// in `ch`.
 const HIGH: f32 = 8.0;
 const SPARK: f32 = 16.0;
+/// How high a chart is at least, unless the app gives it a height, and its plot under its
+/// names, in lines.
+const LEAST: f32 = 3.0;
+const LEAST_PLOT: f32 = 1.0;
 /// What is between the names, in `ch`, and between them and the plot, in lines.
 const GAP: f32 = 2.0;
 const ABOVE: f32 = 0.4;
@@ -35,18 +39,25 @@ impl Tree {
         let shown = if form == Form::Lines { usize::MAX } else { 1 };
         let (names, series): (Vec<_>, Vec<_>) = (0..).zip(node.list("series")).take(shown).map(read).unzip();
         let size = SMALL * em;
-        let (wide, high) = if form == Form::Bare { (SPARK, 1.0) } else { (WIDE, HIGH) };
-        let whole = Style {
+        let (wide, high, least) = if form == Form::Bare { (SPARK, 1.0, 0.0) } else { (WIDE, HIGH, LEAST_PLOT) };
+        let mut whole = Style {
             flex_direction: FlexDirection::Column,
             gap: gap(0.0, ABOVE * line),
             min_size: Size::zero(),
             ..self.style(node.layout, at)
         };
-        let inside = self.add(Item::new(Some(node.id), ROOM), whole, at)?;
+        if node.layout.height == Length::Auto {
+            whole.min_size.height = Dimension::length(high.min(LEAST) * line);
+        }
+        let inside = self.add(Item::new(Some(node.id), What::Clip), whole, at)?;
         if form != Form::Bare && names.iter().any(|name| !name.is_empty()) {
-            let row =
-                Style { flex_wrap: FlexWrap::Wrap, gap: gap(GAP * ch, 0.0), flex_shrink: 0.0, ..Style::default() };
-            let row = self.group(row, inside)?;
+            let row = Style {
+                flex_wrap: FlexWrap::Wrap,
+                gap: gap(GAP * ch, 0.0),
+                min_size: Size::zero(),
+                ..Style::default()
+            };
+            let row = self.add(Item::new(None, What::Clip), row, inside)?;
             for (name, one) in names.into_iter().zip(&series) {
                 let style =
                     Style { gap: gap(ICON_GAP * em, 0.0), align_items: Some(AlignItems::CENTER), ..Style::default() };
@@ -59,9 +70,11 @@ impl Tree {
                 self.add(Item::new(None, name), Style::default(), entry)?;
             }
         }
-        // As wide as there is room, and as high.
+        // As wide as there is room, and as high; where there is little, it gives way before the
+        // names do, down to its least.
+        let least = Size::from_lengths(0.0, least * line);
         let high = Size { width: Dimension::auto(), height: Dimension::length(high * line) };
-        let across = Style { size: high, min_size: Size::zero(), flex_grow: 1.0, ..Style::default() };
+        let across = Style { size: high, min_size: least, flex_grow: 1.0, flex_shrink: 1e3, ..Style::default() };
         let across = self.group(across, inside)?;
         let wide = Size { width: Dimension::length(wide * ch), height: Dimension::auto() };
         let style = Style { size: wide, min_size: Size::zero(), flex_grow: 1.0, ..Style::default() };
@@ -99,7 +112,7 @@ mod tests {
     use s4_rui::{ChartKind, ChartSeries, Node, Tone, view};
 
     use super::*;
-    use crate::{Color, Layout, Level, Quad, ROUND, Rect, View, view::testing::*};
+    use crate::{Color, Kept, Layout, Level, Quad, ROUND, Rect, View, kept::Scrolled, view::testing::*};
 
     fn chart(kind: ChartKind, series: &[&[f32]]) -> Node<()> {
         let series = (0..).zip(series).map(|(n, points)| ChartSeries::new(format!("Bed {n}"), points.to_vec()));
@@ -143,6 +156,9 @@ mod tests {
         assert!(near(long(a), 2.0 * long(b)) && near(long(c), 2.0 * long(a)), "{a:?} {b:?} {c:?}");
         assert!(near(a[1][1], b[0][1]) && near(a[1][1], c[1][1]));
         assert!(a[1][0] < b[0][0] && b[1][0] < c[0][0]);
+        let (_, _, above) = shown(chart(ChartKind::Bar, &[&[4.0, 5.0]]));
+        let [four, five] = solid(&above, Role::Accent)[..] else { panic!("{above:?}") };
+        assert!(near(5.0 * long(four), 4.0 * long(five)), "{four:?} {five:?}");
         // A glyph each, but two for −1, over its bar, or under it.
         let values: Vec<Rect> =
             level(&view).ink.iter().filter(|quad| quad.color == Role::Text.color()).map(|quad| quad.rect).collect();
@@ -228,6 +244,35 @@ mod tests {
         assert!(rect_of(&layout, "Under them")[1][1] <= HEIGHT);
     }
 
+    /// A chart with no height of its own keeps some. What it has no room for isn't drawn over
+    /// what is next, and the view says so; its values keep some room beside its names.
+    #[test]
+    fn a_chart_keeps_to_its_room() {
+        let plots = |layout: &Layout| -> Vec<Rect> {
+            let plots = layout.items.iter().filter(|item| matches!(item.what, What::Plot(_)));
+            plots.map(|item| item.rect).filter(|[[left, _], [right, _]]| right - left > 100.0).collect()
+        };
+        let bed = |n| ChartSeries::new(format!("The bed by the wall, number {n}"), vec![1.0, 2.0]);
+        let many = || view::chart(ChartKind::Line, (0..16).map(bed).collect());
+        let (layout, _, view) = shown((0..3).fold(view::column(), |column, _| column.child(many())));
+        assert!(view.cut());
+        assert!(plots(&layout).iter().all(|[[_, top], [_, bottom]]| bottom - top > 0.9 * LINE));
+        let names = layout.items.iter().filter(|item| item.what == What::Clip && item.node.is_none());
+        assert!(names.zip(plots(&layout)).all(|(names, plot)| names.rect[1][1] < plot[0][1]));
+
+        let line = || chart(ChartKind::Line, &[&[1.0, 2.0]]);
+        let column = || (0..30).fold(view::column(), |column, _| column.child(line()));
+        for root in [column(), view::scroll().child(column())] {
+            let (layout, _, _) = shown(root);
+            assert!(plots(&layout).iter().all(|[[_, top], [_, bottom]]| bottom - top > 1.5 * LINE));
+        }
+
+        let cut = |chart: Node<()>, high| shown(view::column().child(chart.height_units(high))).2.cut();
+        let nameless = |kind| view::chart(kind, vec![ChartSeries::new("", vec![1.0])]);
+        assert!(cut(nameless(ChartKind::Bar), 0.5) && cut(nameless(ChartKind::Sparkline), 0.0));
+        assert!(!cut(view::chart(ChartKind::Sparkline, vec![]), 0.0));
+    }
+
     /// Where a grid's labels would take much of a chart's width, it has none.
     #[test]
     fn a_narrow_chart_has_no_grid() {
@@ -296,10 +341,10 @@ mod tests {
             for series in cases {
                 for high in [0.0, 0.5, 1.0, 2.5, 4.0, 10.0] {
                     let (_, _, view) = shown(view::column().child(chart(kind, series).height_units(high)));
-                    // But for as many lines as may be, all up and down the panel, which are
-                    // more ink than a view has.
+                    // But where it has next to no room, and for as many lines as may be, all up
+                    // and down the panel, which are more ink than a view has.
                     let full = kind == ChartKind::Line && series.len() == 16;
-                    assert!(!view.cut() || full, "{kind:?} {high} {}", series.len());
+                    assert!(!view.cut() || full || high < 4.0, "{kind:?} {high} {}", series.len());
                     assert_in_panel(&view);
                 }
                 // Its top out of the panel, and then its bottom.
@@ -309,6 +354,38 @@ mod tests {
                 for button in ["Over it", "Under it"] {
                     assert_in_panel(&drawn(&layout, around(&layout, button).target()));
                 }
+            }
+        }
+    }
+
+    /// A line is as thick whichever way it goes, and only where the scroll it is in shows it.
+    #[test]
+    fn a_line_is_as_thick_all_along() {
+        let points = [1.0, 9.0, 8.0, 2.0, 2.0, 3.5];
+        let thick = |&Quad { rect: [[left, top], [right, bottom]], slant: [across, down], uv, .. }: &Quad| {
+            let (long, short, by) = if uv[0][0] == uv[1][0] {
+                (right - left, bottom - top, down)
+            } else {
+                (bottom - top, right - left, across)
+            };
+            short * long / long.hypot(by)
+        };
+        let line = |quad: &&Quad| (quad.uv[0][0] == quad.uv[1][0]) != (quad.uv[0][1] == quad.uv[1][1]);
+        let (_, _, view) = shown(chart(ChartKind::Line, &[&points]));
+        let widths: Vec<f32> = level(&view).ink.iter().filter(line).map(thick).collect();
+        assert!(widths.len() == 5 && widths.iter().all(|&wide| near(wide, widths[0])), "{widths:?}");
+
+        for high in [0.15, 3.0] {
+            let scroll = view::scroll().child(chart(ChartKind::Line, &[&points])).height_units(high);
+            let layout = laid_out(&document(view::column().child(scroll)));
+            let node = layout.items.iter().find(|item| item.what == What::Scroll).unwrap().node.unwrap();
+            for past in 0..200 {
+                let mut kept = Kept::default();
+                kept.scrolls.insert(node, Scrolled { past: past.into(), ..Scrolled::default() });
+                let view = layout.draw(&mut kept);
+                let ends = |quad: &Quad| [quad.rect[0][1], quad.rect[1][1]].map(|y| [y, y + quad.slant[1]]);
+                let mut ends = level(&view).ink.iter().filter(line).flat_map(ends).flatten();
+                assert!(ends.all(|y| (0.0..=high as f32 * LINE).contains(&y)), "{high} {past}");
             }
         }
     }
@@ -339,6 +416,12 @@ mod tests {
             assert!(!view.cut());
             assert!(solid(&view, Role::Accent).iter().all(|[[left, _], [right, _]]| right - left > 2.0));
         }
+        // Each bar of several values goes from the lowest to the highest.
+        let both: Vec<f32> = (0..2000).map(|n| if n % 2 == 0 { 5.0 } else { -6.0 }).collect();
+        let (_, _, view) = shown(chart(ChartKind::Bar, &[&both]));
+        let zero = solid(&view, Role::Line)[0][0][1] + 1.0;
+        let bars = solid(&view, Role::Accent);
+        assert!(bars.iter().all(|[from, to]| (6.0 * (zero - from[1]) - 5.0 * (to[1] - zero)).abs() < 0.1));
     }
 
     /// Its values, its names and its lines can be read, whatever their tones.

@@ -278,11 +278,11 @@ pub fn placed(panel: usize, raise: f32, quads: &[Quad]) -> Vec<Vertex> {
     let ([x, y, z], across) = frame(panel);
     // The way out of the panel, to the viewer: across it, turned a quarter.
     let [x, z] = [x - across[2] * raise * PIXEL, z + across[0] * raise * PIXEL];
-    let way = |[right, down]: [f32; 2]| [right * PIXEL * across[0], -down * PIXEL, right * PIXEL * across[2]];
     let placed = quads.iter().flat_map(|&Quad { rect: [[left, top], [right, bottom]], slant, uv, color }| {
-        let from = way([left, top]);
-        let (across, down) = (way([right - left, slant[1]]), way([slant[0], bottom - top]));
-        quad([x + from[0], y + from[1], z + from[2]], across, down, color, uv)
+        let top_left = [x + left * PIXEL * across[0], y - top * PIXEL, z + left * PIXEL * across[2]];
+        let [mut right, mut down] = [right - left, slant[0]].map(|by| across.map(|a| a * by * PIXEL));
+        (right[1], down[1]) = (right[1] - slant[1] * PIXEL, (top - bottom) * PIXEL);
+        quad(top_left, right, down, color, uv)
     });
     placed.collect()
 }

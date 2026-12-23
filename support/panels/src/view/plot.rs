@@ -1,18 +1,17 @@
 //! A chart's values drawn, as lines or as bars: on a grid of round values, where there is
 //! room for its labels, or alone. Of lines' points closer together than [`CLOSE`], the
-//! lowest and the highest of every few are drawn, and of bars the longest.
+//! lowest and the highest of every few are drawn, and a bar goes from the one to the other.
 
 use super::*;
 use crate::{
     DISC_CELL, LINE_HEIGHT, SPREAD,
-    layout::{Form, Plot, Series, Shape},
+    layout::{Form, MARK, Plot, Series, Shape},
     measure,
 };
 
-/// How wide a series' line is, the radius of what marks its points, and how far apart
-/// marks are at least; all in pixels.
+/// How wide a series' line is, and how far apart the marks of its points are at least, in
+/// pixels.
 const STROKE: f32 = 3.0;
-const MARK: f32 = 6.0;
 const APART: f32 = 40.0;
 /// The most steps a grid has, how high each is at least, in lines of its labels, and the
 /// most of the plot's width that these take.
@@ -44,7 +43,7 @@ impl Pen {
     /// Draws `plot` in `rect`, on what is filled with `ground`: nothing if it has no points,
     /// or where not even a mark fits. None once the view is full.
     pub(super) fn plot(&mut self, plot: &Plot, rect: Rect, ground: Role) -> Option<()> {
-        if plot.points().next().is_none() || visible(inset(rect, MARK)).is_none() {
+        if plot.points().next().is_none() || plot.squeezed(rect) {
             return Some(());
         }
         self.goes_over(rect);
@@ -91,8 +90,8 @@ impl Pen {
         Some(())
     }
 
-    /// Draws a bar for each point, or the longest of every few, with its value where all of
-    /// them have room for theirs.
+    /// Draws a bar for each point, or for every few from the lowest to the highest, all with
+    /// zero; and over each its value, where all of them have room for theirs.
     fn bars(&mut self, plot: &Plot, rect: Rect) -> Option<()> {
         let Some(Series { points, role, .. }) = plot.series.first() else { return Some(()) };
         let ([[left, top], [right, bottom]], line) = (rect, LINE_HEIGHT * plot.size);
@@ -107,15 +106,18 @@ impl Pen {
         };
         let ([[left, _], [right, _]], zero) = (scale.rect, scale.y(0.0));
         let most = (((right - left) / CLOSE) as usize).clamp(1, MAX_POINTS);
-        let bars = points.chunks(points.len().div_ceil(most).max(1)).map(farthest);
+        let bars = points.chunks(points.len().div_ceil(most).max(1)).map(|few| {
+            few.iter().fold([0.0f32; 2], |[lowest, highest], &point| [lowest.min(point), highest.max(point)])
+        });
         let room = (right - left) / bars.len() as f32;
         let mut values = values.into_iter().flatten();
-        for (n, value) in bars.enumerate() {
-            let (from, end) = (left + (n as f32 + (1.0 - BAR) / 2.0) * room, scale.y(value.into()));
-            self.solid([[from, zero.min(end)], [from + BAR * room, zero.max(end)]], self.color(*role))?;
+        for (n, ends) in bars.enumerate() {
+            let from = left + (n as f32 + (1.0 - BAR) / 2.0) * room;
+            let [under, over] = ends.map(|value| scale.y(value.into()));
+            self.solid([[from, over], [from + BAR * room, under]], self.color(*role))?;
             if let Some(text) = values.next() {
                 let x = from + (BAR * room - measure(&text) * plot.size) / 2.0;
-                self.label(&text, plot.size, [x, if value < 0.0 { end } else { end - line }], Role::Text)?;
+                self.label(&text, plot.size, [x, if under > zero { under } else { over - line }], Role::Text)?;
             }
         }
         self.rule([left, right], zero, Role::Line)
@@ -137,10 +139,10 @@ impl Pen {
         let labels: Vec<_> =
             (first as i64..=last as i64).map(|n| n as f64 * step).map(|t| (t, figure(t, step))).collect();
         let widest = labels.iter().map(|(_, label)| width(label)).fold(0.0, f32::max);
-        if widest > LABELS * (right - left) {
+        let from = left + widest + AROUND * plot.size;
+        if widest > LABELS * (right - left) || right - from <= 2.0 * MARK {
             return Some(alone);
         }
-        let from = left + widest + AROUND * plot.size;
         let rect = [[from, top + line / 2.0], [right, bottom - line / 2.0]];
         let scale = Scale { rect, low: first * step, high: last * step };
         for (value, label) in labels {
@@ -179,7 +181,9 @@ impl Pen {
     /// Draws a line between `ends`, as much of it as is in the clip: the middle of the
     /// atlas's disc, drawn out, so that its edges are as smooth as a text's.
     fn stroke(&mut self, ends: [[f32; 2]; 2], color: Color) -> Option<()> {
-        let Some([[x, y], [to_x, to_y]]) = between(ends, inset(self.clip, STROKE)) else { return Some(()) };
+        // Its edges are as far as that from its middle, at most.
+        let clip = visible(inset(self.clip, STROKE));
+        let Some([[x, y], [to_x, to_y]]) = clip.and_then(|clip| between(ends, clip)) else { return Some(()) };
         let (across, down) = (to_x - x, to_y - y);
         let half = STROKE / 2.0 * SPREAD * across.hypot(down) / across.max(down.abs());
         let [[u, v], [to_u, to_v]] = DISC_CELL;
@@ -223,7 +227,7 @@ fn grid_step(low: f64, high: f64, steps: f64) -> (f64, [f64; 2]) {
 /// What the bars of `points` say, if each has room for its own, in ems: with four digits of
 /// the largest, or else three, and as many decimals of the others.
 fn values(points: &[f32], room: f32) -> Option<Vec<String>> {
-    let largest = f64::from(farthest(points).abs());
+    let largest = f64::from(points.iter().fold(0.0f32, |largest, point| largest.max(point.abs())));
     [3.0, 2.0].into_iter().find_map(|further| {
         let finest = 10f64.powf(largest.log10().floor() - further);
         let value = |&point: &f32| short(&figure(point.into(), finest));
@@ -233,21 +237,20 @@ fn values(points: &[f32], room: f32) -> Option<Vec<String>> {
 
 /// `value` to as many decimals as `step` has, in thousands if it is as much.
 fn figure(value: f64, step: f64) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
     let (value, step, unit) = if step >= 1000.0 { (value / 1000.0, step / 1000.0, "k") } else { (value, step, "") };
     let decimals = (-step.log10() - 1e-9).ceil().max(0.0) as usize;
     // A half is rounded up, as a person does: 8.25 is 8.3, where `format` has 8.2.
     let tens = 10f64.powi(decimals as i32);
     let value = (value * tens).round() / tens;
+    if value == 0.0 {
+        return "0".into();
+    }
     format!("{value:.decimals$}{unit}").replace('-', "−")
 }
 
 /// `figure` without the zeros that end its decimals.
 fn short(figure: &str) -> String {
-    let short = if figure.contains('.') { figure.trim_end_matches('0').trim_end_matches('.') } else { figure };
-    if short == "−0" { "0".into() } else { short.into() }
+    if figure.contains('.') { figure.trim_end_matches('0').trim_end_matches('.') } else { figure }.into()
 }
 
 /// `points`, each with its place; or if there are more than `most`, the first, the last, and
@@ -268,11 +271,6 @@ fn thinned(points: &[f32], most: usize) -> Vec<(usize, f32)> {
     thinned.sort_unstable_by_key(|&(n, _)| n);
     thinned.dedup();
     thinned
-}
-
-/// The one of `points` farthest from zero.
-fn farthest(points: &[f32]) -> f32 {
-    points.iter().copied().fold(0.0, |farthest, point| if point.abs() > farthest.abs() { point } else { farthest })
 }
 
 /// What of the line from `[x, y]` to `[to_x, to_y]` is in `clip`, if any is.
@@ -311,7 +309,8 @@ mod tests {
     fn values_are_short() {
         let figures = [(0.0, 5.0), (-20.0, 10.0), (0.30000001, 0.1), (15000.0, 5000.0), (0.002, 0.001)];
         assert_eq!(figures.map(|(value, step)| figure(value, step)), ["0", "−20", "0.3", "15k", "0.002"]);
-        assert_eq!(["12.50", "100", "3.00", "−0.0", "20k"].map(short), ["12.5", "100", "3", "0", "20k"]);
+        assert_eq!([(400.0, 1000.0), (-0.04, 0.1)].map(|(value, step)| figure(value, step)), ["0", "0"]);
+        assert_eq!(["12.50", "100", "3.00", "20k"].map(short), ["12.5", "100", "3", "20k"]);
     }
 
     /// A bar's value is as true as there is room for, and none is where one has too little.
