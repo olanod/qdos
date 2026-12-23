@@ -3610,6 +3610,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "speech"
+version = "0.1.0"
+dependencies = [
+ "conduits",
+ "serde",
+]
+
+[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
