@@ -63,6 +63,7 @@ fn views_are_drawn_as_pictures() {
         ("sliders", drawn_as(sliders(), None)),
         ("sliders-focused", drawn_as(sliders(), Some(3))),
         ("spinners", drawn_as(spinners(), None)),
+        ("splitter", drawn_as(splitter(), None)),
         ("status-bars", drawn_as(status_bars(), None)),
         ("tabs", drawn_as(tabs(), None)),
         ("tabs-focused", drawn_as(tabs(), Some(11))),
@@ -494,6 +495,19 @@ fn trails() -> Node<()> {
         .text("Choose where you stay.")
         .child(steps(0))
         .child(steps(3))
+        .into()
+}
+
+fn splitter() -> Node<()> {
+    let items = ["Beans", "Tomatoes", "Squash", "Radishes"].map(ListItem::new).to_vec();
+    let about = view::column()
+        .gap(1.0)
+        .text("Tomatoes")
+        .text("Sown in March and planted out in May. They want sun, and water at the root in the morning.");
+    let notes = view::column().gap(1.0).text("Last watered today at 7:10").button("Water now", ());
+    let right = view::splitter(about, notes, 0.6, 0.1, |_| ()).vertical().build();
+    page("Beds")
+        .child(view::splitter(view::list(items, |_| ()).selected(1).build(), right, 0.35, 0.1, |_| ()).build())
         .into()
 }
 

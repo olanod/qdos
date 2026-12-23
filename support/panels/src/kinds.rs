@@ -37,6 +37,7 @@ mod rating;
 mod segmented;
 mod skeleton;
 mod slider;
+mod splitter;
 mod status_bar;
 mod stepper;
 mod steps;
@@ -100,7 +101,7 @@ impl Tree {
             CoreWidget::Breadcrumb => self.breadcrumb(node, at),
             CoreWidget::Steps => self.steps(node, at),
             CoreWidget::Card => self.card(node, at),
-            CoreWidget::Splitter => self.other(node, at),
+            CoreWidget::Splitter => self.splitter(node, at),
             CoreWidget::Tabs => self.tabs(node, at),
             CoreWidget::Table => self.other(node, at),
             CoreWidget::Listbox => self.listbox(node, at),

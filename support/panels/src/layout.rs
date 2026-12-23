@@ -434,6 +434,15 @@ impl At {
         style
     }
 
+    /// `style` of an item across all the room there is, as its parts have shares of it.
+    pub fn fill(self, mut style: Style) -> Style {
+        style.align_self = Some(AlignItems::STRETCH);
+        if !self.vertical && style.size.width.is_auto() {
+            style.flex_grow = style.flex_grow.max(1.0);
+        }
+        style
+    }
+
     /// Here, in the zone `node` is for the keys, if it is one. In S4's composite all that
     /// is pressed is of its group, one stop for Tab, which the arrows walk; in a region,
     /// and in the document's root whatever it says, each is its own.

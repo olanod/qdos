@@ -1,5 +1,5 @@
-use s4_protocol::{Value, WidgetInstance};
-use s4_rui::view;
+use s4_protocol::{CrossAlign, Value, WidgetInstance};
+use s4_rui::{Node, view};
 
 use super::{looks::TITLE, *};
 use crate::{measure, view::testing::*};
@@ -113,4 +113,37 @@ fn a_slot_s_look_goes_as_deep_as_its_text() {
         (text.size, text.role)
     });
     assert_eq!(looks, [(TITLE * EM, Role::Text), (EM, Role::Muted), (SMALL * EM, Role::Muted), (EM, Role::Text)]);
+}
+
+/// Each kind to press is all in the box it has where there is little room, beside a text in a
+/// row, and in a column that does not stretch it.
+#[test]
+fn kinds_fit_where_they_are_not_stretched() {
+    let kinds: [fn() -> Node<()>; 11] = [
+        || view::radio(vec!["Mercury", "Venus"], 0, |_| ()),
+        || view::segmented(["Mercury", "Venus"], 0, |_| ()),
+        || view::tabs(vec!["Mercury", "Venus"], 0, view::text("Hot"), |_| ()).build(),
+        || view::slider(0.0, 1.0, 0.5, 0.0, |_| ()),
+        || view::rating(10, 5, |_| ()),
+        || view::pagination(20, 10, |_| ()),
+        || view::accordion().section("Mercury", true, view::text("Hot"), ()).build(),
+        || view::tree().node(view::tree_item("Mercury", ())).build(),
+        || view::breadcrumb("Mercury", ()).crumb("Venus", ()).build(),
+        || view::steps(1).step("Mercury", ()).step("Venus", ()).step("Earth", ()).build(),
+        || view::splitter(view::text("Mercury"), view::text("Venus"), 0.5, 0.1, |_| ()).build(),
+    ];
+    for (nth, kind) in kinds.into_iter().enumerate() {
+        let row = view::row().text("The planets there are").child(kind());
+        let column = view::column().align(CrossAlign::Start).child(kind());
+        for (root, place) in [(row, "row"), (column, "column")] {
+            let layout = laid_out(&document(view::column().child(root.build().width_units(24.0))));
+            assert!(!drawn(&layout, None).cut());
+            for item in &layout.items {
+                let [[left, _], [right, bottom]] = item.rect;
+                let around = item.parent.map_or([[0.0, 0.0], [WIDTH, HEIGHT]], |parent| layout.items[parent].rect);
+                let inside = left >= around[0][0] - 1.0 && right <= around[1][0] + 1.0 && bottom <= around[1][1] + 1.0;
+                assert!(inside, "{nth} in a {place}: {item:?} in {around:?}");
+            }
+        }
+    }
 }
