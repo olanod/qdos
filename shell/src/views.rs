@@ -3,10 +3,10 @@
 //! conduit from an app replaces its view, on its panel. An app with no panel free
 //! takes one whose view ended, or else gets none: its conduit is closed. Above
 //! each view is chrome: the app's name, as the system named it, never as the app
-//! says, and how its view is if not plainly shown. Until an
-//! app's first document is laid out, its panel has only a line that says it is
-//! starting, or that it stopped before it showed anything. A panel with no view shows
-//! nothing, but for the first while there is no view at all: that nothing is open.
+//! says, and how its view is if not plainly shown. Until an app's first document is laid
+//! out, its panel has only a line that says it is starting, or that it stopped before it
+//! showed anything. A panel with no view shows nothing; with no view at all, the first says
+//! that nothing is open.
 //!
 //! Each view has a thread of its own, apart from the frames, so that an app that
 //! sends much costs its own thread alone. It waits on the app's conduit, takes in

@@ -66,7 +66,7 @@ mod tests {
     }
 
     /// So has the reticle, or else its rim, with all it can be on: any surface, any text or
-    /// icon, and the room, dark or bright.
+    /// icon, and white as it is drawn.
     #[test]
     fn the_reticle_is_seen_on_anything() {
         let surfaces = [Role::Panel, Role::Surface, Role::Raised, Role::Border, Role::Accent, Role::Danger];
