@@ -30,6 +30,8 @@ use crate::{
     scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
 };
 
+pub mod window;
+
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
@@ -96,12 +98,19 @@ struct Pipeline {
     handle: vk::Pipeline,
 }
 
-/// One of the display's buffers, as an image the GPU draws into, with a depth
-/// buffer of its own.
-pub struct Target {
+/// An image the GPU draws into, with a depth buffer of its own.
+struct Canvas {
     image: vk::Image,
-    framebuffer: vk::Framebuffer,
     extent: vk::Extent2D,
+    /// The views of the image and of its depth buffer, that buffer, and its memory.
+    views: [vk::ImageView; 2],
+    depth: (vk::Image, vk::DeviceMemory),
+    framebuffer: vk::Framebuffer,
+}
+
+/// What the GPU draws a frame into, as one of the display's buffers.
+pub struct Target {
+    canvas: Canvas,
     /// The vertex buffer its frame reads: its boxes, then its quads' vertices. It is
     /// mapped, and written at each frame, once its last frame is drawn.
     buffer: vk::Buffer,
@@ -112,7 +121,7 @@ pub struct Target {
     commands: vk::CommandBuffer,
     /// Signalled once its last frame is drawn.
     drawn: vk::Fence,
-    /// Signalled with it, for the display, which gets it as a sync file.
+    /// Signalled with it, for what shows the frame: a display gets it as a sync file.
     shown: vk::Semaphore,
 }
 
@@ -150,21 +159,39 @@ impl Gpu {
                 .map_err(failed("creating the instance"))?;
             let physicals = instance.enumerate_physical_devices().map_err(failed("enumerating the GPUs"))?;
             let physical = *physicals.first().ok_or("no GPU: the Vulkan driver found none")?;
-            let properties = instance.get_physical_device_properties(physical);
-            let name = properties.device_name_as_c_str().unwrap_or(c"?").to_string_lossy().into_owned();
             check(&instance, physical)?;
             let family = instance
                 .get_physical_device_queue_family_properties(physical)
                 .iter()
                 .position(|family| family.queue_flags.contains(vk::QueueFlags::GRAPHICS))
                 .ok_or("the GPU lacks a graphics queue")? as u32;
+            Gpu::new(&instance, physical, family, &EXTENSIONS, atlas)
+        }
+    }
+
+    /// `physical`, a GPU of `instance`, with its `extensions`, ready to draw on a queue of
+    /// `family`, `atlas` and the unit cube uploaded.
+    ///
+    /// # Safety
+    /// They are valid, and the family's queues draw.
+    unsafe fn new(
+        instance: &ash::Instance,
+        physical: vk::PhysicalDevice,
+        family: u32,
+        extensions: &[&CStr],
+        atlas: &Atlas,
+    ) -> Result<Gpu> {
+        // SAFETY: as in `open`.
+        unsafe {
+            let properties = instance.get_physical_device_properties(physical);
+            let name = properties.device_name_as_c_str().unwrap_or(c"?").to_string_lossy().into_owned();
             let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&[1.0])];
-            let extensions = EXTENSIONS.map(CStr::as_ptr);
+            let extensions: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
             let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions);
             let device = instance.create_device(physical, &info, None).map_err(failed("creating the device"))?;
             let queue = device.get_device_queue(family, 0);
-            let memory_fd = khr::external_memory_fd::Device::new(&instance, &device);
-            let semaphore_fd = khr::external_semaphore_fd::Device::new(&instance, &device);
+            let memory_fd = khr::external_memory_fd::Device::new(instance, &device);
+            let semaphore_fd = khr::external_semaphore_fd::Device::new(instance, &device);
             let memory = instance.get_physical_device_memory_properties(physical);
             let pool = vk::CommandPoolCreateInfo::default()
                 .queue_family_index(family)
@@ -300,30 +327,53 @@ impl Gpu {
             let memory = device.allocate_memory(&allocation, None).map_err(failed("importing a display buffer"))?;
             let _ = dmabuf.into_raw_fd();
             device.bind_image_memory(image, memory, 0).map_err(failed("binding a display buffer"))?;
+            let mut export =
+                vk::ExportSemaphoreCreateInfo::default().handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+            self.target_on(self.canvas(image, extent)?, &vk::SemaphoreCreateInfo::default().push_next(&mut export))
+        }
+    }
+
+    /// `image`, of `extent` and `FORMAT`, to draw into, with a new depth buffer.
+    ///
+    /// # Safety
+    /// `image` is of `device`, and bound to memory.
+    unsafe fn canvas(&self, image: vk::Image, extent: vk::Extent2D) -> Result<Canvas> {
+        let device = &self.device;
+        // SAFETY: as in `open`.
+        unsafe {
             // Its own, in memory that is the GPU's: no lazily allocated memory, which
             // an image only of the render pass could have, as it is no transient
             // attachment.
             let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
             let depth =
                 local(device, &self.memory, DEPTH_FORMAT, extent.into(), usage).map_err(failed("a depth buffer"))?;
-            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth, DEPTH_FORMAT, DEPTH)?];
+            let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, DEPTH_FORMAT, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
                 .attachments(&views)
-                .width(width)
-                .height(height)
+                .width(extent.width)
+                .height(extent.height)
                 .layers(1);
             let framebuffer =
                 device.create_framebuffer(&framebuffer, None).map_err(failed("creating a framebuffer"))?;
+            Ok(Canvas { image, extent, views, depth, framebuffer })
+        }
+    }
+
+    /// What a frame needs to be drawn on `canvas`, and signals a semaphore as `shown` says.
+    ///
+    /// # Safety
+    /// `canvas` is of `device`, and `shown` valid.
+    unsafe fn target_on(&self, canvas: Canvas, shown: &vk::SemaphoreCreateInfo) -> Result<Target> {
+        let device = &self.device;
+        // SAFETY: as in `open`.
+        unsafe {
             let commands = vk::CommandBufferAllocateInfo::default().command_pool(self.commands).command_buffer_count(1);
             let commands =
                 device.allocate_command_buffers(&commands).map_err(failed("allocating a command buffer"))?[0];
             let drawn = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
             let drawn = device.create_fence(&drawn, None).map_err(failed("creating a fence"))?;
-            let mut export =
-                vk::ExportSemaphoreCreateInfo::default().handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
-            let shown = vk::SemaphoreCreateInfo::default().push_next(&mut export);
-            let shown = device.create_semaphore(&shown, None).map_err(failed("creating a semaphore"))?;
+            let shown = device.create_semaphore(shown, None).map_err(failed("creating a semaphore"))?;
             let (size, usage) =
                 (VERTICES_AT + size_of::<[Vertex; MAX_VERTICES]>(), vk::BufferUsageFlags::VERTEX_BUFFER);
             let (buffer, _, at) = mapped(device, &self.memory, size, usage)?;
@@ -332,7 +382,7 @@ impl Gpu {
             // it are boxes or vertices.
             let boxes = slice::from_raw_parts_mut(at.cast::<Instance>(), MAX_BOXES);
             let vertices = slice::from_raw_parts_mut(at.add(VERTICES_AT).cast::<Vertex>(), MAX_VERTICES);
-            Ok(Target { image, framebuffer, extent, buffer, boxes, vertices, commands, drawn, shown })
+            Ok(Target { canvas, buffer, boxes, vertices, commands, drawn, shown })
         }
     }
 
@@ -341,8 +391,46 @@ impl Gpu {
     /// quads at most `MAX_VERTICES`' worth, for each of `Scene::eyes` on its part of
     /// the target. Returns the frame submitted, or none if it is drawn already.
     pub fn draw(&self, target: &mut Target, scene: &Scene) -> Result<Option<Frame>> {
-        let (device, commands) = (&self.device, target.commands);
-        let eyes = scene.eyes([target.extent.width, target.extent.height]);
+        // SAFETY: valid handles and structures, as in `open`.
+        unsafe {
+            // Handed to the display, which reads it as it is: its contents are kept.
+            self.record(target, scene, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
+            // On the clock the kernel notes a sync file's signal by.
+            let submitted = clock(ClockId::Monotonic);
+            self.submit(target, &[])?;
+            let sync_file = vk::SemaphoreGetFdInfoKHR::default()
+                .semaphore(target.shown)
+                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
+            // It leaves the semaphore unsignalled, for the next frame; -1 if signalled.
+            let fd = self.semaphore_fd.get_semaphore_fd(&sync_file).map_err(failed("exporting a frame's sync file"))?;
+            Ok((fd >= 0).then(|| Frame { submitted, sync_file: OwnedFd::from_raw_fd(fd) }))
+        }
+    }
+
+    /// Submits the frame recorded for `target`, to be drawn once each of `free` is signalled.
+    ///
+    /// # Safety
+    /// `free` are of `device`, and each is to be signalled.
+    unsafe fn submit(&self, target: &Target, free: &[vk::Semaphore]) -> Result<()> {
+        let (buffers, shown) = ([target.commands], [target.shown]);
+        let stages = vec![vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT; free.len()];
+        let submit = vk::SubmitInfo::default()
+            .wait_semaphores(free)
+            .wait_dst_stage_mask(&stages)
+            .command_buffers(&buffers)
+            .signal_semaphores(&shown);
+        // SAFETY: as in `open`.
+        unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }.map_err(failed("submitting a frame"))
+    }
+
+    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, and then
+    /// hands the image over in the `layout` that the queues of `family` read it in.
+    ///
+    /// # Safety
+    /// The device has that layout, and that family.
+    unsafe fn record(&self, target: &mut Target, scene: &Scene, layout: vk::ImageLayout, family: u32) -> Result<()> {
+        let (device, commands, extent) = (&self.device, target.commands, target.canvas.extent);
+        let eyes = scene.eyes([extent.width, extent.height]);
         // SAFETY: valid handles and structures, as in `open`; the command buffer,
         // the image and the buffer are not in use once the fence of their last frame
         // signalled; the push constants, a `Matrix`, are floats only.
@@ -359,10 +447,10 @@ impl Gpu {
                 vk::ClearValue { color: vk::ClearColorValue { float32: scene.background } },
                 vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } },
             ];
-            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: target.extent };
+            let area = vk::Rect2D { offset: vk::Offset2D::default(), extent };
             let pass = vk::RenderPassBeginInfo::default()
                 .render_pass(self.render_pass)
-                .framebuffer(target.framebuffer)
+                .framebuffer(target.canvas.framebuffer)
                 .render_area(area)
                 .clear_values(&clear);
             device.cmd_begin_render_pass(commands, &pass, vk::SubpassContents::INLINE);
@@ -425,14 +513,13 @@ impl Gpu {
                 }
             }
             device.cmd_end_render_pass(commands);
-            // Handed to the display, which reads it as it is: its contents are kept.
             let release = vk::ImageMemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
                 .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .new_layout(vk::ImageLayout::GENERAL)
+                .new_layout(layout)
                 .src_queue_family_index(self.family)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_FOREIGN_EXT)
-                .image(target.image)
+                .dst_queue_family_index(family)
+                .image(target.canvas.image)
                 .subresource_range(COLOR);
             device.cmd_pipeline_barrier(
                 commands,
@@ -443,18 +530,7 @@ impl Gpu {
                 &[],
                 &[release],
             );
-            device.end_command_buffer(commands).map_err(failed("recording a frame"))?;
-            let (buffers, shown) = ([commands], [target.shown]);
-            let submit = vk::SubmitInfo::default().command_buffers(&buffers).signal_semaphores(&shown);
-            // On the clock the kernel notes a sync file's signal by.
-            let submitted = clock(ClockId::Monotonic);
-            device.queue_submit(self.queue, &[submit], target.drawn).map_err(failed("submitting a frame"))?;
-            let sync_file = vk::SemaphoreGetFdInfoKHR::default()
-                .semaphore(target.shown)
-                .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
-            // It leaves the semaphore unsignalled, for the next frame; -1 if signalled.
-            let fd = self.semaphore_fd.get_semaphore_fd(&sync_file).map_err(failed("exporting a frame's sync file"))?;
-            Ok((fd >= 0).then(|| Frame { submitted, sync_file: OwnedFd::from_raw_fd(fd) }))
+            device.end_command_buffer(commands).map_err(failed("recording a frame"))
         }
     }
 }
@@ -556,7 +632,7 @@ unsafe fn mapped(
 }
 
 /// An image of `format`, `extent` and `usage`, in memory of its own that is the
-/// GPU's, in the layout the GPU finds best, of one level and layer.
+/// GPU's, in the layout the GPU finds best, of one level and layer; and that memory.
 ///
 /// # Safety
 /// `device` is valid, and `memory` its GPU's.
@@ -566,7 +642,7 @@ unsafe fn local(
     format: vk::Format,
     extent: vk::Extent3D,
     usage: vk::ImageUsageFlags,
-) -> Result<vk::Image> {
+) -> Result<(vk::Image, vk::DeviceMemory)> {
     let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
         .format(format)
@@ -585,7 +661,7 @@ unsafe fn local(
         let allocation = vk::MemoryAllocateInfo::default().allocation_size(needs.size).memory_type_index(local);
         let backing = device.allocate_memory(&allocation, None).map_err(failed("allocating it"))?;
         device.bind_image_memory(image, backing, 0).map_err(failed("binding it"))?;
-        Ok(image)
+        Ok((image, backing))
     }
 }
 
@@ -642,7 +718,7 @@ unsafe fn upload(
     // SAFETY: as the caller ensures; what is destroyed is not in use once the GPU's
     // work is waited for.
     unsafe {
-        let image = local(device, memory, TEXTURE_FORMAT, extent, usage).map_err(failed("the texture"))?;
+        let (image, _) = local(device, memory, TEXTURE_FORMAT, extent, usage).map_err(failed("the texture"))?;
         let (staging, staged, at) = mapped(device, memory, size, vk::BufferUsageFlags::TRANSFER_SRC)?;
         slice::from_raw_parts_mut(at, size).copy_from_slice(texels);
         let commands = vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1);
