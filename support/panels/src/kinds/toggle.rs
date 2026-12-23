@@ -1,5 +1,7 @@
 //! `s4.checkbox` and `s4.switch`: what is on or off, its mark before its label, on its
-//! first line. Pressing it turns it, which shows at once.
+//! first line. Pressing it turns it, which shows at once. In a form's field it has the
+//! field's hint and error under its label, close to it and to press as it is: under the
+//! whole, they would look like those of what is next.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, Style};
@@ -19,22 +21,22 @@ const KNOB: f32 = 0.64;
 
 impl Tree {
     /// A box, checked while it is on.
-    pub(super) fn checkbox(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+    pub(super) fn checkbox(&mut self, node: &WidgetInstance, field: Option<&WidgetInstance>, at: At) -> Option<()> {
         let [inside, mark] = self.toggle(node, node.flag("checked"), 1.0, RADIUS, at)?;
         self.add(turned(ROOM, What::Icon(Icon::Check, Role::OnAccent)), square(self.metrics.em), mark)?;
-        self.label(node, inside)
+        self.label(node, field, inside)
     }
 
     /// A track with a knob, at its end while it is on, and else at its start: turned, it goes
     /// over.
-    pub(super) fn switch(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+    pub(super) fn switch(&mut self, node: &WidgetInstance, field: Option<&WidgetInstance>, at: At) -> Option<()> {
         let [inside, mark] = self.toggle(node, node.flag("on"), TRACK, 0.5, at)?;
         let size = KNOB * self.metrics.line;
         let knob = |role| What::Box(Surface { fill: Some(role), border: None, radius: size / 2.0 });
         for (off, on) in [(knob(Role::Text), ROOM), (ROOM, knob(Role::OnAccent))] {
             self.add(Item { motion: Some(Motion::Goes(node.id)), ..turned(off, on) }, square(size), mark)?;
         }
-        self.label(node, inside)
+        self.label(node, field, inside)
     }
 
     /// `node`, on or not, to press, and its mark, so wide and its corners so round, in lines:
@@ -62,9 +64,14 @@ impl Tree {
         Some([inside, mark])
     }
 
-    fn label(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
+    /// The label of `node`, and under it the hint and the error of the form's `field` it is
+    /// the control of, if it is one's.
+    fn label(&mut self, node: &WidgetInstance, field: Option<&WidgetInstance>, at: At) -> Option<()> {
         let label = self.text(node.text("label").unwrap_or_default(), self.metrics.em, Role::Text);
-        self.part(label, at)
+        let Some(field) = field else { return self.part(label, at) };
+        let texts = self.group(Style { flex_direction: FlexDirection::Column, ..Style::default() }, at)?;
+        self.part(label, texts)?;
+        self.hints(field, texts)
     }
 }
 
