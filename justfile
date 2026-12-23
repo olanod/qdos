@@ -87,6 +87,7 @@ test:
     cargo clippy -p glasses -- -D warnings
     cargo clippy -p panels -- -D warnings
     cargo clippy -p spatial -- -D warnings
+    cargo clippy -p models -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings
