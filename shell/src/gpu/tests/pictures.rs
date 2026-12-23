@@ -19,7 +19,7 @@ use crate::{
     scene::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as, stopped, typed},
+        tests::{at_rest, drawn_as, stopped, typed, typing},
     },
 };
 
@@ -72,10 +72,16 @@ fn views_are_drawn_as_pictures() {
         ("fields", drawn_as(fields(), None)),
         ("fields-focused", drawn_as(fields(), Some(0))),
         ("fields-selected", typed(fields(), Some(0), &[Key::Select])),
-        ("fields-typed", typed(fields(), Some(0), &"Robin".chars().map(Key::Char).collect::<Vec<_>>())),
+        ("fields-typed", typed(fields(), Some(0), &typing("Robin"))),
         ("fields-invalid-typed", typed(fields(), Some(1), &[Key::Backspace])),
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
+        ("notes", drawn_as(notes(), None)),
+        (
+            "notes-typed",
+            typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),
+        ),
+        ("notes-long-typed", typed(notes(), Some(1), &[Key::Select, Key::Up, Key::Up])),
         ("fields-password-typed", typed(fields(), Some(3), &[Key::Left, Key::Left])),
         ("links", drawn_as(links(), None)),
         ("links-focused", drawn_as(links(), Some(0))),
@@ -389,6 +395,25 @@ fn fields() -> Node<()> {
         .child(labelled("Password", password.into()))
         .child(labelled("Member number", field("2041").disabled(true).into()))
         .child(search.child(view::button("Search", ())))
+        .into()
+}
+
+/// Fields of several lines: one with room, one with more in it than shows, and one empty.
+fn notes() -> Node<()> {
+    let area = |id: &str, value: &str| {
+        let area = extension::node(Id::root(id), "s4.field", 1).unwrap().prop("type", Value::Text("textarea".into()));
+        area.prop("value", Value::Text(value.into()))
+    };
+    let labelled = |label: &str, field: NodeBuilder<()>| view::form_field(field).label(view::text(label));
+    let long = "Sow the beans once the last frost is over, a hand apart and two fingers deep, in rows that \
+                run north to south, so that all of them have the sun.\nWater them in the morning, at the root \
+                and not on the leaves, and less after rain, or the snails come for what is left of them by the \
+                next day.\nKeep some for next year.";
+    let empty = area("else", "").prop("placeholder", Value::Text("Anything your neighbours should know".into()));
+    page("Garden notes")
+        .child(labelled("This week", area("week", "Turn the compost.\nMend the fence by the gate.")))
+        .child(labelled("Beans", area("beans", long)))
+        .child(labelled("Anything else", empty))
         .into()
 }
 
@@ -964,17 +989,13 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
     levels.iter_mut().flat_map(|level| level.solid.iter_mut().chain(&mut level.ink)).for_each(|v| v.at[1] += up);
     let raised =
         |&Cuboid { model: [x, y, z, [a, b, c, d]], rgb }: &_| Cuboid { model: [x, y, z, [a, b + up, c, d]], rgb };
-    let boxes: Vec<_> = shown.boxes.iter().map(raised).collect();
+    let boxes = shown.boxes.iter().map(raised).collect();
+    let mut panels = Panels::default();
+    panels[0] = Some(Shown { levels: levels.into(), boxes });
     let far = NECK.to_eye[2] - z;
     let diagonal = (frame[0] as f32).hypot(frame[1] as f32) * panel.pixel;
-    let scene = Scene {
-        time: Duration::from_secs_f32(time),
-        orientation: Quat::IDENTITY,
-        fov: 2.0 * (diagonal / 2.0 / far).atan(),
-        stereo: None,
-        world: vec![&levels],
-        boxes: vec![&boxes],
-    };
+    let fov = 2.0 * (diagonal / 2.0 / far).atan();
+    let scene = Scene::new(Duration::from_secs_f32(time), Quat::IDENTITY, fov, None, &panels);
     drawn(gpu.draw(&mut target, &scene).unwrap());
     write(name, SIZE, pixel);
 }

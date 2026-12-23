@@ -55,11 +55,11 @@ pub const VIEWPORT: Viewport = Viewport {
 };
 /// The most quads a panel shows besides an app's view, for which there are at most
 /// `panels`' most for `VIEWPORT`: the view's chrome.
-pub const CHROME_QUADS: usize = 512;
+pub(crate) const CHROME_QUADS: usize = 512;
 /// The most vertices a frame draws for each eye: what each panel shows, and the
 /// reticle. About 250,000, 6 MB of each display buffer's vertex buffer, which the
 /// eyes share.
-pub const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + 2);
+pub(crate) const MAX_VERTICES: usize = 6 * (PANELS * (panels::max_quads(VIEWPORT) + CHROME_QUADS) + 2);
 /// How far past a panel's edge the look turns before another panel is ahead, and
 /// how steeply pitched a head holds the panel it had ahead.
 const PAST: f32 = 5f32.to_radians();
@@ -75,15 +75,17 @@ const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * RETICLE_AT / RADIUS;
 /// The neck's pivot: on the upright axis through the origin, below it by as much
 /// as the eye is above the pivot.
 const PIVOT: [f32; 3] = [0.0, -NECK.to_eye[1], 0.0];
+/// The colour behind all that shows on glasses: nearly black, which lets the room through.
+const DARK: [f32; 4] = [0.02, 0.02, 0.08, 1.0];
 /// The most boxes a frame draws for each eye, about 25,000 triangles: each view's
 /// share, as `spatial` places at most, for each panel.
-pub const MAX_BOXES: usize = PANELS * VIEW_BOXES;
+pub(crate) const MAX_BOXES: usize = PANELS * VIEW_BOXES;
 
 /// A box as `boxes.wgsl` reads it, an instance of the unit cube: what takes the
 /// cube into the world, and its colour, opaque.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Instance {
+pub(crate) struct Instance {
     pub model: Matrix,
     pub color: Color,
 }
@@ -91,7 +93,7 @@ pub struct Instance {
 /// A corner of a face of the unit cube, as `boxes.wgsl` reads it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Point {
+pub(crate) struct Point {
     pub at: [f32; 3],
     /// The face's, outwards.
     pub normal: [f32; 3],
@@ -99,9 +101,9 @@ pub struct Point {
 
 /// The unit cube: the four corners of each face, with its normal, and its two
 /// triangles, each counter-clockwise seen from outside.
-pub const CUBE_POINTS: usize = 24;
-pub const CUBE_INDICES: usize = 36;
-pub static CUBE: LazyLock<([Point; CUBE_POINTS], [u16; CUBE_INDICES])> = LazyLock::new(|| {
+pub(crate) const CUBE_POINTS: usize = 24;
+pub(crate) const CUBE_INDICES: usize = 36;
+pub(crate) static CUBE: LazyLock<([Point; CUBE_POINTS], [u16; CUBE_INDICES])> = LazyLock::new(|| {
     let points = std::array::from_fn(|i| {
         let (axis, sign) = (i / 8, if i % 8 < 4 { 1.0 } else { -1.0 });
         let unit = |axis: usize| -> [f32; 3] { std::array::from_fn(|c| if c == axis % 3 { 1.0 } else { 0.0 }) };
@@ -164,6 +166,11 @@ impl Level {
         Level { panel, solid, ink, moving, rose: Went::default() }
     }
 
+    /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
+    fn moves(&self, time: Duration) -> bool {
+        self.rose.away(time) != 0.0 || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
+    }
+
     /// The vertices of its ink, if `blended`, or else of its solid quads, where they are at
     /// `time`: in parts, copied only where they are not at rest.
     fn parts(&self, blended: bool, time: Duration) -> Vec<Cow<'_, [Vertex]>> {
@@ -174,8 +181,8 @@ impl Level {
             [TURN, SWING].map(|period| (TAU * time.div_duration_f64(period).fract() as f32).sin_cos());
         let (mut parts, mut rest) = (Vec::new(), 0);
         for (moving, went) in &self.moving {
-            let (away, quads) = (went.away(time), if blended { &moving.ink } else { &moving.solid });
-            if quads.is_empty() || (away == 0.0 && matches!(moving.motion, Motion::Goes(_))) {
+            let quads = if blended { &moving.ink } else { &moving.solid };
+            if quads.is_empty() || rests(moving.motion, *went, time) {
                 continue;
             }
             let [start, end] = [quads.start, quads.end].map(|quad| 6 * quad);
@@ -185,7 +192,7 @@ impl Level {
             match moving.motion {
                 Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned)),
                 Motion::Swings => shift(&mut moved, [x, z], (moving.left / 2.0).min(SWAY) * swung),
-                Motion::Goes(_) => shift(&mut moved, [x, z], away),
+                Motion::Goes(_) => shift(&mut moved, [x, z], went.away(time)),
             }
             parts.extend([Cow::Borrowed(still), Cow::Owned(moved)]);
             rest = end;
@@ -197,6 +204,11 @@ impl Level {
         }
         parts
     }
+}
+
+/// Whether what has this `motion`, and `went` over so, is where it rests at `time`.
+fn rests(motion: Motion, went: Went, time: Duration) -> bool {
+    matches!(motion, Motion::Goes(_)) && went.away(time) == 0.0
 }
 
 /// Moves `vertices` by so many `pixels`, each `[x, z]` of the world.
@@ -226,10 +238,17 @@ pub struct Shown {
     pub boxes: Arc<[Cuboid]>,
 }
 
+impl Shown {
+    /// Whether it is `other`, and not another handed over since.
+    pub fn is(&self, other: &Shown) -> bool {
+        Arc::ptr_eq(&self.levels, &other.levels) && Arc::ptr_eq(&self.boxes, &other.boxes)
+    }
+}
+
 /// Quads a frame draws at once: blended, or opaque; in the head's frame, or the
 /// world's; their vertices in parts.
 #[derive(Debug)]
-pub struct Run<'a> {
+pub(crate) struct Run<'a> {
     pub blended: bool,
     pub on_head: bool,
     pub parts: Vec<Cow<'a, [Vertex]>>,
@@ -262,6 +281,9 @@ pub struct Scene<'a> {
     pub world: Vec<&'a [Level]>,
     /// The boxes in it, in parts: each view's.
     pub boxes: Vec<&'a [Cuboid]>,
+    /// The colour behind it all, and whether the reticle shows ahead.
+    pub background: [f32; 4],
+    pub reticle: bool,
 }
 
 /// The reticle, a ring ahead of the eyes to look through, over its rim, which is dark for
@@ -275,7 +297,7 @@ static RETICLE: LazyLock<Vec<Vertex>> = LazyLock::new(|| {
 impl<'a> Scene<'a> {
     /// The scene of what is `shown` on each panel at `time`, seen as `orientation` turns the
     /// head, through `fov`, by both eyes side by side on a screen of the size `stereo`, if
-    /// any.
+    /// any: over the dark of glasses, with the reticle.
     pub fn new(
         time: Duration,
         orientation: Quat,
@@ -284,23 +306,28 @@ impl<'a> Scene<'a> {
         shown: &'a [Option<Shown>; PANELS],
     ) -> Scene<'a> {
         let (world, boxes) = shown.iter().flatten().map(|shown| (&shown.levels[..], &shown.boxes[..])).unzip();
-        Scene { time, orientation, fov, stereo, world, boxes }
+        Scene { time, orientation, fov, stereo, world, boxes, background: DARK, reticle: true }
     }
 }
 
 impl Scene<'_> {
+    /// Whether anything in it moves by the time, and so is elsewhere in a frame after it.
+    pub fn moves(&self) -> bool {
+        self.world.iter().copied().flatten().any(|level| level.moves(self.time))
+    }
+
     /// The boxes a frame draws, in the world, of at most `MAX_BOXES`: a bound of
     /// the frame's own, on top of the share `spatial` gives each view.
-    pub fn instances(&self) -> impl Iterator<Item = Instance> {
+    pub(crate) fn instances(&self) -> impl Iterator<Item = Instance> {
         let boxes = self.boxes.iter().copied().flatten().take(MAX_BOXES);
         boxes.map(|&Cuboid { model, rgb: [r, g, b] }| Instance { model, color: [r, g, b, 255] })
     }
 
     /// The quads a frame draws over the boxes, in order: of each level, every panel's
-    /// solid ones, then every panel's ink; then the reticle. No panel is in front of
+    /// solid ones, then every panel's ink; then the reticle, if it shows. No panel is in front of
     /// another, so only a panel's own levels need be in order, and a frame has two
     /// runs for each level of the panel with the most, not of every panel.
-    pub fn runs(&self) -> Vec<Run<'_>> {
+    pub(crate) fn runs(&self) -> Vec<Run<'_>> {
         let most = self.world.iter().map(|levels| levels.len()).max().unwrap_or(0);
         let mut runs = Vec::new();
         for nth in 0..most {
@@ -310,7 +337,9 @@ impl Scene<'_> {
                 runs.push(Run { blended, on_head: false, parts });
             }
         }
-        runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
+        if self.reticle {
+            runs.push(Run { blended: true, on_head: true, parts: vec![Cow::Borrowed(&RETICLE[..])] });
+        }
         runs
     }
 
@@ -392,12 +421,17 @@ pub fn ahead(orientation: Quat, was: usize) -> usize {
     (turns.round() as i32).rem_euclid(PANELS as i32) as usize
 }
 
-/// Where the eyes look on `panel`, as `orientation` turns the head, in its pixels
-/// from its top left: the gaze, under the reticle; none if the look misses the
+/// Where the eyes look on `panel`, as `orientation` turns the head: under the reticle.
+pub fn gaze(orientation: Quat, panel: usize) -> Option<Gaze> {
+    gaze_towards(orientation, [0.0, 0.0, -1.0], panel)
+}
+
+/// Where the eye, as `orientation` turns the head, looks on `panel`, in its pixels from its
+/// top left, if it looks towards `look`, in the head's frame; none if the look misses the
 /// panel. What is raised from the panel is nearer the eye, so the look meets it elsewhere:
 /// as much nearer to straight ahead of the eye as it is nearer.
-pub fn gaze(orientation: Quat, panel: usize) -> Option<Gaze> {
-    let (look, eye) = (orientation.rotate([0.0, 0.0, -1.0]), eye(orientation));
+pub fn gaze_towards(orientation: Quat, look: [f32; 3], panel: usize) -> Option<Gaze> {
+    let (look, eye) = (orientation.rotate(look), eye(orientation));
     let (top_left, across) = frame(panel);
     // How far the look goes the way to the panel's middle, whose plane is
     // `RADIUS` that way from the origin: none if it goes away.
@@ -509,8 +543,16 @@ pub(crate) mod tests {
     /// A scene of nothing, seen through the Air 2 Pro as `orientation` turns the
     /// head: by both eyes side by side on a screen of `STEREO`.
     fn looking(orientation: Quat) -> Scene<'static> {
-        let (stereo, world, boxes) = (Some(STEREO), Vec::new(), Vec::new());
-        Scene { time: Duration::ZERO, orientation, fov: FOV, stereo, world, boxes }
+        static NOTHING: [Option<Shown>; PANELS] = [const { None }; PANELS];
+        Scene::new(Duration::ZERO, orientation, FOV, Some(STEREO), &NOTHING)
+    }
+
+    /// On the glasses what is black shows the room, so nothing behind what they show is
+    /// brighter than nearly that.
+    #[test]
+    fn glasses_show_the_room_behind_it_all() {
+        let [red, green, blue, _] = looking(Quat::IDENTITY).background;
+        assert!(red.max(green).max(blue) <= 0.1, "{red} {green} {blue}");
     }
 
     /// The one eye of a screen of one picture, seen from as `orientation` turns
@@ -973,6 +1015,17 @@ pub(crate) mod tests {
             assert_eq!((corners(TURN / 4)[1], corners(SWING / 4)), (at(120.0, 50.0), quarter), "{panel}");
             // Half of the time, and an eighth of the way to go.
             assert_eq!(corners(GOES / 2)[4], [392.5, 50.0, 35.0], "{panel}");
+            // What goes over is at rest once it is there; what turns or swings never is.
+            for (moving, rose, moves) in [
+                (&moving[..], Went::default(), [true, true]),
+                (&moving[3..], Went::default(), [true, false]),
+                (&[], rose, [true, false]),
+                (&[], Went::default(), [false, false]),
+            ] {
+                let level = Level { moving: moving.to_vec(), rose, ..Level::default() };
+                let at = |time| Scene { world: vec![std::slice::from_ref(&level)], time, ..looking(Quat::IDENTITY) };
+                assert_eq!([GOES / 2, GOES].map(|after| at(since + after).moves()), moves, "{moving:?} {rose:?}");
+            }
         }
         // It goes fastest in the middle.
         let fastest = SWAY * PIXEL / RADIUS * TAU / SWING.as_secs_f32();

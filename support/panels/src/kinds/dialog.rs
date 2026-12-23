@@ -91,7 +91,7 @@ mod tests {
     use s4_protocol::UiEvent;
     use s4_rui::{Dialog, Node, Side, view};
 
-    use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, press::Does, view::testing::*};
+    use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, view::testing::*};
 
     #[derive(Clone, Debug, PartialEq)]
     enum Did {
@@ -151,9 +151,9 @@ mod tests {
     }
 
     /// A dialog that comes as the user types gets none of it: the letters go on in their field,
-    /// under it. Escape, Enter or Tab, either way, ends the typing alone, and the focus is on
-    /// the dialog's × then, whatever else is in it; and once the dialog is gone, back in the
-    /// field.
+    /// under it. Escape, Enter or Tab, either way, ends the typing alone, and nothing has the
+    /// focus then: Enter and Space press nothing, Escape dismisses the dialog, and Tab, either
+    /// way, goes in it. Once it is gone, the focus is back in the field.
     #[test]
     fn a_dialog_waits_until_the_typing_ends() {
         let page = || view::column().child(view::field("", |_| Did::Under));
@@ -170,12 +170,18 @@ mod tests {
                 assert!(matches!(sends(&asks, &mut kept, key, 1), Some(UiEvent::Input { .. })));
             }
             assert_eq!((kept.focus(), kept.text(field.node, "")), (Some(field), "Robin "));
-            assert_eq!(sends(&asks, &mut kept, ends, 1), None);
-            asks.draw(&mut kept);
-            let mut presses = asks.items.iter().filter_map(|item| item.press.as_ref());
-            let close = presses.find(|press| press.does == Does::Dismiss).unwrap().target;
-            assert_eq!((kept.typing(), kept.focus()), (false, Some(close)), "{ends:?}");
+            for key in [ends, Key::Enter, Key::Space] {
+                assert_eq!(sends(&asks, &mut kept, key, 1), None);
+                asks.draw(&mut kept);
+                assert_eq!((kept.typing(), kept.focus()), (false, None), "{ends:?} {key:?}");
+            }
             assert!(matches!(sends(&asks, &mut kept, Key::Escape, 1), Some(UiEvent::Action { .. })));
+            let inside: Vec<_> = asks.presses(&kept).iter().map(|press| press.target).collect();
+            let [first, .., last] = inside[..] else { panic!("{inside:?}") };
+            for (key, to) in [(Key::Tab, first), (Key::BackTab, last)] {
+                kept.focus_on(None);
+                assert_eq!((sends(&asks, &mut kept, key, 1), kept.focus()), (None, Some(to)), "{key:?}");
+            }
             before.draw(&mut kept);
             assert_eq!(kept.focus(), Some(field));
         }
@@ -188,6 +194,40 @@ mod tests {
         assert_eq!([Key::Tab, Key::Char('a')].map(|key| app.key(key)), [None, Some(Did::Keep)]);
         assert!(app.kept.typing());
         assert_eq!([Key::Escape; 2].map(|key| app.key(key)), [None, Some(Did::Close)]);
+    }
+
+    /// If a dialog goes as the user types in it, the focus is back where it was before once they
+    /// are done.
+    #[test]
+    fn a_dialog_that_goes_as_one_types_gives_the_focus_back() {
+        let asks = Used::new(|| over(dialog().body(view::field("", |_| Did::Keep)))).layout;
+        let gone = laid_out(&document(view::column().button("Under", ())));
+        let mut kept = Kept::default();
+        typed(&gone, &mut kept, &[Key::Tab]);
+        let under = kept.focus();
+        typed(&asks, &mut kept, &[Key::Tab, Key::Char('a')]);
+        typed(&gone, &mut kept, &[Key::Char('b')]);
+        assert!(kept.typing() && kept.focus().is_none());
+        typed(&gone, &mut kept, &[Key::Escape]);
+        assert_eq!(kept.focus(), under);
+    }
+
+    /// Once a dialog that came as the user typed has gone, the focus is in the field they typed in
+    /// then, not in the one of an earlier dialog, which went while they typed.
+    #[test]
+    fn a_dialog_gives_the_focus_back_to_the_field_it_came_over() {
+        let page = || view::column().child(view::field("", |_| Did::Under)).child(view::field("", |_| Did::Under));
+        let laid_out = |page| laid_out(&committed(s4_rui::View::new(page).into_protocol()));
+        let (page, asks) = (laid_out(page()), laid_out(page().child(dialog().build())));
+        let mut kept = Kept::default();
+        typed(&page, &mut kept, &[Key::Tab, Key::Char('a')]);
+        typed(&asks, &mut kept, &[]);
+        typed(&page, &mut kept, &[Key::Tab, Key::Char('p')]);
+        let second = kept.focus();
+        typed(&asks, &mut kept, &[Key::Char('w'), Key::Escape]);
+        assert_eq!(kept.focus(), None);
+        typed(&page, &mut kept, &[Key::Char('!')]);
+        assert_eq!((kept.focus(), kept.text(second.unwrap().node, "")), (second, "pw!"));
     }
 
     /// A drawer is along its side of the panel, all of it, its footer at its end; and is over

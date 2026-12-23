@@ -1,0 +1,490 @@
+//! The shell as a window has it: apps' views, seen by the pointer in place of a gaze, whose
+//! button is the glasses' select. The pointer beside the panels, or its other button anywhere,
+//! pulls the ring of them round, as a swipe sideways does; it comes to rest at the nearest
+//! that shows anything, where the keys go.
+//!
+//! Nothing is drawn while nothing changes: the views wake the window as they change, and
+//! [`Front::due`] says whether what is seen of them did.
+
+use std::{
+    mem,
+    os::fd::OwnedFd,
+    time::{Duration, Instant},
+};
+
+use panels::{Gaze, Key};
+use qdos_shell::{
+    Result, clock,
+    scene::{PANELS, Scene, Shown, VIEWPORT},
+    views::Views,
+};
+use rustix::time::ClockId;
+
+use crate::look::Look;
+
+/// The colour behind the panels: of an overcast sky, dark enough for the shell's lines beside
+/// them, which are light.
+const SKY: [f32; 4] = [0.30, 0.38, 0.39, 1.0];
+/// How long after a swipe's last step the ring is still held where it is.
+const HELD: Duration = Duration::from_millis(150);
+/// How long until a view that could not be told where the pointer is, is told again.
+const AGAIN: Duration = Duration::from_millis(50);
+
+pub struct Front {
+    views: Views,
+    look: Look,
+    /// The panels that show anything.
+    open: [bool; PANELS],
+    /// Where the pointer is in the window, from its top left, if it is; whether it pulls the
+    /// ring; and until when a swipe holds it.
+    pointer: Option<[f32; 2]>,
+    pulls: bool,
+    held: Instant,
+    /// How far the wheel turned since the views were told, in a panel's pixels.
+    turned: f64,
+    /// When the last frame was that turned the ring, unless it rests.
+    turning: Option<Instant>,
+    drawn: Option<Drawn>,
+}
+
+/// What the window shows: from where, what is seen on each panel, and whether that moves by
+/// the time.
+struct Drawn {
+    look: Look,
+    seen: [Option<Shown>; PANELS],
+    moves: bool,
+}
+
+impl Front {
+    /// A window of `size`, with no views yet. Each calls `wake`, from a thread of its own, once
+    /// a frame may be due for it.
+    pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static) -> Front {
+        Front {
+            views: Views::for_window(wake),
+            look: Look::new(size),
+            open: [false; PANELS],
+            pointer: None,
+            pulls: false,
+            held: Instant::now(),
+            turned: 0.0,
+            turning: None,
+            drawn: None,
+        }
+    }
+
+    /// Shows the view of the app `name`, over its conduit `view`.
+    pub fn connect(&mut self, name: &str, view: OwnedFd) {
+        self.views.connect(name, view);
+    }
+
+    pub fn resize(&mut self, size: [u32; 2]) {
+        self.look.resize(size);
+    }
+
+    /// The pointer moved to `at`, or left the window.
+    pub fn point(&mut self, at: Option<[f32; 2]>) {
+        if let (true, Some([was, _]), Some([is, _])) = (self.pulls, self.pointer, at) {
+            self.look.pull((is - was) * self.look.grain(), self.open);
+        }
+        self.pointer = at;
+    }
+
+    /// The pointer's button went down.
+    pub fn press(&mut self) {
+        match self.pointed() {
+            Some((panel, gaze)) => {
+                self.look.panel = panel;
+                self.views.select(panel, gaze);
+            }
+            None => self.grab(),
+        }
+    }
+
+    /// The pointer pulls the ring, wherever it is, until the `release`.
+    pub fn grab(&mut self) {
+        self.pulls = true;
+    }
+
+    pub fn release(&mut self) {
+        self.pulls = false;
+    }
+
+    /// The wheel turned by so many lines of a panel's text, down or, if negative, up.
+    pub fn wheel(&mut self, lines: f32) {
+        self.turned += f64::from(lines * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32);
+    }
+
+    /// Fingers swiped, for what is under the pointer to move by so many of the window's pixels
+    /// right and down.
+    pub fn swipe(&mut self, [right, down]: [f32; 2]) {
+        // One way at a time, as fingers never go quite straight.
+        if right.abs() <= down.abs() {
+            self.turned -= f64::from(down * self.look.grain());
+        } else {
+            self.look.pull(right * self.look.grain(), self.open);
+            self.held = Instant::now() + HELD;
+        }
+    }
+
+    /// A press of `key`, or a `repeat` of it.
+    pub fn key(&mut self, key: Key, repeat: bool) {
+        self.views.key(self.look.panel, key, repeat);
+    }
+
+    /// Tells the views what the pointer did, and when the next frame is due: at once, if what
+    /// the window shows changed, or later; or not before something else happens.
+    pub fn due(&mut self) -> Option<Instant> {
+        let on = self.pointed().filter(|_| !self.pulls);
+        let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
+        let told = self.views.gaze(panel, gaze);
+        let turned = mem::take(&mut self.turned);
+        if let Some(gaze) = gaze.filter(|_| turned != 0.0) {
+            self.views.scroll(panel, gaze, turned);
+        }
+        let now = Instant::now();
+        let seen = self.seen();
+        let same = |(one, other): (&Option<Shown>, &Option<Shown>)| match (one, other) {
+            (Some(one), Some(other)) => one.is(other),
+            (None, None) => true,
+            _ => false,
+        };
+        let as_drawn =
+            |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
+        if !self.drawn.as_ref().is_some_and(as_drawn) {
+            return Some(now);
+        }
+        let again = (!told).then(|| now + AGAIN);
+        [self.turns(), again].into_iter().flatten().min()
+    }
+
+    /// When the ring turns on to the panel it is to rest at, unless it is there, or pulled.
+    fn turns(&self) -> Option<Instant> {
+        (!self.pulls && !self.look.rests()).then_some(self.held)
+    }
+
+    /// Gives `draw` what the window shows now; it says whether that was shown.
+    pub fn frame(&mut self, draw: impl FnOnce(&Scene) -> Result<bool>) -> Result<()> {
+        let now = Instant::now();
+        let turns = self.turns().is_some_and(|from| from <= now);
+        if let Some(last) = self.turning.filter(|_| turns) {
+            self.look.turn((now - last).as_secs_f32());
+        }
+        self.turning = turns.then_some(now);
+        let seen = self.seen();
+        let scene = Scene::new(clock(ClockId::Monotonic), self.look.orientation(), self.look.fov(), None, &seen);
+        let scene = Scene { background: SKY, reticle: false, ..scene };
+        let moves = scene.moves();
+        let shown = draw(&scene)?;
+        self.drawn = shown.then_some(Drawn { look: self.look, seen, moves });
+        Ok(())
+    }
+
+    /// What shows on the panels that are seen.
+    fn seen(&mut self) -> [Option<Shown>; PANELS] {
+        let mut shown = self.views.shown();
+        self.open = shown.each_ref().map(Option::is_some);
+        (0..).zip(&mut shown).for_each(|(panel, shown)| {
+            shown.take_if(|_| !self.look.sees(panel));
+        });
+        shown
+    }
+
+    /// The panel under the pointer, of those that show anything, and where on it.
+    fn pointed(&self) -> Option<(usize, Gaze)> {
+        let at = self.pointer?;
+        (0..PANELS).filter(|&panel| self.open[panel]).find_map(|panel| Some((panel, self.look.gaze(at, panel)?)))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::{
+        env,
+        io::{BufRead, BufReader, pipe},
+        os::fd::FromRawFd,
+        process::Command,
+        sync::{
+            Arc, Mutex,
+            mpsc::{Receiver, RecvTimeoutError, channel},
+        },
+        thread,
+    };
+
+    use qdos::{CONNECTION_FD, System};
+    use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
+    use s4_conduit::s4_rui::{self, App, Cx, ListItem, ViewContext, view};
+
+    use crate::{apps::Apps, look::tests::seen};
+
+    /// The size of a window that shows one panel, and of one that shows those beside it too.
+    const SIZE: [u32; 2] = [1280, 800];
+    const WIDE: [u32; 2] = [3200, 800];
+    /// The longest an app takes to start, or to answer.
+    pub const SOON: Duration = Duration::from_secs(20);
+    /// How long nothing comes from an app at rest: longer than a dwell and what it brings.
+    const QUIET: Duration = Duration::from_millis(400);
+
+    /// A list, which says which row is pressed, and all that were. In its place it has a spinner
+    /// after the first, and after the fourth a switch, which counts as that row.
+    struct Rows(Vec<u64>);
+
+    impl App for Rows {
+        type Message = u64;
+
+        fn view(&self, _: &ViewContext) -> s4_rui::View<u64> {
+            let rows = (0..40).map(|row| ListItem::new(format!("row {row}"))).collect();
+            s4_rui::View::new(match self.0.last() {
+                Some(0) => view::column().child(view::spinner()).build(),
+                Some(3) => view::column().child(view::switch("Lamp", self.0.len().is_multiple_of(2), |_| 3)).build(),
+                _ => view::list(rows, std::convert::identity).build(),
+            })
+        }
+
+        fn update(&mut self, row: u64, _: &mut Cx<u64>) {
+            println!("pressed {row}");
+            self.0.push(row);
+        }
+    }
+
+    /// Set if this process is that app, to what it does as its connection ends.
+    const IS_APP: &str = "QDOS_WINDOW_TEST_APP";
+
+    /// This program as the app, which then `ends`, or `stays`.
+    pub fn app(then: &str) -> Command {
+        let mut app = Command::new(env::current_exe().unwrap());
+        app.args(["--exact", "front::tests::an_app", "--nocapture"]).env(IS_APP, then);
+        app
+    }
+
+    /// No test, but the app, as `app` starts it.
+    #[test]
+    fn an_app() {
+        if let Some(then) = env::var_os(IS_APP) {
+            // SAFETY: `Apps` starts it with its connection there.
+            let connection = unsafe { OwnedFd::from_raw_fd(CONNECTION_FD) };
+            // Until the window ends its connection, which it may have before this.
+            if let Ok(system) = System::connect(connection) {
+                let _ = s4_conduit::serve(system, "shell", Rows(Vec::new()));
+            }
+            if then == "stays" {
+                thread::sleep(Duration::from_secs(3600));
+            }
+        }
+    }
+
+    /// As many of the app as there are `names`, in a window of `size`, once they show; when they
+    /// wake the window; and the rows that each says are pressed.
+    fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
+        let (wake, woken) = channel();
+        let wake = move || {
+            let _ = wake.send(());
+        };
+        let (mut front, mut apps) = (Front::new(size, wake), Apps::default());
+        let told = names.map(|name| {
+            let (said, stdout) = pipe().unwrap();
+            let mut app = app("ends");
+            app.stdout(stdout);
+            front.connect(name, apps.start(name, app).unwrap());
+            let (tell, told) = channel();
+            thread::spawn(move || {
+                for line in BufReader::new(said).lines().map_while(std::result::Result::ok) {
+                    if let Some((_, row)) = line.split_once("pressed ") {
+                        let _ = tell.send(row.parse().unwrap());
+                    }
+                }
+            });
+            told
+        });
+        // Those that only start have no surface yet.
+        let shows = |shown: &&Shown| shown.levels.iter().any(|level| !level.solid.is_empty());
+        while front.views.shown().iter().flatten().filter(shows).count() < N {
+            woken.recv_timeout(SOON).expect("they show");
+        }
+        draw(&mut front);
+        (front, woken, apps, told)
+    }
+
+    /// Draws each frame that is due, until none is: how many.
+    fn draw(front: &mut Front) -> usize {
+        let mut frames = 0;
+        while let Some(at) = front.due() {
+            thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+            front.frame(|_| Ok(true)).unwrap();
+            frames += 1;
+        }
+        frames
+    }
+
+    /// Draws so until the app has not woken the window for a while: how many frames.
+    fn rest(front: &mut Front, woken: &Receiver<()>) -> usize {
+        let mut frames = draw(front);
+        while woken.recv_timeout(QUIET).is_ok() {
+            frames += draw(front);
+        }
+        frames
+    }
+
+    /// How far down the panel the middle of the `nth` row that shows is.
+    fn row(nth: f32) -> [f32; 2] {
+        [200.0, (2.0 * nth + 1.0) * VIEWPORT.pixel_height as f32 / VIEWPORT.rows as f32]
+    }
+
+    /// Presses what is at `at` on `panel`, in a window of `size`.
+    fn click(front: &mut Front, size: [u32; 2], panel: usize, at: [f32; 2]) {
+        front.point(Some(seen(&front.look, size, panel, at)));
+        front.press();
+        front.release();
+    }
+
+    /// An app in a process of its own is used by the mouse and the keys: a click presses what
+    /// is under the pointer, the wheel scrolls it, and the keys go on from there. The process
+    /// ends with the window.
+    #[test]
+    fn an_app_is_used_by_mouse_and_keys() {
+        let (mut front, _, apps, [pressed]) = rows(["rows"], SIZE);
+        click(&mut front, SIZE, 0, row(1.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(1));
+        // Six rows, of two lines each.
+        front.wheel(12.0);
+        front.due();
+        click(&mut front, SIZE, 0, row(1.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(7));
+        front.key(Key::Down, false);
+        front.key(Key::Enter, false);
+        assert_eq!(pressed.recv_timeout(SOON), Ok(8));
+        drop((front, apps));
+        assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
+    }
+
+    /// Of two apps, a click on either is for that one, which turns to be ahead, and so are the
+    /// keys from then on.
+    #[test]
+    fn the_app_clicked_has_the_keys() {
+        let (mut front, _, _apps, pressed) = rows(["one", "two"], WIDE);
+        let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
+        for (app, panel) in [(0, 0), (1, beside), (0, 0)] {
+            click(&mut front, WIDE, panel, row(1.0));
+            assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
+            for (key, row) in [(Key::Down, 2), (Key::Up, 1)] {
+                front.key(key, false);
+                front.key(Key::Enter, false);
+                assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
+            }
+            draw(&mut front);
+            let [x, _] = seen(&front.look, WIDE, panel, [VIEWPORT.pixel_width as f32 / 2.0, 0.0]);
+            assert!((x - WIDE[0] as f32 / 2.0).abs() < 1.0, "{app}: {x}");
+        }
+        assert!(pressed.iter().all(|pressed| pressed.try_recv().is_err()));
+    }
+
+    /// Nothing is drawn of an app at rest, nor for a pointer that changes nothing. What it
+    /// rests on, a key, and a new size are drawn, and then nothing again.
+    #[test]
+    fn nothing_is_drawn_at_rest() {
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        rest(&mut front, &woken);
+        let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, [x, y])));
+        point(&mut front, 200.0, 100.0);
+        assert_eq!(front.due(), None);
+        woken.recv_timeout(SOON).expect("the row under the pointer has the focus");
+        assert!(rest(&mut front, &woken) > 0);
+        point(&mut front, 210.0, 105.0);
+        assert_eq!(rest(&mut front, &woken), 0, "in the same row");
+        front.key(Key::Down, false);
+        woken.recv_timeout(SOON).expect("the next row has it");
+        assert!(rest(&mut front, &woken) > 0);
+        front.resize([800, 600]);
+        assert_eq!(draw(&mut front), 1);
+        front.frame(|_| Ok(false)).unwrap();
+        assert_eq!(draw(&mut front), 1, "as it did not show");
+    }
+
+    /// What moves by itself is drawn on and on, though its app changes nothing.
+    #[test]
+    fn a_spinner_turns() {
+        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        click(&mut front, SIZE, 0, row(0.0));
+        // In a row, far more than a change brings.
+        let mut frames = 0;
+        while frames < 20 {
+            front.frame(|_| Ok(true)).unwrap();
+            frames += 1;
+            if front.due().is_none() {
+                woken.recv_timeout(SOON).expect("it turns");
+                frames = 0;
+            }
+        }
+    }
+
+    /// What goes over to its place is drawn on the way, and no more once it is there.
+    #[test]
+    fn a_knob_goes_over_and_rests() {
+        let (mut front, woken, _apps, [pressed]) = rows(["rows"], SIZE);
+        click(&mut front, SIZE, 0, row(3.0));
+        assert_eq!(pressed.recv_timeout(SOON), Ok(3));
+        rest(&mut front, &woken);
+        front.key(Key::Tab, false);
+        // Again if the machine was too busy to draw it on its way.
+        let goes = (0..10).any(|_| {
+            front.key(Key::Space, false);
+            assert_eq!(pressed.recv_timeout(SOON), Ok(3));
+            rest(&mut front, &woken) > 10
+        });
+        assert!(goes);
+    }
+
+    /// A view too busy to be told of the pointer is told a little later, though nothing wakes
+    /// the window meanwhile.
+    #[test]
+    fn a_busy_view_is_told_later() {
+        let busy = Arc::new(Mutex::new(()));
+        let (held, gate) = (busy.lock().unwrap(), busy.clone());
+        let mut front = Front::new(SIZE, move || drop(gate.lock()));
+        // No app is at the other end, of which the view's thread is to tell the window: it is
+        // kept there, and takes nothing it is given.
+        let (view, _) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap();
+        front.connect("gone", view);
+        let start = Instant::now();
+        let mut points = [600.0, 640.0].into_iter().cycle();
+        let mut moved = |front: &mut Front| {
+            front.point(points.next().map(|x| [x, 400.0]));
+            front.due().inspect(|_| front.frame(|_| Ok(true)).unwrap())
+        };
+        while moved(&mut front).is_none_or(|at| at <= Instant::now()) {
+            assert!(start.elapsed() < SOON);
+        }
+        drop(held);
+        draw(&mut front);
+    }
+
+    /// A swipe sideways holds the ring where it is for a while.
+    #[test]
+    fn a_swipe_holds_the_ring() {
+        let (mut front, _, _apps, _) = rows(["rows"], SIZE);
+        let start = Instant::now();
+        front.swipe([300.0, 0.0]);
+        front.frame(|_| Ok(true)).unwrap();
+        assert!(front.due() >= Some(start + HELD));
+        draw(&mut front);
+        assert!(front.look.rests());
+    }
+
+    /// The pointer beside the panels pulls the ring round, and on a panel does not. Let go of,
+    /// it comes back to the one that shows, and rests.
+    #[test]
+    fn a_drag_pulls_the_ring() {
+        let (mut front, _, _apps, _) = rows(["rows"], SIZE);
+        let ahead = |front: &Front| front.look.orientation().rotate([0.0, 0.0, -1.0])[2];
+        for (from, pulls) in [([640.0, 400.0], false), ([2.0, 2.0], true)] {
+            front.point(Some(from));
+            front.press();
+            front.point(Some([from[0] + 300.0, from[1]]));
+            draw(&mut front);
+            assert_eq!(ahead(&front) > -0.9999, pulls, "{from:?}");
+            front.release();
+        }
+        assert!(draw(&mut front) > 10, "a step at a time, though it had rested");
+        assert!(ahead(&front) < -0.9999);
+    }
+}

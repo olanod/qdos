@@ -31,9 +31,9 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
-    layout::{Disc, Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
-    measure,
+    CUT, Color, Kept, LINE_HEIGHT, Part, Quad, ROUND, Rect, Role, SOLID, Target, Way, cut, glyph,
+    layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
+    lines, measure,
     over::{EDGE, GAP, Over, Stand},
     quads, typing,
 };
@@ -91,6 +91,8 @@ pub struct Level {
     /// What is under a point, in painter's order: targets, each with the surfaces in it,
     /// and the surfaces that cover them.
     hits: Vec<(Rect, Option<Target>)>,
+    /// Where scrolls show that a wheel may turn, each after the one it is in.
+    scrolls: Vec<(Rect, NodeId)>,
 }
 
 /// Quads of a level that move together, by index: solid ones, and ink. They move in the box
@@ -156,6 +158,20 @@ impl View {
         let mut levels = self.levels.iter().rev().map(|level| (&level.hits, gaze.on(level.raise)));
         let hit = levels.find_map(|(hits, point)| hits.iter().rfind(|(rect, _)| contains(rect, point)));
         hit.and_then(|&(_, target)| target)
+    }
+
+    /// Scrolls the innermost scroll where `gaze` looks that has more that way, `by` so many
+    /// pixels: down, or up if negative, as a mouse's wheel does. The focus stays. None
+    /// scrolls that is under an open menu, popover or dialog.
+    pub fn scroll(&self, kept: &mut Kept, gaze: Gaze, by: f64) {
+        let way = if by < 0.0 { Way::Up } else { Way::Down };
+        let scroll = self.levels.iter().rev().find_map(|level| {
+            let at = gaze.on(level.raise);
+            level.scrolls.iter().rfind(|(rect, node)| contains(rect, at) && kept.more(*node, way))
+        });
+        if let Some(&(_, node)) = scroll {
+            kept.scroll_by(node, way, by.abs());
+        }
     }
 
     /// The volumes on the panel whose rects show whole, not cut by it or a scroll, with
@@ -235,26 +251,62 @@ impl Pen {
         }
     }
 
-    /// Draws `text`, that of `field`, in `rect`, a line high, and the caret, if it is there,
-    /// before its last `caret` bytes: moved left as far as shows it, and what is after it.
-    /// Only the characters that show whole are drawn; with no caret, those from its start.
+    /// Draws `text`, that of `field`, in `rect`, and the caret, if it is there, before its last
+    /// `caret` bytes. A line is moved left as far as shows the caret, and what is after it; with
+    /// no caret it shows from its start, cut.
     fn field(&mut self, field: &Field, text: &str, caret: Option<usize>, rect: Rect) -> Option<()> {
-        let &Field { size, role, secret, .. } = field;
-        let [[left, top], [right, bottom]] = rect;
-        let masked = |text: &str| if secret { DOT.repeat(text.chars().count()) } else { text.into() };
-        let wide = |text: &str| measure(text) * size;
-        let at = caret.map(|after| wide(&masked(text.get(..typing::caret(text, after)).unwrap_or_default())));
-        let (text, role) = match role {
-            _ if !text.is_empty() => (masked(text), role),
-            Role::Faint => (field.placeholder.clone(), role),
-            _ => (field.placeholder.clone(), PLACEHOLDER),
+        let &Field { size, role, holds, .. } = field;
+        let (shown, role) = match role {
+            _ if !text.is_empty() => (text, role),
+            Role::Faint => (field.placeholder.as_str(), role),
+            _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
-        let text = match cut(&text, (right - left) / size) {
+        let at = caret.map(|after| typing::caret(text, after));
+        if holds == Holds::Lines {
+            return self.field_lines(shown, field.width, (size, role), at, rect);
+        }
+        let dots = holds == Holds::Secret && !text.is_empty();
+        let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
+        let at = at.map(|at| measure(&masked(text.get(..at).unwrap_or_default())) * size);
+        let shown = masked(shown);
+        let shown = match cut(&shown, field.width) {
             Some(kept) if at.is_none() => [kept, CUT].concat(),
-            _ => text,
+            _ => shown,
         };
-        let beyond = (wide(&text) + CARET - (right - left)).max(0.0);
-        let past = at.map_or(0.0, |at| (at - CARET_AT * (right - left)).clamp(0.0, beyond));
+        let width = rect[1][0] - rect[0][0];
+        let beyond = (measure(&shown) * size + CARET - width).max(0.0);
+        let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
+        self.line(&shown, (size, role), past, at, rect)
+    }
+
+    /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
+    /// role, from the first, the last cut if there are more; or if the caret is there, before the
+    /// byte `at`, those around the one with it, on as many as show whole of `rect`.
+    fn field_lines(&mut self, text: &str, width: f32, look: (f32, Role), at: Option<usize>, rect: Rect) -> Option<()> {
+        let ([[left, top], [right, _]], high) = (rect, LINE_HEIGHT * look.0);
+        let [[_, from], [_, to]] = if at.is_some() { intersect(rect, self.clip) } else { rect };
+        let above = ((from - top - LAP) / high).ceil() as usize;
+        let fit = (((to - top + LAP) / high) as usize).saturating_sub(above).max(1);
+        let all: Vec<_> = lines::of(text, width).collect();
+        let caret_on = at.map(|at| lines::on(&all, at));
+        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(all.len().saturating_sub(fit)));
+        for (nth, line) in all.into_iter().enumerate().skip(first).take(fit) {
+            let y = top + (above + nth - first) as f32 * high;
+            let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
+            let before = before.map(|before| measure(before).min(width) * look.0);
+            let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
+            let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
+            let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
+            self.line(shown, look, 0.0, before, [[left, y], [right, y + high]])?;
+        }
+        Some(())
+    }
+
+    /// Draws `text`, of a size and a role, on the line `rect`, moved left by `past`, and the
+    /// caret, if it is there, `at` pixels along it. Only the characters that show whole are
+    /// drawn.
+    fn line(&mut self, text: &str, (size, role): (f32, Role), past: f32, at: Option<f32>, rect: Rect) -> Option<()> {
+        let [[left, top], [right, bottom]] = rect;
         let (mut pen, before) = (left - past, self.level.ink.len());
         for c in text.chars() {
             let from = pen;
@@ -271,7 +323,7 @@ impl Pen {
         // Clear of the first character and of the last, and between two others.
         let back = match at {
             0.0 => CARET + 1.0,
-            _ if at < wide(&text) => CARET / 2.0,
+            _ if at < measure(text) * size => CARET / 2.0,
             _ => 0.0,
         };
         let from = left - past + at - back;
@@ -540,7 +592,11 @@ impl Drawing<'_> {
         }
         if !stand.answers() {
             level.hits.clear();
+            level.scrolls.clear();
             self.view.targets.iter_mut().skip(targets).for_each(|(_, shown)| *shown = None);
+        } else if matches!(stand.over, Some(Over::Beside(_))) {
+            // It would stay open, unseen, once what it is beside is scrolled away.
+            self.view.levels.iter_mut().for_each(|under| under.scrolls.clear());
         }
         self.view.levels.push(level);
     }
@@ -647,7 +703,9 @@ impl Drawing<'_> {
                 (What::Scroll, _) => {
                     open.push(i);
                     let offset = self.offsets.get(i).copied().unwrap_or_default() as f32;
-                    self.layout.within(item, offset, within, self.kept)
+                    let inside = self.layout.within(item, offset, within, self.kept);
+                    self.pen.level.scrolls.extend(visible(inside.clip).zip(item.node));
+                    inside
                 }
                 (What::Clip, _) => Inside { clip: intersect(clip, rect), ..within },
                 // What is on a surface, or in something to press, is not drawn beside it.

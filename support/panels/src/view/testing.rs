@@ -123,7 +123,7 @@ impl<M: Clone + 'static> Used<M> {
     pub fn select(&mut self, on: Option<Target>) -> Option<M> {
         let view = self.view();
         let event = self.layout.select(&view, &mut self.kept, on);
-        let event = reported(&mut self.kept, event, self.sent + 1)?;
+        let event = reported(&self.layout, &mut self.kept, event, self.sent + 1)?;
         self.told(event)
     }
 
@@ -153,13 +153,14 @@ impl<M: Clone + 'static> Used<M> {
 pub(crate) fn sends(layout: &Layout, kept: &mut Kept, key: Key, sequence: u64) -> Option<UiEvent> {
     let view = layout.draw(kept);
     let event = layout.key(&view, kept, key);
-    reported(kept, event, sequence)
+    reported(layout, kept, event, sequence)
 }
 
-/// What the app is sent as the event `sequence`, `event` or else what `kept` is to report.
-fn reported(kept: &mut Kept, mut event: Option<UiEvent>, sequence: u64) -> Option<UiEvent> {
+/// What the app is sent as the event `sequence`, `event` or else what `kept` is to report of
+/// `layout`.
+fn reported(layout: &Layout, kept: &mut Kept, mut event: Option<UiEvent>, sequence: u64) -> Option<UiEvent> {
     while let Some(report) = kept.report() {
-        kept.sent(&report, sequence, &DocumentStore::new(Limits::default()));
+        kept.sent(&report, sequence, layout);
         event = event.or(Some(report).filter(|report| !matches!(report, UiEvent::Focus { .. })));
     }
     event
