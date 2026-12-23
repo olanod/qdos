@@ -6,7 +6,8 @@
 //! more, dimmed, so that one press too many is not of what was under it. The pills of a
 //! scroll in another are clear of the other's, and no higher. It has none where it goes on
 //! past the other's edge: pressing the other's brings its own into view. Where there is
-//! no room for two, each takes half of it, though there be one, so that a press moves none.
+//! no room for two, a pill takes half of it, even alone, so that none moves as the other
+//! comes.
 //!
 //! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
 //! as little as shows it clear of all their pills, the innermost first. When the app selects
@@ -306,7 +307,7 @@ impl Layout {
             let share = BAR_WIDTHS.get(nth.rem_euclid(BAR_WIDTHS.len() as i64) as usize).copied().unwrap_or_default();
             let top = (top + above - up) as f32;
             let bar = [[left, top], [left + share * room, top + high]];
-            pen.surface(bar, &Surface { fill: Some(Role::Raised), border: None, radius: high }, within.ground, false)?;
+            pen.surface(bar, &Surface { fill: Some(Role::Line), border: None, radius: high }, within.ground, false)?;
         }
         Some(())
     }

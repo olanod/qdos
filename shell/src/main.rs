@@ -258,7 +258,9 @@ fn run(connection: OwnedFd) -> Result<End> {
         let shows = screen.display().is_some() && settled.is_none();
         let point = tracked(glasses.as_ref()).filter(|_| shows).and_then(|head| scene::gaze(head, ahead));
         if let Some(point) = point {
-            (0..told.selects).for_each(|_| views.select(ahead, point));
+            for _ in 0..told.selects {
+                views.select(ahead, point);
+            }
         }
         for key in keyboards.read(typed) {
             views.key(ahead, key);

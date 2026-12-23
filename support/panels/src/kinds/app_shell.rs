@@ -76,7 +76,7 @@ mod tests {
     use s4_rui::{ListItem, Node, view};
 
     use super::*;
-    use crate::{Layout, Rect, view::testing::*};
+    use crate::{Kept, Key, Layout, Part, Rect, Target, Way, view::testing::*};
 
     /// An app with so many `places`, and `content`.
     fn shell(places: usize, content: impl Into<Node<()>>) -> Node<()> {
@@ -126,6 +126,31 @@ mod tests {
             let last = around(&layout, "Bed 19").target();
             let view = drawn(&layout, last);
             assert!(view.targets().iter().any(|&(target, shown)| Some(target) == last && shown.is_some()));
+        }
+    }
+
+    /// An app's navigation and its content each have pills of their own, clear of the
+    /// other's, and scroll by them alone.
+    #[test]
+    fn an_app_s_parts_scroll_by_their_own_pills() {
+        let lines = (0..60).fold(view::column(), |column, n| column.text(format!("Row {n}")));
+        let (layout, scrolls) = page(lines);
+        let pills = |kept: &mut Kept| -> Vec<_> {
+            let view = layout.draw(kept);
+            let on = |rect: Rect| scrolls.iter().position(|at| at[0][0] <= rect[0][0] && rect[1][0] <= at[1][0]);
+            let shown = view.targets().iter().filter_map(|&(at, shown)| Some((at, on(shown?))));
+            shown.filter(|(at, _)| matches!(at.part, Part::Scroll(_))).collect()
+        };
+        let [down, up] = [Way::Down, Way::Up].map(Part::Scroll);
+        let first = pills(&mut Kept::default());
+        assert_eq!(first.iter().map(|&(at, on)| (at.part, on)).collect::<Vec<_>>(), [(down, Some(0)), (down, Some(1))]);
+        for (pressed, on) in first {
+            let mut kept = Kept::default();
+            let view = layout.draw(&mut kept);
+            kept.focus_on(Some(pressed));
+            layout.key(&view, &mut kept, Key::Enter);
+            let ups: Vec<_> = pills(&mut kept).into_iter().filter(|(at, _)| at.part == up).collect();
+            assert_eq!(ups, [(Target { part: up, ..pressed }, on)]);
         }
     }
 

@@ -148,7 +148,10 @@ impl Left {
     fn spend(&mut self, ink: f32, solid: f32, floor: &Left) -> Option<()> {
         let left = Left { quads: self.quads.checked_sub(1)?, ink: self.ink - ink, solid: self.solid - solid };
         let stays = left.quads >= floor.quads && left.ink >= floor.ink && left.solid >= floor.solid;
-        *self = Some(left).filter(|_| stays)?;
+        if !stays {
+            return None;
+        }
+        *self = left;
         Some(())
     }
 }

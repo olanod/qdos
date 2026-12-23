@@ -27,7 +27,7 @@ fn pills(view: &View) -> Vec<(Way, bool)> {
 /// The bars that show where rows are not here: left of the pills.
 fn bars(view: &View) -> usize {
     let bar = |quad: &&Quad| {
-        quad.color == Role::Raised.color() && quad.rect[0][0] < WIDTH / 3.0 && quad.rect[1][0] - quad.rect[0][0] > LINE
+        quad.color == Role::Line.color() && quad.rect[0][0] < WIDTH / 3.0 && quad.rect[1][0] - quad.rect[0][0] > LINE
     };
     level(view).solid.iter().filter(bar).count()
 }
