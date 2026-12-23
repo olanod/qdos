@@ -26,7 +26,7 @@ impl Tree {
         };
         let seat = self.seat(node, at)?;
         let inside = self.group(style, seat)?;
-        let bar = Surface { fill: Some(Role::Line), border: None, radius: line };
+        let bar = Surface { fill: Some(Role::Line), radius: line, ..Surface::default() };
         let between = LengthPercentageAuto::length((1.0 - HIGH) / 2.0 * line);
         let lines = node.count("lines").unwrap_or(1).min((height / line).ceil() as u64) as usize;
         WIDTHS.into_iter().cycle().take(lines).try_for_each(|share| {

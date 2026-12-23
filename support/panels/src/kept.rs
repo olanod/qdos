@@ -46,8 +46,10 @@ pub struct Kept {
     before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
-    /// What was pressed last.
+    /// What was pressed, until it is let go.
     pub(crate) pressed: Option<Target>,
+    /// Whether nothing stands out of its level.
+    pub(crate) flat: bool,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -69,7 +71,8 @@ pub struct Kept {
     /// Whether the focus moved, or anything was typed there, since the view was last drawn.
     pub(crate) moved: bool,
     /// Whether a value was given, or answered, or a scroll scrolled, or something opened or
-    /// closed, or the user began to type or stopped, since the view was last drawn.
+    /// closed, or the user began to type or stopped, since the view was last drawn;
+    /// or something was pressed, or let go.
     pub(crate) redraw: bool,
 }
 
@@ -162,12 +165,28 @@ impl Scrolled {
 }
 
 impl Kept {
+    /// Presses `target`, which is down until it is let go.
+    pub(crate) fn press(&mut self, target: Target) {
+        (self.pressed, self.redraw) = (Some(target), true);
+    }
+
+    /// Lets go of what was pressed.
+    pub fn release(&mut self) {
+        self.redraw |= self.pressed.take().is_some();
+    }
+
+    /// Has the view drawn with nothing that stands out of its level, if `flat`, as under what the
+    /// shell draws over it.
+    pub fn flatten(&mut self, flat: bool) {
+        self.redraw |= mem::replace(&mut self.flat, flat) != flat;
+    }
+
     /// The target the user is on, if any.
     pub fn focus(&self) -> Option<Target> {
         self.focus
     }
 
-    /// What was pressed last: what an event that is sent at once came from.
+    /// What was pressed, until it is let go: what an event that is sent at once came from.
     pub fn pressed(&self) -> Option<Target> {
         self.pressed
     }

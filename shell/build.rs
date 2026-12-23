@@ -1,5 +1,4 @@
-//! Compiles the shaders, `src/quads.wgsl` and `src/boxes.wgsl`, to SPIR-V with naga:
-//! `OUT_DIR/quads.spv` and `OUT_DIR/boxes.spv`.
+//! Compiles the shaders, `src/quads.wgsl` and so on, to SPIR-V with naga: `OUT_DIR/quads.spv`.
 
 use naga::{
     back::spv,
@@ -8,7 +7,7 @@ use naga::{
 use std::{env, fs, path::Path};
 
 fn main() {
-    for name in ["quads", "boxes"] {
+    for name in ["quads", "boxes", "world"] {
         let source = format!("src/{name}.wgsl");
         println!("cargo::rerun-if-changed={source}");
         let wgsl = fs::read_to_string(&source).expect("the shaders");

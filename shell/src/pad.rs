@@ -171,6 +171,9 @@ impl Pad {
         let mut level = level.clone();
         (level.solid, level.ink) = (moved(&level.solid), moved(&level.ink));
         level.rect = [[-MARGIN; 2], SIZE.map(|side| side + MARGIN)].map(on_panel);
+        for raised in &mut level.raised {
+            (raised.rect, raised.middle) = (raised.rect.map(on_panel), raised.middle.map(on_panel));
+        }
         let rose = Went { from: -level.height, since: self.since };
         Level { rose, ..Level::new(panel, &level) }
     }
@@ -341,14 +344,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// They are in front of what they are over, but no nearer than is pleasant.
+    /// They are in front of what they are over, and of them the key looked at, but nothing nearer
+    /// than is pleasant.
     #[test]
     fn the_keys_are_in_front_but_not_too_near() {
-        for (on, is) in [(0.0, 2.7), (5.4, 8.1), (9.5, 9.5)] {
+        for (on, is) in [(0.0, 2.7), (5.4, 8.1), (8.4, 9.5), (9.5, 9.5)] {
             let mut pad = pad(100.0);
             pad.show(Page { on, ..Page::default() });
-            let [(_, height)] = pad.level(0).surfaces[..] else { panic!() };
-            assert!((height - is).abs() < 1e-4, "{on}: {height}");
+            pad.look(Some(at(&pad, "g")));
+            let surfaces = pad.level(0).surfaces;
+            let heights: Vec<_> = surfaces.iter().map(|&(_, height)| height).collect();
+            let most = heights.iter().copied().fold(0.0, f32::max);
+            assert!((heights[0] - is).abs() < 1e-4 && most <= 9.5, "{on}: {heights:?}");
+            assert!(on > 5.4 || most > heights[0] + 1.0, "{on}: {heights:?}");
         }
     }
 
