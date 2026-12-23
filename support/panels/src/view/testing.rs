@@ -197,8 +197,8 @@ pub(crate) const SURFACE: usize = 3 + 4;
 pub(crate) const PILL: usize = 1 + 4;
 
 /// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
-/// drawn on, whatever has the focus, and all of it shows. A kind has it hold for its
-/// every state.
+/// drawn on, whatever has the focus, and all of it shows; and wherever one looks on what
+/// can be pressed, a target is found. A kind has it hold for its every state.
 pub(crate) fn assert_readable(root: impl Into<Node<()>>) {
     assert_document_readable(&document(root));
 }
@@ -218,6 +218,12 @@ pub(crate) fn assert_document_readable(document: &Document) {
             let mut under = corners.iter().copied().rev().chain(solid.iter().rev());
             let ground = under.find(|quad| contains(&quad.rect, middle)).unwrap().color;
             assert!(contrast(*color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(*color, ground));
+        }
+        for [[left, top], [right, bottom]] in view.targets().iter().filter_map(|&(_, shown)| shown) {
+            for (x, y) in (0..40).flat_map(|x| (0..12).map(move |y| (x as f32 + 0.5, y as f32 + 0.5))) {
+                let point = [left + (right - left) * x / 40.0, top + (bottom - top) * y / 12.0];
+                assert!(view.target(point).is_some(), "nothing to press at {point:?}");
+            }
         }
     }
 }
