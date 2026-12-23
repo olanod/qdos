@@ -381,7 +381,7 @@ mod tests {
             field(fields, 4, "a.b.c.d");
             fields.0.push(99);
             fields.types("ay");
-            fields.number(80);
+            fields.number(120);
             fields.0.resize(within + 95, 0);
         };
         message(SIGNAL, STRANGER, fields, "ua{sv}", &uris(0, &[FORGED]))
