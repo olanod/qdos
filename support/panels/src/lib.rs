@@ -29,6 +29,7 @@ mod kinds;
 mod layout;
 mod press;
 mod role;
+mod typing;
 mod view;
 
 mod font {

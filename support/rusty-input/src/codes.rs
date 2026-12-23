@@ -82,6 +82,7 @@ pub const KEY_F7: u16 = 65;
 pub const KEY_F8: u16 = 66;
 pub const KEY_F9: u16 = 67;
 pub const KEY_F10: u16 = 68;
+pub const KEY_KP7: u16 = 71;
 pub const KEY_F11: u16 = 87;
 pub const KEY_F12: u16 = 88;
 pub const KEY_KPENTER: u16 = 96;

@@ -29,7 +29,7 @@
 //! What each kind of widget is made of is in [`kinds`](crate::kinds).
 
 use std::{
-    iter,
+    fmt, iter,
     ops::{Range, RangeInclusive},
 };
 
@@ -77,12 +77,21 @@ pub struct Layout {
     pub(crate) max_quads: usize,
     /// How high a line is, in pixels.
     pub(crate) line: f32,
-    /// The node the document puts the focus on, if any.
+    /// Which document it is of, and the node that one puts the focus on, if any.
+    pub(crate) version: Version,
     pub(crate) asked: Option<NodeId>,
     /// How many texts and nodes were cut, and how many items starved: a view drawn
     /// says that content was left out ([`crate::View::cut`]).
     pub(crate) cut: usize,
     pub(crate) starved: usize,
+}
+
+/// One revision of a document: the document's id, which another in its place has not, and
+/// the revision.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Version {
+    pub document: u64,
+    pub revision: u64,
 }
 
 /// What laying a document out took: the layouts taffy made of its nodes, and the
@@ -130,6 +139,7 @@ impl Layout {
             size: 1.0,
             role: Role::Text,
             one_line: false,
+            invalid: false,
         };
         tree.node(&document.root, root);
         tree.close();
@@ -166,7 +176,7 @@ impl Layout {
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
-        // By more than a pixel, which rounding may take.
+        // Whether an item ends past the clip it is in, by more than the pixel rounding may take.
         let past = |item: &&Item| {
             let clip = item.parent.and_then(|parent| items.get(parent)).filter(|parent| parent.what == What::Clip);
             let ([_, [right, bottom]], Some([_, [to_x, to_y]])) = (item.rect, clip.map(|clip| clip.rect)) else {
@@ -175,7 +185,8 @@ impl Layout {
             right > to_x + 1.0 || bottom > to_y + 1.0
         };
         let cut = cut + items.iter().filter(past).count();
-        (Self { items, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
+        let version = Version { document: document.document, revision: document.revision };
+        (Self { items, version, asked: document.focus, cut, starved, ..Self::empty(viewport) }, work)
     }
 
     /// What the user can press, in the order of the tree.
@@ -205,6 +216,14 @@ impl Layout {
     /// The value that `node` shows, if any.
     pub(crate) fn value(&self, node: NodeId, kept: &Kept) -> Option<f64> {
         self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| kept.value(item))?
+    }
+
+    /// The field that `node` is, if it is one.
+    pub(crate) fn field(&self, node: NodeId) -> Option<&Field> {
+        self.items.iter().filter(|item| item.node == Some(node)).find_map(|item| match &item.what {
+            What::Field(field) => Some(field),
+            _ => None,
+        })
     }
 
     /// Where the focus enters `node`, a group or what has targets of its own: its selected
@@ -337,6 +356,25 @@ pub(crate) struct Surface {
     pub radius: f32,
 }
 
+/// A line the user types in: its text in the document, whole, and what shows in place of
+/// none; and how it looks.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Field {
+    pub value: String,
+    pub placeholder: String,
+    pub size: f32,
+    pub role: Role,
+    /// Whether it shows a dot for each character.
+    pub secret: bool,
+}
+
+/// Without its text, which may be a password.
+impl fmt::Debug for Field {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Field").field("secret", &self.secret).finish_non_exhaustive()
+    }
+}
+
 /// What an item of a layout is: what every kind of widget is made of.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum What {
@@ -349,6 +387,7 @@ pub(crate) enum What {
     /// A volume, whose boxes the shell draws in 3D.
     Volume,
     Text(Text),
+    Field(Field),
     /// An icon, as large as its square box.
     Icon(Icon, Role),
 }
@@ -358,7 +397,7 @@ impl What {
     pub fn text(&self) -> Option<&Text> {
         match self {
             What::Text(text) => Some(text),
-            What::Box(_) | What::Clip | What::Scroll | What::Volume | What::Icon(..) => None,
+            What::Box(_) | What::Clip | What::Scroll | What::Volume | What::Field(_) | What::Icon(..) => None,
         }
     }
 }
@@ -437,8 +476,9 @@ impl Item {
 
 /// Where an item goes: the item it is in, how deep, whether in a scroll, at any depth,
 /// whether its parent sets its children down, and says how they are aligned, the node
-/// whose group what is pressed there is of, if not one of its own ([`Press::group`]), and
-/// how text there looks, unless its widget says otherwise.
+/// whose group what is pressed there is of, if not one of its own ([`Press::group`]), how
+/// text there looks, unless its widget says otherwise, and whether it is the control of a
+/// form's field that is invalid.
 #[derive(Clone, Copy)]
 pub(crate) struct At {
     parent: Option<usize>,
@@ -452,6 +492,7 @@ pub(crate) struct At {
     pub role: Role,
     /// Whether each text there is one line, cut where there is no room for all of it.
     one_line: bool,
+    pub invalid: bool,
 }
 
 impl At {
@@ -524,9 +565,13 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
-    /// `text` at `size` in the colour of `role`, as much of it as is left to keep, and
-    /// a panel could show; cut, it ends with `CUT`.
+    /// `text` at `size` in the colour of `role`, as much of it as [`Tree::bounded`] keeps.
     pub fn text(&mut self, text: &str, size: f32, role: Role) -> What {
+        What::Text(Text::new(self.bounded(text), size, role))
+    }
+
+    /// As much of `text` as is left to keep, and a panel could show; cut, it ends with `CUT`.
+    pub fn bounded(&mut self, text: &str) -> String {
         let mut end = text.char_indices().nth(self.max_chars).map_or(text.len(), |(end, _)| end).min(self.text_left);
         while !text.is_char_boundary(end) {
             end -= 1;
@@ -534,10 +579,10 @@ impl Tree {
         self.text_left -= end;
         let kept = text.get(..end).unwrap_or_default();
         if end == text.len() {
-            return What::Text(Text::new(kept.into(), size, role));
+            return kept.into();
         }
         self.cut += 1;
-        What::Text(Text::new([kept, CUT].concat(), size, role))
+        [kept, CUT].concat()
     }
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where

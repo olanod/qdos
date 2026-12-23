@@ -123,7 +123,7 @@ impl Press {
     /// node's value.
     pub fn by(&self, key: Key) -> Option<Self> {
         let (part, step, every) = match (key, &self.does) {
-            (Key::Enter | Key::Space, _) => return Some(self.clone()),
+            (Key::Enter | Key::Space | Key::Select, _) => return Some(self.clone()),
             (Key::Up, Does::Step(step)) => (Part::More, step, step.fine?),
             (Key::Down, Does::Step(step)) => (Part::Less, step, step.fine?),
             _ => return None,

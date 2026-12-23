@@ -25,6 +25,7 @@ mod breadcrumb;
 mod button;
 mod card;
 mod choice;
+mod field;
 mod folds;
 mod form_field;
 mod link;
@@ -73,7 +74,7 @@ impl Tree {
             CoreWidget::Text => self.plain(node, at),
             CoreWidget::Image => self.other(node, at),
             CoreWidget::Button => self.button(node, at),
-            CoreWidget::Field => self.other(node, at),
+            CoreWidget::Field => self.field(node, at),
             CoreWidget::Checkbox => self.checkbox(node, at),
             CoreWidget::Switch => self.switch(node, at),
             CoreWidget::Radio => self.radio(node, at),
@@ -189,15 +190,14 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Volume), style, at).map(drop)
     }
 
-    /// A widget not drawn as itself: its kind, faint, then its text and what is in it. A
-    /// password is not shown, and any other prop is dropped.
+    /// A widget not drawn as itself: its kind, faint, then its text and what is in it. Any
+    /// other prop is dropped.
     fn other(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let what = What::Box(Surface::default());
         let inside = self.add(Item::new(Some(node.id), what), self.style(node.layout, at), at)?;
         let kind = CoreWidget::from_type(&node.kind);
-        let password = kind == Some(CoreWidget::Field) && node.text("type") == Some("password");
         let mut names = ["text", "label", "title", "value", "alt"].into_iter();
-        let shown = names.find_map(|name| node.text(name).filter(|_| !(password && name == "value")));
+        let shown = names.find_map(|name| node.text(name));
         let tag = kind.map_or(node.kind.as_str(), |kind| kind.name());
         let tag = self.text(tag, SMALL * self.metrics.em, Role::Faint);
         self.part(tag, inside)?;

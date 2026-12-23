@@ -2,7 +2,7 @@
 //! kind's tests start with its texts and icons being readable ([`assert_readable`]).
 
 use s4_protocol::{
-    Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, Value, Viewport, WidgetInstance,
+    Document, DocumentStore, Identifier, Limits, NodeId, Route, TypeRef, UiEvent, Value, Viewport, WidgetInstance,
 };
 use s4_rui::{Node, Tone, view};
 
@@ -116,11 +116,10 @@ impl<M: Clone + 'static> Used<M> {
     /// Presses its target at `index`, in the order of the tree: what the app is told, if
     /// anything is sent, which it must understand.
     pub fn press(&mut self, index: usize) -> Option<M> {
-        let view = self.view();
-        self.kept.focus_on(Some(view.targets()[index].0));
-        let event = self.layout.key(&view, &mut self.kept, Key::Enter)?;
+        let target = self.view().targets()[index].0;
+        self.kept.focus_on(Some(target));
+        let event = sends(&self.layout, &mut self.kept, Key::Enter, self.sent + 1)?;
         self.sent += 1;
-        self.kept.sent(&event, self.sent, &stored(&self.document, 1, 0));
         Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
     }
 
@@ -128,6 +127,18 @@ impl<M: Clone + 'static> Used<M> {
     pub fn refuse(&mut self, events: u64) {
         self.kept.settle(&stored(&self.document, 1, events));
     }
+}
+
+/// What the app is sent, as the event `sequence`, by `key` in `layout` as `kept` has it, but
+/// where the focus is.
+pub(crate) fn sends(layout: &Layout, kept: &mut Kept, key: Key, sequence: u64) -> Option<UiEvent> {
+    let view = layout.draw(kept);
+    let mut sent = layout.key(&view, kept, key);
+    while let Some(report) = kept.report() {
+        kept.sent(&report, sequence, &DocumentStore::new(Limits::default()));
+        sent = sent.or(Some(report).filter(|report| !matches!(report, UiEvent::Focus { .. })));
+    }
+    sent
 }
 
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
@@ -175,6 +186,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),
+        What::Field(field) => Some(Mark::Text(&field.value, field.role)),
     });
     marks.collect()
 }

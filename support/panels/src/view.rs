@@ -28,9 +28,9 @@ use std::mem;
 use s4_protocol::NodeId;
 
 use crate::{
-    Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target,
-    layout::{Layout, PILL_QUADS, Surface, Text, What},
-    quads,
+    CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
+    layout::{Field, Layout, PILL_QUADS, Surface, Text, What},
+    measure, quads, typing,
 };
 
 /// How many times its panel's area a view's ink and its solid quads cover at most,
@@ -52,6 +52,13 @@ const MARGIN: f32 = 24.0;
 const BORDER: f32 = 2.0;
 const RING: f32 = 3.0;
 const RING_GAP: f32 = 2.0;
+/// How wide a field's caret is, in pixels, and how far along the field it is, of its width,
+/// while there is more text after it than shows; the role of a placeholder; and what shows for
+/// a character of a password.
+const CARET: f32 = 3.0;
+const CARET_AT: f32 = 0.75;
+const PLACEHOLDER: Role = Role::Muted;
+const DOT: &str = "•";
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
@@ -161,11 +168,55 @@ impl Pen {
     /// filled with `ground`. None once the view is full.
     fn draw(&mut self, what: &What, rect: Rect, content: Rect, ground: Role, focused: bool) -> Option<()> {
         match what {
-            What::Clip | What::Scroll | What::Volume => Some(()),
+            // A field's text is not the layout's to say.
+            What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
             What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: role.color() }),
         }
+    }
+
+    /// Draws `text`, that of `field`, in `rect`, a line high, and the caret, if it is there,
+    /// before its last `caret` bytes: moved left as far as shows it, and what is after it.
+    /// Only the characters that show whole are drawn; with no caret, those from its start.
+    fn field(&mut self, field: &Field, text: &str, caret: Option<usize>, rect: Rect) -> Option<()> {
+        let &Field { size, role, secret, .. } = field;
+        let [[left, top], [right, bottom]] = rect;
+        let masked = |text: &str| if secret { DOT.repeat(text.chars().count()) } else { text.into() };
+        let wide = |text: &str| measure(text) * size;
+        let at = caret.map(|after| wide(&masked(text.get(..typing::caret(text, after)).unwrap_or_default())));
+        let (text, role) = match role {
+            _ if !text.is_empty() => (masked(text), role),
+            Role::Faint => (field.placeholder.clone(), role),
+            _ => (field.placeholder.clone(), PLACEHOLDER),
+        };
+        let text = match cut(&text, (right - left) / size) {
+            Some(kept) if at.is_none() => [kept, CUT].concat(),
+            _ => text,
+        };
+        let beyond = (wide(&text) + CARET - (right - left)).max(0.0);
+        let past = at.map_or(0.0, |at| (at - CARET_AT * (right - left)).clamp(0.0, beyond));
+        let (mut pen, before) = (left - past, self.level.ink.len());
+        for c in text.chars() {
+            let from = pen;
+            pen += glyph(c).advance * size;
+            if from > left - LAP && pen < right + LAP {
+                quads(c.encode_utf8(&mut [0; 4]), size, [from, top], role.color())
+                    .try_for_each(|quad| self.ink(quad))?;
+            }
+        }
+        if self.level.ink.len() > before {
+            self.inked.push(intersect(rect, self.clip));
+        }
+        let Some(at) = at else { return Some(()) };
+        // Clear of the first character and of the last, and between two others.
+        let back = match at {
+            0.0 => CARET + 1.0,
+            _ if at < wide(&text) => CARET / 2.0,
+            _ => 0.0,
+        };
+        let from = left - past + at - back;
+        self.solid([[from, top], [from + CARET, bottom]], Role::Focus.color())
     }
 
     /// Draws `surface` at `rect`: its coats, each over the last and as far within it
@@ -390,9 +441,15 @@ impl Layout {
             let mut shown = None;
             if !item.starved && visible(intersect(reach(what, rect, content), clip)).is_some() {
                 pen.clip = clip;
+                let mut draw = || match (what, item.node) {
+                    (What::Field(field), Some(node)) => {
+                        pen.field(field, kept.text(node, &field.value), kept.caret(node), rect)
+                    }
+                    _ => pen.draw(what, rect, content, ground, focused == Some(i)),
+                };
                 if full {
                     view.cut = true;
-                } else if pen.draw(what, rect, content, ground, focused == Some(i)).is_some() {
+                } else if draw().is_some() {
                     shown = visible(intersect(rect, clip));
                 } else {
                     (full, view.cut) = (true, true);

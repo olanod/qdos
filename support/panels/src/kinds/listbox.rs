@@ -6,7 +6,7 @@
 use s4_protocol::{LayoutSpec, WidgetInstance};
 use taffy::{JustifyContent, Style};
 
-use super::{Props, looks::*};
+use super::{Props, choice::chosen, looks::*};
 use crate::{
     Icon, Role,
     layout::{At, Item, Surface, Tree, What},
@@ -44,7 +44,7 @@ impl Tree {
             fill(self, row, inside)?;
             // The room for its check is kept while it is not chosen, so that a list does not
             // widen as its selection moves.
-            let check = Item::turned(ROOM, What::Icon(Icon::Check, Role::Text), index as f64..=index as f64);
+            let check = chosen(index, ROOM, What::Icon(Icon::Check, Role::Text));
             self.row_end(check, inside)
         })
     }
@@ -61,11 +61,11 @@ impl Tree {
         let surface = |surface| What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
         let selected = list.count("selected") == Some(index);
         let press = Press::item(list.id, "selected", index).selected(selected);
-        let (press, chosen, role) = match node.flag("disabled") {
+        let (press, on, role) = match node.flag("disabled") {
             Some(true) => (None, QUIET, Role::Faint),
             _ => (Some(press), CHOSEN, Role::Text),
         };
-        let row = Item::turned(surface(Surface::default()), surface(chosen), index as f64..=index as f64);
+        let row = chosen(index, surface(Surface::default()), surface(on));
         let row = Item { node: Some(node.id), press, ..row };
         // A table's row, one of cells, is laid out by its columns alone, so that they line up.
         let layout = if node.children.is_empty() { node.layout } else { LayoutSpec::default() };
@@ -76,7 +76,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{DocumentStore, Limits, UiEvent, Value, VirtualizationSpec};
+    use s4_protocol::{UiEvent, Value, VirtualizationSpec};
     use s4_rui::{ListItem, view};
 
     use super::*;
@@ -121,7 +121,7 @@ mod tests {
         let mut kept = Kept::default();
         let view = redrawn(&layout, Some(row(list_of(&layout), 1002)), &mut kept);
         assert_eq!(view.targets()[2].0.part, Part::Item(1002));
-        let Some(UiEvent::Action { value, .. }) = layout.key(&view, &mut kept, Key::Enter) else { panic!() };
+        let Some(UiEvent::Action { value, .. }) = sends(&layout, &mut kept, Key::Enter, 1) else { panic!() };
         assert_eq!(value, Value::from(1002u64));
     }
 
@@ -141,8 +141,7 @@ mod tests {
             let mut kept = Kept::default();
             let view = redrawn(&layout, Some(row(list_of(&layout), 2)), &mut kept);
             assert_eq!(checked(&view), before);
-            let press = layout.key(&view, &mut kept, Key::Enter).unwrap();
-            kept.sent(&press, 1, &DocumentStore::new(Limits::default()));
+            sends(&layout, &mut kept, Key::Enter, 1).unwrap();
             assert_eq!(checked(&layout.draw(&mut kept)), [2.0]);
         }
     }

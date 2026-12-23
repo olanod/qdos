@@ -213,7 +213,11 @@ it out, as the VMs have no GPU it draws with.
   client, is in [keys.rs](../support/panels/src/keys.rs), and what
   pressing a part of a widget does is in the widget's own file
   ([press.rs](../support/panels/src/press.rs)). A value the user gives, as by
-  turning a switch, shows at once, until the app answers with its own. A scroll with
+  turning a switch, shows at once, until the app answers with its own, and so does
+  what is typed in a field, which is never logged. While the user types, the keys stay
+  with that view, wherever the head turns, until Enter, Escape or a select elsewhere,
+  or until Tab goes on from a field to what is none, which gives them back to the
+  panel the head faces ([typing.rs](../support/panels/src/typing.rs)). A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be

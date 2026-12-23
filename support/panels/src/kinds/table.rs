@@ -18,7 +18,7 @@ use crate::{
     press::{Does, Press},
 };
 
-/// The least a column has, in `ch`: more columns than the panel has room for so are cut.
+/// The least a column has, in `ch`. Columns that don't fit even so are cut.
 const LEAST: f32 = 3.0;
 /// How many characters of a cell its column is made wide for, at most: as wide as a panel.
 const WIDEST: usize = 128;

@@ -1,10 +1,11 @@
 //! Keys, from the keyboards the system gives the shell (the `input` grant), each
-//! as its device's file, read-only. They go to the view on the panel ahead, whose
-//! thread does what they ask (`views`, `panels::Key`).
+//! as its device's file, read-only. They go to the view on the panel ahead, or
+//! the one typed in, whose thread does what they ask (`views`, `panels::Key`).
 //!
-//! Those that move the focus, or scroll, repeat as the kernel repeats them; Enter and
-//! Space press once a press. With Ctrl, Alt or Meta down, no key is one of these, so
-//! Alt+Tab is not Tab.
+//! Those that move the focus, scroll or type repeat as the kernel repeats them; Enter and
+//! Escape count once a press, and so does Space where it presses. The characters are those
+//! of a layout, US or Colemak-DH, which Meta+Space switches for all keyboards at once. With
+//! Ctrl, Alt or Meta down, no other key is one of these, so Alt+Tab is not Tab.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -12,11 +13,14 @@ use panels::Key;
 use qdos::input::{DeviceId, DeviceInfo, DeviceKind};
 use rusty_input::{InputEvent, KeyState, codes};
 
-/// The keyboards given, each its device's file, and which of its modifiers are
-/// down.
+/// The keyboards given, and what their keys type.
 #[derive(Default)]
-pub struct Keyboards(Vec<Keyboard>);
+pub struct Keyboards {
+    keyboards: Vec<Keyboard>,
+    keymap: Keymap,
+}
 
+/// A keyboard, its device's file, and which of its modifiers are down.
 struct Keyboard {
     id: DeviceId,
     file: OwnedFd,
@@ -31,17 +35,17 @@ impl Keyboards {
         if info.kind == DeviceKind::Keyboard {
             self.remove(info.id);
             eprintln!("Keyboard {:?}: its keys go to the panel ahead", info.name);
-            self.0.push(Keyboard { id: info.id, file, held: 0 });
+            self.keyboards.push(Keyboard { id: info.id, file, held: 0 });
         }
     }
 
     pub fn remove(&mut self, id: DeviceId) {
-        self.0.retain(|keyboard| keyboard.id != id);
+        self.keyboards.retain(|keyboard| keyboard.id != id);
     }
 
     /// Each keyboard's file, to poll.
     pub fn files(&self) -> impl Iterator<Item = BorrowedFd<'_>> {
-        self.0.iter().map(|keyboard| keyboard.file.as_fd())
+        self.keyboards.iter().map(|keyboard| keyboard.file.as_fd())
     }
 
     /// The keys typed on the keyboards `ready` says, in the order of `files`: of
@@ -49,13 +53,13 @@ impl Keyboards {
     /// does, is dropped.
     pub fn read(&mut self, ready: impl IntoIterator<Item = bool>) -> Vec<Key> {
         let (mut keys, mut ready) = (Vec::new(), ready.into_iter());
-        self.0.retain_mut(|keyboard| {
+        self.keyboards.retain_mut(|keyboard| {
             if !ready.next().unwrap_or_default() {
                 return true;
             }
             match rusty_input::read(&keyboard.file) {
                 Ok(events) => {
-                    keys.extend(events.into_iter().filter_map(|event| keyboard.key(event)));
+                    keys.extend(events.into_iter().filter_map(|event| keyboard.key(event, &mut self.keymap)));
                     true
                 }
                 Err(e) => {
@@ -81,10 +85,47 @@ const MODIFIERS: [u16; 8] = [
     codes::KEY_RIGHTMETA,
 ];
 const SHIFT: u8 = 0b11;
+const META: u8 = 0b1100_0000;
+
+/// The keys that type a character: the code of the first of each row, the others' following
+/// it, and what they type as US has it, and as `us(colemak_dh_ortho)`, xkb's for keyboards of
+/// straight columns. The last is the keypad, whatever Num Lock says.
+const ROWS: [(u16, &str, &str); 5] = [
+    (codes::KEY_1, "1234567890-=", "1234567890-="),
+    (codes::KEY_Q, "qwertyuiop[]", "qwfpbjluy;[]"),
+    (codes::KEY_A, "asdfghjkl;'`", "arstgmneio'`"),
+    (codes::KEY_BACKSLASH, r"\zxcvbnm,./", r"\zxcdvkh,./"),
+    (codes::KEY_KP7, "789-456+1230.", "789-456+1230."),
+];
+/// What is no letter, and what Shift makes of each: the same in both.
+const SHIFTED: [&str; 2] = [r"1234567890-=[];'`\,./", "!@#$%^&*()_+{}:\"~|<>?"];
+
+/// What the keys of every keyboard type.
+#[derive(Default)]
+struct Keymap {
+    /// Whether they are Colemak-DH's, or else US.
+    colemak_dh: bool,
+}
+
+impl Keymap {
+    /// What the key `code` types, if a character.
+    fn character(&self, code: u16, shift: bool) -> Option<char> {
+        let plain = ROWS.iter().find_map(|&(first, us, colemak_dh)| {
+            let row = if self.colemak_dh { colemak_dh } else { us };
+            row.chars().nth(code.checked_sub(first)?.into())
+        })?;
+        if !shift || code >= codes::KEY_KP7 {
+            return Some(plain);
+        }
+        let mut others = SHIFTED[0].chars().zip(SHIFTED[1].chars());
+        Some(others.find(|&(other, _)| other == plain).map_or(plain.to_ascii_uppercase(), |(_, shifted)| shifted))
+    }
+}
 
 impl Keyboard {
-    /// What `event` asks for, if anything, with the modifiers down.
-    fn key(&mut self, event: InputEvent) -> Option<Key> {
+    /// What `event` asks for, if anything, with the modifiers down and `keymap`, which it
+    /// may change.
+    fn key(&mut self, event: InputEvent, keymap: &mut Keymap) -> Option<Key> {
         // Events were lost, a modifier's release among them maybe.
         if (event.kind, event.code) == (codes::EV_SYN, codes::SYN_DROPPED) {
             self.held = 0;
@@ -98,9 +139,14 @@ impl Keyboard {
             self.held = if state == KeyState::Released { self.held & !bit } else { self.held | bit };
             return None;
         }
+        let shift = self.held & SHIFT != 0;
         match (event.code, state) {
+            (codes::KEY_SPACE, KeyState::Pressed) if self.held & META != 0 && self.held & !META == 0 => {
+                keymap.colemak_dh ^= true;
+                None
+            }
             _ if state == KeyState::Released || self.held & !SHIFT != 0 => None,
-            (codes::KEY_TAB, _) => Some(if self.held & SHIFT != 0 { Key::BackTab } else { Key::Tab }),
+            (codes::KEY_TAB, _) => Some(if shift { Key::BackTab } else { Key::Tab }),
             (codes::KEY_DOWN, _) => Some(Key::Down),
             (codes::KEY_UP, _) => Some(Key::Up),
             (codes::KEY_LEFT, _) => Some(Key::Left),
@@ -111,7 +157,12 @@ impl Keyboard {
             (codes::KEY_PAGEDOWN, _) => Some(Key::PageDown),
             (codes::KEY_ENTER | codes::KEY_KPENTER, KeyState::Pressed) => Some(Key::Enter),
             (codes::KEY_SPACE, KeyState::Pressed) => Some(Key::Space),
-            _ => None,
+            // Held, it types, and presses nothing again.
+            (codes::KEY_SPACE, _) => Some(Key::Char(' ')),
+            (codes::KEY_ESC, KeyState::Pressed) => Some(Key::Escape),
+            (codes::KEY_BACKSPACE, _) => Some(Key::Backspace),
+            (codes::KEY_DELETE, _) => Some(Key::Delete),
+            (code, _) => keymap.character(code, shift).map(Key::Char),
         }
     }
 }
@@ -134,23 +185,29 @@ mod tests {
         Keyboard { id: DeviceId(1), file: pipe().0, held: 0 }
     }
 
-    /// What a keyboard makes of key `events`: presses (1), repeats (2) and
-    /// releases (0).
-    fn typed(keyboard: &mut Keyboard, events: &[(u16, i32)]) -> Vec<Key> {
-        events.iter().filter_map(|&(code, value)| keyboard.key(event(codes::EV_KEY, code, value))).collect()
+    /// What a keyboard makes of key `events`, presses (1), repeats (2) and releases (0),
+    /// with `keymap`.
+    fn typed_with(keymap: &mut Keymap, keyboard: &mut Keyboard, events: &[(u16, i32)]) -> Vec<Key> {
+        events.iter().filter_map(|&(code, value)| keyboard.key(event(codes::EV_KEY, code, value), keymap)).collect()
     }
 
-    /// Tab, the arrows and the like count on a press and on each repeat, Enter and Space
-    /// on a press alone; Tab with either Shift down goes back. Anything else, or a value no
-    /// key has, is no key.
+    fn typed(keyboard: &mut Keyboard, events: &[(u16, i32)]) -> Vec<Key> {
+        typed_with(&mut Keymap::default(), keyboard, events)
+    }
+
+    /// Tab, the arrows and the like count on a press and on each repeat, Enter and Escape on a
+    /// press alone, and Space types on a repeat; Tab with either Shift down goes back. Anything
+    /// else, or a value no key has, is no key.
     #[test]
     fn keys_are_read_as_the_model_has_them() {
         let mut keyboard = keyboard();
         let (tab, enter) = (codes::KEY_TAB, codes::KEY_ENTER);
         assert_eq!(typed(&mut keyboard, &[(tab, 1), (tab, 2), (tab, 0)]), [Key::Tab, Key::Tab]);
-        for (code, key) in [(enter, Key::Enter), (codes::KEY_KPENTER, Key::Enter), (codes::KEY_SPACE, Key::Space)] {
+        for (code, key) in [(enter, Key::Enter), (codes::KEY_KPENTER, Key::Enter), (codes::KEY_ESC, Key::Escape)] {
             assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key]);
         }
+        let space = [1, 2, 0].map(|value| (codes::KEY_SPACE, value));
+        assert_eq!(typed(&mut keyboard, &space), [Key::Space, Key::Char(' ')]);
         for (code, key) in [
             (codes::KEY_DOWN, Key::Down),
             (codes::KEY_UP, Key::Up),
@@ -160,6 +217,9 @@ mod tests {
             (codes::KEY_END, Key::End),
             (codes::KEY_PAGEUP, Key::PageUp),
             (codes::KEY_PAGEDOWN, Key::PageDown),
+            (codes::KEY_BACKSPACE, Key::Backspace),
+            (codes::KEY_DELETE, Key::Delete),
+            (codes::KEY_A, Key::Char('a')),
         ] {
             assert_eq!(typed(&mut keyboard, &[(code, 1), (code, 2), (code, 0)]), [key; 2]);
         }
@@ -171,13 +231,64 @@ mod tests {
         let both = [(codes::KEY_LEFTSHIFT, 1), (codes::KEY_RIGHTSHIFT, 1), (codes::KEY_LEFTSHIFT, 0), (tab, 1)];
         assert_eq!(typed(&mut keyboard, &both), [Key::BackTab]);
         // Its release lost, as the device's buffer overran.
-        assert_eq!(keyboard.key(event(codes::EV_SYN, codes::SYN_DROPPED, 0)), None);
-        assert_eq!(typed(&mut keyboard, &[(tab, 1), (codes::KEY_A, 1), (tab, 3), (tab, i32::MIN)]), [Key::Tab]);
-        assert_eq!(keyboard.key(event(u16::MAX, tab, 1)), None);
+        assert_eq!(keyboard.key(event(codes::EV_SYN, codes::SYN_DROPPED, 0), &mut Keymap::default()), None);
+        assert_eq!(typed(&mut keyboard, &[(tab, 1), (codes::KEY_F1, 1), (tab, 3), (tab, i32::MIN)]), [Key::Tab]);
+        assert_eq!(keyboard.key(event(u16::MAX, tab, 1), &mut Keymap::default()), None);
         // With Ctrl, Alt or Meta down, no key, Shift or not.
         for modifier in [codes::KEY_LEFTCTRL, codes::KEY_RIGHTALT, codes::KEY_LEFTMETA] {
-            let events = [(modifier, 1), (tab, 1), (enter, 1), (codes::KEY_DOWN, 1), (modifier, 0), (tab, 1)];
+            let events = [(modifier, 1), (tab, 1), (enter, 1), (codes::KEY_A, 1), (modifier, 0), (tab, 1)];
             assert_eq!(typed(&mut keyboard, &events), [Key::Tab]);
+        }
+    }
+
+    /// The same keys, every letter's among them, in each layout, and Meta+Space between.
+    #[test]
+    fn a_sentence_is_typed_in_each_layout() {
+        use codes::*;
+        // Shift is let go after one key.
+        let keys = [
+            [KEY_LEFTSHIFT, KEY_F, KEY_M, KEY_K, KEY_SPACE].as_slice(),
+            &[KEY_Q, KEY_I, KEY_L, KEY_C, KEY_N, KEY_SPACE, KEY_T, KEY_S, KEY_SEMICOLON, KEY_W, KEY_J, KEY_SPACE],
+            &[KEY_E, KEY_SEMICOLON, KEY_X, KEY_LEFTSHIFT, KEY_P, KEY_SPACE, KEY_Y, KEY_I, KEY_H, KEY_R, KEY_D],
+            &[KEY_SPACE, KEY_SEMICOLON, KEY_B, KEY_K, KEY_S, KEY_SPACE, KEY_LEFTSHIFT, KEY_4, KEY_2, KEY_SPACE],
+            &[KEY_U, KEY_A, KEY_Z, KEY_O, KEY_SPACE, KEY_V, KEY_SEMICOLON, KEY_G, KEY_D, KEY_COMMA, KEY_SPACE],
+            &[KEY_LEFTSHIFT, KEY_L, KEY_APOSTROPHE, KEY_U, KEY_U, KEY_SPACE, KEY_LEFTBRACE, KEY_LEFTSHIFT, KEY_SLASH],
+        ];
+        let mut shift = false;
+        let events = keys.concat().into_iter().flat_map(|key| {
+            let up = std::mem::replace(&mut shift, key == KEY_LEFTSHIFT).then_some((KEY_LEFTSHIFT, 0));
+            [(key, 1)].into_iter().chain(up)
+        });
+        let events: Vec<_> = events.collect();
+        let (mut keymap, mut one, mut other) = (Keymap::default(), keyboard(), keyboard());
+        let mut sentence = |keymap: &mut Keymap| -> String {
+            let keys = typed_with(keymap, &mut one, &events);
+            keys.into_iter().map(|key| if let Key::Char(c) = key { c } else { ' ' }).collect()
+        };
+        let us = "Fmk qilcn ts;wj e;xP yihrd ;bks $2 uazo v;gd, L'uu [?";
+        assert_eq!(sentence(&mut keymap), us);
+        // Switched on another keyboard, once a press, and typing nothing.
+        let switch = [(KEY_LEFTMETA, 1), (KEY_SPACE, 1), (KEY_SPACE, 2), (KEY_SPACE, 0), (KEY_LEFTMETA, 0)];
+        assert_eq!(typed_with(&mut keymap, &mut other, &switch), []);
+        assert_eq!(sentence(&mut keymap), "The quick brown fox: jumps over $2 lazy dogs, I'll [?");
+        assert_eq!(typed_with(&mut keymap, &mut other, &switch), []);
+        assert_eq!(sentence(&mut keymap), us);
+    }
+
+    /// Shift makes of each sign and digit what it does on a US keyboard, in both layouts, and
+    /// changes nothing on the keypad.
+    #[test]
+    fn signs_and_digits_are_typed() {
+        for colemak_dh in [false, true] {
+            let keymap = Keymap { colemak_dh };
+            let typed = |code| Some((keymap.character(code, false)?, keymap.character(code, true)?));
+            let mut signs: Vec<_> = (2..=53).filter_map(typed).filter(|(plain, _)| !plain.is_alphabetic()).collect();
+            signs.sort();
+            let mut us: Vec<_> = r"`1234567890-=[]\;',./".chars().zip(r#"~!@#$%^&*()_+{}|:"<>?"#.chars()).collect();
+            us.sort();
+            assert_eq!(signs, us);
+            let keypad: Vec<_> = (71..=83).filter_map(typed).collect();
+            assert_eq!(keypad, "789-456+1230.".chars().map(|c| (c, c)).collect::<Vec<_>>());
         }
     }
 

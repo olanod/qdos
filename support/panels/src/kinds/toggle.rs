@@ -148,14 +148,11 @@ mod tests {
         let document = document(both(false));
         let layout = laid_out(&document);
         let node = around(&layout, "Check").node.unwrap();
-        let store = stored(&document, 1, 0);
         let mut kept = Kept::default();
         let (off, on) = (fills(&layout.draw(&mut kept)), Role::Accent.color());
         kept.focus_on(Some(whole(node)));
         let press = |kept: &mut Kept, sequence| {
-            let view = layout.draw(kept);
-            let event = layout.key(&view, kept, Key::Space).unwrap();
-            kept.sent(&event, sequence, &store);
+            let event = sends(&layout, kept, Key::Space, sequence).unwrap();
             assert!(kept.changed());
             let UiEvent::Action { node: at, name, value: Value::Bool(value) } = event else { panic!("{event:?}") };
             assert_eq!((at, name.as_str()), (node, TOGGLE));

@@ -1,4 +1,4 @@
-use s4_protocol::{CrossAlign, Value, WidgetInstance};
+use s4_protocol::CrossAlign;
 use s4_rui::{Node, view};
 
 use super::{looks::TITLE, *};
@@ -25,21 +25,14 @@ fn columns_stack_and_rows_go_across() {
     assert_eq!(around(&layout, "+").rect[0], [count[1][0], LINE]);
 }
 
-/// Any other widget is a column of its kind, faint, its text, and what is in it;
-/// a password is not shown.
+/// Any other widget is a column of its kind, faint, its text, and what is in it.
 #[test]
 fn other_widgets_fall_back_to_a_column() {
-    let mut password = WidgetInstance::leaf(9, kind("s4.field"));
-    password.props.insert("value".into(), Value::Text("hunter2".into()));
-    password.props.insert("type".into(), Value::Text("password".into()));
-    let mut root = s4_rui::View::new(
+    let layout = laid_out(&document(
         view::column()
             .child(view::menu("Wi-Fi", Vec::new(), |_| ()))
             .child(view::dialog().header(view::text("Dialog")).body(view::text("Body")).build()),
-    )
-    .into_protocol();
-    root.children.push(password);
-    let layout = laid_out(&committed(root));
+    ));
     let texts: Vec<_> = layout
         .items
         .iter()
@@ -54,7 +47,6 @@ fn other_widgets_fall_back_to_a_column() {
             ("dialog", Role::Faint, SMALL * EM),
             ("Dialog", Role::Text, HEADING * EM),
             ("Body", Role::Text, EM),
-            ("field", Role::Faint, SMALL * EM),
         ]
     );
     assert_in_panel(&drawn(&layout, None));
