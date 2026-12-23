@@ -872,6 +872,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// Switches that are alike, by number, under a button that drops the first; and which were
+    /// turned.
+    #[derive(Clone)]
+    struct Alike(Arc<Mutex<(Vec<u32>, Vec<u32>)>>);
+
+    impl App for Alike {
+        /// The switch turned, or none for the button.
+        type Message = Option<u32>;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Option<u32>> {
+            let page = view::column().button("Drop", None);
+            let switches = self.0.lock().unwrap().0.clone();
+            let switch = |n| view::switch("on", false, move |_| Some(n));
+            s4_rui::View::new(switches.into_iter().fold(page, |page, n| page.child(switch(n))))
+        }
+
+        fn update(&mut self, turned: Option<u32>, _cx: &mut Cx<Option<u32>>) {
+            let (switches, all) = &mut *self.0.lock().unwrap();
+            match turned {
+                Some(n) => all.push(n),
+                None => drop(switches.remove(0)),
+            }
+        }
+    }
+
     /// The ticks of its timer, every millisecond, until `TICKS`.
     #[derive(Default)]
     struct Ticker(u32);
@@ -1802,6 +1827,57 @@ pub(crate) mod tests {
         steps.keys(&[Key::Enter]);
         steps.settle();
         assert_eq!(names.got().1, ["Ada"]);
+    }
+
+    /// A value given while there was no room is sent once the app made some, though it says
+    /// that it had what came before.
+    #[test]
+    fn a_value_is_sent_at_last() {
+        let demo = Demo::default();
+        let mut steps = Steps::new(demo.clone());
+        steps.keys(&[Key::Tab, Key::Tab, Key::Tab, Key::Down]);
+        steps.settle();
+        let drawn = steps.viewer.shown.as_ref().unwrap().drawing;
+        let mut waiting = 0;
+        while steps.client.try_send(UiEvent::Focus { node: None }, drawn).unwrap().is_some() {
+            waiting += 1;
+        }
+        steps.keys(&[Key::Enter]);
+        assert!(steps.viewer.kept.is_due());
+        // The app takes one at a turn.
+        for _ in 0..=waiting {
+            steps.settle();
+            steps.viewer.report(&mut steps.client).unwrap();
+        }
+        assert_eq!(demo.0.lock().unwrap().1, 1);
+    }
+
+    /// A switch turned while there was no room, whose place another just like it takes before
+    /// there is, turns neither: not as the app's change comes, nor once that is laid out.
+    #[test]
+    fn a_value_is_never_sent_to_another_in_its_place() {
+        let alike = Alike(Arc::new(Mutex::new((vec![0, 1, 2], Vec::new()))));
+        let mut steps = Steps::new(alike.clone());
+        steps.keys(&[Key::Tab, Key::Enter]);
+        let drawn = steps.viewer.shown.as_ref().unwrap().drawing;
+        let mut waiting = 2;
+        while steps.client.try_send(UiEvent::Focus { node: None }, drawn).unwrap().is_some() {
+            waiting += 1;
+        }
+        steps.keys(&[Key::Tab, Key::Tab, Key::Enter]);
+        assert!(steps.viewer.kept.is_due());
+        for turn in 0..=waiting {
+            if turn == 2 {
+                assert!(steps.viewer.changed && alike.0.lock().unwrap().0 == [1, 2]);
+                steps.lay_out();
+            }
+            assert_eq!(steps.server.turn().unwrap(), ControlFlow::Continue(()));
+            steps.viewer.receive(&mut steps.client).unwrap();
+            steps.viewer.report(&mut steps.client).unwrap();
+        }
+        assert!(!steps.viewer.kept.is_due());
+        steps.settle();
+        assert_eq!(alike.0.lock().unwrap().1, [0; 0]);
     }
 
     /// What is typed for a field is never sent to what takes its place: a field that asks for
