@@ -174,6 +174,22 @@ impl App for Disabled {
     }
 }
 
+/// A checkbox that stays checked once it is: the app refuses to clear it.
+#[derive(Default)]
+struct Latch(bool);
+
+impl App for Latch {
+    type Message = bool;
+
+    fn view(&self, _context: &ViewContext) -> View<bool> {
+        View::new(view::column().child(view::checkbox("latch", self.0, |checked| checked)))
+    }
+
+    fn update(&mut self, checked: bool, _cx: &mut Cx<bool>) {
+        self.0 |= checked;
+    }
+}
+
 /// Two connected ends of a conduit.
 fn pair() -> (OwnedFd, OwnedFd) {
     socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).unwrap()
@@ -210,7 +226,7 @@ fn patch(client: &mut Client) -> Patch {
 
 /// The next message `client` has, a patch that changes nothing but acknowledges
 /// event `sequence`: what the app sends for a stale event it drops.
-fn acknowledged(client: &mut Client, sequence: u64) {
+fn dropped(client: &mut Client, sequence: u64) {
     let patch = patch(client);
     assert_eq!((patch.input_ack, patch.ops.len()), (sequence, 0));
 }
@@ -239,10 +255,10 @@ fn button(client: &Client, label: &str) -> NodeId {
     node(client, "label", label).unwrap_or_else(|| panic!("no button {label}"))
 }
 
-/// Sends `event`, bound to what `client` draws from now.
-fn send(client: &mut Client, event: UiEvent) {
+/// Sends `event`, bound to what `client` draws from now: its sequence.
+fn send(client: &mut Client, event: UiEvent) -> u64 {
     let drawn = client.drawing().unwrap();
-    assert_eq!(client.try_send(event, drawn).unwrap(), TrySend::Sent);
+    client.try_send(event, drawn).unwrap().expect("no room")
 }
 
 fn press(client: &mut Client, label: &str) {
@@ -306,7 +322,45 @@ fn an_acknowledgement_alone_is_no_change() {
     send(&mut client, UiEvent::Focus { node: Some(node) });
     turn(&mut server);
     assert_eq!(client.try_recv().unwrap(), None);
-    assert_eq!(client.documents().document().map(|document| document.input_ack), Some(1));
+    assert_eq!(client.acknowledged(), 1);
+}
+
+/// The app takes a toggle, then refuses one: both are acknowledged, and the
+/// document keeps the box checked.
+#[test]
+fn a_refused_toggle_is_acknowledged_and_changes_nothing() {
+    let (mut client, mut server) = connect(Latch::default());
+    let latch = hello(&mut client, &mut server).children[0].id;
+    for (checked, received) in [(true, Some(Received::Document)), (false, None)] {
+        let name = Identifier::new("s4.toggle").unwrap();
+        let sequence = send(&mut client, UiEvent::Action { node: latch, name, value: Value::Bool(checked) });
+        assert!(client.acknowledged() < sequence);
+        turn(&mut server);
+        assert_eq!(client.try_recv().unwrap(), received);
+        assert_eq!(client.acknowledged(), sequence);
+        let document = client.documents().document().unwrap();
+        assert_eq!(document.root.children[0].props.get("checked"), Some(&Value::Bool(true)));
+    }
+}
+
+/// An event the full conduit has no room for never reaches the app, and the next
+/// one skips its sequence.
+#[test]
+fn an_event_with_no_room_is_not_sent() {
+    let (mut client, mut server) = connect(Counter::default());
+    hello(&mut client, &mut server);
+    let drawn = client.drawing().unwrap();
+    let focus = |client: &mut Client| client.try_send(UiEvent::Focus { node: None }, drawn).unwrap();
+    let full = (1..10_000).find(|&sequence| focus(&mut client) != Some(sequence)).expect("always room");
+    for _ in 1..full {
+        turn(&mut server);
+        assert_eq!(client.try_recv().unwrap(), None);
+    }
+    assert_eq!(client.acknowledged(), full - 1);
+    assert_eq!(focus(&mut client), Some(full + 1));
+    turn(&mut server);
+    assert_eq!(client.try_recv().unwrap(), None);
+    assert_eq!(client.acknowledged(), full + 1);
 }
 
 /// The shell reduces one change a call, a document or a patch with operations,
@@ -366,8 +420,8 @@ fn a_press_at_a_removed_node_or_beside_it_is_dropped() {
     }
     assert_eq!(patch(&mut client).input_ack, 1);
     assert_eq!(node(&client, "label", "hide"), None);
-    acknowledged(&mut client, 2);
-    acknowledged(&mut client, 3);
+    dropped(&mut client, 2);
+    dropped(&mut client, 3);
     assert!(client.link.frames.try_recv().unwrap().is_none());
     press(&mut client, "+");
     turn(&mut server);
@@ -391,7 +445,7 @@ fn a_second_press_at_one_of_identical_rows_removes_no_other() {
     turn(&mut server);
     turn(&mut server);
     assert_eq!(patch(&mut client).input_ack, 1);
-    acknowledged(&mut client, 2);
+    dropped(&mut client, 2);
     assert!(node(&client, "text", "rows [1, 2, 3, 4]").is_some());
     // The view goes on: a press now is at the row that took the id.
     press(&mut client, "delete");
@@ -453,7 +507,7 @@ fn a_second_selection_at_a_removed_row_removes_no_other() {
     turn(&mut server);
     turn(&mut server);
     assert_eq!(patch(&mut client).input_ack, 1);
-    acknowledged(&mut client, 2);
+    dropped(&mut client, 2);
     assert_eq!(node(&client, "text", "row 2"), None);
     for row in [0, 1, 3, 4] {
         assert!(node(&client, "text", &format!("row {row}")).is_some(), "row {row} went");
