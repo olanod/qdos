@@ -1,7 +1,7 @@
 use s4_protocol::{Value, WidgetInstance};
 use s4_rui::view;
 
-use super::*;
+use super::{looks::TITLE, *};
 use crate::{measure, view::testing::*};
 
 /// A column stacks its children and a row sets them across; a text is a line
@@ -35,7 +35,7 @@ fn other_widgets_fall_back_to_a_column() {
     let mut root = s4_rui::View::new(
         view::column()
             .child(view::menu("Wi-Fi", Vec::new(), |_| ()))
-            .child(view::card().header(view::text("Card")).body(view::text("Body")).build()),
+            .child(view::dialog().header(view::text("Dialog")).body(view::text("Body")).build()),
     )
     .into_protocol();
     root.children.push(password);
@@ -51,8 +51,8 @@ fn other_widgets_fall_back_to_a_column() {
         [
             ("menu", Role::Faint, SMALL * EM),
             ("Wi-Fi", Role::Text, EM),
-            ("card", Role::Faint, SMALL * EM),
-            ("Card", Role::Text, HEADING * EM),
+            ("dialog", Role::Faint, SMALL * EM),
+            ("Dialog", Role::Text, HEADING * EM),
             ("Body", Role::Text, EM),
             ("field", Role::Faint, SMALL * EM),
         ]
@@ -63,6 +63,54 @@ fn other_widgets_fall_back_to_a_column() {
 /// Text, a heading, and a widget not drawn as itself can be read.
 #[test]
 fn text_can_be_read() {
-    let card = view::card().header(view::text("Card")).body(view::text("Body"));
-    assert_readable(view::column().text("text").child(card.build()));
+    let dialog = view::dialog().header(view::text("Dialog")).body(view::text("Body"));
+    assert_readable(view::column().text("text").child(dialog.build()));
+}
+
+/// A separator is a thin line across a column, and down a row, whatever is beside it.
+#[test]
+fn a_separator_goes_across_a_column_and_down_a_row() {
+    let row = view::row().text("Cut\nCopy").child(view::separator()).text("Paste");
+    let layout = laid_out(&document(view::column().text("Edit").child(view::separator()).child(row)));
+    let [_, [cut, bottom]] = rect_of(&layout, "Cut\nCopy");
+    assert_eq!(
+        filled_with(&layout, Role::Line),
+        [[[0.0, LINE], [WIDTH, LINE + HAIRLINE]], [[cut, LINE + HAIRLINE], [cut + HAIRLINE, bottom]]]
+    );
+    let lines = || view::column::<()>().text("Edit").child(view::separator()).text("Paste");
+    assert_readable(lines().child(view::card().body(lines()).build()));
+}
+
+/// A separator is as long as the app says, if it does, and still a thin line where it grows
+/// or is padded.
+#[test]
+fn a_separator_has_the_app_s_length() {
+    let separator = view::separator().width_units(10.0).padding(1.0).grow(1.0);
+    let layout = laid_out(&document(view::column().text("Edit").child(separator).text("Paste")));
+    assert_eq!(filled_with(&layout, Role::Line), [[[0.0, LINE], [160.0, LINE + HAIRLINE]]]);
+}
+
+/// A spinner is as high as the text beside it, and can be seen.
+#[test]
+fn a_spinner_is_as_high_as_a_line() {
+    let row = || view::row::<()>().child(view::spinner()).text("Connecting");
+    let layout = laid_out(&document(view::column().child(row())));
+    let spinner = layout.items.iter().find(|item| matches!(item.what, What::Icon(..))).unwrap();
+    assert_eq!(spinner.rect, [[0.0; 2], [LINE; 2]]);
+    assert_eq!(rect_of(&layout, "Connecting")[0], [LINE, 0.0]);
+    assert_eq!(marks(&layout)[0], Mark::Icon(Icon::CircleOpen, Role::Accent));
+    assert_readable(row());
+}
+
+/// Text looks as its slot has it however deep it is there, and what is outside it does not.
+#[test]
+fn a_slot_s_look_goes_as_deep_as_its_text() {
+    let deep = |text| view::column().row(|row| row.text(text));
+    let card = view::card().header(deep("Rain")).body(deep("Due on Monday")).footer(deep("Radar"));
+    let layout = laid_out(&document(view::column().child(card.build()).child(deep("After"))));
+    let looks = ["Rain", "Due on Monday", "Radar", "After"].map(|text| {
+        let text = item(&layout, text).what.text().unwrap();
+        (text.size, text.role)
+    });
+    assert_eq!(looks, [(TITLE * EM, Role::Text), (EM, Role::Muted), (SMALL * EM, Role::Muted), (EM, Role::Text)]);
 }
