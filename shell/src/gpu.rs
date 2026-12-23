@@ -3,12 +3,11 @@
 //! with a depth buffer of its own and a vertex buffer of its frame's boxes and quads'
 //! vertices. First the boxes, in one draw, each an instance of the unit cube
 //! uploaded as it opens, opaque and writing depth; then the quads, with one texture
-//! uploaded as it opens: the opaque ones that come first on their panels, then the
-//! others, blended. They are tested against the boxes' depth but do not write it, so
-//! that a box hides what is behind it and the quads still go over each other in
-//! their order. Side by side, each eye's half is drawn so in turn, through its own
-//! clip, from the same boxes and vertices, copied once. The shell's Vulkan calls,
-//! all `unsafe`, are here: Vulkan's API is C's.
+//! uploaded as it opens, in the scene's runs, each opaque or blended. They are tested
+//! against the boxes' depth but do not write it, so that a box hides what is behind it
+//! and the quads still go over each other in their order. Side by side, each eye's
+//! half is drawn so in turn, through its own clip, from the same boxes and vertices,
+//! copied once. The shell's Vulkan calls, all `unsafe`, are here: Vulkan's API is C's.
 
 use std::{
     ffi::CStr,
@@ -28,7 +27,7 @@ use spatial::Matrix;
 
 use crate::{
     Result, clock, failed,
-    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Scene, Vertex},
+    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
 };
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
@@ -397,28 +396,34 @@ impl Gpu {
                     device.cmd_draw_indexed(commands, CUBE_INDICES as u32, instances, 0, 0, 0);
                 }
             }
-            // Then the quads: each layer's after the last's, drawn over them, as many
-            // as fit, its parts copied in turn, the vertices' one copy in a frame;
-            // then drawn for each eye, each layer by its pipeline through its clip.
-            let mut end = 0;
-            let layers = scene.layers().map(|parts| {
+            // Then the quads: each run's after the last's, drawn over them, as many as
+            // fit, its parts copied in turn, the vertices' one copy in a frame; then
+            // drawn for each eye, each run by its pipeline through its clip.
+            let (mut end, mut runs) = (0, Vec::new());
+            for Run { blended, on_head, parts } in scene.runs() {
                 let first = end;
                 for part in parts {
                     let part = &part[..part.len().min(MAX_VERTICES - end)];
                     target.vertices[end..][..part.len()].copy_from_slice(part);
                     end += part.len();
                 }
-                (first as u32, (end - first) as u32)
-            });
+                if end > first {
+                    runs.push((blended, on_head, first as u32, (end - first) as u32));
+                }
+            }
             device.cmd_bind_descriptor_sets(commands, graphics, self.blended.layout, 0, &[self.texture_set], &[]);
             device.cmd_bind_vertex_buffers(commands, 0, &[target.buffer], &[VERTICES_AT as u64]);
+            let mut bound = None;
             for eye in &eyes {
                 view(eye);
-                let draws = [(&self.opaque, &eye.world), (&self.blended, &eye.world), (&self.blended, &eye.on_head)];
-                for ((first, count), (pipeline, clip)) in layers.iter().zip(draws) {
-                    device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
+                for &(blended, on_head, first, count) in &runs {
+                    let pipeline = if blended { &self.blended } else { &self.opaque };
+                    let clip = if on_head { &eye.on_head } else { &eye.world };
+                    if bound.replace(blended) != Some(blended) {
+                        device.cmd_bind_pipeline(commands, graphics, pipeline.handle);
+                    }
                     device.cmd_push_constants(commands, pipeline.layout, vertex, 0, bytes(clip));
-                    device.cmd_draw(commands, *count, 1, *first, 0);
+                    device.cmd_draw(commands, count, 1, first, 0);
                 }
             }
             device.cmd_end_render_pass(commands);
@@ -961,6 +966,7 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
 mod tests {
     use super::*;
     use glasses::Quat;
+    use panels::{DARK, Role};
     use rustix::{
         event::{PollFd, PollFlags, Timespec, poll},
         mm::{MapFlags, ProtFlags, mmap},
@@ -970,7 +976,7 @@ mod tests {
 
     use spatial::{Cuboid, VIEW_BOXES};
 
-    use crate::scene::{PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
+    use crate::scene::{Layer, PANELS, Ring, Shown, VIEWPORT, placed, tests::cuboid};
 
     /// The light, and the ambient light, as `boxes.wgsl` has them, which lights by
     /// a wrapped Lambert.
@@ -1084,7 +1090,8 @@ mod tests {
         // Its colour in the middle; its quad's corner shows the panel, as beside it
         // on its row; and on the way out, the one blended into the other by how much
         // of a pixel the disc covers, falling over about a pixel, half at its edge.
-        let reticle = [255, 217, 51];
+        let [r, g, b, _] = DARK(Role::Focus);
+        let reticle = [r, g, b];
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
         assert_eq!(pixel(middle + 16, row - 16), pixel(middle + 40, row - 16), "the reticle's corner");
         let panel = pixel(middle + 40, row).map(f32::from);
@@ -1105,9 +1112,10 @@ mod tests {
         // panel, where the world's clip puts its quad: from its top left (its last
         // corner) to its bottom right (its second).
         let ahead = scene(&ring, Quat::IDENTITY, None, &none, &[]);
-        let ([world, labels, _], eyes) = (ahead.layers(), ahead.eyes([width, height]));
+        let eyes = ahead.eyes([width, height]);
         let [eye] = &eyes[..] else { panic!("{eyes:?}") };
-        let d = labels[0].chunks(6).nth(1).unwrap();
+        let [Layer { solid: first, ink }] = ahead.world[0] else { panic!("{:?}", ahead.world[0]) };
+        let d = ink.chunks(6).nth(1).unwrap();
         let screen = |at| screen(eye, height, at);
         let ([left, top], [right, bottom]) = (screen(d[5].at), screen(d[1].at));
         // Its quad set at 1 px an em, the baseline at 0: where a point in ems from
@@ -1152,18 +1160,32 @@ mod tests {
         let document = Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
         let layout = panels::Layout::new(&document, VIEWPORT);
         let mut shown: Panels = Default::default();
-        let vertices = placed(0, layout.draw(None, &mut panels::Scrolls::default()).quads().to_vec()).into();
-        shown[0] = Some(Shown { vertices, boxes: Arc::default() });
+        let view = layout.draw(None, &mut panels::Scrolls::default());
+        let layers = view.levels().iter().map(|level| Layer::new(0, level)).collect();
+        shown[0] = Some(Shown { layers, boxes: Arc::default() });
         draw(Quat::IDENTITY, &shown, &[]);
-        let dark = [24, 26, 32];
+        let [r, g, b, _] = DARK(Role::Panel);
+        let dark = [r, g, b];
         assert!(near(pixel(middle, row + 100), dark), "the view's background {:?}", pixel(middle, row + 100));
         assert!(near(pixel(middle, row), reticle), "the reticle {:?}", pixel(middle, row));
-        let ([left, top], [right, _]) = (screen(world[0][5].at), screen(world[0][1].at));
+        let ([left, top], [right, _]) = (screen(first[5].at), screen(first[1].at));
         let [x0, y0] = [left.ceil(), top.ceil()].map(|t| t as u32);
         let scale = (right - left) / VIEWPORT.pixel_width as f32;
         let [across, down] = [90.0, 30.0].map(|t| (t * scale) as u32);
         let text = (x0..x0 + across).flat_map(|x| (y0..y0 + down).map(move |y| (x, y)));
-        assert!(text.map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
+        assert!(text.clone().map(|(x, y)| pixel(x, y)[0]).max().is_some_and(|r| r > 120), "no text");
+        // A second level, raised over that text: its solid quad hides it, though the
+        // text is blended, and its own ink, a disc, shows over that.
+        let quads = |rect, uv, role| placed(0, 40.0, &[panels::Quad { rect, uv, color: DARK(role) }]);
+        let solid = quads([[-60.0, -60.0], [600.0, 300.0]], panels::SOLID, Role::Accent);
+        let ink = quads([[300.0, 100.0], [400.0, 200.0]], panels::DISC, Role::Danger);
+        let [x, y] = screen(std::array::from_fn(|i| (ink[1].at[i] + ink[5].at[i]) / 2.0)).map(|at| at as u32);
+        let view = shown[0].as_mut().unwrap();
+        view.layers = [view.layers[0].clone(), Layer { solid, ink }].into();
+        draw(Quat::IDENTITY, &shown, &[]);
+        let [accent, danger] = [Role::Accent, Role::Danger].map(|role| [0, 1, 2].map(|c| DARK(role)[c]));
+        assert!(text.clone().all(|(x, y)| near(pixel(x, y), accent)), "the text shows through the level over it");
+        assert!(near(pixel(x, y), danger), "the raised level's ink {:?}", pixel(x, y));
         // A box ahead, nearer than the reticle and in front of the first panel,
         // turned to show three of its faces: the middle of each is the box's colour
         // as the light shades that face, the panel behind it hidden, each face
@@ -1216,7 +1238,7 @@ mod tests {
         shown[0] = Some(view.clone());
         draw(Quat::IDENTITY, &shown, &[]);
         assert_eq!(faces(at_rest).len(), 3);
-        let corners = placed(0, [panels::Quad { rect, uv: panels::SOLID, color: [0; 4] }]);
+        let corners = placed(0, 0.0, &[panels::Quad { rect, uv: panels::SOLID, color: [0; 4] }]);
         let ([from_x, from_y], [to_x, to_y]) = (screen(corners[5].at), screen(corners[1].at));
         let blue = (0..width).flat_map(|x| (0..height).map(move |y| (x, y))).filter(|&(x, y)| {
             let [r, _, b] = pixel(x, y);
@@ -1303,10 +1325,11 @@ mod tests {
         };
         draw(&[]);
         let ahead = scene(&ring, Quat::IDENTITY, stereo, &none, &[]);
-        let ([world, ..], eyes) = (ahead.layers(), ahead.eyes([width, height]));
+        let eyes = ahead.eyes([width, height]);
         let [left_eye, right_eye] = &eyes[..] else { panic!("{eyes:?}") };
         assert_eq!([left_eye.x, left_eye.width, right_eye.x, right_eye.width], [0, 640, 640, 640]);
         let row = height / 2;
+        let [r, g, b, _] = DARK(Role::Focus);
         for eye in &eyes {
             for (x, y) in [(eye.x, 0), (eye.x + eye.width - 1, height - 1)] {
                 assert!(near(pixel(x, y), [5, 5, 20]), "background {x} {y}: {:?}", pixel(x, y));
@@ -1327,9 +1350,9 @@ mod tests {
             // it covers is within a pixel of where the eye sees its top left corner
             // across.
             let [edge, _] = span(eye, row + 100, &|rgb| !near(rgb, [5, 5, 20])).unwrap();
-            let expected = screen(eye, height, world[0][5].at)[0];
+            let expected = screen(eye, height, ahead.world[0][0].solid[5].at)[0];
             assert!((edge + 0.5 - expected).abs() <= 1.0, "the panel's edge at {edge}, not {expected}");
-            let [first, last] = span(eye, row, &|rgb| near(rgb, [255, 217, 51])).unwrap();
+            let [first, last] = span(eye, row, &|rgb| near(rgb, [r, g, b])).unwrap();
             let expected = screen(eye, height, [0.0, 0.0, -2.5])[0];
             assert!(
                 ((first + last + 1.0) / 2.0 - expected).abs() <= 1.0,
