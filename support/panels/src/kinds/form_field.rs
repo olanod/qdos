@@ -20,10 +20,12 @@ impl Tree {
         style.gap.height = LengthPercentage::length(GAP * line);
         let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
         self.slot(node, "label", 1.0, Role::Text, inside)?;
-        self.slot(node, "control", 1.0, Role::Text, inside)?;
+        let mut control = inside;
+        control.invalid = node.flag("invalid") == Some(true);
+        self.slot(node, "control", 1.0, Role::Text, control)?;
         self.slot(node, "hint", SMALL, Role::Muted, inside)?;
         let error = node.child_in("error").is_some_and(|error| error.text("text") != Some(""));
-        if !error || node.flag("invalid") != Some(true) {
+        if !error || !control.invalid {
             return self.slot(node, "error", SMALL, Role::Muted, inside);
         }
         let mut style = Style { align_items: Some(AlignItems::FLEX_START), ..Style::default() };

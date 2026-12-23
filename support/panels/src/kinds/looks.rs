@@ -23,7 +23,7 @@ pub(crate) const CONTROL_LINES: f32 = 2.0;
 const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
 pub(super) const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
-/// How wide a bar is with nothing to say so, in `ch`.
+/// How wide a bar is, or the text of a field, with nothing to say so, in `ch`.
 pub(super) const WIDE: f32 = 24.0;
 
 /// What is either side of the text of a control that is one of many in a row, in `ch`; and

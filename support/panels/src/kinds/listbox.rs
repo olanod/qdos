@@ -47,7 +47,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{DocumentStore, Limits, UiEvent, Value, VirtualizationSpec};
+    use s4_protocol::{UiEvent, Value, VirtualizationSpec};
     use s4_rui::{ListItem, view};
 
     use super::*;
@@ -92,7 +92,7 @@ mod tests {
         let mut kept = Kept::default();
         let view = redrawn(&layout, Some(row(list_of(&layout), 1002)), &mut kept);
         assert_eq!(view.targets()[2].0.part, Part::Item(1002));
-        let Some(UiEvent::Action { value, .. }) = layout.key(&view, &mut kept, Key::Enter) else { panic!() };
+        let Some(UiEvent::Action { value, .. }) = sends(&layout, &mut kept, Key::Enter, 1) else { panic!() };
         assert_eq!(value, Value::from(1002u64));
     }
 
@@ -112,8 +112,7 @@ mod tests {
             let mut kept = Kept::default();
             let view = redrawn(&layout, Some(row(list_of(&layout), 2)), &mut kept);
             assert_eq!(checked(&view), before);
-            let press = layout.key(&view, &mut kept, Key::Enter).unwrap();
-            kept.sent(&press, 1, &DocumentStore::new(Limits::default()));
+            sends(&layout, &mut kept, Key::Enter, 1).unwrap();
             assert_eq!(checked(&layout.draw(&mut kept)), [2.0]);
         }
     }
