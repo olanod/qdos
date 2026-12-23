@@ -19,6 +19,10 @@ impl Tree {
             align_items: Some(AlignItems::CENTER),
             ..self.style(node.layout, at)
         };
+        // Across its parent, whatever that does with the rest of what is in it.
+        if style.size.width.is_auto() {
+            style.size.width = Dimension::percent(1.0);
+        }
         style.gap.width = LengthPercentage::length(GAP * self.metrics.ch);
         let inside = self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)?;
         // With a middle, its sides are as wide as each other, so that it is in the middle.
@@ -44,6 +48,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::CrossAlign;
     use s4_rui::{StatusBar, view};
 
     use super::*;
@@ -57,13 +62,25 @@ mod tests {
     /// what is at the end ends as far from its edge as the start starts from its own.
     #[test]
     fn a_status_bar_has_a_start_a_middle_and_an_end() {
-        let layout = laid_out(&document(
-            view::column().child(bar().center(view::text("3 of 12")).end(view::text("OK")).build()),
-        ));
-        let [start, center, end] = ["Copying files", "3 of 12", "OK"].map(|text| rect_of(&layout, text));
-        assert!(near(center[0][0], WIDTH - center[1][0]), "{center:?}");
-        assert!(near(start[0][0], WIDTH - end[1][0]), "{start:?} {end:?}");
-        assert_readable(bar().build());
+        let bar = || bar().center(view::text("3 of 12")).end(view::text("OK")).build();
+        for align in [CrossAlign::Stretch, CrossAlign::Start, CrossAlign::Center] {
+            let layout = laid_out(&document(view::column().align(align).child(bar())));
+            let texts = ["Copying files", "3 of 12", "OK"];
+            let [start, center, end] = texts.map(|text| rect_of(&layout, text));
+            assert!(near(center[0][0], WIDTH - center[1][0]), "{center:?}");
+            assert!(near(start[0][0], WIDTH - end[1][0]), "{start:?} {end:?}");
+            assert!(near(start[1][1] - start[0][1], SMALL * LINE), "{start:?}");
+            assert_eq!(marks(&layout), texts.map(|text| Mark::Text(text, Role::Muted)));
+        }
+        assert_readable(bar());
+    }
+
+    /// In a row a bar has the room it asks for: its texts are not broken.
+    #[test]
+    fn a_status_bar_in_a_row_keeps_its_lines() {
+        let row = view::row().child(bar().center(view::text("3 of 12")).build()).button("Stop", ());
+        let [[_, top], [_, bottom]] = rect_of(&laid_out(&document(view::column().child(row))), "Copying files");
+        assert!(near(bottom - top, SMALL * LINE), "{top} to {bottom}");
     }
 
     /// With nothing in its middle, what is at the start has all the room that is left.

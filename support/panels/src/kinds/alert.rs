@@ -1,8 +1,8 @@
-//! `s4.alert`: a plate with an icon beside its title and its body, and its actions at its
-//! end. The icon is the app's own if panels have it, or else its tone's, in its tone's colour.
+//! `s4.alert`: a plate with its tone's icon beside its title and its body, and its actions at
+//! its end, or under them where there is no room beside. The app's own icon comes after its tone's, unless it is the same.
 
 use s4_protocol::WidgetInstance;
-use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Style};
+use taffy::{AlignItems, Dimension, FlexDirection, FlexWrap, LengthPercentage, Size, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -10,33 +10,46 @@ use crate::{
     layout::{At, Metrics, Tree, What},
 };
 
-/// What is between its icon, its text and its actions, in `ch`.
+/// What is between its icon, its text and its actions, in `ch`, and above actions that are
+/// under its text, in lines.
 const GAP: f32 = 1.0;
+const ABOVE: f32 = 0.5;
+/// How much of its width is its message's, at least: with less its actions go under it.
+const MESSAGE: f32 = 0.3;
 
 impl Tree {
     pub(super) fn alert(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { ch, line, .. } = self.metrics;
-        let gap = LengthPercentage::length(GAP * ch);
-        let mut style = Style {
+        let gap = Size { width: LengthPercentage::length(GAP * ch), height: LengthPercentage::length(ABOVE * line) };
+        let style = Style {
             flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            gap,
             align_items: Some(AlignItems::CENTER),
             ..self.style(node.layout, at)
         };
-        style.gap.width = gap;
         let inside = self.plate(node, style, at)?;
 
-        // Its actions have the room they ask for, and its message what is left.
-        let rest = Style { flex_grow: 1.0, flex_basis: Dimension::length(0.0), ..Style::default() };
-        let mut style = Style { align_items: Some(AlignItems::FLEX_START), ..rest.clone() };
-        style.gap.width = gap;
+        let style = Style {
+            flex_basis: Dimension::percent(MESSAGE),
+            flex_grow: 1.0,
+            align_items: Some(AlignItems::FLEX_START),
+            gap,
+            ..Style::default()
+        };
         let message = self.group(style, inside)?;
-        let own = node.child_in("icon").and_then(|icon| mark(icon.text("text")?));
-        let (tones, role) = tone(node).map_or((None, Role::Muted), |(icon, role)| (Some(icon), role));
-        if let Some(icon) = own.or(tones) {
+        let (toned, role) = tone(node).unzip();
+        let role = role.unwrap_or(Role::Muted);
+        let own = node.child_in("icon").filter(|icon| icon.children.is_empty());
+        let own = own.and_then(|icon| mark(icon.text("text")?));
+        for icon in toned.into_iter().chain(own.filter(|_| own != toned)) {
             // As high as a line, so beside the first.
             self.icon(What::Icon(icon, role), line, message)?;
         }
-        let style = Style { flex_direction: FlexDirection::Column, ..rest };
+        if own.is_none() {
+            self.slot(node, "icon", 1.0, role, message)?;
+        }
+        let style = Style { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..Style::default() };
         let texts = self.group(style, message)?;
         let body = if node.child_in("title").is_some() { Role::Muted } else { Role::Text };
         self.slot(node, "title", 1.0, Role::Text, texts)?;
@@ -58,10 +71,11 @@ fn mark(mark: &str) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use s4_rui::{Tone, view};
+    use s4_protocol::CrossAlign;
+    use s4_rui::{Node, Tone, view};
 
     use super::*;
-    use crate::{layout::Item, view::testing::*};
+    use crate::view::testing::*;
 
     /// An alert's icon is beside the first line of its text, however long that is, and its
     /// actions after them, in the middle of its height.
@@ -79,19 +93,59 @@ mod tests {
         assert!(body[1][0] < button[0][0] && near(middle(button), middle(plate)), "{body:?} {button:?} in {plate:?}");
     }
 
-    /// An alert's own icon is in its tone's colour; one that panels do not have gives way to
-    /// its tone's, and a neutral alert has none then.
+    /// An alert's tone has its icon and its colour, and its body is quieter than its title.
+    /// The app's own icon comes after the tone's, unless it is the same, and whatever it is
+    /// it shows.
     #[test]
-    fn an_alert_s_own_icon_comes_first() {
-        let icons = |mark: &'static str, tone| {
-            let alert = view::alert::<()>(view::text("Rain is due")).icon(view::text(mark)).tone(tone).build();
-            let icon = |item: &Item| if let What::Icon(icon, role) = item.what { Some((icon, role)) } else { None };
-            laid_out(&document(alert)).items.iter().filter_map(icon).collect::<Vec<_>>()
+    fn an_alert_shows_its_tone_and_all_the_app_says() {
+        let shown = |icon: Node<()>, tone| {
+            let alert = view::alert(view::text("Due at noon")).title(view::text("Rain")).icon(icon).tone(tone);
+            laid_out(&document(alert.build()))
         };
-        assert_eq!(icons("✓", Tone::Danger), [(Icon::CircleCheck, Role::Danger)]);
-        assert_eq!(icons("⚠", Tone::Neutral), [(Icon::TriangleAlert, Role::Muted)]);
-        assert_eq!(icons("☂", Tone::Warn), [(Icon::TriangleAlert, Role::Danger)]);
-        assert_eq!(icons("☂", Tone::Neutral), []);
+        let texts = [Mark::Text("Rain", Role::Text), Mark::Text("Due at noon", Role::Muted)];
+        let icon = |icon, role| Mark::Icon(icon, role);
+        for (own, tone, icons) in [
+            ("", Tone::Info, &[icon(Icon::CircleInfo, Role::Muted)][..]),
+            ("✓", Tone::Success, &[icon(Icon::CircleCheck, Role::Accent)]),
+            ("", Tone::Warn, &[icon(Icon::TriangleAlert, Role::Danger)]),
+            ("✓", Tone::Danger, &[icon(Icon::CircleCross, Role::Danger), icon(Icon::CircleCheck, Role::Danger)]),
+            ("⚠", Tone::Neutral, &[icon(Icon::TriangleAlert, Role::Muted)]),
+            ("A1", Tone::Warn, &[icon(Icon::TriangleAlert, Role::Danger), Mark::Text("A1", Role::Danger)]),
+        ] {
+            let layout = shown(view::text(own), tone);
+            let marks: Vec<_> = marks(&layout).into_iter().filter(|mark| !matches!(mark, Mark::Text("", _))).collect();
+            assert_eq!(marks, [&[A_PLATE], icons, &texts].concat(), "{own} {tone:?}");
+        }
+        let button = shown(view::button("Mute", ()).into(), Tone::Warn);
+        assert_eq!(drawn(&button, None).targets().len(), 1);
+    }
+
+    /// Where nothing stretches an alert, it is as wide as what it says.
+    #[test]
+    fn an_alert_is_as_wide_as_its_text() {
+        for align in [CrossAlign::Start, CrossAlign::Center] {
+            let alert = view::alert(view::text("The beds are dry")).title(view::text("The pump has stopped"));
+            let column = view::column().align(align).child(alert.actions(view::button("Look", ())).build());
+            let layout = laid_out(&document(column));
+            for text in ["The pump has stopped", "The beds are dry", "Look"] {
+                let [[_, top], [_, bottom]] = rect_of(&layout, text);
+                assert!(near(bottom - top, LINE), "{text}: {top} to {bottom}");
+            }
+        }
+    }
+
+    /// Where there is no room for an alert's actions beside its text, they are under it, and
+    /// all of them can be pressed.
+    #[test]
+    fn an_alert_s_actions_go_under_its_text() {
+        let actions = view::row().button("Later", ()).button("Restart", ());
+        let alert = view::alert(view::text("The pump has stopped")).actions(actions).build();
+        let layout = laid_out(&document(view::row().child(view::column().width_units(24.0).child(alert))));
+        let [plate, later, restart] = filled(&layout)[..] else { panic!("{:?}", layout.items) };
+        for button in [later, restart] {
+            assert!(rect_of(&layout, "The pump has stopped")[1][1] < button[0][1], "{button:?}");
+            assert!(button[1][0] < plate[1][0] && button[1][1] < plate[1][1], "{button:?} in {plate:?}");
+        }
     }
 
     /// An alert can be read in every tone.
