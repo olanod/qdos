@@ -6,8 +6,9 @@ use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercenta
 
 use super::Props;
 use crate::{
-    Icon, Role,
+    Icon, Part, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
+    press::{Does, Press},
 };
 
 /// The sizes of headings, of the titles in a page, and of small text, in ems of the body's.
@@ -100,6 +101,21 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
     }
 
+    /// Adds `node`, a button, on `surface`: to press, unless it is disabled, and where the
+    /// keys enter its group if it is `selected`. Where what is on it goes.
+    pub(super) fn pressed(
+        &mut self,
+        node: &WidgetInstance,
+        selected: bool,
+        surface: Surface,
+        style: Style,
+        at: At,
+    ) -> Option<At> {
+        let press = Press::new(node.id, Part::Whole, Does::Activate).selected(selected);
+        let press = (node.flag("disabled") != Some(true)).then_some(press);
+        self.add(Item { press, ..Item::new(Some(node.id), What::Box(surface)) }, style, at)
+    }
+
     /// Adds `item`, a box to press, as wide as a control is high, `icon` in its middle.
     pub(super) fn icon_control(&mut self, item: Item, icon: Item, at: At) -> Option<()> {
         let inside = self.add(item, centred(CONTROL_LINES * self.metrics.line), at)?;
@@ -132,6 +148,17 @@ pub(super) fn padding(beside: f32, above: f32) -> taffy::Rect<LengthPercentage> 
 /// What is between what is in a box, across and down, in pixels.
 pub(super) fn gap(beside: f32, above: f32) -> Size<LengthPercentage> {
     Size { width: LengthPercentage::length(beside), height: LengthPercentage::length(above) }
+}
+
+/// The chevron of `node`, a button, if it expands, or the room for one if it is among those
+/// that do.
+pub(super) fn chevron(node: &WidgetInstance, role: Role) -> Option<What> {
+    match (node.flag("has-children"), node.flag("expanded")) {
+        (Some(false), _) => Some(ROOM),
+        (_, Some(true)) => Some(What::Icon(Icon::ChevronDown, role)),
+        (_, Some(false)) => Some(What::Icon(Icon::ChevronRight, role)),
+        (_, None) => None,
+    }
 }
 
 /// The role of `node`'s text: `role`, or faint if it is disabled.

@@ -30,6 +30,8 @@ const BELOW: u32 = 64;
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
+        ("accordion", drawn_as(accordion(), None)),
+        ("accordion-focused", drawn_as(accordion(), Some(2))),
         ("alerts", drawn_as(alerts(), None)),
         ("app-shell", drawn_as(app(1), None)),
         ("app-shell-long", drawn_as(app(6), None)),
@@ -69,6 +71,10 @@ fn views_are_drawn_as_pictures() {
         ("toggles", drawn_as(toggles(), None)),
         ("toggles-checkbox-focused", drawn_as(toggles(), Some(0))),
         ("toggles-switch-focused", drawn_as(toggles(), Some(3))),
+        ("trails", drawn_as(trails(), None)),
+        ("trails-focused", drawn_as(trails(), Some(1))),
+        ("tree", drawn_as(tree(), None)),
+        ("tree-focused", drawn_as(tree(), Some(4))),
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
@@ -448,6 +454,46 @@ fn tabs() -> Node<()> {
     page("Workshop")
         .child(view::tabs(vec!["Plans", "Wood", "Tools", "Paint", "Orders"], 3, panel, |_| ()).build().grow(0.0))
         .child(open.on_close(|_| ()).build())
+        .into()
+}
+
+fn accordion() -> Node<()> {
+    let sharing = view::column()
+        .gap(1.0)
+        .text("Your friends see the playlists you share, and never what you listen to.")
+        .row(|row| row.gap(1.0).button("Change what you share", ()).button("Stop", ()));
+    page("Help")
+        .child(
+            view::accordion()
+                .section("Can I listen without a network?", false, view::text(""), ())
+                .section("Who sees my playlists?", true, sharing.into(), ())
+                .section("Where is my music kept?", false, view::text(""), ())
+                .section("How do I move to another device?", false, view::text(""), ())
+                .build(),
+        )
+        .into()
+}
+
+fn tree() -> Node<()> {
+    let item = |name: &'static str| view::tree_item(name, ());
+    let beds = [item("Beans.txt"), item("Tomatoes.txt").selected(true), item("Squash.txt")];
+    let garden =
+        [item("Beds").expanded(true).children(beds), item("Photos").children([item("May.jpg")]), item("Watering.csv")];
+    let tree = view::tree()
+        .node(item("Garden").expanded(true).children(garden))
+        .node(item("House").children([item("Roof.txt")]))
+        .node(item("Read me.txt"));
+    page("Files").child(tree.build()).into()
+}
+
+fn trails() -> Node<()> {
+    let steps = |at| view::steps(at).step("Dates", ()).step("Hotel", ()).step("Tickets", ()).step("Pay", ()).build();
+    page("A new trip")
+        .child(view::breadcrumb("Home", ()).crumb("Trips", ()).crumb("Spring", ()).crumb("Lisbon", ()).build())
+        .child(steps(1))
+        .text("Choose where you stay.")
+        .child(steps(0))
+        .child(steps(3))
         .into()
 }
 

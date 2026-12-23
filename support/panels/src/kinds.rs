@@ -21,9 +21,11 @@ mod alert;
 mod app_shell;
 mod avatar;
 mod badge;
+mod breadcrumb;
 mod button;
 mod card;
 mod choice;
+mod folds;
 mod form_field;
 mod listbox;
 mod looks;
@@ -37,6 +39,7 @@ mod skeleton;
 mod slider;
 mod status_bar;
 mod stepper;
+mod steps;
 mod tabs;
 mod toggle;
 
@@ -92,10 +95,10 @@ impl Tree {
             CoreWidget::Popover => self.other(node, at),
             CoreWidget::Tooltip => self.other(node, at),
             CoreWidget::FormField => self.form_field(node, at),
-            CoreWidget::Accordion => self.other(node, at),
-            CoreWidget::Tree => self.other(node, at),
-            CoreWidget::Breadcrumb => self.other(node, at),
-            CoreWidget::Steps => self.other(node, at),
+            CoreWidget::Accordion => self.accordion(node, at),
+            CoreWidget::Tree => self.tree(node, at),
+            CoreWidget::Breadcrumb => self.breadcrumb(node, at),
+            CoreWidget::Steps => self.steps(node, at),
             CoreWidget::Card => self.card(node, at),
             CoreWidget::Splitter => self.other(node, at),
             CoreWidget::Tabs => self.tabs(node, at),
@@ -203,8 +206,7 @@ impl Tree {
     /// layout is full.
     fn children(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         node.children.iter().try_for_each(|child| {
-            let header = child.slot.as_ref().is_some_and(|slot| slot.as_str() == "header");
-            self.node(child, if header { at.look(HEADING, Role::Text) } else { at })
+            self.node(child, if child.slot() == Some("header") { at.look(HEADING, Role::Text) } else { at })
         })
     }
 

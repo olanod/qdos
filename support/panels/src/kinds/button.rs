@@ -7,9 +7,8 @@ use taffy::{Dimension, JustifyContent, LengthPercentage};
 
 use super::{Props, looks::*};
 use crate::{
-    Icon, Part, Role,
-    layout::{At, Item, Metrics, Surface, Tree, What},
-    press::{Does, Press},
+    Role,
+    layout::{At, Metrics, Surface, Tree},
 };
 
 impl Tree {
@@ -26,12 +25,7 @@ impl Tree {
             Some("ghost") => (Surface::default(), Role::Accent),
             _ => (CONTROL, Role::Text),
         };
-        let chevron = match (node.flag("has-children"), node.flag("expanded")) {
-            (Some(false), _) => Some(ROOM),
-            (_, Some(true)) => Some(What::Icon(Icon::ChevronDown, role)),
-            (_, Some(false)) => Some(What::Icon(Icon::ChevronRight, role)),
-            (_, None) => None,
-        };
+        let chevron = chevron(node, role);
         let label = node.text("label").unwrap_or_default();
         let mut style = self.control(node.layout, at);
         // The labels of those that expand line up.
@@ -41,10 +35,8 @@ impl Tree {
             (style.padding.left, style.padding.right) = (LengthPercentage::length(0.0), LengthPercentage::length(0.0));
             style.min_size.width = Dimension::length(CONTROL_LINES * line);
         }
-        let what = What::Box(Surface { radius: CONTROL_RADIUS * line, ..surface });
-        let press = Press::new(node.id, Part::Whole, Does::Activate).selected(selected);
-        let inside =
-            self.add(Item { press: (!disabled).then_some(press), ..Item::new(Some(node.id), what) }, style, at)?;
+        let surface = Surface { radius: CONTROL_RADIUS * line, ..surface };
+        let inside = self.pressed(node, selected, surface, style, at)?;
         if let Some(chevron) = chevron {
             self.icon(chevron, em, inside)?;
         }
@@ -58,7 +50,7 @@ mod tests {
     use s4_rui::{ButtonVariant, view};
 
     use super::*;
-    use crate::{Rect, view::testing::*};
+    use crate::{Icon, Rect, view::testing::*};
 
     /// Buttons are targets where they show, but for a disabled one, which is dimmed.
     #[test]
