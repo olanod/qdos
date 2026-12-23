@@ -301,13 +301,12 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `disc`, as large as fits in the middle of `rect`, and its initials in its middle.
+    /// Draws `disc` in the square `rect`, and its initials in its middle.
     fn disc(&mut self, disc: &Disc, rect: Rect, ground: Role, focused: bool) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
-        let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
-        let radius = (x - left).min(y - top);
+        let ([x, y], radius) = ([(left + right) / 2.0, (top + bottom) / 2.0], (right - left) / 2.0);
         let surface = Surface { fill: Some(Role::Raised), border: disc.ring, radius };
-        self.surface(inset([[x, y]; 2], -radius), &surface, ground, focused)?;
+        self.surface(rect, &surface, ground, focused)?;
         let size = INITIALS * 2.0 * radius;
         let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
         quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
@@ -592,9 +591,11 @@ impl Drawing<'_> {
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
-            let within = Inside { value, target: target.or(within.target.filter(|_| !item.off)), ..within };
+            let within = Inside { value, target: target.or(within.target.filter(|_| !item.disabled)), ..within };
             let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
+            // A disc is pressed where it shows.
+            let rect = if matches!(what, What::Disc(_)) { squared(rect) } else { rect };
             // What is in one that goes around others may show with some of them.
             if target.is_some_and(|target| target.part != Part::Around) && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
@@ -627,7 +628,7 @@ impl Drawing<'_> {
             }
             let covers = matches!(what, What::Box(surface) if surface.fill.or(surface.border).is_some());
             let holds = target.is_some() || covers;
-            if let Some(rect) = shown.filter(|_| holds || item.off) {
+            if let Some(rect) = shown.filter(|_| holds || item.disabled) {
                 self.pen.level.hits.push((rect, within.target));
             }
             self.view.targets.extend(target.map(|target| (target, shown)));
@@ -737,6 +738,12 @@ impl Drawing<'_> {
             pen.floor = floor;
         }
     }
+}
+
+/// The largest square in the middle of a rectangle.
+fn squared([[left, top], [right, bottom]]: Rect) -> Rect {
+    let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+    inset([[x, y]; 2], -(x - left).min(y - top))
 }
 
 /// Where `what`, its box at `rect` and inside its padding `content`, may draw: its

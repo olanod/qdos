@@ -33,12 +33,14 @@ impl Tree {
         let text = node.text("value").unwrap_or_default();
         let [value, placeholder] = [text, node.text("placeholder").unwrap_or_default()].map(|text| self.bounded(text));
         // One cut, or too long, is not typed in: the app would be sent it without its end.
-        let takes_keys = !disabled && value == text && text.len() <= MAX_TYPED;
+        if value != text || text.len() > MAX_TYPED {
+            self.disable(node);
+        }
         let mut style = self.control(node.layout, at);
         let inset = LengthPercentage::length(INSET * ch);
         (style.padding.left, style.padding.right) = (inset, inset);
         let row = Item {
-            press: takes_keys.then_some(Press::new(node.id, Part::Whole, Does::Activate)),
+            press: Some(Press::new(node.id, Part::Whole, Does::Activate)),
             ..Item::new(Some(node.id), What::Box(surface))
         };
         let inside = self.add(row, style, at)?;

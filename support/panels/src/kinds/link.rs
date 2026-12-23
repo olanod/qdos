@@ -1,7 +1,7 @@
 //! `s4.text` with an address, `href`, or that names a command: a link, a text to press, in the
 //! accent and with a chevron after it, so that it is not told by its colour alone. Pressed, it
-//! sends the app the address, as S4's own client does, or runs the command; one whose address
-//! is disabled is but a text, and one whose command is, a faint link.
+//! sends the app the address, as S4's own client does, or runs the command; one that is
+//! disabled, or whose command is, is faint.
 
 use s4_protocol::{CrossAlign, WidgetInstance};
 use taffy::{AlignItems, JustifyContent};
@@ -16,8 +16,9 @@ use crate::{
 impl Tree {
     pub(super) fn link(&mut self, node: &WidgetInstance, does: Does, at: At) -> Option<()> {
         let link = What::Box(Surface { radius: CONTROL_RADIUS * self.metrics.line, ..Surface::default() });
-        let press = Some(Press::new(node.id, Part::Whole, does));
-        let role = if self.is_off(node) { Role::Faint } else { Role::Accent };
+        let disabled = self.is_disabled(node);
+        let press = (!disabled).then(|| Press::new(node.id, Part::Whole, does));
+        let role = if disabled { Role::Faint } else { Role::Accent };
         let mut style = at.hug(self.control(node.layout, at));
         // As a text's lines do, it goes over in the room there is: in its box, or else with it.
         let over = match node.layout.align {
@@ -26,6 +27,7 @@ impl Tree {
             _ => None,
         };
         if let Some((with, within)) = over {
+            // Where `hug` has the box only as wide as its text, the box goes over.
             if style.align_self.is_some() && style.size.width.is_auto() {
                 style.align_self = Some(with);
             }
@@ -72,7 +74,7 @@ mod tests {
         assert!(near(start, middle(view::link("Packing", "s4:/packing"))) && near(end, WIDTH - start), "{start} {end}");
     }
 
-    /// Pressed, it sends its address; disabled, it is only a text.
+    /// Pressed, it sends its address; disabled, it is faint, and no target.
     #[test]
     fn a_link_sends_its_address() {
         let mut document = document(view::link::<()>("Packing", "s4:/packing"));
@@ -87,7 +89,7 @@ mod tests {
 
         document.root.props.insert("disabled".into(), Value::Bool(true));
         let layout = laid_out(&document);
-        assert_eq!(marks(&layout), [Mark::Text("Packing", Role::Faint)]);
+        assert_eq!(marks(&layout), [Mark::Text("Packing", Role::Faint), Mark::Icon(Icon::ChevronRight, Role::Faint)]);
         assert!(drawn(&layout, None).targets().is_empty());
     }
 }

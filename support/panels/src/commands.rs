@@ -1,4 +1,5 @@
-//! What a press runs where the document says so, whatever kind of widget is pressed: a node
+//! What the document says of a press, whatever kind of widget is pressed: that its node runs a
+//! command, or that it does nothing, as each node that is disabled is here too. A node
 //! may name a command by its id, which it declares itself or a node that it is in. As S4's
 //! native client has it, that is the nearest that declares one with this id which is enabled,
 //! and the app is told of a press as this node's command. S4 refuses a document that names a
@@ -11,8 +12,8 @@ use s4_protocol::{CoreWidget, Identifier, NodeId, Value, WidgetInstance};
 use crate::{layout::MAX_DEPTH, press::Does};
 
 /// What pressing a node does, for those that name a command; or None for one whose command is
-/// disabled, or that is disabled itself, whether it names one or not. A field is still typed
-/// in while its command is disabled.
+/// disabled, or that is disabled itself, whether it names one or not. While only its command is
+/// disabled, a field is still typed in, and a link with an address followed.
 pub(crate) type Commands = BTreeMap<NodeId, Option<Does>>;
 
 /// The commands named in `root`.
@@ -40,12 +41,20 @@ fn walk<'a>(
         .invoke
         .as_ref()
         .map(|command| enabled.get(command).map(|&by| Does::Run { by, command: command.clone() }));
-    let is_field = CoreWidget::from_type(&node.kind) == Some(CoreWidget::Field);
+    let has_own = match CoreWidget::from_type(&node.kind) {
+        Some(CoreWidget::Field) => true,
+        Some(CoreWidget::Text) => matches!(node.props.get("href"), Some(Value::Text(_))),
+        _ => false,
+    };
     match runs {
-        _ if node.props.get("disabled") == Some(&Value::Bool(true)) => drop(commands.insert(node.id, None)),
+        _ if node.props.get("disabled") == Some(&Value::Bool(true)) => {
+            commands.insert(node.id, None);
+        }
         None => {}
-        Some(None) if is_field => {}
-        Some(runs) => drop(commands.insert(node.id, runs)),
+        Some(None) if has_own => {}
+        Some(runs) => {
+            commands.insert(node.id, runs);
+        }
     }
     node.children.iter().for_each(|child| walk(child, depth + 1, enabled, commands));
     for (command, by) in outer {
@@ -90,11 +99,8 @@ mod tests {
     #[test]
     fn a_card_runs_its_command_and_the_button_in_it_its_own() {
         let mut app = Used::new(|| bed(true));
-        let [card, title, button] = [0, 1, 2].map(|nth| match nth {
-            0 => filled(&app.layout)[0],
-            1 => rect_of(&app.layout, "Beans"),
-            _ => around(&app.layout, "Water").rect,
-        });
+        let layout = &app.layout;
+        let (card, title, button) = (filled(layout)[0], rect_of(layout, "Beans"), around(layout, "Water").rect);
         for (at, sent) in [
             (middle(title), Some("open")),
             ([card[0][0] + 5.0, card[1][1] - 40.0], Some("open")),
@@ -194,7 +200,8 @@ mod tests {
     }
 
     /// What is disabled, or names a command that is, is no target, and nor is what it is in
-    /// where it is; a button is dimmed for either, and a field can still be typed in.
+    /// where it is; a button is dimmed for either. While only its command is, a field can still be
+    /// typed in, and a link followed.
     #[test]
     fn what_is_disabled_runs_nothing() {
         let mut app = Used::new(|| bed(false));
@@ -213,8 +220,66 @@ mod tests {
             [Role::Faint, Role::Faint, Role::Text]
         );
         let field = Node::from(view::field("Beans", |_| ())).invoke("go").unwrap();
-        let field = view::column().child(field);
-        assert_eq!(drawn(&laid_out(&document(page(field))), None).targets().len(), 1);
+        let link = view::link("Peas", "s4:/peas").invoke("go").unwrap();
+        let own = view::column().child(field).child(link);
+        assert_eq!(drawn(&laid_out(&document(page(own))), None).targets().len(), 2);
+    }
+
+    /// A field that is not typed in, as its text is too long to be sent back whole, is no target
+    /// for the command it names either: pressing it would begin to type.
+    #[test]
+    fn a_field_too_long_runs_nothing() {
+        for (long, targets) in [(10_000, 0), (10, 1)] {
+            let field = Node::from(view::field("x".repeat(long), |_| ())).invoke("go").unwrap();
+            let page = view::column().command(command("go", ())).unwrap().child(field);
+            assert_eq!(drawn(&laid_out(&document(page)), None).targets().len(), targets, "{long}");
+        }
+    }
+
+    /// Between the texts of a row whose command is disabled, one presses nothing: not the card
+    /// around the row either, whose padding is its own.
+    #[test]
+    fn a_disabled_row_is_no_part_of_its_card() {
+        let row = view::row().gap(4.0).text("Beans").text("Peas").command(command("water", ()).enabled(false)).unwrap();
+        let card = view::card().body(row.invoke("water").unwrap().build()).build();
+        let card = card.command(command("open", ())).unwrap().invoke("open").unwrap();
+        let layout = laid_out(&document(view::column().child(card)));
+        let ([_, [beans, bottom]], view) = (rect_of(&layout, "Beans"), drawn(&layout, None));
+        assert_eq!(target_at(&view, [beans + 10.0, bottom - 5.0]), None);
+        assert!(target_at(&view, [filled(&layout)[0][0][0] + 5.0, bottom - 5.0]).is_some());
+    }
+
+    /// Those in a composite are one stop for Tab, whether they run a command or activate; and one
+    /// that names a command has a row's room around its text, unless the app says how much.
+    #[test]
+    fn a_node_that_runs_a_command_is_like_a_row() {
+        let row = |name: &str, padding| view::column().padding(padding).text(name).invoke("go").unwrap();
+        let bar = view::column().command(command("go", ())).unwrap();
+        let bar = bar.child(row("Beans", 0.0)).child(row("Peas", 1.0)).button("Water", ());
+        let page = view::column().child(bar.navigation_composite("bar").unwrap()).button("Next", ());
+        let (layout, mut kept, view) = shown(page);
+        let mut on = |key| {
+            layout.key(&view, &mut kept, key);
+            view.targets().iter().position(|&(target, _)| Some(target) == kept.focus())
+        };
+        assert_eq!([Key::Tab, Key::Down, Key::Down, Key::Tab].map(&mut on), [0, 1, 2, 3].map(Some));
+        let left = |name| rect_of(&layout, name)[0][0];
+        assert!(left("Beans") > left("Peas") && left("Peas") > 0.0);
+        assert_eq!(rect_of(&layout, "Beans")[0], [2.0 * WIDTH / 40.0, LINE / 2.0]);
+    }
+
+    /// An avatar is pressed on its disc, not beside that in a wider box.
+    #[test]
+    fn an_avatar_is_pressed_on_its_disc() {
+        let avatar = view::avatar("Ada", Tone::Neutral, None).width_units(30.0).height_units(2.0);
+        let page = view::column().command(command("go", ())).unwrap().child(avatar.invoke("go").unwrap());
+        let layout = laid_out(&document(page));
+        let (view, x) = (drawn(&layout, None), 15.0 * WIDTH / 40.0);
+        let on = |x| target_at(&view, [x, LINE]).is_some();
+        assert_eq!(
+            [x - LINE - 2.0, x - LINE + 2.0, x + LINE - 2.0, x + LINE + 2.0].map(on),
+            [false, true, true, false]
+        );
     }
 
     /// A command that is declared nowhere, which S4 refuses, makes no target; a thousand nodes
@@ -250,6 +315,16 @@ mod tests {
         assert_eq!((view.targets().len(), arounds), (1009, 9));
         let on = target_at(&view, middle(rect_of(&layout, "Peas"))).unwrap();
         assert_eq!(on, Target { node: 5001, part: Part::Around });
+
+        // One deeper than is laid out is not walked to.
+        let mut deep = text(1000, "Peas");
+        for n in 0..2 * MAX_DEPTH as u64 {
+            let mut around = WidgetInstance::leaf(n, kind("s4.column"));
+            around.props.insert("disabled".into(), Value::Bool(true));
+            around.children.push(deep);
+            deep = around;
+        }
+        assert_eq!(named(&deep).len(), MAX_DEPTH + 1);
 
         // More in a card than there are quads for: some of it shows, and the card is a target.
         let lines = (0..12).fold(view::column(), |column, _| column.text("i".repeat(200)));

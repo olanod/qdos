@@ -575,7 +575,7 @@ pub(crate) struct Item {
     pub rect: Rect,
     pub content: Rect,
     /// Whether it is no target, nor what it is in through it, as its node is disabled.
-    pub off: bool,
+    pub disabled: bool,
     pub starved: bool,
 }
 
@@ -596,7 +596,7 @@ impl Item {
             end: 0,
             rect: empty,
             content: empty,
-            off: false,
+            disabled: false,
             starved: false,
         }
     }
@@ -807,12 +807,17 @@ impl Tree {
             (own, _) => own,
         };
         // A text that is disabled is as any other.
-        item.off = item.press.is_none() && item.what.text().is_none();
+        item.disabled = item.press.is_none() && item.what.text().is_none();
         item
     }
 
-    /// Whether pressing `node`, not yet added, does nothing, as it is disabled or its command is.
-    pub fn is_off(&self, node: &WidgetInstance) -> bool {
+    /// Has `node`, not yet added, be no target, whatever command it names.
+    pub fn disable(&mut self, node: &WidgetInstance) {
+        self.commands.insert(node.id, None);
+    }
+
+    /// Whether `node`, not yet added, is to be no target, as it is disabled or its command is.
+    pub fn is_disabled(&self, node: &WidgetInstance) -> bool {
         self.commands.get(&node.id) == Some(&None)
     }
 

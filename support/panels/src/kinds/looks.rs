@@ -20,7 +20,7 @@ pub(super) const SMALL: f32 = 0.85;
 /// below its text, so that one line of text is in its middle; what is either side, in
 /// `ch`; and what is between an icon and its text, in ems.
 pub(crate) const CONTROL_LINES: f32 = 2.0;
-const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
+pub(super) const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
 pub(super) const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
 /// How wide a bar is, or the text of a field, with nothing to say so, in `ch`.
@@ -123,16 +123,6 @@ impl Tree {
         }
         style.max_size.width = Dimension::percent(1.0);
         self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
-    }
-
-    /// Gives `node`, on `surface` and set by `style`, a list's row's corners, and the room around
-    /// what is in it if the app does not say how much.
-    pub(super) fn as_row(&self, node: &WidgetInstance, surface: &mut Surface, style: &mut Style) {
-        let Metrics { ch, line, .. } = self.metrics;
-        surface.radius = ROW_RADIUS * line;
-        if node.layout.padding == Insets::default() {
-            style.padding = padding(BESIDE * ch, ABOVE * line);
-        }
     }
 
     /// Adds `node`, a button, on `surface`: to press, and where the keys enter its group if it is

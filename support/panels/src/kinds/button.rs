@@ -14,7 +14,7 @@ use crate::{
 impl Tree {
     pub(super) fn button(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let Metrics { line, em, .. } = self.metrics;
-        let (disabled, selected) = (self.is_off(node), node.flag("selected") == Some(true));
+        let (disabled, selected) = (self.is_disabled(node), node.flag("selected") == Some(true));
         let filled = |fill| Surface { fill: Some(fill), ..Surface::default() };
         let (surface, role) = match node.text("variant") {
             Some("ghost") if disabled => (Surface::default(), Role::Faint),

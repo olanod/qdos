@@ -1,6 +1,6 @@
 use s4_protocol::{
-    Capabilities, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route, Value,
-    Viewport, WidgetInstance, spatial,
+    Capabilities, CrossAlign, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route,
+    Value, Viewport, WidgetInstance, spatial,
 };
 use s4_rui::{Id, ListItem, MenuItem, Node, view};
 
@@ -151,6 +151,16 @@ fn what_covers_a_target_hides_it() {
     let surface = quads.iter().position(|quad| quad.color == Role::Surface.color()).unwrap();
     assert!([Role::Border, Role::Raised, Role::Text].into_iter().all(|role| last(role) < surface), "{quads:?}");
     assert!(last(Role::Surface) < quads.iter().position(|quad| quad.color == Role::Faint.color()).unwrap());
+}
+
+/// A text may draw an em beyond either side of its box, wherever its lines are in it.
+#[test]
+fn a_text_reaches_an_em_around() {
+    for align in [CrossAlign::Start, CrossAlign::End] {
+        let layout = laid_out(&document(view::column().child(view::text::<()>("Hay").align(align))));
+        let Item { what, rect, content, .. } = item(&layout, "Hay");
+        assert_eq!(reach(what, *rect, *content), [[-EM, -EM], [WIDTH + EM, LINE + EM]], "{align:?}");
+    }
 }
 
 /// Surfaces beside each other, in each other or over a text of a space are solid but for
