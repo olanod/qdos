@@ -123,7 +123,7 @@ impl<M: Clone + 'static> Used<M> {
     pub fn select(&mut self, on: Option<Target>) -> Option<M> {
         let view = self.view();
         let event = self.layout.select(&view, &mut self.kept, on);
-        let event = reported(&mut self.kept, event, self.sent + 1)?;
+        let event = reported(&self.layout, &mut self.kept, event, self.sent + 1)?;
         self.told(event)
     }
 
@@ -153,13 +153,14 @@ impl<M: Clone + 'static> Used<M> {
 pub(crate) fn sends(layout: &Layout, kept: &mut Kept, key: Key, sequence: u64) -> Option<UiEvent> {
     let view = layout.draw(kept);
     let event = layout.key(&view, kept, key);
-    reported(kept, event, sequence)
+    reported(layout, kept, event, sequence)
 }
 
-/// What the app is sent as the event `sequence`, `event` or else what `kept` is to report.
-fn reported(kept: &mut Kept, mut event: Option<UiEvent>, sequence: u64) -> Option<UiEvent> {
+/// What the app is sent as the event `sequence`, `event` or else what `kept` is to report of
+/// `layout`.
+fn reported(layout: &Layout, kept: &mut Kept, mut event: Option<UiEvent>, sequence: u64) -> Option<UiEvent> {
     while let Some(report) = kept.report() {
-        kept.sent(&report, sequence, &DocumentStore::new(Limits::default()));
+        kept.sent(&report, sequence, layout);
         event = event.or(Some(report).filter(|report| !matches!(report, UiEvent::Focus { .. })));
     }
     event
@@ -200,12 +201,14 @@ pub(crate) fn filled_with(layout: &Layout, role: Role) -> Vec<Rect> {
     layout.items.iter().filter(filled).map(|item| item.rect).collect()
 }
 
-/// What shows of an item: a surface, its fill and its border; an icon; or a text.
+/// What shows of an item: a surface, its fill and its border; an icon; a text; or a
+/// disc, its initials and its ring.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Mark<'a> {
     Surface(Option<Role>, Option<Role>),
     Icon(Icon, Role),
     Text(&'a str, Role),
+    Disc(&'a str, Option<Role>),
 }
 
 /// What shows of `layout`, in order: a kind's tests have it for how the kind looks.
@@ -220,6 +223,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),
         What::Field(field) => Some(Mark::Text(&field.value, field.role)),
+        What::Disc(disc) => Some(Mark::Disc(&disc.initials, disc.ring)),
     });
     marks.collect()
 }

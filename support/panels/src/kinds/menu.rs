@@ -115,7 +115,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_protocol::{DocumentStore, Limits, UiEvent};
+    use s4_protocol::UiEvent;
     use s4_rui::{MenuItem, Node, view};
 
     use super::*;
@@ -188,7 +188,7 @@ mod tests {
             let sent = (0..presses).filter_map(|_| layout.key(&layout.draw(&mut kept), &mut kept, Key::Enter));
             assert_eq!(sent.count(), usize::from(at_once));
             let focus = UiEvent::Focus { node: kept.focus().map(|on| on.node) };
-            kept.sent(&focus, 1, &DocumentStore::new(Limits::default()));
+            kept.sent(&focus, 1, &layout);
             assert_eq!(kept.report().is_some(), !at_once);
         }
     }

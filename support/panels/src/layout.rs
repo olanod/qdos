@@ -38,7 +38,8 @@ use std::{
 };
 
 use s4_protocol::{
-    CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
+    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport,
+    WidgetInstance,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -47,10 +48,12 @@ use taffy::{
 };
 
 use crate::{
-    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure,
+    CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target,
+    commands::{self, Commands},
+    cut, measure,
     over::{EDGE, Over},
-    press::Press,
-    wrap,
+    press::{Does, Press},
+    widest_word, wrap,
 };
 
 /// The deepest a tree is followed, S4's own ceiling, and the most items laid out:
@@ -75,6 +78,8 @@ const MAX_PIXELS: f32 = 1_048_576.0;
 /// What text is wrapped to beyond its box, which is as wide as it measured, in
 /// pixels, so that rounding does not wrap it again.
 const SLACK: f32 = 1e-3;
+/// The widest a word is, in ems, for which a text asks for room enough not to break it.
+const LONG_WORD: f32 = 12.0;
 
 /// An app's document laid out in a panel, once for each revision of it, to be
 /// drawn ([`Layout::draw`]).
@@ -101,6 +106,15 @@ pub struct Layout {
 pub(crate) struct Version {
     pub document: u64,
     pub revision: u64,
+}
+
+impl Version {
+    /// Whether `node` means in `documents` what it did in this one. If not, S4 has the app drop
+    /// what was sent at it.
+    pub fn means_the_same(self, node: NodeId, documents: &DocumentStore) -> bool {
+        documents.document().is_some_and(|document| document.document == self.document)
+            && documents.generation(node).is_some_and(|generation| generation <= self.revision)
+    }
 }
 
 /// What laying a document out took: the layouts taffy made of its nodes, and the
@@ -132,6 +146,7 @@ impl Layout {
             items: Vec::new(),
             nodes: Vec::new(),
             metrics,
+            commands: commands::named(&document.root),
             max_chars: cells.saturating_mul(CHARS_PER_CELL),
             text_left: MAX_TEXT,
             cut: 0,
@@ -185,8 +200,10 @@ impl Layout {
             item.rect = [[left, top], [right, bottom]];
             item.content = [[left + padding.left, top + padding.top], [right - padding.right, bottom - padding.bottom]];
             let width = item.content[1][0] - item.content[0][0];
-            if let What::Text(text) = &mut item.what {
-                text.wrap(width);
+            match &mut item.what {
+                What::Text(text) => text.wrap(width),
+                What::Field(field) => field.width = (width + SLACK) / field.size,
+                _ => {}
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
@@ -311,14 +328,21 @@ pub(crate) struct Text {
     pub role: Role,
     /// Whether it is one line, which ends with [`CUT`] where there is no room for all of it.
     pub one_line: bool,
+    /// How much of the room that a line leaves is before it: none of it, half or all.
+    pub before: f32,
     /// Its lines, by where they are in it, and the widest, in pixels.
     pub lines: Vec<Range<usize>>,
     pub widest: f32,
 }
 
 impl Text {
-    fn new(text: String, size: f32, role: Role) -> Self {
-        Text { text, size, role, one_line: false, lines: Vec::new(), widest: 0.0 }
+    fn new(text: String, size: f32, role: Role, align: Option<CrossAlign>) -> Self {
+        let before = match align {
+            None | Some(CrossAlign::Start | CrossAlign::Stretch) => 0.0,
+            Some(CrossAlign::Center) => 0.5,
+            Some(CrossAlign::End) => 1.0,
+        };
+        Text { text, size, role, one_line: false, before, lines: Vec::new(), widest: 0.0 }
     }
 
     /// The height of one of its lines, in pixels.
@@ -355,7 +379,7 @@ impl Text {
     pub fn measure(&self, available: AvailableSpace) -> Size<f32> {
         let width = match available {
             AvailableSpace::Definite(width) => width.max(0.0),
-            AvailableSpace::MinContent => 0.0,
+            AvailableSpace::MinContent => widest_word(&self.text).min(LONG_WORD) * self.size,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
         if self.one_line {
@@ -380,23 +404,41 @@ pub(crate) struct Surface {
     pub radius: f32,
 }
 
-/// A line the user types in: its text in the document, whole, and what shows in place of
-/// none; and how it looks.
+/// What the user types in: its text in the document, whole, and what shows in place of none;
+/// and how it looks.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Field {
     pub value: String,
     pub placeholder: String,
     pub size: f32,
     pub role: Role,
-    /// Whether it shows a dot for each character.
-    pub secret: bool,
+    pub holds: Holds,
+    /// How wide its lines are, in ems, once it is laid out.
+    pub width: f32,
+}
+
+/// What a field holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Holds {
+    Line,
+    /// A line that shows a dot for each character.
+    Secret,
+    /// Lines, wrapped, and Enter begins one.
+    Lines,
 }
 
 /// Without its text, which may be a password.
 impl fmt::Debug for Field {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Field").field("secret", &self.secret).finish_non_exhaustive()
+        f.debug_struct("Field").field("holds", &self.holds).finish_non_exhaustive()
     }
+}
+
+/// A disc with a letter or two in its middle, and how it is ringed, if it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Disc {
+    pub initials: String,
+    pub ring: Option<Role>,
 }
 
 /// The values of a chart.
@@ -472,6 +514,8 @@ pub(crate) enum What {
     Icon(Icon, Role),
     /// A chart's values, as large as its box.
     Plot(Plot),
+    /// A disc, as large as fits in its box, in its middle.
+    Disc(Disc),
 }
 
 impl What {
@@ -485,7 +529,8 @@ impl What {
             | What::Volume
             | What::Field(_)
             | What::Icon(..)
-            | What::Plot(_) => None,
+            | What::Plot(_)
+            | What::Disc(_) => None,
         }
     }
 }
@@ -548,7 +593,7 @@ pub(crate) struct Item {
     /// What it is instead, while the value it goes by, as the user last gave it, is one of
     /// these.
     pub on: Option<(RangeInclusive<f64>, What)>,
-    /// How it moves, if it does.
+    /// How it moves, if it does: what is to press does not move itself, see [`Motion::Goes`].
     pub motion: Option<Motion>,
     /// The item it is in, and one past the last item in it.
     pub parent: Option<usize>,
@@ -557,6 +602,8 @@ pub(crate) struct Item {
     /// scroll.
     pub rect: Rect,
     pub content: Rect,
+    /// Whether it is no target, nor what it is in through it, as its node is disabled.
+    pub disabled: bool,
     pub starved: bool,
 }
 
@@ -577,6 +624,7 @@ impl Item {
             end: 0,
             rect: empty,
             content: empty,
+            disabled: false,
             starved: false,
         }
     }
@@ -638,6 +686,11 @@ impl At {
         style
     }
 
+    /// `style` of an item that is not stretched to its parent's, unless that one says so.
+    pub fn unstretched(self, style: Style) -> Style {
+        if self.aligned { style } else { Style { align_self: Some(AlignItems::FLEX_START), ..style } }
+    }
+
     /// Here, where a scroll takes the room there is, as if it were in none.
     pub fn unscrolled(self) -> Self {
         At { in_scroll: false, ..self }
@@ -693,6 +746,8 @@ pub(crate) struct Tree {
     items: Vec<Item>,
     nodes: Vec<Node>,
     pub metrics: Metrics,
+    /// Those not yet given to the first item of the node that names them.
+    commands: Commands,
     /// How many characters a text keeps, and how many bytes all that follow.
     max_chars: usize,
     text_left: usize,
@@ -704,7 +759,12 @@ pub(crate) struct Tree {
 impl Tree {
     /// `text` at `size` in the colour of `role`, as much of it as [`Tree::bounded`] keeps.
     pub fn text(&mut self, text: &str, size: f32, role: Role) -> What {
-        What::Text(Text::new(self.bounded(text), size, role))
+        self.aligned(text, size, role, None)
+    }
+
+    /// The same, each of its lines moved over the room it leaves, as `align` says.
+    pub fn aligned(&mut self, text: &str, size: f32, role: Role, align: Option<CrossAlign>) -> What {
+        What::Text(Text::new(self.bounded(text), size, role, align))
     }
 
     /// As much of `text` as is left to keep, and a panel could show; cut, it ends with `CUT`.
@@ -724,7 +784,8 @@ impl Tree {
 
     /// Adds an item `at` its parent's end, measured as its text if it has one: where
     /// what is in it goes. None if the layout is full.
-    pub fn add(&mut self, mut entry: Item, style: Style, at: At) -> Option<At> {
+    pub fn add(&mut self, entry: Item, style: Style, at: At) -> Option<At> {
+        let mut entry = self.commanded(entry);
         let item = self.items.len();
         if item >= MAX_ITEMS {
             self.cut += 1;
@@ -744,7 +805,7 @@ impl Tree {
             text.one_line = at.one_line;
         }
         let press = entry.press.map(|press| match press.target.part {
-            Part::Whole => Press { group: at.group.unwrap_or(press.group), ..press },
+            Part::Whole | Part::Around => Press { group: at.group.unwrap_or(press.group), ..press },
             _ => press,
         });
         self.items.push(Item { press, parent: at.parent, end: item + 1, ..entry });
@@ -761,6 +822,31 @@ impl Tree {
             parent.children.push(taffy::NodeId::from(item));
         }
         Some(inside)
+    }
+
+    /// `item`, to press as the document says of its node, if it is the first of it and says so
+    /// at all: it runs a command where it would activate the node, or do nothing; or, if it is
+    /// disabled, neither. What else its kind of widget does, as to open, it still does.
+    fn commanded(&mut self, mut item: Item) -> Item {
+        let Some((node, runs)) = item.node.and_then(|node| self.commands.remove_entry(&node)) else { return item };
+        item.press = match (item.press.take(), runs) {
+            (Some(own), runs) if own.does == Does::Activate => runs.map(|does| Press { does, ..own }),
+            (None, Some(does)) => Some(Press::new(node, Part::Around, does)),
+            (own, _) => own,
+        };
+        // A text that is disabled is as any other.
+        item.disabled = item.press.is_none() && item.what.text().is_none();
+        item
+    }
+
+    /// Has `node`, not yet added, be no target, whatever command it names.
+    pub fn disable(&mut self, node: &WidgetInstance) {
+        self.commands.insert(node.id, None);
+    }
+
+    /// Whether `node`, not yet added, is to be no target, as it is disabled or its command is.
+    pub fn is_disabled(&self, node: &WidgetInstance) -> bool {
+        self.commands.get(&node.id) == Some(&None)
     }
 
     /// Whether a node `at` its place is too deep to be added, with all that is in it.

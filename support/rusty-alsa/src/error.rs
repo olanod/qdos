@@ -17,7 +17,7 @@ pub enum Error {
     Suspended,
     /// Operation would block (non-blocking mode).
     WouldBlock,
-    /// Wrong element type for the requested operation.
+    /// Another type than the control element's, or than the samples of the stream.
     WrongType,
     /// Raw errno for unmapped errors.
     Os(i32),
@@ -50,7 +50,7 @@ impl core::fmt::Display for Error {
             Error::Xrun => write!(f, "buffer xrun"),
             Error::Suspended => write!(f, "device suspended"),
             Error::WouldBlock => write!(f, "would block"),
-            Error::WrongType => write!(f, "wrong control type"),
+            Error::WrongType => write!(f, "wrong type"),
             Error::Os(errno) => write!(f, "os error {errno}"),
         }
     }

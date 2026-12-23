@@ -1799,6 +1799,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "models"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "naga"
 version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3219,7 +3228,7 @@ dependencies = [
 [[package]]
 name = "s4-protocol"
 version = "0.1.0"
-source = "git+https://codeberg.org/Virto/s4?rev=3d7c4b17ae7561137779180f6e5790ee3e650818#3d7c4b17ae7561137779180f6e5790ee3e650818"
+source = "git+https://codeberg.org/Virto/s4?rev=4b214d2bf918b7a6a3460070aa92454b53cce054#4b214d2bf918b7a6a3460070aa92454b53cce054"
 dependencies = [
  "base64",
  "ciborium",
@@ -3231,7 +3240,7 @@ dependencies = [
 [[package]]
 name = "s4-rui"
 version = "0.1.0"
-source = "git+https://codeberg.org/Virto/s4?rev=3d7c4b17ae7561137779180f6e5790ee3e650818#3d7c4b17ae7561137779180f6e5790ee3e650818"
+source = "git+https://codeberg.org/Virto/s4?rev=4b214d2bf918b7a6a3460070aa92454b53cce054#4b214d2bf918b7a6a3460070aa92454b53cce054"
 dependencies = [
  "s4-protocol",
  "sha2 0.10.9",

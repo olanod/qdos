@@ -2,7 +2,6 @@
 
 extern crate alloc;
 use alloc::vec::Vec;
-use core::ffi::CStr;
 
 use rustix::fd::{AsFd, OwnedFd};
 
@@ -27,9 +26,13 @@ impl Mixer {
     /// Open the mixer for a sound card.
     pub fn open(card: u32) -> Result<Self> {
         use rustix::fs::{Mode, OFlags, open};
-        let mut buf = [0u8; 32];
-        let path = ctl_path(&mut buf, card);
-        let fd = open(path, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty()).map_err(Error::from)?;
+        let path = sys::path(format_args!("/dev/snd/controlC{card}"))?;
+        let fd = open(
+            path.as_bytes(),
+            OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(Error::from)?;
         Ok(Mixer { fd })
     }
 
@@ -38,10 +41,7 @@ impl Mixer {
     pub fn card_name(&self) -> Result<alloc::string::String> {
         let mut info = SndCtlCardInfo::zeroed();
         unsafe { ioctl_update::<{ cmd::CTL_CARD_INFO }, _>(&self.fd, &mut info) }?;
-        let len = info.name.iter().position(|&b| b == 0).unwrap_or(32);
-        Ok(alloc::string::String::from(
-            core::str::from_utf8(&info.name[..len]).unwrap_or(""),
-        ))
+        Ok(sys::text(&info.name).into())
     }
 
     /// List all mixer control elements.
@@ -149,16 +149,4 @@ fn resolve_elem_type(info: &SndCtlElemInfo) -> Option<ElemType> {
         ELEM_TYPE_BYTES => Some(ElemType::Bytes),
         _ => None, // IEC958, unknown types
     }
-}
-
-/// Format `/dev/snd/controlC{card}\0` into a stack buffer.
-fn ctl_path(buf: &mut [u8; 32], card: u32) -> &CStr {
-    let mut i = 0;
-    for &b in b"/dev/snd/controlC" {
-        buf[i] = b;
-        i += 1;
-    }
-    i += sys::fmt_u32(&mut buf[i..], card);
-    buf[i] = 0;
-    CStr::from_bytes_with_nul(&buf[..i + 1]).unwrap()
 }
