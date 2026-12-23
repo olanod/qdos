@@ -21,7 +21,8 @@ pub enum Error {
     WrongType,
     /// A stream that records, to play on, or the other way round.
     WrongWay,
-    /// A player that drains takes no samples, and a recorder has none before its start.
+    /// A recorder has no samples before its start, and a player takes none while a copy of
+    /// its file drains.
     WrongState,
     /// A player ran out of samples or could not start, or what was recorded was not read in
     /// time: nothing is played or recorded until [`Player::recover`](crate::Player::recover) or
@@ -63,7 +64,7 @@ impl fmt::Display for Error {
             Error::WrongType => "the samples are of another type than the stream's",
             Error::WrongWay => "the stream records, and does not play, or the other way round",
             Error::WrongState => "the player drains, or the recorder was not started",
-            Error::Xrun => "the player ran out of samples, or the recording was not read in time",
+            Error::Xrun => "the player ran out of samples or could not start, or the recording was not read in time",
             Error::Suspended => "the machine slept, and the stream is to be started again",
             Error::WouldBlock => "the stream is not ready",
             Error::Os(e) => return e.fmt(f),
