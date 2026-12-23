@@ -394,6 +394,13 @@ impl fmt::Debug for Field {
     }
 }
 
+/// A disc with a letter or two in its middle, and how it is ringed, if it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Disc {
+    pub initials: String,
+    pub ring: Option<Role>,
+}
+
 /// The values of a chart.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Plot {
@@ -467,6 +474,8 @@ pub(crate) enum What {
     Icon(Icon, Role),
     /// A chart's values, as large as its box.
     Plot(Plot),
+    /// A disc, as large as fits in its box, in its middle.
+    Disc(Disc),
 }
 
 impl What {
@@ -480,7 +489,8 @@ impl What {
             | What::Volume
             | What::Field(_)
             | What::Icon(..)
-            | What::Plot(_) => None,
+            | What::Plot(_)
+            | What::Disc(_) => None,
         }
     }
 }
@@ -631,6 +641,11 @@ impl At {
             style.max_size.width = Dimension::percent(1.0);
         }
         style
+    }
+
+    /// `style` of an item that is not stretched to its parent's, unless that one says so.
+    pub fn unstretched(self, style: Style) -> Style {
+        if self.aligned { style } else { Style { align_self: Some(AlignItems::FLEX_START), ..style } }
     }
 
     /// Here, where a scroll takes the room there is, as if it were in none.

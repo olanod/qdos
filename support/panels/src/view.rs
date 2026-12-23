@@ -31,8 +31,8 @@ use std::{mem, ops::Range};
 use s4_protocol::NodeId;
 
 use crate::{
-    CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
-    layout::{Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
+    CUT, Color, Kept, LINE_HEIGHT, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
+    layout::{Disc, Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     measure,
     over::{EDGE, GAP, Over, Stand},
     quads, typing,
@@ -64,6 +64,8 @@ const CARET: f32 = 3.0;
 const CARET_AT: f32 = 0.75;
 const PLACEHOLDER: Role = Role::Muted;
 const DOT: &str = "•";
+/// How high a disc's initials are set, of its height: 12 of S4's 32 pixels.
+const INITIALS: f32 = 3.0 / 8.0;
 /// How far the parts of a surface go over each other, in pixels, so that rounding
 /// leaves no seam between them.
 const LAP: f32 = 1.0;
@@ -224,6 +226,7 @@ impl Pen {
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
             What::Plot(plot) => self.plot(plot, content, ground),
+            What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Icon(icon, role) => {
                 self.mark(Quad { rect, slant: [0.0; 2], uv: icon.uv(), color: self.color(*role) })
             }
@@ -294,6 +297,18 @@ impl Pen {
             within += width;
         }
         Some(())
+    }
+
+    /// Draws `disc`, as large as fits in the middle of `rect`, and its initials in its middle.
+    fn disc(&mut self, disc: &Disc, rect: Rect, ground: Role, focused: bool) -> Option<()> {
+        let [[left, top], [right, bottom]] = rect;
+        let [x, y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let radius = (x - left).min(y - top);
+        let surface = Surface { fill: Some(Role::Raised), border: disc.ring, radius };
+        self.surface(inset([[x, y]; 2], -radius), &surface, ground, focused)?;
+        let size = INITIALS * 2.0 * radius;
+        let at = [x - measure(&disc.initials) * size / 2.0, y - LINE_HEIGHT * size / 2.0];
+        quads(&disc.initials, size, at, self.color(Role::Text)).try_for_each(|quad| self.mark(quad))
     }
 
     /// Finds whether what is drawn next, in `rect`, is over ink.

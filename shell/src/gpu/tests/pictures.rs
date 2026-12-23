@@ -43,6 +43,7 @@ fn views_are_drawn_as_pictures() {
         ("app-shell", drawn_as(app(1), None)),
         ("app-shell-long", drawn_as(app(6), None)),
         ("avatars", drawn_as(avatars(), None)),
+        ("avatars-large", drawn_as(large_avatars(), None)),
         ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
@@ -510,6 +511,30 @@ fn avatars() -> Node<()> {
         .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
         .child(person("Sam Carter", "Brings the wood", Tone::Info))
         .child(person("Tom", "Left the group", Tone::Danger))
+        .into()
+}
+
+/// Avatars in boxes of other sizes, two of them wider or higher than the disc.
+fn large_avatars() -> Node<()> {
+    let avatar = |name, tone| view::avatar(name, tone, None);
+    let keeper = |name: &'static str, does: &'static str, avatar: Node<()>| {
+        let who = view::column().gap(0.5).align(CrossAlign::Center).child(avatar).text(name).text(does);
+        view::card().body(who).build().grow(1.0).width_units(20.0)
+    };
+    page("Keepers of the seed library")
+        .child(
+            view::row()
+                .gap(1.0)
+                .child(keeper("Ada Moss", "Beans and peas", avatar("Ada Moss", Tone::Success).width_units(16.0)))
+                .child(keeper("Nina Brook", "Herbs", avatar("Nina Brook", Tone::Neutral).height_units(8.0)))
+                .child(keeper("Tom", "Left the group", avatar("Tom", Tone::Danger).width_fraction(0.5))),
+        )
+        .row(|row| {
+            let row = row.gap(1.0).align(CrossAlign::Center).text("On the shelf today:");
+            let row = row.child(avatar("Sam Carter", Tone::Info).width_units(2.0));
+            let row = row.child(avatar("Sam Carter", Tone::Info).width_units(4.0));
+            row.child(avatar("Sam Carter", Tone::Info).width_units(16.0).height_units(3.0)).text("and Sam")
+        })
         .into()
 }
 
