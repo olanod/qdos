@@ -465,6 +465,7 @@ impl Layout {
             view: View { cut: self.cut > 0 || self.starved > 0 || more, ..View::default() },
             full: false,
             inside: vec![None; self.items.len()],
+            early: Vec::new(),
         };
         drawing.full =
             visible(self.panel).is_none() || drawing.pen.surface(around, &PANEL, Role::Panel, false).is_none();
@@ -491,6 +492,8 @@ struct Drawing<'a> {
     full: bool,
     /// How what is in each item drawn is drawn.
     inside: Vec<Option<Inside>>,
+    /// The items whose surface is drawn, and they not yet, by index: the next one last.
+    early: Vec<usize>,
 }
 
 impl Drawing<'_> {
@@ -563,12 +566,12 @@ impl Drawing<'_> {
         for (i, item) in layout.on(stand) {
             self.close(&mut open, i);
             let within = placed.filter(|&(root, _)| root == i).map_or_else(|| self.around(item), |(_, place)| place);
+            let early = self.early.pop_if(|&mut early| early == i).is_some();
             let Inside { up, clip, scrolled, ground, .. } = within;
             let target = item.target();
             let value = self.kept.value(item).unwrap_or(within.value);
             let within = Inside { value, target: target.or(within.target), ..within };
-            let on = item.turned_on(within.value);
-            let what = on.unwrap_or(&item.what);
+            let what = item.turned_on(within.value).unwrap_or(&item.what);
             let [rect, content] = [item.rect, item.content].map(|rect| moved(rect, up));
             if target.is_some() && i >= pressed_end {
                 (before, pressed_end) = (Before::now(&self.pen, &self.view), item.end);
@@ -582,8 +585,7 @@ impl Drawing<'_> {
                         let (text, caret) = (self.kept.text(node, &field.value), self.kept.caret(node));
                         self.pen.field(field, text, caret, rect)
                     }
-                    // Drawn by `chosen`, before those beside it.
-                    _ if on.is_some() && target.is_some() && item.motion.is_some() => Some(()),
+                    _ if early => Some(()),
                     _ => self.pen.draw(what, rect, content, ground, self.focused == Some(i)),
                 };
                 if self.full {
@@ -646,13 +648,15 @@ impl Drawing<'_> {
     /// from one to another: before them all, to pass under their labels, and apart from the
     /// focus's ring, which stays.
     fn chosen(&mut self, at: usize, item: &Item, within: Inside) {
-        let motion = item.node.map(Motion::Goes);
-        let mut items = self.layout.items.iter().enumerate().take(item.end).skip(at);
-        let one = items.find(|(_, one)| {
-            one.press.is_some() && one.motion == motion && one.turned_on(within.value).is_some() && !one.starved
+        let Some(motion) = item.node.map(Motion::Goes) else { return };
+        let items = self.layout.items.iter().enumerate().take(item.end).skip(at);
+        let mut going = items.filter(|(_, one)| one.press.is_some() && one.motion == Some(motion) && !one.starved);
+        let one = going.find_map(|(n, one)| match one.turned_on(within.value)? {
+            What::Box(surface) => Some((n, one, *surface)),
+            _ => None,
         });
-        let (Some((n, one)), Some(motion), false) = (one, motion, self.full) else { return };
-        let Some(&What::Box(surface)) = one.turned_on(within.value) else { return };
+        let (Some((n, one, surface)), false) = (one, self.full) else { return };
+        self.early.push(n);
         let (mut rect, mut radius) = (moved(one.rect, within.up), surface.radius);
         self.pen.clip = within.clip;
         let mut draw = || {

@@ -428,6 +428,15 @@ fn what_is_chosen_goes_over_under_the_labels() {
         let view = drawn(&laid_out(&document(view::column().child(last))), None);
         assert_eq!(level(&view).moving.len(), 1, "{options}");
     }
+    // With any other motion it is drawn where it is, and stays there.
+    let mut layout = laid_out(&document(view::column().child(view::segmented(["Oak", "Ash"], 1, |_| ()))));
+    let (ash, chosen) = (item(&layout, "Ash").parent.unwrap(), drawn(&layout, None));
+    for motion in [None, Some(Motion::Turns), layout.items[0].node.map(Motion::Goes)] {
+        layout.items[ash].motion = motion;
+        let view = drawn(&layout, None);
+        assert_eq!((fills(&view), all(&view).len()), (fills(&chosen), all(&chosen).len()), "{motion:?}");
+        assert!(level(&view).moving.is_empty(), "{motion:?}");
+    }
 }
 
 /// No more than `max_quads` are made, whatever a document holds, and the view says

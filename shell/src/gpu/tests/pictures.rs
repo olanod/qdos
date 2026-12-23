@@ -5,7 +5,7 @@
 use std::{fs::File, io::BufWriter};
 
 use glasses::NECK;
-use panels::Key;
+use panels::{Key, SWING};
 use s4_conduit::{
     s4_protocol::{CrossAlign, MainAlign, Value, VirtualizationSpec},
     s4_rui::{
@@ -123,7 +123,7 @@ fn views_are_drawn_as_pictures() {
     ];
     for (name, shown) in views {
         // All that came has come, and a turn and a swing begin.
-        picture(&card, &gpu, name, shown, 2.4);
+        picture(&card, &gpu, name, shown, SWING.as_secs_f32());
     }
     for (name, time) in [("moving", 0.0), ("moving-on", 0.2), ("moving-further", 0.5)] {
         picture(&card, &gpu, name, drawn_as(moving(), None), time);
