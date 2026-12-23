@@ -11,6 +11,12 @@
 //! is the key nearest to that, which has the ring, so that none is missed by a little. A press
 //! that misses them all by no more than a key does nothing, nor is it the view's.
 //!
+//! They are a document that the shell writes itself (`Page::keys`), laid out and drawn by `panels`
+//! as an app's is, in a viewport of their own (`scene::PAD`): each key is a button, and `does` says
+//! what each does, in the order of the layout's targets. So a pixel is counted from the corner of
+//! the panel, where the look and the view are, or of the room for the keys, where they are laid
+//! out: `Pad::point` goes there, and `Pad::level` back. Their surface goes `MARGIN` beyond the room.
+//!
 //! Over the keys are words that complete the one typed so far (`words`), but never in a
 //! password. What is typed, and which key is pressed, is never logged. An app may draw keys
 //! that look like these, and gains nothing by it: these type only in its own fields.
@@ -35,6 +41,7 @@ use crate::{
 const SIZE: [f32; 2] = [PAD.pixel_width as f32, PAD.pixel_height as f32];
 /// How wide a key is that types a character, one that has a name, Space, and a word, and how
 /// far they are apart, in `ch`; and how high a row is, and how far they are apart, in lines.
+/// `scene::PAD` is as wide as the widest row, and as high as five of them.
 const KEY: f64 = 5.0;
 const NAMED: f64 = 7.75;
 const SPACE: f64 = 29.75;
@@ -65,7 +72,7 @@ enum Does {
     /// Shifts the next character, or not after all.
     Shift,
     /// Shows the digits and signs, or the letters again.
-    Turn,
+    Signs,
 }
 
 /// Which keys there are.
@@ -194,14 +201,15 @@ impl Pad {
                 keys.extend(rest.chars().chain([' ']).map(Key::Char));
                 self.spaced = true;
             }
-            Does::Shift | Does::Turn => {}
+            Does::Shift | Does::Signs => {}
         }
         let shift = match does {
             Does::Shift => !self.page.shift,
             Does::Types(Key::Backspace) => self.page.shift,
             _ => false,
         };
-        self.show(Page { shift, signs: self.page.signs != (does == Does::Turn), ..self.page.clone() });
+        let signs = self.page.signs != (does == Does::Signs);
+        self.show(Page { shift, signs, ..self.page.clone() });
         keys
     }
 
@@ -288,7 +296,7 @@ impl Page {
             rows = rows.child(keys);
         }
         let last = [
-            (if signs { "abc" } else { "123" }, Does::Turn, NAMED),
+            (if signs { "abc" } else { "123" }, Does::Signs, NAMED),
             ("Space", Does::Types(Key::Char(' ')), SPACE),
             ("Enter", Does::Types(Key::Enter), NAMED),
             ("Done", Does::Types(Key::Escape), NAMED),
@@ -307,25 +315,20 @@ pub(crate) mod tests {
 
     /// Where the user looks to have `point`, of the room for the keys, under the reticle.
     fn towards(pad: &Pad, point: [f32; 2]) -> Aim {
-        let mut aim = level(pad.middle);
+        let mut aim = Aim::from(pad.middle);
         for _ in 0..40 {
             let is = pad.point(aim);
             let to_go = Counter::looked(std::array::from_fn(|i| point[i] - is[i]));
-            aim = level(std::array::from_fn(|i| aim.gaze[i] + to_go[i]));
+            aim = Aim::from(std::array::from_fn(|i| aim.gaze[i] + to_go[i]));
         }
         aim
-    }
-
-    /// The look of a head that does not tremble.
-    fn level(at: [f32; 2]) -> Aim {
-        at.into()
     }
 
     /// The middle of the key `label` of `pad`, in the room for the keys.
     fn middle(pad: &Pad, label: &str) -> [f32; 2] {
         let does = match label {
             "Shift" => Does::Shift,
-            "123" | "abc" => Does::Turn,
+            "123" | "abc" => Does::Signs,
             "Delete" => Does::Types(Key::Backspace),
             "Enter" => Does::Types(Key::Enter),
             "Done" => Does::Types(Key::Escape),
@@ -467,7 +470,7 @@ pub(crate) mod tests {
             for (far, holds) in [(30.0, true), (77.0, true), (79.0, false)] {
                 let mut point = pad.middle;
                 point[i] += out * (Counter::looked(HALF)[i] + far);
-                let aim = level(point);
+                let aim = point.into();
                 assert_eq!((pad.holds(aim), pad.press(aim)), (holds, vec![]), "{point:?}");
                 assert!(pad.page.shift);
             }
@@ -481,7 +484,7 @@ pub(crate) mod tests {
         let pad = Pad::new(Keymap::default(), [[64.0, 100.0], [1228.0, 162.0]]);
         for x in (64..1228).step_by(20) {
             for y in (131..520).step_by(10) {
-                let point = pad.point(level([x as f32, y as f32]));
+                let point = pad.point([x as f32, y as f32].into());
                 let sees = |i: usize, half: f32| point[i] <= half && SIZE[i] - point[i] <= half;
                 assert!(sees(0, 960.0) && sees(1, 540.0), "{x} {y} {point:?}");
             }

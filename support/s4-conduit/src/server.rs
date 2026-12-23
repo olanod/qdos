@@ -16,7 +16,7 @@ use s4_rui::{
     SubscriptionEvent, SubscriptionSource, ViewContext,
 };
 
-use crate::{CONTROL_LANE, Error, LIMITS, Link, extension};
+use crate::{CONTROL_LANE, Error, LIMITS, Link, WOKEN, extension};
 
 /// The app's identity in S4, which only remembered grants use: the shell grants
 /// none, and names a panel by its conduit's app.
@@ -50,6 +50,8 @@ pub struct Server {
     last_flow: FlowId,
     /// When the app's next timer is due.
     wake: Option<Instant>,
+    /// Whether the app is to look at what came from elsewhere.
+    looks: bool,
 }
 
 /// A flow, which holds a place among the session's open flows until it closes or
@@ -75,6 +77,7 @@ impl Server {
             flows: BTreeMap::new(),
             last_flow: 0,
             wake: None,
+            looks: false,
         })
     }
 
@@ -86,16 +89,27 @@ impl Server {
         Ok(())
     }
 
-    /// How long until the app's next timer is due, while the shell sees the view.
+    /// Has the app look at what came from elsewhere, if it is to be [`woken`](crate::woken).
+    pub fn look(&mut self) {
+        self.looks = true;
+    }
+
+    /// How long until a turn is due though the shell sends nothing: for the app's next timer, or
+    /// for it to look. Only while the shell sees the view.
     pub fn timeout(&self) -> Option<Duration> {
-        let wake = self.wake.filter(|_| self.link.state.phase() == Phase::Active)?;
-        Some(wake.saturating_duration_since(Instant::now()))
+        let now = Instant::now();
+        let due = if self.looks { Some(now) } else { self.wake };
+        Some(due.filter(|_| self.is_seen())?.saturating_duration_since(now))
+    }
+
+    fn is_seen(&self) -> bool {
+        self.link.state.phase() == Phase::Active
     }
 
     /// Runs the app's timers if they are due, or else takes the next message from
-    /// the shell if one is there, and sends what the app makes of it: breaks once
-    /// the app exits. A turn takes one message, so S4 checks each event against
-    /// all that the app sent for those before it.
+    /// the shell if one is there, or else has the app look if it is to, and sends what
+    /// the app makes of it: breaks once the app exits. A turn takes one message, so S4
+    /// checks each event against all that the app sent for those before it.
     ///
     /// A stale event is dropped and acknowledged with a patch. A press or a
     /// selection is stale once a patch changes what its node means or removes it,
@@ -111,7 +125,7 @@ impl Server {
     /// only this session. Any other error ends the view, such as a fatal error
     /// from the shell, or a document over its limits, which the shell is told of.
     pub fn turn(&mut self) -> Result<ControlFlow<()>, Error> {
-        let turn = if self.timeout() == Some(Duration::ZERO) {
+        let turn = if self.is_seen() && self.wake.is_some_and(|wake| wake <= Instant::now()) {
             self.wake = None;
             self.session.tick().map_err(Error::Session).and_then(|turn| self.finish(turn))
         } else {
@@ -119,6 +133,11 @@ impl Server {
                 Ok(Some((message, Observe::Apply))) => self.answer(message),
                 Ok(Some((Message::Event(event), Observe::DropStale))) => {
                     self.session.acknowledge(event.sequence).map_err(Error::Session).and_then(|turn| self.finish(turn))
+                }
+                Ok(None) if self.looks && self.is_seen() => {
+                    self.looks = false;
+                    let turn = self.session.deliver_subscription(WOKEN, SubscriptionEvent::Tick);
+                    turn.map_err(Error::Session).and_then(|turn| self.finish(turn))
                 }
                 Ok(Some(_) | None) => Ok(ControlFlow::Continue(())),
                 Err(e) => Err(e),

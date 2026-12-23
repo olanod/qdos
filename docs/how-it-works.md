@@ -39,7 +39,7 @@ ends ("Health and the watchdog").
   them later.
 - **With what its grants allow,** and nothing else: `display`, the display events and
   a lease of each card that sets modes (not a GPU that only renders), which holds
-  every CRTC and connector; `input`, the input
+  every CRTC, connector and plane; `input`, the input
   events and a descriptor of each device, read-only; `power`, Shutdown and Reboot,
   which are `Refused` without it; `gpu`, the GPUs' render nodes, `/dev/dri/renderD*`,
   which a driver opens by path: at each start of the app the system makes them its
@@ -81,7 +81,9 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 
 - **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
   is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
-  shell gives it.
+  shell gives it. By a `Waker` of its `Host` any thread of the app wakes it to look at what
+  came from elsewhere, as from a program of its own. An app with something unsaved declares
+  `CLOSE`, to be asked before the user closes its window.
 - **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
   volume, a rect of the view with boxes in it, shows its fallback where it is not.
   The app's pose flows move the boxes, one for each volume, on the conduit beside
@@ -357,7 +359,10 @@ it out, as the VMs have no GPU it draws with.
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does, and a conduit to the shell is all it gets
   on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
-  the last ended, the window closes, unless one crashed: then it says which, and stays. The
+  the last ended, the window closes, unless one crashed: then it says which, and stays. As
+  the user closes it, an app that says it has something unsaved
+  ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked to settle that and end itself, and the
+  line above its view says how to end it all the same ([views.rs](../shell/src/views.rs)). The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the

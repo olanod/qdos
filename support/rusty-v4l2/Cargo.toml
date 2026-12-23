@@ -2,6 +2,7 @@
 name = "rusty-v4l2"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
 description = "Safe Rust V4L2 video capture, no libc"
 
 [features]

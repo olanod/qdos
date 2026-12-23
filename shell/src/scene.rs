@@ -191,8 +191,9 @@ impl From<[f32; 2]> for Aim {
     }
 }
 
-/// What goes counter to the head, for half the turn to reach as far: each pixel that the look
-/// goes across it, it comes `COUNTER` pixels to meet the look. Once the look leaves it, it stays
+/// What goes counter to the head, which turns less to reach as far: half as far across it, and
+/// two thirds down. Each pixel that the look goes across it, it comes `COUNTER` pixels to meet the
+/// look. Once the look leaves it, it stays
 /// there, but for what keeps it in sight. It covers what it would on its panel, however far in
 /// front of that it is, and so the look meets it there, to a pixel and a half, however the head
 /// turns.
