@@ -21,10 +21,10 @@ use crate::{
 };
 
 /// How far a level is in front of the one it opened from, in the panel's pixels: at the
-/// ring's distance, 37 mm, and about a pixel more between where the two eyes see it. Less
-/// than 30 isn't seen, and more than 60 disagrees with the reticle, which is as far as the
-/// panel.
-const RAISE: f32 = 40.0;
+/// ring's distance, 56 mm, and a pixel and a half more between where the two eyes see it. The
+/// nicest of three on the glasses, and the nearest: more disagrees with the reticle, which is
+/// as far as the panel.
+const RAISE: f32 = 60.0;
 /// The most levels a view has, the panel's own with them: each costs a frame some draws. Of
 /// more, those under what is over all else go first, and then the last ones.
 const LEVELS: usize = 8;

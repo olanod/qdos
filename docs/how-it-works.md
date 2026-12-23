@@ -186,7 +186,7 @@ it out, as the VMs have no GPU it draws with.
   ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
   add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
   focus has a brass ring within its box. What opens over the rest, as a menu or a
-  dialog, stands 40 of the panel's pixels, 37 mm, in front of it; what is under a dialog
+  dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
   is dimmed, and can't be looked at or pressed: the dialog's × stands for S4's backdrop,
   as a slip of the head beside it is no answer ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again
