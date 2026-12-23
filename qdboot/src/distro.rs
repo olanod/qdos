@@ -131,6 +131,10 @@ mod tests {
                 "apps a, b hold `display`: one app at most",
             ),
             (app("a", "\"input\"") + &app("b", "") + &app("c", "\"input\""), "apps a, c hold `input`"),
+            (
+                app("a", "\"microphone\"") + &app("b", "\"microphone\", \"speaker\""),
+                "apps a, b hold `microphone`: one app at most",
+            ),
             (app("a", "\"network\""), "unknown variant `network`"),
             (app("A", ""), "\"A\" is not an app name"),
             (app("a.b", ""), "unknown field `b`"),

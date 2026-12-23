@@ -35,7 +35,8 @@ use crate::{
     layout::{Disc, Field, Holds, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     lines, measure,
     over::{EDGE, GAP, Over, Stand},
-    quads, typing,
+    quads,
+    typing::{self, Caret},
 };
 
 /// How many times its panel's area a view's ink and its solid quads cover at most,
@@ -237,19 +238,20 @@ impl Pen {
         }
     }
 
-    /// Draws `text`, that of `field`, in `rect`, and the caret, if it is there, before its last
-    /// `caret` bytes. A line is moved left as far as shows the caret, and what is after it; with
-    /// no caret it shows from its start, cut.
-    fn field(&mut self, field: &Field, text: &str, caret: Option<usize>, rect: Rect) -> Option<()> {
+    /// Draws `text`, that of `field`, in `rect`, and the `caret`, if it is there. A line is moved
+    /// left as far as shows the caret, and what is after it; with no caret it shows from its
+    /// start, cut.
+    fn field(&mut self, field: &Field, text: &str, caret: Option<Caret>, rect: Rect) -> Option<()> {
         let &Field { size, role, holds, .. } = field;
         let (shown, role) = match role {
             _ if !text.is_empty() => (text, role),
             Role::Faint => (field.placeholder.as_str(), role),
             _ => (field.placeholder.as_str(), PLACEHOLDER),
         };
-        let at = caret.map(|after| typing::caret(text, after));
+        let at = caret.map(|caret| typing::caret(text, caret.after));
+        let selected = caret.is_some_and(|caret| caret.selected && !text.is_empty());
         if holds == Holds::Lines {
-            return self.field_lines(shown, field.width, (size, role), at, rect);
+            return self.field_lines(shown, field.width, (size, role), at, selected, rect);
         }
         let dots = holds == Holds::Secret && !text.is_empty();
         let masked = |text: &str| if dots { DOT.repeat(text.chars().count()) } else { text.into() };
@@ -262,37 +264,58 @@ impl Pen {
         let width = rect[1][0] - rect[0][0];
         let beyond = (measure(&shown) * size + CARET - width).max(0.0);
         let past = at.map_or(0.0, |at| (at - CARET_AT * width).clamp(0.0, beyond));
-        self.line(&shown, (size, role), past, at, rect)
+        self.line(&shown, (size, role), past, at, selected, rect)
     }
 
     /// Draws as many lines of `text`, `width` ems wide, as `rect` has room for, of a size and a
     /// role, from the first, the last cut if there are more; or if the caret is there, before the
-    /// byte `at`, those around the one with it, on as many as show whole of `rect`.
-    fn field_lines(&mut self, text: &str, width: f32, look: (f32, Role), at: Option<usize>, rect: Rect) -> Option<()> {
+    /// byte `at`, those around the one with it, on as many as show whole of `rect`. If it
+    /// is `selected`, that is brighter behind it.
+    fn field_lines(
+        &mut self,
+        text: &str,
+        width: f32,
+        look: (f32, Role),
+        at: Option<usize>,
+        selected: bool,
+        rect: Rect,
+    ) -> Option<()> {
         let ([[left, top], [right, _]], high) = (rect, LINE_HEIGHT * look.0);
         let [[_, from], [_, to]] = if at.is_some() { intersect(rect, self.clip) } else { rect };
         let above = ((from - top - LAP) / high).ceil() as usize;
         let fit = (((to - top + LAP) / high) as usize).saturating_sub(above).max(1);
-        let all: Vec<_> = lines::of(text, width).collect();
-        let caret_on = at.map(|at| lines::on(&all, at));
-        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(all.len().saturating_sub(fit)));
-        for (nth, line) in all.into_iter().enumerate().skip(first).take(fit) {
+        let lines: Vec<_> = lines::of(text, width).collect();
+        let caret_on = at.map(|at| lines::on(&lines, at));
+        let first = caret_on.map_or(0, |on| on.saturating_sub(fit / 2).min(lines.len().saturating_sub(fit)));
+        for (nth, line) in lines.into_iter().enumerate().skip(first).take(fit) {
             let y = top + (above + nth - first) as f32 * high;
             let before = at.filter(|_| caret_on == Some(nth)).and_then(|at| text.get(line.start..at));
             let before = before.map(|before| measure(before).min(width) * look.0);
             let rest = text.get(line.start..).filter(|_| at.is_none() && nth + 1 == fit);
             let kept = rest.and_then(|rest| cut(rest, width)).map(|kept| [kept, CUT].concat());
             let shown = kept.as_deref().or(text.get(line)).unwrap_or_default();
-            self.line(shown, look, 0.0, before, [[left, y], [right, y + high]])?;
+            self.line(shown, look, 0.0, before, selected, [[left, y], [right, y + high]])?;
         }
         Some(())
     }
 
     /// Draws `text`, of a size and a role, on the line `rect`, moved left by `past`, and the
     /// caret, if it is there, `at` pixels along it. Only the characters that show whole are
-    /// drawn.
-    fn line(&mut self, text: &str, (size, role): (f32, Role), past: f32, at: Option<f32>, rect: Rect) -> Option<()> {
+    /// drawn. If it is `selected`, that is brighter behind it.
+    fn line(
+        &mut self,
+        text: &str,
+        (size, role): (f32, Role),
+        past: f32,
+        at: Option<f32>,
+        selected: bool,
+        rect: Rect,
+    ) -> Option<()> {
         let [[left, top], [right, bottom]] = rect;
+        if selected {
+            let end = left - past + measure(text) * size;
+            self.solid([[left, top], [end.min(right), bottom]], self.color(Role::Chosen))?;
+        }
         let (mut pen, before) = (left - past, self.level.ink.len());
         for c in text.chars() {
             let from = pen;
