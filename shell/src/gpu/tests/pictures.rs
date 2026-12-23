@@ -39,6 +39,7 @@ fn views_are_drawn_as_pictures() {
         ("others", drawn_as(others(), None)),
         ("progress", drawn_as(progress(), None)),
         ("separators", drawn_as(separators(), None)),
+        ("skeletons", drawn_as(skeletons(), None)),
         ("spinners", drawn_as(spinners(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
@@ -189,6 +190,14 @@ fn progress() -> Node<()> {
     let page =
         tasks.into_iter().fold(page("Downloading 5 folders"), |page, (name, value)| page.child(task(name, value)));
     page.row(|row| row.gap(1.0).text("In a row").child(view::progress(Some(0.4))).text("8 MB left")).into()
+}
+
+fn skeletons() -> Node<()> {
+    page("Workshop log")
+        .child(view::skeleton(3))
+        .child(view::separator())
+        .row(|row| row.gap(2.0).child(view::avatar("Ivy", Tone::Neutral, None)).child(view::skeleton(2)))
+        .into()
 }
 
 fn spinners() -> Node<()> {

@@ -22,6 +22,7 @@ mod listbox;
 mod looks;
 mod progress;
 mod props;
+mod skeleton;
 mod toggle;
 
 /// How wide a separator is, in pixels: as a border.
@@ -60,7 +61,7 @@ impl Tree {
             CoreWidget::Badge => self.badge(node, at),
             CoreWidget::Spinner => self.spinner(node, at),
             CoreWidget::Progress => self.progress(node, at),
-            CoreWidget::Skeleton => self.other(node, at),
+            CoreWidget::Skeleton => self.skeleton(node, at),
             CoreWidget::Avatar => self.other(node, at),
             CoreWidget::Chart => self.other(node, at),
             CoreWidget::Alert => self.other(node, at),
