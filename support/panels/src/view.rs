@@ -154,8 +154,10 @@ impl Pen {
         let shown = intersect(rect, self.clip);
         self.over_ink = self.inked.iter().any(|&ink| visible(intersect(inset(ink, LAP), shown)).is_some());
         let mut within = 0.0;
-        for (role, width) in coats.into_iter().filter_map(|(role, width)| Some((role?, width))) {
-            self.round(inset(rect, within), radius - within, role)?;
+        let mut coats = coats.into_iter().filter_map(|(role, width)| Some((role?, width))).peekable();
+        while let Some((role, width)) = coats.next() {
+            let rim = coats.peek().map(|_| width);
+            self.round(inset(rect, within), radius - within, rim, role)?;
             within += width;
         }
         Some(())
@@ -163,15 +165,25 @@ impl Pen {
 
     /// Fills `rect`, its corners round by `radius`, or as far as its size allows: down
     /// its middle, either side between the corners, and the corners, quarters of the
-    /// atlas's disc.
-    fn round(&mut self, rect: Rect, radius: f32, role: Role) -> Option<()> {
+    /// atlas's disc. If the next coat is to cover all but its `rim`, that wide, only the
+    /// rim's strips are filled, and the corners.
+    fn round(&mut self, rect: Rect, radius: f32, rim: Option<f32>, role: Role) -> Option<()> {
         let ([[left, top], [right, bottom]], color) = (rect, role.color());
         let radius = radius.min((right - left) / 2.0).min((bottom - top) / 2.0).max(0.0);
         let [[from_x, from_y], [to_x, to_y]] = inset(rect, radius);
         let sides = [[left, from_x + LAP], [to_x - LAP, right]];
-        self.solid([[from_x, top], [to_x, bottom]], color)?;
+        let (rows, columns) = match rim.and_then(|rim| visible(inset(rect, rim + LAP))) {
+            Some([[in_left, in_top], [in_right, in_bottom]]) => {
+                ([[top, in_top], [in_bottom, bottom]], [[left, in_left], [in_right, right]])
+            }
+            // The second row is empty.
+            None => ([[top, bottom], [bottom, bottom]], sides),
+        };
+        for [from, to] in rows {
+            self.solid([[from_x, from], [to_x, to]], color)?;
+        }
         // The corners lap over all there is between them if it is that little.
-        for [from, to] in sides.into_iter().filter(|_| to_y - from_y > LAP) {
+        for [from, to] in columns.into_iter().filter(|_| to_y - from_y > LAP) {
             self.solid([[from, from_y], [to, to_y]], color)?;
         }
         for (y, [from_y, to_y]) in [(from_y, [top, from_y + LAP]), (to_y, [to_y - LAP, bottom])] {

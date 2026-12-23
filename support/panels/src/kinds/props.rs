@@ -8,6 +8,9 @@ pub(super) trait Props {
     fn text(&self, name: &str) -> Option<&str>;
     fn flag(&self, name: &str) -> Option<bool>;
     fn count(&self, name: &str) -> Option<u64>;
+    fn number(&self, name: &str) -> Option<f64>;
+    /// What is in its slot `name`.
+    fn child_in(&self, name: &str) -> Option<&WidgetInstance>;
 }
 
 impl Props for WidgetInstance {
@@ -30,5 +33,16 @@ impl Props for WidgetInstance {
             Some(Value::Integer(Integer::Unsigned(count))) => Some(*count),
             _ => None,
         }
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        match self.props.get(name) {
+            Some(Value::Float(number)) => Some(number.get()),
+            _ => None,
+        }
+    }
+
+    fn child_in(&self, name: &str) -> Option<&WidgetInstance> {
+        self.children.iter().find(|child| child.slot.as_ref().is_some_and(|slot| slot.as_str() == name))
     }
 }

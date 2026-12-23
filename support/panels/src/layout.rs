@@ -116,10 +116,17 @@ impl Layout {
             layouts_left: 0,
             work: Work::default(),
         };
-        tree.node(
-            &document.root,
-            At { parent: None, depth: 0, in_scroll: false, vertical: true, aligned: false, group: None },
-        );
+        let root = At {
+            parent: None,
+            depth: 0,
+            in_scroll: false,
+            vertical: true,
+            aligned: false,
+            group: None,
+            size: 1.0,
+            role: Role::Text,
+        };
+        tree.node(&document.root, root);
         tree.close();
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
@@ -365,8 +372,9 @@ impl Item {
 }
 
 /// Where an item goes: the item it is in, how deep, whether in a scroll, at any depth,
-/// whether its parent sets its children down, and says how they are aligned, and the node
-/// whose group what is pressed there is of, if not one of its own ([`Press::group`]).
+/// whether its parent sets its children down, and says how they are aligned, the node
+/// whose group what is pressed there is of, if not one of its own ([`Press::group`]), and
+/// how text there looks, unless its widget says otherwise.
 #[derive(Clone, Copy)]
 pub(crate) struct At {
     parent: Option<usize>,
@@ -375,6 +383,9 @@ pub(crate) struct At {
     vertical: bool,
     aligned: bool,
     group: Option<NodeId>,
+    /// In ems of the body's.
+    pub size: f32,
+    pub role: Role,
 }
 
 impl At {
@@ -398,6 +409,11 @@ impl At {
             None => self.group,
         };
         At { group, ..self }
+    }
+
+    /// The same place, where text, however deep in what is put there, is of `size` and `role`.
+    pub fn look(self, size: f32, role: Role) -> Self {
+        At { size, role, ..self }
     }
 }
 
