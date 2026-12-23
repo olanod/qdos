@@ -111,7 +111,7 @@ mod tests {
             (middle(button), Some("water")),
             ([card[1][0] / 2.0, card[1][1] + 5.0], None),
         ] {
-            let on = target_at(&app.view(), at);
+            let on = app.view().target(at);
             assert_eq!(app.select(on), sent, "{at:?}");
         }
         app.kept.focus_on(None);
@@ -209,7 +209,7 @@ mod tests {
     fn what_is_disabled_runs_nothing() {
         let mut app = Used::new(|| bed(false));
         let (title, button) = (rect_of(&app.layout, "Beans"), around(&app.layout, "Water").rect);
-        assert_eq!([title, button].map(|at| target_at(&app.view(), middle(at)).is_some()), [true, false]);
+        assert_eq!([title, button].map(|at| app.view().target(middle(at)).is_some()), [true, false]);
         assert_eq!(app.view().targets().len(), 1);
 
         let page =
@@ -237,8 +237,8 @@ mod tests {
         let card = card.command(command("open", ())).unwrap().invoke("open").unwrap();
         let layout = laid_out(&document(view::column().child(card)));
         let ([_, [beans, bottom]], view) = (rect_of(&layout, "Beans"), drawn(&layout, None));
-        assert_eq!(target_at(&view, [beans + 10.0, bottom - 5.0]), None);
-        assert!(target_at(&view, [filled(&layout)[0][0][0] + 5.0, bottom - 5.0]).is_some());
+        assert_eq!(view.target([beans + 10.0, bottom - 5.0]), None);
+        assert!(view.target([filled(&layout)[0][0][0] + 5.0, bottom - 5.0]).is_some());
     }
 
     /// Those in a composite are one stop for Tab, whether they run a command or activate; and one
@@ -267,7 +267,7 @@ mod tests {
         let page = view::column().command(command("go", ())).unwrap().child(avatar.invoke("go").unwrap());
         let layout = laid_out(&document(page));
         let (view, x) = (drawn(&layout, None), 15.0 * WIDTH / 40.0);
-        let on = |x| target_at(&view, [x, LINE]).is_some();
+        let on = |x| view.target([x, LINE]).is_some();
         assert_eq!(
             [x - LINE - 2.0, x - LINE + 2.0, x + LINE - 2.0, x + LINE + 2.0].map(on),
             [false, true, true, false]
@@ -305,7 +305,7 @@ mod tests {
         let view = redrawn(&layout, None, &mut kept);
         let arounds = view.targets().iter().filter(|(target, _)| target.part == Part::Around).count();
         assert_eq!((view.targets().len(), arounds), (1009, 9));
-        let on = target_at(&view, middle(rect_of(&layout, "Peas"))).unwrap();
+        let on = view.target(middle(rect_of(&layout, "Peas"))).unwrap();
         assert_eq!(on, Target { node: 5001, part: Part::Around });
 
         // One deeper than is laid out is not walked to.
@@ -328,6 +328,6 @@ mod tests {
         layout.max_quads = 500;
         let view = drawn(&layout, None);
         assert!(view.cut() && all(&view).len() > 300);
-        assert!(target_at(&view, [WIDTH / 2.0, 200.0]).is_some());
+        assert!(view.target([WIDTH / 2.0, 200.0]).is_some());
     }
 }

@@ -85,7 +85,7 @@ fn the_world_is_drawn_as_pictures() {
         ("world-above", &nothing, Quat::from_rotation_vector([FRAC_PI_2, 0.0, 0.0])),
     ];
     for (name, panels, head) in views {
-        let scene = Scene { reticle: false, ..Scene::new(Duration::ZERO, head, FOV, None, panels) };
+        let scene = Scene { reticle: None, ..Scene::new(Duration::ZERO, head, FOV, None, panels) };
         write(name, SIZE, shown(&card, &gpu, &scene, Some(&world)));
     }
 }

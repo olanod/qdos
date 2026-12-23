@@ -16,7 +16,7 @@ pub enum Role {
     /// The surface of what is chosen: brighter than one to press, as a glance is to tell
     /// them apart, and less than an accent.
     Chosen,
-    /// The border of what is raised.
+    /// The border of what is to press, and of what opens over the rest.
     Border,
     /// A line, a track, and a bar where text will be: what is seen though it isn't text.
     Line,

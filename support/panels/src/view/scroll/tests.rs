@@ -4,7 +4,7 @@ use s4_protocol::{Document, UiEvent, VirtualizationSpec};
 use s4_rui::{ListItem, MenuItem, view};
 
 use super::{super::testing::*, *};
-use crate::{Gaze, Key, layout::PILL_QUADS};
+use crate::{Key, layout::PILL_QUADS};
 
 /// A list of `total` rows, `rows` of them here, with the one at `selected` selected.
 fn listed(rows: Range<u64>, total: u64, selected: Option<u64>) -> Document {
@@ -40,7 +40,7 @@ fn a_pill_scrolls_by_a_page() {
     let (layout, mut kept, view) = shown(lines(30));
     assert_eq!(pills(&view), [(Way::Down, true)]);
     let (target, Some([[left, top], [right, bottom]])) = view.targets()[0] else { panic!("{:?}", view.targets()) };
-    assert_eq!(target_at(&view, [(left + right) / 2.0, (top + bottom) / 2.0]), Some(target));
+    assert_eq!(view.target([(left + right) / 2.0, (top + bottom) / 2.0]), Some(target));
     assert!(near(right - left, PILL_WIDTH * LINE) && bottom < HEIGHT, "{left} {right} {bottom}");
     kept.look_at(Some(target));
     kept.focus_on(Some(target));
@@ -320,7 +320,7 @@ fn a_wheel_scrolls_what_is_under_it() {
     let mut kept = Kept::default();
     let mut turned = |at, lines: f32| {
         let by = f64::from(lines * LINE);
-        layout.draw(&mut kept).scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, by);
+        layout.draw(&mut kept).scroll(&mut kept, at, by);
         layout.draw(&mut kept);
         assert_eq!(kept.focus(), None);
         [outer, inner].map(|scroll| scrolled(&layout, &kept, scroll.node.unwrap()).round())
@@ -344,12 +344,12 @@ fn a_wheel_scrolls_nothing_under_what_is_open() {
         let mut kept = Kept::default();
         let view = typed(&layout, &mut kept, keys);
         let level = &view.levels()[1];
-        let ([[left, top], _], raise) = (level.hits[0].0, level.raise);
+        let [[left, top], _] = level.hits[0].0;
         for at in [[left + 1.0, top + 1.0], [WIDTH / 2.0, HEIGHT - LINE]] {
-            view.scroll(&mut kept, Gaze { at, nearer: [0.0; 2] }, 40.0);
+            view.scroll(&mut kept, at, 40.0);
         }
         let scroll = layout.items.iter().rfind(|item| item.what == What::Scroll).unwrap();
-        assert_eq!(scrolled(&layout, &kept, scroll.node.unwrap()), 0.0, "{raise}");
+        assert_eq!(scrolled(&layout, &kept, scroll.node.unwrap()), 0.0, "{keys:?}");
     }
 }
 
@@ -361,7 +361,7 @@ fn a_wheel_scrolls_through_a_tooltip() {
     let mut kept = Kept::default();
     let view = typed(&layout, &mut kept, &[Key::Tab]);
     let [[x, y], _] = view.levels()[1].solid[0].rect;
-    view.scroll(&mut kept, Gaze { at: [x + LINE, y + LINE], nearer: [0.0; 2] }, LINE.into());
+    view.scroll(&mut kept, [x + LINE, y + LINE], LINE.into());
     layout.draw(&mut kept);
     let scrolls = layout.items.iter().filter(|item| item.what == What::Scroll);
     let offsets: Vec<_> = scrolls.map(|item| scrolled(&layout, &kept, item.node.unwrap()).round()).collect();
