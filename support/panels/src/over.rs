@@ -103,7 +103,7 @@ impl Layout {
     /// The levels that show, as `kept` has them open, each after what it is over; the
     /// panel's own first. And whether there are more than a view may have.
     pub(crate) fn stands(&self, kept: &Kept) -> (Vec<Stand>, bool) {
-        let panel = Stand { root: None, end: self.items.len(), over: None, height: 0.0, rank: 0, under: false };
+        let panel = Stand { root: None, end: self.items.len(), over: None, height: self.height, rank: 0, under: false };
         let focus = kept.focus().filter(|_| !kept.any_opened()).and_then(|focus| self.place(focus));
         let (mut stands, mut at) = (vec![panel], 0);
         while let Some(item) = self.items.get(at) {

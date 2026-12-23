@@ -13,5 +13,7 @@ pub(crate) const LEVEL: f32 = 5.4;
 /// How much further what opens over that is, as a menu in it: in front of all that stands out
 /// there.
 pub(crate) const NEXT: f32 = 3.0;
+/// How much further the shell's keys are than what they are over.
+pub(crate) const KEYS: f32 = 2.7;
 /// The most, whatever a thing is on.
 pub(crate) const MOST: f32 = 9.5;

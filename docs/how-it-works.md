@@ -242,7 +242,10 @@ it out, as the VMs have no GPU it draws with.
   first layout, one for which there is no room, or any with the head turned from the last
   view before that took all it was given, unless the user types there
   ([views.rs](../shell/src/views.rs)). A dialog that comes as the user types has the
-  focus only once the gaze or Tab puts it there. A scroll with
+  focus only once the gaze or Tab puts it there. If the glasses' button began the typing
+  and there is no keyboard, the shell shows keys of its own by the field, in front of the
+  view ([pad.rs](../shell/src/pad.rs)). What is pressed is the key nearest to the
+  look. A scroll with
   more to show has a pill to press at that edge, a page at a time, as PageUp and
   PageDown do; of a long collection the app sends the part it is told shows, with
   some around it, and bars show where the rest will be

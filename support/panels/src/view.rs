@@ -75,7 +75,7 @@ const LAP: f32 = 1.0;
 const MOVERS: usize = 64;
 
 /// What a view draws on one plane.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Level {
     /// How far the plane is in front of the panel (`height.rs`). Its quads are to
     /// cover what they do in the layout, as much smaller as they are nearer: so what is under a

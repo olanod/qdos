@@ -66,6 +66,10 @@
 //! ahead, as the user may go on for either. The loss of a key's repeat does not count, as of a
 //! held arrow while the head turns: who holds a key looks before typing on.
 //!
+//! If the glasses' select began the typing and there is no keyboard, keys on the screen show
+//! too (`pad`), by the field and in front of the view. Gaze and select are theirs while the
+//! user looks at them, and one pressed goes the way of a key.
+//!
 //! A view whose conduit closes or fails stays as it was last drawn, if it was, and its
 //! chrome says it stopped; how it ended is in the log, in a few words of the shell's:
 //! what an app says is never logged. A panic ends the shell, as the release profile
@@ -84,7 +88,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{Kept, Key, Layout, Motion, Quad, Role, Target, View};
+use panels::{Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -99,6 +103,8 @@ use spatial::{Cuboid, Volumes};
 
 use crate::{
     clock,
+    keymap::Keymap,
+    pad::Pad,
     scene::{self, CHROME_QUADS, Level, PANELS, Shown, VIEWPORT, Went, placed},
 };
 
@@ -117,6 +123,9 @@ const RECEIVES: usize = 16;
 /// many pixels of a panel it moves before its view is told.
 const DWELL: Duration = Duration::from_millis(150);
 const GAZE_MOVES: f32 = 4.0;
+/// How long after the keys on the screen closed by a press another does nothing: what was
+/// under them is under the gaze then.
+const DEAF: Duration = Duration::from_millis(400);
 /// The size of the chrome, the em in pixels, a view's body text's, as its colour is what
 /// makes the name quiet; and how far above the panel its top is, clear of the panel's own
 /// surface.
@@ -189,8 +198,8 @@ enum Input {
     /// it is a repeat, whose loss does not count.
     Key { key: Key, faced: bool, repeat: bool },
     /// The glasses' select: a press of the target looked at on the view's panel, if any is
-    /// there.
-    Select([f32; 2]),
+    /// there; and the layout of the keys to show on the screen if it begins typing, if any.
+    Select([f32; 2], Option<Keymap>),
     /// Where the gaze is on the view's panel; none once it left.
     Gaze(Option<[f32; 2]>),
     /// A mouse's wheel turned with the pointer there on the view's panel, by so many pixels.
@@ -327,14 +336,15 @@ impl Views {
 
     /// Gives the glasses' select to the view on the panel `ahead`, if any, with where the
     /// `gaze` is on it. It ends typing in another: the next keys are not for that one, whatever
-    /// it has yet to take. One there is no room for is lost as a key is.
-    pub fn select(&mut self, ahead: usize, gaze: [f32; 2]) {
+    /// it has yet to take. One there is no room for is lost as a key is. If it begins typing,
+    /// keys on the screen show, of the layout `pad`, if any.
+    pub fn select(&mut self, ahead: usize, gaze: [f32; 2], pad: Option<Keymap>) {
         let last = self.last.take();
         self.lost = false;
         for (panel, view) in self.views.iter_mut().enumerate() {
             let Some(view) = view else { continue };
             if panel == ahead && !view.ended() {
-                view.left = !view.give(Input::Select(gaze));
+                view.left = !view.give(Input::Select(gaze, pad));
                 self.lost = view.left;
                 self.last = Some(view.shared.clone()).filter(|_| !self.lost);
             } else if last.as_ref().is_some_and(|last| Arc::ptr_eq(last, &view.shared)) {
@@ -417,6 +427,10 @@ struct Viewer {
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
+    /// The keys on the screen, while the user types with them.
+    pad: Option<Pad>,
+    /// Until when a select is taken for a second press of the one that closed them.
+    deaf: Option<Instant>,
     /// Where what goes over, or rises, was last handed over.
     places: Vec<Place>,
     /// The view's volumes, and whether its chrome says content was left out, as
@@ -467,6 +481,8 @@ impl Viewer {
             lost: false,
             gaze: None,
             dwell: None,
+            pad: None,
+            deaf: None,
             places: Vec::new(),
             volumes: Volumes::default(),
             cut: false,
@@ -579,6 +595,7 @@ impl Viewer {
             self.places.clear();
         }
         self.shown = Some(Laid { layout, drawing, view });
+        self.keep_pad();
         if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
@@ -602,6 +619,8 @@ impl Viewer {
                 Input::Key { key, faced, .. }
                     if !self.lost && self.shown.is_some() && (faced || self.kept.typing()) =>
                 {
+                    // There is a keyboard after all.
+                    drawn |= self.pad.take().is_some();
                     let elsewhere = !faced && key != Key::Escape;
                     drawn |=
                         self.does(client, elsewhere, |Laid { layout, view, .. }, kept| layout.key(view, kept, key))?
@@ -610,12 +629,22 @@ impl Viewer {
                     self.lost = key != Key::Escape && (self.lost || !repeat);
                     self.taken();
                 }
-                Input::Select(gaze) => {
+                // The last press of the keys on the screen, once more.
+                Input::Select(..) if self.deaf.is_some_and(|until| now < until) => self.taken(),
+                Input::Select(gaze, pad) => {
                     drawn |= self.look(Some(gaze), now);
                     self.dwell = None;
+                    if self.press_pad(client, gaze, now)? {
+                        drawn = true;
+                        continue;
+                    }
                     let on = self.gazed();
+                    drawn |= self.pad.take().is_some();
                     drawn |=
                         self.does(client, false, |Laid { layout, view, .. }, kept| layout.select(view, kept, on))?;
+                    self.pad = pad.zip(self.typed_in()).map(|(keymap, field)| Pad::new(keymap, field));
+                    self.keep_pad();
+                    drawn |= self.pad.is_some();
                 }
                 Input::Scroll(gaze, by) => {
                     drawn |= self.look(Some(gaze), now);
@@ -649,7 +678,34 @@ impl Viewer {
         if on != gazed {
             self.dwell = on.map(|on| (on, now + DWELL));
         }
-        self.draw()
+        let ringed = self.pad.as_mut().is_some_and(|pad| pad.look(gaze));
+        self.draw() || ringed
+    }
+
+    /// Presses by `now` the key on the screen that the user looks at, if they look at such
+    /// keys: whether they do.
+    fn press_pad(&mut self, client: &mut Client, gaze: [f32; 2], now: Instant) -> Result<bool, &'static str> {
+        let Some(pad) = self.pad.as_mut().filter(|pad| pad.holds(gaze)) else { return Ok(false) };
+        let key = pad.press(gaze);
+        self.does(client, false, |Laid { layout, view, .. }, kept| layout.key(view, kept, key?))?;
+        self.deaf = (!self.kept.typing()).then_some(now + DEAF);
+        Ok(true)
+    }
+
+    /// Where the field typed in shows, if it does.
+    fn typed_in(&self) -> Option<Rect> {
+        let focus = self.kept.focus().filter(|_| self.kept.typing())?;
+        self.shown.as_ref()?.view.targets().iter().find(|&&(target, _)| target == focus)?.1
+    }
+
+    /// Takes the keys on the screen away once the user types no more, or keeps them up with the
+    /// view as last drawn.
+    fn keep_pad(&mut self) {
+        self.pad.take_if(|_| !self.kept.typing());
+        let field = self.typed_in();
+        if let Some((pad, shown)) = self.pad.as_mut().zip(self.shown.as_ref()) {
+            pad.keep_up(&shown.view, field);
+        }
     }
 
     /// Takes it that a key or a select was taken, once whether the next are for the view alone is
@@ -705,9 +761,10 @@ impl Viewer {
         }
     }
 
-    /// The target under the gaze, in the view as last drawn.
+    /// The target under the gaze, in the view as last drawn: none under the keys on the screen.
     fn gazed(&self) -> Option<Target> {
-        self.shown.as_ref()?.view.target(self.gaze?)
+        let gaze = self.gaze.filter(|&gaze| !self.pad.as_ref().is_some_and(|pad| pad.holds(gaze)))?;
+        self.shown.as_ref()?.view.target(gaze)
     }
 
     /// Draws the view again if what is kept of it changed: whether it did.
@@ -715,6 +772,7 @@ impl Viewer {
         self.kept.look_at(self.gazed());
         let Some(shown) = self.shown.as_mut().filter(|_| self.kept.changed()) else { return false };
         shown.view = shown.layout.draw(&mut self.kept);
+        self.keep_pad();
         true
     }
 
@@ -753,6 +811,7 @@ impl Viewer {
     /// Hands over the view as last drawn, `ended` if it did, its volumes drawn on it; or a
     /// notice, if it ended before it was drawn.
     fn hand_over(&mut self, ended: bool) {
+        self.pad.take_if(|_| ended);
         let drawn = self.volumes_drawn();
         let cut = self.left_out(&drawn);
         let shown = match &self.shown {
@@ -763,6 +822,7 @@ impl Viewer {
                     // A spinner that turns would say that the app works.
                     levels.iter_mut().for_each(|level| level.moving.clear());
                 }
+                levels.extend(self.pad.as_ref().map(|pad| pad.level(self.panel)));
                 Shown { levels: levels.into(), boxes: drawn.boxes.into() }
             }
             None => notice(self.panel, &format!("{} stopped before it showed anything", self.app)),
@@ -800,7 +860,9 @@ impl Viewer {
     /// The boxes of the volumes that show in the view as last drawn, on its panel.
     fn volumes_drawn(&self) -> spatial::Drawn {
         let shown = self.shown.as_ref().map_or(&[][..], |shown| shown.view.volumes());
-        self.volumes.draw(shown, &scene::panel(self.panel))
+        let covered = |rect| self.pad.as_ref().is_some_and(|pad| pad.covers(rect));
+        let shown: Vec<_> = shown.iter().copied().filter(|&(_, rect)| !covered(rect)).collect();
+        self.volumes.draw(&shown, &scene::panel(self.panel))
     }
 
     /// Whether content was left out of the view as last drawn, with the boxes of
@@ -899,7 +961,7 @@ pub(crate) mod tests {
     use std::ops::ControlFlow;
 
     use glasses::Quat;
-    use panels::{Part, Rect, Way};
+    use panels::{Part, Way};
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair};
     use s4_conduit::{
         Server,
@@ -913,7 +975,10 @@ pub(crate) mod tests {
         },
     };
 
-    use crate::scene::{Scene, tests::on};
+    use crate::{
+        pad::tests::at,
+        scene::{PAD, Scene, tests::on},
+    };
 
     /// A count, a + button, and a text of `long` bytes, if any.
     #[derive(Default)]
@@ -1117,7 +1182,8 @@ pub(crate) mod tests {
         let levels = levels(0, &"W".repeat(2 * CHROME_QUADS), &view, None);
         let vertices: usize = levels.iter().map(|level| level.solid.len() + level.ink.len()).sum();
         assert!(view.cut());
-        assert_eq!(vertices + 6 * 128, (scene::MAX_VERTICES - 12) / PANELS);
+        let views = scene::MAX_VERTICES - 6 * (panels::max_quads(PAD) + 2);
+        assert_eq!(vertices + 6 * 128, views / PANELS);
     }
 
     /// With no view at all, the first panel says that nothing is open. A view speaks for
@@ -1318,7 +1384,7 @@ pub(crate) mod tests {
 
         /// Presses the glasses' select with the gaze at `point`.
         fn select(&mut self, point: [u16; 2]) {
-            self.viewer.input(&mut self.client, [Input::Select(gaze_at(point))], Instant::now()).unwrap();
+            self.viewer.input(&mut self.client, [Input::Select(gaze_at(point), None)], Instant::now()).unwrap();
             self.viewer.report(&mut self.client).unwrap();
         }
 
@@ -1858,7 +1924,7 @@ pub(crate) mod tests {
         let mut steps = Steps::new(demo.clone());
         let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
         let select = |steps: &mut Steps, point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point))], now).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point), None)], now).unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
@@ -1886,7 +1952,7 @@ pub(crate) mod tests {
             targets.filter(|(_, shown)| shown.is_some()).copied().collect::<Vec<_>>()
         };
         let mut select = |point: [u16; 2]| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point))], now).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(point), None)], now).unwrap();
             steps.settle();
             shown(&steps)
         };
@@ -2170,7 +2236,7 @@ pub(crate) mod tests {
             steps.viewer.kept.focus()
         };
         let select = |steps: &mut Steps, at| {
-            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(at))], start).unwrap();
+            steps.viewer.input(&mut steps.client, [Input::Select(gaze_at(at), None)], start).unwrap();
             steps.settle();
             steps.viewer.kept.focus()
         };
@@ -2219,6 +2285,198 @@ pub(crate) mod tests {
         }
 
         fn update(&mut self, _: (), _: &mut Cx<()>) {}
+    }
+
+    /// A name and a password. It asks something, in a dialog, once that is two characters long,
+    /// until it is answered.
+    #[derive(Clone, Default)]
+    pub(crate) struct Joins(Arc<Mutex<Joining>>);
+
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Joining {
+        name: String,
+        password: String,
+        answered: bool,
+    }
+
+    #[derive(Clone)]
+    pub(crate) enum Join {
+        Name(String),
+        Password(String),
+        Answer,
+    }
+
+    impl App for Joins {
+        type Message = Join;
+
+        fn view(&self, _context: &ViewContext) -> s4_rui::View<Join> {
+            let Joining { name, password, answered } = self.0.lock().unwrap().clone();
+            let long = password.len() == 2;
+            let secret = view::field(password, Join::Password).password();
+            let labelled = |label, field: s4_rui::Node<Join>| view::form_field(field).label(view::text(label));
+            let form = view::column()
+                .padding(1.0)
+                .gap(1.0)
+                .child(view::text("Join the seed library"))
+                .child(labelled("Your name", view::field(name, Join::Name).into()))
+                .child(labelled("Password", secret.into()))
+                .child(view::button("Join", Join::Answer));
+            let ask = || view::dialog().header(view::text("Is it yours?")).footer(view::button("Yes", Join::Answer));
+            s4_rui::View::new(if long && !answered { form.child(ask().build()) } else { form })
+        }
+
+        fn update(&mut self, join: Join, _cx: &mut Cx<Join>) {
+            let mut joining = self.0.lock().unwrap();
+            match join {
+                Join::Name(name) => joining.name = name,
+                Join::Password(password) => joining.password = password,
+                Join::Answer => joining.answered = true,
+            }
+        }
+    }
+
+    impl Steps {
+        /// Now, or once a press is no more taken for a second one of the last.
+        fn past_deaf(&self) -> Instant {
+            self.viewer.deaf.unwrap_or_else(Instant::now)
+        }
+
+        /// Presses the glasses' button on the `n`th target, with no keyboard there.
+        fn press(&mut self, n: usize) {
+            let select = Input::Select(gaze_at(self.target(n).1), Some(Keymap::default()));
+            let now = self.past_deaf();
+            self.viewer.input(&mut self.client, [select], now).unwrap();
+            self.viewer.report(&mut self.client).unwrap();
+        }
+
+        /// Presses the keys on the screen of these `labels`, and lets the app answer each.
+        fn tap(&mut self, labels: &[&str]) {
+            for label in labels {
+                let (gaze, now) = (at(self.viewer.pad.as_ref().unwrap(), label), self.past_deaf());
+                self.viewer.shared.waiting.store(1, Ordering::Relaxed);
+                self.viewer.input(&mut self.client, [Input::Select(gaze, None)], now).unwrap();
+                assert_eq!(self.viewer.shared.waiting.load(Ordering::Relaxed), 0, "{label}");
+                self.viewer.report(&mut self.client).unwrap();
+                self.settle();
+                self.lay_out();
+            }
+        }
+
+        /// The keys on the screen, as handed over: the last level, if it is theirs.
+        fn pad(&self) -> Option<Level> {
+            let (last, pad) = (lock(&self.viewer.shared).shown.levels.last().cloned(), self.viewer.pad.as_ref()?);
+            last.filter(|last| *last == pad.level(0))
+        }
+    }
+
+    /// With the glasses alone, a press of a field opens keys, whose presses type in it, a
+    /// capital and a digit too, until Done; in a password too, which shows as dots.
+    #[test]
+    fn a_name_and_a_password_are_typed_with_the_glasses() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        assert!(steps.pad().is_none());
+        steps.press(0);
+        let name = steps.viewer.kept.focus();
+        assert!(steps.pad().is_some());
+        steps.tap(&["Shift", "R", "o", "x", "Delete", "s", " ", "123", "2", "abc", "a"]);
+        assert_eq!(joins.0.lock().unwrap().name, "Ros 2a");
+        assert!(shows(&steps, "Ros 2a") && steps.pad().is_some());
+        assert_eq!((steps.viewer.kept.focus(), steps.viewer.kept.typing()), (name, true));
+        steps.tap(&["Done"]);
+        assert!(steps.viewer.pad.is_none() && !steps.viewer.kept.typing());
+        assert_eq!(steps.viewer.kept.focus(), name);
+
+        steps.press(1);
+        steps.tap(&["b", "e", "e"]);
+        assert_eq!(joins.0.lock().unwrap().password, "bee");
+        assert!(shows(&steps, "•••") && !shows(&steps, "bee"));
+        steps.tap(&["Enter"]);
+        assert!(steps.viewer.pad.is_none());
+    }
+
+    /// A second press of the glasses' button right after the one that ended the typing presses
+    /// nothing of what was under the keys; one after that does.
+    #[test]
+    fn a_second_press_of_done_does_nothing() {
+        let mut steps = Steps::new(Joins::default());
+        let (field, at_field) = steps.target(0);
+        steps.press(0);
+        steps.tap(&["Done"]);
+        let ended = steps.viewer.deaf.unwrap() - DEAF;
+        for (after, typing) in [(DEAF / 2, false), (DEAF, true)] {
+            let select = Input::Select(gaze_at(at_field), Some(Keymap::default()));
+            steps.viewer.shared.waiting.store(1, Ordering::Relaxed);
+            steps.viewer.input(&mut steps.client, [select], ended + after).unwrap();
+            assert_eq!(steps.viewer.shared.waiting.load(Ordering::Relaxed), 0);
+            assert_eq!((steps.viewer.kept.typing(), steps.viewer.kept.focus()), (typing, Some(field)));
+        }
+    }
+
+    /// While a dialog that came is over the field, the keys are in front of it, and type; once
+    /// they are done it can be pressed.
+    #[test]
+    fn the_keys_stay_in_front_of_a_dialog() {
+        let joins = Joins::default();
+        let mut steps = Steps::new(joins.clone());
+        steps.press(1);
+        let password = steps.viewer.kept.focus();
+        steps.tap(&["b", "e"]);
+        let pad = steps.pad().unwrap();
+        let near = |level: &Level| level.solid.iter().map(|vertex| vertex.at[2]).fold(f32::MIN, f32::max);
+        let shown = lock(&steps.viewer.shared).shown.clone();
+        assert!(shown.levels[..2].is_sorted_by(|page, dialog| near(page) < near(dialog)));
+        assert!(near(&shown.levels[1]) < near(&pad));
+        steps.tap(&["Shift", "E"]);
+        assert_eq!(joins.0.lock().unwrap().password, "beE");
+        assert_eq!(steps.viewer.kept.focus(), password);
+        steps.tap(&["Delete", "Done"]);
+        assert!(steps.viewer.pad.is_none());
+        assert!(!steps.viewer.kept.typing());
+        steps.press(4);
+        steps.settle();
+        assert!(joins.0.lock().unwrap().answered);
+    }
+
+    /// They open for no keyboard's user, nor for what is no field, and go once a key is typed
+    /// on one, a target elsewhere is pressed, the user leaves, or the view ends.
+    #[test]
+    fn the_keys_go_with_what_they_are_for() {
+        let mut steps = Steps::new(Joins::default());
+        steps.select(steps.target(0).1);
+        assert!(steps.viewer.kept.typing() && steps.viewer.pad.is_none());
+        steps.keys(&[Key::Escape]);
+        steps.press(2);
+        assert!(steps.viewer.pad.is_none());
+        let goes: [fn(&mut Steps); 4] = [
+            |steps| steps.keys(&[Key::Char('a')]),
+            |steps| steps.press(0),
+            |steps| steps.viewer.input(&mut steps.client, [Input::StopTyping], Instant::now()).unwrap(),
+            |steps| steps.viewer.hand_over(true),
+        ];
+        for (n, goes) in goes.iter().enumerate() {
+            steps.press(1);
+            assert!(steps.pad().is_some(), "{n}");
+            let typed_in = steps.viewer.kept.focus();
+            goes(&mut steps);
+            // A press of another field opens them for that.
+            assert_eq!(steps.pad().is_some(), n == 1, "{n}");
+            assert_eq!(steps.viewer.kept.focus() != typed_in, n == 1);
+            steps.keys(&[Key::Escape]);
+        }
+    }
+
+    /// A box of a volume does not show through the keys that cover it.
+    #[test]
+    fn the_keys_cover_a_volume() {
+        let mut steps = Steps::new(Spinner::default());
+        let [(_, volume)] = steps.viewer.shown.as_ref().unwrap().view.volumes()[..] else { panic!("no volume") };
+        for (field, boxes) in [([[0.0; 2], volume[0]], 0), (volume, 1)] {
+            let pad = Pad::new(Keymap::default(), field);
+            assert_eq!(pad.covers(volume), boxes == 0);
+            steps.viewer.pad = Some(pad);
+            assert_eq!(steps.viewer.volumes_drawn().boxes.len(), boxes);
+        }
     }
 
     /// The views of two apps, each with a field, shown.
@@ -2308,7 +2566,7 @@ pub(crate) mod tests {
         two.keys(1, &typing("b"));
         two.gets(1, "b", 0);
         // Where no view is.
-        two.views.select(2, two.field);
+        two.views.select(2, two.field, None);
         two.keys(0, &typing("s"));
         two.gets(0, "secrets", 1);
         two.keys(1, &[Key::BackTab]);
@@ -2316,6 +2574,21 @@ pub(crate) mod tests {
         two.keys(1, &[Key::Enter]);
         two.gets(0, "pass", 2);
         two.gets(1, "b", 0);
+    }
+
+    /// The keys on the screen stay with the view they type in while the head is turned to
+    /// another, until a select there.
+    #[test]
+    fn the_keys_go_as_the_user_goes_to_another_view() {
+        let mut two = Two::new();
+        let count = |shown: &Frame| [0, 1].map(|panel| levels_on(shown, panel).unwrap().len());
+        two.views.select(0, two.field, Some(Keymap::default()));
+        two.until(|_, shown| count(shown) == [2, 1]);
+        two.views.gaze(1, Some(two.field));
+        two.taken();
+        assert_eq!(count(&two.views.shown()), [2, 1]);
+        two.views.select(1, two.field, Some(Keymap::default()));
+        two.until(|_, shown| count(shown) == [1, 2]);
     }
 
     /// After Escape the keys go to the view ahead, however soon, and after Enter once its view
@@ -2366,7 +2639,7 @@ pub(crate) mod tests {
                 let to = on.unwrap_or(ahead);
                 match does {
                     0 => {
-                        two.views.select(ahead, two.field);
+                        two.views.select(ahead, two.field, None);
                         on = Some(ahead);
                     }
                     1 => {
@@ -2407,7 +2680,7 @@ pub(crate) mod tests {
                 let mut two = Two::new();
                 two.on_fields();
                 two.keys(from, &typing("x"));
-                two.views.select(to, two.field);
+                two.views.select(to, two.field, None);
                 two.keys(ahead, &typing("secret"));
                 two.keys(ahead, &[Key::Enter]);
                 two.gets(to, "secret", 1);
@@ -2432,18 +2705,18 @@ pub(crate) mod tests {
             while view.inputs.give(Input::Gaze(None)) {}
             match key {
                 Some(key) => views.key(ahead, key, false),
-                None => views.select(ahead, at),
+                None => views.select(ahead, at, None),
             }
             assert_eq!(views.lost, lost);
             while !inputs.take().unwrap().is_empty() {}
             if back {
-                views.select(0, at);
+                views.select(0, at, None);
             } else if views.lost {
                 views.key(0, Key::Char('p'), false);
             }
             views.gaze(1, None);
             views.gaze(1, None);
-            assert_eq!(inputs.take().unwrap(), [if back { Input::Select(at) } else { Input::StopTyping }]);
+            assert_eq!(inputs.take().unwrap(), [if back { Input::Select(at, None) } else { Input::StopTyping }]);
         }
     }
 
@@ -2528,7 +2801,7 @@ pub(crate) mod tests {
                     two.take();
                 }
                 let at = two.steps[1].target(0).1;
-                two.views.select(on, gaze_at(at));
+                two.views.select(on, gaze_at(at), None);
             } else {
                 two.keys(last, &[Key::Escape]);
                 assert_eq!(two.inputs[1].take().unwrap(), []);
@@ -2687,7 +2960,7 @@ pub(crate) mod tests {
                 two.keys(1, &typing("cret"));
                 two.keys(1, &[Key::Tab, Key::Enter, Key::Char('c')]);
                 if select {
-                    two.views.select(1, two.field);
+                    two.views.select(1, two.field, None);
                 } else {
                     two.keys(1, &[Key::Escape]);
                 }
@@ -3418,6 +3691,19 @@ pub(crate) mod tests {
         let mut levels = levels(0, "app", &view, status(false, view.cut()));
         go(&mut levels, &view, &places, Duration::ZERO);
         Shown { levels: levels.into(), boxes: Arc::default() }
+    }
+
+    /// The keys on the screen over `Joins`: by its name or its password, once `labels` were
+    /// pressed, as `orientation` turns the head, all risen to where it rests.
+    pub(crate) fn tapped(field: usize, labels: &[&str], orientation: glasses::Quat) -> Shown {
+        let mut steps = Steps::new(Joins::default());
+        steps.press(field);
+        steps.tap(labels);
+        let gaze = Input::Gaze(scene::gaze(orientation, 0));
+        steps.viewer.input(&mut steps.client, [gaze], Instant::now()).unwrap();
+        let mut shown = lock(&steps.viewer.shared).shown.clone();
+        shown.levels = shown.levels.iter().map(|level| Level { rose: Went::default(), ..level.clone() }).collect();
+        shown
     }
 
     /// A view on the first panel whose app stopped, as a frame shows it.
