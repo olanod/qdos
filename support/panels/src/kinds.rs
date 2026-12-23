@@ -21,15 +21,27 @@ mod alert;
 mod app_shell;
 mod avatar;
 mod badge;
+mod breadcrumb;
 mod button;
 mod card;
+mod choice;
+mod folds;
 mod form_field;
 mod listbox;
 mod looks;
+mod pagination;
 mod progress;
 mod props;
+mod radio;
+mod rating;
+mod segmented;
 mod skeleton;
+mod slider;
+mod splitter;
 mod status_bar;
+mod stepper;
+mod steps;
+mod tabs;
 mod toggle;
 
 /// How wide a separator is, in pixels: as a border.
@@ -62,13 +74,13 @@ impl Tree {
             CoreWidget::Field => self.other(node, at),
             CoreWidget::Checkbox => self.checkbox(node, at),
             CoreWidget::Switch => self.switch(node, at),
-            CoreWidget::Radio => self.other(node, at),
-            CoreWidget::Slider => self.other(node, at),
-            CoreWidget::Rating => self.other(node, at),
+            CoreWidget::Radio => self.radio(node, at),
+            CoreWidget::Slider => self.slider(node, at),
+            CoreWidget::Rating => self.rating(node, at),
             CoreWidget::Select => self.other(node, at),
-            CoreWidget::Segmented => self.other(node, at),
+            CoreWidget::Segmented => self.segmented(node, at),
             CoreWidget::Menu => self.other(node, at),
-            CoreWidget::Pagination => self.other(node, at),
+            CoreWidget::Pagination => self.pagination(node, at),
             CoreWidget::Badge => self.badge(node, at),
             CoreWidget::Spinner => self.spinner(node, at),
             CoreWidget::Progress => self.progress(node, at),
@@ -84,13 +96,13 @@ impl Tree {
             CoreWidget::Popover => self.other(node, at),
             CoreWidget::Tooltip => self.other(node, at),
             CoreWidget::FormField => self.form_field(node, at),
-            CoreWidget::Accordion => self.other(node, at),
-            CoreWidget::Tree => self.other(node, at),
-            CoreWidget::Breadcrumb => self.other(node, at),
-            CoreWidget::Steps => self.other(node, at),
+            CoreWidget::Accordion => self.accordion(node, at),
+            CoreWidget::Tree => self.tree(node, at),
+            CoreWidget::Breadcrumb => self.breadcrumb(node, at),
+            CoreWidget::Steps => self.steps(node, at),
             CoreWidget::Card => self.card(node, at),
-            CoreWidget::Splitter => self.other(node, at),
-            CoreWidget::Tabs => self.other(node, at),
+            CoreWidget::Splitter => self.splitter(node, at),
+            CoreWidget::Tabs => self.tabs(node, at),
             CoreWidget::Table => self.other(node, at),
             CoreWidget::Listbox => self.listbox(node, at),
             CoreWidget::Term => self.other(node, at),
@@ -195,8 +207,7 @@ impl Tree {
     /// layout is full.
     fn children(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         node.children.iter().try_for_each(|child| {
-            let header = child.slot.as_ref().is_some_and(|slot| slot.as_str() == "header");
-            self.node(child, if header { at.look(HEADING, Role::Text) } else { at })
+            self.node(child, if child.slot() == Some("header") { at.look(HEADING, Role::Text) } else { at })
         })
     }
 

@@ -34,6 +34,8 @@ const BELOW: u32 = 64;
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
+        ("accordion", drawn_as(accordion(), None)),
+        ("accordion-focused", drawn_as(accordion(), Some(2))),
         ("alerts", drawn_as(alerts(), None)),
         ("app-shell", drawn_as(app(1), None)),
         ("app-shell-long", drawn_as(app(6), None)),
@@ -52,16 +54,32 @@ fn views_are_drawn_as_pictures() {
         ("list-waiting", typed(lazy(), None, &[Key::PageDown; 8])),
         ("list-in-a-page", typed(guide(), Some(4), &[Key::Down; 3])),
         ("others", drawn_as(others(), None)),
+        ("pagination", drawn_as(pagination(), None)),
+        ("pagination-focused", drawn_as(pagination(), Some(9))),
         ("progress", drawn_as(progress(), None)),
+        ("radio", drawn_as(radio(), None)),
+        ("radio-focused", drawn_as(radio(), Some(2))),
+        ("rating", drawn_as(rating(), None)),
+        ("segmented", drawn_as(segmented(), None)),
+        ("segmented-focused", drawn_as(segmented(), Some(1))),
         ("separators", drawn_as(separators(), None)),
         ("skeletons", drawn_as(skeletons(), None)),
+        ("sliders", drawn_as(sliders(), None)),
+        ("sliders-focused", drawn_as(sliders(), Some(3))),
         ("spinners", drawn_as(spinners(), None)),
+        ("splitter", drawn_as(splitter(), None)),
         ("status-bars", drawn_as(status_bars(), None)),
+        ("tabs", drawn_as(tabs(), None)),
+        ("tabs-focused", drawn_as(tabs(), Some(11))),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
         ("toggles-checkbox-focused", drawn_as(toggles(), Some(0))),
         ("toggles-switch-focused", drawn_as(toggles(), Some(3))),
+        ("trails", drawn_as(trails(), None)),
+        ("trails-focused", drawn_as(trails(), Some(1))),
+        ("tree", drawn_as(tree(), None)),
+        ("tree-focused", drawn_as(tree(), Some(4))),
         ("volume", at_rest().0),
     ];
     for (name, shown) in views {
@@ -377,6 +395,136 @@ fn form() -> Node<()> {
         .child(
             field("Name", view::field("Ada Moss", |_| ()).into()).hint(view::text("As it is on your ticket.")).build(),
         )
+        .into()
+}
+
+/// `control` under its name.
+fn named(name: &str, control: impl Into<Node<()>>) -> NodeBuilder<()> {
+    view::column().gap(0.5).text(name).child(control)
+}
+
+fn radio() -> Node<()> {
+    let friends = vec!["Only you", "Your friends", "Anyone with the link, once you have let them in"];
+    let kept = vec!["On this device", "On all your devices"];
+    page("Privacy")
+        .child(named("Who can see your playlists", view::radio(friends, 1, |_| ())))
+        .child(named("Where your music is kept", view::radio(kept, 0, |_| ())))
+        .into()
+}
+
+fn segmented() -> Node<()> {
+    page("Workshop")
+        .child(named("Wood", view::segmented(["Oak", "Pine", "Birch", "Ash"], 1, |_| ())))
+        .child(named("Finish", view::segmented(["Oiled", "Waxed", "Painted"], 0, |_| ())))
+        .child(named("Drill speed", view::segmented(["Slow", "Medium", "Fast"], 2, |_| ())))
+        .row(|row| {
+            let views = view::segmented(["Day", "Week", "Month"], 1, |_| ());
+            row.gap(1.0)
+                .button("Today", ())
+                .child(views)
+                .child(view::button("Book", ()).variant(ButtonVariant::Primary))
+        })
+        .into()
+}
+
+fn sliders() -> Node<()> {
+    let slider = |name: &'static str, shown: &'static str, slider| {
+        let names = view::row().gap(2.0).text(name).child_in("value", view::text(shown)).unwrap();
+        view::column().gap(0.5).child(names).child(slider)
+    };
+    page("Sound and light")
+        .child(slider("Volume", "63%", view::slider(0.0, 100.0, 63.0, 1.0, |_| ())))
+        .child(slider("Brightness", "5 of 8", view::slider(1.0, 8.0, 5.0, 1.0, |_| ())))
+        .child(slider("Balance", "In the middle", view::slider(-1.0, 1.0, 0.0, 0.0, |_| ())))
+        .child(slider("Bass", "Off", view::slider(0.0, 1.0, 0.0, 0.1, |_| ())))
+        .into()
+}
+
+fn rating() -> Node<()> {
+    page("How was your trip?")
+        .child(named("The hotel", view::rating(5, 4, |_| ())))
+        .child(named("The food", view::rating(5, 0, |_| ())))
+        .child(named("The way there", view::rating(10, 10, |_| ())))
+        .row(|row| row.gap(1.0).child(view::button("Send", ()).variant(ButtonVariant::Primary)).button("Not now", ()))
+        .into()
+}
+
+fn pagination() -> Node<()> {
+    page("Seed library")
+        .child(named("Beans", view::pagination(4, 0, |_| ())))
+        .child(named("Tomatoes", view::pagination(20, 1, |_| ())))
+        .child(named("Flowers", view::pagination(248, 117, |_| ())))
+        .child(named("Trees", view::pagination(20, 19, |_| ())))
+        .into()
+}
+
+fn tabs() -> Node<()> {
+    let panel = view::column()
+        .gap(1.0)
+        .text("The paint is on the top shelf, and the brushes are in the drawer under it.")
+        .row(|row| row.gap(1.0).button("Chalk white", ()).button("Moss green", ()).button("Brick red", ()));
+    let open = view::tabs(
+        vec!["Packing list", "Tickets.pdf", "Untitled"],
+        1,
+        view::text("Two seats by the window, leaving at 9:40."),
+        |_| (),
+    );
+    page("Workshop")
+        .child(view::tabs(vec!["Plans", "Wood", "Tools", "Paint", "Orders"], 3, panel, |_| ()).build().grow(0.0))
+        .child(open.on_close(|_| ()).build())
+        .into()
+}
+
+fn accordion() -> Node<()> {
+    let sharing = view::column()
+        .gap(1.0)
+        .text("Your friends see the playlists you share, and never what you listen to.")
+        .row(|row| row.gap(1.0).button("Change what you share", ()).button("Stop", ()));
+    page("Help")
+        .child(
+            view::accordion()
+                .section("Can I listen without a network?", false, view::text(""), ())
+                .section("Who sees my playlists?", true, sharing.into(), ())
+                .section("Where is my music kept?", false, view::text(""), ())
+                .section("How do I move to another device?", false, view::text(""), ())
+                .build(),
+        )
+        .into()
+}
+
+fn tree() -> Node<()> {
+    let item = |name: &'static str| view::tree_item(name, ());
+    let beds = [item("Beans.txt"), item("Tomatoes.txt").selected(true), item("Squash.txt")];
+    let garden =
+        [item("Beds").expanded(true).children(beds), item("Photos").children([item("May.jpg")]), item("Watering.csv")];
+    let tree = view::tree()
+        .node(item("Garden").expanded(true).children(garden))
+        .node(item("House").children([item("Roof.txt")]))
+        .node(item("Read me.txt"));
+    page("Files").child(tree.build()).into()
+}
+
+fn trails() -> Node<()> {
+    let steps = |at| view::steps(at).step("Dates", ()).step("Hotel", ()).step("Tickets", ()).step("Pay", ()).build();
+    page("A new trip")
+        .child(view::breadcrumb("Home", ()).crumb("Trips", ()).crumb("Spring", ()).crumb("Lisbon", ()).build())
+        .child(steps(1))
+        .text("Choose where you stay.")
+        .child(steps(0))
+        .child(steps(3))
+        .into()
+}
+
+fn splitter() -> Node<()> {
+    let items = ["Beans", "Tomatoes", "Squash", "Radishes"].map(ListItem::new).to_vec();
+    let about = view::column()
+        .gap(1.0)
+        .text("Tomatoes")
+        .text("Sown in March and planted out in May. They want sun, and water at the root in the morning.");
+    let notes = view::column().gap(1.0).text("Last watered today at 7:10").button("Water now", ());
+    let right = view::splitter(about, notes, 0.6, 0.1, |_| ()).vertical().build();
+    page("Beds")
+        .child(view::splitter(view::list(items, |_| ()).selected(1).build(), right, 0.35, 0.1, |_| ()).build())
         .into()
 }
 

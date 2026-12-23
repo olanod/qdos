@@ -4,6 +4,8 @@
 
 use s4_protocol::{Identifier, NodeId, UiEvent, Value};
 
+use crate::Key;
+
 /// A part of a node, for the gaze or the keys to be on and press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -18,6 +20,12 @@ pub enum Part {
     /// The choice at an index, of all that the node has, as a list's row: an event names
     /// the node, and says the index.
     Item(u64),
+    /// What closes the item at an index.
+    Close(u64),
+    /// What takes the node's value down, or back.
+    Less,
+    /// What takes it up, or on.
+    More,
     /// What scrolls the node, a scroll, that way.
     Scroll(Way),
 }
@@ -47,10 +55,46 @@ pub(crate) struct Press {
 pub(crate) enum Does {
     /// Activates its node.
     Activate,
-    /// Chooses its item, by its node's action of this name, with the item's index.
+    /// Chooses its item, or closes it, by its node's action of this name, with the item's
+    /// index.
     Choose(&'static str),
     /// Turns its node off if it is on, or else on, by [`TOGGLE`].
     Toggle,
+    /// Sends its node's value a step from where it is, up if it is [`Part::More`] and else
+    /// down, unless it is at that end.
+    Step(Step),
+}
+
+/// A step of a node's value to the next of the values it stops at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Step {
+    /// The action that gives the value.
+    pub by: &'static str,
+    pub min: f64,
+    pub max: f64,
+    /// How far apart the stops are, from the least value on; the greatest is one too.
+    pub every: f64,
+    /// How far apart they are for ↑ and ↓, if these keys step.
+    pub fine: Option<f64>,
+    /// Whether the value is a whole number, not negative.
+    pub whole: bool,
+}
+
+impl Step {
+    /// How near a stop a value is at it, in steps: values are sums, and rounded.
+    pub const NEAR: f64 = 1e-3;
+
+    /// By one, from none to `max`.
+    pub fn count(by: &'static str, max: u64) -> Self {
+        Step { by, min: 0.0, max: max as f64, every: 1.0, fine: None, whole: true }
+    }
+
+    /// The stop after `value`, on the way `up` or down.
+    fn after(&self, value: f64, up: bool) -> f64 {
+        let steps = (value - self.min) / self.every;
+        let stop = if up { (steps + Self::NEAR).floor() + 1.0 } else { (steps - Self::NEAR).ceil() - 1.0 };
+        (self.min + stop * self.every).max(self.min).min(self.max)
+    }
 }
 
 /// The action that turns a node on or off. It says which as a bool, kept as 1 or 0.
@@ -70,14 +114,31 @@ impl Press {
         Press { selected, ..self }
     }
 
+    /// What `key` presses while the focus is on it: it, or a fine step up or down of its
+    /// node's value.
+    pub fn by(&self, key: Key) -> Option<Self> {
+        let (part, step, every) = match (key, self.does) {
+            (Key::Enter | Key::Space, _) => return Some(self.clone()),
+            (Key::Up, Does::Step(step)) => (Part::More, step, step.fine?),
+            (Key::Down, Does::Step(step)) => (Part::Less, step, step.fine?),
+            _ => return None,
+        };
+        Some(Press::new(self.target.node, part, Does::Step(Step { every, ..step })))
+    }
+
     /// What pressing it sends the app, while its node shows `value`, if any.
     pub fn event(&self, value: Option<f64>) -> Option<UiEvent> {
         let Target { node, part } = self.target;
         let act = |name, value| Some(UiEvent::Action { node, name: Identifier::new(name).ok()?, value });
         match (self.does, part) {
             (Does::Activate, _) => Some(UiEvent::Activate { node }),
-            (Does::Choose(name), Part::Item(index)) => act(name, Value::from(index)),
+            (Does::Choose(name), Part::Item(index) | Part::Close(index)) => act(name, Value::from(index)),
             (Does::Choose(_), _) => None,
+            (Does::Step(step), part) => {
+                let to = step.after(value?, part == Part::More);
+                let sent = if step.whole { Value::from(to as u64) } else { Value::float(to).ok()? };
+                act(step.by, sent).filter(|_| value != Some(to))
+            }
             (Does::Toggle, _) => act(TOGGLE, Value::Bool(value != Some(1.0))),
         }
     }
