@@ -955,7 +955,7 @@ pub(crate) mod tests {
 
         /// The last event the app acknowledged.
         fn acknowledged(&self) -> u64 {
-            self.client.documents().document().unwrap().input_ack
+            self.client.acknowledged()
         }
     }
 
