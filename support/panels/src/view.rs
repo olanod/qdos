@@ -9,9 +9,8 @@
 //! A view is drawn in levels, each on a plane of its own. A level's solid quads are
 //! drawn first, then its ink over them all: texts, icons and round corners, which the
 //! GPU samples and blends, at over ten times the cost of a solid quad. So a surface
-//! hides the surfaces under it, but not their text or their round corners: what is in a
-//! surface keeps clear of its corners, and what overlaps another belongs on a level of
-//! its own.
+//! over ink, as where one overlaps another, is all ink too, to hide it: what is in a
+//! surface keeps clear of its corners, to be cheap.
 //!
 //! Content is clipped to the panel and to the scrolls it is in, and only what shows
 //! is made. The shell keeps from one drawing to the next how far each scroll is
@@ -39,7 +38,7 @@ use crate::{
 /// each in all, so that a hostile document cannot have the GPU fill the panel
 /// hundreds of times. A panel full of text is inked less than once, and filled once
 /// by its background; what is on surfaces in surfaces, a few times.
-const MAX_PANELS_INKED: f32 = 3.0;
+const MAX_PANELS_INKED: f32 = 2.0;
 const MAX_PANELS_FILLED: f32 = 6.0;
 
 /// The panel's own surface, and how far beyond the panel it goes, so that a view that
@@ -89,12 +88,15 @@ pub struct Level {
     /// panel's pixels.
     pub raise: f32,
     /// Its opaque quads, all sampling the atlas at [`SOLID`], in painter's order; and
-    /// those drawn over them all, blended, in painter's order.
+    /// those drawn over them all, blended, in painter's order, some of them opaque.
     pub solid: Vec<Quad>,
     pub ink: Vec<Quad>,
     /// What is under a point, in painter's order: targets, and the surfaces that
     /// cover them.
     hits: Vec<(Rect, Option<Target>)>,
+    /// Where ink is: a rectangle for each text, and for each other quad. A surface over
+    /// any is ink too, as that ink would show over it.
+    inked: Vec<Rect>,
 }
 
 /// A layout drawn.
@@ -154,6 +156,8 @@ impl View {
 struct Pen {
     level: Level,
     clip: Rect,
+    /// Whether the surface being drawn is over ink.
+    over_ink: bool,
     quads_left: usize,
     ink_left: f32,
     solid_left: f32,
@@ -167,7 +171,7 @@ impl Pen {
             What::Scroll | What::Volume => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
             What::Text(text) => self.text(text, content[0]),
-            What::Icon(icon, role) => self.ink(Quad { rect, uv: icon.uv(), color: role.color() }),
+            What::Icon(icon, role) => self.mark(Quad { rect, uv: icon.uv(), color: role.color() }),
         }
     }
 
@@ -179,6 +183,8 @@ impl Pen {
         let ring = |role| focused.then_some(role);
         let fill = fill.or(border.map(|_| ground));
         let coats = [(ring(Role::Focus), RING), (ring(ground), RING_GAP), (border, BORDER), (fill, 0.0)];
+        let meets = |ink: &Rect| visible(intersect(inset(*ink, LAP), rect)).is_some();
+        self.over_ink = self.level.inked.iter().any(meets);
         let mut within = 0.0;
         for (role, width) in coats.into_iter().filter_map(|(role, width)| Some((role?, width))) {
             self.round(inset(rect, within), radius - within, role)?;
@@ -204,7 +210,7 @@ impl Pen {
             for (x, [from_x, to_x]) in [from_x, to_x].into_iter().zip(sides) {
                 let disc = Quad { rect: inset([[x, y]; 2], -radius), uv: ROUND, color };
                 if let Some(corner) = clipped(disc, [[from_x, from_y], [to_x, to_y]]) {
-                    self.ink(corner)?;
+                    self.mark(corner)?;
                 }
             }
         }
@@ -216,6 +222,8 @@ impl Pen {
     fn text(&mut self, text: &Text, [left, top]: [f32; 2]) -> Option<()> {
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
+        let [right, bottom] = [left + text.widest, top + text.lines.len() as f32 * line_height];
+        self.level.inked.push(intersect([[left, top], [right, bottom]], self.clip));
         // The first line in the clip; `as` takes what is not a number to 0.
         let first = ((clip_top - top) / line_height).floor().max(0.0) as usize;
         for (line, at) in (first..).map_while(|line| text.line(line).map(|at| (line, at))) {
@@ -231,13 +239,23 @@ impl Pen {
         Some(())
     }
 
-    /// Adds a solid quad, `rect` of `color`, as much of it as shows. None once the
-    /// view is full: of quads, or of the area they fill.
+    /// Adds a solid quad, `rect` of `color`, as much of it as shows; or as ink, over ink.
+    /// None once the view is full: of quads, or of the area they fill.
     fn solid(&mut self, rect: Rect, color: Color) -> Option<()> {
-        let Some(quad) = clipped(Quad { rect, uv: SOLID, color }, self.clip) else { return Some(()) };
+        let quad = Quad { rect, uv: SOLID, color };
+        if self.over_ink {
+            return self.mark(quad);
+        }
+        let Some(quad) = clipped(quad, self.clip) else { return Some(()) };
         spend(&mut self.quads_left, &mut self.solid_left, quad.rect)?;
         self.level.solid.push(quad);
         Some(())
+    }
+
+    /// Adds `quad` to the ink, and where it is.
+    fn mark(&mut self, quad: Quad) -> Option<()> {
+        self.level.inked.push(intersect(quad.rect, self.clip));
+        self.ink(quad)
     }
 
     /// Adds `quad` to the ink, as much of it as shows. None once the view is full: of
@@ -290,6 +308,7 @@ impl Layout {
         let mut pen = Pen {
             level: Level::default(),
             clip: around,
+            over_ink: false,
             quads_left: self.max_quads,
             ink_left: MAX_PANELS_INKED * area,
             solid_left: MAX_PANELS_FILLED * area,
@@ -352,7 +371,12 @@ impl Layout {
                     let up = up + offsets.get(i).copied().unwrap_or_default();
                     Inside { up, clip: intersect(clip, rect), scrolled: true, ground }
                 }
-                (What::Box(Surface { fill: Some(fill), .. }), _) => Inside { ground: *fill, ..within },
+                // What is in something to press is not drawn beside it.
+                (What::Box(surface), _) => Inside {
+                    clip: if item.target.is_some() { intersect(clip, rect) } else { clip },
+                    ground: surface.fill.unwrap_or(ground),
+                    ..within
+                },
                 _ => within,
             });
         }

@@ -63,7 +63,14 @@ fn a_surface_s_quads_are_its_shape() {
         ([[10.0, 20.0], [30.0, 80.0]], 90.0),
         ([[10.0, 20.0], [110.0, 80.0]], 0.0),
     ] {
-        let mut pen = Pen { level: Level::default(), clip: full, quads_left: 99, ink_left: 1e9, solid_left: 1e9 };
+        let mut pen = Pen {
+            level: Level::default(),
+            clip: full,
+            over_ink: false,
+            quads_left: 99,
+            ink_left: 1e9,
+            solid_left: 1e9,
+        };
         pen.round(rect, radius, Role::Accent).unwrap();
         let [[left, top], [right, bottom]] = rect;
         let r = radius.min((right - left) / 2.0).min((bottom - top) / 2.0);
@@ -116,6 +123,39 @@ fn what_covers_a_target_hides_it() {
     assert!(intersect(under, over)[1][1] > intersect(under, over)[0][1], "{under:?} {over:?}");
     let view = drawn(&layout, None);
     assert_eq!(view.target([10.0, (over[0][1] + under[1][1]) / 2.0]), None);
+    // And in what is drawn: nothing of the first comes after the second's surface.
+    let quads = all(&view);
+    let last = |role: Role| quads.iter().rposition(|quad| quad.color == role.color()).unwrap();
+    let surface = quads.iter().position(|quad| quad.color == Role::Surface.color()).unwrap();
+    assert!([Role::Border, Role::Raised, Role::Text].into_iter().all(|role| last(role) < surface), "{quads:?}");
+    assert!(last(Role::Surface) < quads.iter().position(|quad| quad.color == Role::Faint.color()).unwrap());
+}
+
+/// Surfaces beside each other, or in each other, are solid but for their corners: only
+/// what is over ink is blended.
+#[test]
+fn surfaces_are_solid_unless_over_ink() {
+    let rows = view::list(["a", "b"].map(ListItem::new).to_vec(), |_| ()).selected(1).build();
+    let layout = laid_out(&document(view::column().row(|row| row.button("On", ()).button("Off", ())).child(rows)));
+    for focus in layout.items.iter().map(|item| item.target) {
+        let view = drawn(&layout, focus);
+        assert!(level(&view).ink.iter().all(|quad| quad.uv[0] != quad.uv[1]));
+    }
+}
+
+/// A label too long for its button does not show beside it, nor over the next one.
+#[test]
+fn a_label_stays_in_its_button() {
+    let button = |label: &str| view::button(label, ()).build().width_units(8.0);
+    let row = ["Save", "Configuration", "Close"].into_iter().fold(view::row(), |row, label| row.child(button(label)));
+    let layout = laid_out(&document(row));
+    let [[left, _], [right, _]] = around(&layout, "Configuration").rect;
+    assert!(rect_of(&layout, "Configuration")[1][0] > right);
+    let view = drawn(&layout, None);
+    let glyphs = level(&view).ink.iter().filter(|quad| quad.color == Role::Text.color()).skip("Save".len());
+    let (inside, after): (Vec<&Quad>, Vec<&Quad>) = glyphs.partition(|quad| quad.rect[0][0] < right);
+    assert!(inside.iter().all(|quad| quad.rect[0][0] >= left && quad.rect[1][0] <= right), "{inside:?}");
+    assert_eq!(after.len(), "Close".len());
 }
 
 /// The 100 planets of the demo's list, a list taller than the panel, with the 50th
@@ -144,10 +184,11 @@ fn a_tall_list_scrolls_to_its_focus() {
         let mut shown = |focus| {
             let view = layout.draw(focus, &mut scrolls);
             assert_in_panel(&view);
-            // No glyph of the list is outside it.
-            let glyphs = level(&view).ink.iter().filter(|quad| quad.color == Role::Text.color());
-            let outside = |quad: &&Quad| quad.rect[0][1] < LINE - 0.5 || quad.rect[1][1] > HEIGHT - LINE + 0.5;
-            assert_eq!(glyphs.filter(outside).count(), "Title".len() + "Selected:Item50".len());
+            // Nothing of the list is outside it: only the panel's surface, and the texts.
+            let quads =
+                all(&view).into_iter().filter(|quad| intersect(quad.rect, [[0.0; 2], [WIDTH, HEIGHT]]) == quad.rect);
+            let outside = |quad: &Quad| quad.rect[0][1] < LINE - 0.5 || quad.rect[1][1] > HEIGHT - LINE + 0.5;
+            assert_eq!(quads.filter(outside).count(), "Title".len() + "Selected:Item50".len());
             rows(&view)
         };
         let row = |index| Some(Target::Row { list, index });
@@ -453,14 +494,15 @@ fn flat(count: u64) -> WidgetInstance {
     root
 }
 
-/// A scroll of `count` boxes 0 high, each holding a button as large as the shell's
-/// panel: each button is drawn over the last, all where the scroll shows.
+/// A scroll of `count` boxes 0 high, each holding a button as wide as the shell's panel
+/// and three times as high: each is drawn over the last, and scrolled by a panel, none has
+/// a corner where it shows.
 fn stacked(count: u64) -> WidgetInstance {
     let mut root = WidgetInstance::leaf(1, kind("s4.scroll"));
     root.children.extend((0..count).map(|n| {
         let mut button = WidgetInstance::leaf(10 + 2 * n + 1, kind("s4.button"));
-        button.props.insert("label".into(), Value::Text("press".into()));
-        let [columns, rows] = [SHELL.columns, SHELL.rows].map(|units| FiniteF64::new(units.into()).unwrap());
+        button.props.insert("label".into(), Value::Text(String::new()));
+        let [columns, rows] = [SHELL.columns, 3 * SHELL.rows].map(|units| FiniteF64::new(units.into()).unwrap());
         (button.layout.width, button.layout.height) = (Length::Units(columns), Length::Units(rows));
         let mut flat = WidgetInstance::leaf(10 + 2 * n, kind("s4.column"));
         flat.layout.height = Length::Units(FiniteF64::new(0.0).unwrap());
@@ -506,8 +548,8 @@ fn over_wide(depth: u64, count: u64) -> WidgetInstance {
 /// wrap or grow, with long text, in a small panel, or that both wrap and grow with
 /// long text; and thousands of items each asked many sizes. Drawn, no document
 /// makes more than `max_quads`, nor inks more than `MAX_PANELS_INKED` times the panel,
-/// nor fills more than `MAX_PANELS_FILLED`: a stack of panel-sized buttons is cut, and
-/// so is one of large text.
+/// nor fills more than `MAX_PANELS_FILLED`: a stack of buttons that fill it is cut, and so
+/// is one of large text.
 #[test]
 fn hostile_documents_are_bounded() {
     let long = "lorem ipsum dolor sit amet ".repeat(40);
@@ -549,13 +591,17 @@ fn hostile_documents_are_bounded() {
             assert!(inked <= MAX_PANELS_INKED && filled <= MAX_PANELS_FILLED, "{inked} {filled}");
         }
     }
-    let covered = |root| {
-        let view = Layout::new(&committed(root), SHELL).draw(None, &mut Scrolls::default());
+    let covered = |root: WidgetInstance, scrolled| {
+        let (node, layout) = (root.id, Layout::new(&committed(root), SHELL));
+        let mut scrolls = Scrolls::default();
+        layout.draw(None, &mut scrolls);
+        scrolls.scroll(node, scrolled);
+        let view = layout.draw(None, &mut scrolls);
         assert!(view.cut());
         panels_covered(&view, SHELL)
     };
-    let ([_, filled], [inked, _]) = (covered(stacked(1000)), covered(inked(20)));
-    assert!(filled > MAX_PANELS_FILLED - 2.0 && inked > MAX_PANELS_INKED - 0.1, "{filled} {inked}");
+    let ([_, filled], [inked, _]) = (covered(stacked(1000), SHELL.pixel_height as f32), covered(inked(20), 0.0));
+    assert!(filled > MAX_PANELS_FILLED - 1.0 && inked > MAX_PANELS_INKED - 0.1, "{filled} {inked}");
 }
 
 /// A panel full of text, and buttons, one focused, is not cut for the area it
@@ -572,11 +618,11 @@ fn a_full_panel_is_drawn_whole() {
     assert!(!view.cut() && inked < MAX_PANELS_INKED / 2.0 && filled < MAX_PANELS_FILLED / 2.0, "{inked} {filled}");
 }
 
-/// Nor is one full of small buttons for the quads they take, nor one of a list as
-/// long as a document holds for the layouts it takes.
+/// Nor is one full of small buttons for the quads they take, or their round ends' ink,
+/// nor one of a list as long as a document holds for the layouts it takes.
 #[test]
 fn many_buttons_and_rows_are_drawn_whole() {
-    let line = |_| (0..20).fold(view::row(), |row, _| row.button("a", ()));
+    let line = |_| (0..14).fold(view::row(), |row, _| row.button("ab", ()));
     let buttons = (0..14).map(line).fold(view::column(), |column, row| column.child(row));
     let view = Layout::new(&document(buttons), SHELL).draw(None, &mut Scrolls::default());
     assert!(!view.cut() && view.targets().iter().all(|(_, shown)| shown.is_some()));
@@ -600,20 +646,43 @@ fn deep_short_text_all_shows() {
 fn uncommitted_documents_do_not_panic() {
     let mut root = WidgetInstance::leaf(1, kind("s4.not-a-widget"));
     root.props.insert("label".into(), Value::Text("odd".into()));
-    let chain = (3..1000).fold(text(2, "deep"), |chain, id| {
+    root.children.push((3..200).fold(text(2, "deep"), |chain, id| {
         let mut node = WidgetInstance::leaf(id, kind("s4.column"));
         node.children.push(chain);
         node
-    });
-    root.children.push(chain);
-    root.children.extend((1000..1000 + MAX_ITEMS as u64).map(|id| text(id, "many")));
-    let document =
-        Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root: Box::new(root), focus: None };
-    let layout = laid_out(&document);
-    assert!(layout.items.len() <= MAX_ITEMS);
+    }));
+    let raw = |root| Document { document: 1, route: Route::root(), revision: 1, input_ack: 0, root, focus: None };
+    root.children.push(text(1000, "after"));
+    let layout = laid_out(&raw(Box::new(root.clone())));
+    // Only what is too deep is left out: what comes after it is laid out.
+    assert!(layout.cut == 1 && layout.items.len() < 100 && rect_of(&layout, "after")[0][1] > 0.0);
+    root.children.extend((1001..1001 + MAX_ITEMS as u64).map(|id| text(id, "many")));
+    let layout = laid_out(&raw(Box::new(root)));
+    assert_eq!(layout.items.len(), MAX_ITEMS);
     let view = drawn(&layout, None);
     assert_in_panel(&view);
     assert!(view.cut() && level(&view).ink.iter().any(|quad| quad.color == Role::Faint.color()));
+}
+
+/// A text with a height of its own is as high as it says, in a scroll that measures what
+/// is in it; and one in more lines than it could be has the height of those it is in.
+#[test]
+fn a_text_s_height_is_its_own() {
+    let mut sized = text(3, &"lorem ipsum dolor sit amet ".repeat(4));
+    sized.layout.height = Length::Units(FiniteF64::new(1.25).unwrap());
+    sized.layout.grow = FiniteF64::new(2.0).unwrap();
+    let mut scroll = WidgetInstance::leaf(2, kind("s4.scroll"));
+    scroll.children.push(sized);
+    let mut root = WidgetInstance::leaf(1, kind("s4.column"));
+    root.children.push(scroll);
+    let layout = laid_out(&committed(root));
+    assert_eq!(layout.items[1].rect, [[0.0, 0.0], [WIDTH, 1.25 * LINE]]);
+    let narrow = view::button("Settings a b c", ()).build().width_units(3.0);
+    let layout = laid_out(&document(view::column().child(narrow)));
+    let (button, label) = (around(&layout, "Settings a b c").rect, item(&layout, "Settings a b c"));
+    let lines = label.what.text().unwrap().lines.len() as f32;
+    assert!(lines > 1.0 && near(label.rect[1][1] - label.rect[0][1], lines * LINE), "{label:?}");
+    assert!(near(button[1][1] - button[0][1], (lines + 1.0) * LINE), "{button:?}");
 }
 
 /// The metrics are a viewport's: a `ch` across and a line down, the em a line's.
