@@ -251,13 +251,14 @@ fn run(connection: OwnedFd) -> Result<End> {
             settled = Some(Instant::now() + SETTLE);
         }
         // The glasses' selects, then the keyboards' keys, read before the keyboards
-        // change, to the panel faced as last reported. The selects are dropped while no
-        // picture shows, as while their display settles back into the mode kept: the
-        // wearer saw nothing to press.
+        // change, to the panel faced as last reported; the selects with where the head
+        // looks on it, if it does. They are dropped while no picture shows, as while their
+        // display settles back into the mode kept: the wearer saw nothing to press.
         ahead = scene::ahead(orientation(glasses.as_ref()), ahead);
         let shows = screen.display().is_some() && settled.is_none();
-        for _ in (0..told.selects).filter(|_| shows) {
-            views.select(ahead);
+        let point = tracked(glasses.as_ref()).filter(|_| shows).and_then(|head| scene::gaze(head, ahead));
+        for point in point.into_iter().cycle().take(told.selects) {
+            views.select(ahead, point);
         }
         for key in keyboards.read(typed) {
             views.key(ahead, key);

@@ -35,8 +35,8 @@
 //! view's thread too, once it moved a few pixels, came or left; while too many inputs
 //! wait, it is told later. Resting `DWELL` on a target that shows, a button or a list's
 //! row, counted from when the thread takes it, it moves the focus there, as a key does,
-//! but never presses: the glasses' select presses what the gaze is on, or else what the
-//! focus is on. Whichever moved the focus last wins: the gaze moves it only once it comes
+//! but never presses: the glasses' select does, at the point looked at as it was read, and
+//! nothing if no target is there. Whichever moved the focus last wins: the gaze moves it only once it comes
 //! on a target anew, and a dwell under way ends as the focus moves, by a key or the
 //! document, or a layout puts another target under the gaze. So a gaze held still never
 //! takes the focus: not back from a key, not as the view scrolls under it, and not from
@@ -130,8 +130,9 @@ struct AppView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Input {
     Key(Key),
-    /// The glasses' select: a press of the target under the gaze, or else of the focused.
-    Select,
+    /// The glasses' select: a press of the target at a point of the view's panel, in its
+    /// whole pixels, if any is there.
+    Select([u16; 2]),
     /// Where the gaze is on the view's panel, in its whole pixels; none once it
     /// left.
     Gaze(Option<[u16; 2]>),
@@ -217,9 +218,10 @@ impl Views {
         self.give(panel, Input::Key(key));
     }
 
-    /// Gives the glasses' select to the view on `panel`, as a key.
-    pub fn select(&self, panel: usize) {
-        self.give(panel, Input::Select);
+    /// Gives the glasses' select to the view on `panel`, as a key: with `point` looked at,
+    /// in the panel's pixels.
+    pub fn select(&self, panel: usize, point: [f32; 2]) {
+        self.give(panel, Input::Select(point.map(|at| at as u16)));
     }
 
     fn give(&self, panel: usize, input: Input) {
@@ -274,8 +276,8 @@ struct Viewer {
     shown: Option<Laid>,
     /// What the user did in it, and where the focus is.
     kept: Kept,
-    /// Where the gaze is on the panel, in its pixels, if it is.
-    gaze: Option<[f32; 2]>,
+    /// Where the gaze is on the panel, in its whole pixels, if it is.
+    gaze: Option<[u16; 2]>,
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
@@ -440,19 +442,19 @@ impl Viewer {
             match input {
                 Input::Gaze(point) => {
                     let gazed = self.gazed();
-                    self.gaze = point.map(|point| point.map(|at| f32::from(at) + 0.5));
+                    self.gaze = point;
                     let on = self.gazed();
                     if on != gazed {
                         self.dwell = on.map(|on| (on, now + DWELL));
                     }
                 }
                 Input::Key(key) => drawn |= self.key(client, key)?,
-                Input::Select => {
-                    if let Some(on) = self.gazed() {
+                Input::Select(point) => {
+                    if let Some(on) = self.at(point) {
                         self.dwell = None;
                         self.kept.focus_on(Some(on));
+                        drawn |= self.key(client, Key::Enter)?;
                     }
-                    drawn |= self.key(client, Key::Enter)?;
                 }
             }
         }
@@ -492,9 +494,14 @@ impl Viewer {
         }
     }
 
-    /// The target that shows under the gaze, in the view as last drawn.
+    /// The target that shows at `point`, and the one under the gaze, in the view as last
+    /// drawn.
+    fn at(&self, point: [u16; 2]) -> Option<Target> {
+        self.shown.as_ref()?.view.target(point.map(|at| f32::from(at) + 0.5))
+    }
+
     fn gazed(&self) -> Option<Target> {
-        self.shown.as_ref()?.view.target(self.gaze?)
+        self.at(self.gaze?)
     }
 
     /// Draws the view again if what is kept of it changed: whether it did.
@@ -1385,28 +1392,29 @@ pub(crate) mod tests {
         assert_eq!(*demo.0.lock().unwrap(), (0, 3));
     }
 
-    /// The glasses' select presses the target under the gaze at once, with no dwell and
-    /// though a key moved the focus since; and what is focused if the gaze is on none.
+    /// The glasses' select presses the target at the point it says at once, with no dwell,
+    /// though the gaze was told elsewhere and a key moved the focus; at a text or a blank
+    /// place, it presses nothing, and the focus stays.
     #[test]
     fn a_select_presses_what_is_looked_at() {
         let demo = Demo::default();
         let mut steps = Steps::new(demo.clone());
-        let ((minus, _), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
-        let select = |steps: &mut Steps| {
-            steps.viewer.input(&mut steps.client, [Input::Select], now).unwrap();
+        let ((minus, at_minus), (plus, at_plus), now) = (steps.target(0), steps.target(1), Instant::now());
+        let select = |steps: &mut Steps, point| {
+            steps.viewer.input(&mut steps.client, [Input::Select(point)], now).unwrap();
             steps.settle();
             (steps.viewer.kept.focus(), demo.0.lock().unwrap().0)
         };
         steps.keys(&[Key::Tab]);
         steps.gaze(Some(at_plus), now);
         assert_eq!(steps.viewer.kept.focus(), Some(minus));
-        assert_eq!(select(&mut steps), (Some(plus), 1));
-        steps.keys(&[Key::BackTab]);
-        assert_eq!(steps.viewer.kept.focus(), Some(minus));
-        assert_eq!(select(&mut steps), (Some(plus), 2));
-        steps.keys(&[Key::BackTab]);
+        assert_eq!(select(&mut steps, at_plus), (Some(plus), 1));
+        assert_eq!(select(&mut steps, at_minus), (Some(minus), 0));
+        for nothing in [[5, 5], [1200, at_plus[1]]] {
+            assert_eq!(select(&mut steps, nothing), (Some(minus), 0));
+        }
         steps.gaze(None, now);
-        assert_eq!(select(&mut steps), (Some(minus), 1));
+        assert_eq!(select(&mut steps, at_plus), (Some(plus), 1));
     }
 
     /// A list of forty rows, more than the panel shows.

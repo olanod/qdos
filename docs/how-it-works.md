@@ -213,7 +213,7 @@ draws with.
   turning a switch, shows at once, until the app answers with its own. The gaze,
   the point of that panel under the reticle while glasses track the head, goes to
   the view too: once it comes on a target anew and rests there 150 ms, it moves the
-  focus there. It presses only by the glasses' select, which presses what it is on.
+  focus there. It presses only by the glasses' select, and only a target it is on.
   Held still, it never takes the focus, so whichever moved the focus last wins
   ([views.rs](../shell/src/views.rs)).
 - **Head tracking (3DoF):** the crate `glasses` knows each model of glasses by its
