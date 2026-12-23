@@ -19,7 +19,7 @@ pub(super) const SMALL: f32 = 0.85;
 /// `ch`; and what is between an icon and its text, in ems.
 pub(super) const CONTROL_LINES: f32 = 2.0;
 const ABOVE: f32 = (CONTROL_LINES - 1.0) / 2.0;
-const BESIDE: f32 = 2.0;
+pub(super) const BESIDE: f32 = 2.0;
 pub(super) const ICON_GAP: f32 = 0.35;
 
 /// The radii of corners, in lines: of a control, which is round at its ends if it is no

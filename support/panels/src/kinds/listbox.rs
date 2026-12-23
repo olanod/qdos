@@ -3,7 +3,7 @@
 //! The height of the collection's own scroll is dropped.
 
 use s4_protocol::WidgetInstance;
-use taffy::Style;
+use taffy::{LengthPercentage, Style};
 
 use super::{Props, looks::*};
 use crate::{
@@ -23,20 +23,21 @@ impl Tree {
         })
     }
 
-    /// The row `target` of its list. The room for its check is kept while it is not
-    /// selected, so that a list does not widen as its selection moves.
+    /// The row `target` of its list. While it is not selected the room for its check is
+    /// padding, as a list has many: so it does not widen as its selection moves.
     fn row(&mut self, node: &WidgetInstance, target: Target, selected: bool, at: At) -> Option<()> {
-        let Metrics { line, em, .. } = self.metrics;
-        let (surface, check) = match selected {
-            true => (CHOSEN, What::Icon(Icon::Check, Role::Accent)),
-            false => (Surface::default(), What::Box(Surface::default())),
-        };
+        let Metrics { ch, line, em, .. } = self.metrics;
+        let surface = if selected { CHOSEN } else { Surface::default() };
         let what = What::Box(Surface { radius: ROW_RADIUS * line, ..surface });
+        let mut style = self.control(node, at);
+        if !selected {
+            style.padding.right = LengthPercentage::length(BESIDE * ch + (ICON_GAP + 1.0) * em);
+        }
         let row = Item { target: Some(target), selected, ..Item::new(Some(node.id), what) };
-        let inside = self.add(row, self.control(node, at), at)?;
+        let inside = self.add(row, style, at)?;
         let text = self.text(node.text("text").unwrap_or_default(), em, Role::Text);
         self.add(Item::new(None, text), Style { flex_grow: 1.0, ..Style::default() }, inside)?;
-        self.icon(check, inside)
+        if selected { self.icon(What::Icon(Icon::Check, Role::Accent), inside) } else { Some(()) }
     }
 }
 
