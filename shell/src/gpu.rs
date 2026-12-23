@@ -34,7 +34,7 @@ pub mod window;
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
-pub const TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(2);
 /// The display's buffers are padded to rows of a multiple of this many pixels, for a
 /// GPU that draws only rows of whole units, as Mesa's PowerVR driver does: of its
 /// PBE's line stride.

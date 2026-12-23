@@ -81,7 +81,7 @@ impl Window {
     }
 
     /// The GPU, as its driver names it.
-    pub fn gpu(&self) -> &str {
+    pub fn gpu_name(&self) -> &str {
         &self.gpu.name
     }
 
@@ -172,6 +172,7 @@ impl Window {
                 .clipped(true)
                 .old_swapchain(self.swapchain);
             let made = self.swapchains.create_swapchain(&info, None).map_err(failed("making the window's images"))?;
+            self.swapchains.destroy_swapchain(mem::replace(&mut self.swapchain, made), None);
             let images = self.swapchains.get_swapchain_images(made).map_err(failed("listing the window's images"))?;
             // What the images need whatever their size is kept.
             for (nth, &image) in images.iter().enumerate() {
@@ -187,9 +188,8 @@ impl Window {
             for (target, _) in self.images.drain(images.len()..) {
                 self.gpu.destroy(target.canvas);
             }
-            self.swapchains.destroy_swapchain(self.swapchain, None);
-            (self.swapchain, self.size) = (made, Some(size));
         }
+        self.size = Some(size);
         Ok(true)
     }
 }
