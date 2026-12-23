@@ -204,26 +204,91 @@ fn what_is_looked_at_stays() {
     assert!(rows(&layout.draw(&mut kept)).contains(&shown[0]));
 }
 
-/// The pills of a scroll in another and the other's never lie on each other, and each is
-/// to be had somewhere.
+/// The targets that show, and where.
+fn targets(view: &View) -> Vec<(Target, Rect)> {
+    view.targets().iter().filter_map(|&(target, shown)| Some((target, shown?))).collect()
+}
+
+/// Whether one lies on the other, by more than rounding makes.
+fn overlap(one: Rect, other: Rect) -> bool {
+    visible(inset(intersect(one, other), 0.5)).is_some()
+}
+
+/// The pills of a scroll in another and the other's never lie on each other, and who pages
+/// the other from above it down past it, or back up, comes by its pill that way, wherever
+/// the pages end; also where the inner one is the higher.
 #[test]
 fn nested_pills_are_apart() {
-    let (layout, mut kept, _) = shown(more_lines(more_lines(view::scroll(), 9).child(lines(30).height_units(7.0)), 9));
-    let (outer, mut had) = (layout.items[0].node.unwrap(), Vec::new());
-    kept.scrolls.values_mut().for_each(|scroll| scroll.past = f64::from(5.0 * LINE));
-    for down in 0..=18 {
-        let scroll = kept.scrolls.get_mut(&outer).unwrap();
-        (scroll.item, scroll.past) = (0, f64::from(down as f32 * LINE));
-        let view = layout.draw(&mut kept);
-        let pills: Vec<_> = view.targets().iter().filter_map(|&(target, shown)| Some((target, shown?))).collect();
-        for (at, (target, rect)) in pills.iter().enumerate() {
-            assert!(pills[at + 1..].iter().all(|(_, other)| visible(intersect(*rect, *other)).is_none()), "{pills:?}");
-            if target.node != outer {
-                had.push(target.part);
+    let past = |lines: f32| Scrolled { past: f64::from(lines * LINE), ..Scrolled::default() };
+    for (height, inner) in [(12.0, 7.0), (12.0, 5.0), (12.0, 10.0), (6.0, 10.0), (6.0, 5.0)] {
+        let scroll = more_lines(view::scroll(), 9).child(lines(30).height_units(inner));
+        let (layout, mut kept, _) = shown(view::column().child(more_lines(scroll, 9).height_units(height)));
+        // The innermost is the last.
+        let outer = layout.items.iter().filter(|item| item.what == What::Scroll).nth_back(1).unwrap();
+        let (outer, page) = (outer.node.unwrap(), layout.page(outer.rect));
+        let most = (18.0 + inner - height) as f32;
+        for (way, tenth) in [Way::Down, Way::Up].into_iter().flat_map(|way| (0..90).map(move |tenth| (way, tenth))) {
+            let from = tenth as f32 / 10.0;
+            kept.scrolls.values_mut().for_each(|scroll| *scroll = past(5.0));
+            kept.scrolls.insert(outer, past(if way == Way::Down { from } else { most - from }));
+            let mut had = false;
+            for _ in 0..20 {
+                let shown = targets(&layout.draw(&mut kept));
+                for (at, (_, rect)) in shown.iter().enumerate() {
+                    assert!(shown[at + 1..].iter().all(|(_, other)| !overlap(*rect, *other)), "{shown:?}");
+                }
+                had |= shown.iter().any(|(at, _)| at.node != outer && at.part == Part::Scroll(way));
+                kept.scroll_by(outer, way, page);
+            }
+            assert!(had, "{way:?} from {from}, {inner} in {height}");
+        }
+    }
+}
+
+/// Pressing a pill leaves it where it is, under the gaze, also where the two have little
+/// room.
+#[test]
+fn a_press_moves_no_pill() {
+    for (height, inner) in [(12.0, 5.0), (12.0, 7.0), (6.0, 10.0)] {
+        let scroll = more_lines(view::scroll(), 9).child(lines(30).height_units(inner));
+        let (layout, kept, _) = shown(view::column().child(more_lines(scroll, 9).height_units(height)));
+        for (scroll, tenth) in kept.scrolls.keys().flat_map(|&scroll| (0..180).map(move |tenth| (scroll, tenth))) {
+            let kept = || {
+                let past = f64::from(tenth as f32 / 10.0 * LINE);
+                let mut kept = Kept::default();
+                kept.scrolls.insert(scroll, Scrolled { past, ..Scrolled::default() });
+                kept
+            };
+            let view = layout.draw(&mut kept());
+            for (target, rect) in targets(&view).into_iter().filter(|(at, _)| matches!(at.part, Part::Scroll(_))) {
+                let mut kept = kept();
+                layout.draw(&mut kept);
+                kept.look_at(Some(target));
+                kept.focus_on(Some(target));
+                let after = targets(&typed(&layout, &mut kept, &[Key::Enter]));
+                assert!(after.contains(&(target, rect)), "{target:?} at {rect:?}: {after:?}");
             }
         }
     }
-    assert!([Way::Up, Way::Down].iter().all(|&way| had.contains(&Part::Scroll(way))), "{had:?}");
+}
+
+/// A key that goes to a row of a list in a page shows it clear of the pills of both.
+#[test]
+fn no_pill_lies_on_the_focus() {
+    for height in [7.0, 10.0, 14.0] {
+        let rows = (0..30).map(|row| ListItem::new(format!("row {row}"))).collect();
+        let list = view::list(rows, |_| ()).build().height_units(height);
+        let page = more_lines(more_lines(view::scroll(), 30).child(list), 30);
+        let layout = Layout::new(&document(page), SHELL);
+        let (list, mut kept) = (list_of(&layout), Kept::default());
+        kept.focus_on(Some(row(list, 0)));
+        for key in [[Key::Down; 29], [Key::Up; 29]].concat() {
+            let shown = targets(&typed(&layout, &mut kept, &[key]));
+            let (_, focus) = shown.iter().find(|(at, _)| Some(*at) == kept.focus()).expect("it shows");
+            let on = |(at, rect): &&(Target, Rect)| matches!(at.part, Part::Scroll(_)) && overlap(*rect, *focus);
+            assert_eq!(shown.iter().find(on), None, "{:?} in {height}", kept.focus());
+        }
+    }
 }
 
 /// However many scrolls show, each has its pills, and the one around them all still scrolls.

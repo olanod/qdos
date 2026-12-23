@@ -477,16 +477,18 @@ impl Viewer {
     /// it: whether it did.
     fn key(&mut self, client: &mut Client, key: Key) -> Result<bool, &'static str> {
         let Some(shown) = &self.shown else { return Ok(false) };
-        let focus = self.kept.focus();
+        let (focus, gazed) = (self.kept.focus(), self.gazed());
         if let Some(event) = shown.layout.key(&shown.view, &mut self.kept, key) {
             self.report(client)?;
             self.send(client, event)?;
         }
-        // A key's move holds until the gaze comes on a target anew.
-        if self.kept.focus() != focus {
+        let drawn = self.draw();
+        // What a key moved, the focus or what is under the gaze, stays so until the gaze
+        // comes on a target anew.
+        if self.kept.focus() != focus || self.gazed() != gazed {
             self.dwell = None;
         }
-        Ok(self.draw())
+        Ok(drawn)
     }
 
     /// Moves the focus to the target the gaze is on, once it rested there for
@@ -1484,6 +1486,22 @@ pub(crate) mod tests {
         steps.gaze(Some(at), start + 2 * DWELL);
         steps.dwell(start + 10 * DWELL);
         assert_eq!(steps.viewer.kept.focus(), last);
+    }
+
+    /// A key that scrolls a list from under a gaze that is about to have dwelt is not undone
+    /// by that.
+    #[test]
+    fn a_key_that_scrolls_ends_a_dwell() {
+        let mut steps = Steps::new(Rows);
+        let ((_, at), start) = (steps.target(1), Instant::now());
+        steps.gaze(Some(at), start);
+        let row = |steps: &Steps| steps.viewer.gazed();
+        let first = row(&steps);
+        steps.keys(&[Key::PageDown]);
+        let paged = row(&steps);
+        assert_ne!(paged, first);
+        steps.dwell(start + DWELL);
+        assert_eq!((row(&steps), steps.viewer.kept.focus()), (paged, None));
     }
 
     /// A list of 300 rows, of which rui sends as many as it is told show, and some around.

@@ -39,6 +39,7 @@ fn views_are_drawn_as_pictures() {
         ("list-end", drawn_as(list(40, 39), Some(40))),
         ("list-paged-to-its-end", typed(list(40, 0), Some(40), &[Key::Enter; 6])),
         ("list-waiting", typed(lazy(), None, &[Key::PageDown; 8])),
+        ("list-in-a-page", typed(guide(), Some(4), &[Key::Down; 3])),
         ("others", drawn_as(others(), None)),
         ("text", drawn_as(text(), None)),
         ("tight", drawn_as(tight(), None)),
@@ -96,6 +97,15 @@ fn list(count: u64, selected: u64) -> Node<()> {
     let rows = (0..count).map(row).collect();
     let list = view::list(rows, |_| ()).selected(selected).build();
     view::column().padding(1.0).gap(1.0).text("A list").child(list).text("Under it").into()
+}
+
+/// A list in a page, both with more than shows.
+fn guide() -> Node<()> {
+    let beds = (1..=20).map(|n| ListItem::new(format!("Bed {n}"))).collect();
+    let beds = view::list(beds, |_| ()).build().height_units(15.0);
+    let page = (1..=9).fold(view::scroll(), |page, n| page.text(format!("Step {n}: water by hand.")));
+    let page = (10..=30).fold(page.child(beds), |page, n| page.text(format!("Step {n}: weed.")));
+    view::column().padding(1.0).child(page).into()
 }
 
 /// Rows of buttons, of which the document has the first 64.

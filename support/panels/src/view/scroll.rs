@@ -3,12 +3,13 @@
 //! A scroll with more above or below has a pill there with a chevron, over what it shows,
 //! as a target ([`Part::Scroll`]): pressing it goes on by a page, which is what shows
 //! between the two pills, less a line. One that the user looks at stays once there is no
-//! more, dimmed, so that one press too many is not of what was under it. A scroll in
-//! another has no pill where the other's would lie on it: pressing the other's brings its
-//! edge into view.
+//! more, dimmed, so that one press too many is not of what was under it. The pills of a
+//! scroll in another are clear of the other's, and no higher. It has none where it goes on
+//! past the other's edge: pressing the other's brings its own into view. Where there is
+//! no room for two, each takes half of it, though there be one, so that a press moves none.
 //!
 //! When a key or the app moves the focus ([`keys`](crate::keys)), each scroll it is in moves
-//! as little as shows it clear of the pills, the innermost first. When the app selects
+//! as little as shows it clear of all their pills, the innermost first. When the app selects
 //! another row of a list, or the list first shows, it moves as little as shows that row,
 //! unless the focus is on it. For what the user looks at nothing moves.
 //!
@@ -135,7 +136,7 @@ impl Layout {
         for (scroll, item) in self.items.iter().enumerate().rev() {
             let (What::Scroll, Some(node)) = (&item.what, item.node) else { continue };
             let inside = [moved, new].into_iter().flatten().find(|at| (scroll + 1..item.end).contains(at));
-            let shown = inside.and_then(|at| self.shown_in(at, scroll, &offsets));
+            let shown = inside.and_then(|at| self.shown_in(at, scroll, &offsets, kept));
             let was = were.remove(&node);
             let selected = item.value.and_then(|(_, value)| value).map(|index| index as u64);
             let row = |index| Target { node, part: Part::Item(index) };
@@ -155,38 +156,44 @@ impl Layout {
     }
 
     /// Where `items[item]` shows in the scroll `items[scroll]` before it is
-    /// scrolled: moved by the scrolls between, and clipped to them.
-    fn shown_in(&self, item: usize, scroll: usize, offsets: &[f64]) -> Option<Rect> {
-        let mut rect = self.items.get(item)?.rect;
+    /// scrolled, with the pills around it of the scrolls between, and without: moved by
+    /// those scrolls, and clipped to them.
+    fn shown_in(&self, item: usize, scroll: usize, offsets: &[f64], kept: &Kept) -> Option<[Rect; 2]> {
+        let mut rects = [self.items.get(item)?.rect; 2];
         let mut at = item;
         while let Some(parent) = self.items.get(at)?.parent.filter(|&parent| parent != scroll) {
             let inner = self.items.get(parent)?;
             if inner.what == What::Scroll {
-                rect = intersect(moved(rect, *offsets.get(parent)? as f32), inner.rect);
+                let up = *offsets.get(parent)? as f32;
+                let has = |way| inner.node.is_some_and(|node| kept.has_pill(node, way));
+                let [above, below] = [Way::Up, Way::Down].map(|way| if has(way) { self.pill(inner.rect) } else { 0.0 });
+                let [[[left, top], [right, bottom]], alone] = rects;
+                rects = [[[left, top - above], [right, bottom + below]], alone];
+                rects = rects.map(|rect| intersect(moved(rect, up), inner.rect));
             }
             at = parent;
         }
-        visible(rect)
+        visible(rects[1]).map(|_| rects)
     }
 
     /// How far the scroll `item`, `items[scroll]`, is scrolled, and what is kept of it,
-    /// which `was` kept: moved as little as shows `shown`, or else its row newly `chosen`,
-    /// or as much of it as fits; and within what is in it.
+    /// which `was` kept: moved as little as shows each of `shown`, the last above all, or
+    /// else its row newly `chosen`, or as much of it as fits; and within what is in it.
     fn scrolled(
         &self,
         scroll: usize,
         item: &Item,
         was: Scrolled,
-        shown: Option<Rect>,
+        shown: Option<[Rect; 2]>,
         chosen: Option<u64>,
     ) -> (f64, Scrolled) {
         let [[_, top], [_, bottom]] = item.rect.map(|at| at.map(f64::from));
         let (height, line, pill) = (bottom - top, f64::from(self.line), f64::from(self.pill(item.rect)));
         let rows = self.rows(scroll, item);
         let row = chosen.map(|at| [rows.top_of(at), rows.top_of(at.saturating_add(1))]);
-        let shown = shown.map(|[[_, from], [_, to]]| [from, to].map(f64::from)).or(row);
+        let shown = shown.map(|rects| rects.map(|[[_, from], [_, to]]| [from, to].map(f64::from)));
         let mut offset = rows.top_of(was.item) - rows.top() + was.past;
-        if let Some([from, to]) = shown {
+        for [from, to] in shown.or(row.map(|row| [row; 2])).into_iter().flatten() {
             let [bottom_shows, top_shows] = [to + pill - bottom, from - pill - top];
             offset = offset.max(bottom_shows.min(top_shows)).min(bottom_shows.max(top_shows));
         }
@@ -254,15 +261,35 @@ impl Layout {
         (height - 2.0 * self.pill(rect) - self.line).max(height * PILL_SHARE).into()
     }
 
-    /// From where to where down the panel the pills leave free, of `scroll`, which shows in
-    /// `clip`, and of those around it, which leave `around`.
-    pub(super) fn free(&self, scroll: &Item, clip: Rect, around: [f32; 2], kept: &Kept) -> [f32; 2] {
-        let ([[_, top], [_, bottom]], [from, to], pill) = (clip, around, self.pill(scroll.rect));
-        let has = |way| scroll.node.is_some_and(|node| kept.has_pill(node, way));
+    /// From where to where down the panel the pills up and down of `scroll` are, with the
+    /// gaps around them, if it has them, it being in what is `around`.
+    fn ends(&self, scroll: &Item, around: &Inside, kept: &Kept) -> [Option<[f32; 2]>; 2] {
+        let rect = moved(scroll.rect, around.up);
+        let ([[_, top], [_, bottom]], [[_, from], [_, to]]) = (rect, intersect(rect, around.clip));
+        let ([least, most], rounding) = (around.free, LEAST as f32);
+        let (first, last, high) = (from.max(least), to.min(most), self.pill(scroll.rect).min(around.pill));
+        // It goes on past an edge where a scroll around has its own pill.
+        let [above, below] = [top + rounding < from && from < least, to + rounding < bottom && most < to];
+        let has = |way| scroll.node.is_some_and(|node| kept.has_pill(node, way)) && first + high < last + rounding;
+        let half = high.min((last - first) / 2.0);
         [
-            if has(Way::Up) { from.max(top + pill) } else { from },
-            if has(Way::Down) { to.min(bottom - pill) } else { to },
+            (has(Way::Up) && !above).then_some([first, first + half]),
+            (has(Way::Down) && !below).then_some([last - half, last]),
         ]
+    }
+
+    /// How what is in `scroll` is drawn, which is in what is `around` and is scrolled by
+    /// `offset`.
+    pub(super) fn within(&self, scroll: &Item, offset: f32, around: Inside, kept: &Kept) -> Inside {
+        let ([up, down], [from, to]) = (self.ends(scroll, &around, kept), around.free);
+        Inside {
+            up: around.up + offset,
+            clip: intersect(around.clip, moved(scroll.rect, around.up)),
+            scrolled: true,
+            free: [up.map_or(from, |[_, end]| end), down.map_or(to, |[start, _]| start)],
+            pill: self.pill(scroll.rect).min(around.pill),
+            ..around
+        }
     }
 
     /// Draws the bars where the other items will be of the scroll `item`, `items[scroll]`,
@@ -284,30 +311,27 @@ impl Layout {
         Some(())
     }
 
-    /// Draws the pills of `scroll`, over all that is `within` it, where those of the scrolls
-    /// around leave the panel `free`. None if there are too many.
+    /// Draws the pills of `scroll`, over all that is `within` it, it being in what is
+    /// `around`. None if there are too many.
     pub(super) fn pills(
         &self,
         scroll: &Item,
         within: Inside,
-        free: [f32; 2],
+        around: Inside,
         pen: &mut Pen,
         view: &mut View,
         kept: &Kept,
     ) -> Option<()> {
         let (Some(node), shows, line) = (scroll.node, within.clip, self.line) else { return Some(()) };
-        let ([[left, top], [right, bottom]], high) = (shows, self.pill(scroll.rect));
-        let gap = high * PILL_GAP / (PILL_HEIGHT + 2.0 * PILL_GAP);
+        let [[left, _], [right, _]] = shows;
         let (middle, half) = ((left + right) / 2.0, (PILL_WIDTH * line).min(right - left) / 2.0);
-        let ends = [(Way::Up, Icon::ChevronUp, top), (Way::Down, Icon::ChevronDown, (bottom - high).max(top))];
-        for (way, icon, top) in ends {
+        let ways = [(Way::Up, Icon::ChevronUp), (Way::Down, Icon::ChevronDown)];
+        for ((way, icon), end) in ways.into_iter().zip(self.ends(scroll, &around, kept)) {
+            let Some([top, bottom]) = end else { continue };
             let target = Target { node, part: Part::Scroll(way) };
-            let rect = [[middle - half, top + gap], [middle + half, top + high - gap]];
-            let [from, to] = free;
-            let fits = visible(intersect(rect, shows)).is_some() && rect[0][1] >= from && rect[1][1] <= to;
-            if !(kept.has_pill(node, way) && fits) {
-                continue;
-            }
+            let high = bottom - top;
+            let gap = high * PILL_GAP / (PILL_HEIGHT + 2.0 * PILL_GAP);
+            let rect = [[middle - half, top + gap], [middle + half, bottom - gap]];
             let (more, focused) = (kept.more(node, way), kept.focus() == Some(target));
             let before = Before::now(pen, view);
             // Dimmed as a disabled button is.

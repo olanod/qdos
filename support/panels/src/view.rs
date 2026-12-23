@@ -272,14 +272,15 @@ fn area([[left, top], [right, bottom]]: Rect) -> f32 {
 
 /// How the items in an item are drawn: how far up they are moved, their clip, whether they
 /// are in a scroll, from where to where down the panel the pills of those around leave free,
-/// what is behind them, the value they go by, if any, and what one presses there, if
-/// anything.
+/// how high a pill in there is at most, what is behind them, the value they go by, if any,
+/// and what one presses there, if anything.
 #[derive(Clone, Copy)]
 struct Inside {
     up: f32,
     clip: Rect,
     scrolled: bool,
     free: [f32; 2],
+    pill: f32,
     ground: Role,
     value: Option<f64>,
     target: Option<Target>,
@@ -339,6 +340,7 @@ impl Layout {
             clip: panel,
             scrolled: false,
             free: [top, bottom],
+            pill: f32::INFINITY,
             ground: Role::Panel,
             value: None,
             target: None,
@@ -355,7 +357,7 @@ impl Layout {
                 }
                 let around = item.parent.and_then(|parent| inside.get(parent)).copied().unwrap_or(on_panel);
                 let floor = mem::take(&mut pen.floor);
-                view.cut |= self.pills(item, within, around.free, &mut pen, &mut view, kept).is_none();
+                view.cut |= self.pills(item, within, around, &mut pen, &mut view, kept).is_none();
                 pen.floor = floor;
             }
             let Some(item) = self.items.get(i) else { break };
@@ -402,9 +404,7 @@ impl Layout {
                 }
                 (What::Scroll, _) => {
                     open.push(i);
-                    let up = up + offsets.get(i).copied().unwrap_or_default() as f32;
-                    let clip = intersect(clip, rect);
-                    Inside { up, clip, scrolled: true, free: self.free(item, clip, within.free, kept), ..within }
+                    self.within(item, offsets.get(i).copied().unwrap_or_default() as f32, within, kept)
                 }
                 // What is on a surface, or in something to press, is not drawn beside it.
                 (What::Box(surface), _) => Inside {
