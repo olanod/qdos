@@ -19,14 +19,19 @@ use qdos_shell::{Result, failed};
 use rustix::{
     io::{Errno, dup2, fcntl_dupfd_cloexec},
     net::{AddressFamily, SocketFlags, SocketType, socketpair},
+    process::{Pid, WaitId, WaitIdOptions, waitid},
 };
 
 /// How long the apps have to end, all together, once their connections are closed.
 const ENDS: Duration = Duration::from_secs(1);
 
-/// The apps that run. Dropped, all are asked to end at once, and made to if they do not.
+/// The apps. Dropped, all that run are asked to end at once, and made to if they do not.
 #[derive(Default)]
-pub struct Apps(Vec<App>);
+pub struct Apps {
+    running: Vec<App>,
+    /// The first that did not end well.
+    crashed: Option<String>,
+}
 
 struct App {
     name: String,
@@ -36,9 +41,10 @@ struct App {
 
 impl Apps {
     /// Starts `app`, and gives the shell's end of its conduit; or fails if one runs that has
-    /// its `name`, as its view would take the place of that one's.
-    pub fn start(&mut self, name: &str, mut app: Command) -> Result<OwnedFd> {
-        if self.0.iter().any(|app| app.name == name) {
+    /// its `name`, as its view would take the place of that one's. Once it ended, `wake` is
+    /// called, from a thread of its own.
+    pub fn start(&mut self, name: &str, mut app: Command, wake: impl FnOnce() + Send + 'static) -> Result<OwnedFd> {
+        if self.running.iter().any(|app| app.name == name) {
             return Err(format!("two apps are named {name}").into());
         }
         let pair = || {
@@ -59,27 +65,44 @@ impl Apps {
         // SAFETY: after `fork`, `connect` makes one system call, and allocates nothing.
         let process = unsafe { app.pre_exec(connect) }.spawn();
         let process = process.map_err(|e| format!("starting {}: {e}", app.get_program().display()))?;
-        self.0.push(App { name: name.into(), process, system: Some(system) });
+        let id = Pid::from_child(&process);
+        self.running.push(App { name: name.into(), process, system: Some(system) });
+        thread::Builder::new().name(format!("wait {name}")).spawn(move || {
+            // Leaves it for `reap`; if that was first, there is none to wait for.
+            let _ = waitid(WaitId::Pid(id), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT);
+            wake();
+        })?;
         Ok(view)
     }
 
-    /// Lets go of those that ended. The window does as it wakes: one that ended since then is
-    /// a zombie until it wakes again.
-    pub fn reap(&mut self) {
-        self.0.retain_mut(|app| matches!(app.process.try_wait(), Ok(None)));
+    /// Lets go of those that ended. Once none runs, says whether all ended well, or else
+    /// fails with which did not.
+    pub fn reap(&mut self) -> Option<Result<()>> {
+        let crashed = &mut self.crashed;
+        self.running.retain_mut(|App { name, process, .. }| match process.try_wait() {
+            Ok(Some(how)) if !how.success() => {
+                eprintln!("App {name} ended: {how}");
+                crashed.get_or_insert(mem::take(name));
+                false
+            }
+            ended => matches!(ended, Ok(None)),
+        });
+        let went = match &self.crashed {
+            Some(name) => Err(format!("{name} stopped unexpectedly").into()),
+            None => Ok(()),
+        };
+        self.running.is_empty().then_some(went)
     }
 }
 
 impl Drop for Apps {
     fn drop(&mut self) {
-        self.0.iter_mut().for_each(|app| app.system = None);
+        self.running.iter_mut().for_each(|app| app.system = None);
         let until = Instant::now() + ENDS;
-        self.reap();
-        while !self.0.is_empty() && Instant::now() < until {
+        while self.reap().is_none() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
-            self.reap();
         }
-        for App { process, .. } in &mut self.0 {
+        for App { process, .. } in &mut self.running {
             let _ = process.kill();
             let _ = process.wait();
         }
@@ -89,19 +112,26 @@ impl Drop for Apps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, path::PathBuf};
+    use std::{env, path::PathBuf, sync::mpsc::channel};
 
     use crate::front::tests::{SOON, app};
 
     fn processes(apps: &Apps) -> Vec<PathBuf> {
-        apps.0.iter().map(|app| format!("/proc/{}", app.process.id()).into()).collect()
+        apps.running.iter().map(|app| format!("/proc/{}", app.process.id()).into()).collect()
+    }
+
+    /// This program, with no test to run: it ends well, by itself.
+    fn short() -> Command {
+        let mut short = Command::new(env::current_exe().unwrap());
+        short.arg("none");
+        short
     }
 
     /// Apps that go on without their connection are made to end, and all in the time of one.
     #[test]
     fn apps_that_stay_are_ended_together() {
         let mut apps = Apps::default();
-        let _views = ["one", "two", "three"].map(|name| apps.start(name, app("stays")).unwrap());
+        let _views = ["one", "two", "three"].map(|name| apps.start(name, app("stays"), || ()).unwrap());
         let (processes, start) = (processes(&apps), Instant::now());
         drop(apps);
         assert!((ENDS..2 * ENDS).contains(&start.elapsed()), "{:?}", start.elapsed());
@@ -112,34 +142,50 @@ mod tests {
     #[test]
     fn apps_are_asked_to_end() {
         let mut apps = Apps::default();
-        let _view = apps.start("demo", app("ends")).unwrap();
+        let _view = apps.start("demo", app("ends"), || ()).unwrap();
         let start = Instant::now();
         drop(apps);
         assert!(start.elapsed() < ENDS);
     }
 
-    /// An app that ends by itself leaves nothing behind while the others run.
+    /// An app that ends by itself wakes the window, and leaves nothing behind while others run.
     #[test]
     fn an_app_that_ends_is_gone() {
         let mut apps = Apps::default();
-        // This program, with no test to run.
-        let mut short = Command::new(env::current_exe().unwrap());
-        short.arg("none");
-        let _views = [("short", short), ("long", app("stays"))].map(|(name, app)| apps.start(name, app).unwrap());
-        let (processes, start) = (processes(&apps), Instant::now());
-        while processes[0].exists() && start.elapsed() < SOON {
-            thread::sleep(Duration::from_millis(5));
-            apps.reap();
+        let (wake, woken) = channel();
+        let _long = apps.start("long", app("stays"), || ()).unwrap();
+        let _short = apps.start("short", short(), move || wake.send(()).unwrap()).unwrap();
+        let processes = processes(&apps);
+        woken.recv_timeout(SOON).unwrap();
+        assert!(apps.reap().is_none());
+        assert_eq!([0, 1].map(|n| processes[n].exists()), [true, false]);
+    }
+
+    /// Once the last ended, it is known whether one crashed, and which, whichever was last.
+    #[test]
+    fn the_last_to_end_tells_how_it_went() {
+        for (programs, went) in [
+            (vec![short()], None),
+            (vec![short(), app("fails")], Some("app 1 stopped unexpectedly")),
+            (vec![app("fails"), short()], Some("app 0 stopped unexpectedly")),
+        ] {
+            let mut apps = Apps::default();
+            for (n, program) in programs.into_iter().enumerate() {
+                let (wake, woken) = channel();
+                apps.start(&format!("app {n}"), program, move || wake.send(()).unwrap()).unwrap();
+                woken.recv_timeout(SOON).unwrap();
+                apps.reap();
+            }
+            assert_eq!(apps.reap().unwrap().err().map(|e| e.to_string()).as_deref(), went);
         }
-        assert_eq!([0, 1].map(|n| processes[n].exists()), [false, true]);
     }
 
     /// Two apps of one name would have one view.
     #[test]
     fn a_name_is_of_one_app() {
         let mut apps = Apps::default();
-        let _view = apps.start("demo", app("stays")).unwrap();
-        assert!(apps.start("demo", app("stays")).is_err());
-        assert_eq!(apps.0.len(), 1);
+        let _view = apps.start("demo", app("stays"), || ()).unwrap();
+        assert!(apps.start("demo", app("stays"), || ()).is_err());
+        assert_eq!(apps.running.len(), 1);
     }
 }

@@ -812,7 +812,7 @@ fn status(ended: bool, cut: bool) -> Option<&'static str> {
 
 /// What `panel` shows with no view drawn: a line of `text` alone, quiet, in its middle
 /// across and `CLEAR` above it; `CHROME_QUADS` at most.
-fn notice(panel: usize, text: &str) -> Shown {
+pub fn notice(panel: usize, text: &str) -> Shown {
     let [width, height] = [VIEWPORT.pixel_width, VIEWPORT.pixel_height].map(|side| side as f32);
     let left = (width - panels::measure(text) * NOTICE) / 2.0;
     let top = height / 2.0 - CLEAR - panels::LINE_HEIGHT * NOTICE;

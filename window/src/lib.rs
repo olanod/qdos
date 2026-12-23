@@ -47,7 +47,8 @@ impl Default for Settings {
 }
 
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
-/// window until it is closed, which ends them.
+/// window until it is closed, which ends them, or all have ended. Should one have crashed, the
+/// window then says so, and this fails once it is closed.
 pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl Into<String>, Command)>) -> Result<()> {
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
@@ -56,7 +57,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl Into<String>
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake),
+        front: Front::new(settings.size, wake.clone()),
         settings,
         apps: Apps::default(),
         open: None,
@@ -65,7 +66,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl Into<String>
     };
     for (name, app) in apps {
         let name = name.into();
-        shell.front.connect(&name, shell.apps.start(&name, app)?);
+        shell.front.connect(&name, shell.apps.start(&name, app, wake.clone())?);
     }
     events.run_app(&mut shell)?;
     shell.failed.map_or(Ok(()), Err)
@@ -79,7 +80,7 @@ struct Shell {
     open: Option<Open>,
     /// The modifiers held.
     held: ModifiersState,
-    /// What ended it, if not the user.
+    /// What went wrong, if anything did.
     failed: Option<Box<dyn Error>>,
 }
 
@@ -134,9 +135,17 @@ impl ApplicationHandler for Shell {
         }
     }
 
-    /// After whatever happened: asks for a frame if one is due, but of a window with no size.
+    /// After whatever happened: closes the window once all apps ended, or says that one crashed;
+    /// and asks for a frame if one is due, but of a window with no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
-        self.apps.reap();
+        match self.apps.reap() {
+            Some(Ok(())) => return desktop.exit(),
+            Some(Err(e)) if self.failed.is_none() => {
+                self.front.say(&e.to_string());
+                self.failed = Some(e);
+            }
+            _ => {}
+        }
         let Some(Open { window, .. }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         let due = self.front.due().filter(|_| !size.contains(&0));
