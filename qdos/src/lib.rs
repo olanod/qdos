@@ -22,7 +22,7 @@
 //!         Update::Display { info, lease } => println!("{} to draw on through {lease:?}", info.card),
 //!         Update::Glasses { info, fd } => println!("glasses {} to use through {fd:?}", info.name),
 //!         Update::Sound { info, fd } => println!("{} to hear or play through {fd:?}", info.id),
-//!         Update::Conduit { app, socket } => {
+//!         Update::Conduit { app, socket, .. } => {
 //!             // The two apps' own messages.
 //!             let greetings: Conduit<Greeting, Greeting> = socket.try_into()?;
 //!             println!("a conduit to {app}: {greetings:?}");
@@ -69,7 +69,7 @@ pub mod system;
 #[cfg(feature = "tokio")]
 pub mod tokio;
 
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// The exit code of an app that asks to be started afresh: its end is no failure,
 /// and the wait before its next start does not grow.
@@ -168,6 +168,8 @@ pub enum Update {
     /// ([`apps`], "Conduits").
     Conduit {
         app: apps::Name,
+        /// Whether `app` may show a world: whether it holds [`apps::Grant::World`].
+        world: bool,
         #[serde(with = "conduits::fd")]
         socket: OwnedFd,
     },

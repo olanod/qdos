@@ -122,7 +122,7 @@ fixed set (`qdos::apps::Grant`): `display`, the displays' events and a lease of
 each card; `input`, the input events and a descriptor of each device; `power`, Shutdown
 and Reboot; `gpu`, the GPUs' render nodes; `glasses`, a file of each glasses' USB
 device; `microphone` and `speaker`, the files of the sound streams that record, and of
-those that play. One app at most holds each, but for `power` (#13).
+those that play; `world`, to fill all that the user sees around the panels. One app at most holds each, but for `power` (#13).
 An app is essential unless it says `optional = true`: an update's trial (`qd.trial`)
 commits only once every essential app has said it is ready, and one that fails
 before rolls the update back. Two apps have a conduit between them if either names the other in `conduits`

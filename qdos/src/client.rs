@@ -240,14 +240,14 @@ mod tests {
         for update in [
             Update::Input { info: keys, fd: w0 },
             Update::Display { info: card0, lease: w1 },
-            Update::Conduit { app: vos, socket: w2 },
+            Update::Conduit { app: vos, world: true, socket: w2 },
         ] {
             sys.send(&ToUser::Update(update)).unwrap();
         }
         let fds = [app.next().unwrap(), app.next().unwrap(), app.next().unwrap()].map(|update| match update {
             Update::Input { info, fd } if info.id == input::DeviceId(3) => fd,
             Update::Display { info, lease } if info.card == "card0" => lease,
-            Update::Conduit { app, socket } if &*app == "vos" => socket,
+            Update::Conduit { app, world: true, socket } if &*app == "vos" => socket,
             update => panic!("{update:?}"),
         });
         // Each writes into its own pipe, and is its last writer.

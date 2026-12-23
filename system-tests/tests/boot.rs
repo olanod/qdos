@@ -168,8 +168,8 @@ fn boots_and_stops_on_ctrl_alt_del() {
 /// In the two-app image both stand-ins run, each as a user of its own in a cgroup
 /// of its own, and only `granted` gets the display and input. The events of the
 /// system, its root and the network reach both. The two have a conduit between
-/// them: each gets its end, sends its name on it and reads the other's. Nothing
-/// else reaches `other`. The daemon waits for the essential `granted` to be ready,
+/// them: each gets its end, sends its name on it and reads the other's, and `other` is
+/// told that `granted` may show a world. Nothing else reaches `other`. The daemon waits for the essential `granted` to be ready,
 /// not for the optional `other`.
 #[test]
 #[ignore = "boots a VM; run with `just smoke`"]
@@ -194,7 +194,7 @@ fn each_app_gets_only_what_it_was_granted() {
     assert!(received(&log, "granted").contains(&r#"conduit other opened; sent "granted""#), "no conduit to other");
     assert!(conduit(&log), "the two apps did not each read the other's name on their conduit");
     let other = received(&log, "other");
-    let more = other.iter().filter(|line| !reaches_all(line) && **line != r#"conduit granted opened; sent "other""#);
+    let more = other.iter().filter(|line| !reaches_all(line) && **line != r#"conduit granted opened, which may show a world; sent "other""#);
     assert!(all_reached(&log) && more.count() == 0, "app other received {other:?}");
     assert!(!log.contains("Essential app other is ready"), "the optional app other was waited for");
     let seen = [ready, "app: App granted stopped", "app: App other stopped"];
