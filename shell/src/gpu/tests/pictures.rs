@@ -19,7 +19,7 @@ use crate::{
     scene::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as, stopped, tapped, typed, typing},
+        tests::{at_rest, drawn_as, keys_lost, stopped, tapped, typed, typing},
     },
 };
 
@@ -77,6 +77,7 @@ fn views_are_drawn_as_pictures() {
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
         ("notes", drawn_as(notes(), None)),
+        ("notes-all", typed(notes(), Some(0), &[Key::All])),
         (
             "notes-typed",
             typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),
@@ -149,6 +150,7 @@ fn views_are_drawn_as_pictures() {
     seen("seen-nothing", &Views::default().shown());
     seen("seen-buttons", &ahead(drawn_as(buttons(), None)));
     seen("seen-stopped", &ahead(stopped()));
+    seen("seen-keys-lost", &ahead(keys_lost()));
 }
 
 /// The keys on the screen as an eye sees them, each with the head turned so many degrees to the
@@ -1026,7 +1028,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
 }
 
 /// Writes the picture `name`, of this size and these pixels.
-fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
+pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();
@@ -1036,4 +1038,53 @@ fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8;
     let pixels: Vec<u8> =
         (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).flat_map(|(x, y)| pixel(x, y)).collect();
     png.write_header().unwrap().write_image_data(&pixels).unwrap();
+}
+
+/// A page with what stands out, one with the focus, and that pressed: from ahead, and a part
+/// of it as each eye sees it.
+#[test]
+#[ignore = "draws with the host's GPU: run with its driver in QDOS_VULKAN_DRIVER"]
+fn what_stands_out_is_drawn_as_pictures() {
+    let (card, gpu) = open();
+    for (name, keys) in [("raised", &[][..]), ("raised-pressed", &[Key::Enter])] {
+        let shown = typed(library(), Some(2), keys);
+        picture(&card, &gpu, name, shown.clone(), SWING.as_secs_f32());
+        eyes(&card, &gpu, &format!("{name}-eyes"), shown);
+    }
+}
+
+/// What to look at things that stand out in: cards, with what is to press on them and beside
+/// them.
+fn library() -> Node<()> {
+    let bed = |name: &'static str, about: &'static str, button: &'static str| {
+        let row = view::row().gap(1.0).child(view::button(button, ()).variant(ButtonVariant::Primary));
+        view::card().header(view::text(name)).body(view::text(about)).footer(row.button("More", ())).build().grow(1.0)
+    };
+    let rows = ["Beans", "Tomatoes", "Squash"].map(ListItem::new).to_vec();
+    page("Seed library")
+        .row(|row| row.gap(1.0).button("New packet", ()).button("Find", ()))
+        .child(view::row().gap(2.0).child(bed("Beans", "Sow them in May, two to a pole.", "Sow")).child(bed(
+            "Tomatoes",
+            "Under glass until the nights are warm.",
+            "Plant out",
+        )))
+        .child(view::card().body(view::list(rows, |_| ()).selected(1).build()).build())
+        .into()
+}
+
+/// Writes a part of what the left eye sees of `shown` on the first panel, ahead, and beside it
+/// what the right eye does, each of the glasses' pixels as three by three.
+fn eyes(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown) {
+    let size = [3840, 1080];
+    let (mut target, pixel) = buffer(card, gpu, size[0], size[1]);
+    let panels = std::array::from_fn(|panel| (panel == 0).then(|| shown.clone()));
+    let scene = Scene::new(SWING, Quat::IDENTITY, glasses::MODELS[0].fov, Some(size), &panels);
+    drawn(gpu.draw(&mut target, &scene).unwrap());
+    // Each eye has the panel that much aside.
+    let ([width, height], [left, top], aside) = ([330, 300], [335, 300], 65);
+    let seen = |x: u32, y: u32| {
+        let (x, y) = (x / 3, y / 3);
+        pixel(left + x % width + x / width * (1920 - aside), top + y)
+    };
+    write(name, [6 * width, 3 * height], seen);
 }

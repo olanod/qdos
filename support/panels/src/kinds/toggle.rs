@@ -32,7 +32,7 @@ impl Tree {
     pub(super) fn switch(&mut self, node: &WidgetInstance, field: Option<&WidgetInstance>, at: At) -> Option<()> {
         let [inside, mark] = self.toggle(node, node.flag("on"), TRACK, 0.5, at)?;
         let size = KNOB * self.metrics.line;
-        let knob = |role| What::Box(Surface { fill: Some(role), border: None, radius: size / 2.0 });
+        let knob = |role| What::Box(Surface { fill: Some(role), radius: size / 2.0, ..Surface::default() });
         for (off, on) in [(knob(Role::Text), ROOM), (ROOM, knob(Role::OnAccent))] {
             self.add(Item { motion: Some(Motion::Goes(node.id)), ..turned(off, on) }, square(size), mark)?;
         }

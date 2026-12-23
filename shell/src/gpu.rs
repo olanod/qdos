@@ -7,7 +7,8 @@
 //! against the boxes' depth but do not write it, so that a box hides what is behind it
 //! and the quads still go over each other in their order. Side by side, each eye's
 //! half is drawn so in turn, through its own clip, from the same boxes and vertices,
-//! copied once. The shell's Vulkan calls, all `unsafe`, are here: Vulkan's API is C's.
+//! copied once. In a window the world (`world.rs`) is behind them. The shell's Vulkan
+//! calls, all `unsafe`, are here and in the modules below: Vulkan's API is C's.
 
 use std::{
     ffi::CStr,
@@ -27,10 +28,13 @@ use spatial::Matrix;
 
 use crate::{
     Result, clock, failed,
-    scene::{CUBE, CUBE_INDICES, CUBE_POINTS, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
+    scene::{CUBE, Eye, Instance, MAX_BOXES, MAX_VERTICES, Point, Run, Scene, Vertex},
 };
 
 pub mod window;
+mod world;
+
+use world::World;
 
 /// The longest a wait for the GPU may take: a frame takes milliseconds. Past it the
 /// GPU counts as hung.
@@ -46,8 +50,8 @@ const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 /// display reads.
 const LINEAR: u64 = 0;
 
-/// The texture's format: one channel, a byte.
-const TEXTURE_FORMAT: vk::Format = vk::Format::R8_UNORM;
+/// The atlas's format: one channel, a byte.
+const ATLAS_FORMAT: vk::Format = vk::Format::R8_UNORM;
 /// The depth buffers' format: 16 bits, which tell apart about a millimetre at the
 /// ring's distance, as the depth is the nearest over the distance.
 const DEPTH_FORMAT: vk::Format = vk::Format::D16_UNORM;
@@ -79,9 +83,9 @@ pub struct Gpu {
     memory_fd: khr::external_memory_fd::Device,
     semaphore_fd: khr::external_semaphore_fd::Device,
     render_pass: vk::RenderPass,
-    /// What draws the boxes, and the unit cube's points, then its triangles' indices.
+    /// What draws the boxes, and the unit cube.
     boxes: Pipeline,
-    cube: vk::Buffer,
+    cube: Mesh,
     /// What draws the opaque quads, and the blended ones, whose layouts are alike,
     /// and the texture, as the blended ones' fragment shader samples it.
     opaque: Pipeline,
@@ -96,6 +100,27 @@ pub struct Gpu {
 struct Pipeline {
     layout: vk::PipelineLayout,
     handle: vk::Pipeline,
+}
+
+/// Triangles, in a buffer: their corners, then, from `indices_at` on, so many indices of them.
+struct Mesh {
+    buffer: vk::Buffer,
+    indices_at: u64,
+    indices: u32,
+}
+
+impl Mesh {
+    /// Binds the corners as the first vertex buffer, and the indices, to draw `indices` of them.
+    ///
+    /// # Safety
+    /// It is of `device`, as `commands` are, which are being recorded.
+    unsafe fn bind(&self, device: &ash::Device, commands: vk::CommandBuffer) {
+        // SAFETY: as the caller ensures.
+        unsafe {
+            device.cmd_bind_vertex_buffers(commands, 0, &[self.buffer], &[0]);
+            device.cmd_bind_index_buffer(commands, self.buffer, self.indices_at, vk::IndexType::UINT16);
+        }
+    }
 }
 
 /// An image the GPU draws into, with a depth buffer of its own.
@@ -197,8 +222,10 @@ impl Gpu {
                 .queue_family_index(family)
                 .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
             let commands = device.create_command_pool(&pool, None).map_err(failed("creating the command pool"))?;
-            let view = upload(&device, &memory, queue, commands, atlas)?;
-            let (texture_layout, texture_set) = descriptors(&device, view)?;
+            let size = [atlas.width, atlas.height];
+            let view = upload(&device, &memory, queue, commands, ATLAS_FORMAT, size, &[atlas.texels])?;
+            let sampler = linear(vk::SamplerAddressMode::CLAMP_TO_EDGE);
+            let (texture_layout, texture_set) = descriptors(&device, &[view], &sampler)?;
             let render_pass = render_pass(&device)?;
             let (float3, float4) = (vk::Format::R32G32B32_SFLOAT, vk::Format::R32G32B32A32_SFLOAT);
             let (rgba, model) = (vk::Format::R8G8B8A8_UNORM, mem::offset_of!(Instance, model));
@@ -207,6 +234,8 @@ impl Gpu {
             let column = size_of::<[f32; 4]>();
             let boxes = Draws {
                 shaders: BOX_SHADERS,
+                vertex: c"vs_main",
+                constants: size_of::<Matrix>(),
                 sets: &[],
                 bindings: &[
                     Binding {
@@ -232,6 +261,8 @@ impl Gpu {
             };
             let quads = Draws {
                 shaders: QUAD_SHADERS,
+                vertex: c"vs_main",
+                constants: size_of::<Matrix>(),
                 sets: &[texture_layout],
                 bindings: &[Binding {
                     stride: size_of::<Vertex>(),
@@ -249,14 +280,7 @@ impl Gpu {
             let opaque = Draws { fragment: c"fs_opaque", blended: false, ..quads };
             let made = |draws| pipeline(&device, render_pass, draws);
             let (boxes, opaque, blended) = (made(&boxes)?, made(&opaque)?, made(&quads)?);
-            let (points, triangles) = &*CUBE;
-            let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
-            let (cube, _, at) = mapped(&device, &memory, size_of_val(points) + size_of_val(triangles), usage)?;
-            // Mapped for good, as its memory is never freed, and aligned to at least
-            // 64 bytes; the indices after the points, aligned to theirs.
-            slice::from_raw_parts_mut(at.cast::<Point>(), points.len()).copy_from_slice(points);
-            slice::from_raw_parts_mut(at.add(size_of_val(points)).cast::<u16>(), triangles.len())
-                .copy_from_slice(triangles);
+            let cube = mesh(&device, &memory, &CUBE.0, &CUBE.1)?;
             Ok(Gpu {
                 device,
                 family,
@@ -346,7 +370,7 @@ impl Gpu {
             // attachment.
             let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
             let depth =
-                local(device, &self.memory, DEPTH_FORMAT, extent.into(), usage).map_err(failed("a depth buffer"))?;
+                local(device, &self.memory, DEPTH_FORMAT, extent.into(), 1, usage).map_err(failed("a depth buffer"))?;
             let views = [view(device, image, FORMAT, COLOR)?, view(device, depth.0, DEPTH_FORMAT, DEPTH)?];
             let framebuffer = vk::FramebufferCreateInfo::default()
                 .render_pass(self.render_pass)
@@ -394,7 +418,7 @@ impl Gpu {
         // SAFETY: valid handles and structures, as in `open`.
         unsafe {
             // Handed to the display, which reads it as it is: its contents are kept.
-            self.record(target, scene, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
+            self.record(target, scene, None, vk::ImageLayout::GENERAL, vk::QUEUE_FAMILY_FOREIGN_EXT)?;
             // On the clock the kernel notes a sync file's signal by.
             let submitted = clock(ClockId::Monotonic);
             self.submit(target, &[])?;
@@ -423,12 +447,20 @@ impl Gpu {
         unsafe { self.device.queue_submit(self.queue, &[submit], target.drawn) }.map_err(failed("submitting a frame"))
     }
 
-    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, and then
-    /// hands the image over in the `layout` that the queues of `family` read it in.
+    /// Records `scene`, as `draw` says, for `target`, once its last frame is drawn, with the
+    /// `world`, if any, behind it; and then hands the image over in the `layout` that the
+    /// queues of `family` read it in.
     ///
     /// # Safety
     /// The device has that layout, and that family.
-    unsafe fn record(&self, target: &mut Target, scene: &Scene, layout: vk::ImageLayout, family: u32) -> Result<()> {
+    unsafe fn record(
+        &self,
+        target: &mut Target,
+        scene: &Scene,
+        world: Option<&World>,
+        layout: vk::ImageLayout,
+        family: u32,
+    ) -> Result<()> {
         let (device, commands, extent) = (&self.device, target.commands, target.canvas.extent);
         let eyes = scene.eyes([extent.width, extent.height]);
         // SAFETY: valid handles and structures, as in `open`; the command buffer,
@@ -463,6 +495,12 @@ impl Gpu {
                 let extent = vk::Extent2D { width: eye.width, ..area.extent };
                 device.cmd_set_scissor(commands, 0, &[vk::Rect2D { offset, extent }]);
             };
+            if let Some(world) = world {
+                for eye in &eyes {
+                    view(eye);
+                    world.record(self, commands, eye, scene.time);
+                }
+            }
             let (graphics, vertex) = (vk::PipelineBindPoint::GRAPHICS, vk::ShaderStageFlags::VERTEX);
             // The boxes: each copied into the buffer once a frame, then the cube drawn
             // once for each eye, an instance for each, through the eye's world clip.
@@ -473,13 +511,12 @@ impl Gpu {
             }
             if instances > 0 {
                 device.cmd_bind_pipeline(commands, graphics, self.boxes.handle);
-                device.cmd_bind_vertex_buffers(commands, 0, &[self.cube, target.buffer], &[0, 0]);
-                let indices = size_of::<[Point; CUBE_POINTS]>() as u64;
-                device.cmd_bind_index_buffer(commands, self.cube, indices, vk::IndexType::UINT16);
+                self.cube.bind(device, commands);
+                device.cmd_bind_vertex_buffers(commands, 1, &[target.buffer], &[0]);
                 for eye in &eyes {
                     view(eye);
                     device.cmd_push_constants(commands, self.boxes.layout, vertex, 0, bytes(&eye.world));
-                    device.cmd_draw_indexed(commands, CUBE_INDICES as u32, instances, 0, 0, 0);
+                    device.cmd_draw_indexed(commands, self.cube.indices, instances, 0, 0, 0);
                 }
             }
             // Then the quads: each run's after the last's, drawn over them, as many as
@@ -631,8 +668,30 @@ unsafe fn mapped(
     }
 }
 
+/// A mesh of the corners `vertices` and the triangles `indices`.
+///
+/// # Safety
+/// `device` is valid, and `memory` its GPU's; and `V` has no padding.
+unsafe fn mesh<V: Copy>(
+    device: &ash::Device,
+    memory: &vk::PhysicalDeviceMemoryProperties,
+    vertices: &[V],
+    indices: &[u16],
+) -> Result<Mesh> {
+    let indices_at = size_of_val(vertices);
+    let usage = vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER;
+    // SAFETY: as the caller ensures; mapped for good, as its memory is never freed, and aligned
+    // to at least 64 bytes, and the indices, after floats, to theirs.
+    unsafe {
+        let (buffer, _, at) = mapped(device, memory, indices_at + size_of_val(indices), usage)?;
+        slice::from_raw_parts_mut(at.cast::<V>(), vertices.len()).copy_from_slice(vertices);
+        slice::from_raw_parts_mut(at.add(indices_at).cast::<u16>(), indices.len()).copy_from_slice(indices);
+        Ok(Mesh { buffer, indices_at: indices_at as u64, indices: indices.len() as u32 })
+    }
+}
+
 /// An image of `format`, `extent` and `usage`, in memory of its own that is the
-/// GPU's, in the layout the GPU finds best, of one level and layer; and that memory.
+/// GPU's, in the layout the GPU finds best, of so many `levels`; and that memory.
 ///
 /// # Safety
 /// `device` is valid, and `memory` its GPU's.
@@ -641,13 +700,14 @@ unsafe fn local(
     memory: &vk::PhysicalDeviceMemoryProperties,
     format: vk::Format,
     extent: vk::Extent3D,
+    levels: u32,
     usage: vk::ImageUsageFlags,
 ) -> Result<(vk::Image, vk::DeviceMemory)> {
     let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
         .format(format)
         .extent(extent)
-        .mip_levels(1)
+        .mip_levels(levels)
         .array_layers(1)
         .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
@@ -684,43 +744,57 @@ unsafe fn view(
     unsafe { device.create_image_view(&view, None) }.map_err(failed("creating an image view"))
 }
 
-/// `atlas` in an image the fragment shader samples, as a view: copied from a
-/// staging buffer by a command buffer of `pool` on `queue`, waited for.
+/// A picture in an image the fragment shader samples, as a view: in `format`, `size` wide and
+/// high in the first of its `levels`, each of which has half the size of the one before. Copied
+/// from a staging buffer by a command buffer of `pool` on `queue`, waited for.
 ///
 /// # Safety
 /// `device` is valid, `memory` its GPU's, and `queue` and `pool` its.
-unsafe fn upload(
+unsafe fn upload<L: AsRef<[u8]>>(
     device: &ash::Device,
     memory: &vk::PhysicalDeviceMemoryProperties,
     queue: vk::Queue,
     pool: vk::CommandPool,
-    atlas: &Atlas,
+    format: vk::Format,
+    [width, height]: [u32; 2],
+    levels: &[L],
 ) -> Result<vk::ImageView> {
     use vk::{AccessFlags as Access, ImageLayout as Layout, PipelineStageFlags as Stage};
-    let Atlas { width, height, texels } = atlas;
-    let size = texels.len();
-    if size == 0 || u64::from(*width) * u64::from(*height) != size as u64 {
-        return Err(format!("a texture of {size} texels, {width} by {height}: none, or not as many").into());
+    // How many bytes a texel has: but for the atlas, a picture has four channels.
+    let texel = if format == ATLAS_FORMAT { 1 } else { 4 };
+    let (mut size, mut regions) = (0, Vec::new());
+    for (mip_level, level) in (0..).zip(levels.iter().map(L::as_ref)) {
+        let extent = vk::Extent3D { width: width >> mip_level, height: height >> mip_level, depth: 1 };
+        if level.is_empty() || level.len() as u64 != u64::from(extent.width) * u64::from(extent.height) * texel {
+            let (bytes, vk::Extent3D { width, height, .. }) = (level.len(), extent);
+            return Err(format!("a texture of {bytes} bytes, {width} by {height}: none, or not as many").into());
+        }
+        let layers = vk::ImageSubresourceLayers {
+            aspect_mask: COLOR.aspect_mask,
+            mip_level,
+            layer_count: 1,
+            ..Default::default()
+        };
+        let from = vk::BufferImageCopy::default().buffer_offset(size as u64);
+        regions.push(from.image_subresource(layers).image_extent(extent));
+        size += level.len();
     }
-    let extent = vk::Extent3D { width: *width, height: *height, depth: 1 };
+    let range = vk::ImageSubresourceRange { level_count: levels.len() as u32, ..COLOR };
     let usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
     // The image's layout, and the access and stage that last used it or use it next.
     let unused = (Layout::UNDEFINED, Access::empty(), Stage::TOP_OF_PIPE);
     let copied = (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE, Stage::TRANSFER);
     let sampled = (Layout::SHADER_READ_ONLY_OPTIMAL, Access::SHADER_READ, Stage::FRAGMENT_SHADER);
-    let region = vk::BufferImageCopy::default()
-        .image_subresource(vk::ImageSubresourceLayers {
-            aspect_mask: vk::ImageAspectFlags::COLOR,
-            layer_count: 1,
-            ..Default::default()
-        })
-        .image_extent(extent);
     // SAFETY: as the caller ensures; what is destroyed is not in use once the GPU's
     // work is waited for.
     unsafe {
-        let (image, _) = local(device, memory, TEXTURE_FORMAT, extent, usage).map_err(failed("the texture"))?;
+        let extent = vk::Extent3D { width, height, depth: 1 };
+        let (image, _) =
+            local(device, memory, format, extent, range.level_count, usage).map_err(failed("the texture"))?;
         let (staging, staged, at) = mapped(device, memory, size, vk::BufferUsageFlags::TRANSFER_SRC)?;
-        slice::from_raw_parts_mut(at, size).copy_from_slice(texels);
+        for (region, level) in regions.iter().zip(levels.iter().map(L::as_ref)) {
+            slice::from_raw_parts_mut(at.add(region.buffer_offset as usize), level.len()).copy_from_slice(level);
+        }
         let commands = vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1);
         let commands = device.allocate_command_buffers(&commands).map_err(failed("allocating a command buffer"))?;
         let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -734,14 +808,14 @@ unsafe fn upload(
                 src_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
                 dst_queue_family_index: vk::QUEUE_FAMILY_IGNORED,
                 image,
-                subresource_range: COLOR,
+                subresource_range: range,
                 ..Default::default()
             };
             let none = vk::DependencyFlags::empty();
             device.cmd_pipeline_barrier(commands[0], from, to, none, &[], &[], &[barrier]);
         };
         barrier(unused, copied);
-        device.cmd_copy_buffer_to_image(commands[0], staging, image, copied.0, &[region]);
+        device.cmd_copy_buffer_to_image(commands[0], staging, image, copied.0, &regions);
         barrier(copied, sampled);
         device.end_command_buffer(commands[0]).map_err(failed("recording the texture's upload"))?;
         let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).map_err(failed("creating a fence"))?;
@@ -752,46 +826,42 @@ unsafe fn upload(
         device.free_command_buffers(pool, &commands);
         device.destroy_buffer(staging, None);
         device.free_memory(staged, None);
-        view(device, image, TEXTURE_FORMAT, COLOR)
+        view(device, image, format, range)
     }
 }
 
-/// The layout of the fragment shader's descriptor set, as `quads.wgsl` has it, and
-/// the set, of the texture's `view`: the image at binding 0, and at binding 1 a
-/// sampler that filters it linearly, clamped to its edges across and down.
+/// A sampler that filters a picture linearly, of its first level, and past its edges goes on as
+/// `address` says.
+fn linear(address: vk::SamplerAddressMode) -> vk::SamplerCreateInfo<'static> {
+    let linear = vk::SamplerCreateInfo::default().mag_filter(vk::Filter::LINEAR).min_filter(vk::Filter::LINEAR);
+    linear.address_mode_u(address).address_mode_v(address)
+}
+
+/// The layout of a fragment shader's descriptor set, as `quads.wgsl` and `world.wgsl`
+/// have it, and the set: the images of `views`, one a binding from 0 on, and at the next the
+/// `sampler` of them all.
 ///
 /// # Safety
-/// `device` is valid, and `view` its.
+/// `device` is valid, and `views` its.
 unsafe fn descriptors(
     device: &ash::Device,
-    view: vk::ImageView,
+    views: &[vk::ImageView],
+    sampler: &vk::SamplerCreateInfo,
 ) -> Result<(vk::DescriptorSetLayout, vk::DescriptorSet)> {
-    let edge = vk::SamplerAddressMode::CLAMP_TO_EDGE;
-    let sampler = vk::SamplerCreateInfo::default()
-        .mag_filter(vk::Filter::LINEAR)
-        .min_filter(vk::Filter::LINEAR)
-        .address_mode_u(edge)
-        .address_mode_v(edge);
     let fragment = vk::ShaderStageFlags::FRAGMENT;
     let (image, filter) = (vk::DescriptorType::SAMPLED_IMAGE, vk::DescriptorType::SAMPLER);
-    let sizes = [image, filter].map(|ty| vk::DescriptorPoolSize { ty, descriptor_count: 1 });
-    let images =
-        [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+    let count = views.len() as u32;
+    let sizes =
+        [(image, count), (filter, 1)].map(|(ty, descriptor_count)| vk::DescriptorPoolSize { ty, descriptor_count });
+    let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+    let images: Vec<_> =
+        views.iter().map(|&view| [vk::DescriptorImageInfo::default().image_view(view).image_layout(read)]).collect();
     // SAFETY: as the caller ensures.
     unsafe {
-        let samplers = [device.create_sampler(&sampler, None).map_err(failed("creating the sampler"))?];
-        let bindings = [
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(0)
-                .descriptor_type(image)
-                .descriptor_count(1)
-                .stage_flags(fragment),
-            vk::DescriptorSetLayoutBinding::default()
-                .binding(1)
-                .descriptor_type(filter)
-                .stage_flags(fragment)
-                .immutable_samplers(&samplers),
-        ];
+        let samplers = [device.create_sampler(sampler, None).map_err(failed("creating the sampler"))?];
+        let binding = |binding| vk::DescriptorSetLayoutBinding::default().binding(binding).stage_flags(fragment);
+        let mut bindings: Vec<_> = (0..count).map(|n| binding(n).descriptor_type(image).descriptor_count(1)).collect();
+        bindings.push(binding(count).descriptor_type(filter).immutable_samplers(&samplers));
         let layout = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         let layout = device.create_descriptor_set_layout(&layout, None).map_err(failed("creating the set layout"))?;
         let pool = vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&sizes);
@@ -799,8 +869,9 @@ unsafe fn descriptors(
         let layouts = [layout];
         let set = vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts);
         let set = device.allocate_descriptor_sets(&set).map_err(failed("allocating the descriptor set"))?[0];
-        let write = vk::WriteDescriptorSet::default().dst_set(set).descriptor_type(image).image_info(&images);
-        device.update_descriptor_sets(&[write], &[]);
+        let write = vk::WriteDescriptorSet::default().dst_set(set).descriptor_type(image);
+        let writes: Vec<_> = (0..).zip(&images).map(|(n, image)| write.dst_binding(n).image_info(image)).collect();
+        device.update_descriptor_sets(&writes, &[]);
         Ok((layout, set))
     }
 }
@@ -929,13 +1000,14 @@ unsafe fn render_pass(device: &ash::Device) -> Result<vk::RenderPass> {
     unsafe { device.create_render_pass(&info, None) }.map_err(failed("creating the render pass"))
 }
 
-/// What a pipeline draws, and how, its vertex shader's push constants a clip
-/// `Matrix`.
+/// What a pipeline draws, and how.
 struct Draws<'a> {
-    /// Its shaders, as the build script compiled them, and which of them is its
-    /// fragment shader.
+    /// Its shaders, as the build script compiled them, which of them are its vertex and its
+    /// fragment shader, and how many bytes of push constants the vertex shader has.
     shaders: &'a [u8],
+    vertex: &'a CStr,
     fragment: &'a CStr,
+    constants: usize,
     /// The layouts of its descriptor sets.
     sets: &'a [vk::DescriptorSetLayout],
     /// Its vertex buffers, in order: the vertex shader's inputs, at its locations
@@ -962,10 +1034,10 @@ struct Binding<'a> {
 /// # Safety
 /// `device` is valid, and `render_pass` and the layouts of `draws` its.
 unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Draws) -> Result<Pipeline> {
-    let &Draws { shaders, fragment, sets, bindings: of, closed, blended } = draws;
+    let &Draws { shaders, vertex, fragment, constants, sets, bindings: of, closed, blended } = draws;
     let code = ash::util::read_spv(&mut Cursor::new(shaders)).map_err(failed("reading the shaders"))?;
-    let vertex = vk::ShaderStageFlags::VERTEX;
-    let constants = [vk::PushConstantRange::default().stage_flags(vertex).size(size_of::<Matrix>() as u32)];
+    let stage = vk::ShaderStageFlags::VERTEX;
+    let constants = [vk::PushConstantRange::default().stage_flags(stage).size(constants as u32)];
     let layout = vk::PipelineLayoutCreateInfo::default().set_layouts(sets).push_constant_ranges(&constants);
     let (mut bindings, mut attributes) = (Vec::new(), Vec::new());
     for (binding, &Binding { stride, rate, attributes: held }) in (0..).zip(of) {
@@ -982,7 +1054,7 @@ unsafe fn pipeline(device: &ash::Device, render_pass: vk::RenderPass, draws: &Dr
             .map_err(failed("loading the shaders"))?;
         let layout = device.create_pipeline_layout(&layout, None).map_err(failed("creating the pipeline layout"))?;
         let stages = [
-            vk::PipelineShaderStageCreateInfo::default().stage(vertex).module(module).name(c"vs_main"),
+            vk::PipelineShaderStageCreateInfo::default().stage(stage).module(module).name(vertex),
             vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::FRAGMENT)
                 .module(module)
@@ -1053,6 +1125,7 @@ mod tests {
     use crate::scene::{Level, PANELS, Shown, VIEWPORT, placed, tests::cuboid};
 
     mod pictures;
+    mod world;
 
     /// The light, and the ambient light, as `boxes.wgsl` has them, which lights by
     /// a wrapped Lambert.

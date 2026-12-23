@@ -67,9 +67,10 @@ pub enum Event {
 
 /// The grants one app at most may hold: a lease takes every CRTC of the card, and
 /// a second open of it is not its master; an input device one app grabs, the
-/// others do not hear; a render node is one user's; an interface one file claims.
-/// Until the system shares them (#13).
-pub const EXCLUSIVE: [Grant; 4] = [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses];
+/// others do not hear; a render node is one user's; an interface one file claims;
+/// most sound streams open once. Until the system shares them (#13).
+pub const EXCLUSIVE: [Grant; 6] =
+    [Grant::Display, Grant::Input, Grant::Gpu, Grant::Glasses, Grant::Microphone, Grant::Speaker];
 
 /// Why apps are not ones a system runs.
 #[derive(Debug, PartialEq)]
@@ -149,6 +150,12 @@ pub enum Grant {
     /// The glasses' events, and a usbfs file of each one's device, which holds the
     /// model's interfaces ([`Update::Glasses`](crate::Update::Glasses)).
     Glasses,
+    /// The sound streams that record, of every card, and their events
+    /// ([`Update::Sound`](crate::Update::Sound)). No card's controls, which reach all of
+    /// its streams: its volume and its switches are the system's.
+    Microphone,
+    /// The sound streams that play, in the same way.
+    Speaker,
 }
 
 impl fmt::Display for Grant {
@@ -159,6 +166,8 @@ impl fmt::Display for Grant {
             Grant::Power => "power",
             Grant::Gpu => "gpu",
             Grant::Glasses => "glasses",
+            Grant::Microphone => "microphone",
+            Grant::Speaker => "speaker",
         };
         f.write_str(name)
     }
@@ -257,6 +266,15 @@ mod tests {
             (vec![app("a", &[Input]), app("b", &[Input])], Err(Invalid::Shared(Input, vec![name("a"), name("b")]))),
             (vec![app("a", &[Gpu]), app("b", &[Gpu])], Err(Invalid::Shared(Gpu, vec![name("a"), name("b")]))),
             (vec![app("a", &[Glasses]), app("b", &[Glasses])], Err(Invalid::Shared(Glasses, vec![name("a"), name("b")]))),
+            (vec![app("a", &[Microphone]), app("b", &[Speaker])], Ok(())),
+            (
+                vec![app("a", &[Microphone]), app("b", &[Microphone])],
+                Err(Invalid::Shared(Microphone, vec![name("a"), name("b")])),
+            ),
+            (
+                vec![app("a", &[Speaker]), app("b", &[Speaker])],
+                Err(Invalid::Shared(Speaker, vec![name("a"), name("b")])),
+            ),
         ];
         for (apps, expected) in cases {
             assert_eq!(check(&apps), expected, "{apps:?}");

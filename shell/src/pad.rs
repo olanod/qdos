@@ -145,11 +145,12 @@ impl Pad {
         })
     }
 
-    /// Whether the user looks at the keys, or so near them that they may mean one: by how far
+    /// Whether the user looks at a key, or so near the keys that they may mean one: by how far
     /// the look went since it left them, as they go along with it to stay in sight.
-    pub fn holds(&self, Aim { gaze, .. }: Aim) -> bool {
+    pub fn holds(&self, aim: Aim) -> bool {
         let edge = Counter::looked(HALF);
-        (0..2).all(|i| (gaze[i] - self.middle[i]).abs() < edge[i] + AROUND)
+        let near = (0..2).all(|i| (aim.gaze[i] - self.middle[i]).abs() < edge[i] + AROUND);
+        near || self.nearest(aim).is_some()
     }
 
     /// Where the user looks, in the room for the keys, wherever that is by then.
@@ -217,6 +218,9 @@ impl Pad {
         let mut level = level.clone();
         (level.solid, level.ink) = (moved(&level.solid), moved(&level.ink));
         level.rect = [[-MARGIN; 2], SIZE.map(|side| side + MARGIN)].map(on_panel);
+        for raised in &mut level.raised {
+            (raised.rect, raised.middle) = (raised.rect.map(on_panel), raised.middle.map(on_panel));
+        }
         let rose = Went { from: -level.height, since: self.since };
         Level { rose, counter: Some(self.counter()), ..Level::new(panel, &level) }
     }
@@ -423,14 +427,33 @@ pub(crate) mod tests {
         }
     }
 
-    /// They are in front of what they are over, but no nearer than is pleasant.
+    /// While something is over the field they say so, and what shows it, in a line that fits.
+    #[test]
+    fn what_came_over_the_field_is_told() {
+        let line = "Something came over the field. Done shows it.";
+        let line: Vec<_> = panels::quads(line, 1.0, [0.0; 2], Role::Text.color()).map(|quad| quad.uv).collect();
+        let mut pad = pad(100.0);
+        for shown in [Some(field(100.0)), None, Some(field(100.0))] {
+            pad.keep_up(&View::default(), shown, None);
+            let ink: Vec<_> = pad.view.levels()[0].ink.iter().map(|quad| quad.uv).collect();
+            let told = ink.windows(line.len()).any(|ink| ink == line);
+            assert_eq!((told, pad.view.cut()), (shown.is_none(), false));
+        }
+    }
+
+    /// They are in front of what they are over, and of them the key looked at, but nothing nearer
+    /// than is pleasant.
     #[test]
     fn the_keys_are_in_front_but_not_too_near() {
-        for (on, is) in [(0.0, 2.7), (5.4, 8.1), (9.5, 9.5)] {
+        for (on, is) in [(0.0, 2.7), (5.4, 8.1), (8.4, 9.5), (9.5, 9.5)] {
             let mut pad = pad(100.0);
             pad.show(Page { on, ..Page::default() });
-            let [(_, height)] = pad.level(0).surfaces[..] else { panic!() };
-            assert!((height - is).abs() < 1e-4, "{on}: {height}");
+            pad.look(Some(at(&pad, "g")));
+            let surfaces = pad.level(0).surfaces;
+            let heights: Vec<_> = surfaces.iter().map(|&(_, height)| height).collect();
+            let most = heights.iter().copied().fold(0.0, f32::max);
+            assert!((heights[0] - is).abs() < 1e-4 && most <= 9.5, "{on}: {heights:?}");
+            assert!(on > 5.4 || most > heights[0] + 1.0, "{on}: {heights:?}");
         }
     }
 
@@ -463,6 +486,28 @@ pub(crate) mod tests {
                 assert!(sees(0, 960.0) && sees(1, 540.0), "{x} {y} {point:?}");
             }
         }
+    }
+
+    /// A look that puts the ring on a key is the keys', past the band's end too, where the head
+    /// without its tremble is to a side of it: a press there is never the view's.
+    #[test]
+    fn a_look_with_the_ring_is_the_keys() {
+        let mut pad = pad(100.0);
+        let ([x, y], end) = (pad.middle, Counter::looked(HALF)[0] + AROUND);
+        let mut past = 0;
+        for lag in [[16.0, 0.0], [-16.0, 0.0], [20.0, 0.0], [14.0, -14.0], [0.0, 45.0]] {
+            for across in (-20..20).flat_map(|off| [-end, end].map(|end| end + 2.0 * off as f32)) {
+                for down in (-200..200).step_by(6).map(|down| down as f32) {
+                    let gaze = [x + across, y + down];
+                    let aim = Aim { gaze, steady: [gaze[0] + lag[0], gaze[1] + lag[1]] };
+                    pad.look(Some(aim));
+                    let ringed = pad.kept.focus().is_some();
+                    assert!(pad.holds(aim) || !ringed, "{aim:?}");
+                    past += usize::from(ringed && across.abs() > end);
+                }
+            }
+        }
+        assert!(past > 0);
     }
 
     /// Each key types what is written on it.

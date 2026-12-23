@@ -45,7 +45,8 @@ impl Tree {
             style.min_size.width = Dimension::length(0.0);
             style.size.width = Dimension::length(WIDE * ch);
             let track = tree.group(style, inside)?;
-            let look = |role| What::Box(Surface { fill: Some(role), border: None, radius: CELL_HEIGHT / 4.0 * line });
+            let look =
+                |role| What::Box(Surface { fill: Some(role), radius: CELL_HEIGHT / 4.0 * line, ..Surface::default() });
             let [unlit, lit] = [Role::Line, if disabled { Role::Faint } else { Role::Accent }].map(look);
             let mut style = Style { flex_grow: 1.0, ..Style::default() };
             style.size.height = Dimension::length(CELL_HEIGHT * line);

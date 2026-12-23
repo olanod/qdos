@@ -38,6 +38,8 @@ modules = [
     # The display, out of J4: DisplayPort and its AUX PHY, the DE33 mixer, the TCON and
     # the display engine's top, then the driver that binds them.
     "phy_sun60i_a733_dp_aux", "sun60i_dp", "sun8i_mixer", "sun4i_tcon", "sun60i_de_top", "sun4i_drm",
+    # The sound of USB devices, the glasses' among them.
+    "snd_usb_audio",
     # The GPU, which loads its firmware from /lib/firmware/powervr.
     "powervr",
 ]

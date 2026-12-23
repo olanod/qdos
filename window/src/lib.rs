@@ -4,9 +4,11 @@
 //! docs/how-it-works.md, "In a window".
 
 mod apps;
+mod clipboard;
 mod front;
 mod keys;
 mod look;
+mod size;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
@@ -23,6 +25,7 @@ use winit::{
 };
 
 use apps::Apps;
+use clipboard::Clipboard;
 use front::Front;
 
 /// How many lines of text a notch of a wheel scrolls.
@@ -37,15 +40,18 @@ pub struct Settings {
     /// The name of the program's `.desktop` file, without that ending: the desktop has the
     /// window's icon from there, and groups its windows by it.
     pub id: String,
-    /// Its size as it opens, and the least it may have, in the desktop's own pixels.
+    /// Its size as it first opens, and then as it was last; and the least it may have. In the
+    /// desktop's own pixels.
     pub size: [u32; 2],
     pub least: [u32; 2],
+    /// Whether the shell's own world, a floor and a sky, is behind the panels, or a plain colour.
+    pub world: bool,
 }
 
 impl Settings {
-    /// Of a size where a panel's text is easy to read, and the least still is.
+    /// Of a size where a panel's text is easy to read, and the least still is; with the world.
     pub fn new(title: &str, id: &str) -> Settings {
-        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600] }
+        Settings { title: title.into(), id: id.into(), size: [1280, 800], least: [800, 600], world: true }
     }
 
     /// Its `size` and the `least`, as far as a window can have them.
@@ -59,7 +65,8 @@ impl Settings {
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
 /// window until it is closed, which ends them, or all have ended. Should one have crashed, this
 /// then fails, and the window says so once none is left.
-pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
+    settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
     let views = events.create_proxy();
     // It fails once the window has gone, and with it what would look again.
@@ -67,7 +74,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         let _ = views.send_event(());
     };
     let mut shell = Shell {
-        front: Front::new(settings.size, wake.clone()),
+        front: Front::new(settings.size, wake.clone(), Clipboard::new(events.owned_display_handle())?),
         settings,
         apps: Apps::default(),
         open: None,
@@ -124,6 +131,9 @@ impl ApplicationHandler for Shell {
                 }
             }
             WindowEvent::Resized(size) => front.resize(size.into()),
+            // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
+            // is out of sight.
+            WindowEvent::Occluded(hidden) => front.hidden(hidden),
             // Of a button let go of elsewhere nothing is told.
             WindowEvent::Focused(false) => front.release(),
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
@@ -147,7 +157,7 @@ impl ApplicationHandler for Shell {
     }
 
     /// After whatever happened: closes the window once all apps ended, or says that one crashed;
-    /// and asks for a frame if one is due, but of a window with no size.
+    /// and asks for a frame if one is due, but of a window that is minimised or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         if self.apps.reap() {
             match self.apps.went() {
@@ -155,9 +165,11 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
-        let Some(Open { window, .. }) = &self.open else { return };
+        let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
-        let due = self.front.due().filter(|_| !size.contains(&0));
+        // X11 doesn't say that a window is hidden as it is minimised.
+        let unseen = size.contains(&0) || window.is_minimized() == Some(true);
+        let due = self.front.due(gpu.has_world()).filter(|_| !unseen);
         desktop.set_control_flow(match due {
             Some(at) if at <= Instant::now() => {
                 window.request_redraw();
@@ -170,7 +182,12 @@ impl ApplicationHandler for Shell {
 
     /// While the desktop is still connected to, which the window goes from.
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        self.open = None;
+        let Some(closing) = self.open.take() else { return };
+        let window = &closing.window;
+        if !window.is_maximized() && window.fullscreen().is_none() {
+            let size = window.inner_size().to_logical::<u32>(window.scale_factor());
+            size::keep(&self.settings.id, size.into());
+        }
     }
 }
 
@@ -197,7 +214,7 @@ impl Open {
         let gpu = unsafe {
             let entry = ash::Entry::load().map_err(failed("no Vulkan loader"))?;
             let surface = |entry: &_, instance: &_| ash_window::create_surface(entry, instance, display, handle, None);
-            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS)?
+            gpu::window::Window::open(entry, extensions, surface, &panels::ATLAS, settings.world)?
         };
         eprintln!("GPU: {}", gpu.gpu_name());
         Ok(Open { gpu, window })

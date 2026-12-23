@@ -21,6 +21,7 @@ rusty-drm = { path = "../support/rusty-drm" }
 rusty-input = { path = "../support/rusty-input" }
 rusty-usb = { path = "../support/rusty-usb" }
 s4-conduit = { path = "../support/s4-conduit" }
+scenery = { path = "../support/scenery" }
 spatial = { path = "../support/spatial" }
 
 [dev-dependencies]
