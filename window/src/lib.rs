@@ -119,7 +119,7 @@ impl ApplicationHandler for Shell {
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 let keys = keys::keys(&event.logical_key, event.text.as_deref(), self.held, event.repeat);
-                keys.into_iter().for_each(|key| front.key(key));
+                keys.into_iter().for_each(|key| front.key(key, event.repeat));
             }
             WindowEvent::CursorMoved { position, .. } => front.point(Some(position.into())),
             WindowEvent::CursorLeft { .. } => front.point(None),

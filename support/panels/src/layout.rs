@@ -38,7 +38,8 @@ use std::{
 };
 
 use s4_protocol::{
-    CrossAlign, Document, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport, WidgetInstance,
+    CrossAlign, Document, DocumentStore, FiniteF64, LayoutSpec, Length, MainAlign, NavigationMode, NodeId, Viewport,
+    WidgetInstance,
 };
 use taffy::{
     AlignItems, AvailableSpace, CacheTree, Dimension, FlexDirection, FlexWrap, JustifyContent, Layout as Placed,
@@ -101,6 +102,15 @@ pub struct Layout {
 pub(crate) struct Version {
     pub document: u64,
     pub revision: u64,
+}
+
+impl Version {
+    /// Whether `node` means in `documents` what it did in this one. If not, S4 has the app drop
+    /// what was sent at it.
+    pub fn means_the_same(self, node: NodeId, documents: &DocumentStore) -> bool {
+        documents.document().is_some_and(|document| document.document == self.document)
+            && documents.generation(node).is_some_and(|generation| generation <= self.revision)
+    }
 }
 
 /// What laying a document out took: the layouts taffy made of its nodes, and the
@@ -186,8 +196,10 @@ impl Layout {
             item.rect = [[left, top], [right, bottom]];
             item.content = [[left + padding.left, top + padding.top], [right - padding.right, bottom - padding.bottom]];
             let width = item.content[1][0] - item.content[0][0];
-            if let What::Text(text) = &mut item.what {
-                text.wrap(width);
+            match &mut item.what {
+                What::Text(text) => text.wrap(width),
+                What::Field(field) => field.width = (width + SLACK) / field.size,
+                _ => {}
             }
         }
         let starved = items.iter().filter(|item| item.starved).count();
@@ -381,22 +393,33 @@ pub(crate) struct Surface {
     pub radius: f32,
 }
 
-/// A line the user types in: its text in the document, whole, and what shows in place of
-/// none; and how it looks.
+/// What the user types in: its text in the document, whole, and what shows in place of none;
+/// and how it looks.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Field {
     pub value: String,
     pub placeholder: String,
     pub size: f32,
     pub role: Role,
-    /// Whether it shows a dot for each character.
-    pub secret: bool,
+    pub holds: Holds,
+    /// How wide its lines are, in ems, once it is laid out.
+    pub width: f32,
+}
+
+/// What a field holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Holds {
+    Line,
+    /// A line that shows a dot for each character.
+    Secret,
+    /// Lines, wrapped, and Enter begins one.
+    Lines,
 }
 
 /// Without its text, which may be a password.
 impl fmt::Debug for Field {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Field").field("secret", &self.secret).finish_non_exhaustive()
+        f.debug_struct("Field").field("holds", &self.holds).finish_non_exhaustive()
     }
 }
 

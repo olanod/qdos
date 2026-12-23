@@ -134,8 +134,9 @@ impl Front {
         }
     }
 
-    pub fn key(&mut self, key: Key) {
-        self.views.key(self.look.panel, key);
+    /// A press of `key`, or a `repeat` of it.
+    pub fn key(&mut self, key: Key, repeat: bool) {
+        self.views.key(self.look.panel, key, repeat);
     }
 
     /// Tells the views what the pointer did, and when the next frame is due: at once, if what
@@ -363,8 +364,8 @@ pub(crate) mod tests {
         front.due();
         click(&mut front, SIZE, 0, row(1.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(7));
-        front.key(Key::Down);
-        front.key(Key::Enter);
+        front.key(Key::Down, false);
+        front.key(Key::Enter, false);
         assert_eq!(pressed.recv_timeout(SOON), Ok(8));
         drop((front, apps));
         assert_eq!(pressed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected), "it ended");
@@ -380,8 +381,8 @@ pub(crate) mod tests {
             click(&mut front, WIDE, panel, row(1.0));
             assert_eq!(pressed[app].recv_timeout(SOON), Ok(1));
             for (key, row) in [(Key::Down, 2), (Key::Up, 1)] {
-                front.key(key);
-                front.key(Key::Enter);
+                front.key(key, false);
+                front.key(Key::Enter, false);
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
             draw(&mut front);
@@ -404,7 +405,7 @@ pub(crate) mod tests {
         assert!(rest(&mut front, &woken) > 0);
         point(&mut front, 210.0, 105.0);
         assert_eq!(rest(&mut front, &woken), 0, "in the same row");
-        front.key(Key::Down);
+        front.key(Key::Down, false);
         woken.recv_timeout(SOON).expect("the next row has it");
         assert!(rest(&mut front, &woken) > 0);
         front.resize([800, 600]);
@@ -447,10 +448,10 @@ pub(crate) mod tests {
         click(&mut front, SIZE, 0, row(3.0));
         assert_eq!(pressed.recv_timeout(SOON), Ok(3));
         rest(&mut front, &woken);
-        front.key(Key::Tab);
+        front.key(Key::Tab, false);
         // Again if the machine was too busy to draw it on its way.
         let goes = (0..10).any(|_| {
-            front.key(Key::Space);
+            front.key(Key::Space, false);
             assert_eq!(pressed.recv_timeout(SOON), Ok(3));
             rest(&mut front, &woken) > 10
         });
