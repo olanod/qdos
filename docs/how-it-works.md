@@ -183,10 +183,12 @@ it out, as the VMs have no GPU it draws with.
   and one not drawn as itself yet as its kind's name and its text. It draws them as
   quads clipped to the panel, what is blended at most twice its area and the solid
   quads six times, and says where its targets are
-  ([view.rs](../support/panels/src/view.rs)). Colours are by role, dark, as the glasses
-  add light to the room ([role.rs](../support/panels/src/role.rs)); the target with the
-  focus has a brass ring within its box. What opens over the rest, as a menu or a
-  dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
+  ([view.rs](../support/panels/src/view.rs)). A node that names a command, as a card
+  may, is one target around those in it
+  ([commands.rs](../support/panels/src/commands.rs)). Colours are by role, dark, as the
+  glasses add light to the room ([role.rs](../support/panels/src/role.rs)); the target
+  with the focus has a brass ring within its box. What opens over the rest, as a menu
+  or a dialog, stands 60 of the panel's pixels, 56 mm, in front of it; what is under a dialog
   is dimmed, and can't be looked at or pressed: the dialog's × stands for S4's backdrop,
   as a slip of the head beside it is no answer ([over.rs](../support/panels/src/over.rs)).
   A view says which of its quads move, and how, and is neither laid out nor drawn again

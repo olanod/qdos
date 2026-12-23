@@ -46,6 +46,8 @@ pub struct Kept {
     before: Option<Target>,
     /// Where each scroll is, by node.
     pub(crate) scrolls: BTreeMap<NodeId, Scrolled>,
+    /// What was pressed last.
+    pub(crate) pressed: Option<Target>,
     pub(crate) typing: Typing,
 
     // What they gave.
@@ -163,6 +165,11 @@ impl Kept {
     /// The target the user is on, if any.
     pub fn focus(&self) -> Option<Target> {
         self.focus
+    }
+
+    /// What was pressed last: what an event that is sent at once came from.
+    pub fn pressed(&self) -> Option<Target> {
+        self.pressed
     }
 
     /// Moves the focus `to` a target, or to none; out of what is open, it closes that.

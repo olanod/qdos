@@ -1,6 +1,6 @@
 use s4_protocol::{
-    Capabilities, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route, Value,
-    Viewport, WidgetInstance, spatial,
+    Capabilities, CrossAlign, Document, DocumentStore, FiniteF64, Identifier, Length, Limits, MainAlign, NodeId, Route,
+    Value, Viewport, WidgetInstance, spatial,
 };
 use s4_rui::{Id, ListItem, MenuItem, Node, view};
 
@@ -151,6 +151,16 @@ fn what_covers_a_target_hides_it() {
     let surface = quads.iter().position(|quad| quad.color == Role::Surface.color()).unwrap();
     assert!([Role::Border, Role::Raised, Role::Text].into_iter().all(|role| last(role) < surface), "{quads:?}");
     assert!(last(Role::Surface) < quads.iter().position(|quad| quad.color == Role::Faint.color()).unwrap());
+}
+
+/// A text may draw an em beyond either side of its box, wherever its lines are in it.
+#[test]
+fn a_text_reaches_an_em_around() {
+    for align in [CrossAlign::Start, CrossAlign::End] {
+        let layout = laid_out(&document(view::column().child(view::text::<()>("Hay").align(align))));
+        let Item { what, rect, content, .. } = item(&layout, "Hay");
+        assert_eq!(reach(what, *rect, *content), [[-EM, -EM], [WIDTH + EM, LINE + EM]], "{align:?}");
+    }
 }
 
 /// Surfaces beside each other, in each other or over a text of a space are solid but for
@@ -417,10 +427,12 @@ fn what_is_chosen_goes_over_under_the_labels() {
             };
             assert!(near(*left, ash.rect[0][0]) && ink[..ends.end].iter().all(is_corner), "{moving:?}");
             let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
-            assert!(quads.all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)), "{focus:?}");
+            assert!(
+                quads.clone().all(|quad| [Role::Chosen, Role::Accent].map(Role::color).contains(&quad.color)),
+                "{focus:?}"
+            );
             // Within the ring, if that is around it.
             let clear = if focus == ash.target() { inset(ash.rect, RING + RING_GAP) } else { ash.rect };
-            let mut quads = solid[middle.clone()].iter().chain(&ink[ends.clone()]);
             assert!(quads.all(|quad| intersect(quad.rect, inset(clear, -0.01)) == quad.rect), "{focus:?}");
             let ringed = all(&view).iter().any(|quad| quad.color == Role::Focus.color());
             assert_eq!(ringed, focus.is_some());
@@ -451,9 +463,11 @@ fn what_is_chosen_goes_over_under_the_labels() {
 fn the_quads_are_capped() {
     let most = 2 * 40 * 12 + 64;
     assert_eq!(max_quads(VIEWPORT), most + PILL_QUADS);
-    let layout = laid_out(&document((0..12).fold(view::column(), |column, _| column.text("i".repeat(200)))));
+    let mut layout = laid_out(&document((0..12).fold(view::column(), |column, _| column.text("i".repeat(200)))));
+    assert_eq!(layout.max_quads, max_quads(VIEWPORT));
+    layout.max_quads = 500 + PILL_QUADS;
     let view = drawn(&layout, None);
-    assert_eq!(all(&view).len(), most);
+    assert_eq!(all(&view).len(), 500);
     assert!(view.cut());
     assert_in_panel(&view);
 
