@@ -50,6 +50,11 @@ impl Raised {
         let out = if target.is_some() && target == pressed { -height::DIP } else { most };
         Raised { solid: 0..0, ink: 0..0, rect, height: out, shade: 0, middle: None, target, out, rest, most }
     }
+
+    /// Whether it is pressed, and so below where it stands.
+    pub fn is_down(&self) -> bool {
+        self.out < self.most
+    }
 }
 
 /// What stands out and is being drawn: the item it is, and one past the last in it.

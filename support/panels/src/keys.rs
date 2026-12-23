@@ -226,7 +226,7 @@ impl Layout {
     /// it opens: what to send the app.
     fn enter(&self, kept: &mut Kept, press: &Press) -> Option<UiEvent> {
         let node = press.target.node;
-        (kept.pressed, kept.redraw) = (Some(press.target), true);
+        kept.press(press.target);
         let event = press.event(self.value(node, kept));
         if press.does == Does::Open && !kept.opened(node) {
             kept.open(node);
@@ -248,12 +248,13 @@ impl Layout {
         items.any(|item| item.value.is_some_and(|(by, _)| by == name.as_str()))
     }
 
-    /// Scrolls a page, if `target` is a scroll's pill.
+    /// Scrolls a page, if `target` is the pill of a scroll with more that way.
     fn turn_page(&self, kept: &mut Kept, target: Target) {
         if let Part::Scroll(way) = target.part
+            && kept.more(target.node, way)
             && let Some(scroll) = self.place(target).and_then(|at| self.items.get(at))
         {
-            kept.pressed = Some(target);
+            kept.press(target);
             self.scroll(kept, scroll, way, By::Page);
         }
     }

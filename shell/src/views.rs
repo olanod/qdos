@@ -85,7 +85,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use panels::{GOES, Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
+use panels::{Kept, Key, Layout, Motion, Quad, Rect, Role, Target, View};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -455,8 +455,8 @@ struct Viewer {
     /// The target the gaze came on, and when the focus moves there, unless the
     /// gaze or the focus moves first.
     dwell: Option<(Target, Instant)>,
-    /// When something was pressed last: it is down for `HELD`. And when it is up, which the next
-    /// layout waits for: with the first of quick presses, so that they hold none off.
+    /// When what is down was pressed: it stays so for `HELD`. And when the first of quick presses
+    /// was down so long, which the next layout waits for: those after it hold none off.
     pressed: Option<Instant>,
     up: Instant,
     /// Where what goes over, or rises, was last handed over.
@@ -552,7 +552,7 @@ impl Viewer {
             let (layout, draw) = (self.changed.then_some(next_layout), self.posed.then_some(self.next_draw));
             // One there was no room for.
             let report = self.kept.is_due().then(|| Instant::now() + RELAYOUT);
-            let comes_up = self.pressed.filter(|_| self.kept.pressed().is_some()).map(|at| at + HELD);
+            let comes_up = self.pressed.map(|at| at + HELD);
             let due = [layout, draw, self.dwell.map(|(_, at)| at), comes_up, report].into_iter().flatten().min();
             let wait = due.map(|due| Timespec::try_from(due.saturating_duration_since(Instant::now())).ok());
             let mut fds = [PollFd::new(&client, PollFlags::IN), PollFd::new(&inputs.wake, PollFlags::IN)];
@@ -571,6 +571,8 @@ impl Viewer {
             if !sent.is_empty() {
                 self.receive(&mut client)?;
             }
+            // Before the page that a press brings, for the spring to go on in that.
+            self.come_up(Instant::now());
             if self.changed && Instant::now() >= next_layout {
                 self.lay_out(&mut client, inputs)?;
                 next_layout = Instant::now() + RELAYOUT;
@@ -579,7 +581,6 @@ impl Viewer {
                 self.draw_volumes();
             }
             self.dwelt(Instant::now());
-            self.come_up(Instant::now());
             self.report(&mut client)?;
             let spent = u64::try_from(clock(ClockId::ThreadCPUTime).as_nanos()).unwrap_or(u64::MAX);
             self.shared.cpu.store(spent, Ordering::Relaxed);
@@ -767,11 +768,9 @@ impl Viewer {
         // What was pressed before is let go.
         self.kept.release();
         let event = self.shown.as_ref().and_then(|shown| asks(shown, &mut self.kept));
-        if self.kept.pressed().is_some() {
-            self.pressed = Some(now);
-            if now >= self.up {
-                self.up = now + HELD + GOES;
-            }
+        self.pressed = self.kept.pressed().map(|_| now);
+        if self.pressed.is_some() && now >= self.up {
+            self.up = now + HELD;
         }
         self.lost = elsewhere && !self.kept.typing();
         self.taken();
@@ -811,7 +810,7 @@ impl Viewer {
     /// Lets go of what was pressed, once it was down for `HELD` by `now`, and hands the view over
     /// drawn so.
     fn come_up(&mut self, now: Instant) {
-        if self.pressed.is_some_and(|at| now >= at + HELD) {
+        if self.pressed.take_if(|at| now >= *at + HELD).is_some() {
             self.kept.release();
             if self.draw() {
                 self.hand_over(false);
@@ -956,7 +955,7 @@ fn go(levels: &mut [Level], view: &View, places: &[Place], now: Duration) -> Vec
         // What has the focus comes nearer from where it rests, and what is pressed goes down.
         let rising = on.raised.iter().filter_map(|raised| {
             let went = came(Of::Press(raised.target?), raised.out, raised.rest - raised.out, f32::INFINITY);
-            (raised.out < raised.most || went.away(now) != 0.0).then(|| (raised.clone(), went))
+            (raised.is_down() || went.away(now) != 0.0).then(|| (raised.clone(), went))
         });
         level.rising = rising.collect();
     }
@@ -3817,14 +3816,14 @@ pub(crate) mod tests {
     }
 
     /// What a key or the glasses press is down for `HELD`, and then comes up, or as soon as
-    /// something else is asked; and the page that brings waits until it is up, but no longer for
-    /// those pressed meanwhile.
+    /// something else is asked. The next page waits for that, but no longer for those pressed
+    /// meanwhile.
     #[test]
     fn what_is_pressed_comes_up() {
         let mut steps = Steps::new(Counter::default());
         let down = |steps: &Steps| {
             let shown = &lock(&steps.viewer.shared).shown;
-            shown.levels[0].rising.iter().any(|(raised, _)| raised.out < 0.0)
+            shown.levels[0].rising.iter().any(|(raised, _)| raised.is_down())
         };
         let (start, (_, at)) = (Instant::now(), steps.target(0));
         for (n, inputs) in [&[Key::Tab, Key::Enter].map(faced)[..], &[Input::Select(gaze_at(at))]].iter().enumerate() {
@@ -3836,18 +3835,36 @@ pub(crate) mod tests {
             assert!(!down(&steps), "{n}");
         }
         let first = start + 20 * HELD;
-        for quick in [first, first + HELD, first + HELD + GOES / 2] {
+        for quick in [first, first + HELD / 3, first + HELD / 2] {
             steps.viewer.input(&mut steps.client, [faced(Key::Enter)], quick).unwrap();
-            assert!(down(&steps) && steps.viewer.up == first + HELD + GOES);
+            assert!(down(&steps) && steps.viewer.up == first + HELD);
         }
         steps.keys(&[Key::Tab]);
         assert!(!down(&steps));
+    }
+
+    /// The page that a press brings comes once that was down, and what is pressed springs up in it.
+    #[test]
+    fn the_page_a_press_brings_comes_as_it_springs_up() {
+        let mut steps = Steps::new(Presses::default());
+        let (start, (target, _)) = (Instant::now(), steps.target(0));
+        steps.viewer.input(&mut steps.client, [Key::Tab, Key::Enter].map(faced), start).unwrap();
+        steps.settle();
+        steps.viewer.come_up(start + HELD);
+        let springs = |steps: &Steps| {
+            let place = steps.viewer.places.iter().find(|place| place.of == Of::Press(target)).unwrap();
+            (place.at, place.went)
+        };
+        let up = springs(&steps);
+        assert!(up.0 > 0.0 && up.1.from < 0.0);
+        steps.lay_out();
+        assert!(shows(&steps, "pressed 1") && springs(&steps) == up);
 
         let (mut views, presses) = (Views::default(), Presses::default());
         let mut server = connect(&mut views, "app", presses.clone());
         let mut page = until(&views, &mut [&mut server], |shown| says(shown, 0, "app", None));
         // The focus, and then what the press brings: other quads, wherever they are.
-        for (key, waits) in [(Key::Tab, Duration::ZERO), (Key::Enter, HELD + GOES)] {
+        for (key, waits) in [(Key::Tab, Duration::ZERO), (Key::Enter, HELD)] {
             let ink = |shown: &Frame| {
                 shown[0].as_ref().unwrap().levels[0].ink.iter().map(|vertex| vertex.uv).collect::<Vec<_>>()
             };

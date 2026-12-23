@@ -147,17 +147,21 @@ pub struct Went {
 }
 
 impl Went {
+    /// How much of the way is still to go at `time`, evenly.
+    fn to_go(self, time: Duration) -> f32 {
+        1.0 - time.saturating_sub(self.since).div_duration_f32(GOES).min(1.0)
+    }
+
     /// How far it still is away at `time`: it slows down towards the end.
     pub fn away(self, time: Duration) -> f32 {
-        let to_go = 1.0 - time.saturating_sub(self.since).div_duration_f32(GOES).min(1.0);
-        self.from * to_go.powi(3)
+        self.from * self.to_go(time).powi(3)
     }
 
     /// The same, but it goes a little past where it goes, and back.
     fn springs(self, time: Duration) -> f32 {
-        const PAST: f32 = 2.2;
-        let to_go = 1.0 - time.saturating_sub(self.since).div_duration_f32(GOES).min(1.0);
-        self.from * to_go * to_go * ((PAST + 1.0) * to_go - PAST)
+        const SPRING: f32 = 2.2;
+        let to_go = self.to_go(time);
+        self.from * to_go * to_go * ((SPRING + 1.0) * to_go - SPRING)
     }
 }
 
@@ -242,10 +246,10 @@ impl Level {
         parts.push(Cow::Borrowed(&vertices[rest..]));
         for (raised, went) in &self.rising {
             // What comes up, let go or with the focus, springs a little past where it goes.
-            let up = raised.out == raised.most && went.from < 0.0;
+            let up = !raised.is_down() && went.from < 0.0;
             let away = if up { went.springs(time) } else { went.away(time) };
             let quads = if blended { &raised.ink } else { &raised.solid };
-            if quads.is_empty() || (away == 0.0 && raised.out == raised.most) {
+            if quads.is_empty() || (away == 0.0 && !raised.is_down()) {
                 continue;
             }
             let [start, end] = [quads.start, quads.end].map(|quad| cut(&mut parts, 6 * quad));

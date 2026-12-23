@@ -163,7 +163,12 @@ impl Scrolled {
 }
 
 impl Kept {
-    /// Lets go of what was pressed, which is down until then.
+    /// Presses `target`, which is down until it is let go.
+    pub(crate) fn press(&mut self, target: Target) {
+        (self.pressed, self.redraw) = (Some(target), true);
+    }
+
+    /// Lets go of what was pressed.
     pub fn release(&mut self) {
         self.redraw |= self.pressed.take().is_some();
     }
