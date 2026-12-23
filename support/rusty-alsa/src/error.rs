@@ -1,59 +1,74 @@
-//! Error types for rusty-alsa.
+use std::fmt;
 
-/// Audio device error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use rustix::io::Errno;
+
+use crate::pcm::{Part, Takes};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// Device file does not exist.
-    DeviceNotFound,
-    /// Device is in use by another process.
-    DeviceBusy,
-    /// Insufficient permissions to open device.
+    /// There is no such card, or stream of it.
+    NotFound,
+    /// The card has no control of this name that is a volume or a switch.
+    NoControl,
+    /// Another holds the stream, or it is running.
+    Busy,
+    /// The device was unplugged.
+    Gone,
     PermissionDenied,
-    /// Invalid parameter value.
+    /// The stream does not take this part of the [`Config`](crate::pcm::Config), and
+    /// what it takes, given the parts before it: the format, then the channels, then the
+    /// rate.
+    Refused { part: Part, takes: Takes },
+    /// Samples that are no whole frames, a channel a control does not have, or a period
+    /// or buffer the stream cannot have.
     InvalidParam,
-    /// Buffer underrun (playback) or overrun (capture).
-    Xrun,
-    /// Device is suspended (power management).
-    Suspended,
-    /// Operation would block (non-blocking mode).
-    WouldBlock,
-    /// Another type than the control element's, or than the samples of the stream.
+    /// Samples of another type than the stream's, or a percentage of a switch.
     WrongType,
-    /// Raw errno for unmapped errors.
-    Os(i32),
+    /// A player had nothing to play, or what was recorded was not read in time.
+    Xrun,
+    /// The machine slept meanwhile.
+    Suspended,
+    /// Nothing to read yet, or no room to write to.
+    WouldBlock,
+    Os(Errno),
 }
 
-pub type Result<T> = core::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
-impl From<rustix::io::Errno> for Error {
-    fn from(e: rustix::io::Errno) -> Self {
-        match e.raw_os_error() {
-            2 => Error::DeviceNotFound,    // ENOENT
-            13 => Error::PermissionDenied, // EACCES
-            16 => Error::DeviceBusy,       // EBUSY
-            22 => Error::InvalidParam,     // EINVAL
-            32 => Error::Xrun,             // EPIPE
-            86 => Error::Suspended,        // ESTRPIPE
-            11 => Error::WouldBlock,       // EAGAIN
-            _ => Error::Os(e.raw_os_error()),
+impl From<Errno> for Error {
+    fn from(e: Errno) -> Self {
+        match e {
+            Errno::NOENT => Error::NotFound,
+            Errno::ACCESS | Errno::PERM => Error::PermissionDenied,
+            Errno::BUSY => Error::Busy,
+            Errno::NODEV => Error::Gone,
+            Errno::INVAL => Error::InvalidParam,
+            Errno::PIPE => Error::Xrun,
+            Errno::STRPIPE => Error::Suspended,
+            Errno::AGAIN => Error::WouldBlock,
+            e => Error::Os(e),
         }
     }
 }
 
-impl core::fmt::Display for Error {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Error::DeviceNotFound => write!(f, "device not found"),
-            Error::DeviceBusy => write!(f, "device busy"),
-            Error::PermissionDenied => write!(f, "permission denied"),
-            Error::InvalidParam => write!(f, "invalid parameter"),
-            Error::Xrun => write!(f, "buffer xrun"),
-            Error::Suspended => write!(f, "device suspended"),
-            Error::WouldBlock => write!(f, "would block"),
-            Error::WrongType => write!(f, "wrong type"),
-            Error::Os(errno) => write!(f, "os error {errno}"),
-        }
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Error::NotFound => "no such sound device",
+            Error::NoControl => "no such volume or switch",
+            Error::Busy => "the stream is in use",
+            Error::Gone => "the sound device is gone",
+            Error::PermissionDenied => "permission denied",
+            Error::Refused { part, takes } => return write!(f, "the stream does not take this {part}: it takes {takes}"),
+            Error::InvalidParam => "invalid parameter",
+            Error::WrongType => "wrong type",
+            Error::Xrun => "the stream ran out",
+            Error::Suspended => "the stream is suspended",
+            Error::WouldBlock => "the stream is not ready",
+            Error::Os(e) => return e.fmt(f),
+        };
+        f.write_str(text)
     }
 }
 
-impl core::error::Error for Error {}
+impl std::error::Error for Error {}

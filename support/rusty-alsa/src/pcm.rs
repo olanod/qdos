@@ -1,0 +1,405 @@
+//! A card's streams: one plays, or records. Each is a file, its node's or one a more
+//! privileged process opened and passed on, which this sets up afresh, whatever it did
+//! before. While it is used here it does not block, and nor do its copies.
+
+use std::{fmt, ops::RangeInclusive, slice, time::Duration};
+
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    fd::{AsFd, BorrowedFd, OwnedFd},
+    fs::{OFlags, fcntl_setfl},
+    io::{self, Errno},
+};
+
+use crate::{
+    Error, Result,
+    sys::{self, HwParams, Interval, Mask, SwParams},
+};
+
+/// The format of a sample, by its kernel's number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Format {
+    S8 = 0,
+    U8 = 1,
+    S16Le = 2,
+    S32Le = 10,
+    FloatLe = 14,
+    /// 24 bits in three bytes.
+    S24_3Le = 32,
+}
+
+const FORMATS: [Format; 6] =
+    [Format::S16Le, Format::S24_3Le, Format::S32Le, Format::FloatLe, Format::U8, Format::S8];
+
+/// The rates, in Hz, that [`takes`] asks a stream about.
+const RATES: [u32; 11] =
+    [8_000, 11_025, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000];
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A sample. Sealed: any bytes of its size are one, and it has no padding.
+pub trait Sample: sealed::Sealed + Copy {
+    const FORMAT: Format;
+}
+
+macro_rules! samples {
+    ($($sample:ty: $format:ident),*) => {
+        $(impl sealed::Sealed for $sample {}
+        impl Sample for $sample {
+            const FORMAT: Format = Format::$format;
+        })*
+    };
+}
+samples!(i8: S8, u8: U8, i16: S16Le, [u8; 3]: S24_3Le, i32: S32Le, f32: FloatLe);
+
+fn bytes<S: Sample>(samples: &[S]) -> &[u8] {
+    // SAFETY: a sample has no padding, so all its bytes are set.
+    unsafe { slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
+}
+
+fn bytes_mut<S: Sample>(samples: &mut [S]) -> &mut [u8] {
+    // SAFETY: as above, and any bytes are a sample.
+    unsafe { slice::from_raw_parts_mut(samples.as_mut_ptr().cast(), size_of_val(samples)) }
+}
+
+/// How a stream is to be.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// In Hz.
+    pub rate: u32,
+    pub channels: u32,
+    pub format: Format,
+    /// The stream moves in periods of this at least: a [`Capture::wait`] ends with one.
+    pub period: Duration,
+    /// The stream holds this at most: how late a reader or a writer may be.
+    pub buffer: Duration,
+}
+
+impl Config {
+    /// With periods of 10 ms, and a buffer of 200.
+    pub fn new(rate: u32, channels: u32, format: Format) -> Config {
+        Config { rate, channels, format, period: Duration::from_millis(10), buffer: Duration::from_millis(200) }
+    }
+}
+
+/// A part of a [`Config`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Format,
+    Channels,
+    Rate,
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Part::Format => "format",
+            Part::Channels => "number of channels",
+            Part::Rate => "rate",
+        })
+    }
+}
+
+/// What a stream takes. Not every combination of these: which rates, say, may hang on
+/// the channels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Takes {
+    /// Of those known here.
+    pub formats: Vec<Format>,
+    pub channels: RangeInclusive<u32>,
+    /// Of the usual ones, in Hz.
+    pub rates: Vec<u32>,
+}
+
+impl fmt::Display for Takes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}, {:?} channels, {:?} Hz", self.formats, self.channels, self.rates)
+    }
+}
+
+/// What the stream `file` takes: ask it before it is opened as a [`Playback`] or a
+/// [`Capture`].
+pub fn takes(file: &impl AsFd) -> Result<Takes> {
+    let refine = refine(file);
+    Ok(takes_within(&anything(&refine)?, &refine))
+}
+
+/// The kernel's narrowing of some parameters to those a stream takes; `EINVAL` if none
+/// are left.
+fn refine(file: &impl AsFd) -> impl Fn(&mut HwParams) -> io::Result<()> {
+    move |hw| {
+        hw.requested = u32::MAX;
+        sys::hw_refine(file, hw)
+    }
+}
+
+/// All that a stream takes with the samples of a frame side by side.
+fn anything(refine: &impl Fn(&mut HwParams) -> io::Result<()>) -> io::Result<HwParams> {
+    let mut hw = HwParams::ANY;
+    hw.access = Mask::only(sys::RW_INTERLEAVED);
+    refine(&mut hw)?;
+    Ok(hw)
+}
+
+fn takes_within(hw: &HwParams, refine: &impl Fn(&mut HwParams) -> io::Result<()>) -> Takes {
+    let rate = |&rate: &u32| {
+        let mut hw = *hw;
+        hw.rate = Interval::exact(rate);
+        refine(&mut hw).is_ok()
+    };
+    Takes {
+        formats: FORMATS.into_iter().filter(|&format| hw.format.has(format as u32)).collect(),
+        channels: hw.channels.min..=hw.channels.max,
+        rates: RATES.into_iter().filter(rate).collect(),
+    }
+}
+
+/// The parameters of `config`, or the first part of it that the stream does not take.
+fn agreed(config: &Config, refine: impl Fn(&mut HwParams) -> io::Result<()>) -> Result<HwParams> {
+    let mut hw = anything(&refine)?;
+    for part in [Part::Format, Part::Channels, Part::Rate] {
+        let mut next = hw;
+        match part {
+            Part::Format => next.format = Mask::only(config.format as u32),
+            Part::Channels => next.channels = Interval::exact(config.channels),
+            Part::Rate => next.rate = Interval::exact(config.rate),
+        }
+        match refine(&mut next) {
+            Err(Errno::INVAL) => return Err(Error::Refused { part, takes: takes_within(&hw, &refine) }),
+            refined => refined?,
+        }
+        hw = next;
+    }
+    let micros = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
+    hw.period_time = Interval::between(micros(config.period), u32::MAX);
+    hw.buffer_time = Interval::between(0, micros(config.buffer));
+    Ok(hw)
+}
+
+/// What both ways have: a stream set up, but not prepared to run.
+#[derive(Debug)]
+struct Stream {
+    file: OwnedFd,
+    format: Format,
+    channels: usize,
+    /// In frames, as `buffer`.
+    period: usize,
+    buffer: usize,
+}
+
+impl Stream {
+    fn open(file: OwnedFd, config: &Config) -> Result<Stream> {
+        fcntl_setfl(&file, OFlags::NONBLOCK)?;
+        // It may still run as another left it. One never set up has nothing to stop.
+        match sys::drop(&file) {
+            Err(Errno::BADFD) => {}
+            dropped => dropped?,
+        }
+        let mut hw = agreed(config, refine(&file))?;
+        sys::hw_params(&file, &mut hw)?;
+        Ok(Stream {
+            file,
+            format: config.format,
+            channels: config.channels as usize,
+            period: hw.period_size.min as usize,
+            buffer: hw.buffer_size.min as usize,
+        })
+    }
+
+    fn wait(&self, events: PollFlags, timeout: Duration) -> Result<bool> {
+        let timeout = Timespec::try_from(timeout).map_err(|_| Error::InvalidParam)?;
+        let ready = io::retry_on_intr(|| poll(&mut [PollFd::new(&self.file, events)], Some(&timeout)))?;
+        Ok(ready > 0)
+    }
+
+    /// The bytes of a frame, if `samples` are whole ones of the stream's format.
+    fn frame<S: Sample>(&self, samples: &[S]) -> Result<usize> {
+        if S::FORMAT != self.format {
+            return Err(Error::WrongType);
+        }
+        if samples.len().checked_rem(self.channels) != Some(0) {
+            return Err(Error::InvalidParam);
+        }
+        Ok(self.channels * size_of::<S>())
+    }
+}
+
+macro_rules! common {
+    ($($way:ident),*) => {
+        $(impl $way {
+            /// The frames in a period.
+            pub fn period(&self) -> usize {
+                self.0.period
+            }
+
+            /// The frames the stream holds at most.
+            pub fn buffer(&self) -> usize {
+                self.0.buffer
+            }
+        }
+
+        impl AsFd for $way {
+            fn as_fd(&self) -> BorrowedFd<'_> {
+                self.0.file.as_fd()
+            }
+        })*
+    };
+}
+common!(Playback, Capture);
+
+/// A stream that plays. It starts by itself, once its buffer is full.
+#[derive(Debug)]
+pub struct Playback(Stream);
+
+impl Playback {
+    /// Sets the stream `file` up as `config` says.
+    pub fn open(file: OwnedFd, config: Config) -> Result<Playback> {
+        let stream = Stream::open(file, &config)?;
+        let mut sw = SwParams::default();
+        (sw.avail_min, sw.start_threshold, sw.stop_threshold) = (stream.period, stream.buffer, stream.buffer);
+        sys::sw_params(&stream.file, &mut sw)?;
+        sys::prepare(&stream.file)?;
+        Ok(Playback(stream))
+    }
+
+    /// Writes what there is room for of `samples`, those of a frame side by side, and
+    /// returns how many frames that was; [`Error::WouldBlock`] if none.
+    pub fn write<S: Sample>(&mut self, samples: &[S]) -> Result<usize> {
+        let frame = self.0.frame(samples)?;
+        Ok(io::write(&self.0.file, bytes(samples))? / frame)
+    }
+
+    /// Waits until there is room for a period, or the stream failed, as the next write
+    /// tells; false if neither came in time.
+    pub fn wait(&self, timeout: Duration) -> Result<bool> {
+        self.0.wait(PollFlags::OUT, timeout)
+    }
+
+    /// Plays all that was written, however little, and returns once it was heard. The
+    /// next write begins afresh.
+    pub fn drain(&mut self) -> Result<()> {
+        // Of a file that does not block the kernel would only begin it.
+        fcntl_setfl(&self.0.file, OFlags::empty())?;
+        let drained = sys::drain(&self.0.file);
+        fcntl_setfl(&self.0.file, OFlags::NONBLOCK)?;
+        drained?;
+        self.recover()
+    }
+
+    /// Ends the sound at once. The next write begins afresh.
+    pub fn stop(&mut self) -> Result<()> {
+        sys::drop(&self.0.file)?;
+        self.recover()
+    }
+
+    /// After [`Error::Xrun`] or [`Error::Suspended`]: the next write begins afresh.
+    pub fn recover(&mut self) -> Result<()> {
+        Ok(sys::prepare(&self.0.file)?)
+    }
+}
+
+/// A stream that records, from [`Capture::start`] to [`Capture::stop`].
+#[derive(Debug)]
+pub struct Capture(Stream);
+
+impl Capture {
+    /// Sets the stream `file` up as `config` says. It does not record yet.
+    pub fn open(file: OwnedFd, config: Config) -> Result<Capture> {
+        Stream::open(file, &config).map(Capture)
+    }
+
+    /// Begins to record.
+    pub fn start(&mut self) -> Result<()> {
+        sys::prepare(&self.0.file)?;
+        Ok(sys::start(&self.0.file)?)
+    }
+
+    /// Reads what there is, as far as `samples` goes, those of a frame side by side, and
+    /// returns how many frames that was; [`Error::WouldBlock`] if none.
+    pub fn read<S: Sample>(&mut self, samples: &mut [S]) -> Result<usize> {
+        let frame = self.0.frame(samples)?;
+        Ok(io::read(&self.0.file, bytes_mut(samples))? / frame)
+    }
+
+    /// Waits until there is a period to read, or the stream failed, as the next read
+    /// tells; false if neither came in time.
+    pub fn wait(&self, timeout: Duration) -> Result<bool> {
+        self.0.wait(PollFlags::IN, timeout)
+    }
+
+    /// Ends the recording, and drops what was not read.
+    pub fn stop(&mut self) -> Result<()> {
+        Ok(sys::drop(&self.0.file)?)
+    }
+
+    /// After [`Error::Xrun`] or [`Error::Suspended`]: records again, from now.
+    pub fn recover(&mut self) -> Result<()> {
+        self.start()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream over a file that is no sound device, as if it was set up.
+    fn stream(channels: usize, format: Format) -> Stream {
+        let file = std::fs::File::options().read(true).write(true).open("/dev/zero").unwrap();
+        Stream { file: file.into(), format, channels, period: 0, buffer: 0 }
+    }
+
+    #[test]
+    fn samples_that_are_no_whole_frames_are_refused() {
+        let mut playback = Playback(stream(2, Format::S16Le));
+        assert_eq!(playback.write(&[0i16; 3]), Err(Error::InvalidParam));
+        assert_eq!(playback.write(&[0i16; 4]), Ok(2));
+        let mut capture = Capture(stream(2, Format::S16Le));
+        assert_eq!(capture.read(&mut [0i16; 3]), Err(Error::InvalidParam));
+        assert_eq!(capture.read(&mut [0i16; 4]), Ok(2));
+        assert_eq!(Capture(stream(0, Format::S16Le)).read(&mut [0i16; 4]), Err(Error::InvalidParam));
+    }
+
+    #[test]
+    fn samples_of_another_format_are_refused() {
+        let mut playback = Playback(stream(1, Format::S32Le));
+        assert_eq!(playback.write(&[0i16; 4]), Err(Error::WrongType));
+        assert_eq!(playback.write(&[0f32; 4]), Err(Error::WrongType));
+        let mut capture = Capture(stream(1, Format::S32Le));
+        assert_eq!(capture.read(&mut [0i16; 4]), Err(Error::WrongType));
+        assert_eq!(capture.read(&mut [0i32; 4]), Ok(4));
+    }
+
+    /// The kernel's part for a microphone that records 16 bits, one channel at 16 or 48
+    /// kHz, or two at 48.
+    fn microphone(hw: &mut HwParams) -> io::Result<()> {
+        let takes = |interval: Interval, value| (interval.min..=interval.max).contains(&value);
+        let modes = [(1, 16_000), (1, 48_000), (2, 48_000)];
+        let left = modes.iter().filter(|(channels, rate)| takes(hw.channels, *channels) && takes(hw.rate, *rate));
+        let channels: Vec<u32> = left.map(|(channels, _)| *channels).collect();
+        let (Some(&least), Some(&most), true) = (channels.iter().min(), channels.iter().max(), hw.format.has(2)) else {
+            return Err(Errno::INVAL);
+        };
+        hw.format = Mask::only(2);
+        hw.channels = Interval::between(least, most);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_config_says_which_part_and_what_is_taken() {
+        let config = |rate, channels, format| agreed(&Config::new(rate, channels, format), microphone).map(drop);
+        let refused = |part, channels, rates: &[u32]| {
+            Err(Error::Refused { part, takes: Takes { formats: vec![Format::S16Le], channels, rates: rates.to_vec() } })
+        };
+        assert_eq!(config(16_000, 1, Format::S16Le), Ok(()));
+        assert_eq!(config(48_000, 1, Format::FloatLe), refused(Part::Format, 1..=2, &[16_000, 48_000]));
+        assert_eq!(config(48_000, 4, Format::S16Le), refused(Part::Channels, 1..=2, &[16_000, 48_000]));
+        assert_eq!(config(48_000, 0, Format::S16Le), refused(Part::Channels, 1..=2, &[16_000, 48_000]));
+        assert_eq!(config(16_000, 2, Format::S16Le), refused(Part::Rate, 2..=2, &[48_000]));
+        assert_eq!(config(0, 2, Format::S16Le), refused(Part::Rate, 2..=2, &[48_000]));
+        let gone = agreed(&Config::new(48_000, 1, Format::S16Le), |_| Err(Errno::NODEV));
+        assert_eq!(gone.map(drop), Err(Error::Gone));
+    }
+}
