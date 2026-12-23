@@ -46,11 +46,10 @@ fn vs_sky(@location(0) at: vec3<f32>, @location(1) uv: vec2<f32>) -> Corner {
     return Corner(world.clip * vec4(world.eye + at, 1.0), uv, clouds, vec4(0.0));
 }
 
-// The sky's alpha says how much room it has for clouds. Its picture is only ever enlarged, but
-// right above, where all of a row meets: a smaller level there would mix in the horizon.
+// The sky's alpha says how much room it has for clouds.
 @fragment
 fn fs_sky(corner: Corner) -> @location(0) vec4<f32> {
-    let sky = textureSampleLevel(first, repeated, corner.first, 0.0);
+    let sky = textureSample(first, repeated, corner.first);
     let clouds = textureSample(second, repeated, corner.second).r;
     return vec4(mix(sky.rgb, vec3(0.97, 0.97, 0.94), clouds * sky.a), 1.0);
 }

@@ -82,7 +82,7 @@ fn the_world_is_drawn_as_pictures() {
         ("world-right", &nothing, turned(-FRAC_PI_2)),
         ("world-behind", &nothing, turned(PI)),
         ("world-left", &nothing, turned(FRAC_PI_2)),
-        ("world-above", &nothing, Quat::from_rotation_vector([1.4, 0.0, 0.0])),
+        ("world-above", &nothing, Quat::from_rotation_vector([FRAC_PI_2, 0.0, 0.0])),
     ];
     for (name, panels, head) in views {
         let scene = Scene { reticle: false, ..Scene::new(Duration::ZERO, head, FOV, None, panels) };
