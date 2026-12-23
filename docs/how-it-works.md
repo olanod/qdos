@@ -323,7 +323,8 @@ it out, as the VMs have no GPU it draws with.
   ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
   the last ended, the window closes, unless one crashed: then it says which, and stays. The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
-  ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
+  ([window.rs](../shell/src/gpu/window.rs)). Its size is kept for the next time
+  ([size.rs](../window/src/size.rs)). It composes no text, copies nothing, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.
 
