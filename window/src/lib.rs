@@ -7,6 +7,7 @@ mod apps;
 mod front;
 mod keys;
 mod look;
+mod requests;
 
 use std::{array, error::Error, process::Command, time::Instant};
 
@@ -73,6 +74,7 @@ pub fn run(settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, 
         settings,
         apps: Apps::default(),
         open: None,
+        focused: false,
         held: ModifiersState::empty(),
         failed: None,
     };
@@ -91,6 +93,8 @@ struct Shell {
     front: Front,
     apps: Apps,
     open: Option<Open>,
+    /// Whether the window is in front of the desktop's others.
+    focused: bool,
     /// The modifiers held.
     held: ModifiersState,
     /// What ended it, if not the user or its apps.
@@ -129,8 +133,13 @@ impl ApplicationHandler for Shell {
             // Only on X11, and there not of all. On Wayland, no frame is asked for of a window that
             // is out of sight.
             WindowEvent::Occluded(hidden) => front.hidden(hidden),
-            // Of a button let go of elsewhere nothing is told.
-            WindowEvent::Focused(false) => front.release(),
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                // Of a button let go of elsewhere nothing is told.
+                if !focused {
+                    front.release();
+                }
+            }
             WindowEvent::ModifiersChanged(held) => self.held = held.state(),
             // Not one that was down as the window came to the front.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
@@ -160,6 +169,7 @@ impl ApplicationHandler for Shell {
                 Err(e) => self.front.say(&e.to_string()),
             }
         }
+        self.apps.see(|app| self.focused && self.front.sees(app));
         let Some(Open { gpu, window }) = &self.open else { return };
         let size: [u32; 2] = window.inner_size().into();
         // X11 doesn't say that a window is hidden as it is minimised.

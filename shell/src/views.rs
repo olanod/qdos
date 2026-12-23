@@ -390,6 +390,11 @@ impl Views {
         shown
     }
 
+    /// The panel where the view of `app` is, if it has one.
+    pub fn panel(&self, app: &str) -> Option<usize> {
+        self.views.iter().position(|view| view.as_ref().is_some_and(|view| view.app == app))
+    }
+
     /// Each view's app, and the CPU time its thread took since the last call, or
     /// since it started.
     pub fn spent(&mut self) -> Vec<(&str, Duration)> {

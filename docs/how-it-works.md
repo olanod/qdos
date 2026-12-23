@@ -347,9 +347,14 @@ it out, as the VMs have no GPU it draws with.
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
   started with its connection as the system does, and a conduit to the shell is all it gets
-  on it ([apps.rs](../window/src/apps.rs)); but it is not confined, as it runs as the user. Once
-  the last ended, the window closes, unless one crashed: then it says which, and stays. The
-  GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
+  on it ([apps.rs](../window/src/apps.rs)), but for the files it asks for; but it is not
+  confined, as it runs as the user. The user chooses such a file in the desktop's own dialog,
+  which names the app: the desktop's portal opens it over the session's bus
+  ([portal](../support/portal/src/lib.rs)). An app out of sight, or in a window that is not in
+  front, is `Refused`, and one app has one dialog at a time. The window opens the file itself.
+  Without a portal the answer is `NoPicker`. Once the last ended, the window closes, unless
+  one crashed: then it says which, and stays. The GPU is reached through the desktop's Vulkan
+  loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). It composes no text, copies nothing, and a
   drag selects or slides nothing; and it has no title bar on a desktop that leaves that to
   the window, as GNOME.

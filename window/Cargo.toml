@@ -13,9 +13,10 @@ ash = { version = "0.38", default-features = false, features = ["std", "loaded"]
 ash-window = "0.13"
 glasses = { path = "../support/glasses" }
 panels = { path = "../support/panels" }
+portal = { path = "../support/portal" }
 qdos = { path = "../qdos" }
 qdos-shell = { path = "../shell" }
-rustix = { workspace = true, features = ["net", "process", "time"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "time"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
 [dev-dependencies]

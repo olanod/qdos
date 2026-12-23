@@ -21,6 +21,7 @@ members = [
   "support/gpt",
   "support/glasses",
   "support/panels",
+  "support/portal",
   "support/spatial",
   "support/scenery",
   "support/models",
