@@ -81,7 +81,8 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 
 - **The sides:** the shell is S4's client, with a `Client` for each conduit; the app
   is its server, and `serve` runs an `s4_rui::App` as the view of each conduit the
-  shell gives it.
+  shell gives it. An app with something unsaved declares `CLOSE`, to be asked before the
+  user closes its window.
 - **3D:** both sides speak S4's spatial extension, taken whole or not at all: a
   volume, a rect of the view with boxes in it, shows its fallback where it is not.
   The app's pose flows move the boxes, one for each volume, on the conduit beside
@@ -354,7 +355,10 @@ it out, as the VMs have no GPU it draws with.
   ([portal](../support/portal/src/lib.rs)). An app is `Refused` one unless its view is ahead,
   in a window in front; it has one dialog at a time, and no next one for 3 s after the user
   cancelled. The window opens the file itself. Without a portal the answer is `NoPicker`. Once
-  the last app ended, the window closes, unless one crashed: then it says which, and stays. The
+  the last app ended, the window closes, unless one crashed: then it says which, and stays. As
+  the user closes it, an app that says it has something unsaved
+  ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked to settle that and end itself, and the
+  line above its view says how to end it all the same ([views.rs](../shell/src/views.rs)). The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time
   ([size.rs](../window/src/size.rs)). In a field Ctrl+A selects all of the

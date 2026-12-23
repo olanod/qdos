@@ -52,7 +52,7 @@ impl Apps {
     /// its `name`, as its view would take the place of that one's. Once it ended, `wake` is
     /// called, from a thread of its own.
     pub fn start(&mut self, name: &str, mut app: Command, wake: impl FnOnce() + Send + 'static) -> Result<OwnedFd> {
-        if self.running.iter().any(|app| app.name == name) {
+        if self.runs(name) {
             return Err(format!("two apps are named {name}").into());
         }
         let pair = || {
@@ -91,6 +91,11 @@ impl Apps {
     /// Says which app the user faces now, if any, by its name.
     pub fn face(&self, faced: impl Fn(&str) -> bool) {
         self.running.iter().for_each(|app| app.faced.store(faced(&app.name), Ordering::Relaxed));
+    }
+
+    /// Whether one runs that has the `name`.
+    pub fn runs(&self, name: &str) -> bool {
+        self.running.iter().any(|app| app.name == name)
     }
 
     /// Lets go of those that ended, noting a crash: whether the last just did.

@@ -2,7 +2,8 @@
 //! UI protocol. The shell is S4's client, a [`Client`] for each conduit: it says
 //! ClientHello, keeps the document the app sends, checked and reduced, and sends
 //! the user's events. The app is S4's server: [`serve`] runs an [`App`] as the view
-//! of each conduit the shell gives it, with a [`Server`].
+//! of each conduit the shell gives it, with a [`Server`]. An app that may have
+//! something unsaved as the user closes its window declares [`CLOSE`].
 //!
 //! The binding: each datagram of the conduit carries one message, as
 //! `s4_protocol::encode` makes it, with no length prefix of S4's. [`LIMITS`] are
@@ -76,6 +77,33 @@ pub const LIMITS: Limits = Limits {
     // A realtime flow takes no credit.
     max_flow_credit: 0,
 };
+
+/// The command by which the shell asks an app to settle what it has yet to with the user, as a text
+/// that is not saved, and to end, as the user closes its window. The app declares it on its view's
+/// root, enabled, for as long as it has any:
+///
+/// ```
+/// use s4_conduit::{
+///     CLOSE,
+///     s4_rui::{BuildError, Command, View, view},
+/// };
+/// # #[derive(Clone)]
+/// # enum Message { Close }
+///
+/// fn page(unsaved: bool) -> Result<View<Message>, BuildError> {
+///     let page = view::column().text("Seeds to buy");
+///     let close = Command::new(CLOSE, "Close", Message::Close)?;
+///     Ok(View::new(if unsaved { page.command(close)? } else { page }))
+/// }
+/// ```
+///
+/// Asked, the app asks the user, as in a dialog, or saves by itself, and then ends itself by
+/// `Cx::exit`; or it goes on, if the user so chooses. It keeps the command until it has settled all,
+/// though its dialog is open, and may be asked again meanwhile, which then changes nothing. The user
+/// can end it all the same, by closing the window again once its view says that this ends it. An app
+/// is ended without being asked if it doesn't declare the command, or does so disabled or
+/// elsewhere than on the root. The demo app (`demo/src/main.rs`) asks so, in a dialog.
+pub const CLOSE: &str = "app.close";
 
 /// The lane of every flow: the conduit's datagrams, beside the documents.
 const CONTROL_LANE: &str = "s4.control";

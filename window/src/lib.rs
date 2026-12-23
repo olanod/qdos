@@ -64,8 +64,9 @@ impl Settings {
 }
 
 /// Runs `apps`, each a program and the name that is shown of it, and shows their views in a
-/// window until it is closed, which ends them, or all have ended. Should one have crashed, this
-/// then fails, and the window says so once none is left.
+/// window until it is closed, which ends them, or all have ended. It is not closed over what an app
+/// has yet to settle with the user (`s4_conduit::CLOSE`). Should one have crashed, this then fails,
+/// and the window says so once none is left.
 pub fn run(mut settings: Settings, apps: impl IntoIterator<Item = (impl AsRef<str>, Command)>) -> Result<()> {
     settings.size = size::last(&settings.id).unwrap_or(settings.size);
     let events = EventLoop::with_user_event().build()?;
@@ -128,7 +129,12 @@ impl ApplicationHandler for Shell {
     fn window_event(&mut self, desktop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let (Some(open), front) = (&mut self.open, &mut self.front) else { return };
         match event {
-            WindowEvent::CloseRequested => desktop.exit(),
+            WindowEvent::CloseRequested => {
+                let closes = front.close(Instant::now(), |app| self.apps.runs(app));
+                if closes {
+                    desktop.exit();
+                }
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = open.draw(front) {
                     self.fail(desktop, e);
@@ -165,14 +171,18 @@ impl ApplicationHandler for Shell {
         }
     }
 
-    /// After whatever happened: closes the window once all apps ended, or says that one crashed;
-    /// and asks for a frame if one is due, but of a window that is minimised or has no size.
+    /// After whatever happened: closes the window once all apps ended, or those it waited for, or
+    /// says that one crashed; and asks for a frame if one is due, but of a window that is minimised
+    /// or has no size.
     fn about_to_wait(&mut self, desktop: &ActiveEventLoop) {
         if self.apps.reap() {
             match self.apps.went() {
                 Ok(()) => return desktop.exit(),
                 Err(e) => self.front.say(&e.to_string()),
             }
+        }
+        if self.apps.went().is_ok() && self.front.settled(Instant::now(), |app| self.apps.runs(app)) {
+            return desktop.exit();
         }
         self.apps.face(|app| self.focused && self.front.faces(app));
         let Some(Open { gpu, window }) = &self.open else { return };
