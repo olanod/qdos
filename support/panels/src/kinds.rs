@@ -13,12 +13,13 @@ use crate::{
     Icon, Role,
     layout::{At, Item, Surface, Tree, What},
 };
-use looks::{HEADING, SMALL, role};
+use looks::{HEADING, SMALL, TITLE, shown_as};
 use props::Props;
 
 mod avatar;
 mod badge;
 mod button;
+mod card;
 mod listbox;
 mod looks;
 mod progress;
@@ -78,7 +79,7 @@ impl Tree {
             CoreWidget::Tree => self.other(node, at),
             CoreWidget::Breadcrumb => self.other(node, at),
             CoreWidget::Steps => self.other(node, at),
-            CoreWidget::Card => self.other(node, at),
+            CoreWidget::Card => self.card(node, at),
             CoreWidget::Splitter => self.other(node, at),
             CoreWidget::Tabs => self.other(node, at),
             CoreWidget::Table => self.other(node, at),
@@ -117,15 +118,33 @@ impl Tree {
         style
     }
 
-    /// A text, a heading if it is a header or a title.
+    /// A text: a heading if it is a header, and larger than the rest if it is a title.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
         }
-        let heading = matches!(node.slot.as_ref().map(|slot| slot.as_str()), Some("header" | "title"));
-        let size = if heading { HEADING * self.metrics.em } else { self.metrics.em };
-        let text = self.text(node.text("text").unwrap_or_default(), size, role(node));
+        let size = match node.slot.as_ref().map(|slot| slot.as_str()) {
+            Some("header") => HEADING,
+            Some("title") => TITLE,
+            _ => 1.0,
+        };
+        self.said(node, size, Role::Text, at)
+    }
+
+    /// A text of `size`, in ems of the body's, in the colour of `role`, or faint if disabled.
+    fn said(&mut self, node: &WidgetInstance, size: f32, role: Role, at: At) -> Option<()> {
+        let text = self.text(node.text("text").unwrap_or_default(), size * self.metrics.em, shown_as(node, role));
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
+    }
+
+    /// What is in `node`'s slot `name`, if anything is: a text as `size` and `role` have it,
+    /// and anything else as itself.
+    fn slot(&mut self, node: &WidgetInstance, name: &str, size: f32, role: Role, at: At) -> Option<()> {
+        let Some(part) = node.slot(name) else { return Some(()) };
+        match CoreWidget::from_type(&part.kind) {
+            Some(CoreWidget::Text) if part.children.is_empty() => self.said(part, size, role, at),
+            _ => self.node(part, at),
+        }
     }
 
     /// A line across a column, or down a row, as long as there is room: a separator, whose own
@@ -166,7 +185,7 @@ impl Tree {
         let tag = self.text(tag, SMALL * self.metrics.em, Role::Faint);
         self.part(tag, inside)?;
         if let Some(shown) = shown {
-            let shown = self.text(shown, self.metrics.em, role(node));
+            let shown = self.text(shown, self.metrics.em, shown_as(node, Role::Text));
             self.part(shown, inside)?;
         }
         self.children(node, inside)

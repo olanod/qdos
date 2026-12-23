@@ -34,6 +34,7 @@ fn views_are_drawn_as_pictures() {
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
+        ("cards", drawn_as(cards(), None)),
         ("list", drawn_as(list(12, 2), None)),
         ("list-focused", drawn_as(list(12, 2), Some(4))),
         ("list-scrolled", drawn_as(list(40, 30), Some(24))),
@@ -120,7 +121,7 @@ fn others() -> Node<()> {
         .padding(1.0)
         .gap(1.0)
         .child(view::slider(0.0, 1.0, 0.4, 0.1, |_| ()))
-        .child(view::card().header(view::text("A card")).body(view::text("What is in it")).build())
+        .child(view::dialog().header(view::text("A dialog")).body(view::text("What is in it")).build())
         .into()
 }
 
@@ -219,6 +220,33 @@ fn avatars() -> Node<()> {
         .child(person("Nina Brook", "Keeps the tools", Tone::Neutral))
         .child(person("Sam Carter", "Brings the wood", Tone::Info))
         .child(person("Tom", "Left the group", Tone::Danger))
+        .into()
+}
+
+fn cards() -> Node<()> {
+    let folder = |name: &'static str, does: &'static str, badge| {
+        let header = view::row().justify(MainAlign::SpaceBetween).align(CrossAlign::Center);
+        let header = header.child_in("title", view::text(name)).unwrap().child(badge);
+        view::card().header(header).body(view::text(does)).build().grow(1.0).width_units(24.0)
+    };
+    let workshop = view::card()
+        .header(view::text("Workshop"))
+        .body(view::text("Two shelves were built on Monday, and the first coat of paint is dry."))
+        .footer(view::row().gap(1.0).button("Open the log", ()).button("Share", ()));
+    let download = view::card()
+        .header(view::text("Road trip"))
+        .body(view::column().gap(0.5).text("Photos and maps of the way").child(view::progress(Some(0.62))))
+        .footer(view::text("12 of 20 MB"));
+    let working = view::row().gap(1.0).child(view::spinner()).text("Reading the seed library…");
+    let loading = view::card().body(view::column().gap(0.5).child(working).child(view::skeleton(2)));
+    page("Your folders")
+        .child(workshop.build())
+        .row(|row| {
+            row.gap(1.0)
+                .child(folder("Workshop log", "What was made, and when", view::badge("On", Tone::Success)))
+                .child(folder("Tool shelf", "Who has which tool, and until when", view::badge("New", Tone::Neutral)))
+        })
+        .row(|row| row.gap(1.0).child(download.build().grow(1.0)).child(loading.build().grow(1.0)))
         .into()
 }
 

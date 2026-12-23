@@ -9,6 +9,8 @@ pub(super) trait Props {
     fn flag(&self, name: &str) -> Option<bool>;
     fn count(&self, name: &str) -> Option<u64>;
     fn number(&self, name: &str) -> Option<f64>;
+    /// What is in its slot `name`.
+    fn slot(&self, name: &str) -> Option<&WidgetInstance>;
 }
 
 impl Props for WidgetInstance {
@@ -38,5 +40,9 @@ impl Props for WidgetInstance {
             Some(Value::Float(number)) => Some(number.get()),
             _ => None,
         }
+    }
+
+    fn slot(&self, name: &str) -> Option<&WidgetInstance> {
+        self.children.iter().find(|child| child.slot.as_ref().is_some_and(|slot| slot.as_str() == name))
     }
 }

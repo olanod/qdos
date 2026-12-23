@@ -10,8 +10,9 @@ use crate::{
     layout::{At, Item, Metrics, Surface, Tree, What},
 };
 
-/// The sizes of headings and of small text, in ems of the body's.
+/// The sizes of headings, of the titles in a page, and of small text, in ems of the body's.
 pub(super) const HEADING: f32 = 1.6;
+pub(super) const TITLE: f32 = 1.25;
 pub(super) const SMALL: f32 = 0.85;
 
 /// How high a control is, at least, in lines: a head points coarsely. What is above and
@@ -32,6 +33,10 @@ pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: 
 pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
 /// The surface of what only shows, as a card: quieter, and with a quieter border.
 pub(super) const PLATE: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Raised), radius: 0.0 };
+/// A card's radius and what is above and below what is in it, in lines, and beside it, in `ch`.
+const PLATE_RADIUS: f32 = 0.6;
+const PLATE_ABOVE: f32 = 0.75;
+const PLATE_BESIDE: f32 = 1.5;
 
 /// Nothing, where something may be: its room.
 pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
@@ -64,6 +69,15 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)
     }
 
+    /// Adds the plate `node` is, set by `style` but for its padding, which is its own.
+    pub(super) fn plate(&mut self, node: &WidgetInstance, style: Style, at: At) -> Option<At> {
+        let Metrics { ch, line, .. } = self.metrics;
+        let [above, beside] = [PLATE_ABOVE * line, PLATE_BESIDE * ch].map(LengthPercentage::length);
+        let padding = taffy::Rect { left: beside, right: beside, top: above, bottom: above };
+        let plate = What::Box(Surface { radius: PLATE_RADIUS * line, ..PLATE });
+        self.add(Item::new(Some(node.id), plate), Style { padding, ..style }, at)
+    }
+
     /// Adds an icon, or its room, an em a side.
     pub(super) fn icon(&mut self, icon: What, at: At) -> Option<()> {
         self.icon_of(icon, self.metrics.em, at)
@@ -81,9 +95,9 @@ pub(super) fn square(side: f32) -> Style {
     Style { size: Size { width: side, height: side }, flex_shrink: 0.0, ..Style::default() }
 }
 
-/// The role of `node`'s text: faint if it is disabled.
-pub(super) fn role(node: &WidgetInstance) -> Role {
-    if node.flag("disabled") == Some(true) { Role::Faint } else { Role::Text }
+/// The role of `node`'s text: `role`, or faint if it is disabled.
+pub(super) fn shown_as(node: &WidgetInstance, role: Role) -> Role {
+    if node.flag("disabled") == Some(true) { Role::Faint } else { role }
 }
 
 /// The icon and the colour of `node`'s tone, if it has one and it is not neutral. To warn and

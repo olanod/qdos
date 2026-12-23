@@ -35,7 +35,7 @@ fn other_widgets_fall_back_to_a_column() {
     let mut root = s4_rui::View::new(
         view::column()
             .child(view::menu("Wi-Fi", Vec::new(), |_| ()))
-            .child(view::card().header(view::text("Card")).body(view::text("Body")).build()),
+            .child(view::dialog().header(view::text("Dialog")).body(view::text("Body")).build()),
     )
     .into_protocol();
     root.children.push(password);
@@ -51,8 +51,8 @@ fn other_widgets_fall_back_to_a_column() {
         [
             ("menu", Role::Faint, SMALL * EM),
             ("Wi-Fi", Role::Text, EM),
-            ("card", Role::Faint, SMALL * EM),
-            ("Card", Role::Text, HEADING * EM),
+            ("dialog", Role::Faint, SMALL * EM),
+            ("Dialog", Role::Text, HEADING * EM),
             ("Body", Role::Text, EM),
             ("field", Role::Faint, SMALL * EM),
         ]
@@ -63,8 +63,8 @@ fn other_widgets_fall_back_to_a_column() {
 /// Text, a heading, and a widget not drawn as itself can be read.
 #[test]
 fn text_can_be_read() {
-    let card = view::card().header(view::text("Card")).body(view::text("Body"));
-    assert_readable(view::column().text("text").child(card.build()));
+    let dialog = view::dialog().header(view::text("Dialog")).body(view::text("Body"));
+    assert_readable(view::column().text("text").child(dialog.build()));
 }
 
 /// A separator is a thin line across a column, and down a row, whatever is beside it.
