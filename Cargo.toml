@@ -24,6 +24,7 @@ members = [
   "support/spatial",
   "support/scenery",
   "support/models",
+  "support/pictures",
   "support/link",
   "support/esprom",
   "support/tty",
@@ -64,6 +65,10 @@ opt-level = 3
 [profile.dev.package.scenery]
 opt-level = 3
 
+# Reads pictures of up to 4 million pixels, a byte at a time.
+[profile.dev.package.pictures]
+opt-level = 3
+
 [profile.release]
 strip = "symbols"
 panic = "abort"
@@ -71,6 +76,9 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 trim-paths = "object"
+
+[profile.release.package.pictures]
+opt-level = 3
 
 # Fast daemon rebuilds for the QEMU dev loop; fails like release (panic = "abort").
 [profile.quick]
