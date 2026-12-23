@@ -230,7 +230,7 @@ struct AppView {
     /// asked at all; and as its thread was told last, or its panel says if that ended.
     asked: Option<usize>,
     told_asked: usize,
-    /// Whether the user closed the window with it ahead since it says that one more ends it.
+    /// Whether the user closed the window with it ahead since each says that one more ends it.
     warned: bool,
     /// What its panel showed last if the view ended, while it says that its app is asked to close.
     last: Option<Shown>,
@@ -458,7 +458,8 @@ impl Views {
             return (0..PANELS).filter(|&panel| waits(&self.views[panel])).collect();
         }
         if let Some(Some(view)) = self.views.get_mut(ahead) {
-            view.warned |= view.asked == Some(CLOSING.len());
+            // Until each says that one more ends it, `ask` takes this back.
+            view.warned = true;
         }
         self.ask(runs)
     }
