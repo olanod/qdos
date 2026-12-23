@@ -168,11 +168,7 @@ impl Level {
 
     /// Whether any of it is not at rest at `time`: it is elsewhere a moment later.
     fn moves(&self, time: Duration) -> bool {
-        let moves = |(moving, went): &(Moving, Went)| match moving.motion {
-            Motion::Turns | Motion::Swings => true,
-            Motion::Goes(_) => went.away(time) != 0.0,
-        };
-        self.rose.away(time) != 0.0 || self.moving.iter().any(moves)
+        self.rose.away(time) != 0.0 || !self.moving.iter().all(|(moving, went)| rests(moving.motion, *went, time))
     }
 
     /// The vertices of its ink, if `blended`, or else of its solid quads, where they are at
@@ -185,8 +181,8 @@ impl Level {
             [TURN, SWING].map(|period| (TAU * time.div_duration_f64(period).fract() as f32).sin_cos());
         let (mut parts, mut rest) = (Vec::new(), 0);
         for (moving, went) in &self.moving {
-            let (away, quads) = (went.away(time), if blended { &moving.ink } else { &moving.solid });
-            if quads.is_empty() || (away == 0.0 && matches!(moving.motion, Motion::Goes(_))) {
+            let quads = if blended { &moving.ink } else { &moving.solid };
+            if quads.is_empty() || rests(moving.motion, *went, time) {
                 continue;
             }
             let [start, end] = [quads.start, quads.end].map(|quad| 6 * quad);
@@ -196,7 +192,7 @@ impl Level {
             match moving.motion {
                 Motion::Turns => moved.chunks_exact_mut(6).for_each(|quad| turn(quad, turned)),
                 Motion::Swings => shift(&mut moved, [x, z], (moving.left / 2.0).min(SWAY) * swung),
-                Motion::Goes(_) => shift(&mut moved, [x, z], away),
+                Motion::Goes(_) => shift(&mut moved, [x, z], went.away(time)),
             }
             parts.extend([Cow::Borrowed(still), Cow::Owned(moved)]);
             rest = end;
@@ -208,6 +204,11 @@ impl Level {
         }
         parts
     }
+}
+
+/// Whether what has this `motion`, and `went` over so, is where it rests at `time`.
+fn rests(motion: Motion, went: Went, time: Duration) -> bool {
+    matches!(motion, Motion::Goes(_)) && went.away(time) == 0.0
 }
 
 /// Moves `vertices` by so many `pixels`, each `[x, z]` of the world.

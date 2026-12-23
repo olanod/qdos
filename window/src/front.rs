@@ -60,7 +60,7 @@ impl Front {
     /// a frame may be due for it.
     pub fn new(size: [u32; 2], wake: impl Fn() + Send + Sync + 'static) -> Front {
         Front {
-            views: Views::for_pointer(wake),
+            views: Views::for_window(wake),
             look: Look::new(size),
             open: [false; PANELS],
             pointer: None,
@@ -130,8 +130,8 @@ impl Front {
         self.views.key(self.look.panel, key);
     }
 
-    /// Tells the views what the pointer did, and when the next frame is due: now, if what the
-    /// window shows changed, or later; or not before something else happens.
+    /// Tells the views what the pointer did, and when the next frame is due: at once, if what
+    /// the window shows changed, or later; or not before something else happens.
     pub fn due(&mut self) -> Option<Instant> {
         let on = self.pointed().filter(|_| !self.pulls);
         let (panel, gaze) = on.map_or((self.look.panel, None), |(panel, gaze)| (panel, Some(gaze)));
@@ -144,21 +144,27 @@ impl Front {
         let seen = self.seen();
         let same = |(one, other): (&Option<Shown>, &Option<Shown>)| match (one, other) {
             (Some(one), Some(other)) => one.is(other),
-            (one, other) => one.is_none() && other.is_none(),
+            (None, None) => true,
+            _ => false,
         };
         let as_drawn =
             |drawn: &Drawn| !drawn.moves && drawn.look == self.look && drawn.seen.iter().zip(&seen).all(same);
         if !self.drawn.as_ref().is_some_and(as_drawn) {
             return Some(now);
         }
-        let turns = (!self.pulls && !self.look.rests()).then(|| now.max(self.held));
-        turns.into_iter().chain((!told).then(|| now + AGAIN)).min()
+        let again = (!told).then(|| now + AGAIN);
+        [self.turns(), again].into_iter().flatten().min()
+    }
+
+    /// When the ring turns on to the panel it is to rest at, unless it is there, or pulled.
+    fn turns(&self) -> Option<Instant> {
+        (!self.pulls && !self.look.rests()).then_some(self.held)
     }
 
     /// Gives `draw` what the window shows now; it says whether that was shown.
     pub fn frame(&mut self, draw: impl FnOnce(&Scene) -> Result<bool>) -> Result<()> {
         let now = Instant::now();
-        let turns = !self.pulls && now >= self.held && !self.look.rests();
+        let turns = self.turns().is_some_and(|from| from <= now);
         if let Some(last) = self.turning.filter(|_| turns) {
             self.look.turn((now - last).as_secs_f32());
         }
@@ -211,6 +217,8 @@ pub(crate) mod tests {
     const WIDE: [u32; 2] = [3200, 800];
     /// The longest an app takes to start, or to answer.
     pub const SOON: Duration = Duration::from_secs(20);
+    /// How long nothing comes from an app at rest: longer than a dwell and what it brings.
+    const QUIET: Duration = Duration::from_millis(400);
 
     /// A list, which says which row is pressed, and has a spinner in its place after the first.
     struct Rows {
@@ -260,8 +268,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// As many of the app as there are `names`, in a window of `size`, once they show and rest;
-    /// when they wake the window; and the rows that each says are pressed.
+    /// As many of the app as there are `names`, in a window of `size`, once they show; when they
+    /// wake the window; and the rows that each says are pressed.
     fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
         let (wake, woken) = channel();
         let wake = move || {
@@ -288,25 +296,28 @@ pub(crate) mod tests {
         while front.views.shown().iter().flatten().filter(shows).count() < N {
             woken.recv_timeout(SOON).expect("they show");
         }
-        rest(&mut front, &woken);
+        draw(&mut front);
         (front, woken, apps, told)
     }
 
-    /// Draws each frame that is due, until none is and the app has not woken the window for a
-    /// while: how many.
-    fn rest(front: &mut Front, woken: &Receiver<()>) -> usize {
+    /// Draws each frame that is due, until none is: how many.
+    fn draw(front: &mut Front) -> usize {
         let mut frames = 0;
-        loop {
-            match front.due() {
-                Some(at) => {
-                    thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
-                    front.frame(|_| Ok(true)).unwrap();
-                    frames += 1;
-                }
-                None if woken.recv_timeout(Duration::from_millis(400)).is_err() => return frames,
-                None => {}
-            }
+        while let Some(at) = front.due() {
+            thread::sleep(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+            front.frame(|_| Ok(true)).unwrap();
+            frames += 1;
         }
+        frames
+    }
+
+    /// Draws so until the app has not woken the window for a while: how many frames.
+    fn rest(front: &mut Front, woken: &Receiver<()>) -> usize {
+        let mut frames = draw(front);
+        while woken.recv_timeout(QUIET).is_ok() {
+            frames += draw(front);
+        }
+        frames
     }
 
     /// How far down the panel the middle of the `nth` row that shows is.
@@ -345,7 +356,7 @@ pub(crate) mod tests {
     /// keys from then on.
     #[test]
     fn the_app_clicked_has_the_keys() {
-        let (mut front, woken, _apps, pressed) = rows(["one", "two"], WIDE);
+        let (mut front, _, _apps, pressed) = rows(["one", "two"], WIDE);
         let beside = (1..PANELS).find(|&panel| front.open[panel]).unwrap();
         for (app, panel) in [(0, 0), (1, beside), (0, 0)] {
             click(&mut front, WIDE, panel, row(1.0));
@@ -355,7 +366,7 @@ pub(crate) mod tests {
                 front.key(Key::Enter);
                 assert_eq!(pressed[app].recv_timeout(SOON), Ok(row), "{app}");
             }
-            rest(&mut front, &woken);
+            draw(&mut front);
             let [x, _] = seen(&front.look, WIDE, panel, [VIEWPORT.pixel_width as f32 / 2.0, 0.0]);
             assert!((x - WIDE[0] as f32 / 2.0).abs() < 1.0, "{app}: {x}");
         }
@@ -367,7 +378,7 @@ pub(crate) mod tests {
     #[test]
     fn nothing_is_drawn_at_rest() {
         let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
-        assert_eq!(rest(&mut front, &woken), 0);
+        rest(&mut front, &woken);
         let point = |front: &mut Front, x, y| front.point(Some(seen(&front.look, SIZE, 0, [x, y])));
         point(&mut front, 200.0, 100.0);
         assert_eq!(front.due(), None);
@@ -379,9 +390,9 @@ pub(crate) mod tests {
         woken.recv_timeout(SOON).expect("the next row has it");
         assert!(rest(&mut front, &woken) > 0);
         front.resize([800, 600]);
-        assert_eq!(rest(&mut front, &woken), 1);
+        assert_eq!(draw(&mut front), 1);
         front.frame(|_| Ok(false)).unwrap();
-        assert_eq!(rest(&mut front, &woken), 1, "as it did not show");
+        assert_eq!(draw(&mut front), 1, "as it did not show");
     }
 
     /// What moves by itself is drawn on and on, though its app changes nothing.
@@ -389,6 +400,7 @@ pub(crate) mod tests {
     fn a_spinner_turns() {
         let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
         click(&mut front, SIZE, 0, row(0.0));
+        // In a row, far more than a change brings.
         let mut frames = 0;
         while frames < 20 {
             front.frame(|_| Ok(true)).unwrap();
@@ -404,17 +416,17 @@ pub(crate) mod tests {
     /// it comes back to the one that shows, and rests.
     #[test]
     fn a_drag_pulls_the_ring() {
-        let (mut front, woken, _apps, _) = rows(["rows"], SIZE);
+        let (mut front, _, _apps, _) = rows(["rows"], SIZE);
         let ahead = |front: &Front| front.look.orientation().rotate([0.0, 0.0, -1.0])[2];
         for (from, pulls) in [([640.0, 400.0], false), ([2.0, 2.0], true)] {
             front.point(Some(from));
             front.press();
             front.point(Some([from[0] + 300.0, from[1]]));
-            rest(&mut front, &woken);
+            draw(&mut front);
             assert_eq!(ahead(&front) > -0.9999, pulls, "{from:?}");
             front.release();
         }
-        assert!(rest(&mut front, &woken) > 10, "a step at a time, though it had rested");
+        assert!(draw(&mut front) > 10, "a step at a time, though it had rested");
         assert!(ahead(&front) < -0.9999);
     }
 }

@@ -48,7 +48,7 @@
 //! or the document, or a layout puts another target under the gaze. So a gaze held still
 //! never takes the focus: not back from a key, not as the view scrolls under it, and not
 //! from where a layout puts it. A window's pointer that stands for the gaze moves the focus
-//! neither into a field nor out of one (`Views::for_pointer`).
+//! neither into a field nor out of one (`Views::for_window`).
 //!
 //! While the user types in a view (`Typing::on` in `panels` says from when until when), the
 //! keys go to it, not to the one ahead. `Views` says which that is, in the order the user did
@@ -247,10 +247,11 @@ impl AppView {
 }
 
 impl Views {
-    /// None yet, for a pointer in place of the gaze. Where it rests, the focus goes neither
-    /// into a field nor out of one: what is typed goes where a click or a key put it. Each
-    /// calls `wake` once what it shows changed, from a thread of its own.
-    pub fn for_pointer(wake: impl Fn() + Send + Sync + 'static) -> Views {
+    /// None yet, for a window. A pointer stands for the gaze there: where it rests, the focus
+    /// goes neither into a field nor out of one, so that what is typed goes where a click or a
+    /// key put it. And each view calls `wake` once what it shows changed, from a thread of its
+    /// own.
+    pub fn for_window(wake: impl Fn() + Send + Sync + 'static) -> Views {
         Views { pointer: true, wake: Some(Arc::new(wake)), ..Views::default() }
     }
 
@@ -721,7 +722,7 @@ impl Viewer {
         let last = mem::replace(&mut *lock(&self.shared), Handover { shown, ended });
         // Freed once the lock is not held.
         drop(last);
-        self.woke();
+        self.wakes();
     }
 
     /// Draws the volumes again, of their latest poses, and hands them over with
@@ -737,11 +738,11 @@ impl Viewer {
         let last = mem::replace(&mut lock(&self.shared).shown.boxes, boxes);
         // Freed once the lock is not held.
         drop(last);
-        self.woke();
+        self.wakes();
     }
 
-    /// Tells a shell that waits that something was handed over.
-    fn woke(&self) {
+    /// Wakes a shell that waits, once something was handed over.
+    fn wakes(&self) {
         if let Some(wake) = &self.wake {
             wake();
         }
@@ -2107,7 +2108,7 @@ pub(crate) mod tests {
     /// So it is in a window's views: with the pointer resting on a field, what is typed is in none.
     #[test]
     fn a_window_s_pointer_focuses_no_field() {
-        let mut two = Two::of(Views::for_pointer(|| ()));
+        let mut two = Two::of(Views::for_window(|| ()));
         two.views.gaze(0, Some(two.field));
         let rested = Instant::now() + 3 * DWELL;
         two.until(|_, _| Instant::now() > rested);

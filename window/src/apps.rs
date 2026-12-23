@@ -63,7 +63,8 @@ impl Apps {
         Ok(view)
     }
 
-    /// Lets go of those that ended.
+    /// Lets go of those that ended. The window does as it wakes: one that ended since then is
+    /// a zombie until it wakes again.
     pub fn reap(&mut self) {
         self.0.retain_mut(|app| matches!(app.process.try_wait(), Ok(None)));
     }
