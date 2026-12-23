@@ -121,6 +121,19 @@ mod tests {
         assert_eq!(drawn(&button, None).targets().len(), 1);
     }
 
+    /// Where nothing stretches an alert, it is no wider than its parent, and its text wraps.
+    #[test]
+    fn an_alert_stays_in_its_parent() {
+        let body = "No water has flowed since the morning, and the beds are dry.";
+        for align in [CrossAlign::Start, CrossAlign::Center, CrossAlign::End] {
+            let alert = view::alert(view::text(body)).actions(view::button("Look", ())).build();
+            let layout = laid_out(&document(view::column().align(align).child(alert)));
+            let [plate, button] = filled(&layout)[..] else { panic!("{:?}", layout.items) };
+            assert!(plate[0][0] >= 0.0 && plate[1][0] <= WIDTH, "{align:?}: {plate:?}");
+            assert!(button[1][0] < plate[1][0] && button[1][1] < plate[1][1], "{align:?}: {button:?} in {plate:?}");
+        }
+    }
+
     /// Where nothing stretches an alert, it is as wide as what it says.
     #[test]
     fn an_alert_is_as_wide_as_its_text() {

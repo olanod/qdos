@@ -28,7 +28,8 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use s4_rui::{ButtonVariant, Tone, view};
+    use s4_protocol::CrossAlign;
+    use s4_rui::{ButtonVariant, Node, Tone, view};
 
     use crate::{Role, view::testing::*};
 
@@ -58,6 +59,21 @@ mod tests {
         let card = view::card::<()>().body(view::text("Rain")).build().padding(4.0);
         let layout = laid_out(&document(view::column().child(card)));
         assert!(near(rect_of(&layout, "Rain")[0][0], 4.0 * 16.0));
+    }
+
+    /// Cards with little padding, in cards, are drawn whole: what is in them is clear of their
+    /// corners, over which it would all be ink.
+    #[test]
+    fn cards_with_little_padding_are_drawn_whole() {
+        let card = |body: Node<()>| view::card().body(body).build().padding(0.5);
+        let two = |body: &dyn Fn() -> Node<()>| {
+            let row = || view::row().child(card(body()).grow(1.0)).child(card(body()).grow(1.0));
+            Node::from(view::column().child(row()).child(row()))
+        };
+        let nested = two(&|| two(&|| view::button("Open", ()).into()));
+        let layout = laid_out(&document(view::column().align(CrossAlign::Center).child(card(nested))));
+        let view = drawn(&layout, None);
+        assert!(!view.cut() && view.targets().iter().all(|(_, shown)| shown.is_some()), "{:?}", view.targets());
     }
 
     /// A card, and what stands on it, can be read.

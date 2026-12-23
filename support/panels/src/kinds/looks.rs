@@ -72,13 +72,21 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)
     }
 
-    /// Adds the plate `node` is, set by `style`, padded as a plate if the app does not say how.
-    pub(super) fn plate(&mut self, node: &WidgetInstance, style: Style, at: At) -> Option<At> {
+    /// Adds the plate `node` is, set by `style`, padded as a plate if the app does not say how,
+    /// and no wider than its parent. Its corners are only as round as its padding keeps what
+    /// is in it clear of them.
+    pub(super) fn plate(&mut self, node: &WidgetInstance, mut style: Style, at: At) -> Option<At> {
         let Metrics { ch, line, .. } = self.metrics;
-        let bare = node.layout.padding == Insets::default();
-        let padding = if bare { padding(PLATE_BESIDE * ch, PLATE_ABOVE * line) } else { style.padding };
-        let plate = What::Box(Surface { radius: PLATE_RADIUS * line, ..PLATE });
-        self.add(Item::new(Some(node.id), plate), Style { padding, ..style }, at)
+        let Insets { top, right, bottom, left } = node.layout.padding;
+        let mut radius = PLATE_RADIUS * line;
+        if node.layout.padding == Insets::default() {
+            style.padding = padding(PLATE_BESIDE * ch, PLATE_ABOVE * line);
+        } else {
+            let [beside, above] = [left.min(right), top.min(bottom)].map(|side| side.get() as f32);
+            radius = radius.min((beside * ch).max(above * line));
+        }
+        style.max_size.width = Dimension::percent(1.0);
+        self.add(Item::new(Some(node.id), What::Box(Surface { radius, ..PLATE })), style, at)
     }
 
     /// Adds an icon, or its room, `side` pixels a side.
