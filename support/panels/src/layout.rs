@@ -117,7 +117,10 @@ impl Layout {
             layouts_left: 0,
             work: Work::default(),
         };
-        tree.node(&document.root, At { parent: None, depth: 0, in_scroll: false, vertical: true, group: None });
+        tree.node(
+            &document.root,
+            At { parent: None, depth: 0, in_scroll: false, vertical: true, aligned: false, group: None },
+        );
         tree.close();
         if let Some(root) = tree.nodes.first_mut() {
             root.style.size =
@@ -259,7 +262,7 @@ impl Text {
             AvailableSpace::MinContent => 0.0,
             AvailableSpace::MaxContent => f32::INFINITY,
         };
-        let lines = wrap(&self.text, width / self.size);
+        let lines = wrap(&self.text, (width + SLACK) / self.size);
         let (lines, widest) = lines.fold((0, 0.0f32), |(lines, widest), line| (lines + 1, widest.max(line.width)));
         let [width, height] = [widest * self.size, lines as f32 * self.line_height()].map(|t| t.min(MAX_PIXELS));
         Size { width, height }
@@ -350,18 +353,29 @@ impl Item {
 }
 
 /// Where an item goes: the item it is in, how deep, whether in a scroll, at any depth,
-/// whether its parent sets its children down, and the node whose group what is pressed
-/// there is of, if not one of its own ([`Press::group`]).
+/// whether its parent sets its children down, and says how they are aligned, and the node
+/// whose group what is pressed there is of, if not one of its own ([`Press::group`]).
 #[derive(Clone, Copy)]
 pub(crate) struct At {
     parent: Option<usize>,
     depth: usize,
     in_scroll: bool,
     vertical: bool,
+    aligned: bool,
     group: Option<NodeId>,
 }
 
 impl At {
+    /// `style` of an item as wide as what is in it, as far as there is room, in a column that
+    /// does not say how its children are, which else stretches it.
+    pub fn hug(self, mut style: Style) -> Style {
+        if self.vertical && !self.aligned {
+            style.align_self = Some(AlignItems::FLEX_START);
+            style.max_size.width = Dimension::percent(1.0);
+        }
+        style
+    }
+
     /// Here, in the zone `node` is for the keys, if it is one. In S4's composite all that
     /// is pressed is of its group, one stop for Tab, which the arrows walk; in a region,
     /// and in the document's root whatever it says, as in S4's own navigator, each is its
@@ -432,6 +446,7 @@ impl Tree {
             depth: at.depth + 1,
             in_scroll: at.in_scroll || entry.what == What::Scroll,
             vertical: style.flex_direction == FlexDirection::Column,
+            aligned: style.align_items.is_some(),
             ..at
         };
         let press = entry.press.map(|press| Press { group: at.group.unwrap_or(press.group), ..press });

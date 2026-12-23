@@ -1,5 +1,5 @@
-//! `s4.checkbox` and `s4.switch`: what is on or off, its mark before its label. Pressing
-//! it turns it, which shows at once.
+//! `s4.checkbox` and `s4.switch`: what is on or off, its mark before its label, on its
+//! first line. Pressing it turns it, which shows at once.
 
 use s4_protocol::WidgetInstance;
 use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, Style};
@@ -11,51 +11,50 @@ use crate::{
     press::{Does, Press, TOGGLE},
 };
 
-/// How high a mark is, and how wide a switch's; the radius of a checkbox's corners; and a
-/// switch's knob; all in ems.
-const MARK: f32 = 1.3;
-const TRACK: f32 = 2.4;
-const RADIUS: f32 = 0.35;
-const KNOB: f32 = 0.8;
+/// A mark is a line high. How wide a switch's is, the radius of a checkbox's corners, and
+/// a switch's knob, in lines.
+const TRACK: f32 = 1.9;
+const RADIUS: f32 = 0.28;
+const KNOB: f32 = 0.64;
 
 impl Tree {
     /// A box, checked while it is on.
     pub(super) fn checkbox(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let em = self.metrics.em;
-        let [inside, mark] = self.toggle(node, node.flag("checked"), MARK, RADIUS, at)?;
-        self.add(turned(ROOM, What::Icon(Icon::Check, Role::OnAccent)), square(em), mark)?;
+        let [inside, mark] = self.toggle(node, node.flag("checked"), 1.0, RADIUS, at)?;
+        self.add(turned(ROOM, What::Icon(Icon::Check, Role::OnAccent)), square(self.metrics.em), mark)?;
         self.label(node, inside)
     }
 
     /// A track with a knob, at its end while it is on, and else at its start.
     pub(super) fn switch(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let em = self.metrics.em;
-        let [inside, mark] = self.toggle(node, node.flag("on"), TRACK, MARK / 2.0, at)?;
-        let knob = |role| What::Box(Surface { fill: Some(role), border: None, radius: KNOB / 2.0 * em });
-        self.add(turned(knob(Role::Text), ROOM), square(KNOB * em), mark)?;
-        self.add(turned(ROOM, knob(Role::OnAccent)), square(KNOB * em), mark)?;
+        let [inside, mark] = self.toggle(node, node.flag("on"), TRACK, 0.5, at)?;
+        let size = KNOB * self.metrics.line;
+        let knob = |role| What::Box(Surface { fill: Some(role), border: None, radius: size / 2.0 });
+        self.add(turned(knob(Role::Text), ROOM), square(size), mark)?;
+        self.add(turned(ROOM, knob(Role::OnAccent)), square(size), mark)?;
         self.label(node, inside)
     }
 
-    /// `node`, on or not, to press, and its mark, so wide and its corners so round, in ems:
+    /// `node`, on or not, to press, and its mark, so wide and its corners so round, in lines:
     /// the place in each.
     fn toggle(&mut self, node: &WidgetInstance, on: Option<bool>, width: f32, radius: f32, at: At) -> Option<[At; 2]> {
-        let (on, em) = (on == Some(true), self.metrics.em);
-        let row = Surface { radius: CONTROL_RADIUS * self.metrics.line, ..Surface::default() };
+        let (on, line) = (on == Some(true), self.metrics.line);
+        let row = Surface { radius: CONTROL_RADIUS * line, ..Surface::default() };
         let row = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::Toggle(on))),
             value: Some((TOGGLE, f64::from(u8::from(on)))),
             ..Item::new(Some(node.id), What::Box(row))
         };
-        let inside = self.add(row, self.control(node, at), at)?;
+        let style = Style { align_items: Some(AlignItems::FLEX_START), ..self.control(node, at) };
+        let inside = self.add(row, at.hug(style), at)?;
         let mut style = Style {
             flex_direction: FlexDirection::Row,
             align_items: Some(AlignItems::CENTER),
             justify_content: Some(JustifyContent::SPACE_AROUND),
-            ..square(MARK * em)
+            ..square(line)
         };
-        style.size.width = Dimension::length(width * em);
-        let surface = |surface| What::Box(Surface { radius: radius * em, ..surface });
+        style.size.width = Dimension::length(width * line);
+        let surface = |surface| What::Box(Surface { radius: radius * line, ..surface });
         let filled = Surface { fill: Some(Role::Accent), ..Surface::default() };
         let mark = self.add(turned(surface(CONTROL), surface(filled)), style, inside)?;
         Some([inside, mark])
@@ -100,7 +99,32 @@ mod tests {
         let ((none, off, start), (check, on, end)) = (look(false), look(true));
         assert_eq!((none, check), (0, 1));
         assert!(!off.contains(&Role::Accent.color()) && !on.contains(&Role::Raised.color()));
-        assert!(end > start + KNOB * EM, "{start} {end}");
+        assert!(end > start + KNOB * LINE, "{start} {end}");
+    }
+
+    /// It is as wide as its mark and its label, unless its parent stretches it, and its
+    /// mark is on the first line of its label.
+    #[test]
+    fn a_toggle_hugs_its_label() {
+        let toggle = |label: &str| view::checkbox(label, true, |_| ());
+        let long = "wraps to the width ".repeat(4);
+        let layout = laid_out(&document(view::column().child(toggle("short")).child(toggle(&long))));
+        let ([_, [right, bottom]], [from, _]) = (around(&layout, "short").rect, rect_of(&layout, "short"));
+        assert!(near(bottom, ROW) && right < WIDTH / 2.0, "{right} {bottom}");
+        let boxes = layout.items.iter().filter(|item| matches!(item.on, Some((_, What::Box(_)))));
+        let marks: Vec<_> = boxes.collect();
+        let [from_long, to_long] = rect_of(&layout, &long);
+        assert!(near(marks[0].rect[0][1], from[1]) && near(marks[1].rect[0][1], from_long[1]));
+        assert!(to_long[0] < WIDTH && to_long[1] - from_long[1] > 1.5 * LINE, "{to_long:?}");
+        // Each one's label is on one line if there is room, however its width is rounded.
+        for length in 1..20 {
+            let label = "a wide one ".repeat(length)[..length].trim().to_string();
+            let layout = laid_out(&document(view::column().child(view::switch(&label, true, |_| ()))));
+            let [[_, top], [_, bottom]] = rect_of(&layout, &label);
+            assert!(near(bottom - top, LINE), "{label:?}");
+        }
+        let stretched = view::column().align(s4_protocol::CrossAlign::Stretch).child(toggle("short"));
+        assert_eq!(around(&laid_out(&document(stretched)), "short").rect[1][0], WIDTH);
     }
 
     #[test]
