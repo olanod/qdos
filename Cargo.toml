@@ -67,7 +67,10 @@ opt-level = 3
 [profile.dev.package.scenery]
 opt-level = 3
 
-# The model of its tests is small, but not that small.
+# The model of the tests is small, but the voice finder runs over minutes of sound.
+[profile.dev.package.earshot]
+opt-level = 3
+
 [profile.dev.package.voice]
 opt-level = 3
 
