@@ -409,14 +409,20 @@ impl Plot {
         self.series.iter().flat_map(|series| &series.points)
     }
 
-    /// Whether it has points, and not even a mark has room in `rect`.
+    /// Whether it has points, and hardly a mark has room in `rect`.
     pub fn squeezed(&self, [[left, top], [right, bottom]]: Rect) -> bool {
-        (right - left).min(bottom - top) <= 2.0 * MARK && self.points().next().is_some()
+        !(has_room(left, right) && has_room(top, bottom)) && self.points().next().is_some()
     }
 }
 
 /// The radius of what marks a chart's points, in pixels.
 pub(crate) const MARK: f32 = 6.0;
+
+/// Whether a mark has room between `from` and `to`, and a few pixels to go: with none, the
+/// points of a line would be nowhere.
+pub(crate) fn has_room(from: f32, to: f32) -> bool {
+    (to - MARK) - (from + MARK) >= 3.0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Form {

@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     DISC_CELL, LINE_HEIGHT, SPREAD,
-    layout::{Form, MARK, Plot, Series, Shape},
+    layout::{Form, MARK, Plot, Series, Shape, has_room},
     measure,
 };
 
@@ -42,7 +42,7 @@ impl Scale {
 
 impl Pen {
     /// Draws `plot` in `rect`, on what is filled with `ground`: nothing if it has no points,
-    /// or where not even a mark fits. None once the view is full.
+    /// or where hardly a mark fits. None once the view is full.
     pub(super) fn plot(&mut self, plot: &Plot, rect: Rect, ground: Role) -> Option<()> {
         if plot.points().next().is_none() || plot.squeezed(rect) {
             return Some(());
@@ -141,7 +141,7 @@ impl Pen {
             (first as i64..=last as i64).map(|n| n as f64 * step).map(|t| (t, figure(t, step))).collect();
         let widest = labels.iter().map(|(_, label)| width(label)).fold(0.0, f32::max);
         let from = left + widest + AROUND * plot.size;
-        if widest > LABELS * (right - left) || right - from <= 2.0 * MARK {
+        if widest > LABELS * (right - left) || !has_room(from, right) {
             return Some(alone);
         }
         let rect = [[from, top + line / 2.0], [right, bottom - line / 2.0]];

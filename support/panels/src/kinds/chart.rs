@@ -121,7 +121,7 @@ mod tests {
     use s4_rui::{ChartKind, ChartSeries, Node, Tone, view};
 
     use super::*;
-    use crate::{Kept, Layout, Level, Quad, ROUND, Rect, View, kept::Scrolled, view::testing::*};
+    use crate::{Kept, Layout, Level, Quad, ROUND, Rect, SOLID, View, kept::Scrolled, view::testing::*};
 
     fn chart(kind: ChartKind, series: &[&[f32]]) -> Node<()> {
         let series = (0..).zip(series).map(|(n, points)| ChartSeries::new(format!("Bed {n}"), points.to_vec()));
@@ -166,6 +166,9 @@ mod tests {
         assert!(near(long(a), 2.0 * long(b)) && near(long(c), 2.0 * long(a)), "{a:?} {b:?} {c:?}");
         assert!(near(a[1][1], b[0][1]) && near(a[1][1], c[1][1]));
         assert!(a[1][0] < b[0][0] && b[1][0] < c[0][0]);
+        // A line shows where zero is.
+        let [[[_, over], [_, under]]] = solid(&view, Role::Line)[..] else { panic!("{view:?}") };
+        assert!((over..under).contains(&a[1][1]));
         let (_, _, above) = shown(chart(ChartKind::Bar, &[&[4.0, 5.0]]));
         let [four, five] = solid(&above, Role::Accent)[..] else { panic!("{above:?}") };
         assert!(near(5.0 * long(four), 4.0 * long(five)), "{four:?} {five:?}");
@@ -303,6 +306,15 @@ mod tests {
         }
     }
 
+    /// One as wide as a mark, but for rounding, has no room for its lines: the view says so.
+    #[test]
+    fn a_chart_as_wide_as_a_mark_is_cut() {
+        let lines = chart(ChartKind::Line, &[&[1.0, 2.0, 3.0, 4.0][..]; 3]);
+        let lines = lines.width_units(0.7708968818187714).height_units(8.0);
+        let page = view::column().padding(1.75000013).align(CrossAlign::Start).child(lines);
+        assert!(drawn(&Layout::new(&document(page), SHELL), None).cut());
+    }
+
     /// With no points there is nothing to see: a line alone would look like a separator.
     #[test]
     fn a_chart_of_nothing_is_empty() {
@@ -406,20 +418,25 @@ mod tests {
         }
     }
 
-    /// Of more points than there is room for, those marked are still on their line.
+    /// Of more points than there is room for, those marked are still on their line, and not
+    /// where another line's are.
     #[test]
     fn marks_are_on_their_line() {
         let noise = |by: usize| (0..4096).map(|n| (n * by % 101) as f32).collect::<Vec<_>>();
         let (_, _, view) = shown(chart(ChartKind::Line, &[&noise(37), &noise(61)]));
+        let marks = |role: Role, uv| -> Vec<[f32; 2]> {
+            let marks = level(&view).ink.iter().filter(|quad| quad.uv == uv && quad.color == role.color());
+            // The first is its name's.
+            marks.skip(1).map(|Quad { rect: [from, to], .. }| [0, 1].map(|k| (from[k] + to[k]) / 2.0)).collect()
+        };
+        let (discs, squares) = (marks(Role::Accent, ROUND), marks(Role::Text, SOLID));
+        assert!(discs.len() > 5 && squares.len() > 5);
         let lines = lines(&view, Role::Accent);
-        let discs = level(&view).ink.iter().filter(|quad| quad.uv == ROUND && quad.color == Role::Accent.color());
-        let middles: Vec<_> =
-            discs.map(|Quad { rect: [from, to], .. }| [0, 1].map(|k| (from[k] + to[k]) / 2.0)).collect();
-        assert!(middles.len() > 5);
         let on =
             |[x, y]: [f32; 2]| lines.iter().flatten().any(|end| (end[0] - x).abs() < 0.1 && (end[1] - y).abs() < 0.1);
-        // The first is its name's.
-        assert!(middles[1..].iter().all(|&middle| on(middle)), "{middles:?}");
+        assert!(discs.iter().all(|&disc| on(disc)), "{discs:?}");
+        let apart = |disc: &[f32; 2]| squares.iter().all(|square| (disc[0] - square[0]).abs() > 12.0);
+        assert!(discs.iter().all(apart), "{discs:?} {squares:?}");
     }
 
     /// As many points as may be are no more quads than a view has, and bars can be told from
