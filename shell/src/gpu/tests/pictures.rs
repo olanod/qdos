@@ -4,7 +4,10 @@
 use std::{fs::File, io::BufWriter};
 
 use glasses::NECK;
-use s4_conduit::s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, view};
+use s4_conduit::{
+    s4_protocol::CrossAlign,
+    s4_rui::{ButtonVariant, ListItem, Node, NodeBuilder, Tone, view},
+};
 
 use super::*;
 use crate::{
@@ -26,6 +29,7 @@ const BELOW: u32 = 64;
 fn views_are_drawn_as_pictures() {
     let (card, gpu) = open();
     let views = [
+        ("badges", drawn_as(badges(), None)),
         ("buttons", drawn_as(buttons(), None)),
         ("buttons-focused", drawn_as(buttons(), Some(0))),
         ("buttons-primary-focused", drawn_as(buttons(), Some(1))),
@@ -146,6 +150,24 @@ fn separators() -> Node<()> {
         .text("Wood is due on Thursday: there is nothing to buy before then.")
         .child(view::separator())
         .child(tools)
+        .into()
+}
+
+fn badges() -> Node<()> {
+    let row = |name: &'static str, label: &'static str, tone| {
+        let row = view::row().gap(2.0).align(CrossAlign::Center);
+        row.child(view::text::<()>(name).width_units(22.0)).child(view::badge(label, tone))
+    };
+    let tags = ["Linux", "macOS", "Windows", "Android"];
+    page("Workshop")
+        .child(tags.into_iter().fold(view::row().gap(1.0), |row, tag| row.child(view::badge(tag, Tone::Neutral))))
+        .child(view::separator())
+        .child(row("Heater", "4.2 kW", Tone::Neutral))
+        .child(row("Water pump", "Healthy", Tone::Success))
+        .child(row("Firmware", "Update ready", Tone::Info))
+        .child(row("Battery", "Low", Tone::Warn))
+        .child(row("Garage door", "Offline", Tone::Danger))
+        .row(|row| row.gap(1.0).button("Inspect", ()).child(view::badge("3 new", Tone::Info)))
         .into()
 }
 

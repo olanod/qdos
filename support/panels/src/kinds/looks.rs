@@ -6,7 +6,7 @@ use taffy::{AlignItems, Dimension, FlexDirection, LengthPercentage, Size, Style}
 
 use super::Props;
 use crate::{
-    Role,
+    Icon, Role,
     layout::{At, Item, Metrics, Surface, Tree, What},
 };
 
@@ -30,6 +30,8 @@ pub(super) const ROW_RADIUS: f32 = 0.4;
 /// A control's surface, and that of what is chosen, whatever it is, but for their radii.
 pub(super) const CONTROL: Surface = Surface { fill: Some(Role::Raised), border: Some(Role::Border), radius: 0.0 };
 pub(super) const CHOSEN: Surface = Surface { border: Some(Role::Accent), ..CONTROL };
+/// The surface of what only shows, as a card: quieter, and with a quieter border.
+pub(super) const PLATE: Surface = Surface { fill: Some(Role::Surface), border: Some(Role::Raised), radius: 0.0 };
 
 /// Nothing, where something may be: its room.
 pub(super) const ROOM: What = What::Box(Surface { fill: None, border: None, radius: 0.0 });
@@ -50,6 +52,18 @@ impl Tree {
         style
     }
 
+    /// Adds a box for `node`, a line high at least, where what is put keeps its own size, at
+    /// its start and in the middle of its height, however its parent stretches it.
+    pub(super) fn seat(&mut self, node: &WidgetInstance, at: At) -> Option<At> {
+        let mut style = Style {
+            flex_direction: FlexDirection::Row,
+            align_items: Some(AlignItems::CENTER),
+            ..self.style(node.layout, at)
+        };
+        style.min_size.height = Dimension::length(self.metrics.line);
+        self.add(Item::new(Some(node.id), What::Box(Surface::default())), style, at)
+    }
+
     /// Adds an icon, or its room, an em a side.
     pub(super) fn icon(&mut self, icon: What, at: At) -> Option<()> {
         self.add(Item::new(None, icon), square(self.metrics.em), at).map(drop)
@@ -65,4 +79,16 @@ pub(super) fn square(side: f32) -> Style {
 /// The role of `node`'s text: faint if it is disabled.
 pub(super) fn role(node: &WidgetInstance) -> Role {
     if node.flag("disabled") == Some(true) { Role::Faint } else { Role::Text }
+}
+
+/// The icon and the colour of `node`'s tone, if it has one and it is not neutral. To warn and
+/// to tell of danger have the same colour, and each an icon of its own.
+pub(super) fn tone(node: &WidgetInstance) -> Option<(Icon, Role)> {
+    match node.text("tone")? {
+        "info" => Some((Icon::CircleInfo, Role::Muted)),
+        "success" => Some((Icon::CircleCheck, Role::Accent)),
+        "warn" => Some((Icon::Triangle, Role::Danger)),
+        "danger" => Some((Icon::CircleCross, Role::Danger)),
+        _ => None,
+    }
 }

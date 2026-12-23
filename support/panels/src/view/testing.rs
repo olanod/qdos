@@ -186,9 +186,9 @@ pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether `quad` is of the atlas's disc: a corner.
+/// Whether `quad` is of the atlas's disc, but for rounding: a corner.
 pub(crate) fn is_corner(quad: &Quad) -> bool {
-    intersect(quad.uv, ROUND) == quad.uv
+    intersect(quad.uv, inset(ROUND, -1e-4)) == quad.uv
 }
 
 /// The quads of a surface with no border: down its middle and either side, and its
