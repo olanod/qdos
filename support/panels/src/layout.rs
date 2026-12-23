@@ -306,14 +306,21 @@ pub(crate) struct Text {
     pub role: Role,
     /// Whether it is one line, which ends with [`CUT`] where there is no room for all of it.
     pub one_line: bool,
+    /// How much of the room that a line leaves is before it: none of it, half or all.
+    pub before: f32,
     /// Its lines, by where they are in it, and the widest, in pixels.
     pub lines: Vec<Range<usize>>,
     pub widest: f32,
 }
 
 impl Text {
-    fn new(text: String, size: f32, role: Role) -> Self {
-        Text { text, size, role, one_line: false, lines: Vec::new(), widest: 0.0 }
+    fn new(text: String, size: f32, role: Role, align: Option<CrossAlign>) -> Self {
+        let before = match align {
+            None | Some(CrossAlign::Start | CrossAlign::Stretch) => 0.0,
+            Some(CrossAlign::Center) => 0.5,
+            Some(CrossAlign::End) => 1.0,
+        };
+        Text { text, size, role, one_line: false, before, lines: Vec::new(), widest: 0.0 }
     }
 
     /// The height of one of its lines, in pixels.
@@ -714,7 +721,12 @@ pub(crate) struct Tree {
 impl Tree {
     /// `text` at `size` in the colour of `role`, as much of it as [`Tree::bounded`] keeps.
     pub fn text(&mut self, text: &str, size: f32, role: Role) -> What {
-        What::Text(Text::new(self.bounded(text), size, role))
+        self.aligned(text, size, role, None)
+    }
+
+    /// The same, each of its lines moved over the room it leaves, as `align` says.
+    pub fn aligned(&mut self, text: &str, size: f32, role: Role, align: Option<CrossAlign>) -> What {
+        What::Text(Text::new(self.bounded(text), size, role, align))
     }
 
     /// As much of `text` as is left to keep, and a panel could show; cut, it ends with `CUT`.

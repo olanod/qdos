@@ -224,7 +224,7 @@ impl Pen {
             // A field's text is not the layout's to say.
             What::Clip | What::Scroll | What::Volume | What::Field(_) => Some(()),
             What::Box(surface) => self.surface(rect, surface, ground, focused),
-            What::Text(text) => self.text(text, content[0]),
+            What::Text(text) => self.text(text, content),
             What::Plot(plot) => self.plot(plot, content, ground),
             What::Disc(disc) => self.disc(disc, rect, ground, focused),
             What::Icon(icon, role) => {
@@ -351,9 +351,10 @@ impl Pen {
         Some(())
     }
 
-    /// Draws `text`'s lines from `[left, top]`: only the lines and glyphs in the clip
-    /// are made, walked up to its right. None once the view is full.
-    fn text(&mut self, text: &Text, [left, top]: [f32; 2]) -> Option<()> {
+    /// Draws `text`'s lines down `rect`, each as far over in it as it is aligned: only the lines
+    /// and glyphs in the clip are made, walked up to its right. None once the view is full.
+    fn text(&mut self, text: &Text, [[left, top], [right, _]]: Rect) -> Option<()> {
+        let from = |wide: f32| left + text.before * (right - left - wide).max(0.0);
         let [[_, clip_top], [clip_right, clip_bottom]] = self.clip;
         let line_height = text.line_height();
         let before = self.level.ink.len();
@@ -364,13 +365,15 @@ impl Pen {
             if line_top >= clip_bottom {
                 break;
             }
-            let glyphs = quads(at, text.size, [left, line_top], self.color(text.role));
+            let glyphs = quads(at, text.size, [from(measure(at) * text.size), line_top], self.color(text.role));
             for glyph in glyphs.take_while(|&Quad { rect: [[glyph_left, _], _], .. }| glyph_left < clip_right) {
                 self.ink(glyph)?;
             }
         }
         // A text of spaces covers nothing.
         if self.level.ink.len() > before {
+            // The widest line goes over the least, and no other further to either side.
+            let left = from(text.widest);
             let end = [left + text.widest, top + text.lines.len() as f32 * line_height];
             self.inked.push(intersect([[left, top], end], self.clip));
         }
@@ -740,7 +743,7 @@ fn reach(what: &What, rect: Rect, content: Rect) -> Rect {
     let ([[left, top], [right, bottom]], [[from_x, from_y], _]) = (rect, content);
     let height = text.lines.len() as f32 * text.line_height();
     let [to_x, to_y] = [from_x + text.widest + text.size, from_y + height + text.size];
-    [[left.min(from_x - text.size), top.min(from_y - text.size)], [right.max(to_x), bottom.max(to_y)]]
+    [[left.min(from_x - text.size), top.min(from_y - text.size)], [(right + text.size).max(to_x), bottom.max(to_y)]]
 }
 
 /// `quad` cut to `clip`, its rectangle of the atlas cut with it; None if none of

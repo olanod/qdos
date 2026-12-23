@@ -151,7 +151,8 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, faint if it is disabled, or else a link if it has an address.
+    /// A text, faint if it is disabled, or else a link if it has an address. Its `align` is that
+    /// of its lines.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
@@ -160,7 +161,7 @@ impl Tree {
             return self.link(node, href, at);
         }
         let text = node.text("text").unwrap_or_default();
-        let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));
+        let text = self.aligned(text, at.size * self.metrics.em, shown_as(node, at.role), node.layout.align);
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
     }
 

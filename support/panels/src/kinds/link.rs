@@ -2,7 +2,8 @@
 //! chevron after it, so that it is not told by its colour alone. Pressed, it sends the app
 //! the address, as S4's own client does; one that is disabled is but a text.
 
-use s4_protocol::WidgetInstance;
+use s4_protocol::{CrossAlign, WidgetInstance};
+use taffy::{AlignItems, JustifyContent};
 
 use super::{Props, looks::*};
 use crate::{
@@ -15,10 +16,22 @@ impl Tree {
     pub(super) fn link(&mut self, node: &WidgetInstance, href: &str, at: At) -> Option<()> {
         let link = What::Box(Surface { radius: CONTROL_RADIUS * self.metrics.line, ..Surface::default() });
         let press = Some(Press::new(node.id, Part::Whole, Does::Follow(href.into())));
-        let style = at.hug(self.control(node.layout, at));
+        let mut style = at.hug(self.control(node.layout, at));
+        // As a text's lines do, it goes over in the room there is: in its box, or else with it.
+        let over = match node.layout.align {
+            Some(CrossAlign::Center) => Some((AlignItems::CENTER, JustifyContent::CENTER)),
+            Some(CrossAlign::End) => Some((AlignItems::FLEX_END, JustifyContent::FLEX_END)),
+            _ => None,
+        };
+        if let Some((with, within)) = over {
+            if style.align_self.is_some() && style.size.width.is_auto() {
+                style.align_self = Some(with);
+            }
+            style.justify_content = style.justify_content.or(Some(within));
+        }
         let inside = self.add(Item { press, ..Item::new(Some(node.id), link) }, style, at)?;
         let size = at.size * self.metrics.em;
-        let text = self.text(node.text("text").unwrap_or_default(), size, Role::Accent);
+        let text = self.aligned(node.text("text").unwrap_or_default(), size, Role::Accent, node.layout.align);
         self.part(text, inside)?;
         self.icon(What::Icon(Icon::ChevronRight, Role::Accent), size, inside)
     }
@@ -39,6 +52,22 @@ mod tests {
         let link = [Mark::Text("Packing", Role::Accent), Mark::Icon(Icon::ChevronRight, Role::Accent)];
         assert_eq!(marks(&laid_out(&document(page()))), [&[Mark::Text("Trips", Role::Text)][..], &link].concat());
         assert_readable(page());
+    }
+
+    /// One that is centred, or at the end, is so in the room there is, whether its box is as
+    /// wide as the app says or as its text.
+    #[test]
+    fn a_link_is_aligned() {
+        let link = |align| view::link::<()>("Packing", "s4:/packing").align(align);
+        let middle = |link: s4_rui::Node<()>| {
+            let layout = laid_out(&document(view::column().child(link)));
+            let ([left, _], icon) = (rect_of(&layout, "Packing"), layout.items.last().unwrap().rect);
+            (left[0] + icon[1][0]) / 2.0
+        };
+        assert!(near(middle(link(CrossAlign::Center)), WIDTH / 2.0));
+        assert!(near(middle(link(CrossAlign::Center).width_units(20.0)), 160.0));
+        let (start, end) = (middle(link(CrossAlign::Start)), middle(link(CrossAlign::End)));
+        assert!(near(start, middle(view::link("Packing", "s4:/packing"))) && near(end, WIDTH - start), "{start} {end}");
     }
 
     /// Pressed, it sends its address; disabled, it is only a text.

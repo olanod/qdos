@@ -112,6 +112,7 @@ fn views_are_drawn_as_pictures() {
         ("tabs", drawn_as(tabs(), None)),
         ("tabs-focused", drawn_as(tabs(), Some(11))),
         ("text", drawn_as(text(), None)),
+        ("text-aligned", drawn_as(aligned_text(), None)),
         ("tight", drawn_as(tight(), None)),
         ("toggles", drawn_as(toggles(), None)),
         ("toggles-checkbox-focused", drawn_as(toggles(), Some(0))),
@@ -194,6 +195,22 @@ fn text() -> Node<()> {
         .child_in("header", view::text("A header"))
         .unwrap()
         .child(view::text(long.repeat(5)))
+        .into()
+}
+
+/// Texts of several lines, and a link, at the start, in the middle and at the end.
+fn aligned_text() -> Node<()> {
+    let story = "The beans were sown in May, along the wall, and came up in a week.";
+    let cards = [("Start", CrossAlign::Start), ("Center", CrossAlign::Center), ("End", CrossAlign::End)];
+    let row = cards.into_iter().fold(view::row().gap(1.0), |row, (name, align)| {
+        let link = view::link("The whole story", "s4:/beans").align(align);
+        let body = view::column().gap(0.5).child(view::text(story).align(align)).child(link);
+        let card = view::card().header(view::text(name).align(align)).body(body);
+        row.child(card.build().grow(1.0).width_units(20.0))
+    });
+    page("Three beds")
+        .child(row)
+        .child(view::text("Seeds for next year\nare on the shelf").align(CrossAlign::Center))
         .into()
 }
 

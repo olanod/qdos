@@ -58,6 +58,47 @@ fn text_can_be_read() {
     assert_readable(page.text("text").field("Buy twine", |_| ()));
 }
 
+/// Each line of a text goes over the room it leaves, as its `align` says; there is none for a
+/// line that fills it, nor for a text as wide as itself.
+#[test]
+fn a_text_s_lines_are_aligned() {
+    let h_at = |align: Option<CrossAlign>, row: bool| -> Vec<f32> {
+        let text = view::text::<()>("Ha\nHarvest\n");
+        let text = align.into_iter().fold(text, |text, align| text.align(align));
+        let page = if row { view::row().child(text) } else { view::column().child(text) };
+        let view = drawn(&laid_out(&document(page)), None);
+        let h = view.levels()[0].ink.iter().filter(|quad| near(quad.uv[1][0], h_uv()) && quad.uv != crate::ROUND);
+        h.map(|quad| quad.rect[1][0]).collect()
+    };
+    let start = h_at(None, false);
+    let room = ["Ha", "Harvest"].map(|line| WIDTH - measure(line) * EM);
+    for (align, share) in
+        [(CrossAlign::Start, 0.0), (CrossAlign::Stretch, 0.0), (CrossAlign::Center, 0.5), (CrossAlign::End, 1.0)]
+    {
+        let expected = [start[0] + share * room[0], start[1] + share * room[1]];
+        let at = h_at(Some(align), false);
+        assert!(at.len() == 2 && near(at[0], expected[0]) && near(at[1], expected[1]), "{align:?}: {at:?}");
+        let at = h_at(Some(align), true);
+        assert!(near(at[1], start[1]) && near(at[0], start[0] + share * (room[0] - room[1])), "{align:?}: {at:?}");
+    }
+}
+
+/// What is drawn over lines that were moved hides them, as the pill of a scroll.
+#[test]
+fn aligned_lines_are_drawn_over() {
+    let solid = |align| {
+        let scroll = (0..30).fold(view::scroll(), |scroll, _| scroll.child(view::text::<()>("Hay").align(align)));
+        level(&drawn(&laid_out(&document(scroll)), None)).solid.len()
+    };
+    // The pill is in the middle: over ink, it is all ink.
+    assert!(solid(CrossAlign::Center) < solid(CrossAlign::Start));
+}
+
+/// Where the glyph of H ends in the atlas.
+fn h_uv() -> f32 {
+    crate::quads("H", 1.0, [0.0; 2], [0; 4]).next().unwrap().uv[1][0]
+}
+
 /// A separator is a thin line across a column, and down a row, whatever is beside it.
 #[test]
 fn a_separator_goes_across_a_column_and_down_a_row() {
