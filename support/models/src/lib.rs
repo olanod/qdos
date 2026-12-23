@@ -16,14 +16,24 @@
 //! drawn, so the groups together are to be closed; that is not checked, as it only looks wrong.
 //!
 //! **The bytes:** the version, one byte, then [`Group`] or [`Model`] in [postcard]'s format,
-//! field by field as declared here, with nothing after it. A corner is 28 bytes. A change of
-//! the format is a new version, and a reader refuses those it doesn't know.
+//! field by field as declared here, each number as short as it can be, with nothing after it:
+//! so a file has one name. A corner is 28 bytes. A change of the format is a new version, and a
+//! reader refuses those it doesn't know.
 //!
 //! **What was read holds:** each file is within the [`limits`], its numbers finite, its
-//! directions and turns of unit length, and all that is named by a number is there. What needs
-//! a model's groups as well, [`Model::check`] tells once they came. Writing checks the same, by
-//! reading what was written. How much of the picture a model covers, posed as it is, no file
-//! tells: that is for who draws it to bound.
+//! directions and turns of unit length within 1 %, and all that is named by a number is there.
+//! What needs a model's groups as well, [`Model::check`] tells once they came. Writing checks
+//! the same, by reading what was written.
+//!
+//! **What is left to who draws it:**
+//! - To ask for a file by its name, compare [`name`] of what came with that, and read it as the
+//!   kind it was asked for: a file doesn't say which it is.
+//! - To read off the frame's thread. A model that is all keys takes 1.8 times its file's bytes.
+//! - To count corners and triangles as groups come: [`Model::check`] is for when all have.
+//! - To make turns and normals of unit length where that matters.
+//! - To bound what is drawn: the scales of parts in a row multiply, to 100 to the 8th at most,
+//!   and no file tells how much of the picture a model covers.
+//! - To take a model with no parts, or no groups: there is nothing to draw.
 //!
 //! [postcard]: https://postcard.jamesmunns.com/wire-format
 
@@ -48,12 +58,15 @@ use few::few;
 
 /// The version of the format, the first byte of each file.
 const VERSION: u8 = 1;
-/// How many ticks a second has: a clip's length and its keys are in these.
-pub const TICKS: u16 = 30;
+/// How many ticks a second has: a clip's length and its keys are in these, so that keys
+/// 24, 30 or 60 times a second are all at whole ones.
+pub const TICKS: u16 = 120;
 /// How far the square of a unit length may be from 1.
 const UNIT: f32 = 0.01;
 /// How far off a screen's rectangle its corners may be, in metres.
 const FLAT: f32 = 0.001;
+/// How far apart each number of two poses that are the same may be.
+const SAME: f32 = 1e-4;
 
 /// The SHA-256 of a file's bytes.
 pub type Name = [u8; 32];
@@ -84,9 +97,9 @@ fn ensure(holds: bool, or: &'static str) -> Result<()> {
 /// Corners, and the triangles between them, each by the numbers of its three corners.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group {
-    #[serde(deserialize_with = "few::<_, _, { limits::GROUP[0] }>")]
+    #[serde(deserialize_with = "few::<_, _, { limits::GROUP_CORNERS }>")]
     pub corners: Vec<Corner>,
-    #[serde(deserialize_with = "few::<_, _, { limits::GROUP[1] }>")]
+    #[serde(deserialize_with = "few::<_, _, { limits::GROUP_TRIANGLES }>")]
     pub triangles: Vec<[u16; 3]>,
 }
 
@@ -103,6 +116,7 @@ pub struct Corner {
     pub open: u8,
 }
 
+/// The parts of a model, the groups they move, its screens and its clips.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     /// Each after its parent.
@@ -134,16 +148,16 @@ pub struct Pose {
     pub scale: [f32; 3],
 }
 
-/// What a part is, for the shell to move it by itself, over the clip that plays.
+/// What a part is, for the shell to move it by itself, with all that is under it, over the clip
+/// that plays.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Role {
-    /// Turns to who looks at it, at most so far from where the clip has it, in radians. A
-    /// model has one head at most.
-    Head { turns: f32 },
-    /// As a head, by itself.
-    Eye { turns: f32 },
-    /// Is posed so for a moment, as in a blink.
-    Lid { shut: Pose },
+    /// Has the model's face, as a head has, or a body without one: it turns to who looks at it,
+    /// at most `within` so many radians from where the clip has it. A model has one at most.
+    Face { within: f32 },
+    /// Turns as a face does, by itself, and blinks: for a moment its height, along y, is `shut`
+    /// of what the clip has.
+    Eye { within: f32, shut: f32 },
 }
 
 /// A group as a model has it.
@@ -156,12 +170,13 @@ pub struct Placed {
     pub detail: Detail,
 }
 
+/// How a group takes the light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Material {
     Satin,
     Metal,
     /// Its own colour, whatever the light.
-    Lit,
+    Glows,
     /// What the screen of this number shows.
     Screen(u8),
 }
@@ -174,9 +189,9 @@ pub enum Detail {
     Low,
 }
 
-/// A rectangle, in the frame of its groups' part, that shows a view as seen from in front. Its
-/// groups lie flat in it, and their outline cuts the view. Its sides are what the view is laid
-/// out for.
+/// A rectangle, in the frame of its groups' part, that shows a view as seen from in front. It
+/// has groups, all on one part, that lie flat in it, and their outline cuts the view. Its sides,
+/// in metres, are what the view is laid out for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Screen {
     pub name: String,
@@ -190,9 +205,11 @@ pub struct Screen {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub name: String,
-    /// In [`TICKS`].
+    /// In ticks, [`TICKS`] a second.
     pub length: u16,
-    /// Whether it begins anew at its end, each part moving on from its last key to its first.
+    /// Whether it begins anew at its end, each part moving on from its last key to its first in
+    /// the time from the one to the other. If they are at its end and its start there is none:
+    /// both have the same pose then, and the one is passed over for the other.
     pub repeats: bool,
     /// In the order of their parts.
     #[serde(deserialize_with = "few::<_, _, { limits::PARTS }>")]
@@ -204,14 +221,15 @@ pub struct Clip {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub part: u8,
-    #[serde(deserialize_with = "few::<_, _, { limits::LENGTH as usize + 1 }>")]
+    #[serde(deserialize_with = "few::<_, _, { limits::KEYS }>")]
     pub keys: Vec<Key>,
 }
 
+/// The pose of a part at a moment of a clip.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Key {
-    /// In [`TICKS`] since the clip began, later than the key before.
-    pub at: u16,
+    /// In ticks since the clip began, [`TICKS`] a second, later than the key before.
+    pub tick: u16,
     pub pose: Pose,
 }
 
@@ -232,6 +250,8 @@ impl Group {
 
     /// Fails if [`Group::read`] would.
     pub fn write(&self) -> Result<Vec<u8>> {
+        ensure(self.corners.len() <= limits::GROUP_CORNERS, "a group of too many corners")?;
+        ensure(self.triangles.len() <= limits::GROUP_TRIANGLES, "a group of too many triangles")?;
         let bytes = encode(self)?;
         Group::read(&bytes).map(|_| bytes)
     }
@@ -250,8 +270,8 @@ impl Model {
             depths.push(depth);
             part.check()?;
         }
-        let heads = model.parts.iter().filter(|part| matches!(part.role, Some(Role::Head { .. })));
-        ensure(heads.count() <= 1, "a second head")?;
+        let faces = model.parts.iter().filter(|part| matches!(part.role, Some(Role::Face { .. })));
+        ensure(faces.count() <= 1, "a second face")?;
         let has_part = |part: u8| ensure(usize::from(part) < model.parts.len(), "a part that the model doesn't have");
         for placed in &model.groups {
             has_part(placed.part)?;
@@ -259,12 +279,17 @@ impl Model {
                 ensure(usize::from(screen) < model.screens.len(), "a screen that the model doesn't have")?;
             }
         }
-        model.screens.iter().try_for_each(Screen::check)?;
+        named(model.screens.iter().map(|screen| &screen.name))?;
+        for (n, screen) in (0..).zip(&model.screens) {
+            screen.check()?;
+            let mut on = model.groups.iter().filter(|placed| placed.material == Material::Screen(n)).map(|p| p.part);
+            let first = on.next().ok_or(Error("a screen without a group"))?;
+            ensure(on.all(|part| part == first), "a screen with groups on two parts")?;
+        }
         for clip in &model.clips {
             clip.check()?;
             clip.tracks.iter().try_for_each(|track| has_part(track.part))?;
         }
-        named(model.screens.iter().map(|screen| &screen.name))?;
         named(model.clips.iter().map(|clip| &clip.name))?;
         Ok(model)
     }
@@ -299,35 +324,44 @@ impl Model {
 impl Part {
     fn check(&self) -> Result<()> {
         self.rest.check()?;
-        match self.role {
-            None => Ok(()),
-            Some(Role::Head { turns } | Role::Eye { turns }) => {
-                ensure((0.0..=FRAC_PI_2).contains(&turns), "a part that turns by itself further than to its side")
-            }
-            Some(Role::Lid { shut }) => shut.check(),
-        }
+        let (within, shut) = match self.role {
+            None => return Ok(()),
+            Some(Role::Face { within }) => (within, 1.0),
+            Some(Role::Eye { within, shut }) => (within, shut),
+        };
+        ensure((0.0..=FRAC_PI_2).contains(&within), "a part that turns by itself further than to its side")?;
+        ensure((*limits::SCALE.start()..=1.0).contains(&shut), "an eye that shuts to nothing, or opens to blink")
     }
 }
 
 impl Pose {
+    /// As its parent, or the model, is.
+    pub const IDENTITY: Pose = Pose { at: [0.0; 3], turn: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] };
+
+    /// Whether it looks as `other` does: opposite quaternions turn alike.
+    fn is_as(&self, other: &Pose) -> bool {
+        let same = |a: &[f32], b: &[f32], sign: f32| a.iter().zip(b).all(|(a, b)| (a - sign * b).abs() <= SAME);
+        let turned = [1.0, -1.0].into_iter().any(|sign| same(&self.turn, &other.turn, sign));
+        turned && same(&self.at, &other.at, 1.0) && same(&self.scale, &other.scale, 1.0)
+    }
+
     fn check(&self) -> Result<()> {
         ensure(near(self.at), "a part too far away, or nowhere")?;
         ensure(unit(&self.turn), "a turn that is not of unit length")?;
-        let [least, most] = limits::SCALE;
-        ensure(self.scale.iter().all(|scale| (least..=most).contains(scale)), "a part too small or too large")
+        ensure(self.scale.iter().all(|scale| limits::SCALE.contains(scale)), "a part too small or too large")
     }
 }
 
 impl Screen {
-    /// Where `at` is on it, across and down: from 0 to 1.
+    /// Where `at` is on it, across and down, from 0 to 1: what is past an edge is on it.
     pub fn place(&self, at: [f32; 3]) -> [f32; 2] {
         let from = zip(at, self.corner, |at, corner| at - corner);
-        [self.across, self.down].map(|side| dot(&from, &side) / dot(&side, &side))
+        [self.across, self.down].map(|side| (dot(&from, &side) / dot(&side, &side)).clamp(0.0, 1.0))
     }
 
     /// Whether `at` is in its rectangle.
     fn has(&self, at: [f32; 3]) -> bool {
-        let [x, y] = self.place(at).map(|along| along.clamp(0.0, 1.0));
+        let [x, y] = self.place(at);
         let along = zip(self.across, self.down, |across, down| x * across + y * down);
         let off = zip(at, zip(self.corner, along, |corner, along| corner + along), |at, there| at - there);
         dot(&off, &off) <= FLAT * FLAT
@@ -349,10 +383,14 @@ impl Clip {
         ensure((1..=limits::LENGTH).contains(&self.length), "a clip too long, or of no length")?;
         ensure(self.tracks.is_sorted_by(|a, b| a.part < b.part), "a clip's parts out of order, or twice")?;
         for Track { keys, .. } in &self.tracks {
-            ensure(keys.is_sorted_by(|a, b| a.at < b.at), "keys out of order, or two at once")?;
-            let ends = keys.last().is_some_and(|last| last.at <= self.length);
-            ensure(ends, "a part without a key, or one after the end")?;
+            ensure(keys.is_sorted_by(|a, b| a.tick < b.tick), "keys out of order, or two at once")?;
+            let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+                return Err(Error("a part without a key"));
+            };
+            ensure(last.tick <= self.length, "a key after the end of its clip")?;
             keys.iter().try_for_each(|key| key.pose.check())?;
+            let at_once = self.repeats && first.tick == 0 && last.tick == self.length;
+            ensure(!at_once || first.pose.is_as(&last.pose), "a clip that jumps as it begins anew")?;
         }
         Ok(())
     }
@@ -389,12 +427,32 @@ fn encode(file: &impl Serialize) -> Result<Vec<u8>> {
     postcard::to_extend(file, Vec::from([VERSION])).map_err(|_| Error("not to be written"))
 }
 
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    let Some((&VERSION, bytes)) = bytes.split_first() else { return Err(Error("not a version this reads")) };
+fn decode<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T> {
+    let Some((&VERSION, bytes)) = bytes.split_first() else {
+        return Err(Error("not a version this reads"));
+    };
     let read = postcard::take_from_bytes(bytes).map_err(|e| match e {
         postcard::Error::SerdeDeCustom => Error("more of something than there may be, or of a kind not known"),
         _ => Error("cut short, or not such a file"),
     });
     let (file, rest) = read?;
-    ensure(rest.is_empty(), "more after its end").map(|()| file)
+    ensure(rest.is_empty(), "more after its end")?;
+    let written = postcard::to_extend(&file, Compared { with: bytes, same: true });
+    ensure(written.is_ok_and(|bytes| bytes.same), "longer than it is written").map(|()| file)
+}
+
+/// Whether the bytes written to it are the next of `with`, each in turn.
+struct Compared<'a> {
+    with: &'a [u8],
+    same: bool,
+}
+
+impl Extend<u8> for Compared<'_> {
+    fn extend<I: IntoIterator<Item = u8>>(&mut self, bytes: I) {
+        for byte in bytes {
+            let next = self.with.split_first();
+            self.same &= next.is_some_and(|(next, _)| *next == byte);
+            self.with = next.map_or(&[], |(_, rest)| rest);
+        }
+    }
 }
