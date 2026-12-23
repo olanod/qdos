@@ -230,7 +230,7 @@ fn avatars() -> Node<()> {
 fn cards() -> Node<()> {
     let folder = |name: &'static str, does: &'static str, badge| {
         let header = view::row().justify(MainAlign::SpaceBetween).align(CrossAlign::Center);
-        let header = header.child_in("title", view::text(name)).unwrap().child(badge);
+        let header = header.text(name).child(badge);
         view::card().header(header).body(view::text(does)).build().grow(1.0).width_units(24.0)
     };
     let workshop = view::card()
@@ -306,14 +306,9 @@ fn app() -> Node<()> {
     let navigation = places
         .into_iter()
         .fold(view::column().gap(0.25), |column, name| column.child(ghost(name).selected(name == "Log")));
-    let header = view::row()
-        .align(CrossAlign::Center)
-        .justify(MainAlign::SpaceBetween)
-        .child_in("header", view::text("Workshop"))
-        .unwrap()
-        .row(|row| {
-            row.gap(1.0).child(ghost("Guide")).child(view::button("Finish", ()).variant(ButtonVariant::Primary))
-        });
+    let header = view::row().align(CrossAlign::Center).justify(MainAlign::SpaceBetween).text("Workshop").row(|row| {
+        row.gap(1.0).child(ghost("Guide")).child(view::button("Finish", ()).variant(ButtonVariant::Primary))
+    });
     let log = view::card().header(view::text("Workshop log")).body(view::text("Two shelves were built on Monday."));
     let wood = view::alert(view::text("Wood is due on Thursday.")).tone(Tone::Info);
     let content = view::column().gap(0.75).child(log.build()).child(wood.build());

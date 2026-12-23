@@ -21,14 +21,14 @@ impl Tree {
         let none = || What::Box(Surface::default());
         let gap = Size { width: LengthPercentage::length(BESIDE * ch), height: LengthPercentage::length(ABOVE * line) };
         let inside = self.add(Item::new(Some(node.id), none()), Style { gap, ..self.style(node.layout, at) }, at)?;
-        if node.slot("header").is_some() {
+        if node.child_in("header").is_some() {
             self.slot(node, "header", HEADING, Role::Text, inside)?;
             self.line(None, inside)?;
         }
         let rest = Style { flex_grow: 1.0, flex_basis: Dimension::length(0.0), gap, ..Style::default() };
         let middle = Style { flex_basis: Dimension::auto(), ..rest.clone() };
         let middle = self.add(Item::new(None, none()), middle, inside)?;
-        if node.slot("navigation").is_some() {
+        if node.child_in("navigation").is_some() {
             self.slot(node, "navigation", 1.0, Role::Text, middle)?;
             self.line(None, middle)?;
         }

@@ -28,7 +28,7 @@ impl Tree {
         let strip = What::Box(Surface { fill: Some(Role::Surface), border: None, radius: ROW_RADIUS * line });
         let inside = self.add(Item::new(Some(node.id), strip), style, at)?;
         // With a middle, its sides are as wide as each other, so that it is in the middle.
-        let sides = if node.slot("center").is_some() { Dimension::length(0.0) } else { Dimension::auto() };
+        let sides = if node.child_in("center").is_some() { Dimension::length(0.0) } else { Dimension::auto() };
         for (slot, grow, basis, justify) in [
             ("start", 1.0, sides, JustifyContent::FLEX_START),
             ("center", 0.0, Dimension::auto(), JustifyContent::CENTER),

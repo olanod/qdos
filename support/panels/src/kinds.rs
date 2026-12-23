@@ -13,7 +13,7 @@ use crate::{
     Icon, Role,
     layout::{At, Item, Surface, Tree, What},
 };
-use looks::{HEADING, SMALL, TITLE, shown_as};
+use looks::{HEADING, SMALL, shown_as};
 use props::Props;
 
 mod alert;
@@ -122,33 +122,19 @@ impl Tree {
         style
     }
 
-    /// A text: a heading if it is a header, and larger than the rest if it is a title.
+    /// A text, faint if it is disabled.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
         }
-        let size = match node.slot.as_ref().map(|slot| slot.as_str()) {
-            Some("header") => HEADING,
-            Some("title") => TITLE,
-            _ => 1.0,
-        };
-        self.said(node, size, Role::Text, at)
-    }
-
-    /// A text of `size`, in ems of the body's, in the colour of `role`, or faint if disabled.
-    fn said(&mut self, node: &WidgetInstance, size: f32, role: Role, at: At) -> Option<()> {
-        let text = self.text(node.text("text").unwrap_or_default(), size * self.metrics.em, shown_as(node, role));
+        let text = node.text("text").unwrap_or_default();
+        let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));
         self.add(Item::new(Some(node.id), text), self.style(node.layout, at), at).map(drop)
     }
 
-    /// What is in `node`'s slot `name`, if anything is: a text as `size` and `role` have it,
-    /// and anything else as itself.
+    /// What is in `node`'s slot `name`, if anything is, its text of `size`, in ems, and `role`.
     fn slot(&mut self, node: &WidgetInstance, name: &str, size: f32, role: Role, at: At) -> Option<()> {
-        let Some(part) = node.slot(name) else { return Some(()) };
-        match CoreWidget::from_type(&part.kind) {
-            Some(CoreWidget::Text) if part.children.is_empty() => self.said(part, size, role, at),
-            _ => self.node(part, at),
-        }
+        node.child_in(name).map_or(Some(()), |child| self.node(child, at.look(size, role)))
     }
 
     /// A line across a column, or down a row, as long as there is room: a separator, whose own
@@ -189,15 +175,19 @@ impl Tree {
         let tag = self.text(tag, SMALL * self.metrics.em, Role::Faint);
         self.part(tag, inside)?;
         if let Some(shown) = shown {
-            let shown = self.text(shown, self.metrics.em, shown_as(node, Role::Text));
+            let shown = self.text(shown, at.size * self.metrics.em, shown_as(node, at.role));
             self.part(shown, inside)?;
         }
         self.children(node, inside)
     }
 
-    /// Adds what is in `node`, `at` their place. None once the layout is full.
+    /// Adds what is in `node`, `at` their place, a header as a heading. None once the
+    /// layout is full.
     fn children(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        node.children.iter().try_for_each(|child| self.node(child, at))
+        node.children.iter().try_for_each(|child| {
+            let header = child.slot.as_ref().is_some_and(|slot| slot.as_str() == "header");
+            self.node(child, if header { at.look(HEADING, Role::Text) } else { at })
+        })
     }
 
     /// Adds `what`, a part of a widget with no node of its own.

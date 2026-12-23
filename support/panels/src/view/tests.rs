@@ -550,7 +550,7 @@ fn inked(count: u64) -> WidgetInstance {
     let line = "W".repeat(30) + "\n";
     for flat in &mut root.children {
         let mut heading = text(flat.children[0].id, &line.repeat(20));
-        heading.slot = Some(Identifier::new("title").unwrap());
+        heading.slot = Some(Identifier::new("header").unwrap());
         flat.children = vec![heading];
     }
     root

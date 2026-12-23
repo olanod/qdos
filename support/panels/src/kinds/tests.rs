@@ -1,7 +1,7 @@
 use s4_protocol::{Value, WidgetInstance};
 use s4_rui::view;
 
-use super::*;
+use super::{looks::TITLE, *};
 use crate::{measure, view::testing::*};
 
 /// A column stacks its children and a row sets them across; a text is a line
@@ -91,4 +91,17 @@ fn a_spinner_is_as_high_as_a_line() {
     assert_eq!(spinner.rect, [[0.0; 2], [LINE; 2]]);
     assert_eq!(rect_of(&layout, "Connecting")[0], [LINE, 0.0]);
     assert_readable(row());
+}
+
+/// Text looks as its slot has it however deep it is there, and what is outside it does not.
+#[test]
+fn a_slot_s_look_goes_as_deep_as_its_text() {
+    let deep = |text| view::column().row(|row| row.text(text));
+    let card = view::card().header(deep("Rain")).body(deep("Due on Monday")).footer(deep("Radar"));
+    let layout = laid_out(&document(view::column().child(card.build()).child(deep("After"))));
+    let looks = ["Rain", "Due on Monday", "Radar", "After"].map(|text| {
+        let text = item(&layout, text).what.text().unwrap();
+        (text.size, text.role)
+    });
+    assert_eq!(looks, [(TITLE * EM, Role::Text), (EM, Role::Muted), (SMALL * EM, Role::Muted), (EM, Role::Text)]);
 }

@@ -37,7 +37,7 @@ impl Tree {
         }
         let style = Style { flex_direction: FlexDirection::Column, ..rest };
         let texts = self.add(Item::new(None, What::Box(Surface::default())), style, message)?;
-        let body = if node.slot("title").is_some() { Role::Muted } else { Role::Text };
+        let body = if node.child_in("title").is_some() { Role::Muted } else { Role::Text };
         self.slot(node, "title", 1.0, Role::Text, texts)?;
         self.slot(node, "body", 1.0, body, texts)?;
         self.slot(node, "actions", 1.0, Role::Text, inside)

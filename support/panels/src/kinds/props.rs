@@ -10,7 +10,7 @@ pub(super) trait Props {
     fn count(&self, name: &str) -> Option<u64>;
     fn number(&self, name: &str) -> Option<f64>;
     /// What is in its slot `name`.
-    fn slot(&self, name: &str) -> Option<&WidgetInstance>;
+    fn child_in(&self, name: &str) -> Option<&WidgetInstance>;
 }
 
 impl Props for WidgetInstance {
@@ -42,7 +42,7 @@ impl Props for WidgetInstance {
         }
     }
 
-    fn slot(&self, name: &str) -> Option<&WidgetInstance> {
+    fn child_in(&self, name: &str) -> Option<&WidgetInstance> {
         self.children.iter().find(|child| child.slot.as_ref().is_some_and(|slot| slot.as_str() == name))
     }
 }

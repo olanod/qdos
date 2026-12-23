@@ -18,7 +18,7 @@ impl Tree {
         let mut style = self.style(node.layout, at);
         style.gap.height = LengthPercentage::length(GAP * self.metrics.line);
         let inside = self.plate(node, style, at)?;
-        let body = if node.slot("header").is_some() { Role::Muted } else { Role::Text };
+        let body = if node.child_in("header").is_some() { Role::Muted } else { Role::Text };
         self.slot(node, "media", 1.0, Role::Text, inside)?;
         self.slot(node, "header", TITLE, Role::Text, inside)?;
         self.slot(node, "body", 1.0, body, inside)?;
