@@ -46,14 +46,26 @@ ends ("Health and the watchdog").
   user's, mode 0600 as the kernel makes them, and a node that appears later is given
   at its next start; `glasses`, the glasses' events and, for each, a usbfs file of
   their USB device that holds their model's interfaces, claimed from their drivers
-  (what else the file may do: `system/src/app/glasses.rs`). The events of the
-  system, storage, the network and the apps reach every app. Of `display`, `input`,
-  `gpu` and `glasses` there is one holder at most:
+  (what else the file may do: `system/src/app/glasses.rs`); `microphone` and
+  `speaker`, the sound streams, described below. The events of the
+  system, storage, the network and the apps reach every app. Each grant but `power`
+  has one holder at most:
   qdboot refuses a distro that gives one to two apps (#13). An app can
   pass what it holds to another over a conduit, and a device taken back is taken
   from the copies passed on too: a revoke acts on the open file, a lease ends with
   its master, and the glasses' file loses their interfaces and the right to claim
   one.
+- `microphone` gives an app the streams of every sound card that record, and `speaker`
+  those that play. Each comes as its ALSA PCM file, which the app sets up, and its event
+  names the glasses it is part of: an app that wants one stream takes theirs first. A
+  stream that another process has open as it comes is not announced, and the log says
+  so. No app gets a card's controls, which reach all its streams: volume and switches
+  are the system's, which leaves them as the card has them for now. A sound stream is
+  not taken back: the kernel ends its copies only with the card, and opens most, USB's
+  among them, only once at a time. So the system keeps the one open file as long as the
+  stream is there, and a holder that passes a copy on trusts the other app with it for
+  good: if the holder then starts again, the stream is busy, and comes to it only once
+  its card comes anew.
 
 Two apps the distro joins get a conduit between them: a `SOCK_SEQPACKET` socket pair
 the system makes once both have said their Hello, and never reads. Each app gets
