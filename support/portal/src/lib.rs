@@ -1,13 +1,14 @@
 //! A file that the user chooses in their desktop's own dialog, which its portal opens
 //! (`org.freedesktop.portal.FileChooser`), over the bus of the user's session.
 //!
-//! Any program of the session may send to this one, so what comes is read only as far as this:
+//! The bus is the user's own, and is believed. But any program of the session may send to this one
+//! over it, so what comes is read only as far as this:
 //!
-//! - **Whose it is.** The bus writes the sender on every message. The portal is the one
-//!   connection that has the portal's name as it is asked, by the unique name that the bus gave
-//!   it, and gives to no other after it. The call goes to that one, and only its answer counts,
-//!   and only to this call. If it leaves the bus, that is the end: another that takes the
-//!   portal's name knows nothing of the call.
+//! - **Whose it is.** The bus writes on every message who sent it, by a name of its own for each
+//!   connection, which it gives to no other afterwards. It is asked once which connection has the
+//!   portal's name: the call goes to that one, and only its answer to this call counts. If it
+//!   leaves the bus, that is the end: another that takes the portal's name knows nothing of the
+//!   call.
 //! - **What it is.** Nothing but this crate reads what comes, from its raw bytes ([`wire`]): each
 //!   length is checked, and there is a limit to how long a message is and how deep values in it are
 //!   in each other. A message that is too long ends it all. Of a header, the fields that D-Bus has
@@ -72,13 +73,10 @@ fn choose_on(addresses: &str, title: &str, endings: &[String], wanted: impl Fn()
         call.text("");
         call.text(title);
         call.array(|options| {
-            options.text("handle_token");
-            options.types("s");
+            options.entry("handle_token", "s");
             options.text("file");
             if !endings.is_empty() {
-                options.align(8);
-                options.text("filters");
-                options.types("a(sa(us))");
+                options.entry("filters", "a(sa(us))");
                 options.array(|filters| {
                     filters.text(&endings.iter().map(|ending| format!(".{ending}")).collect::<Vec<_>>().join(", "));
                     filters.array(|patterns| {
@@ -179,9 +177,7 @@ mod tests {
 
     /// A field of a header, whose value is text.
     fn field(fields: &mut Writer, code: u8, text: &str) {
-        fields.align(8);
-        fields.0.push(code);
-        fields.types(if code == 1 { "o" } else { "s" });
+        fields.field(code, if code == 1 { "o" } else { "s" });
         fields.text(text);
     }
 
@@ -193,9 +189,7 @@ mod tests {
         message.number(9);
         message.array(|all| {
             fields(all);
-            all.align(8);
-            all.0.push(8);
-            all.types("g");
+            all.field(8, "g");
             all.types(types);
             field(all, 7, sender);
         });
@@ -207,9 +201,7 @@ mod tests {
     /// An answer to `call`, with a `text`, by the name of an error or without one.
     fn reply(call: &[u8], sender: &str, error: Option<&str>, text: Option<&str>) -> Vec<u8> {
         let fields = |fields: &mut Writer| {
-            fields.align(8);
-            fields.0.push(5);
-            fields.types("u");
+            fields.field(5, "u");
             fields.0.extend(&call[8..12]);
             error.iter().for_each(|error| field(fields, 4, error));
         };
@@ -241,9 +233,7 @@ mod tests {
         body.number(how);
         body.array(|all| {
             for (name, types, write) in told {
-                all.align(8);
-                all.text(name);
-                all.types(types);
+                all.entry(name, types);
                 write(all);
             }
         });
@@ -372,9 +362,7 @@ mod tests {
             field(fields, 3, "Response");
             field(fields, 2, "org.freedesktop.portal.Request");
             assert_eq!(fields.0.len() % 8, 7);
-            fields.align(8);
-            fields.0.push(98);
-            fields.types(&format!("({})", "y".repeat(95)));
+            fields.field(98, &format!("({})", "y".repeat(95)));
             fields.align(8);
             let within = fields.0.len();
             field(fields, 7, OWNER);
@@ -441,7 +429,8 @@ mod tests {
             OPENS.store(Message::of(call).unwrap().member == Some("OpenFile"), Relaxed);
             vec![reply(call, OWNER, None, Some(PATH))]
         };
-        assert!(chosen_on(&[], answers, || !OPENS.load(Relaxed)).is_err());
+        let ended = chosen_on(&[], answers, || !OPENS.load(Relaxed));
+        assert_eq!(ended.unwrap_err().to_string(), "it is no longer wanted");
     }
 
     /// What an answer with this body, said to be of these `types`, comes to.
@@ -514,8 +503,16 @@ mod tests {
                 let _ = read(&changed);
             }
         }
-        for types in ["s", "y", "", "ss", "aa", "(s", "(s}", "a", "a{", "z", "é"] {
+        for types in ["s", "y", "", "ss", "aa", "(s", "a", "a{", "z", "é"] {
             assert!(read(&body(0, &[("uris", types, &|told| told.text(PEAS))])).is_err(), "{types}");
+        }
+        // Empty arrays, but for the last five, which are of no type that there is.
+        let told = |types| read_as("ua{sv}", &body(1, &[("seeds", types, &|told| told.array(|_| {}))]));
+        for types in ["a{sv}", "a{s(ua(ss))}"] {
+            assert_eq!(told(types), Ok(None), "{types}");
+        }
+        for types in ["a(s}", "a{s)", "a()", "a{s}", "a{svv}"] {
+            assert!(told(types).is_err(), "{types}");
         }
         assert!(read(&uris(0, &[])).is_err() && read(&uris(0, &["notes"])).is_err());
         assert!(read(&body(0, &[("urls", "as", &|told| texts(told, &[PEAS]))])).is_err());
@@ -550,6 +547,18 @@ mod tests {
                 assert_eq!(nested(types, times), Err("the portal's answer is malformed".into()));
             }
         }
+    }
+
+    /// A real bus takes this for one of its own, and tells who the portal is. It opens nothing.
+    #[test]
+    #[ignore = "needs the bus of a desktop's session"]
+    fn a_real_bus_is_understood() {
+        let mut bus = Bus::connect(&env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(), || true).unwrap();
+        let names = [("Hello", None), ("GetNameOwner", Some(PORTAL))].map(|(method, of)| {
+            let types = if of.is_some() { "s" } else { "" };
+            bus.ask(method, types, |call| of.iter().for_each(|of| call.text(of))).unwrap().unwrap()
+        });
+        assert!(names.iter().all(|name| name.starts_with(':')) && names[0] != names[1], "{names:?}");
     }
 
     #[test]

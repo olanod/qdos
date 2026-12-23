@@ -22,15 +22,16 @@ use rustix::{
 
 /// How long the user has peace from an app once its dialog went without a file, to leave it if it
 /// asks again and again.
-const PEACE: Timespec = Timespec { tv_sec: 3, tv_nsec: 0 };
+pub const PEACE: Timespec = Timespec { tv_sec: 3, tv_nsec: 0 };
 
 /// Answers the app `name`, one request after another, until its connection `system` ends. Only
-/// while the user faces it, as `faced` says, may it ask them, whom `choose` asks as
-/// [`portal::choose`] does.
+/// while the user faces it, as `faced` says, may it ask them, and not again until `peace` is over
+/// once that brought no file. `choose` asks them as [`portal::choose`] does.
 pub fn answer(
     name: &str,
     system: &SystemEnd,
     faced: &AtomicBool,
+    peace: Timespec,
     choose: impl Fn(&str, &Endings, &dyn Fn() -> bool) -> Result<Option<PathBuf>>,
 ) {
     loop {
@@ -67,7 +68,7 @@ pub fn answer(
         if system.send(&ToUser::Update(Update::Reply { id, reply })).is_err() {
             return;
         }
-        if none && ended(system, PEACE) {
+        if none && ended(system, peace) {
             return;
         }
     }
@@ -117,7 +118,7 @@ mod tests {
     ) -> Reply {
         let (app, system) = AppEnd::pair().unwrap();
         thread::scope(|scope| {
-            scope.spawn(move || answer("notes", &system, &AtomicBool::new(faced), choose));
+            scope.spawn(move || answer("notes", &system, &AtomicBool::new(faced), PEACE, choose));
             app.send(&FromUser::Request { id: 7, request }).unwrap();
             let ToUser::Update(Update::Reply { id: 7, reply }) = app.recv().unwrap() else { panic!("another answer") };
             drop(app);
@@ -194,23 +195,20 @@ mod tests {
     /// nor if the desktop doesn't say that it was they who closed the dialog.
     #[test]
     fn an_app_asks_again_only_after_a_while() {
-        let asks_twice = |closed: fn() -> Result<Option<PathBuf>>| {
+        let peace = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
+        for closed in [|| Ok(None), || Err("the dialog closed by itself".into())] {
             let (app, system) = AppEnd::pair().unwrap();
             (0..2).for_each(|id| app.send(&FromUser::Request { id, request: text() }).unwrap());
             let (app, asked) = (Cell::new(Some(app)), Cell::new(None));
-            answer("notes", &system, &AtomicBool::new(true), |_, _, _| {
+            answer("notes", &system, &AtomicBool::new(true), peace, |_, _, _| {
                 if let Some(last) = asked.replace(Some(Instant::now())) {
-                    assert!(last.elapsed() >= Duration::try_from(PEACE).unwrap());
+                    assert!(last.elapsed() >= Duration::try_from(peace).unwrap());
                     app.take();
                 }
                 closed()
             });
             assert!(app.take().is_none(), "it was asked twice");
-        };
-        thread::scope(|scope| {
-            scope.spawn(|| asks_twice(|| Ok(None)));
-            scope.spawn(|| asks_twice(|| Err("the dialog closed by itself".into())));
-        });
+        }
     }
 
     /// An app that sends what is no message has its connection closed, rather than wait for good.
@@ -218,7 +216,7 @@ mod tests {
     fn an_app_that_breaks_the_protocol_is_told() {
         let (app, system) = AppEnd::pair().unwrap();
         send(&app, &[0xff], SendFlags::empty()).unwrap();
-        answer("notes", &system, &AtomicBool::new(true), |_, _, _| panic!("the user is asked"));
+        answer("notes", &system, &AtomicBool::new(true), PEACE, |_, _, _| panic!("the user is asked"));
         assert!(matches!(app.recv(), Err(conduits::Error::Closed)));
     }
 
@@ -228,7 +226,7 @@ mod tests {
         let (app, system) = AppEnd::pair().unwrap();
         app.send(&FromUser::Request { id: 0, request: text() }).unwrap();
         let app = Cell::new(Some(app));
-        answer("notes", &system, &AtomicBool::new(true), |_, _, wanted| {
+        answer("notes", &system, &AtomicBool::new(true), PEACE, |_, _, wanted| {
             assert!(wanted());
             app.take();
             // Until they start, the processes of other tests may have its connection too.

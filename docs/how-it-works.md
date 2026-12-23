@@ -100,8 +100,9 @@ message. Its rules are in [support/s4-conduit/src/lib.rs](../support/s4-conduit/
 
 An app may ask for a file of the user's to read, by the endings of the names it knows
 (`Request::File`). It needs no grant, as the user is to choose the file. It gets a
-read-only descriptor and the file's name, never where the file is, or the reason why there
-is none. The system has nothing yet to let the user choose with, and answers `NoPicker`.
+read-only descriptor and the file's name, but never where the file is; or else the reason
+why there is none. The system has nothing yet to let the user choose with, and answers
+`NoPicker`.
 
 An app says it is ready with `Ready`, which is not answered; a second changes
 nothing. Every app is essential unless the distro marks it optional: a consumed trial
@@ -350,17 +351,17 @@ it out, as the VMs have no GPU it draws with.
   then. Its clouds and the shade on its floor move, slowly: at rest the window draws ten
   pictures a second for them, and none while it is minimised, nor on Wayland while it is out
   of sight in any way; X11 mostly doesn't say that others cover it. Each app is a process,
-  started with its connection as the system does, and a conduit to the shell is all it gets
-  on it ([apps.rs](../window/src/apps.rs)), but for the files it asks for; but it is not
-  confined, as it runs as the user. The user chooses such a file in the desktop's own dialog,
-  which names the app: the desktop's portal opens it over the session's bus
+  started with its connection as the system does. A conduit to the shell and the files it asks
+  for are all it gets on that ([apps.rs](../window/src/apps.rs)), but it is not confined, as it
+  runs as the user. The user chooses such a file in the desktop's own dialog, which names the
+  app: the desktop's portal opens it over the session's bus
   ([portal](../support/portal/src/lib.rs)). An app gets none (`Elsewhere`) unless its view is
-  ahead, in a window in front, and not only passed by as the ring is pulled; it has one dialog at
-  a time, and no next one for 3 s after one that closed without a file. The window opens the file
-  itself. Without a portal the answer is `NoPicker`. Once the last app ended, the window closes,
-  unless one crashed: then it says which, and stays. As the user closes it, an app that says it
-  has something unsaved ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked to settle that and
-  end itself, and the line above its view says how to end it all the same
+  ahead, in a window in front, and not only passed by as the ring is pulled; it has one dialog
+  at a time, and no next one for a while after one that closed without a file. The window opens
+  the file itself. Without a portal the answer is `NoPicker`. Once the last app ended, the
+  window closes, unless one crashed: then it says which, and stays. As the user closes it, an
+  app that says it has something unsaved ([`CLOSE`](../support/s4-conduit/src/lib.rs)) is asked
+  to settle that and end itself, and the line above its view says how to end it all the same
   ([views.rs](../shell/src/views.rs)). The
   GPU is reached through the desktop's Vulkan loader, and draws into a swapchain
   ([window.rs](../shell/src/gpu/window.rs)). The window's size is kept for the next time

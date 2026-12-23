@@ -57,27 +57,32 @@ impl<'a> Message<'a> {
         let mut body = Reader { bytes, at: HEAD - 4, big_endian: is_big_endian(bytes)? };
         let mut fields = body.array(8)?;
         body.align(8)?;
-        // By the fields' codes, which are from 1 to 9.
-        let (mut texts, mut numbers) = ([None; 10], [None; 10]);
+        let (sender, path, member, error, answers) = (None, None, None, None, None);
+        let mut message = Message { kind, sender, path, member, error, answers, types: "", body };
+        // The codes of those that were there.
+        let mut read = Vec::new();
         while !fields.is_read() {
             fields.align(8)?;
             let &[code] = fields.take(1)? else { return None };
-            let is_first = match (code, fields.types()?) {
-                (1, "o") | (2 | 3 | 4 | 6 | 7, "s") => {
-                    texts.get_mut(usize::from(code))?.replace(fields.text()?).is_none()
-                }
-                (8, "g") => texts.get_mut(usize::from(code))?.replace(fields.types()?).is_none(),
-                (5 | 9, "u") => numbers.get_mut(usize::from(code))?.replace(fields.number()?).is_none(),
-                (0..=9, _) => false,
-                (_, types) => fields.skip(types).is_some(),
-            };
-            if !is_first {
+            let types = fields.types()?;
+            match (code, types) {
+                (1, "o") => message.path = Some(fields.text()?),
+                (3, "s") => message.member = Some(fields.text()?),
+                (4, "s") => message.error = Some(fields.text()?),
+                (5, "u") => message.answers = Some(fields.number()?),
+                (7, "s") => message.sender = Some(fields.text()?),
+                (8, "g") => message.types = fields.types()?,
+                // Its interface, whom it is for, and how many descriptors come with it.
+                (2 | 6, "s") | (9, "u") => fields.skip(types)?,
+                (0..=9, _) => return None,
+                _ => fields.skip(types)?,
+            }
+            if code <= 9 && read.contains(&code) {
                 return None;
             }
+            read.push(code);
         }
-        let [_, path, _, member, error, _, _, sender, types, _] = texts;
-        let [_, _, _, _, _, answers, ..] = numbers;
-        Some(Message { kind, sender, path, member, error, answers, types: types.unwrap_or(""), body })
+        Some(message)
     }
 }
 
@@ -95,9 +100,10 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, len: usize) -> Option<&'a [u8]> {
-        let from = self.at;
-        self.at = from.checked_add(len)?;
-        self.bytes.get(from..self.at)
+        let to = self.at.checked_add(len)?;
+        let taken = self.bytes.get(self.at..to)?;
+        self.at = to;
+        Some(taken)
     }
 
     pub fn align(&mut self, to: usize) -> Option<()> {
@@ -189,11 +195,14 @@ fn alignment(kind: u8) -> usize {
 
 /// The types after the first one in `types`.
 fn after(types: &str) -> Option<&str> {
-    let (first, mut rest) = types.split_at_checked(1)?;
+    let (first, rest) = types.split_at_checked(1)?;
     match first {
+        // An entry, which is only in an array, is a name and one value.
+        "a" if rest.starts_with('{') => after(after(rest.get(1..)?)?)?.strip_prefix('}'),
         "a" => after(rest),
-        "(" | "{" => {
-            while !rest.starts_with([')', '}']) {
+        "(" => {
+            let mut rest = after(rest)?;
+            while !rest.starts_with(')') {
                 rest = after(rest)?;
             }
             rest.get(1..)
@@ -219,14 +228,10 @@ pub fn call(
     call.number(serial);
     call.array(|fields| {
         for (code, kind, value) in [(1, "o", path), (2, "s", interface), (3, "s", method), (6, "s", to)] {
-            fields.align(8);
-            fields.0.push(code);
-            fields.types(kind);
+            fields.field(code, kind);
             fields.text(value);
         }
-        fields.align(8);
-        fields.0.push(8);
-        fields.types("g");
+        fields.field(8, "g");
         fields.types(types);
     });
     call.align(8);
@@ -258,6 +263,20 @@ impl Writer {
         self.0.push(types.len() as u8);
         self.0.extend(types.as_bytes());
         self.0.push(0);
+    }
+
+    /// Begins the field `code` of a header: its value follows, of these `types`.
+    pub fn field(&mut self, code: u8, types: &str) {
+        self.align(8);
+        self.0.push(code);
+        self.types(types);
+    }
+
+    /// Begins what an array tells by a `name`: its value follows, of these `types`.
+    pub fn entry(&mut self, name: &str, types: &str) {
+        self.align(8);
+        self.text(name);
+        self.types(types);
     }
 
     /// An array of what `with` writes, each item aligned to 8.
@@ -314,9 +333,7 @@ mod tests {
             message.number(1);
             message.array(|all| {
                 for (code, types, value) in fields {
-                    all.align(8);
-                    all.0.push(*code);
-                    all.types(types);
+                    all.field(*code, types);
                     all.0.extend(*value);
                 }
             });

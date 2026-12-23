@@ -19,8 +19,9 @@ pub const MAX_NAME: usize = 255;
 pub struct Endings(Vec<String>);
 
 impl Endings {
-    pub fn new<const N: usize>(endings: [&str; N]) -> Result<Endings, String> {
-        endings.map(String::from).to_vec().try_into()
+    /// These, unless they are more or longer than may be, or of other characters.
+    pub fn new(endings: impl IntoIterator<Item = impl Into<String>>) -> Result<Endings, String> {
+        endings.into_iter().map(Into::into).collect::<Vec<_>>().try_into()
     }
 }
 
