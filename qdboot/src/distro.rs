@@ -1,5 +1,5 @@
-//! Distro profiles, `distros/<name>.toml`: which apps an image runs and what each
-//! may use. An image is a board and a distro.
+//! Distro profiles, `distros/<name>.toml` or a file kept elsewhere: which apps an image
+//! runs and what each may use. An image is a board and a distro.
 
 use crate::{apk::Name, board::RelativePath};
 use qdos::apps::{self, Grant};
@@ -25,7 +25,8 @@ pub struct App {
     /// The cargo package of its program, packed at `/apps/<name>`. It has this or
     /// `program`, not both.
     pub package: Option<Name>,
-    /// The file of its program, built elsewhere, relative to the profile's directory.
+    /// The file of its program, built elsewhere: relative to the profile's directory as
+    /// written, joined to it by `load`.
     pub program: Option<PathBuf>,
     pub grants: BTreeSet<Grant>,
     /// A trial waits for the app unless it is optional: it commits only once the app
@@ -51,9 +52,8 @@ impl Distro {
         let text = fs::read_to_string(profile)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", profile.display())))?;
         let mut distro = Distro::parse(&text).map_err(|e| io::Error::other(format!("{}: {e}", profile.display())))?;
-        let dir = profile.parent().unwrap_or(Path::new("."));
         for program in distro.app.values_mut().flat_map(|app| &mut app.program) {
-            *program = dir.join(&*program);
+            *program = profile.with_file_name(&*program);
         }
         Ok(distro)
     }

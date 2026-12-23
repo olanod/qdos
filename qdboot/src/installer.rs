@@ -3,6 +3,10 @@ use cpio::{
     NewcBuilder,
     newc::{ModeFileType, Writer, trailer},
 };
+use object::{
+    LittleEndian, elf,
+    read::elf::{ElfFile64, ProgramHeader},
+};
 use qdos::{apps, conduits::encode};
 use std::{
     collections::{HashMap, HashSet},
@@ -38,10 +42,11 @@ const LICENCES_DIR: &str = "usr/share/licenses";
 /// `fw`).
 const FIRMWARE_DIR: &str = "firmware/target/xtensa-esp32s3-none-elf/release";
 
-/// What an image carries that `just binaries` builds, where it leaves them, from the
-/// repository's root: the daemon at `/init`, then each app the distro names at
-/// `/apps/<name>`, but for one built elsewhere, and the companion process at
-/// `/companion` and the merged image of the MCU's firmware if the board does.
+/// The programs an image carries and where each is, from the repository's root: the
+/// daemon at `/init`, then each app the distro names at `/apps/<name>`, and the
+/// companion process at `/companion` and the merged image of the MCU's firmware if the
+/// board does. `just binaries` builds them there, but a program built elsewhere is
+/// where its distro says.
 pub struct Programs {
     pub init: PathBuf,
     /// Each with its path in the image.
@@ -52,8 +57,8 @@ pub struct Programs {
 
 impl Programs {
     /// Those of `board` and `distro`, built with cargo's `profile`; an app with
-    /// `musl` for the board's musl target. Fails unless a program built elsewhere is
-    /// there, for the board.
+    /// `musl` for the board's musl target. A program built elsewhere must be there, and
+    /// run on the board.
     pub fn of(board: &Board, distro: &Distro, profile: &str) -> Result<Programs> {
         let target = board.rust_target.as_ref().ok_or_else(|| eyre!("no `rust_target` to build for"))?;
         let in_target = |target: &str, package: &str| Path::new("target").join(target).join(profile).join(package);
@@ -64,7 +69,7 @@ impl Programs {
                 let target: &str = if app.musl { &musl_target(board)? } else { target };
                 match (&app.package, &app.program) {
                     (Some(package), None) => Ok(in_target(target, package)),
-                    (None, Some(program)) => check_program(program, &board.arch).map(|()| program.clone()),
+                    (None, Some(program)) => check_program(program, &board.arch, app.musl).map(|()| program.clone()),
                     _ => Err(eyre!("it needs either a `package` or a `program`")),
                 }
             };
@@ -100,21 +105,33 @@ impl Programs {
     }
 }
 
-/// Fails unless the file at `path` is an ELF program for the architecture `arch`, a
-/// board's.
-fn check_program(path: &Path, arch: &str) -> Result<()> {
-    let mut header = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(20).read_to_end(&mut header));
-    read.map_err(|e| eyre!("{}: {e}", path.display()))?;
-    // The header's `e_machine`, its last field here.
+/// Fails unless the file at `path` is a program for the architecture `arch` that the
+/// image can start: linked statically, or with `musl` against Alpine's.
+fn check_program(path: &Path, arch: &str, musl: bool) -> Result<()> {
+    let bytes = fs::read(path).map_err(|e| eyre!("{}: {e}", path.display()))?;
     let machine = match arch {
-        "aarch64" => 183_u16,
-        "x86_64" => 62,
+        "aarch64" => elf::EM_AARCH64,
+        "x86_64" => elf::EM_X86_64,
         _ => return Err(eyre!("{arch}: not an architecture qdboot can check a program for")),
     };
-    match header.starts_with(b"\x7fELF") && header.ends_with(&machine.to_le_bytes()) {
-        true => Ok(()),
-        false => Err(eyre!("{}: not a program for {arch}", path.display())),
+    let program = ElfFile64::<LittleEndian>::parse(&*bytes).ok().filter(|file| {
+        let header = file.elf_header();
+        header.e_machine.get(LittleEndian) == machine
+            && [elf::ET_EXEC, elf::ET_DYN].contains(&header.e_type.get(LittleEndian))
+    });
+    let program = program.ok_or_else(|| eyre!("{}: not a program for {arch}", path.display()))?;
+    // The loader of a program linked dynamically.
+    let loader =
+        program.elf_program_headers().iter().find_map(|header| header.interpreter(LittleEndian, &*bytes).transpose());
+    let loader = loader.transpose()?.map(String::from_utf8_lossy);
+    match (loader.as_deref(), musl) {
+        (None, false) => Ok(()),
+        (Some(loader), true) if loader == format!("/lib/ld-musl-{arch}.so.1") => Ok(()),
+        (None, true) => Err(eyre!("{}: linked statically, which `musl` says it is not", path.display())),
+        (Some(loader), _) => Err(eyre!(
+            "{}: needs {loader}: link it statically, or against Alpine's musl with `musl = true`",
+            path.display()
+        )),
     }
 }
 
@@ -146,7 +163,7 @@ pub fn sysroot(profile: &Path) -> Result<PathBuf> {
     let board = Board::load(profile)?;
     musl_target(&board).map_err(|e| eyre!("{}: {e}", profile.display()))?;
     let lock = Lock::load(profile, &board)?;
-    let dir = Path::new(SYSROOT).join(profile_name(profile)?);
+    let dir = Path::new(SYSROOT).join(board_name(profile)?);
     unpack_libraries(&board, &lock, &Mirror::default(), &dir)?;
     Ok(dir)
 }
@@ -285,12 +302,12 @@ impl Build {
     pub fn install(&self, board: &Path, distro: &Path, out_dir: &Path, report: Report) -> Result<()> {
         let (profile, board) = (board, Board::load(board)?);
         // The device names itself as its profile is named.
-        let name = profile_name(profile)?;
+        let name = board_name(profile)?;
         let lock = Lock::load(profile, &board)?;
-        let (distro_profile, distro) = (distro.display(), Distro::load(distro)?);
+        let (distro_profile, distro) = (distro.display().to_string(), Distro::load(distro)?);
         let built = Programs::of(&board, &distro, &self.cargo_profile)
             .map_err(|e| eyre!("{} with {distro_profile}: {e}", profile.display()))?;
-        built.check(name, &self.cargo_profile, &distro_profile.to_string())?;
+        built.check(name, &self.cargo_profile, &distro_profile)?;
         let firmware = match (&board.companion_firmware, &built.firmware) {
             (Some(firmware), Some(path)) => Some(companion_firmware(path, firmware.flash_mib)?),
             _ => None,
@@ -385,7 +402,7 @@ impl Build {
 }
 
 /// The name of a board: its profile's, less `.toml`.
-fn profile_name(profile: &Path) -> Result<&str> {
+fn board_name(profile: &Path) -> Result<&str> {
     let name = profile.file_stem().and_then(|s| s.to_str());
     name.ok_or_else(|| eyre!("{}: no name", profile.display()))
 }
@@ -740,31 +757,82 @@ mod tests {
         assert_eq!(err, "app shell: linked against Alpine's musl, which the board's libraries lack");
     }
 
-    /// A program built elsewhere is packed from its file, beside the distro's profile, if it
-    /// is one for the board.
+    /// An ELF file for `machine`, of `kind`, which `loader` loads unless it is empty: a
+    /// header and one program header.
+    fn elf_file(machine: u16, kind: u16, loader: &str) -> Vec<u8> {
+        let interp = if loader.is_empty() { elf::PT_NULL } else { elf::PT_INTERP };
+        let size = (loader.len() as u64 + 1).to_le_bytes();
+        let numbers = |numbers: &[u16]| numbers.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        [
+            &b"\x7fELF\x02\x01\x01"[..],
+            &[0; 9],
+            &numbers(&[kind, machine, 1, 0]),
+            &[0; 8],                          // The entry point.
+            &64_u64.to_le_bytes(),            // Where the program header is.
+            &[0; 12],                         // No sections, no flags.
+            &numbers(&[64, 56, 1, 64, 0, 0]), // The headers' sizes and counts.
+            &interp.to_le_bytes(),
+            &[0; 4],
+            &120_u64.to_le_bytes(),
+            &[0; 16],
+            &size,
+            &size,
+            &[0; 8],
+            loader.as_bytes(),
+            &[0],
+        ]
+        .concat()
+    }
+
+    /// A program built elsewhere is packed from its file, beside the distro's profile, if
+    /// the board can start it.
     #[test]
     fn a_program_built_elsewhere_is_where_the_distro_says() {
         let dir = scratch("program");
-        let elf = |machine: u8| [&b"\x7fELF\x02\x01\x01"[..], &[0; 9], &[3, 0, machine, 0], &[0; 44]].concat();
-        for (name, bytes) in [("arm", elf(183)), ("x86", elf(62)), ("text", b"a program".to_vec())] {
+        let (arm, x86) = (elf::EM_AARCH64, elf::EM_X86_64);
+        let files = [
+            ("static", elf_file(arm, elf::ET_EXEC, "")),
+            ("static-pie", elf_file(arm, elf::ET_DYN, "")),
+            ("alpine", elf_file(arm, elf::ET_DYN, "/lib/ld-musl-aarch64.so.1")),
+            ("glibc", elf_file(arm, elf::ET_DYN, "/lib/ld-linux-aarch64.so.1")),
+            ("object", elf_file(arm, elf::ET_REL, "")),
+            ("x86", elf_file(x86, elf::ET_EXEC, "")),
+            ("short", b"\x7fELF".to_vec()),
+            ("text", b"a program".to_vec()),
+        ];
+        for (name, bytes) in files {
             fs::write(dir.join(name), bytes).unwrap();
         }
-        let board: Board = toml::from_str("arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\n").unwrap();
+        let board = "arch = \"aarch64\"\nrust_target = \"aarch64-unknown-linux-gnu\"\nlibraries = [\"musl\"]\n";
+        let board: Board = toml::from_str(board).unwrap();
         let apps = |keys: &str| {
             let profile = dir.join("distro.toml");
             fs::write(&profile, format!("[app.ui]\ngrants = []\n{keys}")).unwrap();
             Programs::of(&board, &Distro::load(&profile).unwrap(), "release").map(|programs| programs.apps)
         };
-        assert_eq!(apps("program = \"arm\"\n").unwrap(), [("apps/ui".into(), dir.join("arm"))]);
+        for (keys, program) in [
+            ("program = \"static\"\n", "static"),
+            ("program = \"static-pie\"\n", "static-pie"),
+            ("program = \"alpine\"\nmusl = true\n", "alpine"),
+        ] {
+            assert_eq!(apps(keys).unwrap(), [("apps/ui".into(), dir.join(program))]);
+        }
         for (keys, error) in [
+            ("program = \"alpine\"\n", "needs /lib/ld-musl-aarch64.so.1"),
+            ("program = \"glibc\"\n", "needs /lib/ld-linux-aarch64.so.1"),
+            ("program = \"glibc\"\nmusl = true\n", "needs /lib/ld-linux-aarch64.so.1"),
+            ("program = \"static\"\nmusl = true\n", "static: linked statically"),
+            ("program = \"object\"\n", "object: not a program for aarch64"),
             ("program = \"x86\"\n", "x86: not a program for aarch64"),
+            ("program = \"short\"\n", "short: not a program for aarch64"),
             ("program = \"text\"\n", "text: not a program for aarch64"),
-            ("program = \"none\"\n", "none: No such file or directory (os error 2)"),
-            ("program = \"arm\"\npackage = \"p\"\n", "app ui: it needs either a `package` or a `program`"),
-            ("", "app ui: it needs either a `package` or a `program`"),
+            ("program = \"none\"\n", "none: No such file or directory"),
+            ("program = \".\"\n", "Is a directory"),
+            ("program = \"static\"\npackage = \"p\"\n", "either a `package` or a `program`"),
+            ("", "either a `package` or a `program`"),
         ] {
             let e = apps(keys).unwrap_err().to_string();
-            assert!(e.starts_with("app ui: ") && e.ends_with(error), "{keys}: {e}");
+            assert!(e.starts_with("app ui: ") && e.contains(error), "{keys}: {e}");
         }
     }
 
