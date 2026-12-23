@@ -224,7 +224,7 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
 }
 
 /// A plate, as [`marks`] has it.
-pub(crate) const A_PLATE: Mark = Mark::Surface(Some(Role::Surface), Some(Role::Raised));
+pub(crate) const A_PLATE: Mark = Mark::Surface(Some(Role::Surface), Some(Role::Border));
 
 /// All the texts of `layout`, in the order of the tree.
 pub(crate) fn texts(layout: &Layout) -> Vec<&str> {
@@ -343,11 +343,18 @@ pub(crate) fn is_corner(quad: &Quad) -> bool {
     is_of(quad, ROUND)
 }
 
+/// Whether `quad` is of a shade: soft, its `uv` below zero, or zero at the atlas's edge.
+pub(crate) fn is_soft(quad: &Quad) -> bool {
+    quad.uv.concat().iter().all(|at| *at <= 0.0)
+}
+
 /// The quads of a surface with no border: down its middle and either side, and its
 /// corners; of a pill, which has no sides; and of a pill's border.
 pub(crate) const SURFACE: usize = 3 + 4;
 pub(crate) const PILL: usize = 1 + 4;
 pub(crate) const RIM: usize = 2 + 4;
+/// And those of the shade around what stands out: two less around a pill.
+pub(crate) const SHADED: usize = 4 + 4;
 
 /// Every text and icon of `root` has a contrast of at least 4.5 to 1 with what it is
 /// drawn on, and every line and track of 2 to 1, whatever has the focus, and all of it
@@ -370,7 +377,8 @@ pub(crate) fn assert_view_readable(view: &View) {
     assert!(!view.cut());
     let dimmed = |level: &&Level| level.solid[0].color == Role::Panel.dimmed();
     for Level { solid, ink, hits, .. } in view.levels().iter().skip_while(dimmed) {
-        let (corners, marks): (Vec<&Quad>, Vec<&Quad>) = ink.iter().partition(|quad| is_corner(quad));
+        let (corners, marks): (Vec<&Quad>, Vec<&Quad>) =
+            ink.iter().filter(|quad| !is_soft(quad)).partition(|quad| is_corner(quad));
         assert!(!marks.is_empty());
         let middle = |[[left, top], [right, bottom]]: Rect| [(left + right) / 2.0, (top + bottom) / 2.0];
         let line = Role::Line.color();

@@ -2,6 +2,7 @@
 name = "bench"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
 
 # The bench tool that drives a development board: its serial console, the CRC of an
 # image, a USB stick written without root. Few dependencies, most of them already in
