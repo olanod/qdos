@@ -15,7 +15,7 @@ pub struct Raised {
     /// Where it shows, and how far it is in front of its level there, with what it is on.
     pub rect: Rect,
     pub height: f32,
-    /// Its middle, if it stands out with no focus on it: with that, it comes straight to the
+    /// The middle of that, if it stands out with no focus on it: with that, it comes straight to the
     /// viewer from there, and so is larger. What does not, as a row, stays in line with those
     /// beside it: it covers what it did.
     pub middle: Option<[f32; 2]>,
@@ -30,10 +30,8 @@ impl Raised {
     /// What is at `rect`, to press if it is a `target`, and stands out by `rest`, and by
     /// `lift` more for the focus.
     fn new(rect: Rect, target: Option<Target>, rest: f32, lift: f32) -> Self {
-        let [[left, top], [right, bottom]] = rect;
-        let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
         let out = rest + lift;
-        Raised { solid: 0..0, ink: 0..0, rect, height: out, middle, target, out, rest }
+        Raised { solid: 0..0, ink: 0..0, rect, height: out, middle: None, target, out, rest }
     }
 }
 
@@ -52,8 +50,11 @@ impl Pen {
         let room = (height::MOST - self.level.height - on).max(0.0);
         let [out, rest] = [raised.out, raised.rest].map(|by| by.min(room));
         let [solid, ink] = [self.level.solid.len(), self.level.ink.len()];
+        // It comes nearer from where it shows, or it would leave that.
         let rect = intersect(raised.rect, self.clip);
-        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, out, rest, ..raised }
+        let [[left, top], [right, bottom]] = rect;
+        let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
+        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, middle, out, rest, ..raised }
     }
 
     /// Ends what stands out.
@@ -142,6 +143,40 @@ mod tests {
         assert_eq!([button.height, card.height], [PRESS + FOCUS + PLATE, PLATE]);
         assert_eq!([button.rect, card.rect], ["Inner", "Beans"].map(|label| around(&layout, label).rect));
         assert!(card.ink.start <= button.ink.start && button.ink.end <= card.ink.end);
+    }
+
+    /// What opens is a plate itself, so a card in it lies flat, and only what is to press there
+    /// stands out.
+    #[test]
+    fn a_card_in_a_dialog_lies_flat() {
+        let card = view::card().body(view::button("Sow", ())).build();
+        let layout = laid_out(&document(view::column().child(view::dialog().body(card).on_dismiss(()).build())));
+        let sow = around(&layout, "Sow").target();
+        let view = drawn(&layout, None);
+        let raised = &view.levels().last().unwrap().raised;
+        assert!(raised.iter().all(|raised| raised.target.is_some() && raised.rest == PRESS), "{raised:?}");
+        assert!(raised.iter().any(|raised| raised.target == sow));
+    }
+
+    /// What is larger than there is room for stands out where it shows, and comes nearer from the
+    /// middle of that: from its own it would go aside.
+    #[test]
+    fn what_is_cut_comes_nearer_from_where_it_shows() {
+        let high = view::button("Sow", ()).build().height_units(100.0);
+        let wide = view::button("Sow", ()).build().width_units(260.0).height_units(76.0);
+        for page in [
+            view::column().child(view::scroll().child(high).build().height_units(12.0)),
+            view::column().child(view::dialog().body(wide).on_dismiss(()).build()),
+        ] {
+            let layout = laid_out(&document(page));
+            let sow = around(&layout, "Sow");
+            let view = drawn(&layout, sow.target());
+            let raised = view.levels().last().unwrap().raised.iter().find(|raised| raised.target == sow.target());
+            let Raised { rect, middle, out, .. } = raised.unwrap();
+            assert!(intersect(*rect, layout.panel) == *rect && sow.rect != *rect, "{rect:?} of {:?}", sow.rect);
+            let [[left, top], [right, bottom]] = *rect;
+            assert_eq!((*middle, *out), (Some([(left + right) / 2.0, (top + bottom) / 2.0]), PRESS + FOCUS));
+        }
     }
 
     /// Of those beside each other to choose from, the one with the focus stands out, with the
