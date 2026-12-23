@@ -30,7 +30,7 @@ pub struct Raised {
     /// How many of its ink, the first, are the shade around it: as dark as they are to be when it
     /// stands out by `most`, and else as much less as it stands out less.
     pub shade: usize,
-    /// Its middle, if it stands out with no focus on it: with that, it comes straight to the
+    /// The middle of `rect`, if it stands out with no focus on it: with that, it comes straight to the
     /// viewer from there, and so is larger. What does not, as a row, stays in line with those
     /// beside it: it covers what it did.
     pub middle: Option<[f32; 2]>,
@@ -46,11 +46,9 @@ impl Raised {
     /// What is at `rect`, to press if it is a `target`, and stands out by `rest`, and by
     /// `lift` more for the focus, unless it is what is `pressed`.
     fn new(rect: Rect, target: Option<Target>, rest: f32, lift: f32, pressed: Option<Target>) -> Self {
-        let [[left, top], [right, bottom]] = rect;
-        let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
         let most = rest + lift;
         let out = if target.is_some() && target == pressed { -height::DIP } else { most };
-        Raised { solid: 0..0, ink: 0..0, rect, height: out, shade: 0, middle, target, out, rest, most }
+        Raised { solid: 0..0, ink: 0..0, rect, height: out, shade: 0, middle: None, target, out, rest, most }
     }
 }
 
@@ -70,15 +68,17 @@ impl Pen {
         let room = (height::MOST - self.level.height - on).max(0.0);
         let [out, rest, most] = [raised.out, raised.rest, raised.most].map(|by| by.min(room));
         let [solid, ink] = [self.level.solid.len(), self.level.ink.len()];
-        mem::swap(&mut self.floor, &mut self.shaded);
         if let Some((rect, radius)) = shaded.filter(|_| rest > 0.0)
             && self.shade(rect, radius, most * SHADE).is_none()
         {
             self.level.ink.truncate(ink);
         }
-        mem::swap(&mut self.floor, &mut self.shaded);
-        let (rect, shade) = (intersect(raised.rect, self.clip), self.level.ink.len() - ink);
-        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, shade, out, rest, most, ..raised }
+        let shade = self.level.ink.len() - ink;
+        // It comes nearer from where it shows, or it would leave that.
+        let rect = intersect(raised.rect, self.clip);
+        let [[left, top], [right, bottom]] = rect;
+        let middle = (rest > 0.0).then_some([(left + right) / 2.0, (top + bottom) / 2.0]);
+        Raised { solid: solid..solid, ink: ink..ink, rect, height: on + out, shade, middle, out, rest, most, ..raised }
     }
 
     /// Ends what stands out.
@@ -111,7 +111,7 @@ impl Pen {
         let [[u, v], [to_u, to_v]] = DISC_CELL.map(|at| at.map(|t| -t));
         let (mid_u, mid_v) = ((u + to_u) / 2.0, (v + to_v) / 2.0);
         let mut quad = |rect, uv, shows| match clipped(Quad { rect, slant: [0.0; 2], uv, color }, shows) {
-            Some(quad) => self.ink(quad),
+            Some(quad) => self.ink_above(quad, self.shaded),
             None => Some(()),
         };
         for (x, shows_x) in [(from_x, [out_left, from_x]), (to_x, [to_x, out_right])] {
@@ -213,6 +213,40 @@ mod tests {
         assert!(kept.changed());
         assert_eq!(out(&layout.draw(&mut kept)), out(&view));
         assert!(card.ink.start + card.shade <= button.ink.start && button.ink.end <= card.ink.end);
+    }
+
+    /// What opens is a plate itself, so a card in it lies flat, and only what is to press there
+    /// stands out.
+    #[test]
+    fn a_card_in_a_dialog_lies_flat() {
+        let card = view::card().body(view::button("Sow", ())).build();
+        let layout = laid_out(&document(view::column().child(view::dialog().body(card).on_dismiss(()).build())));
+        let sow = around(&layout, "Sow").target();
+        let view = drawn(&layout, None);
+        let raised = &view.levels().last().unwrap().raised;
+        assert!(raised.iter().all(|raised| raised.target.is_some() && raised.rest == PRESS), "{raised:?}");
+        assert!(raised.iter().any(|raised| raised.target == sow));
+    }
+
+    /// What is larger than there is room for stands out where it shows, and comes nearer from the
+    /// middle of that: from its own it would go aside.
+    #[test]
+    fn what_is_cut_comes_nearer_from_where_it_shows() {
+        let high = view::button("Sow", ()).build().height_units(100.0);
+        let wide = view::button("Sow", ()).build().width_units(260.0).height_units(76.0);
+        for page in [
+            view::column().child(view::scroll().child(high).build().height_units(12.0)),
+            view::column().child(view::dialog().body(wide).on_dismiss(()).build()),
+        ] {
+            let layout = laid_out(&document(page));
+            let sow = around(&layout, "Sow");
+            let view = drawn(&layout, sow.target());
+            let raised = view.levels().last().unwrap().raised.iter().find(|raised| raised.target == sow.target());
+            let Raised { rect, middle, out, .. } = raised.unwrap();
+            assert!(intersect(*rect, layout.panel) == *rect && sow.rect != *rect, "{rect:?} of {:?}", sow.rect);
+            let [[left, top], [right, bottom]] = *rect;
+            assert_eq!((*middle, *out), (Some([(left + right) / 2.0, (top + bottom) / 2.0]), PRESS + FOCUS));
+        }
     }
 
     /// Of those beside each other to choose from, the one with the focus stands out, with the

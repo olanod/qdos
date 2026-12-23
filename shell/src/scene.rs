@@ -49,8 +49,8 @@ const HALF_HEIGHT: f32 = PANEL_PIXELS[1] as f32 * PIXEL / 2.0;
 const PIXEL: f32 = RADIUS * PI / 180.0 / 47.0;
 /// How far a panel's middle is from the eye that faces it, 2.42 m.
 const FAR: f32 = RADIUS + NECK.to_eye[2];
-/// The height of what is half as far from the eyes as its panel (`panels`' `height.rs`), which
-/// the look of one eye and that of the other meet as far apart there as the eyes are.
+/// How far apart the eyes are, in a panel's pixels, 68: the height of what is half as far as its
+/// panel (`panels`' `height.rs`).
 const EYES: f32 = NECK.ipd / PIXEL;
 /// The size of a view's body text, the em in pixels.
 const BODY: f32 = 24.0;
@@ -77,7 +77,8 @@ const STEEP: f32 = 60f32.to_radians();
 /// The quad is 28 of the glasses' pixels across, its ring 19 of them, 0.4°, drawn 2 wide with a
 /// pixel of rim either side: a small letter of body text shows in it.
 const RETICLE_HALF_SIDE: f32 = 14.0 * PIXEL * FAR / RADIUS;
-/// How much higher the reticle is than what it is on: a hair, to be over it.
+/// How much higher the reticle is than what it is on, as `panels`' `height.rs` has it: a hair, to
+/// be over it.
 const HAIR: f32 = 0.2;
 /// How much nearer to white the face is of what is pressed down.
 const LIGHT: f32 = 0.35;
@@ -308,8 +309,8 @@ fn cut(parts: &mut Vec<Cow<[Vertex]>>, mut at: usize) -> usize {
 fn shift(vertices: &mut [Vertex], panel: usize, pixels: f32) {
     let (_, across) = frame(panel);
     for Vertex { at, .. } in vertices {
-        let far = far(panel, *at);
-        *at = std::array::from_fn(|i| at[i] + pixels * PIXEL * far * across[i]);
+        let from = distance(panel, *at);
+        *at = std::array::from_fn(|i| at[i] + pixels * PIXEL * from * across[i]);
     }
 }
 
@@ -318,9 +319,9 @@ fn shift(vertices: &mut [Vertex], panel: usize, pixels: f32) {
 fn nearer(vertices: &mut [Vertex], panel: usize, height: f32) {
     let eye = facing_eye(panel);
     for Vertex { at, .. } in vertices {
-        let far = far(panel, *at);
-        let to = higher(far, height);
-        *at = std::array::from_fn(|i| eye[i] + (at[i] - eye[i]) * to / far);
+        let from = distance(panel, *at);
+        let to = higher(from, height);
+        *at = std::array::from_fn(|i| eye[i] + (at[i] - eye[i]) * to / from);
     }
 }
 
@@ -329,8 +330,8 @@ fn nearer(vertices: &mut [Vertex], panel: usize, height: f32) {
 fn come(vertices: &mut [Vertex], panel: usize, height: f32, middle: [f32; 2]) {
     let (eye, middle) = (facing_eye(panel), on_panel(panel, middle));
     for Vertex { at, .. } in vertices {
-        let far = far(panel, *at);
-        let by = higher(far, height) - far;
+        let from = distance(panel, *at);
+        let by = higher(from, height) - from;
         *at = std::array::from_fn(|i| at[i] + (middle[i] - eye[i]) * by);
     }
 }
@@ -351,7 +352,7 @@ fn higher(far: f32, height: f32) -> f32 {
 }
 
 /// How far `at` is from the eye that faces `panel`, as a part of how far the panel is.
-fn far(panel: usize, at: [f32; 3]) -> f32 {
+fn distance(panel: usize, at: [f32; 3]) -> f32 {
     (towards(panel, at) + NECK.to_eye[2]) / FAR
 }
 
@@ -414,12 +415,13 @@ pub(crate) struct Run<'a> {
 }
 
 /// An eye a frame is drawn for: its part of the screen, the whole height of it,
-/// from `x` and `width` across, in pixels; and what takes the world, and the
-/// head's frame, to its clip space.
+/// from `x` and `width` across, in pixels; where it is in the world; and what takes the
+/// world, and the head's frame, to its clip space.
 #[derive(Debug)]
 pub struct Eye {
     pub x: u32,
     pub width: u32,
+    pub at: [f32; 3],
     pub world: Matrix,
     pub on_head: Matrix,
 }
@@ -470,7 +472,7 @@ impl Reticle {
         let on = looks.map(|(shown, at)| (panel, shown.height(at) + HAIR));
         if let Some((panel, height)) = on {
             // From the eye along the look, to the plane that is so high over the panel.
-            let there = higher(1.0, height) - far(panel, eye(scene.orientation));
+            let there = higher(1.0, height) - distance(panel, eye(scene.orientation));
             let there = there * FAR / towards(panel, scene.orientation.rotate([0.0, 0.0, -1.0]));
             if self.on != on {
                 self.went = Went { from: self.far - there, since: scene.time };
@@ -551,7 +553,8 @@ impl Scene<'_> {
         let [width, height] = [size[0] / asides.len() as u32, size[1]];
         let eyes = (0..).zip(asides).map(|(n, &aside)| {
             let [world, on_head] = self.clips(aside, width as f32 / height as f32);
-            Eye { x: n * width, width, world, on_head }
+            let (head, right) = (eye(self.orientation), self.orientation.rotate([aside, 0.0, 0.0]));
+            Eye { x: n * width, width, at: std::array::from_fn(|i| head[i] + right[i]), world, on_head }
         });
         eyes.collect()
     }

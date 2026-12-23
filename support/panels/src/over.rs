@@ -150,6 +150,8 @@ impl Layout {
         for nth in 1..stands.len() {
             let (under, rest) = stands.split_at_mut(nth);
             let Some(stand) = rest.first_mut() else { break };
+            // What is over all else is on each of them; the rest is on those that rank lower, and on
+            // what it is in.
             let on = under.iter().filter(|on| is_top(stand) || on.rank < stand.rank || stand.root < Some(on.end));
             let most = on.map(|on| on.height).fold(0.0, f32::max);
             stand.height = if most == 0.0 { height::LEVEL } else { height::MOST.min(most + height::NEXT) };
