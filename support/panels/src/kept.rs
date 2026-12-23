@@ -324,6 +324,8 @@ impl Kept {
         self.values.retain(|_, given| !given.is_due() || given.given_in == layout.version);
         let stands = layout.stands(self).0;
         let (over_all, on_it) = layout.over_all(&stands).unzip();
+        // While the user types too: what comes over then is no change once they are done, and so
+        // gets no focus.
         let changes = self.over_all != over_all;
         if changes {
             self.over_all = over_all;
@@ -337,10 +339,9 @@ impl Kept {
         let other = mem::replace(&mut self.document, layout.version.document) != layout.version.document;
         let still = self.focus.filter(|&target| layout.place(target).is_some());
         if self.typing.on {
-            // What came over is no change any more once they are done, so it gets no focus then.
             self.before = match over_all {
                 Some(_) => self.before.or(self.focus),
-                // Nothing is to give the focus back, unless what they typed in went with it.
+                // Only if their field went with it does the focus go back, once they are done.
                 None => self.before.filter(|_| still.is_none()),
             };
             return self.focus_on(still.filter(|_| !other));
@@ -361,6 +362,7 @@ impl Kept {
                     close.map(|press| press.target).or_else(|| first(inside))
                 });
             }
+            // What was there already takes no focus.
             Some(_) => {}
             None => to = to.or(self.before.take().filter(here)),
         }
