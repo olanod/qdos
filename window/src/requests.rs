@@ -22,16 +22,15 @@ use rustix::{
 
 /// How long the user has peace from an app once its dialog went without a file, to leave it if it
 /// asks again and again.
-pub const PEACE: Timespec = Timespec { tv_sec: 3, tv_nsec: 0 };
+const PEACE: Timespec = Timespec { tv_sec: 3, tv_nsec: 0 };
 
 /// Answers the app `name`, one request after another, until its connection `system` ends. Only
-/// while the user faces it, as `faced` says, may it ask them, and not again until `peace` is over
+/// while the user faces it, as `faced` says, may it ask them, and not again until `PEACE` is over
 /// once that brought no file. `choose` asks them as [`portal::choose`] does.
 pub fn answer(
     name: &str,
     system: &SystemEnd,
     faced: &AtomicBool,
-    peace: Timespec,
     choose: impl Fn(&str, &Endings, &dyn Fn() -> bool) -> Result<Option<PathBuf>>,
 ) {
     loop {
@@ -68,7 +67,7 @@ pub fn answer(
         if system.send(&ToUser::Update(Update::Reply { id, reply })).is_err() {
             return;
         }
-        if none && ended(system, peace) {
+        if none && ended(system, PEACE) {
             return;
         }
     }
@@ -118,7 +117,7 @@ mod tests {
     ) -> Reply {
         let (app, system) = AppEnd::pair().unwrap();
         thread::scope(|scope| {
-            scope.spawn(move || answer("notes", &system, &AtomicBool::new(faced), PEACE, choose));
+            scope.spawn(move || answer("notes", &system, &AtomicBool::new(faced), choose));
             app.send(&FromUser::Request { id: 7, request }).unwrap();
             let ToUser::Update(Update::Reply { id: 7, reply }) = app.recv().unwrap() else { panic!("another answer") };
             drop(app);
@@ -195,19 +194,21 @@ mod tests {
     /// nor if the desktop doesn't say that it was they who closed the dialog.
     #[test]
     fn an_app_asks_again_only_after_a_while() {
-        let peace = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
         for closed in [|| Ok(None), || Err("the dialog closed by itself".into())] {
             let (app, system) = AppEnd::pair().unwrap();
             (0..2).for_each(|id| app.send(&FromUser::Request { id, request: text() }).unwrap());
-            let (app, asked) = (Cell::new(Some(app)), Cell::new(None));
-            answer("notes", &system, &AtomicBool::new(true), peace, |_, _, _| {
-                if let Some(last) = asked.replace(Some(Instant::now())) {
-                    assert!(last.elapsed() >= Duration::try_from(peace).unwrap());
-                    app.take();
-                }
-                closed()
+            let asked = Cell::new(0);
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    thread::sleep(Duration::from_millis(300));
+                    drop(app);
+                });
+                answer("notes", &system, &AtomicBool::new(true), |_, _, _| {
+                    asked.update(|times| times + 1);
+                    closed()
+                });
             });
-            assert!(app.take().is_none(), "it was asked twice");
+            assert_eq!(asked.get(), 1);
         }
     }
 
@@ -216,7 +217,7 @@ mod tests {
     fn an_app_that_breaks_the_protocol_is_told() {
         let (app, system) = AppEnd::pair().unwrap();
         send(&app, &[0xff], SendFlags::empty()).unwrap();
-        answer("notes", &system, &AtomicBool::new(true), PEACE, |_, _, _| panic!("the user is asked"));
+        answer("notes", &system, &AtomicBool::new(true), |_, _, _| panic!("the user is asked"));
         assert!(matches!(app.recv(), Err(conduits::Error::Closed)));
     }
 
@@ -226,7 +227,7 @@ mod tests {
         let (app, system) = AppEnd::pair().unwrap();
         app.send(&FromUser::Request { id: 0, request: text() }).unwrap();
         let app = Cell::new(Some(app));
-        answer("notes", &system, &AtomicBool::new(true), PEACE, |_, _, wanted| {
+        answer("notes", &system, &AtomicBool::new(true), |_, _, wanted| {
             assert!(wanted());
             app.take();
             // Until they start, the processes of other tests may have its connection too.

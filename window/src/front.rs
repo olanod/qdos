@@ -290,7 +290,7 @@ pub(crate) mod tests {
     use crate::{apps::Apps, look::tests::seen};
 
     /// The size of a window that shows one panel, and of one that shows those beside it too.
-    const SIZE: [u32; 2] = [1280, 800];
+    pub const SIZE: [u32; 2] = [1280, 800];
     const WIDE: [u32; 2] = [3200, 800];
     /// The longest an app takes to start, or to answer.
     pub const SOON: Duration = Duration::from_secs(20);
@@ -365,7 +365,7 @@ pub(crate) mod tests {
 
     /// As many of the app as there are `names`, in a window of `size`, once they show; when they
     /// wake the window; and the rows that each says are pressed.
-    fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
+    pub fn rows<const N: usize>(names: [&str; N], size: [u32; 2]) -> (Front, Receiver<()>, Apps, [Receiver<u64>; N]) {
         let (wake, woken) = channel();
         let wake = move || {
             let _ = wake.send(());

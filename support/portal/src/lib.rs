@@ -8,13 +8,14 @@
 //!   connection, which it gives to no other afterwards. It is asked once which connection has the
 //!   portal's name: the call goes to that one, and only its answer to this call counts. If it
 //!   leaves the bus, that is the end: another that takes the portal's name knows nothing of the
-//!   call.
+//!   call. Once anything fails on the connection, or a message is too long, nothing more is read
+//!   from it, as it could be from within a message.
 //! - **What it is.** Nothing but this crate reads what comes, from its raw bytes ([`wire`]): each
 //!   length is checked, and there is a limit to how long a message is and how deep values in it are
-//!   in each other. A message that is too long ends it all. Of a header, the fields that D-Bus has
-//!   are read, each of its own type and at most once, and any other is stepped over by its type; a
-//!   message whose header is not so is dropped. Of all that the answer tells, only how it went and
-//!   the first file's address are taken.
+//!   in each other. Of a header, the fields that D-Bus has are read, each of its own type and at
+//!   most once, and any other is stepped over by its type; a message whose header is not so is
+//!   dropped. Of all that the answer tells, only how it went and the first file's address are
+//!   taken.
 //! - **Where the file is.** Only a path on this machine is taken.
 
 #![forbid(unsafe_code)]
@@ -150,7 +151,7 @@ fn path(uri: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -162,6 +163,7 @@ mod tests {
         process,
         sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         thread,
+        time::{Duration, Instant},
     };
 
     use bus::MOST;
@@ -198,11 +200,16 @@ mod tests {
         message.0
     }
 
-    /// An answer to `call`, with a `text`, by the name of an error or without one.
-    fn reply(call: &[u8], sender: &str, error: Option<&str>, text: Option<&str>) -> Vec<u8> {
+    /// The number of a call.
+    fn number(call: &[u8]) -> u32 {
+        u32::from_le_bytes(call[8..12].try_into().unwrap())
+    }
+
+    /// An answer to the call of this number, with a `text`, by the name of an error or without one.
+    pub fn reply(call: u32, sender: &str, error: Option<&str>, text: Option<&str>) -> Vec<u8> {
         let fields = |fields: &mut Writer| {
             fields.field(5, "u");
-            fields.0.extend(&call[8..12]);
+            fields.number(call);
             error.iter().for_each(|error| field(fields, 4, error));
         };
         let mut body = Writer::default();
@@ -210,7 +217,7 @@ mod tests {
         message(if error.is_some() { ERROR } else { REPLY }, sender, fields, text.map_or("", |_| "s"), &body.0)
     }
 
-    fn fails(call: &[u8], sender: &str) -> Vec<u8> {
+    fn fails(call: u32, sender: &str) -> Vec<u8> {
         reply(call, sender, Some("org.example.No"), None)
     }
 
@@ -267,7 +274,8 @@ mod tests {
     }
 
     /// A user who chooses, on a bus of their own that is in this process: as the portal is called
-    /// it sends what `calls` gives for that call. If that is nothing, there is no portal.
+    /// it sends what `calls` gives for that call. If that is nothing, there is no portal. The file is
+    /// wanted for 20 s at most.
     fn chosen_on(
         endings: &[&str],
         calls: impl Fn(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
@@ -285,13 +293,21 @@ mod tests {
                 app.write_all(reply.as_bytes()).unwrap();
             }
             while let Some(call) = receive(&mut app) {
-                let replies = match Message::of(&call).unwrap().member.unwrap() {
+                let (method, id) = (Message::of(&call).unwrap().member.unwrap(), number(&call));
+                let replies = match method {
                     "OpenFile" => calls(&call),
-                    "StartServiceByName" => vec![fails(&call, BUS)],
-                    "GetNameOwner" if calls(&call).is_empty() => vec![fails(&call, BUS)],
-                    "GetNameOwner" => vec![reply(&call, BUS, None, Some(OWNER))],
-                    "Hello" => vec![reply(&call, BUS, None, Some(OWN))],
-                    _ => vec![reply(&call, BUS, None, None)],
+                    "StartServiceByName" => vec![fails(id, BUS)],
+                    "GetNameOwner" if calls(&call).is_empty() => vec![fails(id, BUS)],
+                    // Neither a stranger's word counts, nor what the bus says to another call.
+                    "GetNameOwner" => vec![
+                        reply(id, STRANGER, None, Some(STRANGER)),
+                        fails(id, STRANGER),
+                        reply(id + 1, BUS, None, Some(STRANGER)),
+                        fails(id + 1, BUS),
+                        reply(id, BUS, None, Some(OWNER)),
+                    ],
+                    "Hello" => vec![reply(id, BUS, None, Some(OWN))],
+                    _ => vec![reply(id, BUS, None, None)],
                 };
                 // It may be gone.
                 let _ = replies.iter().try_for_each(|reply| app.write_all(reply));
@@ -299,7 +315,8 @@ mod tests {
         });
         let addresses = format!("tcp:host=localhost;unix:path=/none;unix:guid=1,abstract={}", name.replace('-', "%2d"));
         let endings: Vec<_> = endings.iter().map(|ending| ending.to_string()).collect();
-        choose_on(&addresses, "A file for the notes", &endings, wanted)
+        let until = Instant::now() + Duration::from_secs(20);
+        choose_on(&addresses, "A file for the notes", &endings, || Instant::now() < until && wanted())
     }
 
     /// As the portal is called, it answers so.
@@ -342,7 +359,7 @@ mod tests {
                     assert!(options.is_read() && body.is_read());
                 }
                 // The portal's reply to the call says nothing yet.
-                vec![reply(call, OWNER, None, Some(PATH)), answer(OWNER, PATH, &uris(0, &[PEAS]))]
+                vec![reply(number(call), OWNER, None, Some(PATH)), answer(OWNER, PATH, &uris(0, &[PEAS]))]
             };
             assert_eq!(chosen_on(endings, calls, || true).unwrap(), peas());
         }
@@ -392,7 +409,8 @@ mod tests {
                 forged(PORTAL),
                 hidden_sender(),
                 message(SIGNAL, STRANGER, twice, "ua{sv}", &uris(0, &[FORGED])),
-                fails(call, STRANGER),
+                fails(number(call), STRANGER),
+                fails(number(call) - 1, OWNER),
                 gone(STRANGER, OWNER),
                 answer(OWNER, &PATH.replace("file", "other"), &uris(0, &[FORGED])),
                 called,
@@ -408,8 +426,8 @@ mod tests {
         type Answers = fn(&[u8]) -> Vec<Vec<u8>>;
         let calls: [(Answers, &str); 6] = [
             (|_| vec![], "org.example.No"),
-            (|call| vec![fails(call, OWNER)], "org.example.No"),
-            (|call| vec![fails(call, BUS)], "org.example.No"),
+            (|call| vec![fails(number(call), OWNER)], "org.example.No"),
+            (|call| vec![fails(number(call), BUS)], "org.example.No"),
             (|_| vec![answer(OWNER, PATH, &uris(2, &[]))], "the dialog closed by itself"),
             // Another has its name by the time the user has chosen.
             (|_| vec![gone(BUS, OWNER), answer(STRANGER, PATH, &uris(0, &[PEAS]))], "the desktop's portal has gone"),
@@ -427,7 +445,7 @@ mod tests {
         static OPENS: AtomicBool = AtomicBool::new(false);
         let answers = |call: &[u8]| {
             OPENS.store(Message::of(call).unwrap().member == Some("OpenFile"), Relaxed);
-            vec![reply(call, OWNER, None, Some(PATH))]
+            vec![reply(number(call), OWNER, None, Some(PATH))]
         };
         let ended = chosen_on(&[], answers, || !OPENS.load(Relaxed));
         assert_eq!(ended.unwrap_err().to_string(), "it is no longer wanted");
