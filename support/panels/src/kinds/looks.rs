@@ -86,18 +86,12 @@ impl Tree {
 
     /// Adds the × that asks the app to take `node` away.
     pub(super) fn dismiss(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
-        let Metrics { line, em, .. } = self.metrics;
+        let radius = CONTROL_RADIUS * self.metrics.line;
         let close = Item {
             press: Some(Press::new(node.id, Part::Whole, Does::Dismiss)),
-            ..Item::new(Some(node.id), What::Box(Surface { radius: CONTROL_RADIUS * line, ..CONTROL }))
+            ..Item::new(Some(node.id), What::Box(Surface { radius, ..CONTROL }))
         };
-        let style = Style {
-            align_items: Some(AlignItems::CENTER),
-            justify_content: Some(JustifyContent::CENTER),
-            ..square(CONTROL_LINES * line)
-        };
-        let close = self.add(close, style, at)?;
-        self.icon(What::Icon(Icon::Cross, Role::Text), em, close)
+        self.icon_control(close, Item::new(None, What::Icon(Icon::Cross, Role::Text)), at)
     }
 
     /// Adds a box for `node`, a line high at least, where what is put keeps its own size, at

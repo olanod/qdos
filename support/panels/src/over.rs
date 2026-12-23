@@ -26,7 +26,7 @@ use crate::{
 /// panel.
 const RAISE: f32 = 40.0;
 /// The most levels a view has, the panel's own with them: each costs a frame some draws. Of
-/// more, those under what is over all else go first, and then the last toasts.
+/// more, those under what is over all else go first, and then the last ones.
 const LEVELS: usize = 8;
 /// How far from the panel's edges what is over the rest keeps, at least, unless what it is
 /// beside is nearer to them; and how far it is from that, in lines.

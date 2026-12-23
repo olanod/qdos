@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use s4_protocol::NodeId;
 
-use crate::{Kept, Key, Target, kept::Given, layout::Version};
+use crate::{Kept, Key, kept::Given, layout::Version};
 
 /// The most bytes a user types in a field. S4 bounds only a message, 64 KiB over a conduit,
 /// which the app's whole document is to fit, the text in it.
@@ -35,14 +35,6 @@ impl Kept {
     /// Whether the user is typing in the view, as `Typing::on` has it.
     pub fn typing(&self) -> bool {
         self.typing.on
-    }
-
-    /// Moves the focus to `target`, which the gaze rested on, unless the user is typing, or has
-    /// something open that it is not in.
-    pub fn rest_on(&mut self, target: Target) {
-        if !self.typing.on && (!self.any_opened() || self.holds(target)) {
-            self.focus_on(Some(target));
-        }
     }
 
     /// Takes it that the user types from now in what has the focus, or no more in the view.
