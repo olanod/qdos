@@ -91,18 +91,21 @@ pub(crate) fn shown(root: impl Into<Node<()>>) -> (Layout, Kept, View) {
     (layout, kept, view)
 }
 
-/// An app's view, used by the keys; the app answers nothing.
+/// An app's view, used as it is on a panel: the app answers nothing, but to [`Used::refuse`].
 pub(crate) struct Used<M> {
     app: s4_rui::View<M>,
+    document: Document,
     pub layout: Layout,
     pub kept: Kept,
+    sent: u64,
 }
 
 impl<M: Clone + 'static> Used<M> {
     /// The view of what `root` gives, laid out.
     pub fn new<N: Into<Node<M>>>(root: impl Fn() -> N) -> Self {
-        let layout = laid_out(&committed(s4_rui::View::new(root()).into_protocol()));
-        Self { app: s4_rui::View::new(root()), layout, kept: Kept::default() }
+        let document = committed(s4_rui::View::new(root()).into_protocol());
+        let layout = laid_out(&document);
+        Self { app: s4_rui::View::new(root()), document, layout, kept: Kept::default(), sent: 0 }
     }
 
     /// It as it shows now.
@@ -112,35 +115,59 @@ impl<M: Clone + 'static> Used<M> {
 
     /// Types `key`: what the app is told, if anything is sent, which it must understand.
     pub fn key(&mut self, key: Key) -> Option<M> {
-        let view = self.view();
-        let event = self.layout.key(&view, &mut self.kept, key)?;
+        let event = sends(&self.layout, &mut self.kept, key, self.sent + 1)?;
         self.told(event)
     }
 
     /// Presses what is `on` a target, or on nothing: what the app is told, as by a key.
     pub fn select(&mut self, on: Option<Target>) -> Option<M> {
         let view = self.view();
-        let event = self.layout.select(&view, &mut self.kept, on)?;
+        let event = self.layout.select(&view, &mut self.kept, on);
+        let event = reported(&mut self.kept, event, self.sent + 1)?;
         self.told(event)
     }
 
-    fn told(&self, event: UiEvent) -> Option<M> {
+    /// Presses its target at `index`, in the order of the tree, and has no focus then: what the
+    /// app is told, as by a key.
+    pub fn press(&mut self, index: usize) -> Option<M> {
+        let target = self.view().targets()[index].0;
+        self.kept.focus_on(Some(target));
+        let told = self.key(Key::Enter);
+        self.kept.focus_on(None);
+        told
+    }
+
+    /// The app has had the first `events` that were sent, and takes none of them.
+    pub fn refuse(&mut self, events: u64) {
+        self.kept.settle(&stored(&self.document, 1, events));
+    }
+
+    fn told(&mut self, event: UiEvent) -> Option<M> {
+        self.sent += 1;
         Some(self.app.dispatch(event.clone()).unwrap_or_else(|| panic!("{event:?}")))
     }
+}
+
+/// What the app is sent, as the event `sequence`, by `key` in `layout` as `kept` has it, but
+/// where the focus is.
+pub(crate) fn sends(layout: &Layout, kept: &mut Kept, key: Key, sequence: u64) -> Option<UiEvent> {
+    let view = layout.draw(kept);
+    let event = layout.key(&view, kept, key);
+    reported(kept, event, sequence)
+}
+
+/// What the app is sent as the event `sequence`, `event` or else what `kept` is to report.
+fn reported(kept: &mut Kept, mut event: Option<UiEvent>, sequence: u64) -> Option<UiEvent> {
+    while let Some(report) = kept.report() {
+        kept.sent(&report, sequence, &DocumentStore::new(Limits::default()));
+        event = event.or(Some(report).filter(|report| !matches!(report, UiEvent::Focus { .. })));
+    }
+    event
 }
 
 /// The target that who looks straight at `at` sees there in `view`, if any.
 pub(crate) fn target_at(view: &View, at: [f32; 2]) -> Option<Target> {
     view.target(Gaze { at, nearer: [0.0; 2] })
-}
-
-/// The message the app of `root` gets as the target `n` of it is pressed.
-pub(crate) fn pressed<M: Clone + 'static, N: Into<Node<M>>>(root: impl Fn() -> N, n: usize) -> Option<M> {
-    let app = || s4_rui::View::new(root());
-    let (layout, mut kept) = (laid_out(&committed(app().into_protocol())), Kept::default());
-    let (target, _) = layout.draw(&mut kept).targets()[n];
-    let view = redrawn(&layout, Some(target), &mut kept);
-    app().dispatch(layout.key(&view, &mut kept, Key::Enter)?)
 }
 
 /// What is pressed as a whole, as a button, of `node`; and the row of `list` at `index`.
@@ -188,12 +215,18 @@ pub(crate) fn marks(layout: &Layout) -> Vec<Mark<'_>> {
         What::Box(Surface { fill, border, .. }) => Some(Mark::Surface(*fill, *border)),
         What::Icon(icon, role) => Some(Mark::Icon(*icon, *role)),
         What::Text(text) => Some(Mark::Text(&text.text, text.role)),
+        What::Field(field) => Some(Mark::Text(&field.value, field.role)),
     });
     marks.collect()
 }
 
 /// A plate, as [`marks`] has it.
 pub(crate) const A_PLATE: Mark = Mark::Surface(Some(Role::Surface), Some(Role::Raised));
+
+/// All the texts of `layout`, in the order of the tree.
+pub(crate) fn texts(layout: &Layout) -> Vec<&str> {
+    layout.items.iter().filter_map(|item| Some(item.what.text()?.text.as_str())).collect()
+}
 
 /// The button or the row that the text `value` is in.
 pub(crate) fn around<'a>(layout: &'a Layout, value: &str) -> &'a Item {
@@ -242,6 +275,23 @@ pub(crate) fn fills(view: &View) -> Vec<Color> {
     fills
 }
 
+/// Where `view` shows `icon`.
+pub(crate) fn icons(view: &View, icon: Icon) -> Vec<Rect> {
+    level(view).ink.iter().filter(|quad| is_of(quad, icon.uv())).map(|quad| quad.rect).collect()
+}
+
+/// How many round shapes `view` has of `role`, by their four corners.
+pub(crate) fn discs(view: &View, role: Role) -> usize {
+    level(view).ink.iter().filter(|quad| is_corner(quad) && quad.color == role.color()).count() / 4
+}
+
+/// Where `view` has the accent, all of it: around the one that is chosen, or on what is lit.
+pub(crate) fn accented(view: &View) -> Rect {
+    let accented = all(view).into_iter().filter(|quad| quad.color == Role::Accent.color());
+    let around = |[a, b]: Rect, [c, d]: Rect| [[a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])]];
+    accented.map(|quad| quad.rect).reduce(around).unwrap()
+}
+
 /// Every quad is in the panel, but for those of its own surface, drawn first, which goes
 /// around it, and there are no more than `max_quads`; the solid ones are opaque.
 pub(crate) fn assert_in_panel(view: &View) {
@@ -276,9 +326,14 @@ pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether `quad` is of the atlas's disc, but for rounding: a corner.
+/// Whether `quad` shows what is at `uv` in the atlas, or a part of it, but for rounding.
+fn is_of(quad: &Quad, uv: Rect) -> bool {
+    intersect(quad.uv, inset(uv, -1e-4)) == quad.uv
+}
+
+/// Whether `quad` is of the atlas's disc: a corner.
 pub(crate) fn is_corner(quad: &Quad) -> bool {
-    intersect(quad.uv, inset(ROUND, -1e-4)) == quad.uv
+    is_of(quad, ROUND)
 }
 
 /// The quads of a surface with no border: down its middle and either side, and its

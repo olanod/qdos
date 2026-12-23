@@ -88,6 +88,7 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
+    use s4_protocol::UiEvent;
     use s4_rui::{Dialog, Node, Side, view};
 
     use crate::{Gaze, Kept, Key, Layout, Role, Way, layout::What, view::testing::*};
@@ -147,6 +148,44 @@ mod tests {
         let gone = laid_out(&document(view::column().button("Under", ()).text("After")));
         gone.draw(&mut app.kept);
         assert_eq!(app.kept.focus(), Some(under));
+    }
+
+    /// A dialog that comes as the user types gets none of it: the letters go on in their field,
+    /// under it. Escape, Enter or Tab ends the typing alone, and the focus is in the dialog
+    /// then; and once the dialog is gone, back in the field.
+    #[test]
+    fn a_dialog_waits_until_the_typing_ends() {
+        let page = |asks: bool| {
+            let page = view::column().child(view::field("", |_| Did::Under));
+            laid_out(&committed(
+                s4_rui::View::new(if asks { page.child(dialog().build()) } else { page }).into_protocol(),
+            ))
+        };
+        for ends in [Key::Escape, Key::Enter, Key::Tab] {
+            let (before, asks, mut kept) = (page(false), page(true), Kept::default());
+            let field = before.draw(&mut kept).targets()[0].0;
+            kept.focus_on(Some(field));
+            sends(&before, &mut kept, Key::Char('R'), 1);
+            for key in "obin".chars().map(Key::Char).chain([Key::Space]) {
+                assert!(matches!(sends(&asks, &mut kept, key, 1), Some(UiEvent::Input { .. })));
+            }
+            assert_eq!((kept.focus(), kept.text(field.node, "")), (Some(field), "Robin "));
+            assert_eq!(sends(&asks, &mut kept, ends, 1), None);
+            let close = asks.draw(&mut kept).targets()[1].0;
+            assert_eq!((kept.typing(), kept.focus()), (false, Some(close)));
+            assert!(matches!(sends(&asks, &mut kept, Key::Escape, 1), Some(UiEvent::Action { .. })));
+            before.draw(&mut kept);
+            assert_eq!(kept.focus(), Some(field));
+        }
+    }
+
+    /// In a field of a dialog Escape ends the typing, and then dismisses the dialog.
+    #[test]
+    fn a_field_in_a_dialog_is_typed_in() {
+        let mut app = Used::new(|| over(dialog().body(view::field("", |_| Did::Keep))));
+        assert_eq!([Key::Tab, Key::Char('a')].map(|key| app.key(key)), [None, Some(Did::Keep)]);
+        assert!(app.kept.typing());
+        assert_eq!([Key::Escape; 2].map(|key| app.key(key)), [None, Some(Did::Close)]);
     }
 
     /// A drawer is along its side of the panel, all of it, its footer at its end; and is over

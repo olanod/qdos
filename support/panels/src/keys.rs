@@ -13,8 +13,15 @@
 //!   none, on what is alone, and at the end of a group; and Home and End in a list that goes
 //!   on past the rows that are here.
 //! - **Enter or Space** presses the focused target, if it shows; a scroll's pill, for a page.
-//! - **Escape** closes what is open, or else asks the app to take away the dialog, the drawer
-//!   or the popover that the focus is in, or if it is in none, the last there is.
+//! - **↑ and ↓** on a slider's − or + neither walk nor scroll, but take its value up and down.
+//! - **A field** with the focus takes what types first: characters, Space, Backspace, Delete,
+//!   ← and →, Home and End ([`typing`](crate::typing)). Enter submits it, if it shows, and
+//!   Escape leaves what was typed as it is. Until when they are typed there: `Typing::on`. ↑,
+//!   ↓, PageUp and PageDown scroll and leave the user typing, and the next key typed shows the
+//!   field again.
+//! - **Escape** ends typing, or else closes what is open, or else asks the app to take away
+//!   the dialog, the drawer or the popover that the focus is in, or if it is in none, the last
+//!   there is.
 //!
 //! A press on a menu or a select opens it, and the focus goes in it, to its selected target,
 //! or else its first. While it is open, a press on what is in it does what that does and
@@ -22,7 +29,8 @@
 //! elsewhere leaves the focus in it. Escape closes it too, and so do a key that moves the
 //! focus out of it, and a dialog that comes over it.
 //!
-//! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)).
+//! Under what is over all else, as a dialog, no key does anything ([`over`](crate::over)), but
+//! for those typed in a field that it came over: they go on there until the user is done.
 //!
 //! S4's own client has a navigator with more: there all in a composite is one stop, and
 //! the user enters it and leaves it again. Here is no entering, so a group in another is a
@@ -71,26 +79,69 @@ pub enum Key {
     /// Enter, the keypad's too.
     Enter,
     Space,
+    /// A character; a space only while Space is held.
+    Char(char),
+    Backspace,
+    Delete,
     Escape,
+    /// No keyboard's, but the glasses': presses the target with the focus, or starts typing
+    /// in it if it is a field.
+    Select,
 }
 
 impl Layout {
     /// Does what `key` asks of `view`, drawn of this layout: moves the focus of `kept`, or
-    /// presses the target it is on, if it shows. What to send the app.
+    /// presses the target it is on, if it shows. What to send the app, once it has all that
+    /// `kept` is to report.
     pub fn key(&self, view: &View, kept: &mut Kept, key: Key) -> Option<UiEvent> {
         let focus = kept.focus();
+        let shown = focus.filter(|&target| view.shows(target));
+        let field = shown.or(focus.filter(|_| kept.typing()));
+        let field = field.and_then(|target| Some((target.node, self.field(target.node)?)));
+        match (field, key) {
+            (Some(_), Key::Select) if shown.is_some() => {
+                kept.set_typing(true);
+                return None;
+            }
+            (Some((node, field)), _) if kept.type_key(node, &field.value, self.version, key) => return None,
+            // Those are for no other than a field.
+            (
+                None,
+                Key::Char(_)
+                | Key::Space
+                | Key::Backspace
+                | Key::Delete
+                | Key::Left
+                | Key::Right
+                | Key::Home
+                | Key::End
+                | Key::Enter,
+            ) if kept.typing() => {
+                kept.set_typing(key != Key::Enter);
+                return None;
+            }
+            _ => {}
+        }
+        if let Some(press) = shown.and_then(|target| self.press(target)?.by(key)) {
+            kept.set_typing(false);
+            return self.enter(kept, &press);
+        }
         let (to, scrolls) = match key {
-            Key::Enter | Key::Space => {
-                let focus = focus.filter(|&focus| view.shows(focus))?;
-                let Part::Scroll(way) = focus.part else { return self.enter(kept, focus) };
-                self.scroll(kept, self.items.get(self.place(focus)?)?, way, By::Page);
-                (None, None)
+            Key::Enter | Key::Space | Key::Select => {
+                kept.set_typing(false);
+                self.turn_page(kept, shown?);
+                return None;
+            }
+            Key::Escape if kept.typing() => {
+                kept.set_typing(false);
+                return None;
             }
             Key::Escape if kept.any_opened() => {
                 kept.close();
                 return None;
             }
             Key::Escape => return self.dismissed(kept)?.event(None),
+            Key::Char(_) | Key::Backspace | Key::Delete => return None,
             Key::Tab => (self.stop(kept, Way::Down), None),
             Key::BackTab => (self.stop(kept, Way::Up), None),
             Key::Left => (self.walk(view, kept, Way::Up), None),
@@ -106,20 +157,23 @@ impl Layout {
         if let Some((way, by)) = scrolls.filter(|_| to == focus) {
             self.scroll_around(view, kept, way, by);
         }
+        if to != focus && to.and_then(|to| self.field(to.node)).is_none() {
+            kept.set_typing(false);
+        }
         kept.focus_on(to);
         None
     }
 
     /// Presses the target the user looks at, if they look `on` any, in `view`, drawn of this
     /// layout: the focus of `kept` goes there. Or if something is open and that is not in it,
-    /// only closes it. What to send the app.
+    /// only closes it. What to send the app, as by a key.
     pub fn select(&self, view: &View, kept: &mut Kept, on: Option<Target>) -> Option<UiEvent> {
         if kept.any_opened() && !on.is_some_and(|on| kept.holds(on)) {
             kept.close();
             return None;
         }
         kept.focus_on(Some(on?));
-        self.key(view, kept, Key::Enter)
+        self.key(view, kept, Key::Select)
     }
 
     /// What asks the app to take away what the focus is in, or else the last that can be.
@@ -130,19 +184,38 @@ impl Layout {
         around.find_map(|node| can.clone().find(|press| press.target.node == node)).or_else(|| can.next_back())
     }
 
-    /// Presses `focus`, and closes what was open, or opens what it opens: what to send the
-    /// app.
-    fn enter(&self, kept: &mut Kept, focus: Target) -> Option<UiEvent> {
-        let (press, node) = (self.press(focus)?, focus.node);
+    /// Does what `press`, on which the focus is, does, and closes what was open, or opens what
+    /// it opens: what to send the app.
+    fn enter(&self, kept: &mut Kept, press: &Press) -> Option<UiEvent> {
+        let node = press.target.node;
         let event = press.event(self.value(node, kept));
         if press.does == Does::Open && !kept.opened(node) {
             kept.open(node);
             let inside = first(self.presses(kept).into_iter().filter(|press| kept.holds(press.target)));
-            kept.focus_on(inside.or(Some(focus)));
+            kept.focus_on(inside.or(Some(press.target)));
         } else {
             kept.close();
         }
-        event
+        let event = event?;
+        if self.gives_value(&event) { kept.give(event, self.version) } else { Some(event) }
+    }
+
+    /// Whether `event` gives its node a value that shows there, which the app may be told
+    /// later. What only asks something of the app, as to close a tab, is sent now or never:
+    /// later its index may be another's.
+    fn gives_value(&self, event: &UiEvent) -> bool {
+        let UiEvent::Action { node, name, .. } = event else { return false };
+        let mut items = self.items.iter().filter(|item| item.node == Some(*node));
+        items.any(|item| item.value.is_some_and(|(by, _)| by == name.as_str()))
+    }
+
+    /// Scrolls a page, if `target` is a scroll's pill.
+    fn turn_page(&self, kept: &mut Kept, target: Target) {
+        if let Part::Scroll(way) = target.part
+            && let Some(scroll) = self.place(target).and_then(|at| self.items.get(at))
+        {
+            self.scroll(kept, scroll, way, By::Page);
+        }
     }
 
     /// Scrolls `way`, as far as `by` says, the innermost scroll around the focus that has a
@@ -348,7 +421,7 @@ mod tests {
             kept.focus_on(Some(row));
             let (node, name) = (row.node, Identifier::new("selected").unwrap());
             let selects = UiEvent::Action { node, name, value: Value::from(0u64) };
-            assert_eq!(layout.key(&view, &mut kept, key), Some(selects));
+            assert_eq!(sends(&layout, &mut kept, key, 1), Some(selects));
         }
         kept.focus_on(Some(last.0));
         assert_eq!((last.1, layout.key(&view, &mut kept, Key::Enter)), (None, None), "it does not show");

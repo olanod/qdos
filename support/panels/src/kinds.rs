@@ -21,19 +21,34 @@ mod alert;
 mod app_shell;
 mod avatar;
 mod badge;
+mod breadcrumb;
 mod button;
 mod card;
+mod choice;
 mod dialog;
+mod field;
+mod folds;
 mod form_field;
+mod link;
 mod listbox;
 mod looks;
 mod menu;
+mod pagination;
 mod popover;
 mod progress;
 mod props;
+mod radio;
+mod rating;
+mod segmented;
 mod select;
 mod skeleton;
+mod slider;
+mod splitter;
 mod status_bar;
+mod stepper;
+mod steps;
+mod table;
+mod tabs;
 mod toast;
 mod toggle;
 
@@ -64,16 +79,16 @@ impl Tree {
             CoreWidget::Text => self.plain(node, at),
             CoreWidget::Image => self.other(node, at),
             CoreWidget::Button => self.button(node, at),
-            CoreWidget::Field => self.other(node, at),
+            CoreWidget::Field => self.field(node, at),
             CoreWidget::Checkbox => self.checkbox(node, at),
             CoreWidget::Switch => self.switch(node, at),
-            CoreWidget::Radio => self.other(node, at),
-            CoreWidget::Slider => self.other(node, at),
-            CoreWidget::Rating => self.other(node, at),
+            CoreWidget::Radio => self.radio(node, at),
+            CoreWidget::Slider => self.slider(node, at),
+            CoreWidget::Rating => self.rating(node, at),
             CoreWidget::Select => self.select(node, at),
-            CoreWidget::Segmented => self.other(node, at),
+            CoreWidget::Segmented => self.segmented(node, at),
             CoreWidget::Menu => self.menu(node, at),
-            CoreWidget::Pagination => self.other(node, at),
+            CoreWidget::Pagination => self.pagination(node, at),
             CoreWidget::Badge => self.badge(node, at),
             CoreWidget::Spinner => self.spinner(node, at),
             CoreWidget::Progress => self.progress(node, at),
@@ -89,14 +104,14 @@ impl Tree {
             CoreWidget::Popover => self.popover(node, at),
             CoreWidget::Tooltip => self.tooltip(node, at),
             CoreWidget::FormField => self.form_field(node, at),
-            CoreWidget::Accordion => self.other(node, at),
-            CoreWidget::Tree => self.other(node, at),
-            CoreWidget::Breadcrumb => self.other(node, at),
-            CoreWidget::Steps => self.other(node, at),
+            CoreWidget::Accordion => self.accordion(node, at),
+            CoreWidget::Tree => self.tree(node, at),
+            CoreWidget::Breadcrumb => self.breadcrumb(node, at),
+            CoreWidget::Steps => self.steps(node, at),
             CoreWidget::Card => self.card(node, at),
-            CoreWidget::Splitter => self.other(node, at),
-            CoreWidget::Tabs => self.other(node, at),
-            CoreWidget::Table => self.other(node, at),
+            CoreWidget::Splitter => self.splitter(node, at),
+            CoreWidget::Tabs => self.tabs(node, at),
+            CoreWidget::Table => self.table(node, at),
             CoreWidget::Listbox => self.listbox(node, at),
             CoreWidget::Term => self.other(node, at),
             CoreWidget::WindowWorkspace => self.other(node, at),
@@ -135,10 +150,13 @@ impl Tree {
         Some(Slice { node: rows.id, epoch, start, total, height })
     }
 
-    /// A text, faint if it is disabled.
+    /// A text, faint if it is disabled, or else a link if it has an address.
     fn plain(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         if !node.children.is_empty() {
             return self.other(node, at);
+        }
+        if let Some(href) = node.text("href").filter(|_| node.flag("disabled") != Some(true)) {
+            return self.link(node, href, at);
         }
         let text = node.text("text").unwrap_or_default();
         let text = self.text(text, at.size * self.metrics.em, shown_as(node, at.role));
@@ -177,15 +195,14 @@ impl Tree {
         self.add(Item::new(Some(node.id), What::Volume), style, at).map(drop)
     }
 
-    /// A widget not drawn as itself: its kind, faint, then its text and what is in it. A
-    /// password is not shown, and any other prop is dropped.
+    /// A widget not drawn as itself: its kind, faint, then its text and what is in it. Any
+    /// other prop is dropped.
     fn other(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         let what = What::Box(Surface::default());
         let inside = self.add(Item::new(Some(node.id), what), self.style(node.layout, at), at)?;
         let kind = CoreWidget::from_type(&node.kind);
-        let password = kind == Some(CoreWidget::Field) && node.text("type") == Some("password");
         let mut names = ["text", "label", "title", "value", "alt"].into_iter();
-        let shown = names.find_map(|name| node.text(name).filter(|_| !(password && name == "value")));
+        let shown = names.find_map(|name| node.text(name));
         let tag = kind.map_or(node.kind.as_str(), |kind| kind.name());
         let tag = self.text(tag, SMALL * self.metrics.em, Role::Faint);
         self.part(tag, inside)?;
@@ -200,8 +217,7 @@ impl Tree {
     /// layout is full.
     fn children(&mut self, node: &WidgetInstance, at: At) -> Option<()> {
         node.children.iter().try_for_each(|child| {
-            let header = child.slot.as_ref().is_some_and(|slot| slot.as_str() == "header");
-            self.node(child, if header { at.look(HEADING, Role::Text) } else { at })
+            self.node(child, if child.slot() == Some("header") { at.look(HEADING, Role::Text) } else { at })
         })
     }
 

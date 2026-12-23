@@ -2,13 +2,13 @@
 //! the view of an app that has a conduit to it (`views`) and the lit boxes of its
 //! volumes, with nothing where there is no view; and a reticle ahead of the eyes. They
 //! show on the display the system leases it, seen as the head turns, tracked by the
-//! glasses it is given, if any. The keys of the keyboards it is given, and the glasses'
-//! select, go to the view on the panel the head faces (`keys`), and so does the gaze,
-//! where the head looks on it, at each frame (`views`). An app granted `display`,
-//! `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The shell"). A GPU,
-//! display or motion sensor that hangs, fails or is lost ends it, and the system starts
-//! it afresh; so does a GPU that is not there, after it says so. Glasses unplugged leave
-//! the view ahead.
+//! glasses it is given, if any. The keys of the keyboards it is given (`keys`), the
+//! glasses' select and the gaze, where the head looks at each frame, go to the view on the
+//! panel the head faces, but for the keys while the user types in another (`views`). An app
+//! granted `display`, `gpu`, `glasses` and `input` (docs/how-it-works.md, "Apps", "The
+//! shell"). A GPU, display or motion sensor that hangs, fails or is lost ends it, and the
+//! system starts it afresh; so does a GPU that is not there, after it says so. Glasses
+//! unplugged leave the view ahead.
 //!
 //! The glasses' display is kept in their model's stereo mode, side by side, if it
 //! has one, or else in one picture to both eyes (`device`). The display is shown

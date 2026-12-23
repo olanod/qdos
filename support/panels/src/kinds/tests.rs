@@ -1,5 +1,5 @@
-use s4_protocol::{Value, WidgetInstance};
-use s4_rui::view;
+use s4_protocol::CrossAlign;
+use s4_rui::{Node, view};
 
 use super::{looks::TITLE, *};
 use crate::{measure, view::testing::*};
@@ -25,18 +25,12 @@ fn columns_stack_and_rows_go_across() {
     assert_eq!(around(&layout, "+").rect[0], [count[1][0], LINE]);
 }
 
-/// Any other widget is a column of its kind, faint, its text, and what is in it;
-/// a password is not shown.
+/// Any other widget is a column of its kind, faint, its text, and what is in it.
 #[test]
 fn other_widgets_fall_back_to_a_column() {
-    let mut password = WidgetInstance::leaf(9, kind("s4.field"));
-    password.props.insert("value".into(), Value::Text("hunter2".into()));
-    password.props.insert("type".into(), Value::Text("password".into()));
-    let bed = view::column().child_in("header", view::text("Kale")).unwrap();
-    let beds = view::splitter(bed, view::text("Sown in May"), 0.5, 0.2, |_| ());
-    let mut root = s4_rui::View::new(view::column().field("Buy twine", |_| ()).child(beds.build())).into_protocol();
-    root.children.push(password);
-    let layout = laid_out(&committed(root));
+    let bed = view::column().child_in("header", view::text("Kale")).unwrap().text("Sown in May");
+    let beds = view::window_workspace().window(view::window("Beds", bed)).build();
+    let layout = laid_out(&document(view::column().child(view::window_controls()).child(beds)));
     let texts: Vec<_> = layout
         .items
         .iter()
@@ -46,12 +40,12 @@ fn other_widgets_fall_back_to_a_column() {
     assert_eq!(
         texts,
         [
-            ("field", Role::Faint, SMALL * EM),
-            ("Buy twine", Role::Text, EM),
-            ("splitter", Role::Faint, SMALL * EM),
+            ("window-controls", Role::Faint, SMALL * EM),
+            ("window-workspace", Role::Faint, SMALL * EM),
+            ("window", Role::Faint, SMALL * EM),
+            ("Beds", Role::Text, EM),
             ("Kale", Role::Text, HEADING * EM),
             ("Sown in May", Role::Text, EM),
-            ("field", Role::Faint, SMALL * EM),
         ]
     );
     assert_in_panel(&drawn(&layout, None));
@@ -110,4 +104,37 @@ fn a_slot_s_look_goes_as_deep_as_its_text() {
         (text.size, text.role)
     });
     assert_eq!(looks, [(TITLE * EM, Role::Text), (EM, Role::Muted), (SMALL * EM, Role::Muted), (EM, Role::Text)]);
+}
+
+/// Each kind to press is all in the box it has where there is little room, beside a text in a
+/// row, and in a column that does not stretch it.
+#[test]
+fn kinds_fit_where_they_are_not_stretched() {
+    let kinds: [fn() -> Node<()>; 11] = [
+        || view::radio(vec!["Mercury", "Venus"], 0, |_| ()),
+        || view::segmented(["Mercury", "Venus"], 0, |_| ()),
+        || view::tabs(vec!["Mercury", "Venus"], 0, view::text("Hot"), |_| ()).build(),
+        || view::slider(0.0, 1.0, 0.5, 0.0, |_| ()),
+        || view::rating(10, 5, |_| ()),
+        || view::pagination(20, 10, |_| ()),
+        || view::accordion().section("Mercury", true, view::text("Hot"), ()).build(),
+        || view::tree().node(view::tree_item("Mercury", ())).build(),
+        || view::breadcrumb("Mercury", ()).crumb("Venus", ()).build(),
+        || view::steps(1).step("Mercury", ()).step("Venus", ()).step("Earth", ()).build(),
+        || view::splitter(view::text("Mercury"), view::text("Venus"), 0.5, 0.1, |_| ()).build(),
+    ];
+    for (nth, kind) in kinds.into_iter().enumerate() {
+        let row = view::row().text("The planets there are").child(kind());
+        let column = view::column().align(CrossAlign::Start).child(kind());
+        for (root, place) in [(row, "row"), (column, "column")] {
+            let layout = laid_out(&document(view::column().child(root.build().width_units(24.0))));
+            assert!(!drawn(&layout, None).cut());
+            for item in &layout.items {
+                let [[left, _], [right, bottom]] = item.rect;
+                let around = item.parent.map_or([[0.0, 0.0], [WIDTH, HEIGHT]], |parent| layout.items[parent].rect);
+                let inside = left >= around[0][0] - 1.0 && right <= around[1][0] + 1.0 && bottom <= around[1][1] + 1.0;
+                assert!(inside, "{nth} in a {place}: {item:?} in {around:?}");
+            }
+        }
+    }
 }
