@@ -81,12 +81,14 @@ test:
     cargo clippy -p link -- -D warnings
     cargo clippy -p esprom -- -D warnings
     cargo clippy -p gpt -- -D warnings
+    cargo clippy -p rusty-alsa -- -D warnings
     cargo clippy -p rusty-drm -- -D warnings
     cargo clippy -p rusty-usb -- -D warnings
     cargo clippy -p rusty-input --all-features -- -D warnings
     cargo clippy -p glasses -- -D warnings
     cargo clippy -p panels -- -D warnings
     cargo clippy -p spatial -- -D warnings
+    cargo clippy -p models -- -D warnings
     cargo clippy -p qdos-shell --all-targets -- -D warnings
     cargo clippy -p qdos-window --all-targets -- -D warnings
     cargo clippy -p bundle -- -D warnings
