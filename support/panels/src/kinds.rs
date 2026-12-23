@@ -11,8 +11,7 @@ use taffy::{AlignSelf, Dimension, FlexDirection, JustifyContent, Overflow, Size,
 
 use crate::{
     Icon, Role,
-    layout::{At, Item, Slice, Surface, Tree, What},
-    view::Motion,
+    layout::{At, Item, Motion, Slice, Surface, Tree, What},
 };
 pub(crate) use looks::CONTROL_LINES;
 use looks::{HEADING, SMALL, shown_as, square};

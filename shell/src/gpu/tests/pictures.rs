@@ -94,7 +94,6 @@ fn views_are_drawn_as_pictures() {
         ("skeletons", drawn_as(skeletons(), None)),
         ("sliders", drawn_as(sliders(), None)),
         ("sliders-focused", drawn_as(sliders(), Some(3))),
-        ("spinners", drawn_as(spinners(), None)),
         ("splitter", drawn_as(splitter(), None)),
         ("status-bars", drawn_as(status_bars(), None)),
         ("table", drawn_as(table(2, vec![]), None)),
@@ -486,14 +485,6 @@ fn moving() -> Node<()> {
         .child(row().button("Cancel", ()).child(view::spinner()))
         .child(view::progress(None))
         .child(row().child(view::progress(None)).text("Reading the seed library"))
-        .into()
-}
-
-fn spinners() -> Node<()> {
-    page("Music player")
-        .row(|row| row.gap(1.0).child(view::spinner()).text("Connecting to the speaker…"))
-        .row(|row| row.gap(1.0).button("Cancel", ()).child(view::spinner()))
-        .child(view::spinner())
         .into()
 }
 

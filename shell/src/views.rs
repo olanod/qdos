@@ -700,8 +700,8 @@ fn go(levels: &mut [Level], view: &View, places: &[(NodeId, f32, Went)], now: Du
     let mut went = |node, place, new| {
         let went = match places.iter().find(|&&(of, ..)| of == node) {
             Some(&(_, was, went)) if was == place => went,
-            Some(&(_, was, went)) => Went { from: was + went.left(now) - place, at: now },
-            None => Went { from: new - place, at: now },
+            Some(&(_, was, went)) => Went { from: was + went.away(now) - place, since: now },
+            None => Went { from: new - place, since: now },
         };
         there.push((node, place, went));
         went
@@ -2107,7 +2107,7 @@ pub(crate) mod tests {
         let raise = steps.viewer.shown.as_ref().unwrap().view.levels()[1].raise;
         let rose = |steps: &Steps| lock(&steps.viewer.shared).shown.levels[1].rose;
         let first = rose(&steps);
-        assert!(first.from == -raise && first.at <= clock(ClockId::Monotonic), "{first:?}");
+        assert!(first.from == -raise && first.since <= clock(ClockId::Monotonic), "{first:?}");
         // It is nearer than the panel, and the gaze meets it there.
         let (close, [x, y]) = steps.target(1);
         for (nearer, on) in [([0.0; 2], None), ([-1.0, 0.0], Some(close))] {
@@ -2145,7 +2145,7 @@ pub(crate) mod tests {
         let far = left(1) - left(0);
         assert!(far > 0.0 && went(0, 1000).from == 0.0);
         let there = went(1, 2000);
-        assert_eq!(there, Went { from: -far, at: Duration::from_millis(2000) });
+        assert_eq!(there, Went { from: -far, since: Duration::from_millis(2000) });
         assert_eq!(went(1, 2050), there);
         let back = went(0, 2050);
         assert!(0.0 < back.from && back.from < far, "{back:?}");

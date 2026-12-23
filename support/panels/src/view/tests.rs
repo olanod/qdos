@@ -376,7 +376,7 @@ fn what_moves_is_told() {
     let [(none, [icon]), (stretch, ends), (knob, round)] = [0, 1, 2].map(quads) else { panic!("{moving:?}") };
     assert!(none.is_empty() && icon.uv == crate::Icon::CircleOpen.uv());
     assert_eq!([stretch.len() + ends.len(), knob.len() + round.len()], [PILL; 2]);
-    // It swings as far to the left as to the right.
+    // It rests in the middle.
     let middle = (stretch[0].rect[0][0] + stretch[0].rect[1][0]) / 2.0;
     let [first, ..] = ends else { panic!("no ends") };
     assert!(near(middle, WIDTH / 2.0) && near(first.rect[0][0], moving[1].left), "{moving:?}");

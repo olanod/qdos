@@ -34,6 +34,7 @@
 use std::{
     fmt, iter,
     ops::{Range, RangeInclusive},
+    time::Duration,
 };
 
 use s4_protocol::{
@@ -49,7 +50,6 @@ use crate::{
     CUT, Icon, Kept, LINE_HEIGHT, Part, Rect, Role, Target, cut, measure,
     over::{EDGE, Over},
     press::Press,
-    view::Motion,
     wrap,
 };
 
@@ -433,6 +433,30 @@ pub(crate) struct Slice {
     pub height: f32,
 }
 
+/// How an item moves in the box it is in, by the time: for who draws the view, as neither it
+/// nor the layout is made anew for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    /// It turns round its middle, once in [`TURN`]: an icon, as what turns is a square quad.
+    Turns,
+    /// It goes to and fro around where it rests, once in [`SWING`]: either way half as far as it
+    /// is from the left of the box, or [`REACH`] if that is less.
+    Swings,
+    /// Once it is further left or right in its box than it was, it goes over from there, in
+    /// [`GOES`]. It is known by this node: only one part of a node goes over, and none of a
+    /// node that opens over the rest, as that rises by the same.
+    Goes(NodeId),
+}
+
+/// How long a turn takes, a way to and fro, and the way over to another place, or up to its
+/// level of what opens over the rest.
+pub const TURN: Duration = Duration::from_millis(1200);
+pub const SWING: Duration = Duration::from_millis(2400);
+pub const GOES: Duration = Duration::from_millis(130);
+/// How far what swings goes at most, in pixels: no faster than 5° a second, to not pull the
+/// eye from what one reads.
+pub const REACH: f32 = 80.0;
+
 /// One item of a layout, in the order of the tree, each before what is in it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Item {
@@ -453,7 +477,7 @@ pub(crate) struct Item {
     /// What it is instead, while the value it goes by, as the user last gave it, is one of
     /// these.
     pub on: Option<(RangeInclusive<f64>, What)>,
-    /// How it moves in the item it is in, if it does.
+    /// How it moves, if it does.
     pub motion: Option<Motion>,
     /// The item it is in, and one past the last item in it.
     pub parent: Option<usize>,

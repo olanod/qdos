@@ -7,9 +7,8 @@ use taffy::{AlignItems, Dimension, FlexDirection, JustifyContent, Style};
 use super::{Props, looks::*};
 use crate::{
     Icon, Part, Role,
-    layout::{At, Item, Surface, Tree, What},
+    layout::{At, Item, Motion, Surface, Tree, What},
     press::{Does, Press, TOGGLE},
-    view::Motion,
 };
 
 /// A mark is a line high. How wide a switch's is, the radius of a checkbox's corners, and

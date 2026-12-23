@@ -18,10 +18,10 @@ use std::iter;
 
 pub use kept::Kept;
 pub use keys::Key;
-pub use layout::{Layout, MAX_QUADS, max_quads};
+pub use layout::{GOES, Layout, MAX_QUADS, Motion, REACH, SWING, TURN, max_quads};
 pub use press::{Part, Target, Way};
 pub use role::Role;
-pub use view::{Gaze, Level, Motion, Moving, View};
+pub use view::{Gaze, Level, Moving, View};
 
 mod kept;
 mod keys;

@@ -31,7 +31,7 @@ use s4_protocol::NodeId;
 
 use crate::{
     CUT, Color, Kept, Quad, ROUND, Rect, Role, SOLID, Target, cut, glyph,
-    layout::{Field, Item, Layout, PILL_QUADS, Surface, Text, What},
+    layout::{Field, Item, Layout, Motion, PILL_QUADS, Surface, Text, What},
     measure,
     over::{EDGE, GAP, Over, Stand},
     quads, typing,
@@ -93,19 +93,9 @@ pub struct Moving {
     pub solid: Range<usize>,
     pub ink: Range<usize>,
     pub motion: Motion,
-    /// How far they are from the left of that box, in pixels.
+    /// How far they are from the left of that box, in pixels: the place of what goes over, and
+    /// the room of what swings; what turns needs none.
     pub left: f32,
-}
-
-/// How quads move, for who draws them to do by the time: a view is not drawn anew for it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Motion {
-    /// They turn, each round its middle.
-    Turns,
-    /// They go to and fro, from one side of their box to the other: they rest in its middle.
-    Swings,
-    /// They go over to where they are from where they were, once this node's are elsewhere.
-    Goes(NodeId),
 }
 
 /// Where the user looks on a panel: where the look meets its plane, in its pixels, and how
