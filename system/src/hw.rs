@@ -38,6 +38,7 @@ pub(crate) mod companion;
 pub(crate) mod display;
 pub(crate) mod glasses;
 pub mod input;
+pub(crate) mod sound;
 pub(crate) mod storage;
 mod update;
 pub(crate) mod watchdog;
@@ -427,10 +428,11 @@ impl Devices {
                     if lost {
                         // A device may have gone, or come back under another name,
                         // unseen: disks but the mounted root, the MCU's tty, input
-                        // devices and glasses are looked at afresh, and root
+                        // devices, glasses and sound streams are looked at afresh, and root
                         // candidates tried at once. Interfaces and displays are not (#11).
                         input::forget_all(&self.bus);
                         glasses::forget_all(&self.bus);
+                        sound::forget_all(&self.bus);
                         let root = &self.root;
                         self.disks.retain(|name| root.as_ref() == Some(name));
                         self.retries = Retries::default();
@@ -509,6 +511,9 @@ impl Devices {
         for name in entries(Path::new(crate::app::glasses::DEVICES)).await {
             glasses::add(&self.bus, &name);
         }
+        for name in class_entries("sound").await {
+            sound::add(&self.bus, &name);
+        }
     }
 
     async fn handle(&mut self, event: Uevent) {
@@ -521,6 +526,12 @@ impl Devices {
             Some("usb") => match (event.action, event.path.rsplit_once('/')) {
                 (Action::Add, Some((_, name))) => glasses::add(&self.bus, name),
                 (Action::Remove, Some((_, name))) => glasses::remove(&self.bus, name),
+                _ => {}
+            },
+            // A stream's, `snd/pcmC0D0c`, or another of a sound card's nodes.
+            Some("sound") => match (event.action, event.devname.as_deref().and_then(|name| name.strip_prefix("snd/"))) {
+                (Action::Add, Some(name)) => sound::add(&self.bus, name),
+                (Action::Remove, Some(name)) => sound::remove(&self.bus, name),
                 _ => {}
             },
             Some("tty") => match (event.action, event.devname.as_deref()) {

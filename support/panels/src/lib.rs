@@ -213,6 +213,22 @@ fn words(paragraph: &str) -> impl Iterator<Item = (usize, usize)> {
     })
 }
 
+/// The quads of a plate of `color` at `rect`, for [`quads`] of a text to be read on, its corners
+/// round by `radius`, at most half its height or width. They cover each other: `color` is opaque.
+pub fn plate([[left, top], [right, bottom]]: Rect, radius: f32, color: Color) -> [Quad; 6] {
+    let quad = |rect, uv| Quad { rect, slant: [0.0; 2], uv, color };
+    let corner = |x: f32, y: f32| quad([[x, y], [x + 2.0 * radius, y + 2.0 * radius]], ROUND);
+    let (far, low) = (right - 2.0 * radius, bottom - 2.0 * radius);
+    [
+        quad([[left, top + radius], [right, bottom - radius]], SOLID),
+        quad([[left + radius, top], [right - radius, bottom]], SOLID),
+        corner(left, top),
+        corner(far, top),
+        corner(left, low),
+        corner(far, low),
+    ]
+}
+
 /// The quads of `line` set at `size`, coloured `color`, its box's top left `at`:
 /// the baseline is the ascender below it. None unless the size is finite and more
 /// than 0, and `at` finite.

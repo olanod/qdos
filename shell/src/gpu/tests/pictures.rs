@@ -19,7 +19,7 @@ use crate::{
     scene::panel,
     views::{
         Views,
-        tests::{at_rest, drawn_as, stopped, typed, typing},
+        tests::{at_rest, drawn_as, keys_lost, stopped, typed, typing},
     },
 };
 
@@ -77,6 +77,7 @@ fn views_are_drawn_as_pictures() {
         ("fields-long-typed", typed(fields(), Some(2), &[Key::Select])),
         ("fields-scrolled", typed(long_form(), None, &[&[Key::Tab; 9][..], &[Key::Char('8')]].concat())),
         ("notes", drawn_as(notes(), None)),
+        ("notes-all", typed(notes(), Some(0), &[Key::All])),
         (
             "notes-typed",
             typed(notes(), Some(0), &[&[Key::Select, Key::Enter][..], &typing("Feed the worms.")].concat()),
@@ -148,6 +149,7 @@ fn views_are_drawn_as_pictures() {
     seen(&card, &gpu, "seen-nothing", &Views::default().shown());
     seen(&card, &gpu, "seen-buttons", &ahead(drawn_as(buttons(), None)));
     seen(&card, &gpu, "seen-stopped", &ahead(stopped()));
+    seen(&card, &gpu, "seen-keys-lost", &ahead(keys_lost()));
 }
 
 /// Writes what an eye of a wearer who faces the first panel sees of `panels` as the
@@ -999,7 +1001,7 @@ fn picture(card: &OwnedFd, gpu: &Gpu, name: &str, shown: Shown, time: f32) {
 }
 
 /// Writes the picture `name`, of this size and these pixels.
-fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
+pub fn write(name: &str, [width, height]: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 3]) {
     // Beside `deps`, which the test is in.
     let folder = env::current_exe().unwrap().ancestors().nth(3).unwrap().join("pictures");
     fs::create_dir_all(&folder).unwrap();
