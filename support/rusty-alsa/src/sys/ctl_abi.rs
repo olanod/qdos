@@ -172,7 +172,8 @@ impl SndCtlElemInfo {
 #[repr(C)]
 pub struct SndCtlElemValue {
     pub id: SndCtlElemId,
-    pub indirect: u32,     // bitfield: bit 0 = indirect (obsoleted)
+    pub indirect: u32, // bitfield: bit 0 = indirect (obsoleted)
+    pub _pad: u32,
     pub value: [u8; 1024], // union { integer, integer64, enumerated, bytes }
     pub reserved: [u8; 128],
 }
@@ -182,6 +183,7 @@ impl SndCtlElemValue {
         Self {
             id: SndCtlElemId::zeroed(),
             indirect: 0,
+            _pad: 0,
             value: [0; 1024],
             reserved: [0; 128],
         }
@@ -233,6 +235,12 @@ impl SndCtlElemValue {
         &mut self.value[..512]
     }
 }
+
+// The sizes that the requests' numbers hold.
+const _: () = assert!(size_of::<SndCtlCardInfo>() == 376);
+const _: () = assert!(size_of::<SndCtlElemList>() == 80);
+const _: () = assert!(size_of::<SndCtlElemInfo>() == 272);
+const _: () = assert!(size_of::<SndCtlElemValue>() == 1224);
 
 #[cfg(test)]
 mod tests {
